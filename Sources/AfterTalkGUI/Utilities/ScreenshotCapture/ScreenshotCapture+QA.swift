@@ -500,8 +500,7 @@ extension ScreenshotCapture {
 
             // 13b. AppleShare Activity window (AppleShare IP 6 Connected Users + Server Info)
             appState.fileSharingService.isRunning = true
-            appState.fileSharingService.boundInterface = "vmenet0"
-            appState.fileSharingService.boundAddress = "65280.1:250"
+            appState.fileSharingService.networks = Self.sharingNetworks
             appState.fileSharingService.boundTCPAddress = "192.168.1.42:548"
             appState.fileSharingService.slpActive = true
             appState.fileSharingService.statusMessage = "Sharing 'Eric's Mac' on Virtual Network (vmenet0) (65280.1:250) + TCP 192.168.1.42:548"
@@ -530,8 +529,7 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("13b-file-sharing-activity.png", in: outputDir, focusedOnly: true)
             appState.fileSharingService.isRunning = false
-            appState.fileSharingService.boundInterface = ""
-            appState.fileSharingService.boundAddress = ""
+            appState.fileSharingService.networks = []
             appState.fileSharingService.boundTCPAddress = ""
             appState.fileSharingService.slpActive = false
             appState.fileSharingService.enableTCP = savedEnableTCP
@@ -542,12 +540,10 @@ extension ScreenshotCapture {
             appState.showAppleShareActivity = false
 
             // 14. Settings — Printing tab (Virtual LaserWriter with LToUDP + LPR enabled & Recent Print Jobs)
-            let savedPrintIface = appState.printSharingService.selectedInterface
             let savedEnableLPR = appState.printSharingService.enableLPR
             let savedLPRPort = appState.printSharingService.lprPort
             let savedPrintJobs = appState.printSharingService.receivedJobs
             let savedJobIndex = appState.printSharingService.selectedJobIndex
-            appState.printSharingService.selectedInterface = LToUDPConstants.interfaceString()
             appState.printSharingService.enableLPR = true
             appState.printSharingService.lprPort = "515"
             appState.printSharingService.receivedJobs = [
@@ -586,8 +582,7 @@ extension ScreenshotCapture {
 
             // 14a. Dedicated Printers monitor window
             appState.printSharingService.isRunning = true
-            appState.printSharingService.boundInterface = LToUDPConstants.interfaceString()
-            appState.printSharingService.boundAddress = "65280.1"
+            appState.printSharingService.networks = Self.printingNetworks
             appState.printSharingService.boundLPRAddress = "192.168.1.42:515"
             appState.showPrinters = true
             SetWindowFocus.now(AfterTalkWindowID.printers)
@@ -595,11 +590,9 @@ extension ScreenshotCapture {
             await snap("14a-printers.png", in: outputDir, focusedOnly: true)
             appState.showPrinters = false
             appState.printSharingService.isRunning = false
-            appState.printSharingService.boundInterface = ""
-            appState.printSharingService.boundAddress = ""
+            appState.printSharingService.networks = []
             appState.printSharingService.boundLPRAddress = ""
 
-            appState.printSharingService.selectedInterface = savedPrintIface
             appState.printSharingService.enableLPR = savedEnableLPR
             appState.printSharingService.lprPort = savedLPRPort
             appState.printSharingService.receivedJobs = savedPrintJobs
@@ -610,10 +603,9 @@ extension ScreenshotCapture {
 
             // 14b. Settings — MacIP Gateway tab (populated with active Classic Mac leases)
             let savedMacIPName = appState.macIPGatewayService.gatewayName
-            let savedMacIPIface = appState.macIPGatewayService.selectedInterface
             let savedMacIPSubnet = appState.macIPGatewayService.subnetCIDR
             let savedMacIPDNS = appState.macIPGatewayService.dnsServer
-            appState.macIPGatewayService.seedDemo(interface: LToUDPConstants.interfaceString())
+            appState.macIPGatewayService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
             appState.selectedSettingsTab = 4
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
@@ -621,15 +613,13 @@ extension ScreenshotCapture {
             await snap("14b-macip-settings.png", in: outputDir, focusedOnly: true)
             appState.macIPGatewayService.clearDemo()
             appState.macIPGatewayService.gatewayName = savedMacIPName
-            appState.macIPGatewayService.selectedInterface = savedMacIPIface
             appState.macIPGatewayService.subnetCIDR = savedMacIPSubnet
             appState.macIPGatewayService.dnsServer = savedMacIPDNS
 
             // 14c. Settings — Network Time Server tab (TimeLord ATP + SNTP/NTP)
             let savedTimeName = appState.timeServerService.serverName
-            let savedTimeIface = appState.timeServerService.selectedInterface
             let savedTimePort = appState.timeServerService.sntpPortText
-            appState.timeServerService.seedDemo(interface: LToUDPConstants.interfaceString())
+            appState.timeServerService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
             appState.selectedSettingsTab = 5
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
@@ -637,7 +627,6 @@ extension ScreenshotCapture {
             await snap("14c-time-settings.png", in: outputDir, focusedOnly: true)
             appState.timeServerService.clearDemo()
             appState.timeServerService.serverName = savedTimeName
-            appState.timeServerService.selectedInterface = savedTimeIface
             appState.timeServerService.sntpPortText = savedTimePort
 
             // 14d. Settings — Retro Proxy & TLS Bridge tab + dedicated Retro Proxy Log window

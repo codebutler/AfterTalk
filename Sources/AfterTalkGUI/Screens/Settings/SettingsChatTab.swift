@@ -49,7 +49,7 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: fieldX)
                 NetworkInterfacePicker(
                     "##chat_iface",
-                    items: appState.printSharingInterfaceItems,
+                    items: NetworkInterfaceDisplay.items(for: appState.chatRoomInterfaces),
                     selectedBSDName: Binding(
                         get: { appState.chatRoomInterface },
                         set: { chat.selectedInterface = $0; chat.persistConfig() }

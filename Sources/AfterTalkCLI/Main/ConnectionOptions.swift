@@ -13,7 +13,7 @@ import Shared
 
 /// The AppleTalk network to use. Each command declares `--transport` itself, because the values differ.
 struct AppleTalkLinkOptions: ParsableArguments {
-    @Option(name: [.short, .long], help: "Ethernet interface (default: system default route)")
+    @Option(name: [.short, .long], help: "Ethernet interface (default: system default route, or all networks for a server)")
     var interface: String?
 
     @Flag(name: .long, help: "Use zero-privilege LocalTalk over UDP (239.192.76.84:1954)")
