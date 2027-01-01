@@ -55,6 +55,7 @@ Return only the relevant lines and a brief summary of findings.
 1. **NEVER** guess how a protocol works based on general knowledge
 2. **ALWAYS** read the relevant spec in `docs/` before writing code
 3. **ALWAYS** spawn a Task agent to research documentation (spec files are large)
+4. The books in `docs/specs/` are not in git, because they belong to Apple and the IEEE. If they are missing from your checkout, copy them in: in AfterTalk's Claude project with `cp -r /mnt/project-files/specs/. docs/specs/`, elsewhere from the sources in [`docs/specs/README.md`](docs/specs/README.md). Git ignores them there. **NEVER** commit them or quote long passages.
 
 Quick reference for which spec to consult:
 - **AFP commands/responses**: `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter13_AppleTalk_Filing_Protocol.txt`, `docs/specs/appletalk/AppleTalk_Filing_Protocol_Version_2.1.txt`, and `docs/reverse-engineering/06-afp-appleshare.md` (UAMs, `FPChangePassword`, Attention flags, shutdown cadence, `FastRelString`)
@@ -620,6 +621,8 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 ---
 
 ## Documentation Index
+
+The files in `docs/specs/` are not in git; see [`docs/specs/README.md`](docs/specs/README.md) for how to get them.
 
 ### AppleTalk/AFP Specs
 | Topic | File |

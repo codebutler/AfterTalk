@@ -4,9 +4,9 @@
 // The free headers that come with Retro68 have none of these, and Apple's own headers may not be passed
 // on, so this file was written from the numbers and offsets in Apple's published documentation:
 // - Inside Macintosh: Networking, Chapter 3 "Name-Binding Protocol (NBP)", Assembly-Language Summary,
-//   pp. 3-46 to 3-48 (docs/specs/appletalk/NBP.txt)
+//   pp. 3-46 to 3-48
 // - Inside Macintosh: Networking, Chapter 6 "AppleTalk Transaction Protocol (ATP)", Assembly-Language
-//   Summary, pp. 6-54 to 6-58 (docs/specs/appletalk/ATP.txt)
+//   Summary, pp. 6-54 to 6-58
 //
 // Every call is started without a completion routine and runs in the background. The program looks at
 // `ioResult` in its event loop, so none of our code ever runs at interrupt time. While a call runs, its
