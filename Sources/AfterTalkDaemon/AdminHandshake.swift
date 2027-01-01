@@ -492,6 +492,9 @@ final class AdminInboundBudget: @unchecked Sendable {
     /// Room for several of the largest control frames (16 MiB).
     static let sessionLimit = 64 * 1024 * 1024
 
+    /// What a queued frame needs besides its bytes. Otherwise empty frames would cost nothing.
+    static let frameOverhead = 128
+
     private let lock = NSLock()
     private var limit: Int
     private var queued = 0
@@ -512,15 +515,15 @@ final class AdminInboundBudget: @unchecked Sendable {
     /// Counts a frame that is about to be queued. Returns `false` when it exceeds the limit.
     func admit(_ byteCount: Int) -> Bool {
         lock.withLock {
-            guard queued + byteCount <= limit else { return false }
-            queued += byteCount
+            guard queued + byteCount + Self.frameOverhead <= limit else { return false }
+            queued += byteCount + Self.frameOverhead
             return true
         }
     }
 
     /// Releases a frame that the session has read.
     func release(_ byteCount: Int) {
-        lock.withLock { queued = max(0, queued - byteCount) }
+        lock.withLock { queued = max(0, queued - byteCount - Self.frameOverhead) }
     }
 
     /// Counts bytes as they arrive, before anything puts them together to frames. Returns `false`

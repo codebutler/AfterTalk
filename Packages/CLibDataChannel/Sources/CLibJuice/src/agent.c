@@ -103,6 +103,7 @@ juice_agent_t *agent_create(const juice_config_t *config) {
 	agent->config.bind_address = alloc_string_copy(config->bind_address, &alloc_failed);
 	agent->config.local_port_range_begin = config->local_port_range_begin;
 	agent->config.local_port_range_end = config->local_port_range_end;
+	agent->config.relay_only = config->relay_only;
 	agent->config.cb_state_changed = config->cb_state_changed;
 	agent->config.cb_candidate = config->cb_candidate;
 	agent->config.cb_gathering_done = config->cb_gathering_done;
@@ -1360,6 +1361,13 @@ int agent_verify_credentials(juice_agent_t *agent, const agent_stun_entry_t *ent
 
 int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_message_t *msg,
                         const addr_record_t *src, const addr_record_t *relayed) {
+	if (agent->config.relay_only && !relayed && msg->msg_method == STUN_METHOD_BINDING &&
+	    msg->has_integrity) {
+		// AfterTalk: an answer would show the peer this computer's address.
+		JLOG_DEBUG("Ignoring a STUN message that did not come through a relay");
+		return 0;
+	}
+
 	if (msg->msg_method == STUN_METHOD_BINDING && msg->has_integrity) {
 		JLOG_VERBOSE("STUN message is from the remote peer");
 		// Verify the message now
@@ -2525,7 +2533,8 @@ int agent_add_candidate_pair(juice_agent_t *agent, ice_candidate_t *local, // lo
 int agent_add_candidate_pairs_for_remote(juice_agent_t *agent, ice_candidate_t *remote) {
 	// Here is the trick: local non-relayed candidates are undifferentiated for sending.
 	// Therefore, we don't need to match remote candidates with local ones.
-	if (agent_add_candidate_pair(agent, NULL, remote))
+	// AfterTalk: with relay_only, nothing may be sent to the peer directly.
+	if (!agent->config.relay_only && agent_add_candidate_pair(agent, NULL, remote))
 		return -1;
 
 	// However, we need still to differenciate local relayed candidates

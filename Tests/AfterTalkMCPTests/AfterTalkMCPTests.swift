@@ -159,10 +159,19 @@ struct AfterTalkMCPTests {
             )
             #expect("\(answer.content)".contains("connects to other computers") != isLocal, "\(answer.content)")
         }
+        // Packets that others sent are for administrators, like the daemon's Packet Monitor.
+        for name in ["talk_sniff", "talk_packets"] {
+            let answer = try await client.callTool(name: name, arguments: [:])
+            #expect(answer.isError == true && "\(answer.content)".contains("shows network traffic"), "\(name): \(answer.content)")
+        }
+        for uri in ["aftertalk://packets", "aftertalk://packets/1"] {
+            await #expect(throws: (any Error).self) { _ = try await client.readResource(uri: uri) }
+        }
+        #expect(try await client.listResources().resources.contains { $0.uri == "aftertalk://packets" } == false)
         // The Lobby is off here, which is another error.
         let lobby = try await client.callTool(name: "p2p_lobby_messages", arguments: [:])
         #expect(!"\(lobby.content)".contains("connects to other computers"), "\(lobby.content)")
-        for name in ["service_list", "talk_packets", "talk_list_interfaces"] {
+        for name in ["service_list", "talk_list_interfaces"] {
             #expect(try await client.callTool(name: name, arguments: [:]).isError != true, "\(name)")
         }
 

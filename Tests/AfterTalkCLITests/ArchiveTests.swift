@@ -88,6 +88,16 @@ struct ArchiveTests {
         #expect(result.exitCode == 0, "\(result)")
         #expect(try Data(contentsOf: computer.home.appendingPathComponent("Maze")) == game.dataFork)
 
+        // Without an output path the disk image chooses the name, which must not replace anything.
+        let own = computer.home.appendingPathComponent("Maze 1-2")
+        try Data("mine".utf8).write(to: own)
+        let kept = try await computer.aft(["mac", "diskimage", "extract", "game.img", path])
+        #expect(kept.exitCode == 0, "\(kept)")
+        #expect(try Data(contentsOf: own) == Data("mine".utf8))
+        let copies = try FileManager.default.contentsOfDirectory(atPath: computer.home.path)
+            .filter { $0.hasPrefix("Maze 1-2") && !$0.hasPrefix("._") }
+        #expect(copies.count == 2, "\(copies)")
+
         let missing = try await computer.aft(["mac", "diskimage", "extract", "game.img", "Games/Chess"])
         #expect(missing.exitCode != 0)
         #expect(missing.errorOutput.contains("'Chess' was not found"), "\(missing)")
