@@ -136,7 +136,7 @@ People you have written with stay in the list for seven days, marked “away” 
 
 You can only write to people who use AfterTalk. Those on vintage Macs see just the room.
 
-To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and link requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
+To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. People who wrote in the Lobby stay in the list for a day after they leave, so you can still block them. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and link requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
 
 ### Vintage Macs in the Lobby
 

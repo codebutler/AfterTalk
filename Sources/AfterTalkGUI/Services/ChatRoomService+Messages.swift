@@ -113,6 +113,11 @@ extension ChatRoomService {
             .sorted { ($0.node.lowercased(), $0.name) < ($1.node.lowercased(), $1.name) }
     }
 
+    /// Who of the others wrote in the last day, at most 50.
+    func recent(_ writers: [LobbyWriter]) -> [LobbyWriter] {
+        Array(writers.filter { -$0.date.timeIntervalSinceNow < 86_400 && !isBlocked($0.id) }.prefix(50))
+    }
+
     /// Whether the user wrote to someone.
     private func hasAnswered(_ address: LobbyAddress) -> Bool {
         messages.contains { $0.isOwn && $0.correspondent == address }

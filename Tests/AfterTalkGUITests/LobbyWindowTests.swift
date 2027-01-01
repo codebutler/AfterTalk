@@ -241,6 +241,19 @@ struct LobbyWindowTests {
         let later = ChatPersonRow.tree([alan], known: known)
         #expect(later.map(\.name) == ["Basement", "Alan", "Studio, away", "Radia"])
         #expect(later[3].correspondent == known[1] && later[3].computer?.isHere == false)
+
+        // Who wrote and left is there once, and can be blocked.
+        func writer(_ id: UInt8, _ name: String, _ person: LobbyPerson) -> LobbyWriter {
+            LobbyWriter(id: Data([id]), name: name, person: person, date: Date())
+        }
+        let written = ChatPersonRow.tree([alan], known: known, writers: [
+            writer(1, "Basement", .init(name: "Alan")), writer(3, "Studio", .init(name: "Radia")),
+            writer(4, "Den", .init(name: "Ben")), writer(5, "Attic", .init(name: "Joan", computer: "Quadra 650")),
+        ])
+        #expect(written.map(\.name).suffix(4) == ["Den, away", "Ben", "Attic, away", "Joan, Quadra 650"])
+        #expect(written.count == 8)
+        #expect(written.suffix(4).map { $0.computer?.name } == ["Den", "Den", "Attic", "Attic"])
+        #expect(written.suffix(4).map { $0.correspondent?.name } == ["Ben", "Ben", nil, nil])
     }
 
     @Test("The Chooser lists the Lobby first, unless it is turned off")

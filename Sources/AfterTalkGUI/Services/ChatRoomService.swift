@@ -322,12 +322,14 @@ final class ChatRoomService {
                             try await room.enter(as: nickname)
                             try run.checkWanted()
                         }
-                        let (now, nodes) = (await room.snapshot, await room.lobby.nodes)
+                        let (now, nodes, writers) = (await room.snapshot, await room.lobby.nodes, await room.lobby.writers)
                         try run.checkWanted()
                         if let now {
                             window.chat = room
                             window.phase = .joined
-                            window.show(now.lines, people: ChatPersonRow.tree(nodes, known: knownCorrespondents))
+                            window.show(now.lines, people: ChatPersonRow.tree(
+                                nodes, known: knownCorrespondents, writers: recent(writers)
+                            ))
                         }
                     } else {
                         try run.checkWanted()

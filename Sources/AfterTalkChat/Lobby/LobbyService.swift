@@ -53,6 +53,8 @@ public actor LobbyService {
     /// The answer of ``nodes``, until something changes.
     private var knownNodes: [LobbyNode]?
 
+    private var lastWriters: [Data: LobbyWriter] = [:]
+
     private var links: [UUID: AsyncStream<LobbyMessage>.Continuation] = [:]
     /// Links on which something could not be sent, so that the exchange has to start again.
     private var failedLinks: Set<UUID> = []
@@ -92,6 +94,7 @@ public actor LobbyService {
         for link in links.keys { mesh.open(link, now: Date()) }
         savedVersion = mesh.historyVersion
         self.mesh = mesh
+        for record in mesh.records { LobbyLine(record, own: keys.author).map(noteWriter) }
         announcePeople()
         send()
         clock = Task { [weak self] in
@@ -114,6 +117,7 @@ public actor LobbyService {
         for link in links.values { link.yield(.leave) }
         let unsaved = mesh.flatMap { $0.historyVersion == savedVersion ? nil : $0 }
         mesh = nil
+        lastWriters = [:]
         tell(.people)
         if let unsaved { _ = await write(unsaved) }
     }
@@ -301,6 +305,23 @@ public actor LobbyService {
         mesh?.records.compactMap { blocked.contains($0.stamp.run.author) ? nil : LobbyLine($0, own: keys.author) } ?? []
     }
 
+    /// Who wrote at the other nodes in the last week, newest first. A node need not say that anybody is there
+    /// to write, so this is how the user finds it to block it.
+    public var writers: [LobbyWriter] {
+        let now = Date()
+        return lastWriters.values.filter { now.timeIntervalSince($0.date) <= LobbyMail.retention }.sorted { $0.date > $1.date }
+    }
+
+    private func noteWriter(_ line: LobbyLine) {
+        let id = line.id.run.author
+        guard !line.isOwn, line.date >= lastWriters[id]?.date ?? .distantPast else { return }
+        lastWriters[id] = LobbyWriter(id: id, name: line.node, person: line.person, date: line.date)
+        // The Lobby has no more lines than that.
+        if lastWriters.count > 2 * limits.lines {
+            lastWriters = Dictionary(uniqueKeysWithValues: writers.prefix(limits.lines).map { ($0.id, $0) })
+        }
+    }
+
     /// What is here that only this node can read, also from blocked nodes: ``LobbyMail`` keeps it from the user.
     public var sealed: [LobbySealed] { mesh?.records.compactMap(opened) ?? [] }
 
@@ -370,6 +391,7 @@ public actor LobbyService {
     private func take(_ news: LobbyMesh<UUID>.News) {
         for record in news.lines {
             if let line = LobbyLine(record, own: keys.author) {
+                noteWriter(line)
                 if !blocked.contains(record.stamp.run.author) { tell(.line(line)) }
             } else if let sealed = opened(record) {
                 tell(.sealed(sealed))

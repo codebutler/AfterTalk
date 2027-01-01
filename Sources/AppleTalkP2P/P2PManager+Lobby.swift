@@ -70,6 +70,8 @@ extension P2PManager {
         await lobby.setNodeName(config.displayName)
         guard config.lobbyEnabled else { return await lobby.stop() }
         await lobbyMail.load()
+        // It can have been turned off while the file was read.
+        guard isRunning, config.lobbyEnabled else { return }
         await lobby.start()
         await takeWaitingFromLobby()
     }
@@ -112,10 +114,13 @@ extension P2PManager {
         return node.name
     }
 
-    /// Someone in the Lobby, or with whom the user has a conversation: what is sent waits for who is away.
+    /// Someone in the Lobby, who wrote there, or with whom the user has a conversation: what is sent waits for who is away.
     private func lobbyNode(named name: String) async throws -> LobbyNode {
         let present = await lobby.nodes, ids = Set(present.map(\.id))
-        let others = present.filter { !$0.isSelf } + (await lobbyMail.correspondents.filter { !ids.contains($0.id) })
+        var others = present.filter { !$0.isSelf } + (await lobbyMail.correspondents.filter { !ids.contains($0.id) })
+        let found = Set(others.map(\.id)).union(ids)
+        others += await lobby.writers.filter { !found.contains($0.id) }
+            .map { LobbyNode(id: $0.id, name: $0.name, isSelf: false, people: [$0.person]) }
         guard let node = try Self.only(name, in: others, id: \.id, name: \.name) else { throw LobbyAddressError.notFound(name) }
         return node
     }
@@ -161,9 +166,27 @@ extension P2PManager {
             await lobbyMail.setBlocked(false, block.node, name: block.name)
             return block.name
         }
-        let node = try await lobbyNode(named: name)
-        await lobbyMail.setBlocked(isBlocked, node.id, name: node.name)
-        return node.name
+        do {
+            let node = try await lobbyNode(named: name)
+            await lobbyMail.setBlocked(isBlocked, node.id, name: node.name)
+            return node.name
+        } catch LobbyAddressError.notFound where isBlocked {
+            // A whole Lobby ID is enough, whoever it is.
+            guard let id = Data(p2pHexString: name), id.count == identity.lobbyKeys.author.count,
+                  id != identity.lobbyKeys.author else { throw LobbyAddressError.notFound(name) }
+            let title = "Computer \(id.p2pHexString.prefix(8))"
+            await lobbyMail.setBlocked(true, id, name: title)
+            return title
+        }
+    }
+
+    /// The Lobby IDs of the computers that have or had this name, or this Lobby ID.
+    public func lobbyIDs(named name: String) async -> Set<Data> {
+        let known = await lobby.nodes.map { ($0.id, $0.name) } + lobby.writers.map { ($0.id, $0.name) }
+            + lobbyMail.messages.map { ($0.correspondent.node, $0.node) }
+        return Set(known.filter { id, node in
+            id.p2pHexString == name.lowercased() || node.caseInsensitiveCompare(name) == .orderedSame
+        }.map(\.0))
     }
 
     /// Whether a trusted peer has this Lobby ID. Only peers tell each other.

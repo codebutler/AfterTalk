@@ -264,7 +264,9 @@ public actor LobbyMail {
             // Some of it may still be on its way here.
             saved.hidden.formUnion(await lobby.sealed.filter { $0.author == node }.map(\.id))
         }
-        saved.set(Block(node: node, name: name, isActive: isBlocked, date: Date()))
+        // After the last change, also if the clock was ahead then.
+        let last = saved.blocks.first { $0.node == node }?.date.addingTimeInterval(0.001) ?? .distantPast
+        saved.set(Block(node: node, name: name, isActive: isBlocked, date: max(Date(), last)))
         await lobby.setBlocked(blockedNodes)
         tell(.blocked)
         await save()

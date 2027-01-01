@@ -65,6 +65,20 @@ public struct LobbyLine: Sendable, Hashable, Identifiable {
     }
 }
 
+/// Who wrote in the Lobby last at another node, whether they are still there or not.
+public struct LobbyWriter: Sendable, Equatable, Identifiable {
+    /// The Lobby ID of the node.
+    public let id: Data
+    /// The name of the node.
+    public let name: String
+    public let person: LobbyPerson
+    public let date: Date
+
+    public init(id: Data, name: String, person: LobbyPerson, date: Date) {
+        (self.id, self.name, self.person, self.date) = (id, name, person, date)
+    }
+}
+
 /// The body of a line, as JSON.
 struct LobbyTextContent: Codable {
     /// `say` or `do`.

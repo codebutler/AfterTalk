@@ -86,8 +86,10 @@ public enum ChatRoomActions {
             switch name {
             case "list_messages" where params["private"]?.boolValue == true:
                 let limit = try DaemonServiceConfigParser.integer(params["limit"], "limit", default: 100, in: 1...500)
-                let messages = await manager.lobbyMail.messages.filter { message in
-                    message.guest == nil && (computer == nil || [message.node, message.correspondent.node.p2pHexString].contains(computer))
+                var ids: Set<Data>?
+                if let computer { ids = await manager.lobbyIDs(named: computer) }
+                let messages = await manager.lobbyMail.messages.filter { [ids] message in
+                    message.guest == nil && ids?.contains(message.correspondent.node) ?? true
                 }
                 return ["messages": .array(messages.suffix(limit).map(DaemonServiceSnapshots.encodeLobbyMessage))]
             case "send_message" where computer != nil:

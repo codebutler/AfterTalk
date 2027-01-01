@@ -361,6 +361,66 @@ struct P2PLobbyTests {
         #expect(await eventually { await mail.correspondents.map(\.id) == [Data([2])] })
     }
 
+    @Test("Who wrote and left can be blocked, and any computer by its whole Lobby ID")
+    func blockingWriters() async throws {
+        let (nodes, ids) = try await strangers()
+        try await nodes[0].lobby.post("Buy this", as: person)
+        #expect(await eventually { await nodes[2].lobby.lines.count == 1 })
+        await nodes[0].lobby.setPeople([])
+        #expect(await eventually { await nodes[2].lobby.nodes.count == 2 })
+        #expect(await nodes[2].lobby.writers.map(\.name) == ["Anna"])
+        try await nodes[2].sendLobbyMessage("No, thank you", toNodeNamed: "anna", as: "Cleo")
+        #expect(await eventually { await nodes[0].lobbyMail.messages.count == 1 })
+        #expect(await nodes[2].lobbyIDs(named: "ANNA") == [ids[0].lobbyKeys.author])
+        #expect(try await nodes[2].setLobbyBlocked(true, nodeNamed: "anna") == "Anna")
+        #expect(await nodes[2].lobby.lines.isEmpty)
+        try await nodes[0].lobby.post("Buy that", as: person)
+        #expect(await eventually { await nodes[1].lobby.lines.count == 2 })
+        let last = try #require(await nodes[1].lobby.lines.last?.date)
+        #expect(await eventually { await nodes[2].lobby.writers.first?.date == last })
+        #expect(await nodes[2].lobby.lines.isEmpty)
+        #expect(try await nodes[2].setLobbyBlocked(false, nodeNamed: ids[0].lobbyKeys.author.p2pHexString) == "Anna")
+        #expect(await nodes[2].lobby.lines.count == 2)
+
+        let unknown = try NodeIdentity().lobbyKeys.author
+        let name = try await nodes[2].setLobbyBlocked(true, nodeNamed: unknown.p2pHexString)
+        #expect(name == "Computer \(unknown.p2pHexString.prefix(8))")
+        #expect(await nodes[2].lobbyMail.isBlocked(unknown))
+        for name in [String(unknown.p2pHexString.dropLast(2)), ids[2].lobbyKeys.author.p2pHexString, "Dora"] {
+            await #expect(throws: LobbyAddressError.notFound(name)) { try await nodes[2].setLobbyBlocked(true, nodeNamed: name) }
+        }
+        for node in nodes { await node.stop() }
+    }
+
+    @Test("The last block or unblock counts, also after the clock was set back")
+    func blockingWithWrongClock() async throws {
+        let block = LobbyMail.Block(node: Data([1]), name: "Noisy", isActive: true, date: Date() + 3_600)
+        let file = try JSONEncoder().encode(LobbyMail.Saved(blocks: [block]))
+        let mail = LobbyMail(
+            LobbyService(keys: try NodeIdentity().lobbyKeys, nodeName: "Anna"),
+            storage: LobbyStorage(load: { file }, replace: { _ = try $0(file) })
+        )
+        await mail.load()
+        await mail.setBlocked(false, block.node, name: "Noisy")
+        #expect(await !mail.isBlocked(block.node))
+        await mail.setBlocked(true, block.node, name: "Noisy")
+        #expect(await mail.isBlocked(block.node))
+    }
+
+    @Test("The Lobby stays off when it is turned off while it starts")
+    func turnedOffWhileStarting() async throws {
+        let (peers, id) = (Peers(), try NodeIdentity())
+        for _ in 0..<50 {
+            let node = peers.node("Anna", trusting: [], as: id)
+            await node.start()
+            await node.updateConfig { $0.lobbyEnabled = false }
+            async let on: Void = node.updateConfig { $0.lobbyEnabled = true }
+            async let off: Void = node.stop()
+            _ = await (on, off)
+            #expect(await !node.lobby.isOn)
+        }
+    }
+
     @Test("Two blocked computers with one name are told apart by their IDs")
     func ambiguousBlock() async throws {
         let (nodes, _) = try await strangers()
