@@ -32,6 +32,14 @@ public struct P2PNodeConfig: Equatable, Sendable {
     /// Whether people in the Lobby who are no trusted peers may write to this computer alone.
     public var lobbyMessagesFromAnyone: Bool
 
+    /// The visibility that strangers get. Under `.codesAndInvitesOnly` it is `.unlisted`: a Directory
+    /// card carries the peer ID, which is all that a peer code holds, so anyone who saw the card could
+    /// ask as if they had the code. Without a card nobody can visit as a Public Guest either
+    /// (`docs/P2P_PROTOCOL.md` §2.4).
+    public var effectiveVisibility: PeerVisibility {
+        privacyPolicy == .codesAndInvitesOnly ? .unlisted : visibility
+    }
+
     public init(
         displayName: String = ComputerName.system,
         zoneName: String = "AfterTalk",
