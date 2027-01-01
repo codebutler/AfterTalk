@@ -207,15 +207,16 @@ enum P2PNetworkOwnership {
     static let maxZoneNameBytes = 128
 
     /// Drops advertisements naming network 0 (which means "this network" and is never a
-    /// routable number, *Inside AppleTalk, 2nd Ed.*, Ch. 4) and everything beyond the
-    /// per-peer limits, also zone names. Keep only the result: a peer can send any amount.
+    /// routable number, *Inside AppleTalk, 2nd Ed.*, Ch. 4) or the startup range `0xFF00` to
+    /// `0xFFFE` (p. 4-6), which no cable may have, and everything beyond the per-peer limits, also
+    /// zone names. Keep only the result: a peer can send any amount.
     static func usableAdvertisements(_ adverts: [P2PRouteAdvertisement]) -> [P2PRouteAdvertisement] {
         var total = 0
         var zonesLeft = maxZonesPerPeer
         var kept: [P2PRouteAdvertisement] = []
         for adv in adverts {
             let range = AppleTalkNetworkRange(start: adv.networkStart, end: adv.networkEnd)
-            guard range.start != 0, range.end != 0xFFFF, kept.count < maxRangesPerPeer else { continue }
+            guard range.start != 0, range.end <= 0xFEFF, kept.count < maxRangesPerPeer else { continue }
             let width = Int(range.end - range.start) + 1
             guard total + width <= maxNetworksPerPeer else { continue }
             total += width

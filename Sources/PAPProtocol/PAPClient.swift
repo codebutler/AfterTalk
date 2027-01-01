@@ -19,6 +19,8 @@ public enum PAPError: Error, Sendable, Equatable, CustomStringConvertible {
     case connectionClosed
     case connectionTimedOut
     case printerBusy(status: String)
+    /// The printer's interpreter gave up on the job, with what it said about the reason.
+    case jobFailed(message: String)
     case openTimedOut
     case statusTimedOut
     case writeExceedsFlowQuantum(size: Int, maxAllowed: Int)
@@ -37,7 +39,9 @@ public enum PAPError: Error, Sendable, Equatable, CustomStringConvertible {
         case .connectionTimedOut:
             return "PAP connection timed out (no response from peer)."
         case .printerBusy(let status):
-            return status.isEmpty ? "Printer is busy." : "Printer is busy (\(status))."
+            return ["", "Busy"].contains(status) ? "Printer is busy." : "Printer is busy (\(status))."
+        case .jobFailed(let message):
+            return "The printer could not print the job: \(message)"
         case .openTimedOut:
             return "Printer did not respond to OpenConn."
         case .statusTimedOut:
@@ -1034,12 +1038,17 @@ public actor PAPClient {
     private enum JobStep {
         /// The printer has the whole job.
         case sent
-        /// The printer ended its side, or took too long to.
-        case ended
+        /// The connection closed before the printer had the whole job.
+        case cutOff
+        /// The printer ended its side, or took too long to. With the error that stopped the job, if it reported one.
+        case ended(error: String?)
     }
 
     /// Send a complete PostScript print job over PAP.
     /// If `sls` is provided and no connection is open, opens a connection and closes it upon completion.
+    ///
+    /// Throws ``PAPError/jobFailed(message:)`` if the printer reports an error in the job (``PrinterMessages``).
+    /// Conditions that the user can end, such as an empty paper tray, go to `statusHandler`.
     ///
     /// - Parameter endOfJobWait: How long the printer may take to end its side of the connection (EOF) once it has
     ///   the whole job. `nil` waits for as long as the connection lives, because a LaserWriter reports errors of
@@ -1063,42 +1072,55 @@ public actor PAPClient {
         do {
             try await withThrowingTaskGroup(of: JobStep.self) { group in
                 group.addTask {
-                    try await conn.writeAll(data, eof: true, progress: progress)
-                    if endOfJobWait != nil {
-                        // Until then, a printer that lost a packet still needs this connection.
-                        try await conn.waitForReceipt()
+                    do {
+                        try await conn.writeAll(data, eof: true, progress: progress)
+                        if endOfJobWait != nil {
+                            // Until then, a printer that lost a packet still needs this connection.
+                            try await conn.waitForReceipt()
+                        }
+                        return .sent
+                    } catch PAPError.connectionClosed {
+                        // The printer may have said why.
+                        return .cutOff
                     }
-                    return .sent
                 }
                 group.addTask {
-                    // Drain any printer status messages until server sends EOF
+                    // Read what the printer says until it sends EOF.
+                    var messages = PrinterMessages()
                     while true {
                         do {
                             let res = try await conn.read()
-                            if res.eof { return .ended }
+                            for condition in messages.append(res.data, isLast: res.eof) { statusHandler?(condition) }
+                            if res.eof { return .ended(error: messages.error) }
                         } catch PAPError.connectionClosed {
-                            return .ended
+                            for condition in messages.append(Data(), isLast: true) { statusHandler?(condition) }
+                            return .ended(error: messages.error)
                         }
                     }
                 }
                 var isSent = false
                 var isEnded = false
-                while !(isSent && isEnded), let step = try await group.next() {
+                var isCutOff = false
+                while !((isSent || isCutOff) && isEnded), let step = try await group.next() {
                     switch step {
                     case .sent:
                         isSent = true
                         if let endOfJobWait {
                             group.addTask {
                                 try await Task.sleep(for: endOfJobWait)
-                                return .ended
+                                return .ended(error: nil)
                             }
                         }
-                    case .ended:
+                    case .cutOff:
+                        isCutOff = true
+                    case .ended(let error):
+                        if let error { throw PAPError.jobFailed(message: error) }
                         isEnded = true
                     }
                 }
                 // Stops the wait, or the read that the printer never answered.
                 group.cancelAll()
+                if isCutOff { throw PAPError.connectionClosed }
             }
             if openedHere {
                 await close()

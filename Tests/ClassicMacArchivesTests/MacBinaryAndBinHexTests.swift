@@ -18,16 +18,31 @@ struct MacBinaryAndBinHexTests {
         #expect(ClassicMacCRC.ibm(check) == 0xBB3D)
         #expect(ClassicMacCRC.crc32(check) == 0xCBF4_3926)
 
-        // Mac epoch: Jan 1, 1970 00:00:00 UTC == 2_082_844_800 seconds since 1904-01-01
-        let unixEpoch = ClassicMacDate.date(fromMacTimestamp: 2_082_844_800)
+        // Mac epoch: Jan 1, 1970 00:00:00 == 2_082_844_800 seconds since 1904-01-01, on the Mac's own clock
+        let unixEpoch = ClassicMacDate.date(fromMacTimestamp: 2_082_844_800, in: .gmt)
         #expect(unixEpoch?.timeIntervalSince1970 == 0)
-        #expect(ClassicMacDate.macTimestamp(from: Date(timeIntervalSince1970: 0)) == 2_082_844_800)
+        #expect(ClassicMacDate.macTimestamp(from: Date(timeIntervalSince1970: 0), in: .gmt) == 2_082_844_800)
         #expect(ClassicMacDate.date(fromMacTimestamp: 0) == nil)
 
         // Disk Copy 4.2 checksum on known words
         let dcData = Data([0x00, 0x02, 0x00, 0x04])
         // word 0 = 2 -> ror1 = 1; word 1 = 1+4=5 -> ror1 = 0x80000002
         #expect(ClassicMacCRC.diskCopy42Checksum(dcData) == 0x8000_0002)
+    }
+
+    @Test("Dates in archives are local time")
+    func localDates() throws {
+        let newYork = try #require(TimeZone(identifier: "America/New_York"))
+        let noonInJuly = Date(timeIntervalSince1970: 1_784_131_200) // 2026-07-15 12:00 in New York
+        // 2026-07-15 12:00 on the Mac's clock.
+        let onTheMac: UInt32 = 1_784_116_800 + 2_082_844_800
+        #expect(ClassicMacDate.date(fromMacTimestamp: onTheMac, in: newYork) == noonInJuly)
+        #expect(ClassicMacDate.macTimestamp(from: noonInJuly, in: newYork) == onTheMac)
+
+        // The same for the MS-DOS dates of a ZIP archive: hour 12, year 1980 + 46, month 7, day 15.
+        let dos = MacZipArchive.dosTimeDate(from: noonInJuly, in: newYork)
+        #expect(dos.time == 12 << 11 && dos.date == (46 << 9) | (7 << 5) | 15)
+        #expect(MacZipArchive.dateFromDOSTime(time: dos.time, date: dos.date, in: newYork) == noonInJuly)
     }
 
     // MARK: - MacBinary I/II/III

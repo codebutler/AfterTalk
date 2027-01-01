@@ -197,7 +197,7 @@ struct P2PResourceLimitTests {
         for wire in [ip, packet(DDPConstants.protocolATP, to: 72), packet(DDPConstants.protocolATP, to: 200)] {
             try await far.sendDDP(wire)
         }
-        let first = try await service.receiveDDP(timeoutMilliseconds: 5000)
+        let first = try await service.readDDP()
         #expect(first?.destination.socket == 200)
         await service.close()
     }

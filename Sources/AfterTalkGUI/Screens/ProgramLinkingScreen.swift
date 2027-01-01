@@ -60,11 +60,36 @@ struct ProgramLinkingScreen: Screen {
                 }
             }
 
+            renderConfirmModal()
+
             // Bottom Classic Mac status placard
             Spacing()
             Separator()
             Spacing()
             renderStatusFooter()
+        }
+    }
+
+    @UIBuilder private func renderConfirmModal() -> Void {
+        AlertModal(name: "Confirm Action###ppc_confirm_modal", trigger: ppc.$showConfirmModal) { [self] in
+            let action = ppc.actionToConfirm
+            let isTrash = action == .emptyTrash
+            let title = switch action {
+            case .shutDown: "Shut Down"
+            case .sleep: "Sleep"
+            case .emptyTrash: "Empty Trash"
+            default: "Restart"
+            }
+            return Alert(
+                icon: .caution,
+                message: isTrash ? "Empty the Trash on \"\(ppc.targetName)\"?" : "\(title) \"\(ppc.targetName)\"?",
+                detail: isTrash ? "The items in the Trash will be deleted permanently."
+                    : "Unsaved work on the remote Classic Mac may be lost.",
+                action: Alert.Action(title: title) { [self] in
+                    ppc.runAction(action) { appState.shouldUseHelper(forInterface: $0) }
+                },
+                dismiss: {}
+            )
         }
     }
 
@@ -350,19 +375,19 @@ struct ProgramLinkingScreen: Screen {
         PlatinumGroupBox("Finder System Actions", width: 0) { [self] in
             BeginDisabled(!canTargetHost || busy) { [self] in
                 Button("Restart") { [self] in
-                    ppc.runAction(.restart) { appState.shouldUseHelper(forInterface: $0) }
+                    ppc.confirmAction(.restart)
                 }
                 SameLine(spacing: 8)
                 Button("Shut Down") { [self] in
-                    ppc.runAction(.shutDown) { appState.shouldUseHelper(forInterface: $0) }
+                    ppc.confirmAction(.shutDown)
                 }
                 SameLine(spacing: 8)
                 Button("Sleep") { [self] in
-                    ppc.runAction(.sleep) { appState.shouldUseHelper(forInterface: $0) }
+                    ppc.confirmAction(.sleep)
                 }
                 SameLine(spacing: 8)
                 Button("Empty Trash") { [self] in
-                    ppc.runAction(.emptyTrash) { appState.shouldUseHelper(forInterface: $0) }
+                    ppc.confirmAction(.emptyTrash)
                 }
             }
         }

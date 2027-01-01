@@ -51,10 +51,10 @@ public enum ChunkedFileTransfer {
     ///
     /// - Parameters:
     ///   - configURL: Location of `daemon.json`, whose sibling files are protected.
-    ///   - identityURL: Location of the identity file, if it is not beside `daemon.json`.
+    ///   - keyFiles: The identity file and other keys, where they are not beside `daemon.json`.
     /// - Returns: The path with every symbolic link resolved.
     public static func validatePath(
-        _ rawPath: String, config: DaemonConfig, configURL: URL? = nil, identityURL: URL? = nil
+        _ rawPath: String, config: DaemonConfig, configURL: URL? = nil, keyFiles: [URL] = []
     ) throws -> URL {
         let expanded = DaemonConfigStore.expandPath(rawPath)
         guard !expanded.isEmpty else {
@@ -75,7 +75,7 @@ public enum ChunkedFileTransfer {
         guard isAllowed else {
             throw DaemonError.unauthorized("Transfer path '\(resolved.path)' is outside the daemon's allowed browse roots.")
         }
-        let privatePaths = DaemonPrivateFiles.paths(config: config, configURL: configURL, identityURL: identityURL)
+        let privatePaths = DaemonPrivateFiles.paths(config: config, configURL: configURL, keyFiles: keyFiles)
         guard !privatePaths.contains(where: { DaemonPrivateFiles.isPath(resolved.path, in: $0) }) else {
             throw DaemonError.unauthorized("Transfer path '\(resolved.path)' belongs to the daemon's own configuration and keys.")
         }
@@ -91,7 +91,7 @@ public enum ChunkedFileTransfer {
         _ rawPath: String,
         config: DaemonConfig,
         configURL: URL? = nil,
-        identityURL: URL? = nil,
+        keyFiles: [URL] = [],
         role: AdminRole
     ) throws -> URL {
         guard role == .admin || RemoteHostPathBrowser.hasConfiguredRoots(config) else {
@@ -99,7 +99,7 @@ public enum ChunkedFileTransfer {
                 "File downloads require the 'admin' role unless 'allowed_browse_roots' is set in the daemon configuration."
             )
         }
-        return try validatePath(rawPath, config: config, configURL: configURL, identityURL: identityURL)
+        return try validatePath(rawPath, config: config, configURL: configURL, keyFiles: keyFiles)
     }
 
     // MARK: - Daemon-Side Channel Handlers

@@ -392,22 +392,31 @@ public enum Mac68KDisassembler {
     /// Detects a Classic Mac MPW/CodeWarrior MacsBug inline symbol immediately following `RTS`/`RTD`/`JMP (A0)`.
     ///
     /// Convention: first byte `b0` has bit 7 set (`0x80..0xFF`).
-    /// - If `b0 == 0x80`: next byte is the exact symbol length (`1..63`), followed by ASCII bytes + optional pad byte.
+    /// - If `b0` is `0x81...0x9F`: its low 5 bits are the symbol length (`1...31`), followed by ASCII bytes + optional
+    ///   pad byte. This is what compilers write for names of up to 31 characters.
+    /// - If `b0 == 0x80`: next byte is the symbol length, for longer names. The rest is the same.
     /// - If `(b0 & 0x7F)` is printable ASCII (`0x20..0x7E`): fixed 8-byte symbol where the first byte has bit 7 set.
     private static func tryReadMacsBugSymbol(_ data: Data, at offset: Int) -> MacsBugSymbol? {
         guard let b0 = data.byte(at: offset), (b0 & 0x80) != 0 else { return nil }
-        if b0 == 0x80 {
-            guard let lenByte = data.byte(at: offset + 1), lenByte >= 1, lenByte <= 63 else { return nil }
-            let len = Int(lenByte)
-            guard offset + 2 + len <= data.count else { return nil }
+        if b0 < 0xA0 {
+            let len: Int
+            let textOffset: Int
+            if b0 == 0x80 {
+                len = Int(data.byte(at: offset + 1) ?? 0)
+                textOffset = 2
+            } else {
+                len = Int(b0 & 0x1F)
+                textOffset = 1
+            }
+            guard len >= 1, offset + textOffset + len <= data.count else { return nil }
             var chars: [UInt8] = []
             for i in 0..<len {
-                let c = data.byte(at: offset + 2 + i) ?? 0
+                let c = data.byte(at: offset + textOffset + i) ?? 0
                 guard c >= 0x20 && c < 0x7F else { return nil }
                 chars.append(c)
             }
             // MacsBug symbol + trailing 2-byte constant-pool size word, word-aligned.
-            var total = 2 + len
+            var total = textOffset + len
             if total % 2 != 0 { total += 1 }
             if offset + total + 2 <= data.count && data.readUInt16(at: offset + total) == 0 {
                 total += 2

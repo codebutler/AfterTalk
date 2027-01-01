@@ -107,6 +107,12 @@ private struct OpenForkEntry {
     var forkRef: UInt16
     var writable: Bool
     var generation: UInt64
+    /// The fork from before the file was also opened for writing. A read may still use it, so it
+    /// stays open as long as this one.
+    var readOnlyForkRef: UInt16?
+
+    /// Every fork that closing the file must close.
+    var forkRefs: [UInt16] { [forkRef] + (readOnlyForkRef.map { [$0] } ?? []) }
 }
 
 /// A write that the server acknowledged but has not been asked to put on disk yet.
@@ -603,7 +609,7 @@ extension AFPVolume: FSVolume.Operations {
             }
 
             let (forksToClose, volID) = self.withStateLock { () -> ([UInt16], UInt16) in
-                let refs = self._openForks.values.map(\.forkRef)
+                let refs = self._openForks.values.flatMap(\.forkRefs)
                 self._openForks.removeAll()
                 self._rootItem = nil
                 return (refs, self._afpVolumeID)
@@ -1018,17 +1024,17 @@ extension AFPVolume: FSVolume.Operations {
             return
         }
 
-        let forkToClose = withStateLock {
+        let forksToClose = withStateLock {
             _unflushedWrites[afpItem.nodeID] = nil
             _lostWrites[afpItem.nodeID] = nil
-            return _openForks.removeValue(forKey: afpItem.nodeID)?.forkRef
+            return _openForks.removeValue(forKey: afpItem.nodeID)?.forkRefs ?? []
         }
         itemCache.remove(nodeID: afpItem.nodeID)
 
-        if let forkRef = forkToClose {
+        if !forksToClose.isEmpty {
             let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
             Task.detached { [weak self] in
-                try? await self?.client.closeFork(forkRef)
+                for forkRef in forksToClose { try? await self?.client.closeFork(forkRef) }
                 sendableReply(nil)
             }
         } else {
@@ -1088,6 +1094,8 @@ extension AFPVolume: FSVolume.Operations {
                     }
                     return try await self.client.getFileDirParams(volumeID: volID, directoryID: dirNodeID, path: nameString)
                 }
+                // Another Mac can have deleted a file of this name.
+                await self.forgetSidecar(of: nameString, in: dirNodeID)
                 let item = self.item(for: info, volumeID: self.currentVolumeID)
                 self.bumpDirectoryVerifier(for: afpDir)
                 sendableReply(item, name, nil)
@@ -1159,6 +1167,7 @@ extension AFPVolume: FSVolume.Operations {
                     try await self.client.delete(volumeID: self.currentVolumeID, directoryID: dirNodeID, path: itemName)
                 }
                 self.itemCache.remove(nodeID: itemNodeID)
+                await self.forgetSidecar(of: itemName, in: dirNodeID)
                 self.bumpDirectoryVerifier(for: afpDir)
                 self.refreshSpaceIfStale()
                 sendableReply(nil)
@@ -1218,6 +1227,10 @@ extension AFPVolume: FSVolume.Operations {
                     )
                     self.itemCache.remove(nodeID: over.nodeID)
                 }
+
+                await self.forgetSidecar(of: itemName, in: srcDirID)
+                await self.forgetSidecar(of: newName, in: dstDirID)
+                if let over = overItemInfo { await self.forgetSidecar(of: over.name, in: dstDirID) }
 
                 // Update live AFPItem state and re-index in cache under new parent/name
                 afpItem.rename(to: newName, parentDirectoryID: dstDirID)
@@ -1388,28 +1401,25 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
                     return (ref, gen)
                 }
 
-                // If upgrading a read-only open to read-write, capture old forkRef so we close it cleanly.
                 // Only record `forkRefNum` when the reconnect generation hasn't advanced since `openFork`.
-                let (installed, oldReadOnlyFork) = self.withStateLock { () -> (Bool, UInt16?) in
-                    guard self._reconnectGeneration == openGen else { return (false, nil) }
-                    let prev = self._openForks[afpItem.nodeID]
+                let (isCurrent, unneeded) = self.withStateLock { () -> (Bool, UInt16?) in
+                    guard self._reconnectGeneration == openGen else { return (false, forkRefNum) }
+                    let earlier = self._openForks[afpItem.nodeID].flatMap { $0.generation == openGen ? $0 : nil }
+                    // Another open of this file finished first. Its fork stays if it can do all that
+                    // this one can: reads and writes that use it may be on their way.
+                    if let earlier, earlier.writable || !wantsWrite { return (true, forkRefNum) }
                     self._openForks[afpItem.nodeID] = OpenForkEntry(
                         forkRef: forkRefNum,
                         writable: wantsWrite,
-                        generation: openGen
+                        generation: openGen,
+                        readOnlyForkRef: earlier?.forkRef
                     )
-                    if let prev = prev, prev.generation == openGen, prev.forkRef != forkRefNum {
-                        return (true, prev.forkRef)
-                    }
                     return (true, nil)
                 }
-                if !installed {
-                    try? await self.client.closeFork(forkRefNum)
+                if let unneeded { try? await self.client.closeFork(unneeded) }
+                guard isCurrent else {
                     sendableReply(POSIXError(.ESTALE))
                     return
-                }
-                if let oldRef = oldReadOnlyFork {
-                    try? await self.client.closeFork(oldRef)
                 }
 
                 afpItem.openModes = afpItem.openModes.union(modes)
@@ -1436,15 +1446,16 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
             // `keepingModes` is what stays open after this call. When it is empty, no opener is
             // left, however often `openItem` was called.
             let lostWrites = takeLostWrites(nodeID: afpItem.nodeID)
-            let forkToClose = withStateLock {
-                _openForks.removeValue(forKey: afpItem.nodeID)?.forkRef
+            let closing = withStateLock {
+                _openForks.removeValue(forKey: afpItem.nodeID)
             }
 
-            if let forkRef = forkToClose {
+            if let closing {
                 let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
                 Task.detached { [weak self] in
+                    if let readOnly = closing.readOnlyForkRef { try? await self?.client.closeFork(readOnly) }
                     do {
-                        try await self?.client.closeFork(forkRef)
+                        try await self?.client.closeFork(closing.forkRef)
                         await self?.restoreDates(of: afpItem)
                         self?.refreshSpaceIfStale()
                         afpItem.openModes = []
@@ -1902,13 +1913,18 @@ extension AFPVolume: FSVolume.XattrOperations {
             throw mapErrorToPOSIX(error)
         }
         // The `._` file of this item is made from both.
-        await appleDoubleHelper.invalidateCache(
-            volumeID: currentVolumeID, directoryID: place.directoryID, filename: place.path
-        )
-        if let sidecar = itemCache.get(parentID: place.directoryID, name: "._" + place.path) {
+        await forgetSidecar(of: place.path, in: place.directoryID)
+        itemCache.update(afpItem)
+    }
+
+    /// Forgets the `._` file made for what had this name until now. The caches know it by folder and
+    /// name, so without this the next item of that name would show the old one's type, creator and
+    /// resource fork.
+    private func forgetSidecar(of name: String, in directoryID: UInt32) async {
+        await appleDoubleHelper.invalidateCache(volumeID: currentVolumeID, directoryID: directoryID, filename: name)
+        if let sidecar = itemCache.get(parentID: directoryID, name: "._" + name) {
             itemCache.remove(nodeID: sidecar.nodeID)
         }
-        itemCache.update(afpItem)
     }
 }
 

@@ -7,6 +7,7 @@ import PPCToolbox
 import SwiftImGui
 import Testing
 import TimbuktuProtocol
+import Utilities
 @testable import AfterTalkGUI
 @testable import AppleNetworkAssistant
 
@@ -105,6 +106,70 @@ struct RemoteWindowTests {
         #expect(window.statusText == "Disconnected")
         service.openRemoteScreen(for: machine, controlMode: false, useHelper: false)
         #expect(window.statusText == "Observing" && window.pictures == .starting(control: false))
+    }
+
+    @Test("A recording that reaches its limit stops, says so, and is kept until it is saved")
+    func recordingLimit() async throws {
+        let capture = RemoteScreenCaptureState()
+        defer { capture.cancelRecording() }
+        func show(_ shade: UInt8) { capture.updateFramebuffer(rgba: Data(repeating: shade, count: 8 * 8 * 4), width: 8, height: 8) }
+        show(0)
+        capture.startRecording(limits: .init(minFrameInterval: 0, maxFrames: 1))
+        show(1)
+        try await wait { capture.hasReachedLimit }
+        #expect(!capture.isRecording && capture.showLimitAlert)
+        // What comes next doesn't start again or replace the recording.
+        show(2)
+        capture.startRecording()
+        #expect(!capture.isRecording && capture.hasReachedLimit)
+    }
+
+    @Test("The applications of one Mac are not offered for another")
+    func applicationsOfAnotherMac() {
+        let service = PPCService()
+        service.transportMode = PPCTransportMode.eppcTCP.rawValue
+        service.eppcPort = "1"
+        func open(_ host: String) {
+            service.eppcHost = host
+            service.listPorts { _ in false }
+        }
+        open("127.0.0.1")
+        service.ports = [PortInfoRec(authRequired: false, port: PPCPortRec(name: "Finder"))]
+        open("127.0.0.1")
+        #expect(service.ports.count == 1)
+        open("127.0.0.2")
+        #expect(service.ports.isEmpty)
+        #expect(service.targetName == "127.0.0.2")
+    }
+
+    @Test("The details of one LaserWriter are not shown for another")
+    func detailsOfAnotherPrinter() {
+        let app = AppState()
+        app.chooserPrinters.printers = (1...2).map { node in
+            AfterTalkGUI.DiscoveredServer(
+                object: "Printer \(node)", type: "LaserWriter", zone: "*", network: 1, node: node, socket: 130,
+                interface: "no-such-interface"
+            )
+        }
+        let service = LaserWriterUtilityService()
+        let ids = service.availablePrinters(from: app).map(\.id)
+        #expect(ids.count == 2)
+        service.selectedPrinterID = ids[0]
+        service.refreshAll(appState: app)
+        service.fonts = ["Courier"]
+        service.selectedPrinterID = ids[1]
+        service.refreshAll(appState: app)
+        #expect(service.fonts.isEmpty && service.diagnostics == nil)
+    }
+
+    @Test("A chosen printer of this computer stays chosen while it is not listed")
+    func missingCUPSPrinter() async throws {
+        let service = PrintSharingService()
+        service.cupsPrinterName = "Office"
+        service.availableCUPSPrinters = ["not asked yet"]
+        service.refreshCUPSPrinters()
+        try await wait { service.availableCUPSPrinters != ["not asked yet"] }
+        #expect(service.cupsPrinterName == "Office")
     }
 
     @Test("A failed login leaves the login dialog of another Mac alone")

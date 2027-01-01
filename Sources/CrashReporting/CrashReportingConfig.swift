@@ -8,6 +8,7 @@ public import Foundation
 #if os(macOS)
 import Security
 #endif
+public import Utilities
 
 // MARK: - Errors
 
@@ -347,10 +348,15 @@ public struct UserDefaultsCrashReportingPreferencesStore: CrashReportingPreferen
     private let defaults: UserDefaults
     private let sharedDefaults: UserDefaults?
     private let enabledKey: String
+    private let optOut: OptOutMarker?
 
     /// Creates a store backed by the given `UserDefaults` suite (and optional mirrored App Group suite).
+    ///
+    /// `optOut` carries the choice to the other AfterTalk programs of this user. By default only the
+    /// program's own preferences have one.
     public init(
         defaults: UserDefaults = .standard,
+        optOut: OptOutMarker? = nil,
         sharedSuiteName: String? = UserDefaultsCrashReportingPreferencesStore.defaultSharedAppGroupSuiteName(),
         enabledKey: String = UserDefaultsCrashReportingPreferencesStore.enabledDefaultsKey
     ) {
@@ -361,10 +367,12 @@ public struct UserDefaultsCrashReportingPreferencesStore: CrashReportingPreferen
             self.sharedDefaults = nil
         }
         self.enabledKey = enabledKey
+        self.optOut = optOut ?? OptOutMarker.shared(name: OptOutMarker.crashReportsName, isStandard: defaults === UserDefaults.standard)
     }
 
     public var isCrashReportingEnabled: Bool {
         get {
+            if optOut?.isSet == true { return false }
             // Prefer the shared App Group suite when present so sandboxed extensions
             // (`AfterTalkFS.appex`) and `AfterTalkHelper` immediately reflect toggles
             // changed in `AfterTalk.app` Settings.
@@ -378,6 +386,7 @@ public struct UserDefaultsCrashReportingPreferencesStore: CrashReportingPreferen
             return true
         }
         set {
+            optOut?.isSet = !newValue
             defaults.set(newValue, forKey: enabledKey)
             sharedDefaults?.set(newValue, forKey: enabledKey)
         }

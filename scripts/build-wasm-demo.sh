@@ -86,7 +86,7 @@ if [[ -n "$PREBUILT_WASM" ]]; then
   cp "$PREBUILT_WASM" "$OUT/AfterTalkGUI.wasm"
   cp scripts/wasm/gui/wasi-shim.js scripts/wasm/gui/webgl-imgui.js scripts/wasm/gui/keyboard.js "$OUT/"
   cp scripts/wasm/gui/main.js "$OUT/gui-host.js"
-  cp Sources/AfterTalkGUI/Resources/Fonts/Charcoal.ttf Sources/AfterTalkGUI/Resources/Fonts/Geneva.ttf "$OUT/assets/Fonts/"
+  cp Sources/AfterTalkGUI/Resources/Fonts/* "$OUT/assets/Fonts/"
   cp Sources/AfterTalkGUI/Resources/Icons/*.png "$OUT/assets/Icons/"
   # Generate icons-manifest.json before copying app-icon*.png so it matches scripts/build-wasm-gui.sh 100%
   python3 - "$OUT/assets/Icons" "$OUT/assets/icons-manifest.json" <<'PY'

@@ -63,6 +63,11 @@ extension PlatformBridge {
         return CImGui_LoadFontFromFile(url.path, pixelSize)
     }
 
+    nonisolated static func loadBundledData(named name: String, in folder: String) -> Data? {
+        AppResources.bundle.url(forResource: name, withExtension: nil, subdirectory: folder)
+            .flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
+    }
+
     static func loadSystemMonospaceFont(pixelSize: Float) -> UnsafeMutablePointer<ImFont>? {
         let monoCandidates = [
             "/System/Library/Fonts/Monaco.ttf",

@@ -71,6 +71,8 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         let hostDescription: String
         let transportType: String
         let serverKey: String?
+        /// What opened the session and its first volume, so that a mount can connect again by itself.
+        let login: (username: String, password: String, isGuest: Bool, volumePassword: String?)
         let isReadOnly: Bool
         var lastUsed: Date
         var openVolumes: Set<String>

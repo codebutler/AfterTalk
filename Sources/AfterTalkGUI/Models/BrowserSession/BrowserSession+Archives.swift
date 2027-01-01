@@ -185,7 +185,7 @@ extension BrowserSession {
                         volumeID: volumeID,
                         directoryID: record.parentID,
                         path: record.name,
-                        finderInfo: dirMeta.finderInfo,
+                        finderInfo: dirMeta.finderInfo.forNewItem,
                         creationDate: dirMeta.creationDate,
                         modificationDate: dirMeta.modificationDate
                     )
@@ -693,7 +693,7 @@ extension BrowserSession {
                 volumeID: volumeID,
                 directoryID: record.parentID,
                 path: record.name,
-                finderInfo: dirMeta.finderInfo,
+                finderInfo: dirMeta.finderInfo?.forNewItem,
                 creationDate: dirMeta.creationDate,
                 modificationDate: dirMeta.modificationDate
             )
@@ -794,7 +794,7 @@ extension BrowserSession {
                         volumeID: volumeID,
                         directoryID: dirID,
                         path: remoteName,
-                        finderInfo: item.finderInfo,
+                        finderInfo: item.finderInfo.forNewItem,
                         creationDate: item.creationDate,
                         modificationDate: item.modificationDate
                     )

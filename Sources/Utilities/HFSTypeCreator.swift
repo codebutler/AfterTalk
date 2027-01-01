@@ -134,6 +134,27 @@ public struct FourCharCode: Equatable, Hashable, CustomStringConvertible, Sendab
     public static let unknown = FourCharCode("????")
 }
 
+extension FinderFlags {
+    /// The flags for an item that is new to a Mac, for example one that was unpacked there.
+    ///
+    /// The Finder takes an item with `hasBeenInited` for one it knows. It does not read the icons of
+    /// such an application, and leaves the item where it is, which can be a corner that many others
+    /// have too (*Macintosh Toolbox Essentials*, Finder Interface, p. 7-49). StuffIt clears the same
+    /// two bits with the mask 0xFEFE (docs/reverse-engineering/08-archives-media.md, section 2.5).
+    public var forNewItem: FinderFlags {
+        subtracting([.hasBeenInited, .isOnDesk])
+    }
+}
+
+extension FinderInfo {
+    /// This information with ``FinderFlags/forNewItem``.
+    public var forNewItem: FinderInfo {
+        var info = self
+        info.finderFlags = finderFlags.forNewItem
+        return info
+    }
+}
+
 /// Complete Finder Info structure (32 bytes for files, 32 bytes for folders)
 ///
 /// Files use FInfo structure: type (4) + creator (4) + flags (2) + location (4) + folder (2)

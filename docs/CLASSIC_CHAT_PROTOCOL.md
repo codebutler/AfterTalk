@@ -96,4 +96,6 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 
 ## 8. Not done yet
 
+- Bold and colored text, and pictures and files, are planned. A text stays plain UTF-8: styles and attachments will be
+  fields of their own after it, so that a reader can skip what it doesn't know.
 - Nobody can write to one person at another computer that shares the Lobby.

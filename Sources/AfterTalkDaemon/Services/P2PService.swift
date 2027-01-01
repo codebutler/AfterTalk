@@ -40,8 +40,15 @@ actor DaemonPeers {
     /// This daemon's node on the links to peers, while the peers' service runs.
     nonisolated let node = AppleTalkHostSlot()
     private var isStarted = false
-    /// The running file servers. Peers have one address and one socket for files, so they see the last.
-    private var servers: [AFPServerCore] = []
+    /// The running file servers by service ID. Peers have one address and one socket for files, so they
+    /// see only ``offered``.
+    private var servers: [String: AFPServerCore] = [:]
+    /// Their IDs in the order of their start. An ID stays here until ``forget(_:)``, so that peers don't get
+    /// another server when one of them only restarts.
+    private var places: [String] = []
+
+    /// The one that was added last.
+    var offered: AFPServerCore? { places.last { servers[$0] != nil }.flatMap { servers[$0] } }
 
     init(manager: P2PManager?) {
         link = DaemonPeerLink(manager)
@@ -50,18 +57,25 @@ actor DaemonPeers {
     var manager: P2PManager? { link.manager }
 
     /// Lets peers open the volumes of `server` that are meant for them, while the peers' service runs.
-    func offer(_ server: AFPServerCore) async {
-        servers.append(server)
+    func offer(_ server: AFPServerCore, of serviceID: String) async {
+        servers[serviceID] = server
+        if !places.contains(serviceID) { places.append(serviceID) }
         await attachServer()
     }
 
-    func withdraw(_ server: AFPServerCore) async {
-        servers.removeAll { $0 === server }
+    func withdraw(_ server: AFPServerCore, of serviceID: String) async {
+        if servers[serviceID] === server { servers[serviceID] = nil }
         await attachServer()
+    }
+
+    /// Ends the place of a service that was stopped for good: its next start counts as a new one.
+    func forget(_ serviceID: String) {
+        // It may have been started again already.
+        if servers[serviceID] == nil { places.removeAll { $0 == serviceID } }
     }
 
     private func attachServer() async {
-        await manager?.attachAFPServer(servers.last, offersToPeers: true)
+        await manager?.attachAFPServer(offered, offersToPeers: true)
     }
 
     /// The manager. The first call loads the identity of this computer.
@@ -112,7 +126,8 @@ final class P2PService: ManagedService {
             relayOnly: config["relay_only"]?.boolValue
         )
         let turnServer = newTURNServer
-        let visibility = config["visibility"]?.stringValue.flatMap { PeerVisibility(rawValue: $0.lowercased()) }
+        let visibility = try PeerVisibility.setting(config["visibility"]?.stringValue, named: "visibility")
+        let privacyPolicy = try RequestPrivacyPolicy.setting(config["privacy_policy"]?.stringValue, named: "privacy_policy")
         await manager.updateConfig(announce: visibility != nil) { settings in
             if let visibility { settings.visibility = visibility }
             if let name = config["display_name"]?.stringValue { settings.displayName = name }
@@ -127,9 +142,7 @@ final class P2PService: ManagedService {
             if let interfaces = config["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue) {
                 settings.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(interfaces)
             }
-            if let policy = config["privacy_policy"]?.stringValue.flatMap({ RequestPrivacyPolicy(rawValue: $0.lowercased()) }) {
-                settings.privacyPolicy = policy
-            }
+            if let privacyPolicy { settings.privacyPolicy = privacyPolicy }
         }
         parts.add { await peers.stop() }
         try await peers.start(on: start.networks(nil))

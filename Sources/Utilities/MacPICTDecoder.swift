@@ -121,9 +121,17 @@ public enum MacPICTDecoder {
     /// Probes whether `data` starts with a valid QuickDraw `PICT` resource header (at offset `0`)
     /// or a standalone PICT file header (512-byte prefix followed by `Picture` at offset `512`).
     public static func looksLikePICT(_ data: Data) -> Bool {
-        if probeHeader(in: data, at: 0) != nil { return true }
-        if data.count > 512 + 12, probeHeader(in: data, at: 512) != nil { return true }
-        return false
+        pictureData(in: data) != nil
+    }
+
+    /// The bare `Picture` in `data`, without the 512-byte header that a picture file has in front of it
+    /// (*Inside Macintosh: Imaging With QuickDraw*, ch. 7, "Picture files"), or `nil` if there is none.
+    ///
+    /// The clipboard (`'PICT'` scrap flavor) and `'PICT'` resources hold the bare `Picture`.
+    public static func pictureData(in data: Data) -> Data? {
+        if probeHeader(in: data, at: 0) != nil { return data }
+        if data.count > 512 + 12, probeHeader(in: data, at: 512) != nil { return Data(data.dropFirst(512)) }
+        return nil
     }
 
     /// Decodes a QuickDraw `PICT` v1 or v2 / Extended v2 resource or standalone file into an

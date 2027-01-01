@@ -269,7 +269,7 @@ struct PrintCommand: AsyncParsableCommand {
 
         @OptionGroup var parent: PrintCommand
 
-        @Argument(help: "Path to .ps, .pdf, .txt, image (.png/.jpg/.ppm), or raw printer stream file to print")
+        @Argument(help: "Path to .ps, .pdf, .txt, image (.png/.ppm, on macOS also .jpg/.gif/.tiff/.bmp), or raw printer stream file to print")
         var file: String
 
         @Option(name: [.short, .long], help: "Printer name (NBP object or object:Type) or AppleTalk address (net.node.socket)")
@@ -278,7 +278,7 @@ struct PrintCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Target printer type override: laserwriter, imagewriter, lq, deskwriter, stylewriter, epson, csw6500, lw300 (auto-detected from NBP)")
         var type: String?
 
-        @Flag(name: .long, help: "Print images in color on an ImageWriter II/LQ with a color ribbon, a DeskWriter, an EPSON Stylus or a Color StyleWriter")
+        @Flag(name: .long, help: "Print images in color on a color LaserWriter, an ImageWriter II/LQ with a color ribbon, a DeskWriter, an EPSON Stylus or a Color StyleWriter")
         var color: Bool = false
 
         @Option(name: .long, help: "AppleTalk zone for NBP lookup (default: '*')")

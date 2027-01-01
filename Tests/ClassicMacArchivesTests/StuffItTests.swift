@@ -532,6 +532,27 @@ struct StuffItTests {
 
     // MARK: - Tests
 
+    @Test("Positions are read from StuffIt Classic archives that have them", arguments: [true, false])
+    func classicLocation(hasExtendedInfo: Bool) throws {
+        let text = Data("text".utf8)
+        var archive = Self.buildClassicArchive([ClassicSpec(kind: .file(
+            name: "Note", type: "TEXT", creator: "ttxt", flags: 0, dataMethod: 0, rsrcMethod: 0,
+            dataUncomp: text, dataComp: text, rsrcUncomp: Data(), rsrcComp: Data(), encrypted: false
+        ))])
+        func put16(_ offset: Int, _ value: UInt16) {
+            archive[22 + offset] = UInt8(value >> 8)
+            archive[22 + offset + 1] = UInt8(value & 0xFF)
+        }
+        // The checksum over the name field, at 34, tells newer archives from those with names of 63 characters.
+        if hasExtendedInfo { put16(34, ClassicMacCRC.ibm(archive.subdata(in: 24..<56))) }
+        put16(62, 40)
+        put16(64, 300)
+        put16(110, ClassicMacCRC.ibm(archive.subdata(in: 22..<132)))
+        let parsed = try StuffItArchive.parse(archive)
+        let file = try parsed.extract(parsed.entries[0])
+        #expect(file.location.v == (hasExtendedInfo ? 40 : 0) && file.location.h == (hasExtendedInfo ? 300 : 0))
+    }
+
     @Test("StuffIt Classic extracts folder hierarchy and Methods 0, 1 (RLE90), 2 (LZW14), 3 (Huffman)")
     func stuffItClassicMethods0123() throws {
         let plainData = Data("Uncompressed Classic Mac text file!".utf8)
@@ -1048,6 +1069,8 @@ struct StuffItTests {
         f1Sec[1] = 0x01 // flags2: has resource fork
         for (i, b) in Utilities.FourCharCode("APPL").bytes.enumerated() { f1Sec[4 + i] = b }
         for (i, b) in Utilities.FourCharCode("MACS").bytes.enumerated() { f1Sec[8 + i] = b }
+        f1Sec[15] = 40                        // fdLocation: v = 40, h = 300
+        f1Sec[16] = 1; f1Sec[17] = 44
         for (i, b) in UInt32(file1Rsrc.count).bigEndianBytes.enumerated() {
             f1Sec[36 + i] = b; f1Sec[40 + i] = b
         }
@@ -1065,6 +1088,8 @@ struct StuffItTests {
         f2Hdr[4] = 3 // Unix (version 3 -> 32-byte secondary header)
         f2Hdr[6] = UInt8(file2HdrSize >> 8); f2Hdr[7] = UInt8(file2HdrSize & 0xFF)
         f2Hdr[9] = 0x00
+        // Modification date, which Unix versions of StuffIt write in UTC: 2026-07-15 12:00.
+        for (i, b) in (UInt32(1_784_116_800) + 2_082_844_800).bigEndianBytes.enumerated() { f2Hdr[14 + i] = b }
         for (i, b) in UInt32(dirOffset).bigEndianBytes.enumerated() { f2Hdr[26 + i] = b }
         f2Hdr[30] = UInt8(file2Name.count >> 8); f2Hdr[31] = UInt8(file2Name.count & 0xFF)
         for (i, b) in UInt32(file2Data.count).bigEndianBytes.enumerated() {
@@ -1102,8 +1127,10 @@ struct StuffItTests {
         #expect(macFile.dataFork == file1Data)
         #expect(macFile.resourceFork == file1Rsrc)
         #expect(macFile.fileType == Utilities.FourCharCode("APPL"))
+        #expect(macFile.location.v == 40 && macFile.location.h == 300)
 
         let unixFile = try parsed.extract(parsed.entries[2])
+        #expect(unixFile.modificationDate == Date(timeIntervalSince1970: 1_784_116_800))
         #expect(unixFile.dataFork == file2Data)
 
         // 1b. Verify StuffIt 5 OS version 2 (DOS = 4B secondary header) and version 4 (Win32 = 14B secondary header)

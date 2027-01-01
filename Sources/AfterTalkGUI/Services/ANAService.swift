@@ -320,8 +320,8 @@ final class ANAService {
     @State var showLaunchAppModal: Bool = false
     @State var launchAppDraft: String = "SimpleText"
 
-    @State var showPowerConfirmModal: Bool = false
-    var pendingPowerAction: ANAPowerAction = .restart
+    @State var showConfirmModal: Bool = false
+    var actionToConfirm: ConfirmedAction = .power(.restart)
 
     // Copy Items & Quit Applications modal state (see ANAService+CopyQuit.swift)
     @State var showCopyItemsModal: Bool = false
@@ -697,8 +697,9 @@ final class ANAService {
         errorMessage = PlatinumForm.friendlyError(error)
         Task { @MainActor [weak self] in
             if case ANAClientError.timeout = error {
-                // One lost answer proves nothing: every agent answers a status poll (0x14, 0x01).
-                guard (try? await session.pollStatus()) == nil else { return }
+                // One lost answer proves nothing. A status poll (0x14) is answered without a login too, so it can't
+                // tell that the Mac has restarted and forgotten the session.
+                guard !(await session.checkLogin()) else { return }
             } else if await session.connected {
                 return
             }

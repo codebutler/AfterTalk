@@ -87,10 +87,48 @@ extension ANAService {
         showLaunchAppModal = true
     }
 
-    func confirmPowerAction(_ action: ANAPowerAction, for machine: ANALabMachine) {
+    /// Actions that can lose something on the Mac, so they run only after an alert.
+    enum ConfirmedAction {
+        case power(ANAPowerAction)
+        case emptyTrash
+        case logoutUser
+
+        var title: String {
+            switch self {
+            case .power(let action): action.description
+            case .emptyTrash: "Empty Trash"
+            case .logoutUser: "Log Out"
+            }
+        }
+
+        func question(computerName: String) -> String {
+            switch self {
+            case .power(let action): "\(action.description) \"\(computerName)\"?"
+            case .emptyTrash: "Empty the Trash on \"\(computerName)\"?"
+            case .logoutUser: "Log out the user of \"\(computerName)\"?"
+            }
+        }
+
+        var consequence: String {
+            switch self {
+            case .power, .logoutUser: "Unsaved work on the remote Classic Mac may be lost."
+            case .emptyTrash: "The items in the Trash will be deleted permanently."
+            }
+        }
+    }
+
+    func confirm(_ action: ConfirmedAction, for machine: ANALabMachine) {
         dialogMachine = machine
-        pendingPowerAction = action
-        showPowerConfirmModal = true
+        actionToConfirm = action
+        showConfirmModal = true
+    }
+
+    func perform(_ action: ConfirmedAction, on machine: ANALabMachine, useHelper: Bool) {
+        switch action {
+        case .power(let action): performPowerAction(action, on: machine, useHelper: useHelper)
+        case .emptyTrash: emptyTrash(on: machine, useHelper: useHelper)
+        case .logoutUser: logoutUser(on: machine, useHelper: useHelper)
+        }
     }
 
     /// Open the Copy Items modal pre-targeted at `machine`.
