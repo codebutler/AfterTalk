@@ -184,6 +184,10 @@ jobs:
             !.build/arm64-apple-macosx/debug
             .build/arm64-apple-macosx/debug/*
             !.build/arm64-apple-macosx/debug/*.xctest
+            !.build/arm64-apple-macosx/debug/aft
+            !.build/arm64-apple-macosx/debug/AfterTalkEmbed
+            !.build/arm64-apple-macosx/debug/AfterTalkGUI
+            !.build/arm64-apple-macosx/debug/AfterTalkHelper
             !.build/arm64-apple-macosx/debug/*.dSYM
           key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
@@ -216,7 +220,7 @@ jobs:
           swift build --build-tests --disable-index-store
 
       - name: Save this build for later runs
-        if: true  # TRIAL
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -229,20 +233,19 @@ jobs:
             !.build/arm64-apple-macosx/debug
             .build/arm64-apple-macosx/debug/*
             !.build/arm64-apple-macosx/debug/*.xctest
+            !.build/arm64-apple-macosx/debug/aft
+            !.build/arm64-apple-macosx/debug/AfterTalkEmbed
+            !.build/arm64-apple-macosx/debug/AfterTalkGUI
+            !.build/arm64-apple-macosx/debug/AfterTalkHelper
             !.build/arm64-apple-macosx/debug/*.dSYM
           key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save the packages
-        if: true && steps.packages.outputs.cache-hit != 'true'  # TRIAL
+        if: github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: ${{ steps.packages.outputs.cache-primary-key }}
-
-      - name: TRIAL sizes
-        run: |
-          du -sh .build/* .build/arm64-apple-macosx/* | sort -h | tail -20
-          du -sh .build/arm64-apple-macosx/debug/* | sort -h | tail -60
 
       - name: Choose the tests for this pull request
         id: choose
@@ -360,11 +363,8 @@ jobs:
           test -x DerivedData/Build/Products/Debug/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex/Contents/MacOS/AfterTalkFS
           test -x DerivedData/Build/Products/Debug/AfterTalk.app/Contents/MacOS/AfterTalkHelper
 
-      - name: TRIAL sizes
-        run: du -sh DerivedData/* DerivedData/Build/* DerivedData/Build/Intermediates.noindex/* | sort -h | tail -40
-
       - name: Save this build for later runs
-        if: true  # TRIAL
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -417,7 +417,7 @@ jobs:
           swift build --build-tests --disable-index-store
 
       - name: Save this build for later runs
-        if: true  # TRIAL
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -525,7 +525,7 @@ jobs:
           python3 .github/scripts/annotate-swift-test.py --title "SwiftImGuiTests (Linux)" -- swift test --disable-index-store --filter "SwiftImGuiTests|AfterTalkGUITests"
 
       - name: Save this build for later runs
-        if: true  # TRIAL
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -621,7 +621,7 @@ jobs:
         run: python3 .github/scripts/annotate-swift-test.py --title "WebAssembly Embed (build + proofs)" -- scripts/build-wasm.sh
 
       - name: Save this build for later runs
-        if: true  # TRIAL
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -662,10 +662,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift version
-        id: swift
-        run: |
-          swift --version
-          echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+        run: swift --version
 
       # Here and below one target at a time: the sanitizers make code several times slower, and with three
       # at once tests ran into their time limits.
@@ -686,10 +683,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift version
-        id: swift
-        run: |
-          swift --version
-          echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+        run: swift --version
 
       - name: Run AddressSanitizer + UndefinedBehaviorSanitizer tests
         env:
@@ -706,10 +700,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift version
-        id: swift
-        run: |
-          swift --version
-          echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+        run: swift --version
 
       - name: Run Release-mode tests
         run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --disable-index-store -c release
