@@ -804,11 +804,19 @@ public actor UserspaceNATEngine: MacIPUplink {
                 var recvBuf = [UInt8](repeating: 0, count: Int(UInt16.max))
                 var sender = sockaddr_in()
                 var senderLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+                #if compiler(>=6.4)
                 let n = withUnsafeMutablePointer(to: &sender) { pointer in
                     unsafe pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                         unsafe recvfrom(fd, &recvBuf, recvBuf.count, 0, $0, &senderLength)
                     }
                 }
+                #else
+                let n = unsafe withUnsafeMutablePointer(to: &sender) { pointer in
+                    unsafe pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        unsafe recvfrom(fd, &recvBuf, recvBuf.count, 0, $0, &senderLength)
+                    }
+                }
+                #endif
                 if n < 0 {
                     let err = errno
                     if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
