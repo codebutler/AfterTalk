@@ -16,9 +16,10 @@ on:
 
 # When a pull request is merged, its `closed` run has main as `github.ref`. In main's group it
 # took the place of the waiting run for the merge itself, so most commits on main were never
-# built. The number keeps it in the pull request's own group.
+# built. The number keeps it in the pull request's own group. The nightly and manual runs have a
+# group of their own, because the next merge took the place of the waiting nightly run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 env:

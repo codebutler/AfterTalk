@@ -267,7 +267,21 @@ public struct ANAInventoryReport: Sendable, Equatable {
         screenInfo: ANAScreenShareControl? = nil,
         endpoint: ANAClientEndpoint? = nil
     ) {
-        let appleTalkAddress = endpoint?.appleTalkAddress.map { "\($0.network).\($0.node).\($0.socket)" } ?? ""
+        // One `switch`: reading `appleTalkAddress` and `udpEndpoint` one after the other makes
+        // Swift 6.3.3, the compiler of Xcode 26.6, crash in release builds.
+        let appleTalkAddress: String
+        let ipAddress: String
+        switch endpoint?.transportAddress {
+        case .appleTalk(let address)?:
+            appleTalkAddress = "\(address.network).\(address.node).\(address.socket)"
+            ipAddress = ""
+        case .udp(let host, _)?:
+            appleTalkAddress = ""
+            ipAddress = host
+        case nil:
+            appleTalkAddress = ""
+            ipAddress = ""
+        }
         // Classic clients send a 222-byte status, which ends before the system version.
         let osVersionBCD = status.osVersionBCD != 0 ? status.osVersionBCD : UInt32(system?.systemVersion ?? 0)
         self.init(
@@ -278,7 +292,7 @@ public struct ANAInventoryReport: Sendable, Equatable {
             osVersion: ANAWorkstationStatus.formatGestaltOSVersion(osVersionBCD),
             networkAssistantVersion: "NetCommander \(status.formattedClientVersion)",
             appleTalkAddress: appleTalkAddress,
-            ipAddress: endpoint?.udpEndpoint?.host ?? "",
+            ipAddress: ipAddress,
             macAddress: status.formattedMACAddress,
             screenWidth: system?.screenWidth ?? screenInfo.map { UInt16(clamping: $0.bounds.width) } ?? 0,
             screenHeight: system?.screenHeight ?? screenInfo.map { UInt16(clamping: $0.bounds.height) } ?? 0,

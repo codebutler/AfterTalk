@@ -976,8 +976,8 @@ private final class LoopbackSentryHandler: ChannelInboundHandler, @unchecked Sen
 #endif
 
 #if os(Linux)
-/// Needs more stack than there is. The use of the result keeps it from becoming a loop.
-@inline(never)
+/// Needs more stack than there is. Not optimized: in a release build it becomes a loop.
+@_optimize(none)
 private func recurseForever(_ depth: Int) -> Int {
     depth < 0 ? depth : recurseForever(depth + 1) &+ depth
 }
