@@ -23,6 +23,13 @@ if [[ ! -f "$AFT_BIN" ]]; then
   exit 1
 fi
 
+# A normal build needs the Swift libraries, which Debian does not have.
+if grep -aq 'libswiftCore\.so' "$AFT_BIN"; then
+  echo "Error: '$AFT_BIN' needs the Swift libraries. Build it with:" >&2
+  echo "  swift build -c release --product aft --static-swift-stdlib" >&2
+  exit 1
+fi
+
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
@@ -52,7 +59,7 @@ Section: net
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: AfterTalk Maintainers <aftertalk@codebutler.com>
-Depends: libc6
+Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1
 Conflicts: aftertalk-cli, aftertalk
 Replaces: aftertalk-cli, aftertalk
 Provides: aftertalk-cli

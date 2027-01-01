@@ -118,7 +118,6 @@ extension PrintSharingService {
     /// The virtual network has no free port to choose from.
     static let ephemeralLPRPort = LPRConstants.defaultPort
 
-    static func usableInterfaces(_ available: [String]) -> [String] { ["wasm0"] }
 
     /// The browser always offers finished PDFs as downloads.
     func prepareOutput() throws {
@@ -196,9 +195,9 @@ extension PrintSharingService {
     func serve(
         _ run: ServiceRunner.Run,
         configuration: PrintServerServiceConfiguration,
-        interface: String,
-        useXPC: Bool
+        networks: AppleTalkNetworks
     ) async throws {
+        _ = networks
         if configuration.enableLPR {
             let printerName = configuration.printerName
             let lprCallback: @Sendable (LPRReceivedJob) async -> Void = { [weak self] job in
@@ -249,7 +248,8 @@ extension PrintSharingService {
         }
 
         let printers = configuration.buildPAPConfigurations()
-        if !interface.isEmpty && !printers.isEmpty {
+        var hosted: PAPMultiPrinterServer?
+        if !printers.isEmpty {
             // Ensure AfterTalk's EtherTalk Phase 2 node has completed AARP address acquisition
             // before opening PAP Session Listening Sockets and registering NBP names.
             _ = try await WASIVirtualEnvironment.node.start()
@@ -368,37 +368,46 @@ extension PrintSharingService {
             // Inside AppleTalk Ch. 10 pp. 10-4–10-20: bind each configured printer on a distinct
             // SLS socket on `WASIVirtualEnvironment.node` and register its NBP entity on NIS socket 2.
             let server = PAPMultiPrinterServer(
-                node: WASIVirtualEnvironment.node,
+                source: WASIVirtualEnvironment.node,
+                interface: "wasm0",
                 configurations: printers,
                 onJobReceived: jobCallback
             )
             run.onStop { await server.stop() }
-            let bound = try await server.start()
+            try await server.start()
             try run.checkWanted()
-            showPrinters(server, bound: bound, interface: interface)
+            hosted = server
+            showPrinters(printers) { await Self.snapshot(of: server) }
         }
 
         showStarted()
-        await run.untilStopped()
+        guard let hosted else { return await run.untilStopped() }
+        await run.poll { await Self.snapshot(of: hosted) } show: { showNetworks($0) }
     }
 
-    func startEnabledPrintServices(availableInterfaces: [String], useXPC: Bool = false) {
-        if canStartVirtualPrinters(availableInterfaces: availableInterfaces) && !isRunning && !isStarting {
-            start(availableInterfaces: availableInterfaces, useXPC: useXPC)
+    private static func snapshot(of server: PAPMultiPrinterServer) async -> PrinterServers.Snapshot {
+        let printers = await server.listeningPrinters
+        return PrinterServers.Snapshot(networks: printers.first.map { printer in
+            [AppleTalkServedNetwork(interface: printer.interface, address: AppleTalkAddress(
+                network: printer.address.network, node: printer.address.node, socket: 0
+            ))]
+        } ?? [], printers: printers)
+    }
+
+    func startEnabledPrintServices(on networks: AppleTalkNetworks) {
+        _ = networks
+        if canStartVirtualPrinters && !isRunning && !isStarting {
+            start(on: networks)
         }
     }
 
-    func startAirPrintBridge(
-        availableInterfaces: [String],
-        useXPC: Bool = false,
-        allowEphemeralPort: Bool = false
-    ) {
-        _ = (availableInterfaces, useXPC, allowEphemeralPort)
+    func startAirPrintBridge(on networks: AppleTalkNetworks, allowEphemeralPort: Bool = false) {
+        _ = (networks, allowEphemeralPort)
         airPrintErrorMessage = "AirPrint Bridge requires the native macOS or Linux desktop app."
     }
 
-    func refreshAirPrintPrinters(availableInterfaces: [String], useXPC: Bool = false) {
-        _ = (availableInterfaces, useXPC)
+    func refreshAirPrintPrinters(on networks: AppleTalkNetworks) {
+        _ = networks
     }
 }
 

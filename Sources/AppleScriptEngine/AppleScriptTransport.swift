@@ -196,19 +196,18 @@ public struct PPCAppleScriptDefaultTarget: Sendable {
 /// a `tell` block reuse one session and fetch `'aete'` only once, then closes all sessions
 /// cleanly in ``closeAll()``.
 public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
-    /// Factory opening an ``AppleTalkDatagramIO`` + local DDP address when an AppleTalk ADSP
-    /// target is reached (keeps `AppleScriptEngine` decoupled from CLI/GUI transport openers).
-    public typealias AppleTalkIOOpener = @Sendable (_ replySocket: UInt8) async throws -> (
-        io: any AppleTalkDatagramIO,
-        localAddress: AppleTalkAddress
-    )
+    /// Opens the AppleTalk network when a script first reaches a Mac on it (keeps `AppleScriptEngine` decoupled
+    /// from CLI/GUI transport openers). The transport closes it.
+    public typealias AppleTalkOpener = @Sendable (
+        _ replySocket: UInt8, _ setup: AppleTalkClientSetup
+    ) async throws -> AppleTalkClient
 
     /// Factory opening a raw ``EPPCByteStream`` to a Mac OS 9 `eppc://` TCP port 3031 target
     /// (defaults on native platforms to SwiftNIO; on WASI backed by `WASIVNetTCPConnection`).
     public typealias EPPCStreamOpener = @Sendable (_ host: String, _ port: UInt16) async throws -> any EPPCByteStream
 
     private let defaultTarget: PPCAppleScriptDefaultTarget
-    private let openAppleTalkIO: AppleTalkIOOpener?
+    private let openAppleTalk: AppleTalkOpener?
     private let openEPPCStream: EPPCStreamOpener?
     private var cachedDictionaries: [AppleScriptTargetSpec: [AETEDictionary]] = [:]
     private var adspSessions: [AppleScriptTargetSpec: (session: PPCSession, io: any AppleTalkDatagramIO)] = [:]
@@ -218,15 +217,15 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
     /// Create a live Program Linking transport.
     /// - Parameters:
     ///   - defaultTarget: Fallback host, zone, and Users & Groups auth when a `tell` block omits `of machine`.
-    ///   - openAppleTalkIO: Optional closure opening an AppleTalk datagram transport for ADSP targets.
+    ///   - openAppleTalk: Optional closure opening an AppleTalk datagram transport for ADSP targets.
     ///   - openEPPCStream: Optional closure opening a TCP stream for `eppc://` targets (defaults to native NIO off WASI).
     public init(
         defaultTarget: PPCAppleScriptDefaultTarget = PPCAppleScriptDefaultTarget(),
-        openAppleTalkIO: AppleTalkIOOpener? = nil,
+        openAppleTalk: AppleTalkOpener? = nil,
         openEPPCStream: EPPCStreamOpener? = nil
     ) {
         self.defaultTarget = defaultTarget
-        self.openAppleTalkIO = openAppleTalkIO
+        self.openAppleTalk = openAppleTalk
         self.openEPPCStream = openEPPCStream
     }
 
@@ -422,31 +421,18 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
         if let existing = adspSessions[key] {
             return existing.session
         }
-        guard let opener = openAppleTalkIO else {
+        guard let opener = openAppleTalk else {
             throw AppleScriptError.transportError(
                 message: "AppleTalk ADSP transport is not configured. Specify an interface/transport or use eppc://."
             )
         }
         let replySocket = allocateSocket()
-        let (io, localAddr) = try await opener(replySocket)
+        let client = try await opener(replySocket, PPCClient.clientSetup(host: machine, zone: key.zone))
+        let io = client.io, localAddr = client.address
         do {
-            let destAddr: AppleTalkAddress
-            if let parsedAddr = try? AddressParser.parseAddress(machine) {
-                destAddr = parsedAddr
-            } else {
-                let hosts = try await PPCClient.discoverHosts(
-                    io: io,
-                    localAddress: localAddr,
-                    replySocket: localAddr.socket,
-                    zone: key.zone,
-                    timeout: .seconds(3)
-                )
-                guard let matched = hosts.first(where: { $0.name.lowercased() == machine.lowercased() }) else {
-                    throw AppleScriptError.transportError(
-                        message: "Could not find PPCToolBox host '\(machine)' in zone '\(key.zone)'."
-                    )
-                }
-                destAddr = matched.address
+            guard let destAddr = try await PPCClient.findHost(machine, zone: key.zone, using: client) else {
+                let place = key.zone == "*" ? "" : " in zone '\(key.zone)'"
+                throw AppleScriptError.transportError(message: "Could not find PPCToolBox host '\(machine)'\(place).")
             }
 
             // Query 'LPRT' first for exact Classic Mac OS PPCPortRec (`04-ppc-eppc.md` §2.4).
@@ -456,19 +442,19 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             let targetPort: PPCPortRec
             let sessionLocalSocket: UInt8
             if io is any AppleTalkSelfAddressingIO {
-                let (portIO, portAddr) = try await opener(allocateSocket())
+                let portClient = try await opener(allocateSocket(), AppleTalkClientSetup())
                 do {
                     targetPort = try await PPCClient.resolvePort(
                         named: key.application,
                         at: destAddr,
-                        over: portIO,
-                        localSocket: portAddr.socket
+                        over: portClient.io,
+                        localSocket: portClient.socket
                     )
                 } catch {
-                    await portIO.close()
+                    await portClient.io.close()
                     throw error
                 }
-                await portIO.close()
+                await portClient.io.close()
                 sessionLocalSocket = localAddr.socket
             } else {
                 targetPort = try await PPCClient.resolvePort(

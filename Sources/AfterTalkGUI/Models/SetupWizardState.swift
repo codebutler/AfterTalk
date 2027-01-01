@@ -124,9 +124,8 @@ final class SetupWizardState {
     @State var currentStep: SetupWizardStep = .welcome
     @State var setupMode: SetupWizardMode = .local
     @State var draft: SetupWizardDraft = SetupWizardDefaults.makeRecommendedDraft(
-        hostName: Host.current().localizedName
+        hostName: ComputerName.system
     )
-    @State var browseScope: AppleTalkBrowseScope = .automatic
     @State var selectedInterface: String = ""
     @State var enableLToUDP: Bool = true
     @State var linuxMountBaseDirectory: String = ""
@@ -166,7 +165,7 @@ final class SetupWizardState {
         sharedFolderOriginNote = sharedRes.originNote
 
         var nextDraft = SetupWizardDefaults.makeRecommendedDraft(
-            hostName: Host.current().localizedName,
+            hostName: appState.computerName.name,
             homeDirectory: homePath,
             platform: platform
         )
@@ -178,15 +177,9 @@ final class SetupWizardState {
             var isDir: ObjCBool = false
             nextDraft.sharedFolderExists = FileManager.default.fileExists(atPath: firstVol.path, isDirectory: &isDir) && isDir.boolValue
         }
-        if !appState.fileSharingService.serverName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            nextDraft.fileSharingServerName = appState.fileSharingService.serverName
-        }
 
         if !appState.printSharingService.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             nextDraft.printOutputDirectory = appState.printSharingService.outputDirectory
-        }
-        if !appState.printSharingService.printerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            nextDraft.printerBaseName = appState.printSharingService.printerName
         }
 
         if !appState.p2pService.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -208,14 +201,9 @@ final class SetupWizardState {
         }
 
         draft = nextDraft
-        browseScope = appState.links.browseScope
-        if case .interfaces(let set) = browseScope, let first = set.sorted().first {
-            selectedInterface = first
-        } else {
-            selectedInterface = appState.links.defaultInterface.isEmpty
-                ? (appState.links.interfaces.first ?? "")
-                : appState.links.defaultInterface
-        }
+        selectedInterface = appState.links.defaultInterface.isEmpty
+            ? (appState.links.interfaces.first ?? "")
+            : appState.links.defaultInterface
         enableLToUDP = appState.links.enableLToUDP
         linuxMountBaseDirectory = appState.fskitService.linuxMountBaseDirectory
         detectedLANIP = PlatformBridge.primaryLocalIPv4Address()
@@ -300,7 +288,6 @@ final class SetupWizardState {
             environment: [:],
             directoryExists: { _ in true }
         )
-        browseScope = .automatic
         selectedInterface = platform == .macOS ? "en0" : "eth0"
         enableLToUDP = true
         linuxMountBaseDirectory = "\(home)/AfterTalk"
@@ -364,18 +351,8 @@ final class SetupWizardState {
         statusError = ""
 
         // 1. System & Network preferences
-        appState.links.browseScope = browseScope
-        switch browseScope {
-        case .automatic:
-            // Keep selectedInterfaceName as the active default interface for single-port services
-            if selectedInterface.isEmpty, let first = appState.links.interfaces.first {
-                selectedInterface = first
-            }
-        case .interfaces(let set):
-            if let first = set.sorted().first {
-                selectedInterface = first
-                appState.links.defaultInterface = first
-            }
+        if selectedInterface.isEmpty, let first = appState.links.interfaces.first {
+            selectedInterface = first
         }
         appState.links.enableLToUDP = enableLToUDP
         appState.links.save()
@@ -460,11 +437,6 @@ final class SetupWizardState {
         // 2. File Sharing (AppleShare)
         let sharing = appState.fileSharingService
         let earlierVolumes = sharing.volumes
-        let cleanServerName = draft.fileSharingServerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        sharing.serverName = cleanServerName.isEmpty ? "AfterTalk" : cleanServerName
-        if !selectedInterface.isEmpty && (!isRerun || sharing.selectedInterface.isEmpty) {
-            sharing.selectedInterface = selectedInterface
-        }
         sharing.allowGuest = draft.fileSharingAllowGuest
         sharing.readOnly = draft.fileSharingReadOnly
         sharing.enableTCP = draft.fileSharingEnableTCP
@@ -493,14 +465,12 @@ final class SetupWizardState {
         sharing.autoStart = draft.enableFileSharing
         sharing.persistConfig()
         if draft.enableFileSharing {
-            let iface = sharing.selectedInterface.isEmpty ? appState.links.defaultInterface : sharing.selectedInterface
-            let useXPC = appState.shouldUseHelper(forInterface: iface)
             if sharing.isRunning || sharing.isStarting {
                 if sharing.volumes != earlierVolumes {
-                    sharing.restart(availableInterfaces: appState.links.interfaces, useXPC: useXPC)
+                    sharing.restart(on: appState.serviceNetworks)
                 }
             } else {
-                sharing.start(availableInterfaces: appState.links.interfaces, useXPC: useXPC)
+                sharing.start(on: appState.serviceNetworks)
             }
         } else if sharing.isRunning || sharing.isStarting {
             sharing.stop(persistStop: true)
@@ -509,11 +479,6 @@ final class SetupWizardState {
         // 3. Virtual Classic AppleTalk Printers
         let printing = appState.printSharingService
         let earlierPrintDirectory = printing.outputDirectory
-        let cleanPrinterName = draft.printerBaseName.trimmingCharacters(in: .whitespacesAndNewlines)
-        printing.printerName = cleanPrinterName.isEmpty ? "AfterTalk" : cleanPrinterName
-        if !selectedInterface.isEmpty && (!isRerun || printing.selectedInterface.isEmpty) {
-            printing.selectedInterface = selectedInterface
-        }
         printing.enableLaserWriter = draft.enableLaserWriter
         printing.enableImageWriterII = draft.enableImageWriterII
         printing.enableImageWriterLQ = draft.enableImageWriterLQ
@@ -536,17 +501,10 @@ final class SetupWizardState {
         printing.autoStart = draft.enablePrinting
         printing.persistConfig()
         if draft.enablePrinting {
-            let printIfaces = appState.printSharingInterfaces
-            let iface = (!printing.selectedInterface.isEmpty && printIfaces.contains(printing.selectedInterface))
-                ? printing.selectedInterface
-                : (appState.links.defaultInterface.isEmpty ? (printIfaces.first ?? "") : appState.links.defaultInterface)
             if printing.outputDirectory != earlierPrintDirectory && (printing.isRunning || printing.isStarting) {
                 printing.stop(persistStop: false)
             }
-            printing.start(
-                availableInterfaces: printIfaces,
-                useXPC: appState.shouldUseHelper(forInterface: iface)
-            )
+            printing.start(on: appState.serviceNetworks)
         } else if printing.isRunning || printing.isStarting {
             printing.stop(persistStop: true)
         }
@@ -609,14 +567,7 @@ final class SetupWizardState {
         timeSrv.autoStart = draft.enableTimeServer
         timeSrv.persistConfig()
         if draft.enableTimeServer {
-            let ifaces = appState.printSharingInterfaces
-            let iface = (!timeSrv.selectedInterface.isEmpty && ifaces.contains(timeSrv.selectedInterface))
-                ? timeSrv.selectedInterface
-                : (appState.links.defaultInterface.isEmpty ? (ifaces.first ?? "") : appState.links.defaultInterface)
-            timeSrv.start(
-                availableInterfaces: ifaces,
-                useXPC: appState.shouldUseHelper(forInterface: iface)
-            )
+            timeSrv.start(on: appState.serviceNetworks)
         } else if timeSrv.isRunning || timeSrv.isStarting {
             timeSrv.stop(persistStop: true)
         }
@@ -632,14 +583,7 @@ final class SetupWizardState {
         macip.autoStart = draft.enableMacIPGateway
         macip.persistConfig()
         if draft.enableMacIPGateway {
-            let ifaces = appState.printSharingInterfaces
-            let iface = (!macip.selectedInterface.isEmpty && ifaces.contains(macip.selectedInterface))
-                ? macip.selectedInterface
-                : (appState.links.defaultInterface.isEmpty ? (ifaces.first ?? "") : appState.links.defaultInterface)
-            macip.start(
-                availableInterfaces: ifaces,
-                useXPC: appState.shouldUseHelper(forInterface: iface)
-            )
+            macip.start(on: appState.serviceNetworks)
         } else if macip.isRunning || macip.isStarting {
             macip.stop(persistStop: true)
         }
@@ -657,7 +601,7 @@ final class SetupWizardState {
         netBoot.autoStart = draft.enableNetBootServer
         netBoot.persistConfig()
         if draft.enableNetBootServer {
-            netBoot.start()
+            netBoot.start(on: appState.serviceNetworks)
         } else if netBoot.isRunning || netBoot.isStarting {
             netBoot.stop(persistStop: true)
         }

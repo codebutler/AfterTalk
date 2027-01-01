@@ -47,7 +47,7 @@ public struct TimeLordServerConfiguration: Sendable, Equatable {
     /// Create a TimeLord server configuration (defaults to `.local` time to match `Timelord 1.4`
     /// `DRVR 45 @ 0x04b0` and `tardis 1.6` `NETW 128 @ 0x02aa`).
     public init(
-        serverName: String = TimeLordServerConfiguration.defaultServerName(),
+        serverName: String = ComputerName.system,
         zone: String = "*",
         timeZoneMode: TimeLordTimeZoneMode = .local,
         socket: UInt8? = nil
@@ -56,23 +56,6 @@ public struct TimeLordServerConfiguration: Sendable, Equatable {
         self.zone = zone
         self.timeZoneMode = timeZoneMode
         self.socket = socket
-    }
-
-    /// Derive a default NBP-safe server name from the host's short hostname (falling back to `"AfterTalk"`).
-    public static func defaultServerName() -> String {
-        #if os(WASI)
-        return "AfterTalk"
-        #else
-        let host = ProcessInfo.processInfo.hostName
-            .split(separator: ".")
-            .first
-            .map(String.init) ?? ""
-        let trimmed = trimWhitespace(host)
-        if trimmed.isEmpty {
-            return "AfterTalk"
-        }
-        return NBPNameMatcher.fitted(trimmed)
-        #endif
     }
 }
 
@@ -131,10 +114,8 @@ public struct TimeLordServerSnapshot: Sendable, Equatable {
     public let isRunning: Bool
     /// Configured NBP server object name.
     public let serverName: String
-    /// Active AppleTalk interface label (or `"node"` when sharing an `AppleTalkNode`).
-    public let interface: String
-    /// Bound `(network, node, socket)` address while running, or `nil` when stopped.
-    public let boundAddress: AppleTalkAddress?
+    /// The networks that the server runs on, with its address on each.
+    public let networks: [AppleTalkServedNetwork]
     /// Active GMT vs. local epoch mode.
     public let timeZoneMode: TimeLordTimeZoneMode
     /// Total unique `TL_GETTIME` requests served (XO retransmissions do not increment this count).
@@ -150,8 +131,7 @@ public struct TimeLordServerSnapshot: Sendable, Equatable {
     public init(
         isRunning: Bool,
         serverName: String,
-        interface: String,
-        boundAddress: AppleTalkAddress?,
+        networks: [AppleTalkServedNetwork],
         timeZoneMode: TimeLordTimeZoneMode,
         requestsServed: UInt64,
         invalidRequests: UInt64,
@@ -160,8 +140,7 @@ public struct TimeLordServerSnapshot: Sendable, Equatable {
     ) {
         self.isRunning = isRunning
         self.serverName = serverName
-        self.interface = interface
-        self.boundAddress = boundAddress
+        self.networks = networks
         self.timeZoneMode = timeZoneMode
         self.requestsServed = requestsServed
         self.invalidRequests = invalidRequests
@@ -207,15 +186,20 @@ public actor TimeLordServer {
     private var recentSyncs: [TimeLordSyncRecord] = []
 
     /// Create a TimeLord server on a node that is running already.
+    ///
+    /// - Parameter firstSyncID: Where ``TimeLordSyncRecord/id`` starts, to tell servers apart.
     public init(
         node: any AppleTalkSocketSource,
+        interface: String = "node",
         configuration: TimeLordServerConfiguration = TimeLordServerConfiguration(),
+        firstSyncID: UInt64 = 1,
         clock: (@Sendable () -> Date)? = nil,
         timeZone: TimeZone = .current,
         onEvent: (@Sendable (TimeLordServerEvent) async -> Void)? = nil
     ) {
+        self.nextSyncID = firstSyncID
         self.link = .shared(node)
-        self.interfaceName = "node"
+        self.interfaceName = interface
         self.socketNumber = configuration.socket
         self.configuration = configuration
         self.clock = clock ?? { Date() }
@@ -316,8 +300,7 @@ public actor TimeLordServer {
         TimeLordServerSnapshot(
             isRunning: socket != nil,
             serverName: configuration.serverName,
-            interface: interfaceName,
-            boundAddress: socket?.boundAddress,
+            networks: [AppleTalkServedNetwork(interface: interfaceName, address: socket?.boundAddress)],
             timeZoneMode: configuration.timeZoneMode,
             requestsServed: requestsServed,
             invalidRequests: invalidRequests,

@@ -28,7 +28,6 @@ extension ScreenshotCapture {
         // Starting (amber): Time
         // Error (red): Dial-In
         // Stopped (muted gray): MacIP, Printing
-        appState.fileSharingService.serverName = "Eric's Mac"
         appState.fileSharingService.enableTCP = true
         appState.fileSharingService.enableBonjour = true
         appState.fileSharingService.enableSLP = true
@@ -39,6 +38,7 @@ extension ScreenshotCapture {
         ]
         appState.fileSharingService.selectedVolumeIndex = 1
         appState.fileSharingService.isRunning = true
+        appState.fileSharingService.serverName = appState.computerName.name
         appState.fileSharingService.boundTCPAddress = "192.168.1.42:548"
         appState.fileSharingService.connectedSessions = [
             AFPServerSessionInfo(
@@ -83,7 +83,7 @@ extension ScreenshotCapture {
             ),
         ])
 
-        appState.timeServerService.seedDemo(interface: LToUDPConstants.interfaceString())
+        appState.timeServerService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
         appState.arapService.errorMessage = "Serial port /dev/cu.usbserial-FT232R not connected."
 
         appState.showSettings = true
@@ -104,7 +104,7 @@ extension ScreenshotCapture {
         await snap("02-finder.png", in: outputDir, focusedOnly: true)
 
         let savedIfaces = appState.links.interfaces
-        let savedScope = appState.links.browseScope
+        let savedOff = appState.links.offInterfaces
         appState.links.interfaces = ["en0", "en5", "vmenet0"]
         appState.discovery.nbp.seedDemo(
             entries: [
@@ -121,13 +121,13 @@ extension ScreenshotCapture {
 
         appState.selectedSettingsTab = 0
         appState.selectedNetworkSettingsTab = 0
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         await waitFrames(250)
         await snap("03a-network-interfaces.png", in: outputDir, focusedOnly: true)
-        appState.links.browseScope = .interfaces(["en0", "vmenet0"])
+        appState.links.offInterfaces = ["en5"]
         await waitFrames(200)
         await snap("03a2-network-interfaces-manual.png", in: outputDir, focusedOnly: true)
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
 
         // Network error state: physical interfaces needing AfterTalk Helper
         let savedHelperStatus = appState.fskitService.helperStatus
@@ -170,7 +170,7 @@ extension ScreenshotCapture {
         await snap("03c-network-advanced.png", in: outputDir, focusedOnly: true)
         appState.selectedNetworkSettingsTab = 0
         appState.links.interfaces = savedIfaces
-        appState.links.browseScope = savedScope
+        appState.links.offInterfaces = savedOff
 
         // 04–13: Services section (alphabetical: AppleShare .. Time) + refactored modals
         let servicePanes: [(Int32, String)] = [
@@ -194,16 +194,6 @@ extension ScreenshotCapture {
             await waitFrames(250)
             await snap(filename, in: outputDir, focusedOnly: true)
             if tab == 2 {
-                let sharing = appState.fileSharingService
-                let previousInterface = sharing.selectedInterface
-                let previousAddress = sharing.boundTCPAddress
-                sharing.boundTCPAddress = "studio.example:548"
-                sharing.selectedInterface = FileSharingService.tcpOnlyInterface
-                await waitFrames(250)
-                await snap("04-appleshare-tcp-only.png", in: outputDir, focusedOnly: true)
-                sharing.selectedInterface = previousInterface
-                sharing.boundTCPAddress = previousAddress
-
                 // AppleShare Shared Folder Edit modal (Time Machine + Max Size quota)
                 appState.p2pService.showFolderEditModal = true
                 await waitFrames(300)
@@ -397,16 +387,14 @@ extension ScreenshotCapture {
         appState.showP2PActivity = false
 
         appState.printSharingService.isRunning = true
-        appState.printSharingService.boundInterface = LToUDPConstants.interfaceString()
-        appState.printSharingService.boundAddress = "65280.1"
+        appState.printSharingService.networks = Self.printingNetworks
         appState.showPrinters = true
         SetWindowFocus.now(AfterTalkWindowID.printers)
         await waitFrames(300)
         await snap("21-activity-printing.png", in: outputDir, focusedOnly: true)
         appState.showPrinters = false
         appState.printSharingService.isRunning = false
-        appState.printSharingService.boundInterface = ""
-        appState.printSharingService.boundAddress = ""
+        appState.printSharingService.networks = []
 
         appState.showRetroProxyLog = true
         SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
@@ -428,6 +416,9 @@ extension ScreenshotCapture {
         appState.routerService.selectedTabIndex = 3
         await waitFrames(250)
         await snap("23d-activity-router-log.png", in: outputDir, focusedOnly: true)
+        appState.routerService.selectedTabIndex = 4
+        await waitFrames(250)
+        await snap("23e-activity-router-firewall.png", in: outputDir, focusedOnly: true)
         appState.routerService.selectedTabIndex = 0
         appState.showRouterActivity = false
 

@@ -72,16 +72,17 @@ extension PrintCommand {
                     ? []
                     : try PrintCommand.parsePrinterTypes(type)
 
-                try await parent.withClient(replySocket: 0x24) { client in
+                let networks = try parent.root.globalOptions.networks(parent.link, transport: parent.transport)
+                try await withAppleTalkClients(on: networks) { clients in
                     var bridgedPrinters: [AirPrintBridgedPrinterConfig] = []
 
                     if all || printer.isEmpty {
                         let typeFilter: Set<ClassicPrinterType>? = parsedTypes.isEmpty ? nil : Set(parsedTypes)
                         let lookupMs = max(500, Int((timeout * 1000.0).rounded()))
-                        print("Discovering AppleTalk printers in zone '\(zone.sanitizedForDisplay())' on \(client.interface)...")
+                        print("Discovering AppleTalk printers in zone '\(zone.sanitizedForDisplay())'...")
                         fflush(nil)
                         let discovered = try await AirPrintBridge.discoverAppleTalkPrinters(
-                            with: client,
+                            on: clients,
                             zone: zone,
                             timeout: .milliseconds(lookupMs),
                             typeFilter: typeFilter
@@ -101,7 +102,7 @@ extension PrintCommand {
                                 target: target,
                                 explicitType: explicitType,
                                 zone: zone,
-                                client: client
+                                clients: clients
                             )
                             let display = (printer.count == 1 && idx == 0)
                                 ? (name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? name! : resolved.name)
@@ -112,6 +113,7 @@ extension PrintCommand {
                                 printerType: resolved.printerType,
                                 zone: zone,
                                 address: "\(resolved.address.network).\(resolved.address.node).\(resolved.address.socket)",
+                                interface: resolved.interface,
                                 colorSupported: color,
                                 enabled: true
                             ))
@@ -119,7 +121,7 @@ extension PrintCommand {
                     }
 
                     guard !bridgedPrinters.isEmpty else {
-                        throw ValidationError("No AppleTalk printers found to share. Pass --printer <name-or-address> or ensure a printer is reachable on \(client.interface).")
+                        throw ValidationError("No AppleTalk printers found to share. Pass --printer <name-or-address> or check that a printer is on and connected.")
                     }
 
                     let config = try AirPrintBridgeConfiguration.build(
@@ -132,10 +134,7 @@ extension PrintCommand {
 
                     let activeBridge = AirPrintBridge(
                         configuration: config,
-                        io: client.io,
-                        interface: client.interface,
-                        ownsIO: false,
-                        replySocket: client.socket,
+                        networks: networks,
                         onJobEvent: { event in
                             let stateLabel: String
                             switch event.state {
@@ -207,9 +206,10 @@ extension PrintCommand {
                     : Set(try PrintCommand.parsePrinterTypes(type))
 
                 let lookupMs = max(500, Int((timeout * 1000.0).rounded()))
-                let printers = try await parent.withClient(replySocket: 0x24) { client in
+                let networks = try parent.root.globalOptions.networks(parent.link, transport: parent.transport)
+                let printers = try await withAppleTalkClients(on: networks) { clients in
                     try await AirPrintBridge.discoverAppleTalkPrinters(
-                        with: client,
+                        on: clients,
                         zone: zone,
                         timeout: .milliseconds(lookupMs),
                         typeFilter: typeFilter

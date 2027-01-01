@@ -17,6 +17,7 @@ import SwiftImGui
 import CImGui
 import AFPProtocol
 import AFPServer
+import AFPSession
 import AppleTalkCore
 import AppleTalkRouter
 import AppleNetworkAssistant
@@ -40,7 +41,7 @@ extension ScreenshotCapture {
         appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = true
-        appState.links.setBrowseScope(.interface(iface), persist: false)
+        appState.links.offInterfaces = Set(appState.links.interfaces).subtracting([iface])
         appState.selectChooserService(.printers)
         appState.startDiscovery()
         SetWindowFocus.now(AfterTalkWindowID.main)
@@ -96,8 +97,7 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         // Direction B: Start GUI Virtual LaserWriter in Settings -> Printing tab
-        appState.printSharingService.printerName = serverName
-        appState.printSharingService.selectedInterface = iface
+        appState.computerName.choose(serverName, save: false)
         appState.printSharingService.destinationKind = PrintDestinationKind.savePDF.rawValue
         appState.printSharingService.outputDirectory = serverOutDir
         appState.printSharingService.clearJobHistory()
@@ -106,7 +106,7 @@ extension ScreenshotCapture {
         SetWindowCollapsed.now("Settings\(AfterTalkWindowID.settings)", collapsed: false)
         await waitFrames(150)
 
-        appState.printSharingService.start(availableInterfaces: [iface], useXPC: false)
+        appState.printSharingService.start(on: .all())
         for _ in 0..<50 {
             await waitFrames(150)
             if appState.printSharingService.isRunning { break }
@@ -116,12 +116,14 @@ extension ScreenshotCapture {
             fflush(nil)
             PlatformBridge.exitProcess(1)
         }
-        print("[PAP-E2E] Direction B: Virtual LaserWriter '\(serverName)' running at \(appState.printSharingService.boundAddress)")
+        await waitFrames(50)
+        let printerAddress = appState.printSharingService.networks.first { $0.interface == iface }?.addressText ?? ""
+        print("[PAP-E2E] Direction B: Virtual LaserWriter '\(serverName)' running at \(printerAddress)")
         fflush(nil)
 
         // Signal external CLI test driver to send jobs into AfterTalkGUI
         let readyFile = outputDir.appendingPathComponent("gui-server-ready.txt")
-        try? "\(appState.printSharingService.boundAddress)\n".write(to: readyFile, atomically: true, encoding: .utf8)
+        try? "\(printerAddress)\n".write(to: readyFile, atomically: true, encoding: .utf8)
 
         // Wait up to 35s for expected live print jobs to arrive from CLI
         for _ in 0..<175 {
@@ -171,7 +173,7 @@ extension ScreenshotCapture {
                 appState.links.interfaces.insert(liveIface, at: 0)
             }
             appState.links.defaultInterface = liveIface
-            appState.links.browseScope = .interface(liveIface)
+            appState.links.offInterfaces = Set(appState.links.interfaces).subtracting([liveIface])
         }
         appState.startDiscovery()
         SetWindowFocus.now(AfterTalkWindowID.main)
@@ -347,7 +349,7 @@ extension ScreenshotCapture {
         appState.showMainWindow = false
 
         // 1. Chooser with Quadra 800 selected + AppleTalk Zones
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         appState.discovery.nbp.seedDemo(
             entries: [
                 DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 200, node: 42, socket: 250, interface: "vmenet0"),

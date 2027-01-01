@@ -44,7 +44,7 @@ public enum MacIPGatewayConfigError: Error, LocalizedError, Equatable, Sendable 
 public struct MacIPGatewayConfiguration: Sendable, Equatable {
     /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
     public enum Defaults {
-        public static let gatewayName = "AfterTalk MacIP"
+        public static var gatewayName: String { ComputerName.system }
         public static let zone = "*"
         public static let subnetCIDR = "192.168.199.0/24"
         public static let socket: UInt8 = MacIPConstants.defaultSocket
@@ -201,8 +201,8 @@ public enum MacIPGatewayEvent: Sendable, Equatable {
 public struct MacIPGatewaySnapshot: Sendable, Equatable {
     public let isRunning: Bool
     public let gatewayName: String
-    public let interface: String
-    public let boundAddress: AppleTalkAddress?
+    /// The networks that the gateway runs on, with its address on each.
+    public let networks: [AppleTalkServedNetwork]
     public let subnet: IPv4Subnet
     public let gatewayIP: IPv4Address
     public let dnsServer: IPv4Address
@@ -220,8 +220,7 @@ public struct MacIPGatewaySnapshot: Sendable, Equatable {
     public static let stopped = MacIPGatewaySnapshot(
         isRunning: false,
         gatewayName: "",
-        interface: "",
-        boundAddress: nil,
+        networks: [],
         subnet: .defaultMacIP,
         gatewayIP: IPv4Subnet.defaultMacIP.defaultGateway,
         dnsServer: IPv4Address(1, 1, 1, 1),
@@ -238,8 +237,7 @@ public struct MacIPGatewaySnapshot: Sendable, Equatable {
     public init(
         isRunning: Bool,
         gatewayName: String,
-        interface: String,
-        boundAddress: AppleTalkAddress?,
+        networks: [AppleTalkServedNetwork],
         subnet: IPv4Subnet,
         gatewayIP: IPv4Address,
         dnsServer: IPv4Address,
@@ -254,8 +252,7 @@ public struct MacIPGatewaySnapshot: Sendable, Equatable {
     ) {
         self.isRunning = isRunning
         self.gatewayName = gatewayName
-        self.interface = interface
-        self.boundAddress = boundAddress
+        self.networks = networks
         self.subnet = subnet
         self.gatewayIP = gatewayIP
         self.dnsServer = dnsServer
@@ -300,6 +297,8 @@ public actor MacIPGateway {
 
     private var leases: MacIPLeaseManager
     private var reassembler = IPv4Reassembler()
+    private let firewall = PacketFirewall()
+    private var firewallLog = PacketFirewallLog.shared
     private let makeUplink: MacIPUplinkFactory
     private var uplink: (any MacIPUplink)?
 
@@ -366,12 +365,13 @@ public actor MacIPGateway {
     /// Create a MacIP gateway on a node that is running already. Its uplink is ``UserspaceNATEngine``.
     public init(
         node: any AppleTalkSocketSource,
+        interfaceName: String = "node",
         configuration: MacIPGatewayConfiguration = MacIPGatewayConfiguration(),
         hostnameResolver: (@Sendable (String) async -> IPv4Address?)? = nil,
         onEvent: (@Sendable (MacIPGatewayEvent) async -> Void)? = nil
     ) {
         self.init(
-            link: .shared(node), interfaceName: "node", configuration: configuration,
+            link: .shared(node), interfaceName: interfaceName, configuration: configuration,
             hostnameResolver: hostnameResolver, onEvent: onEvent, uplink: Self.userspaceNAT(configuration)
         )
     }
@@ -495,12 +495,15 @@ public actor MacIPGateway {
     /// Actor-safe live snapshot for CLI status displays and Platinum GUI tables.
     public func snapshot() async -> MacIPGatewaySnapshot {
         let natStats = await uplink?.snapshot() ?? NATStatsSnapshot()
-        let activeLeases = leases.activeLeases()
+        let activeLeases = leases.activeLeases().map { lease in
+            var lease = lease
+            lease.interface = interfaceName
+            return lease
+        }
         return MacIPGatewaySnapshot(
             isRunning: isRunning,
             gatewayName: configuration.gatewayName,
-            interface: interfaceName,
-            boundAddress: socket?.boundAddress,
+            networks: [AppleTalkServedNetwork(interface: interfaceName, address: socket?.boundAddress)],
             subnet: configuration.subnet,
             gatewayIP: configuration.gatewayIP,
             dnsServer: configuration.dnsServer,
@@ -850,6 +853,12 @@ public actor MacIPGateway {
             return
         }
 
+        // Before the sender's address is learned, which an attack would forge.
+        if let rule = PacketFirewall.violation(inIPv4: rawPayload) {
+            recordBlocked(parsed, by: rule)
+            return
+        }
+
         let sourceAT = AppleTalkAddress(
             network: datagram.sourceNet,
             node: datagram.sourceNode,
@@ -876,6 +885,11 @@ public actor MacIPGateway {
         if packet.destination != configuration.gatewayIP,
            configuration.subnet.isUsableHost(packet.destination),
            let peer = leases.resolve(ip: packet.destination) {
+            // Only here: many connections to the gateway or the internet do no harm to a Mac.
+            if let rule = firewall.violation(inIPv4: parsed.isFragmented ? packet.serialize() : rawPayload) {
+                recordBlocked(packet, by: rule)
+                return
+            }
             // A packet put together from fragments has to be split again. One that came whole is
             // passed on whole: it fits DDP, also when it is longer than the MTU for our own packets.
             for fragment in packet.fragment(mtu: parsed.isFragmented ? configuration.mtu : MacIPMTU.maxDDPPayload) {
@@ -890,6 +904,15 @@ public actor MacIPGateway {
         }
 
         await uplink?.handleInboundPacket(packet)
+    }
+
+    /// Keeps what a test blocks out of the log that every other test shares.
+    func setFirewallLog(_ log: PacketFirewallLog) { firewallLog = log }
+
+    private func recordBlocked(_ packet: IPv4Packet, by rule: PacketFirewallRule) {
+        firewallLog.record(
+            rule, origin: "MacIP", source: packet.source.description, destination: packet.destination.description
+        )
     }
 
     /// Outbound path from the uplink back to a Classic Mac over DDP type 22.

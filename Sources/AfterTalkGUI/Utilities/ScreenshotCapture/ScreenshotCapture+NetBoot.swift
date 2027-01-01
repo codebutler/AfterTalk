@@ -24,7 +24,6 @@ extension ScreenshotCapture {
         let savedPPC = nb.enablePowerPCNetBoot
         let savedDir = nb.imagesDirectory
         let savedIP = nb.serverIPText
-        let savedName = nb.serverName
         let savedTFTP = nb.tftpPortText
         let savedBSDP = nb.bsdpPortText
         let savedAFP = nb.afpPortText
@@ -36,7 +35,6 @@ extension ScreenshotCapture {
         let savedImages = nb.discoveredImages
         let savedA2 = nb.enableApple2
         let savedA2Dir = nb.apple2BootDirectory
-        let savedA2Iface = nb.apple2Interface
         let savedA2Zone = nb.apple2Zone
         let savedA2Sock = nb.apple2SocketText
         let savedA2AFP = nb.apple2EnableAFP
@@ -136,7 +134,6 @@ extension ScreenshotCapture {
         nb.enablePowerPCNetBoot = savedPPC
         nb.imagesDirectory = savedDir
         nb.serverIPText = savedIP
-        nb.serverName = savedName
         nb.tftpPortText = savedTFTP
         nb.bsdpPortText = savedBSDP
         nb.afpPortText = savedAFP
@@ -148,7 +145,6 @@ extension ScreenshotCapture {
         nb.discoveredImages = savedImages
         nb.enableApple2 = savedA2
         nb.apple2BootDirectory = savedA2Dir
-        nb.apple2Interface = savedA2Iface
         nb.apple2Zone = savedA2Zone
         nb.apple2SocketText = savedA2Sock
         nb.apple2EnableAFP = savedA2AFP

@@ -42,7 +42,6 @@ public enum DaemonServiceSnapshots {
         .object([
             "server_name": .string(config.serverName),
             "enable_appletalk": .bool(config.enableAppleTalk),
-            "interface": .string(config.interface),
             "enable_tcp": .bool(config.enableTCP),
             "tcp_host": .string(config.tcpHost),
             "tcp_port": .int(Int(boundTCPPort ?? config.tcpPort)),
@@ -65,6 +64,7 @@ public enum DaemonServiceSnapshots {
     /// - Parameter config: The answer of ``encodeAFPServerConfig(_:boundTCPPort:volumes:)`` when the server started.
     public static func encodeAFPServerSnapshot(
         config: DaemonValue,
+        networks: [AppleTalkServedNetwork],
         volumes: [AFPServerVolumeSnapshot],
         sessions: [AFPServerSessionInfo],
         serviceID: String
@@ -73,6 +73,7 @@ public enum DaemonServiceSnapshots {
             "service_id": .string(serviceID),
             "kind": .string("afp_server"),
             "config": config,
+            "networks": encodeNetworks(networks),
             "volumes": .array(volumes.map { .string($0.name) }),
             "proxy_volumes": .array(volumes.compactMap(encodeProxyVolume)),
             "active_sessions": .array(sessions.map { s in
@@ -193,7 +194,7 @@ public enum DaemonServiceSnapshots {
     public static func encodePrintServerSnapshot(
         config: PrintServerServiceConfiguration,
         outputMode: String,
-        boundPrinters: [PAPBoundPrinter]?,
+        appleTalk: PrinterServers.Snapshot?,
         isPeersOnly: Bool = false,
         lprPort: UInt16?,
         jobs: [DaemonPrintJobRecorder.Entry],
@@ -208,16 +209,18 @@ public enum DaemonServiceSnapshots {
                 "zone": .string(config.zone),
                 "green_bar": .bool(config.greenBarPaper),
                 "output_mode": .string(outputMode),
-                "pap_enabled": .bool(boundPrinters != nil),
-                "peers_only": .bool(isPeersOnly && boundPrinters != nil),
-                "bound_printers": .array((boundPrinters ?? []).map { b in
+                "pap_enabled": .bool(appleTalk != nil),
+                "peers_only": .bool(isPeersOnly && appleTalk != nil),
+                "bound_printers": .array((appleTalk?.printers ?? []).map { b in
                     .object([
                         "name": .string(b.printerName),
                         "type": .string(b.printerType.rawValue),
                         "nbp_type": .string(b.nbpType),
                         "address": .string("\(b.address.network).\(b.address.node).\(b.address.socket)"),
+                        "interface": .string(b.interface),
                     ])
                 }),
+                "networks": encodeNetworks(appleTalk?.networks ?? []),
                 "lpr_enabled": .bool(lprPort != nil),
                 "lpr_bind_host": .string(config.lprBindHost),
                 "lpr_port": lprPort.map { .int(Int($0)) } ?? .null,
@@ -235,10 +238,12 @@ public enum DaemonServiceSnapshots {
             "port": .int(Int(snap.boundPort)),
             "advertised_host": .string(snap.advertisedHost),
             "bonjour_enabled": .bool(snap.bonjourEnabled),
+            "networks": encodeNetworks(snap.networks),
             "printers": .array(snap.printers.map { p in
                 .object(encodeAirPrintPrinter(p, of: snap).merging([
                     "zone": .string(p.zone),
                     "address": .string(p.address),
+                    "interface": .string(p.interface),
                     "uuid": .string(p.deterministicUUID),
                 ]) { $1 })
             }),
@@ -330,8 +335,35 @@ public enum DaemonServiceSnapshots {
                 "no_route_drops": .int(Int(snap.stats.noRouteDrops)),
                 "checksum_drops": .int(Int(snap.stats.checksumDrops)),
                 "bogus_source_drops": .int(Int(snap.stats.bogusSourceDrops)),
+                "firewall_drops": .int(Int(snap.stats.firewallDrops)),
             ]),
+            "blocked": .array(PacketFirewallLog.shared.snapshot().map(encodeBlockedTraffic)),
         ])
+    }
+
+    /// The sender chose the addresses, so they prove nothing about who it is.
+    private static func encodeBlockedTraffic(_ b: BlockedTraffic) -> DaemonValue {
+        .object([
+            "origin": .string(b.origin),
+            "source": .string(b.source),
+            "destination": .string(b.destination),
+            "rule": .string(b.rule.rawValue),
+            "reason": .string(b.rule.displayName),
+            "count": .int(b.count),
+            "last_seen": .string(b.lastSeen.ISO8601Format()),
+        ])
+    }
+
+    /// The networks that a service runs on. `address` is missing where it does not run, with the reason in
+    /// `problem` if there is one.
+    static func encodeNetworks(_ networks: [AppleTalkServedNetwork]) -> DaemonValue {
+        .array(networks.map { network in
+            var dict: [String: DaemonValue] = ["interface": .string(network.interface)]
+            dict["address"] = network.addressText.map { .string($0) }
+            dict["problem"] = network.problem.map { .string($0) }
+            dict["same_network_as"] = network.sameNetworkAs.map { .string($0) }
+            return .object(dict)
+        })
     }
 
     public static func encodeMacIPSnapshot(_ snap: MacIPGatewaySnapshot, serviceID: String) -> DaemonValue {
@@ -339,6 +371,7 @@ public enum DaemonServiceSnapshots {
             .object([
                 "ip": .string(l.ipAddress.description),
                 "appletalk": .string(l.appleTalkAddressString),
+                "interface": .string(l.interface),
                 "kind": .string(l.kind.rawValue),
             ])
         }
@@ -347,8 +380,7 @@ public enum DaemonServiceSnapshots {
         dict["kind"] = .string("macip")
         dict["is_running"] = .bool(snap.isRunning)
         dict["gateway_name"] = .string(snap.gatewayName)
-        dict["interface"] = .string(snap.interface)
-        dict["bound_address"] = snap.boundAddress.map { .string("\($0.network).\($0.node).\($0.socket)") } ?? .null
+        dict["networks"] = encodeNetworks(snap.networks)
         dict["subnet"] = .string(snap.subnet.description)
         dict["gateway_ip"] = .string(snap.gatewayIP.description)
         dict["dns_server"] = .string(snap.dnsServer.description)
@@ -373,8 +405,7 @@ public enum DaemonServiceSnapshots {
             var tlDict: [String: DaemonValue] = [:]
             tlDict["is_running"] = .bool(s.isRunning)
             tlDict["server_name"] = .string(s.serverName)
-            tlDict["interface"] = .string(s.interface)
-            tlDict["bound_address"] = s.boundAddress.map { .string("\($0.network).\($0.node).\($0.socket)") } ?? .null
+            tlDict["networks"] = encodeNetworks(s.networks)
             tlDict["time_zone_mode"] = .string(s.timeZoneMode.rawValue)
             tlDict["requests_served"] = .int(Int(s.requestsServed))
             tlDict["invalid_requests"] = .int(Int(s.invalidRequests))
@@ -489,8 +520,7 @@ public enum DaemonServiceSnapshots {
                 "is_running": .bool(a2.isRunning),
                 "server_name": .string(a2.serverName),
                 "zone": .string(a2.zone),
-                "interface": .string(a2.interface),
-                "bound_address": a2.boundAddress.map { .string($0) } ?? .null,
+                "networks": encodeNetworks(a2.networks),
                 "registered_nbp_types": .array(a2.registeredNBPTypes.map { .string($0) }),
                 "boot_files": .array(a2.bootFiles.map(encodeA2BootFile)),
                 "blocks_served": .int(Int(a2.blocksServed)),

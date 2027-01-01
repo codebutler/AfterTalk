@@ -23,17 +23,6 @@ struct TimeActivityScreen: Screen {
 
     private static let filterLabels = ["All", "TimeLord", "SNTP"]
 
-    private var effectiveTimeInterface: String {
-        let timeInterfaces = appState.printSharingInterfaces
-        if !timeServer.selectedInterface.isEmpty && timeInterfaces.contains(timeServer.selectedInterface) {
-            return timeServer.selectedInterface
-        }
-        if !appState.links.defaultInterface.isEmpty && timeInterfaces.contains(appState.links.defaultInterface) {
-            return appState.links.defaultInterface
-        }
-        return timeInterfaces.first ?? ""
-    }
-
     private var filteredRows: [UnifiedTimeSyncRow] {
         switch timeServer.activityFilterIndex {
         case 1:
@@ -57,8 +46,6 @@ struct TimeActivityScreen: Screen {
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
             ContentRegion { [self] avail in
-                let timeInterfaces = appState.printSharingInterfaces
-                let iface = effectiveTimeInterface
                 let headerTitle: String
                 let headerSubtitle: String
                 let headerControl: ServiceHeaderControl
@@ -74,15 +61,11 @@ struct TimeActivityScreen: Screen {
                 } else {
                     headerTitle = "Network Time Server is off."
                     headerSubtitle = "Start the time server here or in Settings > Time."
-                    let validTimeLord = !timeServer.enableTimeLord || !timeInterfaces.isEmpty
                     let effectiveSNTP = PlatformBridge.supportsSNTP && timeServer.enableSNTP
                     let validSNTP = !effectiveSNTP || timeServer.parsedSNTPPort != nil
-                    let canStart = (timeServer.enableTimeLord || effectiveSNTP) && validTimeLord && validSNTP
+                    let canStart = (timeServer.enableTimeLord || effectiveSNTP) && validSNTP
                     headerControl = .stopped(canStart: canStart) { [self] in
-                        timeServer.start(
-                            availableInterfaces: timeInterfaces,
-                            useXPC: appState.shouldUseHelper(forInterface: iface)
-                        )
+                        timeServer.start(on: appState.serviceNetworks)
                     }
                 }
 

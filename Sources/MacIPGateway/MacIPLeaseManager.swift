@@ -24,7 +24,10 @@ public enum MacIPLeaseKind: String, Sendable, Equatable, Codable {
 
 /// An IP address in use by one Mac.
 public struct MacIPLease: Identifiable, Sendable, Equatable {
-    public var id: String { ipAddress.description }
+    /// Each network has addresses of its own, so two Macs on two networks can have the same one.
+    public var id: String { interface + " " + ipAddress.description }
+    /// The network that the Mac is on.
+    public var interface = ""
     public let ipAddress: IPv4Address
     public var appleTalkAddress: AppleTalkAddress
     public var kind: MacIPLeaseKind

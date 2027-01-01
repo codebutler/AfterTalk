@@ -31,20 +31,6 @@ struct PrintCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Transport: ethertalk, ltoudp, tashtalk, aurp, or lpr (serve only)")
     var transport: String?
 
-    /// Opens the chosen network for a print server, which closes it itself.
-    func openServerIO(replySocket: UInt8) async throws -> (io: any AppleTalkDatagramIO, interfaceName: String) {
-        let resolved = try link.resolve(transport: transport)
-        let opened = try await AppleTalkDatagramOpener.open(
-            transport: resolved,
-            mode: root.globalOptions.mode,
-            replySocket: replySocket,
-            receiveInterface: root.globalOptions.receiveInterface,
-            isServerNode: true,
-            promiscuous: true
-        )
-        return (opened.io, opened.interface)
-    }
-
     /// Opens the chosen network for as long as `body` runs.
     func withClient<T>(replySocket: UInt8 = 0x22, _ body: (AppleTalkClient) async throws -> T) async throws -> T {
         try await withAppleTalkClient(
@@ -88,6 +74,32 @@ struct PrintCommand: AsyncParsableCommand {
             return (resolved.name, resolved.address, resolvedType)
         } catch {
             throw ValidationError(error.localizedDescription)
+        }
+    }
+
+    /// Finds `target` on one of several networks. An address alone does not tell on which, so then
+    /// `interface` is empty.
+    static func resolvePrinter(
+        target: String, explicitType: ClassicPrinterType?, zone: String, clients: [AppleTalkClient]
+    ) async throws -> (name: String, address: AppleTalkAddress, printerType: ClassicPrinterType, interface: String) {
+        let isAddress = (try? AddressParser.parseAddress(target)) != nil
+        return try await withThrowingTaskGroup { group in
+            for client in clients {
+                group.addTask {
+                    let found = try await resolvePrinter(target: target, explicitType: explicitType, zone: zone, client: client)
+                    return (found.name, found.address, found.printerType, isAddress ? "" : client.interface)
+                }
+            }
+            var problem: any Error = ValidationError("No AppleTalk network can be used.")
+            while let result = await group.nextResult() {
+                switch result {
+                case .success(let found):
+                    group.cancelAll()
+                    return found
+                case .failure(let error): problem = error
+                }
+            }
+            throw problem
         }
     }
 
@@ -328,7 +340,7 @@ struct PrintCommand: AsyncParsableCommand {
 
         @OptionGroup var parent: PrintCommand
 
-        @Option(name: .long, help: "Base printer name for NBP and LPR status (default: 'AfterTalk LaserWriter' or '<Base> <Type>' for multi-printer)")
+        @Option(name: .long, help: "Base printer name for NBP and LPR status (default: '<computer name> LaserWriter' or '<Base> <Type>' for multi-printer)")
         var name: String = PrintServerServiceConfiguration.Defaults.printerName
 
         @Option(name: .long, help: "Virtual printer type(s): laserwriter, imagewriter, lq, deskwriter, stylewriter, or all (repeatable or comma-separated; default: laserwriter)")
@@ -427,8 +439,7 @@ struct PrintCommand: AsyncParsableCommand {
             let enablePAP = !serviceConfig.lprOnly
 
             let shutdown = ShutdownSignal()
-            var papIO: (any AppleTalkDatagramIO)?
-            var multiPAPServer: PAPMultiPrinterServer?
+            var printers: PrinterServers?
             var lprServer: LPRServer?
 
             do {
@@ -457,54 +468,44 @@ struct PrintCommand: AsyncParsableCommand {
 
                 if enablePAP {
                     let configs = serviceConfig.buildPAPConfigurations()
-                    let resolvedTransport = try parent.link.resolve(transport: parent.transport)
-                    let onJobReceived: @Sendable (PAPReceivedJob) async -> Void = { job in
-                        let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
-                        let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                        do {
-                            let result = try await PrintOutputBackend.processAsync(
-                                job: job,
-                                mode: outputMode,
-                                options: processingOptions
-                            )
-                            print("Received \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes) from \(from) -> \(result.detail)")
-                        } catch {
-                            print("Failed to save \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' from \(from): \(error)")
-                        }
-                        fflush(nil)
+
+                    for config in configs {
+                        print("Virtual \(config.printerType.displayName) '\(config.printerName.sanitizedForDisplay()):\(config.nbpType)@\(serviceConfig.zone.sanitizedForDisplay())'")
                     }
 
-                    let server: PAPMultiPrinterServer
-                    let iface: String
-                    if let makePerSocketIO = try AppleTalkDatagramOpener.makePerSocketServerIOFactory(
-                        transport: resolvedTransport,
-                        mode: parent.root.globalOptions.mode
-                    ), let xpcInterface = resolvedTransport.appleTalkInterface {
-                        iface = xpcInterface
-                        server = PAPMultiPrinterServer(
-                            interface: xpcInterface,
-                            configurations: configs,
-                            makeIO: makePerSocketIO,
-                            onJobReceived: onJobReceived
-                        )
-                    } else {
-                        let firstSocket = configs.first?.slsSocket ?? PAPConstants.defaultSLSSocket
-                        let (io, openedIface) = try await parent.openServerIO(replySocket: firstSocket)
-                        papIO = io
-                        iface = openedIface
-                        server = PAPMultiPrinterServer(
-                            io: io,
-                            interface: openedIface,
-                            ownsIO: false,
-                            configurations: configs,
-                            onJobReceived: onJobReceived
-                        )
-                    }
-                    let boundList = try await server.start()
-                    multiPAPServer = server
-                    for bound in boundList {
-                        print("Virtual \(bound.printerType.displayName) '\(bound.printerName.sanitizedForDisplay()):\(bound.nbpType)@\(serviceConfig.zone.sanitizedForDisplay())' listening on \(bound.address.network).\(bound.address.node).\(bound.address.socket) (\(iface))")
-                    }
+                    let servers = PrinterServers(
+                        on: try parent.root.globalOptions.networks(parent.link, transport: parent.transport),
+                        configurations: configs,
+                        onJobReceived: { job in
+                            let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
+                            let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                            do {
+                                let result = try await PrintOutputBackend.processAsync(
+                                    job: job,
+                                    mode: outputMode,
+                                    options: processingOptions
+                                )
+                                print("Received \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes) from \(from) -> \(result.detail)")
+                            } catch {
+                                print("Failed to save \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' from \(from): \(error)")
+                            }
+                            fflush(nil)
+                        },
+                        onEvent: { event in
+                            switch event {
+                            case .started(let interface, let server):
+                                guard let address = await server.listeningPrinters.first?.address else { return }
+                                ServedNetworks.printStarted(
+                                    at: AppleTalkAddress(network: address.network, node: address.node, socket: 0), interface: interface
+                                )
+                            case .stopped(let interface): ServedNetworks.printStopped(interface: interface)
+                            case .failed: break
+                            }
+                        }
+                    )
+                    printers = servers
+                    try await servers.start()
+                    ServedNetworks.printProblems(await servers.snapshot().networks)
                     if serviceConfig.greenBarPaper && (serviceConfig.printerTypes.contains(.imageWriterII) || serviceConfig.printerTypes.contains(.imageWriterLQ)) {
                         print("ImageWriter tractor-feed green-bar paper styling enabled.")
                     }
@@ -519,12 +520,10 @@ struct PrintCommand: AsyncParsableCommand {
                 }
 
                 await lprServer?.stop()
-                await multiPAPServer?.stop()
-                await papIO?.close()
+                await printers?.stop()
             } catch {
                 await lprServer?.stop()
-                await multiPAPServer?.stop()
-                await papIO?.close()
+                await printers?.stop()
                 throw error
             }
         }

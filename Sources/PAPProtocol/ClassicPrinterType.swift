@@ -34,6 +34,7 @@
 //   "Choosing a Printer": the value for Epson inkjets, next to `DeskWriter` for HP inkjets), ESC/P 2 data
 //   (*EPSON ESC/P Reference Manual*, December 1997).
 
+import AppleTalkCore
 public import Foundation
 
 /// Wire-level 2-byte binary PAP status bitmask used by Classic Mac OS
@@ -496,6 +497,6 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         if stem.isEmpty {
             return defaultPrinterName
         }
-        return "\(stem) \(displayName)"
+        return ComputerName.adding(displayName, to: stem, maxBytes: NBPConstants.maxNameLength)
     }
 }

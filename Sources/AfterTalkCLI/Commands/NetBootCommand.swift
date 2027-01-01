@@ -7,7 +7,6 @@
 // - Apple IIgs & Apple IIe: `a2boot` AppleTalk NBP/ATP Stage 0–2 boot-block responder
 //   (`Apple //gs`, `Apple //e Boot`, `ProDOS16 Image`) paired with AppleTalk AFP 1.1/2.0 + ProDOS metadata.
 
-import AFPSession
 import ArgumentParser
 import Dispatch
 import Foundation
@@ -150,7 +149,7 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "TCP/DSI port for integrated AFPServer (default: 548)")
         var afpPort: UInt16 = NetBootServerConfiguration.Defaults.afpPort
 
-        @Option(name: .long, help: "Server name advertised in BOOTP sname, NBP, and AFP (default: 'AfterTalk NetBoot')")
+        @Option(name: .long, help: "Server name advertised in BOOTP sname, NBP, and AFP (default: '<computer name> NetBoot')")
         var name: String = NetBootServerConfiguration.Defaults.serverName
 
         @Option(name: .long, help: "AFP username for PowerPC NetBoot volumes (and shared Apple II fallback when --a2-afp-user is omitted; default: 'netboot')")
@@ -195,7 +194,7 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Directory containing Apple II boot files ('ProDOS16 Boot Blocks', 'Apple //e Boot Blocks', 'ProDOS16 Image')")
         var bootDir: String?
 
-        @Option(name: .long, help: "AppleTalk interface for Apple II a2boot & AFP (e.g. en0, vmenet0, ltoudp, tashtalk:/dev/cu.usbserial-...)")
+        @Option(name: .long, help: "Serve Apple IIs only on this network: en0, vmenet0, ltoudp, tashtalk:/dev/cu.usbserial-... (default: all networks of this computer)")
         var interface: String?
 
         @Option(name: .long, help: "AppleTalk NBP zone for Apple II a2boot (default: '*')")
@@ -310,7 +309,6 @@ struct NetBootCommand: AsyncParsableCommand {
                 netBoot1DNS: netboot1Dns,
                 enableApple2: apple2,
                 apple2BootDirectoryPath: bootDir ?? imagesDir,
-                apple2Interface: interface,
                 apple2ServerName: name,
                 apple2Zone: zone,
                 apple2Socket: a2Socket,
@@ -349,15 +347,9 @@ struct NetBootCommand: AsyncParsableCommand {
             }
             let imagesURL = config.imagesDirectory
 
-            let appleTalkSocketIOFactory = AppleTalkDatagramOpener.makeInterfaceSocketIOFactory(
-                mode: parent.root.globalOptions.mode,
-                receiveInterface: parent.root.globalOptions.receiveInterface,
-                isServerNode: true
-            )
-
             let coordinator = NetBootServerCoordinator(
                 configuration: config,
-                appleTalkSocketIOFactory: appleTalkSocketIOFactory,
+                networks: try parent.root.globalOptions.networks(interface: interface),
                 onTFTPEvent: { event in
                     switch event {
                     case .transferCompleted(let rec):
@@ -414,7 +406,7 @@ struct NetBootCommand: AsyncParsableCommand {
             }
             if let a2 = snap.apple2 {
                 print("  [Apple IIgs / IIe NetBoot (a2boot)]")
-                print("    AppleTalk:   \(a2.boundAddress ?? "—") on \(a2.interface) (zone \(a2.zone))")
+                print("    Zone:        \(a2.zone)")
                 let nbpList = a2.registeredNBPTypes.isEmpty
                     ? "none (add boot block files)"
                     : a2.registeredNBPTypes.map { "\(a2.serverName):\($0)@\(a2.zone)" }.joined(separator: ", ")
@@ -435,6 +427,11 @@ struct NetBootCommand: AsyncParsableCommand {
             }
             fflush(nil)
 
+            let watching = Task {
+                guard config.apple2.isEnabled else { return }
+                await ServedNetworks.follow { await coordinator.snapshot().apple2?.networks ?? [] }
+            }
+            defer { watching.cancel() }
             await CLIServerTelemetry.withHeartbeat {
                 await waitForNetBootShutdownSignal()
             }

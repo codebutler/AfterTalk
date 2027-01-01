@@ -42,7 +42,7 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
     private var additionalClaimedNodes: Set<UInt8>
 
     /// The adapter, with its recovery after an unplug.
-    private let link: TashTalkSerialLink
+    private let link: TashTalkLink
     private let prober: LLAPNodeProber
 
     private var isOpen = false
@@ -88,7 +88,7 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
         self.additionalClaimedNodes = additionalClaimedNodes.filter { (1...254).contains($0) }
         self.preferShortDDP = preferShortDDP
         self.autoRespondToAEP = autoRespondToAEP
-        self.link = TashTalkSerialLink(
+        self.link = TashTalkLink(
             name: devicePath.isEmpty ? "auto" : devicePath,
             configuration: configuration,
             hotplugPolicy: hotplugPolicy,

@@ -15,21 +15,7 @@ import AppleTalkP2P
 extension SettingsScreen {
     // MARK: - Pane 5: Time Server
 
-    private var effectiveTimeInterface: String {
-        let timeInterfaces = appState.printSharingInterfaces
-        if !timeServer.selectedInterface.isEmpty && timeInterfaces.contains(timeServer.selectedInterface) {
-            return timeServer.selectedInterface
-        }
-        if !appState.links.defaultInterface.isEmpty && timeInterfaces.contains(appState.links.defaultInterface) {
-            return appState.links.defaultInterface
-        }
-        return timeInterfaces.first ?? ""
-    }
-
     @UIBuilder func renderTimeHeader(width: Float) -> Void {
-        let timeInterfaces = appState.printSharingInterfaces
-        let iface = effectiveTimeInterface
-
         let title: String
         let subtitle: String
         let control: SettingsServiceControl
@@ -45,15 +31,11 @@ extension SettingsScreen {
         } else {
             title = "Network Time Server is off."
             subtitle = "Syncs Classic Mac clocks over TimeLord (ATP) and SNTP/NTP (UDP)."
-            let validTimeLord = !timeServer.enableTimeLord || !timeInterfaces.isEmpty
             let effectiveSNTP = PlatformBridge.supportsSNTP && timeServer.enableSNTP
             let validSNTP = !effectiveSNTP || timeServer.parsedSNTPPort != nil
-            let canStart = (timeServer.enableTimeLord || effectiveSNTP) && validTimeLord && validSNTP
+            let canStart = (timeServer.enableTimeLord || effectiveSNTP) && validSNTP
             control = .stopped(canStart: canStart) { [self] in
-                timeServer.start(
-                    availableInterfaces: timeInterfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: iface)
-                )
+                timeServer.start(on: appState.serviceNetworks)
             }
         }
 
@@ -73,12 +55,11 @@ extension SettingsScreen {
     @UIBuilder func renderTimeBody(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Server Name:", "Interface:", "Time Zone:", "UDP Port:"],
+            labels: ["Time Zone:", "UDP Port:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(140, boxInnerWidth - labelColX)
-        let timeInterfaceItems = appState.printSharingInterfaceItems
         let locked = timeServer.isRunning || timeServer.isStarting
 
         // Group 1: TimeLord over AppleTalk ATP
@@ -91,31 +72,6 @@ extension SettingsScreen {
                 Checkbox("Enable TimeLord over AppleTalk", value: enableTLBinding)
 
                 BeginDisabled(!timeServer.enableTimeLord) { [self] in
-                    let nameBinding = Binding<String>(
-                        get: { timeServer.serverName },
-                        set: { timeServer.serverName = $0; timeServer.persistConfig() }
-                    )
-                    Text("Server Name:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(fieldWidth)
-                    InputText("##time_tl_name", text: nameBinding)
-
-                    let ifaceBinding = Binding<String>(
-                        get: { effectiveTimeInterface },
-                        set: { newBSD in
-                            timeServer.selectedInterface = newBSD
-                            timeServer.persistConfig()
-                        }
-                    )
-                    Text("Interface:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    NetworkInterfacePicker(
-                        "##time_tl_iface",
-                        items: timeInterfaceItems,
-                        selectedBSDName: ifaceBinding,
-                        width: fieldWidth
-                    )
-
                     let tzBinding = Binding<Int32>(
                         get: { timeServer.timeZoneModeIndex },
                         set: { timeServer.timeZoneModeIndex = $0; timeServer.persistConfig() }

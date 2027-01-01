@@ -27,8 +27,6 @@ final class TimeServerService {
         key: "AfterTalkGUI.TimeServerConfig.v1",
         fields: [
             .value("enableTimeLord", \.enableTimeLord),
-            .value("serverName", \.serverName),
-            .value("selectedInterface", \.selectedInterface),
             .value("timeZoneModeRaw", get: { $0.timeZoneMode.rawValue }, set: {
                 $0.timeZoneModeIndex = $1 == TimeLordTimeZoneMode.local.rawValue ? 1 : 0
             }),
@@ -40,9 +38,10 @@ final class TimeServerService {
 
     private let runner = ServiceRunner()
 
+    /// The name to start with, from Settings > Network.
+    var computerName: () -> String = { ComputerName.system }
+
     @State var enableTimeLord: Bool = TimeServerServiceConfiguration.Defaults.enableTimeLord
-    @State var serverName: String = TimeLordServerConfiguration.defaultServerName()
-    @State var selectedInterface: String = ""
     // 0 = GMT / UTC, 1 = Local Time (default matches TimeServerServiceConfiguration.Defaults.timeZoneMode = .local)
     @State var timeZoneModeIndex: Int32 = TimeServerServiceConfiguration.Defaults.timeZoneMode == .local ? 1 : 0
 
@@ -62,8 +61,7 @@ final class TimeServerService {
     @State var errorMessage: String = ""
 
     @State var timeLordRunning: Bool = false
-    @State var timeLordAddress: String = ""
-    @State var timeLordInterface: String = ""
+    @State var timeLordNetworks: [AppleTalkServedNetwork] = []
     @State var timeLordWarning: String = ""
     @State var timeLordRequests: UInt64 = 0
 
@@ -77,7 +75,8 @@ final class TimeServerService {
 
     /// The running SNTP server of this platform.
     var platformRuntime: AnyObject?
-    var timeLordServer: TimeLordServer?
+    /// The state of the running TimeLord servers.
+    var timeLordSnapshot: (@Sendable () async -> TimeLordServerSnapshot)?
 
     init() {
         loadPersistedConfig()
@@ -110,14 +109,16 @@ final class TimeServerService {
     /// Starts the enabled servers. The servers themselves are started by `serve`, which each
     /// platform has its own version of in `Backends/TimeServer+Native.swift` and
     /// `WASI/Backends/TimeServer+WASI.swift`.
-    func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
+    func start(on networks: AppleTalkNetworks, allowEphemeralPort: Bool = false) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
         timeLordWarning = ""
         sntpWarning = ""
-        guard let interface = interfaceForStart(availableInterfaces),
-              let configuration = configurationForStart(allowEphemeralPort: allowEphemeralPort)
-        else { return }
+        guard enableTimeLord || enableSNTP else {
+            errorMessage = "Enable TimeLord and/or SNTP before starting."
+            return
+        }
+        guard let configuration = configurationForStart(allowEphemeralPort: allowEphemeralPort) else { return }
 
         if !allowEphemeralPort {
             autoStart = true
@@ -126,7 +127,7 @@ final class TimeServerService {
         isStarting = true
         statusMessage = "Starting Network Time Server..."
         runner.start { [self] run in
-            try await serve(run, configuration: configuration, interface: interface, useXPC: useXPC)
+            try await serve(run, configuration: configuration, networks: networks)
         } ended: { [self] error in
             showStopped()
             if let error {
@@ -146,28 +147,6 @@ final class TimeServerService {
         runner.stop { [self] in statusMessage = "Network Time Server is off." }
     }
 
-    /// The interface for TimeLord, or "" when only SNTP is enabled. `nil` after setting `errorMessage`.
-    private func interfaceForStart(_ availableInterfaces: [String]) -> String? {
-        guard enableTimeLord || enableSNTP else {
-            errorMessage = "Enable TimeLord and/or SNTP before starting."
-            return nil
-        }
-        guard enableTimeLord else { return "" }
-        let valid = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-        if !valid.contains(selectedInterface) {
-            guard let first = valid.first ?? Self.fallbackInterface else {
-                errorMessage = "No active AppleTalk interface is available for TimeLord."
-                return nil
-            }
-            selectedInterface = first
-        }
-        if let problem = Self.problem(withInterface: selectedInterface) {
-            errorMessage = problem
-            return nil
-        }
-        return selectedInterface
-    }
-
     /// The settings to start with. `nil` after setting `errorMessage`.
     private func configurationForStart(allowEphemeralPort: Bool) -> TimeServerServiceConfiguration? {
         var port = TimeServerServiceConfiguration.Defaults.sntpPort
@@ -184,7 +163,7 @@ final class TimeServerService {
         return TimeServerServiceConfiguration(
             enableTimeLord: enableTimeLord,
             enableSNTP: enableSNTP,
-            serverName: serverName,
+            serverName: computerName(),
             zone: zone,
             timeZoneMode: timeZoneMode,
             socket: timeLordSocket,
@@ -194,12 +173,10 @@ final class TimeServerService {
         )
     }
 
-    /// Called by `serve` when a TimeLord server is up.
-    func showTimeLord(_ server: TimeLordServer, address: AppleTalkAddress, interface: String) {
-        timeLordServer = server
+    /// Called by `serve` when TimeLord is up.
+    func showTimeLord(snapshot: @escaping @Sendable () async -> TimeLordServerSnapshot) {
+        timeLordSnapshot = snapshot
         timeLordRunning = true
-        timeLordInterface = interface
-        timeLordAddress = "\(address.network).\(address.node).\(address.socket)"
     }
 
     /// Called by `serve` when the SNTP server is up.
@@ -225,6 +202,8 @@ final class TimeServerService {
     /// Called by `serve` with the current counters and the clients that asked for the time lately.
     func showActivity(timeLord: TimeLordServerSnapshot?, sntpRequests: UInt64, sntpSyncs: [UnifiedTimeSyncRow]) {
         timeLordRequests = timeLord?.requestsServed ?? 0
+        timeLordNetworks = timeLord?.networks ?? []
+        if timeLord != nil { timeLordWarning = NetworkInterfaceDisplay.problems(of: timeLordNetworks) }
         self.sntpRequests = sntpRequests
         let timeLordSyncs = (timeLord?.recentSyncs ?? []).map { record in
             UnifiedTimeSyncRow(
@@ -240,13 +219,12 @@ final class TimeServerService {
     }
 
     private func showStopped() {
-        timeLordServer = nil
+        timeLordSnapshot = nil
         platformRuntime = nil
         isStarting = false
         isRunning = false
         timeLordRunning = false
-        timeLordAddress = ""
-        timeLordInterface = ""
+        timeLordNetworks = []
         sntpRunning = false
         sntpBoundPort = nil
         timeLordRequests = 0
@@ -261,7 +239,7 @@ final class TimeServerService {
     func updateStatusSummary() {
         var parts: [String] = []
         if timeLordRunning {
-            parts.append("TimeLord \(timeLordAddress)")
+            parts.append("TimeLord \(NetworkInterfaceDisplay.summary(of: timeLordNetworks))")
         }
         if sntpRunning, let port = sntpBoundPort {
             parts.append("SNTP :\(port)")
@@ -274,19 +252,20 @@ final class TimeServerService {
     }
 
     /// Seed deterministic demo state for visual QA screenshots.
-    func seedDemo(interface: String) {
+    func seedDemo(interfaces: [String]) {
         let now = Date()
         enableTimeLord = true
-        serverName = "AfterTalk"
-        selectedInterface = interface
         timeZoneModeIndex = 0
         enableSNTP = true
         sntpPortText = "123"
         isStarting = false
         isRunning = true
         timeLordRunning = true
-        timeLordInterface = interface
-        timeLordAddress = "65280.1.204"
+        timeLordNetworks = interfaces.enumerated().map { index, interface in
+            AppleTalkServedNetwork(
+                interface: interface, address: AppleTalkAddress(network: 65280, node: UInt8(index + 1), socket: 204)
+            )
+        }
         timeLordWarning = ""
         sntpRunning = true
         sntpBoundPort = 123
@@ -294,7 +273,7 @@ final class TimeServerService {
         errorMessage = ""
         timeLordRequests = 8
         sntpRequests = 6
-        statusMessage = "TimeLord 65280.1.204, SNTP :123"
+        updateStatusSummary()
         recentSyncs = [
             UnifiedTimeSyncRow(
                 id: "demo-1",
@@ -331,8 +310,7 @@ final class TimeServerService {
         isRunning = false
         isStarting = false
         timeLordRunning = false
-        timeLordAddress = ""
-        timeLordInterface = ""
+        timeLordNetworks = []
         timeLordWarning = ""
         sntpRunning = false
         sntpBoundPort = nil

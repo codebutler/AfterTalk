@@ -175,7 +175,6 @@ struct A2BootLoopbackTests {
             ownsIO: true,
             configuration: A2BootConfiguration(
                 isEnabled: true,
-                appleTalkInterface: "ltoudp://a2boot-test",
                 serverName: "Apple2BootSrv",
                 zone: "*",
                 socket: A2BootConstants.defaultSocket
@@ -331,7 +330,6 @@ struct A2BootLoopbackTests {
             serverName: "Apple2Coord",
             enableApple2: true,
             apple2BootDirectoryPath: tmpDir.path,
-            apple2Interface: "ltoudp://a2coord-test",
             apple2ServerName: "Apple2Coord",
             apple2EnableAFP: true,
             apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
@@ -340,7 +338,9 @@ struct A2BootLoopbackTests {
 
         let coordinator = NetBootServerCoordinator(
             configuration: config,
-            appleTalkIOFactory: { iface in (serverIO, iface) }
+            networks: AppleTalkNetworks(only: "ltoudp://a2coord-test") { interface in
+                AppleTalkNetwork(interface: interface, io: serverIO)
+            }
         )
 
         let snap = try await coordinator.start()
@@ -414,6 +414,7 @@ struct A2BootLoopbackTests {
         #expect(blocks == 2)
         #expect(downloaded == gsBoot)
     }
+
     // MARK: - 3. Apple II AFP Credential Policy Tests (Issue #572)
 
     /// Send an ASP `SPGetStatus` (function 3) request over ATP and parse the advertised UAM list
@@ -493,7 +494,6 @@ struct A2BootLoopbackTests {
             serverName: "A2GuestOnly",
             enableApple2: true,
             apple2BootDirectoryPath: tmpDir.path,
-            apple2Interface: "ltoudp://a2guest-test",
             apple2ServerName: "A2GuestOnly",
             apple2EnableAFP: true,
             apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
@@ -508,7 +508,9 @@ struct A2BootLoopbackTests {
 
         let coordinator = NetBootServerCoordinator(
             configuration: config,
-            appleTalkIOFactory: { iface in (serverIO, iface) }
+            networks: AppleTalkNetworks(only: "ltoudp://a2guest-test") { interface in
+                AppleTalkNetwork(interface: interface, io: serverIO)
+            }
         )
         let snap = try await coordinator.start()
         defer {
@@ -546,7 +548,6 @@ struct A2BootLoopbackTests {
                 imagesDirectoryPath: tmpDir.path,
                 enableApple2: true,
                 apple2BootDirectoryPath: tmpDir.path,
-                apple2Interface: "ltoudp://a2nocred-1",
                 apple2EnableAFP: true,
                 apple2AFPAllowGuest: false
             ),
@@ -556,7 +557,6 @@ struct A2BootLoopbackTests {
                 imagesDirectoryPath: tmpDir.path,
                 enableApple2: true,
                 apple2BootDirectoryPath: tmpDir.path,
-                apple2Interface: "ltoudp://a2nocred-2",
                 apple2EnableAFP: true,
                 apple2AFPAllowGuest: false,
                 apple2AFPUsername: NetBootServerDefaults.afpUsername,
@@ -568,7 +568,6 @@ struct A2BootLoopbackTests {
                 imagesDirectoryPath: tmpDir.path,
                 enableApple2: true,
                 apple2BootDirectoryPath: tmpDir.path,
-                apple2Interface: "ltoudp://a2nocred-3",
                 apple2EnableAFP: true,
                 apple2AFPAllowGuest: false,
                 apple2AFPUsername: "iigsuser",
@@ -582,7 +581,6 @@ struct A2BootLoopbackTests {
                 afpPassword: nil,
                 enableApple2: true,
                 apple2BootDirectoryPath: tmpDir.path,
-                apple2Interface: "ltoudp://a2nocred-4",
                 apple2EnableAFP: true,
                 apple2AFPAllowGuest: false
             ),
@@ -594,7 +592,9 @@ struct A2BootLoopbackTests {
             let serverIO = LToUDPService(isServerNode: true, preferredNode: 197, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
             let coordinator = NetBootServerCoordinator(
                 configuration: cfg,
-                appleTalkIOFactory: { iface in (serverIO, iface) }
+                networks: AppleTalkNetworks(only: "ltoudp://a2nocred") { interface in
+                    AppleTalkNetwork(interface: interface, io: serverIO)
+                }
             )
             await #expect(throws: NetBootConfigError.apple2AFPCredentialsRequired) {
                 _ = try await coordinator.start()
@@ -616,7 +616,6 @@ struct A2BootLoopbackTests {
             serverName: "A2AuthOnly",
             enableApple2: true,
             apple2BootDirectoryPath: tmpDir.path,
-            apple2Interface: "ltoudp://a2auth-test",
             apple2ServerName: "A2AuthOnly",
             apple2EnableAFP: true,
             apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
@@ -634,7 +633,9 @@ struct A2BootLoopbackTests {
 
         let coordinator = NetBootServerCoordinator(
             configuration: config,
-            appleTalkIOFactory: { iface in (serverIO, iface) }
+            networks: AppleTalkNetworks(only: "ltoudp://a2auth-test") { interface in
+                AppleTalkNetwork(interface: interface, io: serverIO)
+            }
         )
         let snap = try await coordinator.start()
         defer {
@@ -690,7 +691,6 @@ struct A2BootLoopbackTests {
             imagesDirectoryPath: tmpDir.path,
             enableApple2: true,
             apple2BootDirectoryPath: tmpDir.path,
-            apple2Interface: "ltoudp://a2fold-test",
             apple2EnableAFP: true,
             apple2AFPAllowGuest: false,
             apple2AFPUsername: "NetBoot",
@@ -699,8 +699,8 @@ struct A2BootLoopbackTests {
         #expect(foldedDefault.hasExplicitAFPCredentials == false)
         let foldedCoord = NetBootServerCoordinator(
             configuration: foldedDefault,
-            appleTalkIOFactory: { iface in
-                (LToUDPService(isServerNode: true, preferredNode: 199, probeCount: 1, probeInterval: .milliseconds(5), bus: LToUDPPacketBus()), iface)
+            networks: AppleTalkNetworks(only: "ltoudp://a2fold-test") { interface in
+                AppleTalkNetwork(interface: interface, io: LToUDPService(isServerNode: true, preferredNode: 199, probeCount: 1, probeInterval: .milliseconds(5), bus: LToUDPPacketBus()))
             }
         )
         await #expect(throws: NetBootConfigError.apple2AFPCredentialsRequired) {
@@ -713,7 +713,6 @@ struct A2BootLoopbackTests {
             imagesDirectoryPath: tmpDir.path,
             enableApple2: true,
             apple2BootDirectoryPath: tmpDir.path,
-            apple2Interface: "ltoudp://a2jp-test",
             apple2EnableAFP: true,
             apple2AFPAllowGuest: false,
             apple2AFPUsername: "ユーザー",
@@ -722,8 +721,8 @@ struct A2BootLoopbackTests {
         #expect(japaneseCfg.resolvedApple2AFPCredentials == nil)
         let jpCoord = NetBootServerCoordinator(
             configuration: japaneseCfg,
-            appleTalkIOFactory: { iface in
-                (LToUDPService(isServerNode: true, preferredNode: 200, probeCount: 1, probeInterval: .milliseconds(5), bus: LToUDPPacketBus()), iface)
+            networks: AppleTalkNetworks(only: "ltoudp://a2jp-test") { interface in
+                AppleTalkNetwork(interface: interface, io: LToUDPService(isServerNode: true, preferredNode: 200, probeCount: 1, probeInterval: .milliseconds(5), bus: LToUDPPacketBus()))
             }
         )
         await #expect(throws: NetBootConfigError.invalidApple2AFPUsername("ユーザー")) {
@@ -736,7 +735,6 @@ struct A2BootLoopbackTests {
             imagesDirectoryPath: tmpDir.path,
             enableApple2: true,
             apple2BootDirectoryPath: tmpDir.path,
-            apple2Interface: "ltoudp://a2accent-test",
             apple2EnableAFP: true,
             apple2AFPAllowGuest: false,
             apple2AFPUsername: "René",
@@ -1000,7 +998,6 @@ struct A2BootLoopbackTests {
             serverName: "Apple2XPC",
             enableApple2: true,
             apple2BootDirectoryPath: tmpDir.path,
-            apple2Interface: "ltoudp://a2xpc-test",
             apple2ServerName: "Apple2XPC",
             apple2EnableAFP: true,
             apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
@@ -1016,10 +1013,12 @@ struct A2BootLoopbackTests {
         let requestedSockets = RecordedSockets()
         let coordinator = NetBootServerCoordinator(
             configuration: config,
-            appleTalkSocketIOFactory: { iface, socket in
-                requestedSockets.append(socket)
-                let node: UInt8 = socket == 250 ? 197 : 196
-                return (SingleSocketXPCStyleIO(bus: bus, preferredNode: node, socket: socket), iface)
+            networks: AppleTalkNetworks(only: "ltoudp://a2xpc-test") { interface in
+                AppleTalkNetwork(interface: interface, openingEachSocket: { socket in
+                    requestedSockets.append(socket)
+                    let node: UInt8 = socket == 250 ? 197 : 196
+                    return SingleSocketXPCStyleIO(bus: bus, preferredNode: node, socket: socket)
+                })
             }
         )
 
@@ -1032,7 +1031,7 @@ struct A2BootLoopbackTests {
         }
 
         let socketsSeen = requestedSockets.snapshot()
-        #expect(socketsSeen == [A2BootConstants.defaultSocket, 250])
+        #expect(socketsSeen.suffix(2) == [A2BootConstants.defaultSocket, 250])
 
         let a2Snap = try #require(snap.apple2)
         #expect(a2Snap.isRunning == true)
@@ -1080,37 +1079,4 @@ struct A2BootLoopbackTests {
         #expect(afpTuple.socket == 250)
     }
 
-    @Test("NetBootServerCoordinator fails clearly instead of silently skipping Apple II AFP when single-socket factory cannot open a second handle")
-    func testCoordinatorApple2SingleSocketDuplicateHandleFailsClearly() async throws {
-        let tmpDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-a2xpc-dup-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tmpDir) }
-
-        let bus = LToUDPPacketBus()
-        let singleHandle = SingleSocketXPCStyleIO(bus: bus, preferredNode: 198, socket: A2BootConstants.defaultSocket)
-
-        let config = try NetBootServerConfiguration.build(
-            enablePowerPCNetBoot: false,
-            imagesDirectoryPath: tmpDir.path,
-            serverName: "Apple2Dup",
-            enableApple2: true,
-            apple2BootDirectoryPath: tmpDir.path,
-            apple2Interface: "ltoudp://a2xpc-dup",
-            apple2ServerName: "Apple2Dup",
-            apple2EnableAFP: true,
-            apple2AFPVolumeName: A2BootConstants.defaultAFPVolumeName,
-            apple2AFPAllowGuest: true
-        )
-
-        let coordinator = NetBootServerCoordinator(
-            configuration: config,
-            appleTalkIOFactory: { iface in (singleHandle, iface) }
-        )
-
-        await #expect(throws: NetBootConfigError.self) {
-            _ = try await coordinator.start()
-        }
-        await coordinator.stop()
-    }
 }

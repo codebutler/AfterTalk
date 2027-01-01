@@ -16,6 +16,8 @@ import json
 import os
 import random
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -86,6 +88,8 @@ class Desktop:
     info_window: Tuple[int, int, int, int]  # Inside of the first Get Info window
     info_locked: Point
     trash: Point
+    guest: Point  # Guest and Registered User in the login dialog
+    registered_user: Point
     server_ip_button: Optional[Point]  # Server IP Address in the Chooser, on Macs that have it
     shared_volume: Point  # The mounted volume, with "Upload Me" also on the desktop
 
@@ -112,6 +116,8 @@ SYSTEM_755 = Desktop(
     info_window=(10, 45, 248, 305),
     info_locked=(22, 293),
     trash=(603, 150),
+    guest=(206, 130),
+    registered_user=(206, 148),
     server_ip_button=None,
     shared_volume=(598, 196),
 )
@@ -138,6 +144,8 @@ MAC_OS_81 = Desktop(
     info_window=(12, 45, 300, 365),
     info_locked=(27, 351),
     trash=(603, 452),
+    guest=(161, 225),
+    registered_user=(161, 243),
     server_ip_button=(345, 352),
     shared_volume=(592, 232),
 )
@@ -173,6 +181,7 @@ INSTALLER_AGREE = (507, 389)
 EMPTY_DESKTOP = (400, 400)
 ZONE_ROW_HEIGHT = 16
 STICKY_YELLOW = (255, 255, 153)
+PASSWORD = "secret7"
 WHITE = (255, 255, 255)
 
 
@@ -406,7 +415,12 @@ class Lab:
         # The Chooser misses a click while it still adds servers to the list.
         raise LiveMacError("The Chooser did not select the first item in its list")
 
-    def mount(self, server: Server, volume: str = VOLUME_NAME, zone_row: Optional[int] = None) -> None:
+    def mount(self, server: Server, volume: str = VOLUME_NAME, zone_row: Optional[int] = None, *,
+              user: Optional[str] = None, asks_for_name: bool = False) -> None:
+        """Mount `volume` from the Chooser, as a guest or as `user`.
+
+        `asks_for_name` tells that the server has users, so that the login dialog starts with a name field.
+        """
         mac, start = self.mac, server.size()
         self.open_chooser()
         mac.click(*self.at.appleshare)
@@ -418,8 +432,12 @@ class Lab:
         mac.wait_ink(*self.at.first_choice)
         mac.screenshot("server-in-chooser")
         self.pick_first_choice()
-        mac.act(lambda: mac.key("Return"))
-        self.log_in(server, volume, start)
+        if asks_for_name:
+            mac.key("Return")
+            time.sleep(6)  # The dialog's blinking caret never lets the screen settle
+        else:
+            mac.act(lambda: mac.key("Return"))
+        self.log_in(server, volume, start, user)
 
     def mount_by_address(self, server: Server, address: str) -> None:
         mac, start = self.mac, server.size()
@@ -434,8 +452,23 @@ class Lab:
         mac.wait_stable(5)
         self.log_in(server, VOLUME_NAME, start)
 
-    def log_in(self, server: Server, volume: str, start: int) -> None:
+    def log_in(self, server: Server, volume: str, start: int, user: Optional[str] = None) -> None:
+        """Log in as a guest, or as `user` with ``PASSWORD``."""
         mac = self.mac
+        if user:
+            mac.screenshot("login-choice")
+            x, y = self.at.registered_user
+            mac.click(x, y)
+            time.sleep(2)
+            mac.click(x + 130, y + 26, count=2)  # The name field, which has a caret
+            mac.key("alt+a")
+            mac.type(user)
+            mac.key("Tab")
+            mac.type(PASSWORD)
+            time.sleep(1)
+        else:
+            mac.click(*self.at.guest)
+            time.sleep(1)
         mac.screenshot("login")
         mac.act(lambda: mac.key("Return"))
         mac.screenshot("volume-list")
@@ -663,26 +696,148 @@ def test_friends(lab: Lab) -> None:
 
 
 def test_tunnel(lab: Lab) -> None:
-    """Copy files to and from a server in another network, reached through two routers and a tunnel."""
+    """Copy files to and from a server in another network, through two routers and a tunnel, which also carries attacks."""
     add_files(lab)
     near, far = 7800 + 2 * lab.index, 7801 + 2 * lab.index
     with Network(f"{lab.network.prefix}r") as remote:
-        lab.start_router("near router", lab.network, "100-105:Here", near, far)
+        router = lab.start_router("near router", lab.network, "100-105:Here", near, far)
         lab.start_router("far router", remote, "200-205:There", far, near)
         server = lab.start_file_server(remote)
         try:
             lab.boot()
             lab.mount(server, zone_row=1)
+            attack_through_tunnel(lab, remote, router)
             copy_both_ways(lab)
         finally:
             server.stop()  # It holds a port of the remote network
+
+
+def ddp_frame(target: bytes, destination: Tuple[int, int, int], kind: int, payload: bytes) -> bytes:
+    """A long-header DDP datagram from 200.77, socket 200, in an EtherTalk Phase 2 frame."""
+    network, node, port = destination
+    ddp = struct.pack(">HHHHBBBBB", 13 + len(payload), 0, network, 200, node, 77, port, 200, kind) + payload
+    body = bytes.fromhex("aaaa03080007809b") + ddp
+    return (target + bytes.fromhex("02aabbccddee") + struct.pack(">H", len(body)) + body).ljust(60, b"\0")
+
+
+def attack_through_tunnel(lab: Lab, remote: Network, router: Server) -> None:
+    """Send the Mac broken and hostile packets from the other network. None may reach its cable, but an echo must."""
+    far_router = bytes.fromhex(Path(f"/sys/class/net/{remote.prefix}rt/address").read_text().strip().replace(":", ""))
+    sender = remote.add_host_port("ev")
+    every_protocol = socket.htons(3)  # ETH_P_ALL also sees what goes out to the Mac
+    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, every_protocol) as cable, \
+            socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as attacker:
+        cable.bind(((lab.mac.dir / "tap").read_text().strip(), 0))
+        cable.settimeout(1)
+        attacker.bind((sender, 0))
+
+        def watch(seconds: float, until: Callable[[bool, bytes], object]):
+            """Pass each DDP datagram on the Mac's cable, and whether it goes to the Mac, to `until`."""
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                try:
+                    frame, where = cable.recvfrom(2048)
+                except TimeoutError:
+                    continue
+                if frame[14:22] == bytes.fromhex("aaaa03080007809b"):
+                    found = until(where[2] == socket.PACKET_OUTGOING, frame[22:])
+                    if found:
+                        return found
+            return None
+
+        def own_address(to_mac: bool, ddp: bytes):
+            network, node = struct.unpack_from(">H", ddp, 6)[0], ddp[9]
+            return (network, node) if not to_mac and 100 <= network <= 105 else None
+
+        mac = watch(90, own_address)
+        if mac is None:
+            raise LiveMacError("The Mac sent nothing, so its address is unknown")
+        name = b"\x01=\x01=\x01*"
+        ip = bytes([192, 168, 199, 2])
+
+        def ipv4(fragment: int, source: bytes, protocol: int, data: bytes) -> bytes:
+            return struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(data), 1, fragment, 60, protocol, 0, source, ip) + data
+
+        attacks = {
+            "Malformed name lookup": (2, 2, struct.pack(">BBHBBBB", 0x21, 1, 200, 77, 200, 0, 200) + b"A" * 60),
+            "Forged sender": (2, 2, struct.pack(">BBHBBB", 0x21, 1, *mac, 2, 0) + name),
+            "Zone change from outside": (6, 6, bytes([7, 0]) + bytes(8) + b"\xff" + b"A" * 40),
+            "Routing change from outside": (1, 1, struct.pack(">HBB", 200, 8, 77) + bytes([0, 200, 0x80, 0, 205, 0x82])),
+            "Malformed ATP packet": (200, 3, bytes([0x90, 200]) + bytes(6)),
+            "Ping of death": (72, 22, ipv4(0x1FFF, bytes([10, 0, 0, 9]), 1, bytes(400))),
+            "Sender same as receiver": (72, 22, ipv4(0, ip, 6, bytes(12) + b"\x50\x02" + bytes(6))),
+        }
+        log(f"Attacking the Mac, {mac[0]}.{mac[1]}, through the tunnel: {', '.join(attacks)}")
+        for _ in range(5):
+            for port, kind, payload_bytes in attacks.values():
+                attacker.send(ddp_frame(far_router, (*mac, port), kind, payload_bytes))
+        for reason in attacks:
+            router.wait_for(f": {reason}, from 200.77 to {mac[0]}.{mac[1]}.", 20)
+
+        # Sent last over the same path, so the attacks would have come first.
+        arrived: List[bytes] = []
+
+        def echo_reply(to_mac: bool, ddp: bytes) -> bool:
+            if to_mac and struct.unpack_from(">H", ddp, 6)[0] == 200 and ddp[9] == 77:
+                arrived.append(ddp)
+            return not to_mac and ddp[12] == 4 and ddp[13:18] == b"\x02PING"
+
+        for _ in range(5):
+            attacker.send(ddp_frame(far_router, (*mac, 4), 4, b"\x01PING"))
+            if watch(5, echo_reply):
+                break
+        else:
+            raise LiveMacError("The Mac did not answer an echo through the tunnel")
+        bad = [ddp.hex() for ddp in arrived if ddp[12:18] != b"\x04\x01PING"]
+        if bad:
+            raise LiveMacError(f"Attacks reached the Mac: {bad}")
+        log(f"The Mac answered the echo. All {len(attacks)} kinds of attack were blocked.")
+
+
+def test_two_networks(lab: Lab) -> None:
+    """Serve a guest and a user with a password on two separate networks, without naming either."""
+    namespace, user = f"aftns{lab.index}", "casey"
+    far = Lab(f"{lab.name}-far", MAC_OS_81, lab.index + 40, lab.aft, lab.root, lab.cache, lab.shots.parent)
+    far.share = lab.share
+    lab.more_macs.append(far.mac)  # For the screenshot after a failure
+    with far:
+        for each in (lab, far):
+            add_files(each)
+        # The server uses all networks that it can see, so it may see only these two.
+        subprocess.run(["ip", "netns", "del", namespace], stderr=subprocess.DEVNULL)
+        run(["ip", "netns", "add", namespace])
+        try:
+            run(["ip", "-n", namespace, "link", "set", "lo", "up"])
+            for number, network in enumerate((lab.network, far.network), 1):
+                run(["ip", "link", "set", network.add_host_port("fs"), "netns", namespace, "name", f"eth{number}"])
+                run(["ip", "-n", namespace, "link", "set", f"eth{number}", "up"])
+            server = Server("file server", [
+                "ip", "netns", "exec", namespace, str(lab.aft), "--log-level", "debug", "afp", "serve", "--name", SERVER_NAME,
+                "--volume", f"{lab.share}:{VOLUME_NAME}", "--guest-write", "--auth-user", user,
+            ], lab.dir / "file-server.log", {"XDG_DATA_HOME": str(lab.dir / "data"), "AFTERTALK_SERVER_PASSWORD": PASSWORD})
+            lab.servers.append(server)
+            for number in (1, 2):
+                server.wait_for(f"[network] On eth{number}", 30)
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                list(pool.map(Lab.boot, (lab, far)))
+            lab.mount(server, asks_for_name=True)
+            copy_both_ways(lab)
+            for name in ("Upload Me", "._Upload Me"):
+                lab.share.joinpath(name).unlink()
+            far.mount(server, user=user, asks_for_name=True)
+            copy_both_ways(far)
+            expect("logged in as a registered user" in server.text(), "Nobody logged in with the password")
+        finally:
+            for server in lab.servers:
+                server.stop()
+            run(["ip", "netns", "del", namespace])
 
 
 def test_ltoudp(lab: Lab) -> None:
     """Copy files to and from a server on LocalTalk over UDP, reached through a router."""
     add_files(lab)
     port = 19540 + lab.index
-    _, server = lab.start_localtalk(f"ltoudp@239.192.76.84:{port}", "--ltoudp", "--ltoudp-port", str(port))
+    _, server = lab.start_localtalk(f"ltoudp@239.192.76.84:{port}", "--ltoudp-group", f"239.192.76.84:{port}")
     lab.boot()
     lab.mount(server, zone_row=1)
     copy_both_ways(lab)
@@ -1268,6 +1423,7 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "friends-8.1": (test_friends, MAC_OS_81),
     "tunnel-7.5.5": (test_tunnel, SYSTEM_755),
     "tunnel-8.1": (test_tunnel, MAC_OS_81),
+    "networks-7.5.5": (test_two_networks, SYSTEM_755),
     "ltoudp-7.5.5": (test_ltoudp, SYSTEM_755),
     "tashtalk-8.1": (test_tashtalk, MAC_OS_81),
     "killed-8.1": (test_server_killed, MAC_OS_81),
@@ -1296,6 +1452,7 @@ def run_test(name: str, index: int, args: argparse.Namespace) -> bool:
                 for mac in lab.macs:
                     try:
                         mac.screenshot("failure")
+                        mac.log_traffic()
                     except Exception as error:  # The guest may already be gone
                         log(f"No failure screenshot: {error}")
                 raise

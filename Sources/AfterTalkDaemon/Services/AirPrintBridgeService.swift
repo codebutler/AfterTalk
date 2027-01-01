@@ -3,28 +3,21 @@
 
 #if !os(WASI)
 
-import AFPSession
 import AirPrintBridge
 
 /// The bridge from AirPrint to AppleTalk printers.
 final class AirPrintBridgeService: ManagedService {
     static let kind = DaemonServiceKind.airPrintBridge
     static let otherNames = ["airprint"]
-    private static let socket: UInt8 = 0x24
 
     let id: String
     private let bridge: AirPrintBridge
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let parsed = try DaemonServiceConfigParser.parseAirPrintBridge(start.config)
-        let network = parsed.attachAppleTalk
-            ? try await start.openAppleTalk(parsed.transportSpec, socket: Self.socket, parts: &parts) : nil
         let bridge = AirPrintBridge(
             configuration: parsed.config,
-            io: network?.io,
-            interface: network?.interface,
-            ownsIO: false,
-            replySocket: Self.socket
+            networks: parsed.attachAppleTalk ? try start.networks(parsed.transportSpec) : nil
         )
         parts.add { await bridge.stop() }
         _ = try await bridge.start()
