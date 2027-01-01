@@ -14,7 +14,7 @@ final class NetworkLinks {
     private enum Key {
         static let accessMode = "AfterTalkGUI.NetworkAccessMode"
         static let defaultInterface = "AfterTalkGUI.DefaultInterface"
-        static let browseScope = "AfterTalkGUI.BrowseScope"
+        static let offInterfaces = "AfterTalkGUI.OffInterfaces"
         static let localNode = "AfterTalkGUI.LocalNode"
         static let enableLToUDP = "AfterTalkGUI.EnableLToUDP"
         static let enableTashTalk = "AfterTalkGUI.EnableTashTalk"
@@ -30,7 +30,9 @@ final class NetworkLinks {
     @State var serialDevices: [SerialPortDevice] = []
 
     @State var accessMode: NetworkAccessMode = .automatic
-    var browseScope: AppleTalkBrowseScope = .automatic
+    /// Ethernet interfaces that the user turned off, also while they are unplugged. All others are used, so
+    /// that a new one needs no setting.
+    var offInterfaces: Set<String> = []
     /// Used by everything that runs on a single interface.
     @State var defaultInterface: String = ""
     @State var enableLToUDP: Bool = true
@@ -52,7 +54,7 @@ final class NetworkLinks {
             accessMode = mode
         }
         defaultInterface = defaults.string(forKey: Key.defaultInterface) ?? ""
-        browseScope = AppleTalkBrowseScope(persistedValue: defaults.string(forKey: Key.browseScope))
+        offInterfaces = Set(defaults.stringArray(forKey: Key.offInterfaces) ?? [])
         if let node = defaults.string(forKey: Key.localNode), !node.isEmpty { localNode = node }
         if defaults.object(forKey: Key.enableLToUDP) != nil {
             enableLToUDP = defaults.bool(forKey: Key.enableLToUDP)
@@ -63,7 +65,7 @@ final class NetworkLinks {
 
     func save() {
         defaults.set(Int(accessMode.rawValue), forKey: Key.accessMode)
-        defaults.set(browseScope.persistedValue, forKey: Key.browseScope)
+        defaults.set(offInterfaces.sorted(), forKey: Key.offInterfaces)
         if !defaultInterface.isEmpty { defaults.set(defaultInterface, forKey: Key.defaultInterface) }
         defaults.set(localNode, forKey: Key.localNode)
         defaults.set(enableLToUDP, forKey: Key.enableLToUDP)
@@ -85,12 +87,14 @@ final class NetworkLinks {
     /// Takes over a new list of Ethernet interfaces.
     func useInterfaces(_ found: [String]) {
         if interfaces != found { interfaces = found }
-        if !interfaces.contains(defaultInterface) {
-            let systemDefault = PlatformBridge.defaultEthernetInterface().flatMap {
-                interfaces.contains($0) ? $0 : nil
-            }
-            defaultInterface = systemDefault ?? interfaces.first ?? ""
-        }
+        if !interfaces.contains(defaultInterface) { defaultInterface = preferredInterface }
+    }
+
+    /// The system's own interface if it is on, or else the first one that is.
+    private var preferredInterface: String {
+        let usable = browsedEthernetInterfaces
+        return PlatformBridge.defaultEthernetInterface().flatMap { usable.contains($0) ? $0 : nil }
+            ?? usable.first ?? interfaces.first ?? ""
     }
 
     /// Interface name of the TashTalk adapter, when it is on and has a device.
@@ -100,16 +104,22 @@ final class NetworkLinks {
         return TashTalkConstants.interfaceString(device: device)
     }
 
-    /// Ethernet interfaces in the browse scope.
+    /// Ethernet interfaces that are on.
     var browsedEthernetInterfaces: [String] {
-        interfaces.filter { !$0.isEmpty && isBrowsed($0) }
+        interfaces.filter { !$0.isEmpty && isOn($0) }
     }
 
-    func isBrowsed(_ interface: String) -> Bool {
-        switch browseScope {
-        case .automatic: true
-        case .interfaces(let chosen): chosen.contains(interface)
-        }
+    /// Whether AfterTalk uses this network, for everything from the Chooser to the services.
+    func isOn(_ interface: String) -> Bool {
+        guard canTurnOff(interface) else { return true }
+        return Self.isLToUDP(interface) ? enableLToUDP : !offInterfaces.contains(interface)
+    }
+
+    /// The browser's built-in network is the only way to its emulated Macs, so it is always on.
+    func canTurnOff(_ interface: String) -> Bool { interface != "wasm0" }
+
+    private static func isLToUDP(_ interface: String) -> Bool {
+        interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix)
     }
 
     /// The networks that AppleTalk is on for, which the services run on. AURP tunnels are not among them:
@@ -121,31 +131,14 @@ final class NetworkLinks {
 
     // MARK: - Changing Settings
 
-    func setBrowseScope(_ scope: AppleTalkBrowseScope, persist: Bool = true) {
-        guard browseScope != scope else { return }
-        browseScope = scope
-        if case .interfaces(let chosen) = scope,
-           let first = interfaces.first(where: chosen.contains) ?? chosen.min() {
-            defaultInterface = first
-        }
-        if persist { save() }
+    /// Turns one network on or off for the whole app.
+    func setOn(_ interface: String, _ on: Bool) {
+        guard canTurnOff(interface), isOn(interface) != on else { return }
+        guard !Self.isLToUDP(interface) else { return setEnableLToUDP(on) }
+        if on { offInterfaces.remove(interface) } else { offInterfaces.insert(interface) }
+        if on || !browsedEthernetInterfaces.contains(defaultInterface) { defaultInterface = preferredInterface }
+        save()
         onChange?(true)
-    }
-
-    func setBrowsesAutomatically(_ automatic: Bool) {
-        setBrowseScope(automatic ? .automatic : .interfaces(Set(interfaces.filter { !$0.isEmpty })))
-    }
-
-    func setBrowsed(_ interface: String, _ browsed: Bool) {
-        var chosen = Set(browsedEthernetInterfaces)
-        // Keep chosen interfaces that are unplugged right now.
-        if case .interfaces(let saved) = browseScope { chosen = saved }
-        if browsed {
-            chosen.insert(interface)
-        } else {
-            chosen.remove(interface)
-        }
-        setBrowseScope(.interfaces(chosen))
     }
 
     func setAccessMode(_ mode: NetworkAccessMode) {

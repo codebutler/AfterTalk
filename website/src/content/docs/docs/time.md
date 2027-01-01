@@ -19,7 +19,7 @@ AfterTalk can set a vintage Mac’s clock over the network. Mac OS 8.5 through 9
 ## System 6 through Mac OS 8.1
 
 1. In **Settings → Time**, select **Enable TimeLord over AppleTalk**.
-2. Enter a **Server Name** and choose **Local Time (System 6 / Classic)**. If the client applies its own time zone correction, use **GMT / UTC (Netatalk default)**.
+2. Choose **Local Time (System 6 / Classic)**. If the client applies its own time zone correction, use **GMT / UTC (Netatalk default)**.
 3. Click **Start**. The server answers on every network that AfterTalk uses, and on networks you connect later. On the Mac, use a TimeLord client such as [Tardis](https://macintoshgarden.org/apps/tardis-and-timelord) to find the server and set the clock.
 
 You can enable both services if your Macs span several generations.

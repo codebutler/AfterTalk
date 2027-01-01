@@ -10,6 +10,7 @@
 //   default local wall-clock epoch mode and standalone ATP socket `204` (`0xCC`).
 // - RFC 4330 §4 & §6 / RFC 5905 §8: SNTP UDP port `123`, stratum `1`, Reference ID `"LOCL"`.
 
+public import AppleTalkCore
 #if !os(WASI)
 public import Foundation
 #else
@@ -70,7 +71,7 @@ public struct TimeServerServiceConfiguration: Sendable, Equatable {
     public init(
         enableTimeLord: Bool = Defaults.enableTimeLord,
         enableSNTP: Bool = Defaults.enableSNTP,
-        serverName: String = TimeLordServerConfiguration.defaultServerName(),
+        serverName: String = ComputerName.system,
         zone: String = Defaults.zone,
         timeZoneMode: TimeLordTimeZoneMode = Defaults.timeZoneMode,
         socket: UInt8? = nil,
@@ -82,7 +83,7 @@ public struct TimeServerServiceConfiguration: Sendable, Equatable {
         self.enableTimeLord = enableTimeLord
         self.enableSNTP = enableSNTP
         let trimmedName = Self.trimWhitespace(serverName)
-        self.serverName = trimmedName.isEmpty ? TimeLordServerConfiguration.defaultServerName() : trimmedName
+        self.serverName = trimmedName.isEmpty ? ComputerName.system : trimmedName
         let trimmedZone = Self.trimWhitespace(zone)
         self.zone = trimmedZone.isEmpty ? Defaults.zone : trimmedZone
         self.timeZoneMode = timeZoneMode
@@ -130,7 +131,7 @@ public struct TimeServerServiceConfiguration: Sendable, Equatable {
         return TimeServerServiceConfiguration(
             enableTimeLord: enableTimeLord,
             enableSNTP: enableSNTP,
-            serverName: serverName ?? TimeLordServerConfiguration.defaultServerName(),
+            serverName: serverName ?? ComputerName.system,
             zone: zone ?? Defaults.zone,
             timeZoneMode: timeZoneMode,
             socket: socket,

@@ -7,6 +7,7 @@
 import Foundation
 import SwiftImGui
 import AfterTalkDaemon
+import AppleTalkCore
 import AppleTalkP2P
 
 /// The host whose services the app shows, and the windows used to change it.
@@ -56,7 +57,7 @@ final class RemoteHostController {
         switch sessionMode {
         case .local:
             return DaemonHostCapabilities.currentHost(
-                hostName: PlatformBridge.localSystemDisplayName(),
+                hostName: ComputerName.system,
                 hostID: "local",
                 allowMCPTunnel: true,
                 allowP2P: true,
