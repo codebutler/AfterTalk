@@ -632,37 +632,37 @@ public struct HyperCardStack: Sendable, Equatable {
             Self.compositeBitmap(bkgndBitmap, into: &rgba, width: w, height: h)
         }
 
-        // 2. Card 1-bit WOBA bitmap layer (card mask punches through background art)
-        if card.showPicture, card.bitmapID != 0,
-           let cardBitmap = bitmaps[card.bitmapID] {
-            Self.compositeBitmap(cardBitmap, into: &rgba, width: w, height: h)
-        }
-
-        // 3. Optional software-rasterized background & card parts (for PNG export & headless preview)
-        if includePartOverlays {
-            // Real cards cover themselves a few times at most. A small file can hold 65,000 parts that each fill
-            // the whole card, which would take hours, so later parts are left out.
-            var remainingPixels = 100 * w * h + 1_000_000
-            func canDraw(_ part: HyperCardPart, _ text: String) -> Bool {
+        // Software-rasterized background & card parts (for PNG export & headless preview). Real cards cover
+        // themselves a few times at most. A small file can hold 65,000 parts that each fill the whole
+        // card, which would take hours, so later parts are left out.
+        var remainingPixels = 100 * w * h + 1_000_000
+        func drawParts(_ parts: [HyperCardPart]) {
+            for part in parts where part.isVisible {
+                let text = resolvedText(for: part, on: card, background: bkgnd)
                 let visibleWidth = max(0, min(w, part.rect.right + 2) - max(0, part.rect.left))
                 let visibleHeight = max(0, min(h, part.rect.bottom + 2) - max(0, part.rect.top))
                 // The outline is walked in full, also where it lies outside the card.
                 let outline = 4 * (max(0, part.rect.width) + max(0, part.rect.height))
                 remainingPixels -= 2 * visibleWidth * visibleHeight + outline + 35 * (text.utf8.count + part.name.utf8.count) + 100
-                return remainingPixels > 0
-            }
-            if let bkgnd {
-                for part in bkgnd.parts where part.isVisible {
-                    let text = resolvedText(for: part, on: card, background: bkgnd)
-                    guard canDraw(part, text) else { break }
-                    Self.rasterizePart(part, text: text, into: &rgba, width: w, height: h)
-                }
-            }
-            for part in card.parts where part.isVisible {
-                let text = resolvedText(for: part, on: card, background: bkgnd)
-                guard canDraw(part, text) else { break }
+                guard remainingPixels > 0 else { return }
                 Self.rasterizePart(part, text: text, into: &rgba, width: w, height: h)
             }
+        }
+
+        // 2. Background fields and buttons, which the card's picture can hide
+        if includePartOverlays, let bkgnd {
+            drawParts(bkgnd.parts)
+        }
+
+        // 3. Card 1-bit WOBA bitmap layer (card mask punches through the background)
+        if card.showPicture, card.bitmapID != 0,
+           let cardBitmap = bitmaps[card.bitmapID] {
+            Self.compositeBitmap(cardBitmap, into: &rgba, width: w, height: h)
+        }
+
+        // 4. Card fields and buttons
+        if includePartOverlays {
+            drawParts(card.parts)
         }
 
         return (w, h, rgba)
@@ -1051,7 +1051,8 @@ public enum HyperCardStackDecoder {
             let blockID = payload.readInt32(at: offset + 8)
             blockCounts[tag, default: 0] += 1
 
-            if let block = payload.safeSubdata(offset: offset, length: blockSize) {
+            if let stored = payload.safeSubdata(offset: offset, length: blockSize) {
+                let block = isHC2 ? stored : inVersion2Layout(stored, tag: tag)
                 switch tag {
                 case "STAK":
                     if stakBlock == nil { stakBlock = block }
@@ -1144,13 +1145,35 @@ public enum HyperCardStackDecoder {
 
     // MARK: - Block Parsers (LIST / PAGE / BKGD / CARD / BMAP)
 
+    /// A block of a HyperCard 1.x stack, moved to where HyperCard 2.x has its fields.
+    ///
+    /// The header of these blocks has no 4 empty bytes after the ID, so all that follows is 4 bytes earlier,
+    /// except the page references of `LIST` (section "Stacks of HyperCard 1.xx" of StackFormat.md in
+    /// Pierre Lorenzi's HyperCardPreview, and its test file TestV1.stack). `PAGE` is left as it is: its entries
+    /// are in the same place, and nothing else of it is used.
+    private static func inVersion2Layout(_ block: Data, tag: String) -> Data {
+        switch tag {
+        case "BKGD", "CARD", "BMAP":
+            return block.prefix(12) + Data(count: 4) + block.dropFirst(12)
+        case "LIST" where block.count >= 48:
+            return block.prefix(12) + Data(count: 4) + block.dropFirst(12).prefix(32) + block.dropFirst(48)
+        default:
+            return block
+        }
+    }
+
     /// Extracts canonical card ordering from the `LIST` and `PAGE` blocks.
     ///
     /// `LIST` layout:
     /// - `+16..+19`: `pageCount` (`UInt32`)
-    /// - `+28..+29`: `pageEntrySize` (`UInt16`, typically `6`: 4-byte `pageID` + 2-byte `cardCount`)
-    /// - `+30..+31`: `cardEntrySize` (`UInt16`, typically `6` in HC 2.x: 4-byte `cardID` + 2-byte flags/hash)
-    /// - `+48..`: `pageCount` page reference entries.
+    /// - `+28..+29`: `cardEntrySize` (`UInt16`): size of a card's entry in a `PAGE` block. 16 in small
+    ///   stacks, 36 in the Home stack.
+    /// - `+30..+31`: number of 32-bit integers in the search index of a card (`UInt16`, `2` in those stacks)
+    /// - `+48..`: `pageCount` page references of 6 bytes: 4-byte `pageID` + 2-byte `cardCount`.
+    ///
+    /// Checked with 19 stacks that HyperCard 2.x wrote, among them its Home stack and one of 200 cards in 3
+    /// pages (the test files of Pierre Lorenzi's HyperCardPreview): read this way, the pages name each card
+    /// once.
     ///
     /// `PAGE` layout:
     /// - `+24..`: `cardCount` entries of `cardEntrySize` bytes, each starting with 4-byte `cardID`.
@@ -1168,10 +1191,8 @@ public enum HyperCardStackDecoder {
 
         if let list = listBlock, list.count >= 48 {
             let pageCount = list.readLength(at: 16)
-            let rawPageEntrySize = Int(list.readUInt16(at: 28))
-            let pageEntrySize = rawPageEntrySize >= 6 ? rawPageEntrySize : 6
-            let rawCardEntrySize = Int(list.readUInt16(at: 30))
-            let cardEntrySize = rawCardEntrySize >= 4 ? rawCardEntrySize : 6
+            let pageEntrySize = 6
+            let cardEntrySize = max(4, Int(list.readUInt16(at: 28)))
 
             var pos = 48
             for _ in 0..<min(pageCount, 4096) {
@@ -1410,12 +1431,14 @@ public enum HyperCardStackDecoder {
 
     /// Parses a sequence of `PartContent` text entries inside a `BKGD` or `CARD` block.
     ///
-    /// Record layout:
+    /// Record layout in HC 1.x: `rawPartID` (`Int16`), then MacRoman text up to a zero byte. The next record
+    /// follows at once, also at an odd offset.
+    ///
+    /// Record layout in HC 2.x:
     /// - `+0..+1` (`Int16`): `rawPartID` (positive = background part, negative = card part)
     /// - `+2..+3` (`UInt16`): `contentLength`
     /// - `+4..+(4 + contentLength - 1)`:
-    ///   - In HC 1.x: raw MacRoman text bytes.
-    ///   - In HC 2.x: if high bit of first byte is `1`, a 2-byte length `(firstWord & 0x7FFF)`
+    ///   - If high bit of first byte is `1`, a 2-byte length `(firstWord & 0x7FFF)`
     ///     gives the formatting run section byte length preceding the MacRoman text; otherwise
     ///     a leading `0x00` plain-text marker precedes the MacRoman text.
     /// - Padded to 2-byte alignment when `contentLength` is odd.
@@ -1431,6 +1454,15 @@ public enum HyperCardStackDecoder {
         var pos = start
 
         for _ in 0..<expectedCount {
+            if !isHC2 {
+                guard pos + 2 < end else { break }
+                var textEnd = pos + 2
+                while textEnd < end, block.byte(at: textEnd) != 0 { textEnd += 1 }
+                let text = block.safeSubdata(offset: pos + 2, length: textEnd - pos - 2) ?? Data()
+                entries.append((Int16(bitPattern: block.readUInt16(at: pos)), decodeMacRomanLines(text)))
+                pos = textEnd + 1
+                continue
+            }
             guard pos + 4 <= end else { break }
             let rawID = Int16(bitPattern: block.readUInt16(at: pos))
             let len = Int(block.readUInt16(at: pos + 2))
@@ -1439,7 +1471,7 @@ public enum HyperCardStackDecoder {
 
             var textStart = pos
             let textEnd = pos + len
-            if isHC2 && len > 0 {
+            if len > 0 {
                 let marker = block.byte(at: pos) ?? 0
                 if (marker & 0x80) != 0 && len >= 2 {
                     // HyperCard 2.x styled text header: low 15 bits = total byte size of style header.
@@ -2117,6 +2149,18 @@ public enum HyperCardStackDecoder {
             b.appendUInt32BE(UInt32(bitPattern: id))
             b.appendUInt32BE(0)
             b.append(body)
+            guard !isHC2 else { return b }
+            // Undoes `inVersion2Layout`.
+            switch tag {
+            case "BKGD", "CARD", "BMAP":
+                b.removeSubrange(12..<16)
+                b.replaceSubrange(0..<4, with: [UInt8]((totalSize - 4).bigEndianBytes))
+            case "LIST":
+                b.removeSubrange(12..<16)
+                b.insert(contentsOf: [0, 0, 0, 0], at: 44)
+            default:
+                break
+            }
             return b
         }
 
@@ -2184,10 +2228,13 @@ public enum HyperCardStackDecoder {
             var out = Data()
             for (rawID, text) in pairs {
                 let macText = MacRomanCodec.encodeWithReplacement(normalizeLineEndingsToCR(text))
-                var payload = Data()
-                if isHC2 {
-                    payload.append(0x00) // HC 2.x plain text marker
+                guard isHC2 else {
+                    out.appendUInt16BE(UInt16(bitPattern: rawID))
+                    out.append(macText)
+                    out.append(0)
+                    continue
                 }
+                var payload = Data([0x00]) // plain text marker
                 payload.append(macText)
                 out.appendUInt16BE(UInt16(bitPattern: rawID))
                 out.appendUInt16BE(UInt16(payload.count))
@@ -2305,7 +2352,7 @@ public enum HyperCardStackDecoder {
         pageBody.appendUInt32BE(0)
         for card in cards {
             pageBody.appendUInt32BE(UInt32(bitPattern: card.id))
-            pageBody.appendUInt16BE(0)
+            pageBody.append(Data(count: 12))           // flags and search index
         }
         let pageBlock = makeBlock(tag: "PAGE", id: pageID, body: pageBody)
 
@@ -2313,8 +2360,8 @@ public enum HyperCardStackDecoder {
         listBody.appendUInt32BE(1)                     // +16 pageCount
         listBody.appendUInt32BE(UInt32(pageBlock.count)) // +20 pageSize
         listBody.appendUInt32BE(UInt32(cards.count))   // +24 cardCount
-        listBody.appendUInt16BE(6)                     // +28 pageEntrySize
-        listBody.appendUInt16BE(6)                     // +30 cardEntrySize
+        listBody.appendUInt16BE(16)                    // +28 cardEntrySize
+        listBody.appendUInt16BE(2)                     // +30 integers in a card's search index
         listBody.append(Data(count: 16))               // +32..+47 reserved
         listBody.appendUInt32BE(UInt32(bitPattern: pageID))
         listBody.appendUInt16BE(UInt16(cards.count))

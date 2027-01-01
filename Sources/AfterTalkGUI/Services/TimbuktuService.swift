@@ -183,6 +183,9 @@ final class TimbuktuService {
     private var discoveryTask: Task<Void, Never>?
     private var discoveryGeneration: UInt64 = 0
 
+    /// Whether the macOS helper opens this interface.
+    var usesHelper: (String) -> Bool = { _ in false }
+
     // MARK: - Discovery & Manual IP
 
     func discover(interfaces: [String], zone: String) {
@@ -196,7 +199,7 @@ final class TimbuktuService {
         }
         isDiscovering = true
         lastError = ""
-        let targetInterfaces = interfaces
+        let targetInterfaces = interfaces.map { (interface: $0, useXPC: usesHelper($0)) }
         let targetZone = zone.isEmpty ? "*" : zone
 
         discoveryTask = Task { [weak self] in
@@ -357,11 +360,12 @@ final class TimbuktuService {
         pendingTyping = nil
 
         let endpoint = entry.endpoint
+        let useHelper = usesHelper(endpoint.interface)
         win.pumpTask = Task { [weak self, weak win] in
             var cleanup: (@Sendable () async -> Void)?
             var session: TimbuktuScreenSession?
             do {
-                let (provider, closeTransport) = try await Self.makeProvider(for: endpoint)
+                let (provider, closeTransport) = try await PlatformBridge.makeTimbuktuTransportProvider(for: endpoint, useXPC: useHelper)
                 cleanup = closeTransport
                 // The window may have been closed while the transport was opening.
                 try Task.checkCancellation()
@@ -469,9 +473,10 @@ final class TimbuktuService {
         }
         let creds = savedCredentialsByHostID[entry.id] ?? .guest
         let endpoint = entry.endpoint
+        let useHelper = usesHelper(endpoint.interface)
         Task { [weak self] in
             do {
-                let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
+                let (provider, cleanup) = try await PlatformBridge.makeTimbuktuTransportProvider(for: endpoint, useXPC: useHelper)
                 try await withCleanup({ await cleanup() }) {
                     guard let self else { throw CancellationError() }
                     return try await self.login(to: entry, credentials: creds) {
@@ -539,9 +544,10 @@ final class TimbuktuService {
         window?.clipboardStatusText = "Pulling clipboard..."
         let creds = credentials ?? savedCredentialsByHostID[entry.id] ?? .guest
         let endpoint = entry.endpoint
+        let useHelper = usesHelper(endpoint.interface)
         Task { [weak self] in
             do {
-                let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
+                let (provider, cleanup) = try await PlatformBridge.makeTimbuktuTransportProvider(for: endpoint, useXPC: useHelper)
                 let content = try await withCleanup({ await cleanup() }) {
                     guard let self else { throw CancellationError() }
                     return try await self.login(to: entry, credentials: creds) {
@@ -596,9 +602,10 @@ final class TimbuktuService {
         window?.clipboardStatusText = "Pushing clipboard..."
         let creds = credentials ?? savedCredentialsByHostID[entry.id] ?? .guest
         let endpoint = entry.endpoint
+        let useHelper = usesHelper(endpoint.interface)
         Task { [weak self] in
             do {
-                let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
+                let (provider, cleanup) = try await PlatformBridge.makeTimbuktuTransportProvider(for: endpoint, useXPC: useHelper)
                 try await withCleanup({ await cleanup() }) {
                     guard let self else { throw CancellationError() }
                     return try await self.login(to: entry, credentials: creds) {
@@ -773,13 +780,5 @@ final class TimbuktuService {
             }
         }
         return nil
-    }
-
-    // MARK: - Transport Factory
-
-    private static func makeProvider(
-        for endpoint: TimbuktuEndpoint
-    ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
-        try await PlatformBridge.makeTimbuktuTransportProvider(for: endpoint)
     }
 }

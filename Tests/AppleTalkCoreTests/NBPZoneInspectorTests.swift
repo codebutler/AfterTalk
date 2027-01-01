@@ -224,6 +224,23 @@ struct NBPZoneInspectorTests {
 
     // MARK: - Routed Multi-Zone NBP Discovery & Zone Attribution
 
+    @Test("Of several hosts with one name, the one in the own zone is used")
+    func nearestMatch() {
+        let router = AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            isExtended: true,
+            defaultZone: "Engineering"
+        )
+        func nearest(_ zones: [String], _ router: AppleTalkRouterInfo?) -> String? {
+            AppleTalkZoneDiscovery.nearest(of: zones, router: router, zone: { $0 })
+        }
+        #expect(nearest(["Archive", "ENGINEERING"], router) == "ENGINEERING")
+        #expect(nearest(["Archive", "Studio"], router) == "Archive")
+        #expect(nearest(["Archive", "Studio"], nil) == "Archive")
+        #expect(nearest([], router) == nil)
+    }
+
     @Test("Routed multi-zone lookup sends BrRq per zone and maps '*' reply zones back via NBP ID")
     func testRoutedMultiZoneAttribution() async throws {
         let router = AppleTalkRouterInfo(

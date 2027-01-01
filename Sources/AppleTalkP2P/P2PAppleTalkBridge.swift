@@ -9,6 +9,7 @@
 
 public import Foundation
 import Logging
+public import AfterTalkChat
 public import AppleTalkCore
 public import AppleTalkRouter
 
@@ -39,6 +40,8 @@ public enum P2PControlMessage: Codable, Equatable, Sendable {
     case serviceCapabilities(allowAppleShare: Bool, allowPrinting: Bool)
     case keepalive
     case goodbye
+    /// The exchange between two nodes that have the Lobby turned on (section 11).
+    case lobby(LobbyMessage)
 }
 
 // MARK: - P2P Wire-Level Policy Filter
@@ -499,7 +502,7 @@ public actor P2PRouterPort: RouterPort {
             remoteRoutes = updated
             await applyRemoteRoutes(updated)
 
-        case .serviceCapabilities, .keepalive:
+        case .serviceCapabilities, .keepalive, .lobby:
             break
 
         case .goodbye:
@@ -801,7 +804,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
                 removedStarts.contains(adv.networkStart) || added.contains { $0.networkStart == adv.networkStart }
             }
             peer.adverts.append(contentsOf: added)
-        case .hello, .serviceCapabilities, .keepalive, .goodbye:
+        case .hello, .serviceCapabilities, .keepalive, .goodbye, .lobby:
             // The virtual network in `hello` is a claim; the real one follows from the peer's
             // public key and is already mapped.
             return
@@ -993,18 +996,24 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     /// Whether `datagram` belongs to something this node asked of the peer. The permissions say what the peer
     /// may use here, so they do not apply to that.
     ///
-    /// This is ATP to a socket from which this node contacted a server of the peer: responses, and the
-    /// server's own requests on the session, such as `Tickle` and `WriteContinue` (Ch. 11 pp. 11-14-11-19).
+    /// - ATP to a socket from which this node contacted a server of the peer: responses, and the server's own
+    ///   requests on the session, such as `Tickle` and `WriteContinue` (Ch. 11 pp. 11-14-11-19).
+    /// - ADSP to a socket from which this node opened a connection to the peer, such as a shared StyleWriter's
+    ///   (Ch. 12). Only a new connection from the peer is not an answer.
     private func isAnswer(_ datagram: DDPDatagram, from peer: AttachedPeer) -> Bool {
+        guard [DDPConstants.protocolATP, DDPConstants.protocolADSP].contains(datagram.protocolType) else { return false }
         // A server never opens a session or asks for a status, so that is not an answer. The socket may
         // belong to a server of this node by now.
-        datagram.protocolType == DDPConstants.protocolATP
-            && peer.clientSockets.contains(datagram.destination.socket) && !Self.isClientContact(datagram)
+        return peer.clientSockets.contains(datagram.destination.socket) && !Self.isClientContact(datagram)
     }
 
     /// Whether `datagram` is a client's first request to a server: ASP `GetStatus` (3) or `OpenSess` (4)
-    /// (Ch. 11), or a PAP contact. A server never sends these, so its sockets are never taken for a client's.
-    private static func isClientContact(_ datagram: DDPDatagram) -> Bool {
+    /// (Ch. 11), a PAP contact, or ADSP's Open Connection Request (Ch. 12 p. 12-14). A server never sends these, so
+    /// its sockets are never taken for a client's.
+    static func isClientContact(_ datagram: DDPDatagram) -> Bool {
+        if datagram.protocolType == DDPConstants.protocolADSP {
+            return datagram.payload.dropFirst(12).first.map { ADSPDescriptor(rawValue: $0).controlCode } == .openRequest
+        }
         let bytes = [UInt8](datagram.payload.prefix(6))
         guard datagram.protocolType == DDPConstants.protocolATP, bytes.count == 6, bytes[0] & 0xC0 == 0x40 else {
             return false
@@ -1147,6 +1156,7 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
     private var isClosed = false
     private var ddpPumpTask: Task<Void, Never>?
     private var ctrlPumpTask: Task<Void, Never>?
+    private var lobbyHandler: (@Sendable (LobbyMessage) async -> Void)?
 
     public init(upstream: any PeerChannelLink) {
         self.upstream = upstream
@@ -1162,7 +1172,7 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
         self.ctrlPumpTask = Task { [weak self] in
             for await raw in ctrlStream {
                 guard let self else { break }
-                self.broadcastControl(raw)
+                await self.broadcastControl(raw)
             }
         }
     }
@@ -1227,17 +1237,27 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
         for sub in targets { sub.yieldDDP(data) }
     }
 
-    private func broadcastControl(_ data: Data) {
+    /// Takes the messages of the Lobby from now on, one after the other. Without a handler they are
+    /// dropped: a node that has the Lobby turned off doesn't answer.
+    func setLobbyHandler(_ handler: (@Sendable (LobbyMessage) async -> Void)?) {
+        lock.withLock { lobbyHandler = handler }
+    }
+
+    private func broadcastControl(_ data: Data) async {
+        let message = try? JSONDecoder().decode(P2PControlMessage.self, from: data)
+        if case .lobby(let message) = message {
+            // Waiting here leaves later messages with the link, which limits how many it keeps.
+            await lock.withLock { lobbyHandler }?(message)
+            return
+        }
         let targets = lock.withLock { () -> [SubscriberLink] in
-            if let decoded = try? JSONDecoder().decode(P2PControlMessage.self, from: data) {
-                switch decoded {
-                case .hello:
-                    cachedHelloControl = data
-                case .routesSync:
-                    cachedRoutesSyncControl = data
-                default:
-                    break
-                }
+            switch message {
+            case .hello:
+                cachedHelloControl = data
+            case .routesSync:
+                cachedRoutesSyncControl = data
+            default:
+                break
             }
             return Array(subscribers.values)
         }

@@ -7,6 +7,7 @@
 // and TCP/IP (UDP 407 + dynamic TCP streams).
 
 #if !os(WASI)
+import AfterTalkClient
 public import AfterTalkDaemon
 public import Foundation
 public import MCP
@@ -24,49 +25,21 @@ extension StandaloneMCPBackend {
         zone: String?,
         timeoutSeconds: Double
     ) async throws -> Value {
-        let tx = try resolveAppleTalkTransport(transport)
+        let connector = try timbuktuConnector(transport)
         let effectiveZone = (zone?.isEmpty == false) ? zone! : "*"
-        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 300)
+        let endpoints = try await connector.discoverHosts(
+            zone: effectiveZone, timeout: MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 300)
+        )
+        let interface = try resolveAppleTalkTransport(transport).appleTalkInterface ?? ""
+        return encodeTimbuktuDiscovery(endpoints, interface: interface, zone: effectiveZone)
+    }
 
-        if case .etherTalk(let iface) = tx {
-            let device = try await PlatformFactory.createRawEthernetDeviceAsync(
-                interface: iface,
-                promiscuous: true,
-                enableSNAPFilter: true
-            )
-            let mac = try PlatformFactory.macAddress(for: iface)
-            let node = AppleTalkNode(device: device, mac: mac)
-            defer {
-                node.close()
-                device.close()
-            }
-            _ = try await node.start()
-            let endpoints = try await TimbuktuClient.discoverHosts(
-                on: node,
-                zone: effectiveZone,
-                interface: iface,
-                timeout: timeoutDur
-            )
-            return encodeTimbuktuDiscovery(endpoints, interface: iface, zone: effectiveZone)
-        }
-
-        return try await withClient(
-            transport: transport,
-            replySocket: UInt8.random(in: 140...240),
-            setup: AppleTalkClientSetup(zones: effectiveZone == "*" ? .all : .own)
-        ) { client in
-            let endpoints = try await TimbuktuClient.discoverHosts(
-                io: client.io,
-                localAddress: client.address,
-                replySocket: client.socket,
-                router: client.router,
-                zones: client.discovery.zones,
-                targetZone: effectiveZone == "*" ? nil : effectiveZone,
-                interface: client.interface,
-                timeout: timeoutDur
-            )
-            return encodeTimbuktuDiscovery(endpoints, interface: client.interface, zone: effectiveZone)
-        }
+    private func timbuktuConnector(_ transport: TransportSpec?) throws -> TimbuktuAppleTalkConnector {
+        TimbuktuAppleTalkConnector(
+            transport: try resolveAppleTalkTransport(transport),
+            mode: configuration.useXPC ? .xpc : .standalone,
+            receiveInterface: configuration.defaultReceiveInterface
+        )
     }
 
     // MARK: - Timbuktu Info Query (`timbuktu_info`)
@@ -245,11 +218,10 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
         let creds = resolveTimbuktuCredentials(credentials)
-        var files: [TimbuktuFileAttachment] = []
-        for path in attachments ?? [] {
-            let url = URL(fileURLWithPath: try resolveLocalPath(path))
-            let data = try Data(contentsOf: url)
-            files.append(TimbuktuFileAttachment(filename: url.lastPathComponent, dataFork: data))
+        let files = try (attachments ?? []).map {
+            let path = try resolveLocalMacFile($0)
+            _ = try Self.readableLocalFile(path)
+            return try TimbuktuFileAttachment(contentsOf: URL(fileURLWithPath: path))
         }
         return try await withTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur) { provider in
             try await Self.explainingReadablePassword {
@@ -479,71 +451,12 @@ extension StandaloneMCPBackend {
             return (TimbuktuTCPIPTransportProvider(host: host, udpPort: port), {})
         }
 
-        let tx = try resolveAppleTalkTransport(transport)
-        let directAddr = try? AddressParser.parseAddress(trimmed)
-        if case .etherTalk(let iface) = tx {
-            let device = try await PlatformFactory.createRawEthernetDeviceAsync(
-                interface: iface,
-                promiscuous: true,
-                enableSNAPFilter: true
-            )
-            let mac = try PlatformFactory.macAddress(for: iface)
-            let node = AppleTalkNode(device: device, mac: mac)
-            do {
-                _ = try await node.start()
-                let resolvedAddr: AppleTalkAddress
-                if let directAddr {
-                    resolvedAddr = directAddr
-                } else {
-                    let hosts = try await TimbuktuClient.discoverHosts(on: node, timeout: min(timeout, .seconds(3)))
-                    guard let match = hosts.first(where: { $0.name.lowercased() == trimmed.lowercased() }),
-                          case .appleTalk(let addr) = match.address else {
-                        throw AfterTalkMCPError.invalidArgument("Timbuktu host '\(trimmed)' not found via NBP.")
-                    }
-                    resolvedAddr = addr
-                }
-                let provider = TimbuktuAppleTalkTransportProvider(node: node, hostAddress: resolvedAddr)
-                return (provider, {
-                    node.close()
-                    device.close()
-                })
-            } catch {
-                node.close()
-                device.close()
-                throw error
-            }
+        let connector = try timbuktuConnector(transport)
+        guard let address = try await connector.address(of: trimmed, timeout: min(timeout, .seconds(3))) else {
+            throw AfterTalkMCPError.invalidArgument("Timbuktu host '\(trimmed)' not found via NBP.")
         }
-
-        let client = try await openClient(transport: transport, replySocket: UInt8.random(in: 140...240))
-        do {
-            let resolvedAddr: AppleTalkAddress
-            if let directAddr {
-                resolvedAddr = directAddr
-            } else {
-                let hosts = try await TimbuktuClient.discoverHosts(
-                    io: client.io,
-                    localAddress: client.address,
-                    replySocket: client.socket,
-                    router: client.router,
-                    interface: client.interface,
-                    timeout: min(timeout, .seconds(3))
-                )
-                guard let match = hosts.first(where: { $0.name.lowercased() == trimmed.lowercased() }),
-                      case .appleTalk(let addr) = match.address else {
-                    throw AfterTalkMCPError.invalidArgument("Timbuktu host '\(trimmed)' not found via NBP.")
-                }
-                resolvedAddr = addr
-            }
-            let provider = TimbuktuAppleTalkIOTransportProvider(
-                io: client.io,
-                localSocket: client.socket,
-                hostAddress: resolvedAddr
-            )
-            return (provider, { await client.io.close() })
-        } catch {
-            await client.io.close()
-            throw error
-        }
+        let connection = try await connector.connect(to: address)
+        return (connection.provider, connection.close)
     }
 }
 

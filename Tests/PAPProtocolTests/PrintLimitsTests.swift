@@ -179,12 +179,13 @@ struct PrintLimitsTests {
         #expect(throws: PrintBackendError.self) { try PrintOutputBackend.prepareJob(from: file, for: printer) }
     }
 
-    @Test("A file for a Color StyleWriter is refused with the reason")
-    func styleWriter() throws {
-        #expect(throws: PrintBackendError.printerNotSupported(.styleWriter)) {
-            try PrintOutputBackend.prepareJob(from: URL(fileURLWithPath: "/note.txt"), for: .styleWriter)
+    @Test("A printer without a driver is refused with the reason")
+    func noDriver() throws {
+        try PrinterDrivers.$registered.withValue([PAPPrinterDriver()]) {
+            let error = try #require(throws: PrintBackendError.self) { try PrinterDrivers.driver(for: .styleWriter) }
+            #expect(error == .printerNotSupported(.styleWriter))
+            #expect(error.description.contains("Color StyleWriter"))
         }
-        #expect(PrintBackendError.printerNotSupported(.styleWriter).description.contains("Color StyleWriter"))
     }
 
     @Test("Text files still print on every printer", arguments: [ClassicPrinterType.laserWriter, .imageWriterII, .deskWriter])
@@ -255,13 +256,13 @@ struct PrintLimitsTests {
         let token = Data([0x47, 0x53, 0, 1])
         let write = token + Data(count: 400)
         _ = try #require(send(.openRequest, Data()))
-        #expect(send(.writeDataForkRequest, write) != nil)
-        #expect(send(.writeDataForkRequest, write) != nil)
+        #expect(send(.writeForkRequest, write) != nil)
+        #expect(send(.writeForkRequest, write) != nil)
         // Committing the job makes the space available again.
         #expect(try #require(send(.commitJobRequest, token + Data([0, 0]))?.committedJob).dataFork.count == 800)
-        #expect(send(.writeDataForkRequest, write) != nil)
-        #expect(send(.writeDataForkRequest, write) != nil)
-        #expect(send(.writeDataForkRequest, write) == nil)
+        #expect(send(.writeForkRequest, write) != nil)
+        #expect(send(.writeForkRequest, write) != nil)
+        #expect(send(.writeForkRequest, write) == nil)
     }
 
     #if !os(WASI)

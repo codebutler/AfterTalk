@@ -74,7 +74,9 @@ public enum PrinterDrivers {
     /// The list to add a new driver to. Its printers then show in the Chooser and can be printed to everywhere.
     ///
     /// Tests can give a task a list of their own.
-    @TaskLocal public static var registered: [any PrinterDriver] = [PAPPrinterDriver(), RasterPAPPrinterDriver()]
+    @TaskLocal public static var registered: [any PrinterDriver] = [
+        PAPPrinterDriver(), RasterPAPPrinterDriver(), StyleWriterPrinterDriver(),
+    ]
 
     /// The driver for printers of this NBP type, or `nil` if AfterTalk can't print to them.
     public static func driver(forNBPType nbpType: String) -> (any PrinterDriver)? {
@@ -144,9 +146,7 @@ public struct PAPPrinterDriver: PrinterDriver {
 /// ask for it: they close the connection once the printer has taken everything. So this driver does too, after
 /// ``endOfJobWait``.
 ///
-/// Color StyleWriters that a Mac shares are not among its printers. They listen for ADSP connections and take a
-/// QuickDraw spool file (`Printer Share` 1.1.3 `CODE 12` and `13`, `docs/reverse-engineering/05-printers.md`
-/// §4). A PAP `OpenConn` gets no answer from them.
+/// StyleWriters that a Mac shares are not among its printers, see ``StyleWriterPrinterDriver``.
 public struct RasterPAPPrinterDriver: PrinterDriver {
     /// How long a printer that has the whole job may take to say that the job has ended.
     public static let endOfJobWait = Duration.seconds(10)

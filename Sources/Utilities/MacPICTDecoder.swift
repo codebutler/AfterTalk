@@ -187,6 +187,10 @@ public enum MacPICTDecoder {
         var penSize = (w: 1, h: 1)
         var penPattern: [UInt8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
         var fillPattern: [UInt8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+        /// The one color of a pen, fill or background pattern that was given as a color (`PixPat` type 2).
+        var penColor: RGB?
+        var fillColor: RGB?
+        var backgroundPatternColor: RGB?
         var lastRect = QDRect(top: 0, left: 0, bottom: 0, right: 0)
         var textPos = (x: header.frame.left, y: header.frame.top)
         var textSize = 12
@@ -204,10 +208,10 @@ public enum MacPICTDecoder {
         /// The colours of one of the five verbs Frame, Paint, Erase, Invert and Fill, in opcode order.
         func paint(verb: UInt16) -> Paint {
             switch verb {
-            case 2: .solid(bgColor)
+            case 2: .solid(backgroundPatternColor ?? bgColor)
             case 3: .invert
-            case 4: .pattern(fillPattern, fg: fgColor, bg: bgColor)
-            default: .pattern(penPattern, fg: fgColor, bg: bgColor)
+            case 4: .pattern(fillPattern, fg: fillColor ?? fgColor, bg: fillColor ?? bgColor)
+            default: .pattern(penPattern, fg: penColor ?? fgColor, bg: penColor ?? bgColor)
             }
         }
         func draw(_ kind: QuickDrawShape.Kind, in rect: QDRect, verb: UInt16) {
@@ -219,7 +223,7 @@ public enum MacPICTDecoder {
                 canvas.drawShape(QuickDrawShape(polygon: points), paint: paint(verb: verb), pen: nil)
             } else if points.count >= 2 {
                 for (from, to) in zip(points, points.dropFirst()) {
-                    canvas.drawLine(x0: from.x, y0: from.y, x1: to.x, y1: to.y, penW: penSize.w, penH: penSize.h, color: fgColor)
+                    canvas.drawLine(x0: from.x, y0: from.y, x1: to.x, y1: to.y, penW: penSize.w, penH: penSize.h, color: penColor ?? fgColor)
                 }
             }
         }
@@ -255,6 +259,7 @@ public enum MacPICTDecoder {
                 }
 
             case 0x0002: // BkPat (8-byte 8x8 1-bit background pattern)
+                backgroundPatternColor = nil
                 reader.skip(8)
 
             case 0x0003: // TxFont (2-byte font family ID)
@@ -278,10 +283,16 @@ public enum MacPICTDecoder {
                 reader.skip(2)
 
             case 0x0009: // PnPat (8-byte 8x8 pen pattern)
-                if let pat = reader.readBytes(8) { penPattern = pat }
+                if let pat = reader.readBytes(8) {
+                    penPattern = pat
+                    penColor = nil
+                }
 
             case 0x000A: // FillPat (8-byte 8x8 fill pattern)
-                if let pat = reader.readBytes(8) { fillPattern = pat }
+                if let pat = reader.readBytes(8) {
+                    fillPattern = pat
+                    fillColor = nil
+                }
 
             case 0x000B: // OvSize (Point: oval corner diameter v, h)
                 let v = Int(reader.readInt16())
@@ -310,7 +321,12 @@ public enum MacPICTDecoder {
                 reader.skip(isV2 ? 2 : 1)
 
             case 0x0012, 0x0013, 0x0014: // BkPixPat, PnPixPat, FillPixPat (Color QuickDraw PixPat)
-                skipPixPat(&reader)
+                guard let pattern = readPixPat(&reader) else { break }
+                switch opcode {
+                case 0x0012: backgroundPatternColor = pattern.color
+                case 0x0013: (penPattern, penColor) = pattern
+                default: (fillPattern, fillColor) = pattern
+                }
 
             case 0x0015, 0x0016: // PnLocHFrac, ChExtra (2 bytes each)
                 reader.skip(2)
@@ -338,13 +354,13 @@ public enum MacPICTDecoder {
                 let x0 = Int(reader.readInt16())
                 let y1 = Int(reader.readInt16())
                 let x1 = Int(reader.readInt16())
-                canvas.drawLine(x0: x0, y0: y0, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: fgColor)
+                canvas.drawLine(x0: x0, y0: y0, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: penColor ?? fgColor)
                 penPos = (x: x1, y: y1)
 
             case 0x0021: // LineFrom (newPt Point relative to current penPos)
                 let y1 = Int(reader.readInt16())
                 let x1 = Int(reader.readInt16())
-                canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: fgColor)
+                canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: penColor ?? fgColor)
                 penPos = (x: x1, y: y1)
 
             case 0x0022: // ShortLine (pnLoc Point + signed 8-bit dh, dv)
@@ -354,7 +370,7 @@ public enum MacPICTDecoder {
                 let dv = Int(Int8(bitPattern: reader.readUInt8()))
                 let x1 = x0 + dh
                 let y1 = y0 + dv
-                canvas.drawLine(x0: x0, y0: y0, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: fgColor)
+                canvas.drawLine(x0: x0, y0: y0, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: penColor ?? fgColor)
                 penPos = (x: x1, y: y1)
 
             case 0x0023: // ShortLineFrom (signed 8-bit dh, dv from current penPos)
@@ -362,7 +378,7 @@ public enum MacPICTDecoder {
                 let dv = Int(Int8(bitPattern: reader.readUInt8()))
                 let x1 = advance(penPos.x, by: dh)
                 let y1 = advance(penPos.y, by: dv)
-                canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: fgColor)
+                canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: penColor ?? fgColor)
                 penPos = (x: x1, y: y1)
 
             case 0x0028: // LongText (txLoc Point + 1-byte count + MacRoman text bytes)
@@ -426,17 +442,17 @@ public enum MacPICTDecoder {
             case 0x0030: // FrameRect (8-byte Rect)
                 if let r = reader.readRectChecked() {
                     lastRect = r
-                    canvas.frameRect(r, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: fgColor, bg: bgColor)
+                    canvas.frameRect(r, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: penColor ?? fgColor, bg: penColor ?? bgColor)
                 }
             case 0x0031: // PaintRect (8-byte Rect filled with PnPat)
                 if let r = reader.readRectChecked() {
                     lastRect = r
-                    canvas.fillRect(r, pattern: penPattern, fg: fgColor, bg: bgColor)
+                    canvas.fillRect(r, pattern: penPattern, fg: penColor ?? fgColor, bg: penColor ?? bgColor)
                 }
             case 0x0032: // EraseRect (8-byte Rect filled with BkColor)
                 if let r = reader.readRectChecked() {
                     lastRect = r
-                    canvas.fillRectSolid(r, color: bgColor)
+                    canvas.fillRectSolid(r, color: backgroundPatternColor ?? bgColor)
                 }
             case 0x0033: // InvertRect (8-byte Rect bitwise RGB inversion)
                 if let r = reader.readRectChecked() {
@@ -446,19 +462,19 @@ public enum MacPICTDecoder {
             case 0x0034: // FillRect (8-byte Rect filled with FillPat)
                 if let r = reader.readRectChecked() {
                     lastRect = r
-                    canvas.fillRect(r, pattern: fillPattern, fg: fgColor, bg: bgColor)
+                    canvas.fillRect(r, pattern: fillPattern, fg: fillColor ?? fgColor, bg: fillColor ?? bgColor)
                 }
 
             case 0x0038: // FrameSameRect (reuses lastRect)
-                canvas.frameRect(lastRect, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: fgColor, bg: bgColor)
+                canvas.frameRect(lastRect, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: penColor ?? fgColor, bg: penColor ?? bgColor)
             case 0x0039: // PaintSameRect
-                canvas.fillRect(lastRect, pattern: penPattern, fg: fgColor, bg: bgColor)
+                canvas.fillRect(lastRect, pattern: penPattern, fg: penColor ?? fgColor, bg: penColor ?? bgColor)
             case 0x003A: // EraseSameRect
-                canvas.fillRectSolid(lastRect, color: bgColor)
+                canvas.fillRectSolid(lastRect, color: backgroundPatternColor ?? bgColor)
             case 0x003B: // InvertSameRect
                 canvas.invertRect(lastRect)
             case 0x003C: // FillSameRect
-                canvas.fillRect(lastRect, pattern: fillPattern, fg: fgColor, bg: bgColor)
+                canvas.fillRect(lastRect, pattern: fillPattern, fg: fillColor ?? fgColor, bg: fillColor ?? bgColor)
 
             case 0x0040...0x0044: // RRect (Frame/Paint/Erase/Invert/Fill rounded rectangle)
                 if let r = reader.readRectChecked() {
@@ -1161,16 +1177,18 @@ public enum MacPICTDecoder {
         }
     }
 
-    /// Skips a Color QuickDraw `PixPat` payload (`BkPixPat` `0x0012`, `PnPixPat` `0x0013`,
+    /// Reads a Color QuickDraw `PixPat` payload (`BkPixPat` `0x0012`, `PnPixPat` `0x0013`,
     /// `FillPixPat` `0x0014`) per *Inside Macintosh: Imaging with QuickDraw*, Appendix A.
-    private static func skipPixPat(_ reader: inout ByteReader) {
-        guard let patType = reader.readUInt16Checked() else { return }
-        reader.skip(8) // pat1Data (8-byte 1-bit fallback pattern)
+    ///
+    /// - Returns: The color of a pattern that is one color (type 2). A pattern with its own pixels (type 1) is
+    ///   drawn with `pat1Data`, the black and white pattern that it holds for old Macs. `nil` at the end of the data.
+    private static func readPixPat(_ reader: inout ByteReader) -> (bits: [UInt8], color: RGB?)? {
+        guard let patType = reader.readUInt16Checked(), let bits = reader.readBytes(8) else { return nil }
         if patType == 1 {
             // Type 1 (full color PixPat): PixMap (without baseAddr) + ColorTable + pixel rows.
-            guard let rawRowBytes = reader.readUInt16Checked() else { return }
+            guard let rawRowBytes = reader.readUInt16Checked() else { return nil }
             let rowBytes = Int(rawRowBytes & 0x3FFF)
-            guard let bounds = reader.readRectChecked() else { return }
+            guard let bounds = reader.readRectChecked() else { return nil }
             reader.skip(36)
             _ = readColorTable(&reader)
             let h = max(0, bounds.height)
@@ -1183,9 +1201,11 @@ public enum MacPICTDecoder {
                 }
             }
         } else if patType == 2 {
-            // Type 2 (RGB dither pattern): 6-byte RGBColor.
-            reader.skip(6)
+            // Type 2 (RGB dither pattern): 6-byte RGBColor. `pat1Data` is only a gray of the same brightness.
+            guard let rgb = reader.readBytes(6) else { return nil }
+            return ([UInt8](repeating: 0xFF, count: 8), RGB(r: rgb[0], g: rgb[2], b: rgb[4]))
         }
+        return (bits, nil)
     }
 
     /// How a shape changes the pixels it covers.

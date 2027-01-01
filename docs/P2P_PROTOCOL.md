@@ -649,6 +649,16 @@ Graceful teardown notification sent before closing `"ctrl"` and the WebRTC `Peer
 }
 ```
 
+#### `lobby`
+
+One message of the exchange between two nodes that share the Lobby (§11.4), sent only to Trusted Peers. A node without the Lobby ignores it.
+
+```json
+{
+  "lobby": { "_0": { "received": { "_0": 12 } } }
+}
+```
+
 ### 5.2 Startup, Sync & Teardown Semantics
 
 1. **Startup (`P2PRouterPort.open`):**
@@ -779,8 +789,8 @@ A native node opens sockets on its P2P link through one `AppleTalkSocketHost` (`
 
 - **File server:** `AFPServerCore` listens on DDP socket `250` of the node, in addition to its other transports (also when it otherwise serves TCP only), and the node answers NBP lookups for `<server>:AFPServer@<zone>`. The server information that it sends to peers does not contain its TCP address.
 - **Printers:** `PAPMultiPrinterServer.servePeers` runs the virtual printers on the node as well, each on a free dynamic socket, whenever Peer Sharing and the printers both run.
-- **Chooser:** sends NBP `LkUp` for `=:=@*` to all connected peers, whatever zone is selected, and again when a peer connects or leaves, and lists the file servers among the answers, and the printers that AfterTalk has a driver for (PAP printers, not Color StyleWriters, which speak ADSP). AFP and PAP connections open a dynamic socket on the node. The Chooser, saved servers and backups name the peer as well (`p2p:<peer ID>`). A socket opened with such a name sends only to that peer, so a login or a print job never goes to another peer that has the same address later.
-- **Permissions:** A peer's permissions cover what it may use here, not what this node uses at the peer. `P2PAppleTalkService` therefore always accepts NBP `LkUp-Reply`, and ATP to a socket from which this node sent the peer an ASP `GetStatus` or `OpenSess` or a PAP `OpenConn` or `SendStatus`.
+- **Chooser:** sends NBP `LkUp` for `=:=@*` to all connected peers, whatever zone is selected, and again when a peer connects or leaves, and lists the file servers among the answers, and the printers that AfterTalk has a driver for (PAP printers, and StyleWriters over ADSP). AFP and printer connections open a dynamic socket on the node. The Chooser, saved servers and backups name the peer as well (`p2p:<peer ID>`). A socket opened with such a name sends only to that peer, so a login or a print job never goes to another peer that has the same address later.
+- **Permissions:** A peer's permissions cover what it may use here, not what this node uses at the peer. `P2PAppleTalkService` therefore always accepts NBP `LkUp-Reply`, and ATP to a socket from which this node sent the peer an ASP `GetStatus` or `OpenSess` or a PAP `OpenConn` or `SendStatus`. The same goes for ADSP (shared StyleWriters): a socket from which this node sent the peer an Open Connection Request gets the peer's ADSP packets, except new Open Connection Requests.
 - **What a peer may not use stays hidden:** `LkUp-Reply` tuples of printers are removed for a peer without `allowPrinting`, and those of file servers for a peer without `allowAppleShare`. Without `allowPrinting`, every datagram to a socket of a printer is dropped, also to one that it opened for a connection. So neither PAP nor ADSP (Color StyleWriter) reaches a printer at a known address, and taking the permission away ends an open job. Public guests never have `allowPrinting`.
 
 `aft daemon` runs the same node while its `p2p` service runs. It offers its `afp_server` volumes by their `p2p_audience` (default `local_only`) and its `print_server` printers. With `transport: {"type": "p2p"}` the printers are on this node only, and need no local AppleTalk network. The services can start in any order. With several `afp_server` services, peers see the one started last.
@@ -1014,7 +1024,7 @@ The daemon ignores offers from unknown keys without the proof of an open invite.
 
 ## 11. The Lobby (Shared Chat Room)
 
-The Lobby is one chat room that all nodes share which are connected through any chain of Trusted Peers. Each node hosts it for its own network, keeps the newest lines and passes them on. No node is in charge, and the room goes on when one stops. Implementation: `Sources/AfterTalkChat/Lobby/`. Not connected to the links between peers yet.
+The Lobby is one chat room that all nodes share which are connected through any chain of Trusted Peers. Each node hosts it for its own network, keeps the newest lines and passes them on. No node is in charge, and the room goes on when one stops. Implementation: `Sources/AfterTalkChat/Lobby/` and `Sources/AppleTalkP2P/P2PManager+Lobby.swift`. Native nodes take part unless they have the Lobby turned off; the browser doesn't yet.
 
 **What is passed on are chat lines, never AppleTalk packets.** The isolation rules of §7.3 stay as they are: a friend of a friend can read and write in the Lobby, and can't reach anything else. Public Guests (§2.4) take no part.
 
@@ -1071,3 +1081,18 @@ Two nodes speak over an ordered, reliable channel. Messages are the JSON encodin
 - **Verification:** the hash of an author's keys must be its Lobby ID, and the signature must be valid. Anything else is dropped.
 
 Nobody can be removed from the Lobby as a whole. A node that doesn't want to show someone's lines still passes them on, so that the others don't miss any.
+
+A node says `hello` on a link as soon as it carries data. If a message can't be sent, it starts the exchange on that link again.
+
+### 11.5 Contents
+
+The body of a record is JSON:
+
+| Record | Body |
+| --- | --- |
+| line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna waves". |
+| presence | `{"node": "Anna's Mac", "people": [{"name": "Anna"}, {"name": "Ben", "computer": "Macintosh SE/30"}]}` |
+
+`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked.
+
+Before showing them, a node removes control and format characters and cuts names to 30 characters and texts to 500. It passes on bodies that it doesn't understand and doesn't show them.

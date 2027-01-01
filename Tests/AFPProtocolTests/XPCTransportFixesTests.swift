@@ -112,5 +112,41 @@ private actor MockSelfAddressingIO: AppleTalkSelfAddressingIO {
 
         await io.close()
     }
+
+    @Test func xpcDDPPacketPreservesLinkSourceAndDecodesLegacyPayloads() throws {
+        let mac = Data([0x00, 0x05, 0x02, 0xAA, 0xBB, 0xCC])
+        let withMAC = XPCDDPPacket(
+            sourceNetwork: 65280,
+            sourceNode: 42,
+            sourceSocket: 130,
+            ddpType: 3,
+            data: Data([0x40, 0x04]),
+            linkSource: mac
+        )
+        let archivedWithMAC = try NSKeyedArchiver.archivedData(withRootObject: withMAC, requiringSecureCoding: true)
+        let unarchivedWithMAC = try #require(
+            try NSKeyedUnarchiver.unarchivedObject(ofClass: XPCDDPPacket.self, from: archivedWithMAC)
+        )
+        #expect(unarchivedWithMAC.sourceNetwork == 65280)
+        #expect(unarchivedWithMAC.sourceNode == 42)
+        #expect(unarchivedWithMAC.sourceSocket == 130)
+        #expect(unarchivedWithMAC.ddpType == 3)
+        #expect(unarchivedWithMAC.data == Data([0x40, 0x04]))
+        #expect(unarchivedWithMAC.linkSource == mac)
+
+        // Legacy packets without linkSource still decode cleanly with linkSource == nil.
+        let withoutMAC = XPCDDPPacket(
+            sourceNetwork: 65280,
+            sourceNode: 42,
+            sourceSocket: 130,
+            ddpType: 3,
+            data: Data([0x40, 0x04])
+        )
+        let archivedLegacy = try NSKeyedArchiver.archivedData(withRootObject: withoutMAC, requiringSecureCoding: true)
+        let unarchivedLegacy = try #require(
+            try NSKeyedUnarchiver.unarchivedObject(ofClass: XPCDDPPacket.self, from: archivedLegacy)
+        )
+        #expect(unarchivedLegacy.linkSource == nil)
+    }
     #endif
 }

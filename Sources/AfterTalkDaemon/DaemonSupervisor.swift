@@ -171,7 +171,6 @@ public actor DaemonSupervisor {
             }
             do {
                 _ = try await startService(kind: svc.kind.rawValue, config: svc.config, serviceID: svc.id)
-                failedServices.removeValue(forKey: svc.id)
                 results.append(DaemonServiceStartResult(id: svc.id, kind: svc.kind, started: true))
             } catch {
                 logger.error("Failed to start configured service '\(svc.id)' (\(svc.kind.rawValue)): \(error.localizedDescription)")
@@ -245,7 +244,6 @@ public actor DaemonSupervisor {
             guard services[svc.id] == nil, !stoppedServiceIDs.contains(svc.id) else { continue }
             do {
                 _ = try await startService(kind: svc.kind.rawValue, config: svc.config, serviceID: svc.id)
-                failedServices.removeValue(forKey: svc.id)
                 startedIDs.append(svc.id)
             } catch {
                 failedServices[svc.id] = (kind: svc.kind, error: error.localizedDescription)
@@ -426,6 +424,7 @@ public actor DaemonSupervisor {
             services[sid] = RunningService(
                 service: service, parts: parts, config: cfg.merging(service.restartSettings) { $1 }
             )
+            failedServices[sid] = nil
         } catch {
             await parts.stop()
             throw error
@@ -451,6 +450,11 @@ public actor DaemonSupervisor {
 
     func runningServices(of kind: DaemonServiceKind) -> [any ManagedService] {
         services.values.map(\.service).filter { type(of: $0).kind == kind }
+    }
+
+    /// The node of the running `p2p` service.
+    public var peerManager: P2PManager? {
+        runningServices(of: .p2p).lazy.compactMap { ($0 as? P2PService)?.manager }.first
     }
 
     public func stopService(
@@ -495,7 +499,6 @@ public actor DaemonSupervisor {
         let status: DaemonValue
         do {
             status = try await startService(kind: kind, config: rawConfig, serviceID: serviceID)
-            failedServices[serviceID] = nil
         } catch {
             // It is stopped now. Without this entry it would be gone from the list.
             failedServices[serviceID] = (kind: entry.kind, error: error.localizedDescription)

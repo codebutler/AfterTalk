@@ -65,13 +65,31 @@ final class PrintServerService: ManagedService {
                 }
                 boundPrinters = []
             } else {
-                let network = try await start.openAppleTalk(
-                    parsed.transportSpec, socket: printers[0].slsSocket, isServerNode: true, parts: &parts
-                )
-                let server = PAPMultiPrinterServer(
-                    io: network.io, interface: network.interface, ownsIO: false,
-                    configurations: printers, onJobReceived: receive
-                )
+                let transport = try (parsed.transportSpec ?? DaemonTransportSpec()).resolveNetworkTransport(
+                    defaultInterface: start.defaultInterface,
+                    defaultTransportType: start.defaultTransportType
+                ).transport
+                let runtimeMode: RuntimeMode = start.options.useXPC ? .xpc : .standalone
+                let server: PAPMultiPrinterServer
+                if let makePerSocketIO = try AppleTalkDatagramOpener.makePerSocketServerIOFactory(
+                    transport: transport,
+                    mode: runtimeMode
+                ), let iface = transport.appleTalkInterface {
+                    server = PAPMultiPrinterServer(
+                        interface: iface,
+                        configurations: printers,
+                        makeIO: makePerSocketIO,
+                        onJobReceived: receive
+                    )
+                } else {
+                    let network = try await start.openAppleTalk(
+                        parsed.transportSpec, socket: printers[0].slsSocket, isServerNode: true, parts: &parts
+                    )
+                    server = PAPMultiPrinterServer(
+                        io: network.io, interface: network.interface, ownsIO: false,
+                        configurations: printers, onJobReceived: receive
+                    )
+                }
                 parts.add { await server.stop() }
                 boundPrinters = try await server.start()
             }
