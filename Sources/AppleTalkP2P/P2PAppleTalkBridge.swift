@@ -76,6 +76,9 @@ public enum P2PPacketPolicyFilter {
                 if !policy.allowPrinting, isClassicPrinterNBPEntityType(entityType) { return false }
             }
             return true
+        case DDPConstants.protocolIP:
+            // The gateway gives access to the networks here, not to one service.
+            return policy.allowLocalLANBridge
         default:
             // ATP/ASP/PAP traffic: allow if at least one service or LAN bridge is enabled
             return policy.allowAppleShare || policy.allowPrinting || policy.allowLocalLANBridge
@@ -196,11 +199,19 @@ enum P2PNetworkOwnership {
     /// Most separate ranges one peer may advertise.
     static let maxRangesPerPeer = 512
 
+    /// Most zone names in all advertisements of one peer together. One network has at most 255
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 8).
+    static let maxZonesPerPeer = 2048
+    static let maxZonesPerRange = 255
+    /// A zone name has at most 32 characters (Ch. 8), which are up to 4 bytes each in UTF-8.
+    static let maxZoneNameBytes = 128
+
     /// Drops advertisements naming network 0 (which means "this network" and is never a
     /// routable number, *Inside AppleTalk, 2nd Ed.*, Ch. 4) and everything beyond the
-    /// per-peer limits.
+    /// per-peer limits, also zone names. Keep only the result: a peer can send any amount.
     static func usableAdvertisements(_ adverts: [P2PRouteAdvertisement]) -> [P2PRouteAdvertisement] {
         var total = 0
+        var zonesLeft = maxZonesPerPeer
         var kept: [P2PRouteAdvertisement] = []
         for adv in adverts {
             let range = AppleTalkNetworkRange(start: adv.networkStart, end: adv.networkEnd)
@@ -208,7 +219,12 @@ enum P2PNetworkOwnership {
             let width = Int(range.end - range.start) + 1
             guard total + width <= maxNetworksPerPeer else { continue }
             total += width
-            kept.append(adv)
+            let zones = adv.zones.lazy.filter { !$0.isEmpty && $0.utf8.count <= maxZoneNameBytes }
+                .prefix(min(maxZonesPerRange, zonesLeft))
+            zonesLeft -= zones.count
+            kept.append(P2PRouteAdvertisement(
+                networkStart: adv.networkStart, networkEnd: adv.networkEnd, distance: adv.distance, zones: Array(zones)
+            ))
         }
         return kept
     }
@@ -497,8 +513,8 @@ public actor P2PRouterPort: RouterPort {
             break
 
         case .routesSync(let routes):
-            remoteRoutes = routes
-            await applyRemoteRoutes(routes)
+            remoteRoutes = P2PNetworkOwnership.usableAdvertisements(routes)
+            await applyRemoteRoutes(remoteRoutes)
 
         case .routesDelta(let added, let removedStarts):
             var updated = remoteRoutes.filter { !removedStarts.contains($0.networkStart) }
@@ -506,8 +522,8 @@ public actor P2PRouterPort: RouterPort {
                 updated.removeAll { $0.networkStart == r.networkStart }
                 updated.append(r)
             }
-            remoteRoutes = updated
-            await applyRemoteRoutes(updated)
+            remoteRoutes = P2PNetworkOwnership.usableAdvertisements(updated)
+            await applyRemoteRoutes(remoteRoutes)
 
         case .serviceCapabilities, .keepalive, .lobby:
             break
@@ -517,8 +533,8 @@ public actor P2PRouterPort: RouterPort {
         }
     }
 
-    private func applyRemoteRoutes(_ advertised: [P2PRouteAdvertisement]) async {
-        let adverts = P2PNetworkOwnership.usableAdvertisements(advertised)
+    /// - Parameter adverts: Within the limits of ``P2PNetworkOwnership/usableAdvertisements(_:)``.
+    private func applyRemoteRoutes(_ adverts: [P2PRouteAdvertisement]) async {
         let remoteRanges = adverts.map { AppleTalkNetworkRange(start: $0.networkStart, end: $0.networkEnd) }
         let occupied = await occupiedRangesProvider()
         // The link can close during the `await` above; claiming now would leak the claim.
@@ -533,13 +549,14 @@ public actor P2PRouterPort: RouterPort {
         )
         onOwnedRangesChanged?(aliases.map(\.localAliasRange))
 
+        let localRanges = Dictionary(aliases.map { ($0.remoteRange, $0.localAliasRange) }, uniquingKeysWith: { first, _ in first })
         var tuples: [AURPRouteTuple] = []
         var zonesByNet: [UInt16: [String]] = [:]
 
         for adv in adverts {
             let remoteRange = AppleTalkNetworkRange(start: adv.networkStart, end: adv.networkEnd)
             // No alias left for a colliding range: the route is not installed.
-            guard let mapped = aliases.first(where: { $0.remoteRange == remoteRange })?.localAliasRange else {
+            guard let mapped = localRanges[remoteRange] else {
                 bridgeLogger.warning("No free network range for \(remoteRange.start)-\(remoteRange.end) advertised by '\(displayName)'; route ignored")
                 continue
             }
@@ -609,7 +626,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         var policy: PortForwardingPolicy
         /// The network derived from the peer's public key; it always belongs to the peer.
         let virtualNetwork: UInt16
-        /// The peer's latest `"ctrl"` route advertisements.
+        /// The peer's latest `"ctrl"` route advertisements, without the zones, which nothing here uses.
         var adverts: [P2PRouteAdvertisement] = []
         /// This node's sockets that contacted a server of the peer (``isClientContact(_:)``).
         var clientSockets: Set<UInt8> = []
@@ -627,10 +644,14 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var localAddress: AppleTalkAddress
     private var localZone: String
     private var peers: [String: AttachedPeer] = [:]
+    /// The networks of peers that are gone, which no other peer may have yet.
+    private var departed = DepartedNetworks()
     /// Which services each peer may use, shared with its router port.
     nonisolated let serviceGates = PeerServiceGates()
     private let firewall = PacketFirewall()
     private var firewallLog = PacketFirewallLog.shared
+    /// The socket of a MacIP gateway.
+    private static let macIPSocket: UInt8 = 72
     /// Most unread datagrams kept. DDP is best effort, so the oldest is dropped when no
     /// service reads the queue.
     static let maxPendingDatagrams = 1024
@@ -722,6 +743,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         egressQueue.removeAll()
         for (key, peer) in peers {
             peer.cancelTasks()
+            reserveNetworks(of: peer)
             onPeerRangesChanged?(key, [], nil)
         }
         peers.removeAll()
@@ -744,6 +766,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     ) {
         let key = peerID.lowercased()
         peers.removeValue(forKey: key)?.cancelTasks()
+        departed.release(peerID: key)
 
         var entry = AttachedPeer(
             peerID: key,
@@ -778,9 +801,18 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         let key = peerID.lowercased()
         guard let removed = peers.removeValue(forKey: key) else { return }
         removed.cancelTasks()
+        reserveNetworks(of: removed)
         // A guest does not come back with the same sessions.
         if removed.isPublicGuest { serviceGates.remove(peerID: key) }
         onPeerRangesChanged?(key, [], nil)
+    }
+
+    /// Keeps the networks of a peer that is gone for it. Strangers can come and go as often as they like, so
+    /// of a guest only its own network is kept, not those that it advertised.
+    private func reserveNetworks(of peer: AttachedPeer) {
+        let own = AppleTalkNetworkRange(start: peer.virtualNetwork, end: peer.virtualNetwork)
+        let aliases = peer.remapper.activeAliases.filter { !peer.isPublicGuest || $0.remoteRange == own }
+        departed.reserve(aliases.map(\.localAliasRange), ofPeer: peer.peerID, isGuest: peer.isPublicGuest)
     }
 
     /// Recomputes a peer's network mappings, for example after a router port for the peer (and
@@ -793,13 +825,15 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         updateMappings(peerID: key, external: external)
     }
 
-    /// Ranges in use on this service by the node itself and by every peer except `peerID`.
+    /// Ranges in use on this service by the node itself and by every peer except `peerID`, also those kept for
+    /// peers that are gone.
     public func occupiedRanges(excludingPeer peerID: String) -> [AppleTalkNetworkRange] {
         let key = peerID.lowercased()
         var ranges = [AppleTalkNetworkRange(start: localAddress.network, end: localAddress.network)]
         for (other, peer) in peers where other != key {
             ranges.append(contentsOf: peer.remapper.activeAliases.map(\.localAliasRange))
         }
+        ranges += departed.ranges(excludingPeer: key)
         return ranges
     }
 
@@ -821,7 +855,9 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             // public key and is already mapped.
             return
         }
-        peer.adverts = P2PNetworkOwnership.usableAdvertisements(peer.adverts)
+        peer.adverts = P2PNetworkOwnership.usableAdvertisements(peer.adverts.map {
+            P2PRouteAdvertisement(networkStart: $0.networkStart, networkEnd: $0.networkEnd, distance: $0.distance, zones: [])
+        })
         peers[peerID] = peer
         await refreshPeerMappings(peerID: peerID)
     }
@@ -839,9 +875,10 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         guard let peer = peers[key] else { return }
         // The key-derived network comes first, so advertised routes cannot displace it.
         var remote = [AppleTalkNetworkRange(start: peer.virtualNetwork, end: peer.virtualNetwork)]
+        var known = Set(remote)
         for adv in peer.adverts {
             let range = AppleTalkNetworkRange(start: adv.networkStart, end: adv.networkEnd)
-            if !remote.contains(range) { remote.append(range) }
+            if known.insert(range).inserted { remote.append(range) }
         }
         let aliases = peer.remapper.updateMappings(
             remoteRanges: remote,
@@ -1043,6 +1080,9 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         // Ingress filter: only sources on networks this peer advertised (§7.3 Invariant 4).
         guard P2PNetworkOwnership.ownsSource(of: parsed, remapper: peer.remapper) else { return }
         guard !isClosedToPeer(peerID, socket: parsed.destination.socket) else { return }
+        // A MacIP gateway on this node leads to the networks here. Peers on this path are not bridged to
+        // those, so they get neither IP nor an address.
+        guard parsed.protocolType != DDPConstants.protocolIP, parsed.destination.socket != Self.macIPSocket else { return }
         guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: peer.policy)
                 && serviceGates.gate(forPeer: peerID).accepts(parsed, policy: peer.policy)
                 || isAnswer(parsed, from: peer) else { return }

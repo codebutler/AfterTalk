@@ -26,6 +26,7 @@ import {
   base64ToBytes,
   bytesToBase64,
   bytesToHex,
+  clip,
   connectionSecrets,
   createDirectoryCard,
   createInboxMessage,
@@ -100,6 +101,8 @@ const NOTICE_RETRY_MS = 30_000;
 const RECONNECT_MIN_MS = 10_000;
 const RECONNECT_MAX_MS = 300_000;
 const MAX_HANDLED_SIGNALS_PER_PEER = 1024;
+/** Most AppleTalk addresses remembered behind one peer. */
+const MAX_KNOWN_ADDRESSES = 1024;
 const MAX_INBOX_MARKS = 2000;
 
 /** The page's `localStorage`, or null where there is none or access is denied. */
@@ -834,6 +837,8 @@ export class BrowserP2PBridge {
       case 'revoke_peer': {
         this._disconnectedPeers.delete(peerID);
         this.disconnectWebRTCPeer(peerID, true);
+        // A link made by hand has no session there. Another tab would say hello again at once.
+        if (this.peers.get(peerID)?.transport === 'webrtc-manual') this._removePeer(peerID);
         this._unregisterPairwisePeer(peerID);
         if (String(actionObj.notify) !== 'true' || !this._canSendNow(peerID, actionObj)) return;
         await this._sendTrustNotice('trust_revoked', peerID, actionObj);
@@ -1506,10 +1511,20 @@ export class BrowserP2PBridge {
       return;
     }
     const peer = this.peers.get(session.peerID);
-    if (!peer || typeof hello?.virtualNetwork !== 'number' || typeof hello.localNode !== 'number') return;
-    peer.remoteKnownAddrs?.add(`${hello.virtualNetwork}.${hello.localNode}`);
-    if (hello.displayName) peer.displayName = hello.displayName;
-    if (hello.zoneName) peer.zoneName = hello.zoneName;
+    // Networks 1 to 65534 and nodes 1 to 253 (*Inside AppleTalk, 2nd Ed.*, Ch. 4).
+    const isIn = (value, last) => Number.isInteger(value) && value >= 1 && value <= last;
+    if (!peer || !isIn(hello?.virtualNetwork, 0xfffe) || !isIn(hello.localNode, 0xfd)) return;
+    this._rememberAddress(peer, hello.virtualNetwork, hello.localNode);
+    if (hello.displayName && typeof hello.displayName === 'string') peer.displayName = clip(hello.displayName, 48);
+    if (hello.zoneName && typeof hello.zoneName === 'string') peer.zoneName = clip(hello.zoneName, 32);
+  }
+
+  /** Notes an AppleTalk address behind the peer. The oldest one goes when there are too many. */
+  _rememberAddress(peer, network, node) {
+    const known = peer.remoteKnownAddrs;
+    if (!known) return;
+    known.add(`${network}.${node}`);
+    if (known.size > MAX_KNOWN_ADDRESSES) known.delete(known.values().next().value);
   }
 
   /** Takes a decrypted datagram of the `ddp` channel. */
@@ -1532,7 +1547,7 @@ export class BrowserP2PBridge {
     const srcNet = (bytes[6] << 8) | bytes[7];
     const srcNode = bytes[9];
     if (srcNode !== 0 && srcNode !== 0xff) {
-      peer.remoteKnownAddrs?.add(`${srcNet}.${srcNode}`);
+      this._rememberAddress(peer, srcNet, srcNode);
     }
     const dstNet = (bytes[4] << 8) | bytes[5];
     const dstNode = bytes[8];

@@ -15,7 +15,8 @@ import { startAfterTalkHost } from './aftertalk-host.mjs';
 import { PrintPDFManager } from './print-pdf-manager.mjs';
 import { WebSerialBridge } from './webserial-bridge.mjs';
 import { DemoPersistenceStore } from './persistence.mjs';
-import { enterBrowserProfile, resolveProfileConfig, showProfileNotice } from './profile-lock.mjs';
+import { confirmErase, enterBrowserProfile, resolveProfileConfig, showProfileNotice } from './profile-lock.mjs';
+import { resolveLinkOptions } from './link-options.mjs';
 import { YoreFS, createWasiVfsBackend, mountAFPVolume } from './yorefs.mjs';
 import { createGhosttyTerminalHost } from './terminal-host.mjs';
 import { DesktopWindowManager, renderTaskbarWindows } from './ui/window-manager.mjs';
@@ -73,8 +74,11 @@ export async function bootDesktop(bootOptions = {}) {
 
   const persistence = new DemoPersistenceStore({ profileConfig });
   if (profileConfig.reset) {
-    setBootStatus('Resetting saved AfterTalk demo data...');
-    await persistence.reset();
+    // Anyone can make a link with `?reset=1`, so it only asks.
+    if (await confirmErase()) {
+      setBootStatus('Resetting saved AfterTalk demo data...');
+      await persistence.reset();
+    }
     try {
       const cleaned = new URL(location.href);
       cleaned.searchParams.delete('reset');
@@ -124,7 +128,7 @@ export async function bootDesktop(bootOptions = {}) {
   vnetRouter.attachToSwitch(ethSwitch, 'vnet-router');
 
   // Configure Wisp v1/v2 outbound internet uplink (default `mercury`, or `?wisp=off`/`?nowisp=1`)
-  const urlParams = new URLSearchParams(location.search);
+  const urlParams = resolveLinkOptions();
   const explicitWispParam = urlParams.has('wisp') || urlParams.has('nowisp');
   const wispBootConfig = resolveWispBootConfig(urlParams);
   let wispTarget = null;

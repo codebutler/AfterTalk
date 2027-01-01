@@ -676,9 +676,10 @@ enum WASIP2PBridge {
         }
         let broadcastChannelAvailable: Bool?
         let webrtcAvailable: Bool?
-        let peers: [Peer]?
-        let directoryPeers: [DirPeer]?
-        let relayStatuses: [RelayStatus]?
+        // What strangers and peers sent is in here, so one bad entry must not cost the others.
+        let peers: ReadableElements<Peer>?
+        let directoryPeers: ReadableElements<DirPeer>?
+        let relayStatuses: ReadableElements<RelayStatus>?
     }
 
     private struct IncomingInboxPayload: Decodable {
@@ -853,7 +854,7 @@ enum WASIP2PBridge {
               let mgr = P2PManager.activeInstance else {
             return
         }
-        let mappedPeers = (decoded.peers ?? []).map { p in
+        let mappedPeers = (decoded.peers?.elements ?? []).map { p in
             WASIBrowserPeerInfo(
                 peerID: p.peerId,
                 displayName: p.displayName,
@@ -865,7 +866,7 @@ enum WASIP2PBridge {
                 rxFrames: p.rxFrames ?? 0
             )
         }
-        let mappedDir = (decoded.directoryPeers ?? []).map { d in
+        let mappedDir = (decoded.directoryPeers?.elements ?? []).map { d in
             DirectoryPeerCard(
                 peerID: d.peerID,
                 displayName: d.displayName,
@@ -877,7 +878,7 @@ enum WASIP2PBridge {
                 seenAt: d.seenAtMs.map { Date(timeIntervalSince1970: $0 / 1000.0) } ?? Date()
             )
         }
-        let mappedRelays: [SignalingRelayStatus] = (decoded.relayStatuses ?? []).map { r in
+        let mappedRelays: [SignalingRelayStatus] = (decoded.relayStatuses?.elements ?? []).map { r in
             let st: SignalingRelayStatus.State = SignalingRelayStatus.State(rawValue: r.state) ?? .disconnected
             let lastConn = r.lastConnectedAt.map { Date(timeIntervalSince1970: $0 / 1000.0) }
             return SignalingRelayStatus(
