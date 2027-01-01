@@ -538,6 +538,22 @@ public actor ChatServer {
         await publish()
     }
 
+    /// Like ``react(_:to:)``, as someone who comes in only for this if nobody at this computer is in the room.
+    public func react(_ emoji: String, to line: UInt32, visitingAs nickname: String) async throws {
+        guard ownSession == nil else { return try await react(emoji, to: line) }
+        let nickname = try ChatServerConfiguration.checked(nickname: nickname)
+        guard startedAt != nil else { throw ChatServerError.notRunning }
+        guard room.quote(line) != nil else { throw ChatServerError.noLine }
+        guard ChatReaction.emoji(emoji) != nil else { throw ChatServerError.notAnEmoji }
+        try await visit(as: nickname) { session in
+            do throws(ChatRoom.Problem) {
+                try room.react(emoji, to: line, in: session, now: now(), date: clock())
+            } catch {
+                throw Self.error(error)
+            }
+        }
+    }
+
     private static func error(_ problem: ChatRoom.Problem) -> ChatServerError {
         switch problem {
         case .text(let error): error
@@ -553,9 +569,14 @@ public actor ChatServer {
         let nickname = try ChatServerConfiguration.checked(nickname: nickname)
         guard startedAt != nil else { throw ChatServerError.notRunning }
         _ = try ChatRoom.message(ChatText.parse(text).text)
-        // In one step, so that a window that enters the room meanwhile can't get in between.
+        try await visit(as: nickname) { try write(text, styles, about: about, in: $0) }
+    }
+
+    /// Comes in, does one thing and leaves, in one step, so that a window that enters the room meanwhile can't get in
+    /// between.
+    private func visit(as nickname: String, _ body: (_ session: UInt32) throws -> Void) async throws {
         let (session, ended) = try logInHost(as: nickname)
-        let result = Result { try write(text, styles, about: about, in: session) }
+        let result = Result { try body(session) }
         room.logOut(session, date: clock())
         await dismiss(ended)
         await publish()
@@ -719,7 +740,7 @@ public actor ChatServer {
             case .presence: line.nickname
             case .reaction(let isOn): "\(isOn ? "reacts \(line.text) to" : "takes back \(line.text) from") \(line.about?.summary ?? "")"
             }
-            return ChatWireLine(id: line.id, time: macTime(line.date), event: event, user: line.user, text: ChatRoom.clean(text, limit: GlobalTalkChat.maxTextLength))
+            return ChatWireLine(id: line.id, time: macTime(line.date), event: event, user: line.user, text: text)
         }
         let lines = room.lines(after: after)
         let (data, last) = ChatReply.lines(

@@ -74,6 +74,11 @@ struct LobbyServiceTests {
         try await nodes[2].post("👍", as: ada, kind: .react, about: quote)
         #expect(await eventually { await nodes[0].lines.map(\.kind) == [.say, .do, .say, .react] })
         #expect(await nodes[0].lines.map(\.about) == [nil, nil, quote, quote])
+        // Nobody brings back the words of someone who is blocked.
+        await nodes[1].setBlocked([lines[0].id.run.author])
+        #expect(await nodes[1].lines.map(\.text) == ["Hi!"])
+        #expect(await nodes[1].lines.map(\.about) == [nil])
+        await nodes[1].setBlocked([])
         #expect(await eventually { await nodes[2].nodes.map(\.people) == [[ada, bob]] })
         // Nobody is in the Lobby at the node in between.
         #expect(await nodes[1].nodes.map(\.name) == ["Node 1"])

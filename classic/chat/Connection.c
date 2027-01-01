@@ -432,6 +432,9 @@ static void Joined(Connection *connection, Reader *answer) {
     }
     if (run != connection->run) {
         // A new room, or one that started again and counts from 1.
+        short i;
+        ForgetLines(connection);
+        for (i = 0; i < connection->queued; i++) connection->queue[i].about = 0;
         connection->run = run;
         connection->newestPeople = 0;
         connection->lastEvent = start;

@@ -447,7 +447,7 @@ final class ChatRoomService {
         Task {
             do {
                 if let person = window.correspondent {
-                    try await send(text, styles, about: answered?.line ?? 0, to: person, as: window.nickname)
+                    try await send(text, styles, about: answered.flatMap(window.lobbyQuote), to: person, as: window.nickname)
                 } else if let chat = window.chat {
                     try await chat.send(text, styles, about: answered?.line ?? 0)
                 } else {
@@ -760,6 +760,7 @@ final class ChatWindow: Identifiable {
     @State var draft: String = ""
     /// The line that the draft is a reply to.
     @State var answered: ChatQuote?
+    private var messageNumbers: [LobbyStamp: UInt32] = [:]
     /// The draft as ``ChatRoomService/noteTyping(in:)`` last saw it, and when it told the others.
     var notedDraft = ""
     var toldTyping: ContinuousClock.Instant?
@@ -835,9 +836,28 @@ final class ChatWindow: Identifiable {
 
     /// The line of a paragraph of the transcript, if one can answer it or react to it here.
     func quote(atParagraph index: Int) -> ChatQuote? {
-        guard canStyle, transcript.lineOfParagraph.indices.contains(index), let id = transcript.lineOfParagraph[index],
-              let line = lines.first(where: { $0.id == id }) else { return nil }
-        return ChatQuote(line: id, nickname: line.nickname, text: line.text)
+        guard canStyle, transcript.lineOfParagraph.indices.contains(index), let id = transcript.lineOfParagraph[index] else {
+            return nil
+        }
+        return quote(ofLine: id)
+    }
+
+    func quote(ofLine id: UInt32) -> ChatQuote? {
+        lines.first { $0.id == id }.map { ChatQuote(line: id, nickname: $0.nickname, text: $0.text) }
+    }
+
+    /// The number of a message to or from the person of this conversation. It stays the same when older ones are
+    /// deleted, so that a reply is about what the user chose.
+    func number(of message: LobbyStamp) -> UInt32 {
+        if let number = messageNumbers[message] { return number }
+        let number = UInt32(messageNumbers.count + 1)
+        messageNumbers[message] = number
+        return number
+    }
+
+    /// What is quoted, as the other computer knows it.
+    func lobbyQuote(_ quote: ChatQuote) -> LobbyQuote? {
+        messageNumbers.first { $0.value == quote.line }.map { LobbyQuote(to: $0.key, name: quote.nickname, text: quote.text) }
     }
 
     /// Bytes that the message takes on the network.

@@ -314,7 +314,7 @@ public actor LobbyService {
 
     /// What was said, in the order in which it came here.
     public var lines: [LobbyLine] {
-        mesh?.records.compactMap { blocked.contains($0.stamp.run.author) ? nil : LobbyLine($0, own: keys.author) } ?? []
+        mesh?.records.compactMap { LobbyLine($0, own: keys.author)?.without(blocked) } ?? []
     }
 
     /// Who wrote at the other nodes in the last week, newest first. A node need not say that anybody is there
@@ -410,7 +410,7 @@ public actor LobbyService {
         for record in news.lines {
             if let line = LobbyLine(record, own: keys.author) {
                 noteWriter(line)
-                if !blocked.contains(record.stamp.run.author) { tell(.line(line)) }
+                if let line = line.without(blocked) { tell(.line(line)) }
             } else if let sealed = opened(record) {
                 tell(.sealed(sealed))
             }

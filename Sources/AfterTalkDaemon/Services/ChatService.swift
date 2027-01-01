@@ -56,7 +56,9 @@ public enum ChatRoomActions {
                 throw DaemonError.invalidArgument("Use either 'reply_to' or 'react_to', not both.")
             }
             do {
-                if let line {
+                if let line, let visitor {
+                    try await server.react(text, to: line, visitingAs: visitor)
+                } else if let line {
                     try await server.react(text, to: line)
                 } else if let visitor {
                     try await server.post(text, styles: styles, about: answered ?? 0, visitingAs: visitor)

@@ -69,7 +69,7 @@ extension ChatRoomService {
         focus(window)
     }
 
-    /// The messages of a conversation. A window counts them from 1.
+    /// The messages of a conversation.
     private func messages(with address: LobbyAddress) -> [LobbyMessageToOne] {
         messages.filter { $0.guest == nil && $0.correspondent == address }
     }
@@ -80,14 +80,15 @@ extension ChatRoomService {
 
     func showConversation(in window: ChatWindow) {
         guard let address = window.correspondent?.address else { return }
-        let all = messages(with: address)
-        let numbers = Dictionary(uniqueKeysWithValues: all.enumerated().map { ($1.id, UInt32($0 + 1)) })
-        let lines = all.enumerated().map { index, message in
+        let all = messages(with: address), known = Set(all.map(\.id))
+        let lines = all.map { message in
             ChatLine(
-                id: UInt32(index + 1), date: message.date, event: message.kind.event,
+                id: window.number(of: message.id), date: message.date, event: message.kind.event,
                 user: message.isOwn ? 1 : 2, nickname: message.isOwn ? window.nickname : message.name,
                 text: message.text, styles: message.styles,
-                about: message.about.map { ChatQuote(line: numbers[$0.to] ?? 0, nickname: $0.name, text: $0.text) }
+                about: message.about.map {
+                    ChatQuote(line: known.contains($0.to) ? window.number(of: $0.to) : 0, nickname: $0.name, text: $0.text)
+                }
             )
         }
         window.show(lines, people: [])
@@ -166,30 +167,21 @@ extension ChatRoomService {
 
     /// Sends a message to the person of a conversation.
     ///
-    /// - Parameter about: The number in the window of the message that it answers, or 0.
+    /// - Parameter about: The message that it answers.
     func send(
-        _ text: String, _ styles: ChatStyles, about: UInt32 = 0, to person: ChatCorrespondent, as nickname: String
+        _ text: String, _ styles: ChatStyles, about: LobbyQuote? = nil, to person: ChatCorrespondent, as nickname: String
     ) async throws {
         let parsed = ChatText.parse(text, styles)
         try await send(
-            parsed.text, parsed.styles, kind: parsed.isAction ? .do : .say, about: quote(about, of: person, as: nickname), to: person,
-            as: nickname
+            parsed.text, parsed.styles, kind: parsed.isAction ? .do : .say, about: about, to: person, as: nickname
         )
     }
 
     /// Chooses an emoji for a message, or takes it back.
     func react(_ emoji: String, to line: UInt32, of person: ChatCorrespondent, in window: ChatWindow) async throws {
-        guard let quote = quote(line, of: person, as: window.nickname) else { throw ChatServerError.noLine }
+        guard let quote = window.quote(ofLine: line).flatMap(window.lobbyQuote) else { throw ChatServerError.noLine }
         let isOn = !(ChatReaction.all(in: window.lines)[line] ?? []).contains { $0.emoji == emoji && $0.users.contains(1) }
         try await send(emoji, .plain, kind: isOn ? .react : .unreact, about: quote, to: person, as: window.nickname)
-    }
-
-    private func quote(_ line: UInt32, of person: ChatCorrespondent, as nickname: String) -> LobbyQuote? {
-        let all = messages(with: person.address)
-        guard line > 0, line <= all.count else { return nil }
-        let message = all[Int(line) - 1]
-        let quote = ChatQuote(line: line, nickname: message.isOwn ? nickname : message.name, text: message.text)
-        return LobbyQuote(to: message.id, name: quote.nickname, text: quote.text)
     }
 
     private func send(

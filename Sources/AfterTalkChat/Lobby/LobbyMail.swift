@@ -304,7 +304,14 @@ public actor LobbyMail {
               let from = LobbyText.clean(content.from), let to = LobbyText.clean(content.to),
               let node = LobbyText.clean(content.node),
               let text = LobbyText.clean(content.text, limit: GlobalTalkChat.maxTextLength) else { return }
-        let about = content.about?.cleaned
+        var about = content.about?.cleaned
+        // The sender could quote something else than what was written.
+        if let quote = about, let original = saved.messages.first(where: {
+            $0.id == quote.to && $0.correspondent.node == sealed.author
+        }) {
+            let text = ChatQuote(line: 0, nickname: "", text: original.text).text
+            about = LobbyQuote(to: quote.to, name: original.isOwn ? to.name : original.name, text: text)
+        }
         if kind.isReaction, about == nil || ChatReaction.emoji(text) == nil { return }
         await add(LobbyMessageToOne(
             id: sealed.id, correspondent: LobbyAddress(node: sealed.author, person: from), name: from.name, node: node,

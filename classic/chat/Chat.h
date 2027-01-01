@@ -306,6 +306,8 @@ void ShowEvent(Connection *connection, const ChatEvent *event);
 // A gray line from the program itself, not from the room: in the window of a person, or of the room if `person`
 // is 0 or has no window.
 void ShowNote(Connection *connection, long person, ConstStringPtr text);
+// The room started again and counts from 1, so nobody can answer what is in the windows.
+void ForgetLines(Connection *connection);
 void ShowPeople(Connection *connection);
 // Somebody began or stopped writing.
 void ShowTyping(Connection *connection, long person);

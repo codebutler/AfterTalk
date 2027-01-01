@@ -58,7 +58,7 @@ public struct LobbyLine: Sendable, Hashable, Identifiable {
     /// The text of a reaction is its emoji.
     public let kind: ChatPostKind
     /// What a reply answers, or a reaction is about.
-    public let about: LobbyQuote?
+    public private(set) var about: LobbyQuote?
     /// Whether the text says what the person does, written as `/me waves`.
     public var isAction: Bool { kind == .do }
 
@@ -75,6 +75,16 @@ public struct LobbyLine: Sendable, Hashable, Identifiable {
         if kind.isReaction, about == nil || ChatReaction.emoji(text) == nil { return nil }
         (self.node, self.person, self.text, self.kind) = (node, person, text, kind)
         styles = content.styles?.moved(from: content.text, to: text) ?? .plain
+    }
+
+    /// The line without words of blocked nodes, or `nil` if nothing is left: who quotes one would show them otherwise.
+    func without(_ blocked: Set<Data>) -> LobbyLine? {
+        if blocked.contains(id.run.author) { return nil }
+        guard let about, blocked.contains(about.to.run.author) else { return self }
+        if kind.isReaction { return nil }
+        var line = self
+        line.about = nil
+        return line
     }
 }
 

@@ -697,6 +697,16 @@ static void SetAnswered(Chat *chat, const KnownLine *line) {
     UpdateTitle(chat);
 }
 
+void ForgetLines(Connection *connection) {
+    Chat *chat;
+    short i;
+    for (chat = gFirst; chat != NULL; chat = chat->next) {
+        if (chat->connection != connection) continue;
+        for (i = 0; i < kKnownLines; i++) chat->lines[i].number = 0;
+        SetAnswered(chat, NULL);
+    }
+}
+
 void Answer(WindowPtr window) {
     Chat *chat = ChatOf(window);
     const KnownLine *line = ChosenLine(chat);
