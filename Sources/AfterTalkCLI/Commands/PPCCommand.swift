@@ -170,7 +170,7 @@ struct PPCCommand: AsyncParsableCommand {
                 let client = try await tx.open(mode: parent.root.globalOptions.mode, replySocket: replySocket, host: host)
                 ports = try await withCleanup({ await client.io.close() }) {
                     let targetAddr = try await tx.address(of: host, using: client)
-                    return try await PPCClient.listPorts(on: targetAddr, over: client.io, localSocket: replySocket)
+                    return try await PPCClient.listPorts(on: targetAddr, over: client.io, localSocket: client.socket)
                 }
             }
 
@@ -577,14 +577,14 @@ private func sendEvent(
             named: appName,
             at: targetAddr,
             over: io,
-            localSocket: 0x9A
+            localSocket: client.anotherSocket(0x9A)
         )
         let session = try await PPCClient.connect(
             to: targetAddr,
             port: targetPort,
             auth: auth,
             over: io,
-            localSocket: replySocket
+            localSocket: client.socket
         )
         return try await withCleanup({ await session.end() }) {
             return try await session.sendAppleEvent(event, expectReply: expectReply, throwOnReplyError: false)
@@ -790,14 +790,14 @@ private func withPPCSender(
             named: appName,
             at: targetAddr,
             over: io,
-            localSocket: 0x9A
+            localSocket: client.anotherSocket(0x9A)
         )
         let session = try await PPCClient.connect(
             to: targetAddr,
             port: targetPort,
             auth: auth,
             over: io,
-            localSocket: replySocket
+            localSocket: client.socket
         )
         try await withCleanup({ await session.end() }) {
             try await body(session)

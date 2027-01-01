@@ -10,12 +10,16 @@ import Testing
 /// Looking for Macs with Program Linking behind a router (*Inside AppleTalk, 2nd Ed.*, Ch. 7 and 8).
 @Suite("Program Linking hosts in zones")
 struct PPCHostLookupTests {
+    /// As long as a zone's name can be.
+    private let longZone = String(repeating: "Z", count: 32)
+
     /// A network with the zones Engineering, this computer's own, and Accounting.
     private func client() -> AppleTalkClient {
         let io = ScriptedDatagramIO { sent in
             // The router (Ch. 7 p. 7-9) passes lookups on to the zone that they name.
             guard let parsed = NBPParser.parseSingleTupleRequest(sent.payload),
-                  let (network, name) = ["Engineering": (UInt16(100), "Quadra"), "Accounting": (400, "Archive Mac")][parsed.tuple.zone],
+                  let (network, name) = ["Engineering": (UInt16(100), "Quadra"), "Accounting": (400, "Archive Mac"),
+                                      longZone: (500, "Archive Mac")][parsed.tuple.zone],
                   ["=", name].contains(parsed.tuple.object) else { return [] }
             return [AppleTalkDatagram(
                 sourceNet: 100, sourceNode: 1, sourceSocket: NBPConstants.nisSocket,
@@ -41,6 +45,8 @@ struct PPCHostLookupTests {
     @Test("A Mac is found in the zone that is given, or in any without one", arguments: [
         ("Archive Mac", "Accounting", true), ("Archive Mac", "*", true), ("Archive Mac", "Engineering", false),
         ("Quadra", "Engineering", true), ("Quadra", "", true),
+        // Not the zone that has the first 32 characters as its name.
+        ("Archive Mac", String(repeating: "Z", count: 33), false),
     ])
     func findsHost(name: String, zone: String, isFound: Bool) async throws {
         let address = try await PPCClient.findHost(
@@ -57,10 +63,29 @@ struct PPCHostLookupTests {
         #expect(one.map(\.name) == ["Archive Mac"])
     }
 
+    @Test("A connection that has only one socket uses it for everything")
+    func anotherSocket() {
+        #expect(client().anotherSocket(0x9A) == 0x9A)
+        let helper = AppleTalkClient(
+            io: OneSocketIO(), interface: "test", address: AppleTalkAddress(network: 100, node: 5, socket: 0x91)
+        )
+        #expect(helper.anotherSocket(0x9A) == 0x91)
+    }
+
     @Test("The names of all zones are needed only to find a name without a zone")
     func setup() {
         #expect(PPCClient.clientSetup(host: "Quadra", zone: "*").zones == .all)
         #expect(PPCClient.clientSetup(host: "Quadra", zone: "Accounting").zones == .own)
         #expect(PPCClient.clientSetup(host: "1.9.200", zone: "*").zones == .own)
     }
+}
+
+/// A connection with one socket, as through the macOS helper.
+private struct OneSocketIO: AppleTalkDatagramIO {
+    var isSingleSocketBound: Bool { true }
+    func open(interface: String, promiscuous: Bool) async throws {}
+    func close() async {}
+    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {}
+    func readDDP() async throws -> AppleTalkDatagram? { nil }
 }

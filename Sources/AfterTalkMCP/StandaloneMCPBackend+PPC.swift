@@ -47,7 +47,7 @@ extension StandaloneMCPBackend {
             let connection = try await ADSPConnection.connect(
                 to: destination,
                 over: client.io,
-                localSocket: 0x25,
+                localSocket: client.anotherSocket(0x25),
                 closeIOOnTeardown: false
             )
             return try await withCleanup({ await connection.close() }) {
