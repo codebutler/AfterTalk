@@ -793,6 +793,13 @@ public final class TrustStore: @unchecked Sendable {
             if privacyPolicy == .paused {
                 return .ignored(reason: "Incoming requests are paused.")
             }
+            // `viaDirectory` is the sender's own advisory flag: a by-peer-code request and a
+            // directory-discovered request both address the same inbox topic derived from this
+            // node's public peer ID, so the recipient cannot cryptographically tell them apart. A
+            // sender could therefore clear the flag to slip past this filter. That is not a trust
+            // bypass: crossing this point only queues a pending request; nothing is auto-approved
+            // and the user still approves every incoming request by hand. An invite, by contrast,
+            // is verified above because it carries a token this node issued.
             if privacyPolicy == .codesAndInvitesOnly && viaDirectory {
                 return .ignored(reason: "Only requests by peer code or invite link are accepted.")
             }

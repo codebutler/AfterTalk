@@ -461,6 +461,10 @@ final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unc
                 accumulated.clear()
             }
         case .ping:
+            // A relay that reads nothing gets no more pongs, which would otherwise pile up in the
+            // outbound buffer. A later pong also answers the pings before it (RFC 6455 section
+            // 5.5.3). This mirrors the LAN WebSocket server's ping handling.
+            guard context.channel.isWritable else { break }
             var pongData = frame.unmaskedData
             let pong = WebSocketFrame(fin: true, opcode: .pong, maskKey: Self.randomMaskKey(), data: pongData)
             context.writeAndFlush(wrapOutboundOut(pong), promise: nil)
