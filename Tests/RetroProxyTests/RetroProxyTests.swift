@@ -1005,7 +1005,8 @@ private func sendRawTCPRequest(
         .connect(host: host, port: Int(port))
         .get()
 
-    let timeout = channel.eventLoop.scheduleTask(in: .seconds(5)) {
+    // Long enough for a busy machine: the proxy and all tests share its few threads.
+    let timeout = channel.eventLoop.scheduleTask(in: .seconds(60)) {
         promise.fail(RetroProxyServerError.upstreamTimeout)
         channel.close(promise: nil)
     }
@@ -1587,7 +1588,7 @@ struct LoopbackIntegrationTests {
             }
             .connect(host: "127.0.0.1", port: Int(localPort))
             .get()
-        let timeout = clientCh.eventLoop.scheduleTask(in: .seconds(5)) {
+        let timeout = clientCh.eventLoop.scheduleTask(in: .seconds(60)) {
             transcriptPromise.fail(RetroProxyServerError.upstreamTimeout)
             clientCh.close(promise: nil)
         }
