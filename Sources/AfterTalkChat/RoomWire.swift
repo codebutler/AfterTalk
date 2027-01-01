@@ -175,9 +175,9 @@ enum RoomAnswer {
         return data + string(name) + text(note)
     }
 
-    static func join(session: UInt32, me: UInt32, run: UInt32, oldest: UInt32, last: UInt32, note: String) -> Data {
+    static func join(session: UInt32, me: UInt32, run: UInt32, start: UInt32, note: String) -> Data {
         var data = Data()
-        for number in [session, me, run, oldest, last] { data.appendUInt32BE(number) }
+        for number in [session, me, run, start] { data.appendUInt32BE(number) }
         return data + text(note)
     }
 

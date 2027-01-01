@@ -19,7 +19,6 @@ enum {
 
     kPollSeconds = 10,
     kPackets = 4,               // For news and people. Answers use only as many as a request has room for
-    kHistory = 30,              // Events to show from before one came
     kQueue = 4,                 // Messages that can wait to be sent
     kMaxPeople = 250,
     kStuckTicks = 90 * kTicksPerSecond,
@@ -324,14 +323,13 @@ static void RunFinding(Connection *connection) {
 }
 
 static void Joined(Connection *connection, Reader *answer) {
-    unsigned long run, oldest, last;
+    unsigned long run, start;
     short length;
     const unsigned char *note;
     connection->session = Get(answer, 4);
     connection->me = Get(answer, 4);
     run = Get(answer, 4);
-    oldest = Get(answer, 4);
-    last = Get(answer, 4);
+    start = Get(answer, 4);
     note = GetText(answer, &length);
     if (answer->isBad) {
         LookAgain(connection, 5);
@@ -341,7 +339,7 @@ static void Joined(Connection *connection, Reader *answer) {
         // A new room, or one that started again and counts from 1.
         connection->run = run;
         connection->newestPeople = 0;
-        connection->lastEvent = last > kHistory ? last - kHistory : 0;
+        connection->lastEvent = start;
         if (length > 0) {
             ChatEvent event;
             Clear(&event, sizeof event);
@@ -353,7 +351,6 @@ static void Joined(Connection *connection, Reader *answer) {
     } else if (connection->hasToldTrouble) {
         ShowNote(connection, 0, "\pConnected again.");
     }
-    if (oldest > connection->lastEvent + 1) connection->lastEvent = oldest - 1;
     connection->state = kJoined;
     connection->hasToldTrouble = false;
     connection->failures = 0;

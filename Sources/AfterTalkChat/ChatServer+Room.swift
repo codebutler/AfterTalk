@@ -23,6 +23,10 @@ struct RoomDesk {
     /// Kept for some time after the session, so that a message that is sent again after a lost connection
     /// is not posted twice (docs/CLASSIC_CHAT_PROTOCOL.md section 3).
     struct Visit {
+        /// The number under which others write to this program alone. A nickname is not enough for that:
+        /// anyone can come under the same one. It is random, so that a Mac that still has one from before
+        /// the room started again reaches nobody with it. Above the numbers of ``ChatUser``.
+        let person: UInt32
         var session: UInt32
         /// The Mac's number of its last message, and the event it became.
         var lastNumber: UInt32 = 0
@@ -35,11 +39,11 @@ struct RoomDesk {
     struct Letter {
         let event: RoomEvent
         let from: Client
-        let to: Set<Client>
+        let to: Client
 
         /// The message as `client` gets it, or `nil` if it is for others.
         func event(for client: Client) -> RoomEvent? {
-            guard client == from || to.contains(client) else { return nil }
+            guard client == from || client == to else { return nil }
             var event = event
             event.isMine = client == from
             return event
@@ -71,6 +75,13 @@ struct RoomDesk {
         peopleVersion += 1
     }
 
+    func newPerson() -> UInt32 {
+        while true {
+            let number = UInt32.random(in: 0x10000...0x7FFF_FFFF)
+            if !visits.values.contains(where: { $0.person == number }) { return number }
+        }
+    }
+
     func client(of session: UInt32) -> Client? { visits.first { $0.value.session == session }?.key }
 
     mutating func add(_ letter: Letter) {
@@ -88,7 +99,7 @@ struct RoomDesk {
         for (client, _) in visits.sorted(by: { $0.value.lastUsed < $1.value.lastUsed }).dropLast(500) {
             visits[client] = nil
         }
-        letters.removeAll { letter in !letter.to.contains { visits[$0] != nil } && visits[letter.from] == nil }
+        letters.removeAll { letter in visits[letter.to] == nil && visits[letter.from] == nil }
     }
 }
 
@@ -113,8 +124,7 @@ extension ChatServer {
                 try await post(text, to: to, isAction: isAction, number: number, client: client, session: id, question)
             case .people(let id, let from):
                 _ = try visit(id, from: node)
-                let user = room.session(id, from: node)?.user
-                let people = people(for: user)
+                let people = people(for: id)
                 desk.update(self.people(for: nil))
                 await answer(
                     RoomAnswer.people(people, version: desk.peopleVersion, from: from, limit: question.replySize),
@@ -160,15 +170,16 @@ extension ChatServer {
             } catch {
                 throw RoomProtocol.Result(error)
             }
-            var visit = desk.visits[client] ?? RoomDesk.Visit(session: session.id, lastUsed: now())
+            var visit = desk.visits[client]
+                ?? RoomDesk.Visit(person: desk.newPerson(), session: session.id, lastUsed: now())
             visit.session = session.id
             visit.lastUsed = now()
             desk.visits[client] = visit
             await dismiss(ended)
         }
         await answer(RoomAnswer.join(
-            session: session.id, me: session.user, run: desk.run, oldest: room.lines.first?.id ?? 1,
-            last: room.lastNumber, note: ""
+            session: session.id, me: desk.visits[client]?.person ?? 0, run: desk.run,
+            start: start(for: client, user: session.user), note: ""
         ), to: question)
     }
 
@@ -182,16 +193,15 @@ extension ChatServer {
                 if to == 0 {
                     try room.post(text, isAction: isAction, in: session, now: now(), date: clock())
                 } else {
-                    let addressees = direct(to, except: client)
                     guard let me = room.session(session, from: client.node).flatMap({ room.user($0.user) }),
-                          me.id != to, !addressees.isEmpty else {
+                          let addressee = addressee(to), addressee != client else {
                         return await reply(Data(), userBytes: RoomProtocol.Result.person.userBytes, to: question)
                     }
                     let message = try room.whisper(text, in: session, now: now(), date: clock())
                     desk.add(RoomDesk.Letter(event: RoomEvent(
                         number: message.number, time: macTime(clock()), kind: isAction ? .action : .message,
-                        isMine: false, from: me.id, to: to, nickname: me.nickname, text: message.text
-                    ), from: client, to: addressees))
+                        isMine: false, from: visit.person, to: to, nickname: me.nickname, text: message.text
+                    ), from: client, to: addressee))
                 }
             } catch {
                 throw RoomProtocol.Result(error)
@@ -206,10 +216,11 @@ extension ChatServer {
         await answer(data, to: question)
     }
 
-    /// The programs that get a message to this person: ours, on every Mac where they are in the room.
-    private func direct(_ user: UInt32, except sender: RoomDesk.Client?) -> Set<RoomDesk.Client> {
-        let sessions = Set(room.sessions(of: user).map(\.id))
-        return Set(desk.visits.filter { sessions.contains($0.value.session) && $0.key != sender }.keys)
+    /// The program that gets a message to this person, if it is in the room.
+    private func addressee(_ person: UInt32) -> RoomDesk.Client? {
+        desk.visits.first { _, visit in
+            visit.person == person && room.sessions.contains { $0.id == visit.session }
+        }?.key
     }
 
     // MARK: - News
@@ -247,8 +258,8 @@ extension ChatServer {
         return poll
     }
 
-    private func sendNews(to session: UInt32, after: UInt32, _ question: Question) async {
-        let user = room.sessions.first { $0.id == session }?.user
+    /// What happened after an event, as far as `client` may know of it.
+    private func events(for client: RoomDesk.Client?, user: UInt32?, after: UInt32) -> [RoomEvent] {
         var events = room.lines(after: after).map { line in
             let kind: RoomEvent.Kind = switch line.event {
             case .message: .message
@@ -262,10 +273,22 @@ extension ChatServer {
                 nickname: line.nickname, text: line.text
             )
         }
-        if let client = desk.client(of: session) {
+        if let client {
             events += desk.letters(for: client, after: after)
             events.sort { $0.number < $1.number }
         }
+        return events
+    }
+
+    /// The event after which a Mac starts that has nothing of this room yet: it gets the 30 before now that it
+    /// may see.
+    private func start(for client: RoomDesk.Client, user: UInt32) -> UInt32 {
+        events(for: client, user: user, after: 0).dropLast(30).last?.number ?? 0
+    }
+
+    private func sendNews(to session: UInt32, after: UInt32, _ question: Question) async {
+        let user = room.sessions.first { $0.id == session }?.user
+        let events = events(for: desk.client(of: session), user: user, after: after)
         await answer(
             RoomAnswer.news(run: desk.run, people: desk.peopleVersion, events: events, limit: question.replySize),
             to: question
@@ -287,24 +310,37 @@ extension ChatServer {
         }
     }
 
-    /// The list of people: each computer, and after it the people who are there.
-    private func people(for user: UInt32?) -> [RoomPerson] {
-        computers(for: user).flatMap { computer in [RoomPerson(id: 0, name: computer.name)] + computer.people }
+    /// The list of people as `session` gets it: each computer, and after it the people who are there.
+    private func people(for session: UInt32?) -> [RoomPerson] {
+        computers(for: session).flatMap { computer in [RoomPerson(id: 0, name: computer.name)] + computer.people }
     }
 
-    /// The computers that share the room, this one first, and the people at each, by nickname.
-    private func computers(for user: UInt32?) -> [(name: String, people: [RoomPerson])] {
-        let people = room.users.filter { $0.presence == .online }.map { person in
-            let sessions = room.sessions(of: person.id)
-            // Someone at this computer has no Mac beside it.
-            let mac = sessions.allSatisfy { $0.node != nil } ? sessions.last : nil
-            let machine = mac?.login.machineName ?? ""
-            return RoomPerson(
-                id: person.id, level: 1, isMe: person.id == user,
-                takesDirectMessages: !direct(person.id, except: nil).isEmpty, name: person.nickname,
-                machine: mac != nil && machine.isEmpty ? "Macintosh" : machine
-            )
+    /// The computers that share the room, this one first, and the people at each, by nickname. Every Mac with
+    /// our program has an entry of its own, because one can write to it alone.
+    private func computers(for session: UInt32?) -> [(name: String, people: [RoomPerson])] {
+        let people = room.users.filter { $0.presence == .online }.flatMap { user in
+            var people: [RoomPerson] = [], others: [ChatSession] = []
+            for open in room.sessions(of: user.id) {
+                guard let client = desk.client(of: open.id), let visit = desk.visits[client] else {
+                    others.append(open)
+                    continue
+                }
+                people.append(RoomPerson(
+                    id: visit.person, level: 1, isMe: open.id == session, takesDirectMessages: true,
+                    name: user.nickname, machine: machine(of: open)
+                ))
+            }
+            if let other = others.last {
+                people.append(RoomPerson(id: user.id, level: 1, name: user.nickname, machine: machine(of: other)))
+            }
+            return people.sorted { $0.id < $1.id }
         }
         return [(configuration.computerName, people)]
+    }
+
+    /// The model of the Mac of a session. Someone at this computer has none beside it.
+    private func machine(of session: ChatSession) -> String {
+        guard session.node != nil else { return "" }
+        return session.login.machineName.isEmpty ? "Macintosh" : session.login.machineName
     }
 }

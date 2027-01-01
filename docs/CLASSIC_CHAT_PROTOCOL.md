@@ -21,7 +21,7 @@ GlobalTalk Chat, which speak another protocol and find a room by another type of
 | # | Name | ATP | Request | Answer |
 |---|------|-----|---------|--------|
 | 1 | Info | ALO | nothing | kind (1: 1 Lobby, 2 room), people (2), name (`pstr`), note (`text`) |
-| 2 | Join | XO | nonce (4), nickname (`pstr`), Mac model (`pstr`, may be empty) | session (4), me (4), run (4), oldest (4), last (4), note (`text`) |
+| 2 | Join | XO | nonce (4), nickname (`pstr`), Mac model (`pstr`, may be empty) | session (4), me (4), run (4), start (4), note (`text`) |
 | 3 | Poll | ALO | session (4), run (4), after (4), people version (4), wait (1, seconds, at most 20) | run (4), people version (4), more (1), count (1), events |
 | 4 | Post | XO | session (4), number (4), to (4, 0 = the room), flags (1, bit 0 = action), text (`text`) | event (4) |
 | 5 | People | ALO | session (4), version (4), from (2) | version (4), total (2), count (2), entries |
@@ -50,6 +50,8 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 - **Join** has a random number (`nonce`) that stays the same while the program is connected to the room. With
   the same one, the same Mac gets its session back, if it is still open. Otherwise it gets a new one, and the
   room still knows the Mac's last `number` for ten minutes, so a message can also be repeated in the new session.
+- A Mac that is new to the room, or to this `run`, polls `after` the event `start`. That gives it the last 30
+  events that it may see.
 - After a lost session the Mac joins again and polls `after` its last event. If `run` is the same, it goes
   on without a gap.
 - `run` is random at each start of the room. If it differs, the Mac clears its list of event numbers.
@@ -57,10 +59,12 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 ## 4. Messages to one person
 
 - `to` in a Post is the number of a person from the list. Only people with AfterTalk Chat have the flag for it.
+- Each running AfterTalk Chat has its own number and its own entry in the list, also when two use the same nickname.
+  The number is random and belongs to the `nonce`, so a number from before a restart of the room reaches nobody.
 - The message takes the next event number, so that one `after` is enough for everything. Nobody else sees more
   of it than the gap in the numbers.
-- It goes to the programs under which that person is in the room at that moment, and back to the one that sent
-  it. Someone who comes later under the same nickname doesn't get it.
+- It goes to that one program, and back to the one that sent it. Someone else under the same nickname doesn't get it.
+  But nicknames are not protected: the list can't tell who a new person with a known name really is.
 - If that person is not in the room any more, the answer is result 7 and nothing is kept.
 
 ## 5. Limits and safety
