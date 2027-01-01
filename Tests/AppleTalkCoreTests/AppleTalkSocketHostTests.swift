@@ -528,6 +528,24 @@ struct NodeTableTests {
         #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastOtherSocket, at: serverA) == false)
         #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastOtherSocket, at: serverB) == false)
 
+        // RTMP Data broadcast (socket 1, DDP protocol type 1) is accepted by a socket-32 Chooser
+        // binding so its 50-second router aging timer keeps refreshing, while RTMP Request (type 5)
+        // and unrelated socket broadcasts remain rejected.
+        let chooserClient = AppleTalkAddress(network: 65280, node: 30, socket: 32)
+        let broadcastRTMPData = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 1, sourceSocket: RTMPConstants.socket,
+            destinationNet: 0, destinationNode: 0xFF, destinationSocket: RTMPConstants.socket,
+            protocolType: RTMPConstants.dataProtocolType, payload: Data([0xFF, 0x00, 0x08, 0x01])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastRTMPData, at: chooserClient) == true)
+        let broadcastRTMPRequest = AppleTalkDatagram(
+            sourceNet: 65280, sourceNode: 5, sourceSocket: 130,
+            destinationNet: 0, destinationNode: 0xFF, destinationSocket: RTMPConstants.socket,
+            protocolType: RTMPConstants.requestProtocolType, payload: Data([RTMPConstants.requestFunction])
+        )
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastRTMPRequest, at: chooserClient) == false)
+        #expect(AppleTalkSocketHost.acceptsSingleSocket(broadcastOtherSocket, at: chooserClient) == false)
+
         // Unicast NBP Confirm (LkUp) addressed directly to serverA's NIS socket 2 (Inside AppleTalk
         // Ch. 7 pp. 7-8–7-9) is accepted ONLY by serverA; wrong node/network or non-NBP is rejected.
         let unicastConfirmToA = AppleTalkDatagram(

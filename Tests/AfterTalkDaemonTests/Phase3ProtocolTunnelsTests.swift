@@ -357,10 +357,14 @@ struct Phase3ProtocolTunnelsTests {
         #expect(await DaemonProtocolTunnelHandler.resolveDefaultReceiveInterface(supervisor: optOverrideSupervisor) == "en9")
         await optOverrideSupervisor.shutdown()
 
-        // 2. Rootless udp:// and udp-eth:// EtherTalk interfaces open cleanly even when useXPC == true.
+        // 2. Rootless udp:// and udp-eth:// EtherTalk interfaces open cleanly even when
+        // useXPC == true AND defaultReceiveInterface (e.g. pktap) is configured — the BPF
+        // receiveInterface must not be attached to UDP Ethernet sockets.
+        var xpcCfg = DaemonConfig(hostName: "XPC-UDPEth-Tunnel")
+        xpcCfg.defaultReceiveInterface = "pktap"
         let xpcSupervisor = DaemonSupervisor(
-            config: DaemonConfig(hostName: "XPC-UDPEth-Tunnel"),
-            options: DaemonSupervisorOptions(useXPC: true)
+            config: xpcCfg,
+            options: DaemonSupervisorOptions(useXPC: true, defaultReceiveInterface: "pktap")
         )
         let xpcHandler = DaemonProtocolTunnelHandler(supervisor: xpcSupervisor)
 
@@ -383,11 +387,42 @@ struct Phase3ProtocolTunnelsTests {
                 ),
                 role: .admin
             )
-            #expect(ack.ok == true, "Expected rootless \(iface) to open in standalone mode even with useXPC=true, got error: \(ack.error ?? "nil")")
+            #expect(ack.ok == true, "Expected rootless \(iface) to open in standalone mode without attaching receiveInterface even with useXPC=true and defaultReceiveInterface=pktap, got error: \(ack.error ?? "nil")")
             await ch.close()
         }
 
         await xpcSupervisor.shutdown()
+
+        // 3. Also verify standalone daemon with config.defaultReceiveInterface = "nonexistent-rx0"
+        // opens a udp:// tunnel cleanly without attempting to open a BPF receive interface.
+        var standaloneCfg = DaemonConfig(hostName: "Standalone-UDPEth-Tunnel")
+        standaloneCfg.defaultReceiveInterface = "nonexistent-rx0"
+        let standaloneSupervisor = DaemonSupervisor(
+            config: standaloneCfg,
+            options: DaemonSupervisorOptions(useXPC: false, defaultReceiveInterface: nil)
+        )
+        let standaloneHandler = DaemonProtocolTunnelHandler(supervisor: standaloneSupervisor)
+        let chStandalone = BinaryTunnelChannel(
+            channelID: 6,
+            kind: .ddp,
+            initialSendWindow: BinaryTunnelFrame.defaultWindowBytes,
+            sendRawFrame: { _ in },
+            onClosed: { _ in }
+        )
+        let standaloneAck = await standaloneHandler.accept(
+            channel: chStandalone,
+            request: BinaryTunnelOpenRequest(
+                kind: .ddp,
+                params: [
+                    "interface": .string("udp://127.0.0.1:0@127.0.0.1:19993"),
+                    "transport_type": .string("ethertalk"),
+                ]
+            ),
+            role: .admin
+        )
+        #expect(standaloneAck.ok == true, "Expected udp:// tunnel to ignore defaultReceiveInterface, got error: \(standaloneAck.error ?? "nil")")
+        await chStandalone.close()
+        await standaloneSupervisor.shutdown()
     }
 }
 

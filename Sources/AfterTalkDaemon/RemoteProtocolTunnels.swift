@@ -863,9 +863,15 @@ public final class DaemonProtocolTunnelHandler: Sendable {
             } else {
                 let spec = DaemonTransportSpec(type: txType, interface: iface)
                 let resolvedTransport = try spec.resolveNetworkTransport().transport
-                let effectiveMode: RuntimeMode
+                let isUDPEthernet: Bool
                 if case .etherTalk(let resolvedInterface) = resolvedTransport,
                    UDPEthernetSpec.isUDPEthernetInterface(resolvedInterface) {
+                    isUDPEthernet = true
+                } else {
+                    isUDPEthernet = false
+                }
+                let effectiveMode: RuntimeMode
+                if isUDPEthernet {
                     // Rootless udp:// and udp-eth:// Ethernet interfaces are multi-socket UDP
                     // devices that do not require BPF or the single-socket macOS XPC helper.
                     effectiveMode = .standalone
@@ -879,12 +885,15 @@ public final class DaemonProtocolTunnelHandler: Sendable {
                 } else {
                     effectiveMode = supervisor.options.useXPC ? .xpc : .standalone
                 }
-                let receiveInterface = await Self.resolveDefaultReceiveInterface(supervisor: supervisor)
+                let effectiveReceiveInterface = await Self.resolveDefaultReceiveInterface(supervisor: supervisor)
+                // Rootless udp:// and udp-eth:// Ethernet transports send and receive encapsulated
+                // frames on the same UDP socket; do not attach a BPF receive interface (e.g. pktap).
+                let tunnelReceiveInterface = isUDPEthernet ? nil : effectiveReceiveInterface
                 let opened = try await AppleTalkDatagramOpener.open(
                     transport: resolvedTransport,
                     mode: effectiveMode,
                     replySocket: 0x20,
-                    receiveInterface: receiveInterface,
+                    receiveInterface: tunnelReceiveInterface,
                     promiscuous: promiscuous
                 )
                 io = opened.io

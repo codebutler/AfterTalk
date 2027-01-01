@@ -579,12 +579,14 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     /// Whether a single-socket DDP forwarder (such as macOS `AfterTalkHelper`'s `DDPHandler`)
     /// bound to `local` (`network.node.socket`) should deliver `datagram` to its client.
     ///
-    /// Follows *Inside AppleTalk, 2nd Ed.* Ch. 4 (DDP delivery), Ch. 7 pp. 7-8–7-9 (NBP Confirm &
-    /// Lookup), and Ch. 8 p. 8-20 (routed NBP `FwdReq`):
+    /// Follows *Inside AppleTalk, 2nd Ed.* Ch. 4 (DDP delivery), Ch. 5 p. 5-20 (RTMP Data
+    /// broadcasts), Ch. 7 pp. 7-8–7-9 (NBP Confirm & Lookup), and Ch. 8 p. 8-20 (routed NBP
+    /// `FwdReq`):
     /// - Drops self-originated echoes from `local.network.local.node` (or network `0`).
-    /// - For cable broadcasts (`destinationNode == 0xFF`), delivers only packets addressed to
-    ///   `local.socket` or NIS socket `2` (NBP), preventing unrelated broadcast socket traffic
-    ///   from leaking onto `local.socket`.
+    /// - For cable broadcasts (`destinationNode == 0xFF`), delivers packets addressed to
+    ///   `local.socket`, NIS socket `2` (NBP), or RTMP Data broadcasts on socket `1` (DDP
+    ///   protocol type `1`, so Chooser/browser clients in helper mode keep refreshing their
+    ///   50-second router aging timer), while dropping unrelated broadcast socket traffic.
     /// - Delivers routed NBP `FwdReq` packets addressed to node `0` on `local`'s network (NIS
     ///   socket `2`).
     /// - For unicast datagrams addressed to `local`'s `(network, node)` (treating network `0` on
@@ -594,6 +596,13 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     public static func acceptsSingleSocket(_ datagram: AppleTalkDatagram, at local: AppleTalkAddress) -> Bool {
         guard accepts(datagram, at: local) else { return false }
         if datagram.destinationNode == 0xFF {
+            // Forward RTMP Data broadcasts (socket 1, DDP protocol type 1) so Chooser/browser
+            // clients in helper mode continue refreshing their 50-second router aging timer
+            // (*Inside AppleTalk, 2nd Ed.*, Ch. 5 p. 5-20).
+            if datagram.destinationSocket == RTMPConstants.socket,
+               datagram.protocolType == RTMPConstants.dataProtocolType {
+                return true
+            }
             return datagram.destinationSocket == local.socket
                 || datagram.destinationSocket == NBPConstants.nisSocket
         }
