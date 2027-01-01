@@ -175,7 +175,7 @@ extension SettingsScreen {
             if rm.authorizedAdmins.isEmpty {
                 TableNextRow()
                 TableNextColumn()
-                TextDisabled("No authorized keys yet. Click Add... to pair a client.")
+                TextDisabled("No admin keys yet. Click Add... to let a computer connect.")
                 TableNextColumn()
                 TableNextColumn()
                 TableNextColumn()

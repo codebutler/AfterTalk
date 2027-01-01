@@ -99,7 +99,7 @@ struct MCPCommand: AsyncParsableCommand {
                 throw ValidationError("--read-only and --profile cannot be used with --require-gui. Set them in the AfterTalk desktop app (Settings > MCP) instead.")
             }
             if remote != nil || pair != nil {
-                throw ValidationError("--read-only and --profile have no effect on a remote daemon. Pair with a read-only admin key instead.")
+                throw ValidationError("--read-only and --profile have no effect on a remote daemon. Connect with a read-only admin key instead.")
             }
         }
         if let authTokenEnv, ProcessInfo.processInfo.environment[authTokenEnv]?.isEmpty ?? true {

@@ -14,7 +14,7 @@ The Mac needs a TCP/IP connection to the computer running AfterTalk, over Ethern
 1. Open **Settings → Proxy** in AfterTalk.
 2. Select **Enable Retro HTTP Proxy**. Leave **Listen** set to `0.0.0.0` and **Port** set to `1984`.
 3. Choose a **Mode**:
-   - **Retro / Readability:** Simplifies HTML to HTML 4.01, converts modern images (WebP, AVIF, PNG, SVG) to browser-friendly JPEG/GIF, and upgrades `http://` to `https://` upstream. Use this for most modern sites.
+   - **Retro / Readability:** Simplifies HTML to HTML 4.01, converts modern images (WebP, AVIF, PNG, SVG) to browser-friendly JPEG/GIF, and upgrades `http://` to `https://` upstream. When AfterTalk runs on macOS, it also turns phone photos upright, which old browsers can't do. Use this for most modern sites.
    - **Pass-through TLS Downgrade:** Rewrites HTTPS links and redirects without altering page markup.
    - **Wayback Machine:** Serves historical snapshots from the Internet Archive pinned to **Date Pin** (for example `1999-12-31`).
 4. Click **Start**. Click **Activity…** to watch requests in real time.

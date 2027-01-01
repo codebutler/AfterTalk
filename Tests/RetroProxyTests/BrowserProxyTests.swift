@@ -71,8 +71,6 @@ struct RetroPageSimplifierTests {
         #expect(RetroPageSimplifier.simplify(utf16, stripModernMarkup: true) == utf16)
     }
 
-    // About 2 s alone. The limit counts waiting time too, and these threads have a low priority: on a busy Mac with
-    // three cores one minute was too short. Quadratic time would take far longer than this.
     @Test("Pages made of unfinished tags take linear time", .timeLimit(.minutes(5)))
     func hostilePages() async {
         await onOwnThreads {

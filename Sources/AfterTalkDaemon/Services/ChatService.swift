@@ -98,7 +98,7 @@ public enum ChatRoomActions {
     }
 
     /// Carries out one action in the Lobby that trusted peers share. A message needs the `nickname` under
-    /// which it is sent. `request_link` asks a computer there to become a trusted peer. `send_message`
+    /// which it is sent. `request_trust` asks a computer there to become a trusted peer. `send_message`
     /// with a `computer` and `list_messages` with `private` are for messages to one person. `block` hides
     /// what comes from a computer.
     public static func perform(
@@ -138,9 +138,9 @@ public enum ChatRoomActions {
                     "sent": .bool(true), "to": .string(message.name), "computer": .string(message.node),
                     "is_trusted_peer": .bool(await manager.isLobbyPeer(message.correspondent.node)),
                 ]
-            case "request_link", "block", "unblock":
+            case "request_trust", "block", "unblock":
                 guard let computer else { throw DaemonError.invalidArgument("'computer' is required for \(name).") }
-                if name == "request_link" {
+                if name == "request_trust" {
                     return ["asked": .string(try await manager.requestLink(toLobbyNodeNamed: computer, from: visitor))]
                 }
                 let isBlocked = name == "block"
