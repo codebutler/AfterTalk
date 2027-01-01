@@ -82,7 +82,8 @@ static unsigned long gSession, gLastLine;
 static long gNumber = 1;
 static long gStart, gNextSend, gNextUsers, gNextReport, gNextTry, gNextFlush, gLastTurn;
 static short gPollFailures;
-static Boolean gReportDue;
+static Boolean gReportDue, gReportIsLast;
+static long gEnding;  // When the last message was sent, or 0
 static Peer gPeers[kMaxPeers];
 
 // `TickCount` as a signed number, so that times can be compared and subtracted.
@@ -307,9 +308,12 @@ static void Check(const unsigned char *text, short length) {
         }
         while (name[j] && name[j] == peer->name[j]) j++;
         if (name[j] != peer->name[j]) continue;
-        if (number <= peer->last) gStats.repeats++;
-        else gStats.gaps += number - peer->last - 1;
-        peer->last = number;
+        if (number <= peer->last) {
+            gStats.repeats++;
+        } else {
+            gStats.gaps += number - peer->last - 1;
+            peer->last = number;
+        }
         return;
     }
 }
@@ -355,6 +359,16 @@ static void Report(void) {
     AddField(&text, " zone=", ApplicationLimit() - (long)ApplicationZone());
     AddField(&text, " wne=", gHasWaitNextEvent);
     AddField(&text, " back=", gInBackground);
+    if (gEnding != 0) {
+        // The last report, with the last number of each probe that was seen.
+        short i;
+        AddField(&text, " done=", 1);
+        for (i = 0; i < kMaxPeers && gPeers[i].name[0] != 0; i++) {
+            Add(&text, " last_");
+            Add(&text, gPeers[i].name);
+            AddField(&text, "=", gPeers[i].last);
+        }
+    }
     StartMessage(&text);
 }
 
@@ -446,6 +460,7 @@ static void Turn(void) {
             if (GetShort(reply) == kErrorSession && gLoggedIn) Lost("The room ended the session.");
         } else if (gReportDue) {
             gReportDue = false;
+            if (gReportIsLast) gQuit = true;
         } else {
             gStats.sent++;
             gNumber++;
@@ -460,7 +475,15 @@ static void Turn(void) {
     }
     if (!gPoll.running) StartPoll();
     if (!gSend.running) {
-        if (now >= gNextReport) {
+        if (gEnding != 0) {
+            // Messages of others that are on their way still count.
+            if (now - gEnding > 15 * kTicksPerSecond) {
+                gReportDue = gReportIsLast = true;
+                Report();
+            }
+        } else if (now - gStart > gSettings.minutes * 60 * kTicksPerSecond) {
+            gEnding = now;
+        } else if (now >= gNextReport) {
             gReportDue = true;
             gNextReport = now + 60 * kTicksPerSecond;
             Report();
@@ -480,7 +503,6 @@ static void Turn(void) {
         gNextUsers = now + 30 * kTicksPerSecond;
         Start(&gUsers, PutShort(Begin(&gUsers, kRequestUsers), 1));
     }
-    if (now - gStart > gSettings.minutes * 60 * kTicksPerSecond && !gSend.running) gQuit = true;
 }
 
 // MARK: - Starting and quitting

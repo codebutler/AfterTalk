@@ -30,6 +30,7 @@ ROOT = Path("/var/cache/aft-live")
 ROOM = "Test Room"
 PEOPLE = {"Ada": "system-6.0.8", "Grace": "system-7.5.5", "Alan": "mac-os-8.1", "Edsger": "mac-os-9.0.4"}
 REPORT = re.compile(r"R (\w+) (up=.*)")
+MESSAGE = re.compile(r"(\w+): M \1 (\d+) ")
 
 
 def application(blob: bytes, name: str) -> bytes:
@@ -45,6 +46,32 @@ def reports(server: Server) -> Dict[str, List[Dict[str, int]]]:
     found: Dict[str, List[Dict[str, int]]] = {}
     for name, fields in REPORT.findall(server.text()):
         found.setdefault(name, []).append({key: int(value) for key, value in re.findall(r"(\w+)=(-?\d+)", fields)})
+    return found
+
+
+def problems(server: Server, names: List[str], minutes: int, clean: bool) -> List[str]:
+    """Compares what each Mac saw with what the room has in its log. An empty list is a good run."""
+    found: List[str] = []
+    text = server.text()
+    for name in names:
+        last = (reports(server).get(name) or [{}])[-1]
+        if not last.get("done"):
+            found.append(f"{name} gave no last report")
+            continue
+        if last["up"] < minutes * 60:
+            found.append(f"{name} ended after {last['up']} seconds")
+        for count in ("gaps", "stuck", *(("failed", "repeats") if clean else ())):
+            if last[count]:
+                found.append(f"{name}: {count}={last[count]}")
+        # Everything that was in the room before the last report must have arrived, and without a gap, so
+        # the last number is enough. Two may still be on their way.
+        before = text[:text.rindex(f"R {name} up=")]
+        sent = {other: int(number) for other, number in MESSAGE.findall(before)}
+        for other in names:
+            if other not in sent:
+                found.append(f"{other} never wrote before {name} ended")
+            elif last.get(f"last_{other}", 0) < sent[other] - 2:
+                found.append(f"{name} saw {last.get(f'last_{other}')} of {other}'s {sent[other]} messages")
     return found
 
 
@@ -156,17 +183,10 @@ def main() -> int:
     print("RESULTS")
     for name in names:
         found = reports(room).get(name)
-        if not found:
-            print(f"{name} ({PEOPLE[name]}): no report")
-            ok = False
-            continue
-        last = found[-1]
-        print(f"{name} ({PEOPLE[name]}): {last}")
-        # An hour for a run of an hour, and nothing lost, whatever the network did.
-        if last["gaps"] or last["stuck"] or last["up"] < (args.minutes - 3) * 60:
-            ok = False
-        if not (args.loss or args.unplug) and (last["failed"] or last["repeats"]):
-            ok = False
+        print(f"{name} ({PEOPLE[name]}): {found[-1] if found else 'no report'}")
+    for problem in problems(room, names, args.minutes, not (args.loss or args.unplug)):
+        print(f"PROBLEM {problem}")
+        ok = False
     print_screenshots(sorted(shots.glob("*.png")))
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
