@@ -402,7 +402,8 @@ public enum AirPrintJobRenderer {
             // A picture has no paper size, so it goes to the top left of the printable area.
             let isSheet = format != .png && format != .jpeg
             var size = 0
-            try forEachPage(documentData: documentData, format: format, dpi: StyleWriterPrintFile.imageDPI) { page in
+            let dpi = StyleWriterPrintFile.imageDPI(color: colorMode)
+            try forEachPage(documentData: documentData, format: format, dpi: dpi) { page in
                 try file.appendImage(page, isSheet: isSheet, color: colorMode)
                 size += file.pages.last?.count ?? 0
                 try checkWireSize(size)

@@ -50,7 +50,7 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
         #else
         // One pixel per point, or as many as the page has for a larger image.
         let image = PrintOutputBackend.loadRasterImage(
-            from: data, maxWidth: StyleWriterPrintFile.pageWidth * StyleWriterPrintFile.imageDPI / 72
+            from: data, maxWidth: StyleWriterPrintFile.pageWidth * StyleWriterPrintFile.imageDPI(color: color) / 72
         )
         #endif
         if let image {

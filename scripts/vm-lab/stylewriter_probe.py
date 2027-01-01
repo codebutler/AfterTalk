@@ -896,6 +896,8 @@ def watch():
                     w, h = map(int, size.groups())
                     job = lab.dir / "Photo.ppm"
                     job.write_bytes(b"P6 %d %d 255\n" % (w, h) + random.Random(1).randbytes(w * h * 3))
+                elif sys.argv[3] == "photo":
+                    job = Path(__file__).parents[2] / "docs/screenshots/aftertalk-action.png"
                 else:
                     job.write_bytes(zlib.decompress(base64.b64decode(JOBS[sys.argv[3]])))
                 aft(lab, "print", "--interface", port, "send", job, "-p", "Shared Printer:" + {"Color SW 1500": "StyleWriter1200", "Color SW Pro": "ColorStyleWriterPro", "Color SW 2500": "ColorStyleWriter2400"}[model] if model else SHARED)

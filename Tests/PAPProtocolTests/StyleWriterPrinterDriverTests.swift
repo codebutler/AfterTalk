@@ -57,7 +57,7 @@ import Utilities
         #expect(empty.pages.count == 1, "An empty document prints a blank page")
     }
 
-    @Test("Images arrive in the picture with their grays or colors", arguments: [false, true])
+    @Test("Images arrive in the picture in their colors, or as black dots", arguments: [false, true])
     func image(color: Bool) throws {
         var image = RasterPage(width: 72, height: 72, dpiX: 72, dpiY: 72)
         for y in 0..<72 { for x in 0..<72 { image.setPixel(x: x, y: y, color: RasterColor(r: 200, g: 40, b: 90)) } }
@@ -65,9 +65,15 @@ import Utilities
         try file.appendImage(image, isSheet: false, color: color)
         let picture = try #require(MacPICTDecoder.decode(file.pages[0]))
         #expect((picture.width, picture.height) == (576, 752))
-        let at = (30 * picture.width + 30) * 4
-        let expected: [UInt8] = color ? [200, 40, 90] : [94, 94, 94]
-        #expect(Array(picture.rgba[at..<(at + 3)]) == expected)
+        let pixels = (20..<50).flatMap { y in (20..<50).map { x in (y * picture.width + x) * 4 } }
+        if color {
+            #expect(pixels.allSatisfy { Array(picture.rgba[$0..<($0 + 3)]) == [200, 40, 90] })
+        } else {
+            // This color is a gray of 94, so 37 of 100 dots stay white.
+            #expect(pixels.allSatisfy { [0, 255].contains(picture.rgba[$0]) })
+            let white = pixels.filter { picture.rgba[$0] == 255 }.count
+            #expect((240...420).contains(white), "\(white) of 900 pixels are white")
+        }
         let outside = (200 * picture.width + 200) * 4
         #expect(Array(picture.rgba[outside..<(outside + 3)]) == [255, 255, 255])
     }
@@ -75,7 +81,7 @@ import Utilities
     @Test("Narrow stripes keep their place, also at the right edge", arguments: [0, 100, 570], [false, true])
     func stripes(left: Int, color: Bool) throws {
         var image = RasterPage(width: 576, height: 80, dpiX: 72, dpiY: 72)
-        for y in 0..<80 { for x in left..<(left + 6) { image.setPixel(x: x, y: y, color: .black) } }
+        for y in 0..<80 { for x in left..<(left + 6) { image.setPixel(x: x, y: y, color: RasterColor(r: 0, g: 0, b: 0)) } }
         var file = StyleWriterPrintFile()
         try file.appendImage(image, isSheet: false, color: color)
         let picture = try #require(MacPICTDecoder.decode(file.pages[0]))

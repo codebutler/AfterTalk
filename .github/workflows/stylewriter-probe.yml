@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        step: [watch raw bits150, watch raw bits750, watch raw big-noise576x300, watch raw big-noise576x750, watch raw noise200x150]
+        step: [watch raw photo, watch raw noise576x750]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: aft

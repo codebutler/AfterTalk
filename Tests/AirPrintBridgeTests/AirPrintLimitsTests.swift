@@ -392,6 +392,16 @@ struct AirPrintLimitsTests {
         #expect(try build(enabled: true).activePrinters.count == 1)
     }
 
+    @Test("Of the shared StyleWriters, only the StyleWriter II is offered without color")
+    func styleWriterColor() {
+        for (type, color) in [("StyleWriterII", false), ("ColorStyleWriter2400", true)] {
+            let printer = AirPrintBridgedPrinterConfig(
+                displayName: "Inkjet", appleTalkTarget: "Inkjet:\(type)", printerType: .styleWriter
+            )
+            #expect(printer.colorSupported == color)
+        }
+    }
+
     @Test("A StyleWriter gets one picture per page, in grays or colors")
     func styleWriterPages() throws {
         var picture = RasterPage(width: 300, height: 1_500, dpiX: 72, dpiY: 72)
