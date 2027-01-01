@@ -1,5 +1,5 @@
 {
-  "originHash" : "b113a19ea013ff0bf5e29a2d4b439bc5eb691151ae66f67e595aa3fc4cc3716b",
+  "originHash" : "76f4e4611735f8fae707bc1370d6664e9804727b81548a6730f01347f3d78a2e",
   "pins" : [
     {
       "identity" : "linenoise-swift",
@@ -17,24 +17,6 @@
       "state" : {
         "revision" : "e9d769113660769a4d9dd3afb855562c0b7ae7b0",
         "version" : "7.3.4"
-      }
-    },
-    {
-      "identity" : "sentry-cocoa",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/getsentry/sentry-cocoa",
-      "state" : {
-        "revision" : "1864341857f35cf8fafa38fb9426bfa021323c8c",
-        "version" : "9.38.0"
-      }
-    },
-    {
-      "identity" : "sparkle",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/sparkle-project/Sparkle",
-      "state" : {
-        "revision" : "7653e0fd5fedeac1951de8059ca891396f8b808c",
-        "version" : "2.11.1"
       }
     },
     {

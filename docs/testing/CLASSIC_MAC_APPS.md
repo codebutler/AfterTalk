@@ -58,19 +58,55 @@ Our Mac OS 8.1 disk has the Apple Network Assistant client, and that is enough f
 `target` can be the Mac's name or its AppleTalk address. Use the address that `ana_discover` shows when you make
 many calls: with a name, each call first spends its whole `timeout_seconds` on the search.
 
-## 4. Check the result
+## 4. Use the program through scripts
+
+Keys and clicks depend on where things are on the screen. From System 7 on a program can also take commands over the
+network, which is called Program Linking. AfterTalk sends them with AppleTalk, without any script on the Mac.
+
+Someone has to turn it on at the Mac once. `live_mcp_script.py` does this with clicks:
+
+1. Open the File Sharing control panel. Give the Mac an owner name and a password. Mac OS 8.1 takes at most
+   8 characters.
+2. Start Program Linking in the same panel, and wait until it says that it is on.
+3. Open Users & Groups, then the owner, then Sharing, and tick "Allow user to link to programs on this computer".
+   On our disk not even the owner had this. Without it every command ends with session error 7.
+
+Then, with the `credentials` of the owner:
+
+| Step | Tool | Arguments that matter |
+| --- | --- | --- |
+| See which programs take commands | `ppc_list_ports` | |
+| Read a program's own commands | `ppc_get_dictionary` | `port_name`, the name of the program |
+| Send one command | `ppc_send_event` | `port_name`, `event_class`, `event_id`, `parameters`, `wait_reply: true` |
+| Run a script | `applescript_run` | `script`, `default_target` |
+
+The dictionary has the four-letter codes that `ppc_send_event` wants. The main parameter is called `----`:
+
+```json
+{"port_name": "AfterTalk Chat", "event_class": "ATch", "event_id": "Send",
+ "parameters": {"----": "Hello from a script", "Room": "Test Room"}, "wait_reply": true}
+```
+
+`applescript_run` knows the standard commands, such as `quit`. It can't read a program's own words yet, such as
+`list people`. Use `ppc_send_event` for these.
+
+To offer such commands, a program needs an `aete` resource with the words, the "high-level event aware" bit in its
+`SIZE` resource, and a handler for each event (`classic/chat/Script.c`). Answer a command that can't be done with an
+error number and a sentence, so that whoever sent it learns why.
+
+## 5. Check the result
 
 Look in two places. The screenshot shows what a person would see, and the log of the other side shows what really
 arrived. For the chat app that is `aft --log-level debug chat serve`, whose log has a line for everyone who
 joins, leaves or says something. A test that only looks at the screen misses a message that was never sent.
 
-## 5. System 6
+## 6. System 6
 
 System 6 has no Program Linking, no AppleScript and no Network Assistant client in our tests, so the MCP tools
 can't reach it. `live_snow.py` puts the program on the disk before the start and lets it run in place of the Finder, and
 the test then presses keys in the emulator's window. What the program did is read from the server's log.
 
-## 6. Automatic tests
+## 7. Automatic tests
 
 | Test | What it does |
 | --- | --- |

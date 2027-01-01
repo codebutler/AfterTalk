@@ -29,7 +29,7 @@ One program for every system. It looks at the start what the Mac has, and leaves
 
 | Feature | Needs |
 | --- | --- |
-| Rooms, people, a blinking icon in the menu bar for new messages | System 6 |
+| Rooms, a tree of the people with icons, messages to one person, a blinking icon in the menu bar for new messages | System 6 |
 | AppleScript commands | AppleScript, from System 7 on |
 | Messages read aloud, with a voice for each person | Speech Manager |
 | Text dragged in and out | Drag Manager |
