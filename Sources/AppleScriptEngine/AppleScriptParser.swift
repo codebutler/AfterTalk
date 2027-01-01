@@ -725,7 +725,7 @@ public struct AppleScriptParser: Sendable {
     /// Known parameter prepositions accepted on AppleScript verb commands.
     private static let commandPrepositions: Set<String> = [
         "saving", "to", "at", "in", "with", "without", "using", "from", "by", "as",
-        "replacing", "buttons", "default", "giving", "each", "for", "of",
+        "replacing", "buttons", "default", "giving", "given", "each", "for", "of",
     ]
 
     /// The second word of the labels `with properties`, `with data`, `with icon` and `with title`, which a value follows.

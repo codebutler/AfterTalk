@@ -49,6 +49,17 @@ struct AppleScriptSavedScriptTests {
         await #expect(throws: AppleScriptError.self) { try await run("return «event»") }
     }
 
+    @Test("`given` names parameters of a raw event, and ends a class name or a list of switches")
+    func givenParameters() async throws {
+        func sent(_ command: String) async throws -> [String] {
+            try await run("tell application \"Finder\"\n\(command)\nend tell").sent
+        }
+        #expect(try await sent("«event aevtquit» given saving:no") == ["aevt/quit"])
+        #expect(try await sent("make new folder given «class prdt»:{name:\"New Folder\"}") == ["core/crel"])
+        #expect(try await sent("move folder \"A\" to desktop with replacing given «class insl»:desktop") == ["core/move"])
+        await #expect(throws: AppleScriptError.self) { try await sent("«event aevtquit» given nonsense:no") }
+    }
+
     @Test("Words leave out spaces and punctuation, however they are asked for")
     func words() async throws {
         #expect(try await run("return words of \"Hello, world. It works!\"").result == #"{"Hello", "world", "It", "works"}"#)

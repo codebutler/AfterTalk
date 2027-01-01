@@ -101,13 +101,25 @@ enum PlatformBridge {
         )
     }
 
-    /// Writes a ``MacClipboardContent`` snapshot (text and/or PNG image) to the host OS/browser clipboard.
-    static func writeClipboardContent(_ content: MacClipboardContent) {
-        let png = content.pngImage ?? content.jpegImage.flatMap(decodeImage).flatMap {
-            MacIconParser.encodePNG(rgba: Data($0.rgba), width: $0.width, height: $0.height)
+    /// Puts what was on a Classic Mac's clipboard on the clipboard here, and returns a status text on the result.
+    ///
+    /// The clipboard takes PNG images only. A JPEG is converted by the system or the browser; on Linux there is no
+    /// decoder for it. Nothing changes when there is nothing that can be put on the clipboard.
+    static func writeClipboardContent(_ content: MacClipboardContent) async -> String {
+        var png = content.pngImage
+        // The file says itself how large it is, whatever the picture around it says.
+        if png == nil, let jpeg = content.jpegImage, let size = JPEGFrame.size(of: jpeg),
+           size.width * size.height <= MacPICTDecoder.maxPixels, let image = await decodeImageAsync(jpeg) {
+            png = MacIconParser.encodePNG(rgba: Data(image.rgba), width: image.width, height: image.height)
         }
-        // With nothing to write, what is on the clipboard stays.
-        guard content.text != nil || png != nil else { return }
+        let isImageMissing = png == nil && content.jpegImage != nil
+        guard content.text != nil || png != nil else {
+            return isImageMissing ? "The JPEG image can't be copied here" : "Nothing that can be copied here"
+        }
         writeClipboard(text: content.text, pngImage: png)
+        if isImageMissing, let text = content.text {
+            return "Pulled text (\(text.count) chars), the JPEG image can't be copied here"
+        }
+        return "Pulled \(content.summaryDescription)"
     }
 }

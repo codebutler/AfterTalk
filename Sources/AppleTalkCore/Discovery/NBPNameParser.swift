@@ -137,10 +137,7 @@ public enum NetworkInterfaces {
     public static func isAppleTalkTarget(_ target: String) -> Bool {
         let target = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, !target.contains("://") else { return false }
-        if (try? AddressParser.parseAddress(target)) != nil
-            || (try? AddressParser.parseAddressWithoutSocket(target)) != nil {
-            return true
-        }
+        if AddressParser.parseNodeOrSocketAddress(target) != nil { return true }
         // Host names have neither (RFC 1123, section 2.1).
         if target.contains("@") || target.contains(where: \.isWhitespace) { return true }
         if target.contains("[") || target.lowercased() == "localhost" { return false }

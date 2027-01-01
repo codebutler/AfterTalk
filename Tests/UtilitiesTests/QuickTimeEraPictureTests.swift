@@ -62,6 +62,16 @@ struct QuickTimeEraPictureTests {
         #expect(!content.isEmpty)
     }
 
+    @Test("The size of a JPEG comes from its frame header")
+    func jpegSize() throws {
+        let app0: [UInt8] = [0xFF, 0xE0, 0, 4, 0xFF, 0xC0]
+        let frame: [UInt8] = [0xFF, 0xFF, 0xC2, 0, 11, 8, 0x01, 0xE0, 0x02, 0x80, 1, 1, 0x11, 0]
+        let size = try #require(JPEGFrame.size(of: Data([0xFF, 0xD8] + app0 + frame)))
+        #expect(size.width == 640 && size.height == 480)
+        #expect(JPEGFrame.size(of: Data([0xFF, 0xD8] + app0 + [0xFF, 0xDA, 0, 2] + frame)) == nil)
+        #expect(JPEGFrame.size(of: Data([0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8])) == nil)
+    }
+
     /// The `STAK` block of a 640 x 480 stack by HyperCard 2.x has the height at +440 and the width at +442,
     /// after the IDs of the font and style tables (+432 and +436). Checked with 23 real stacks.
     @Test("The size of a card comes from the right place in the stack")

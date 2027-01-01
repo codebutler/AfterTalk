@@ -633,7 +633,7 @@ final class PPCService {
         if isDemoMode {
             let demoText = "Copied from \(host?.name ?? "Power Mac G4") via Program Linking"
             let content = MacClipboardContent(text: demoText)
-            PlatformBridge.writeClipboardContent(content)
+            PlatformBridge.copyToClipboard(demoText)
             clipboardStatusText = "Pulled \(content.summaryDescription)"
             statusMessage = clipboardStatusText
             appendLog(
@@ -690,8 +690,7 @@ final class PPCService {
                 if content.isEmpty {
                     self.clipboardStatusText = "Remote clipboard is empty"
                 } else {
-                    PlatformBridge.writeClipboardContent(content)
-                    self.clipboardStatusText = "Pulled \(content.summaryDescription)"
+                    self.clipboardStatusText = await PlatformBridge.writeClipboardContent(content)
                 }
                 self.statusMessage = self.clipboardStatusText
                 self.appendLog(

@@ -99,6 +99,14 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
         return decode(from: value)
     }
 
+    /// Whether `interface` has the form of a LAN interface's name, such as `en0`, `vmenet0` or the VLAN `eth0.100`,
+    /// and not that of an LToUDP group, a tunnel's address or a serial device.
+    private static func isLANInterfaceName(_ interface: String) -> Bool {
+        let parts = interface.split(separator: ".", omittingEmptySubsequences: false)
+        return parts[0].first?.isLetter == true && !interface.contains(where: { $0 == "/" || $0 == ":" })
+            && parts.dropFirst().allSatisfy { UInt16($0) != nil }
+    }
+
     /// The network that these settings name, and the server's AppleTalk address if `host` is one.
     ///
     /// `type` decides. Without it the first setting that only one network has does, then the form of
@@ -116,7 +124,9 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
         let named = interface.flatMap(Opener.network(ofInterface:))
         let defaultNamed = defaultInterface.flatMap(Opener.network(ofInterface:))
 
-        let defaultType = Opener.given(defaultTransportType)?.lowercased()
+        // The default is for a request that says nothing about its network, and naming a LAN interface does.
+        let defaultType = interface.map(Self.isLANInterfaceName) == true
+            ? nil : Opener.given(defaultTransportType)?.lowercased()
 
         var kind = if let type = Opener.given(type) {
             type.lowercased()

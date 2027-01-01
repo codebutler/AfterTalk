@@ -136,7 +136,7 @@ struct CommandSafetyTests {
         // The names of the folders, when none is given.
         try FileManager.default.createDirectory(at: second.appendingPathComponent("one"), withIntermediateDirectories: true)
         let shared = try await computer.aft([
-            "p2p", "run", "--visibility", "private", "--share", first.path, "--share", second.appendingPathComponent("one").path,
+            "p2p", "run", "--visibility", "unlisted", "--share", first.path, "--share", second.appendingPathComponent("one").path,
         ], timeout: .seconds(30))
         #expect(shared.exitCode == 64, "\(shared)")
         #expect(shared.errorOutput.contains("its own name"), "\(shared)")
