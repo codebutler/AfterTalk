@@ -51,9 +51,18 @@ public struct ChatServerConfiguration: Sendable, Equatable {
     public let nickname: String?
     /// The DDP socket. `nil` for a free one: Macs find the room by its name.
     public let socket: UInt8?
+    /// This computer in the list of people, above those who are here.
+    public var computerName = ComputerName.system
     public var limits = ChatRoom.Limits()
     /// How long a request for lines waits for a new one. The client gives up two seconds later.
     public var pollTimeout: Duration = .seconds(7)
+    /// For a room that is shared with people elsewhere: the note that everyone reads first. Macs beyond a
+    /// router can't find such a room or log in. They would reach people who did not let them in.
+    public internal(set) var sharedNote: String?
+
+    func makeRoom() -> ChatRoom {
+        ChatRoom(limits: limits, shared: sharedNote.map { (roomName, $0) })
+    }
 
     /// - Throws: ``ChatServerError`` for a name that can't be used.
     public init(roomName: String, zone: String = "*", nickname: String? = nil, socket: UInt8? = nil) throws {
@@ -152,6 +161,8 @@ public actor ChatServer {
         let interface: String
         let link: AppleTalkServerLink
         let socket: any AppleTalkServerSocket
+        /// The Macs that may use a shared room. `nil` for another one.
+        let cable: CableMembers?
         /// Repeats get the first reply again, whose packets fit the ones that the client already has. A
         /// lost reply to a login must not open a second session either.
         var responder = ATPResponder(atLeastOnceHold: .seconds(30))
@@ -159,7 +170,7 @@ public actor ChatServer {
     }
 
     /// A request and the network it came from.
-    private struct Question {
+    struct Question {
         let request: ATPRequest
         let network: Int
         var replySize: Int { request.replySize }
@@ -179,9 +190,9 @@ public actor ChatServer {
     /// Puts the room on each network, which its interface stands for.
     private var service: AppleTalkNetworkService<String>?
     private let socketNumber: UInt8?
-    private let clock: @Sendable () -> Date
-    private let now: @Sendable () -> ContinuousClock.Instant
-    private let sleep: @Sendable (Duration) async throws -> Void
+    let clock: @Sendable () -> Date
+    let now: @Sendable () -> ContinuousClock.Instant
+    let sleep: @Sendable (Duration) async throws -> Void
     private let timeZone: TimeZone
     private let onEvent: (@Sendable (ChatServerEvent) async -> Void)?
 
@@ -195,7 +206,11 @@ public actor ChatServer {
     /// Goes up with each start and stop, so that a start notices a stop that came meanwhile.
     private var generation = 0
 
-    private var room: ChatRoom
+    var room: ChatRoom
+    /// This computer in the list of people.
+    private(set) var computerName: String
+    /// For the Macs with AfterTalk Chat.
+    var desk = RoomDesk()
     private var ownSession: UInt32?
     private var messageCount = 0
     /// By session. One each: a client has one request for lines at a time.
@@ -251,7 +266,8 @@ public actor ChatServer {
         self.sleep = sleep
         self.timeZone = timeZone
         self.onEvent = onEvent
-        self.room = ChatRoom(limits: configuration.limits)
+        self.room = configuration.makeRoom()
+        self.computerName = configuration.computerName
     }
 
     // MARK: - Starting and stopping
@@ -289,8 +305,8 @@ public actor ChatServer {
     /// Lets the Macs on one more network into the open room.
     private func add(_ link: AppleTalkServerLink, interface: String) async throws {
         guard startedAt != nil else { throw CancellationError() }
-        let (id, socket) = try await connect(link, interface: interface)
-        listen(id, on: socket, link: link, interface: interface)
+        let (id, socket, cable) = try await connect(link, interface: interface)
+        listen(id, on: socket, link: link, interface: interface, cable: cable)
         await onEvent?(.started(interface: interface, address: socket.boundAddress))
     }
 
@@ -309,7 +325,7 @@ public actor ChatServer {
     /// Binds a socket and registers the room's name (*Inside AppleTalk*, Ch. 7 p. 7-10).
     private func connect(
         _ link: AppleTalkServerLink, interface: String
-    ) async throws -> (id: Int, socket: any AppleTalkServerSocket) {
+    ) async throws -> (id: Int, socket: any AppleTalkServerSocket, cable: CableMembers?) {
         let id = nextNetwork
         nextNetwork += 1
         opening[id] = (link, interface)
@@ -320,21 +336,34 @@ public actor ChatServer {
             await socket.close()
             throw CancellationError()
         }
+        let cable = configuration.sharedNote == nil ? nil : CableMembers(of: socket, link: link)
         do {
-            try socket.registerNBPName(object: name.object, type: name.type, zone: name.zone)
+            if let cable {
+                try socket.registerNBPNames(names, for: cable)
+            } else {
+                for name in names { try socket.registerNBPName(object: name.object, type: name.type, zone: name.zone) }
+            }
         } catch {
             await link.close(socket)
             throw error
         }
-        return (id, socket)
+        return (id, socket, cable)
     }
 
     private var name: NBPName {
         NBPName(object: configuration.roomName, type: GlobalTalkChat.nbpType, zone: configuration.zone)
     }
 
-    private func listen(_ id: Int, on socket: any AppleTalkServerSocket, link: AppleTalkServerLink, interface: String) {
-        networks[id] = Network(interface: interface, link: link, socket: socket)
+    /// For GlobalTalk Chat and for AfterTalk Chat, which ask for different types.
+    private var names: [NBPName] {
+        [name, NBPName(object: name.object, type: RoomProtocol.nbpType, zone: name.zone)]
+    }
+
+    private func listen(
+        _ id: Int, on socket: any AppleTalkServerSocket, link: AppleTalkServerLink, interface: String,
+        cable: CableMembers?
+    ) {
+        networks[id] = Network(interface: interface, link: link, socket: socket, cable: cable)
         networks[id]?.reader = Task { [weak self] in
             // Ends when the socket closes.
             while !Task.isCancelled, let datagram = try? await socket.readDDP() {
@@ -366,7 +395,8 @@ public actor ChatServer {
 
     private func openRoom() {
         startedAt = clock()
-        room = ChatRoom(limits: configuration.limits)
+        room = configuration.makeRoom()
+        desk = RoomDesk()
         reportedLine = 0
         messageCount = 0
         if let nickname = configuration.nickname {
@@ -396,6 +426,8 @@ public actor ChatServer {
         for network in open { network.reader?.cancel() }
         for poll in polls.values { poll.timer.cancel() }
         polls = [:]
+        for poll in desk.polls.values { poll.timer.cancel() }
+        desk.polls = [:]
         sentLines = [:]
         ownSession = nil
         for network in open { await network.link.close(network.socket) }
@@ -444,7 +476,7 @@ public actor ChatServer {
     }
 
     /// Tells the Macs whose sessions the room ended, if they wait for an answer.
-    private func dismiss(_ sessions: [UInt32]) async {
+    func dismiss(_ sessions: [UInt32]) async {
         for id in sessions {
             sentLines[id] = nil
             if let poll = takePoll(id) { await reply(ChatReply.error(.session), to: poll.request) }
@@ -494,14 +526,37 @@ public actor ChatServer {
         }
     }
 
+    // MARK: - People elsewhere
+
+    /// Says which guests are in a shared room, and how others see this computer.
+    func setGuests(_ guests: Set<ChatGuest>, here computerName: String) async {
+        guard startedAt != nil else { return }
+        self.computerName = computerName
+        room.setGuests(guests, date: clock())
+        await publish()
+    }
+
+    /// Adds what people wrote elsewhere or earlier.
+    func relay(_ lines: [ChatRelayedLine]) async {
+        guard startedAt != nil else { return }
+        for line in lines { room.relay(line) }
+        await publish()
+    }
+
     // MARK: - Requests
 
     private func receive(_ datagram: AppleTalkDatagram, from network: Int) async {
+        if let cable = networks[network]?.cable, !cable.contains(datagram.sourceNet) { return }
         switch networks[network]?.responder.receive(datagram, now: now()) {
         case .request(let request):
             let question = Question(request: request, network: network)
-            guard request.packet.userBytes == GlobalTalkChat.userBytes else { return abandon(question) }
-            await answer(question)
+            if request.packet.userBytes == GlobalTalkChat.userBytes {
+                await answer(question)
+            } else if RoomRequest.isOne(request.packet.userBytes) {
+                await answerRoom(question)
+            } else {
+                abandon(question)
+            }
         case .repeated(let request, let packets): await send(packets, to: Question(request: request, network: network))
         case nil: break
         }
@@ -600,7 +655,7 @@ public actor ChatServer {
     }
 
     private func sendLines(to session: UInt32, after: UInt32, _ request: Question) async {
-        let lines = room.lines(after: after).map { line in
+        func wireLine(_ line: ChatLine) -> ChatWireLine {
             let event: ChatWireLine.Event = switch line.event {
             case .message: .message
             case .action: .action
@@ -610,7 +665,14 @@ public actor ChatServer {
             if case .presence = line.event { text = line.nickname }
             return ChatWireLine(id: line.id, time: macTime(line.date), event: event, user: line.user, text: text)
         }
-        let (data, last) = ChatReply.lines(lines, newest: after == 0, limit: request.replySize)
+        let lines = room.lines(after: after)
+        let (data, last) = ChatReply.lines(
+            lines.map(wireLine), newest: after == 0, limit: request.replySize,
+            note: after == 0 && room.isShared ? { [clock, room] firstID in
+                let first = lines.first { $0.id == firstID }
+                return room.note(before: first, date: clock()).map(wireLine)
+            } : nil
+        )
         if let last { sentLines[session] = last }
         await reply(data, to: request)
     }
@@ -634,7 +696,8 @@ public actor ChatServer {
     }
 
     /// Sends new lines to everyone who waits for them, and tells the owner of this server.
-    private func publish() async {
+    func publish() async {
+        await publishToRoom()
         for session in Array(polls.keys) {
             guard let poll = polls[session], !room.lines(after: poll.after).isEmpty, let poll = takePoll(session) else { continue }
             await sendLines(to: session, after: poll.after, poll.request)
@@ -658,6 +721,7 @@ public actor ChatServer {
             endPoll(session)
             sentLines[session] = nil
         }
+        desk.forgetOldVisits(now: now())
         for id in networks.keys { networks[id]?.responder.removeExpired(now: now()) }
         await publish()
     }
@@ -665,7 +729,9 @@ public actor ChatServer {
     // MARK: - Users
 
     private func users(_ filter: ChatUserFilter) -> [ChatWireUser] {
-        let writers = filter == .active ? Set(room.lines.map(\.user)) : []
+        var writers = filter == .active ? Set(room.lines.map(\.user)) : []
+        // Who signs the note is in no line.
+        if filter == .active, let note = room.note(before: nil, date: clock()) { writers.insert(note.user) }
         return room.users.filter { user in
             switch filter {
             case .all: true
@@ -696,13 +762,13 @@ public actor ChatServer {
 
     // MARK: - Sending
 
-    private func macTime(_ date: Date) -> UInt32 { TimeLordEpoch.macSeconds(from: date, mode: .local, timeZone: timeZone) }
+    func macTime(_ date: Date) -> UInt32 { TimeLordEpoch.macSeconds(from: date, mode: .local, timeZone: timeZone) }
 
-    private func abandon(_ request: Question) { networks[request.network]?.responder.abandon(request.request) }
+    func abandon(_ request: Question) { networks[request.network]?.responder.abandon(request.request) }
 
-    private func reply(_ data: Data, to request: Question) async {
+    func reply(_ data: Data, userBytes: UInt32 = 0, to request: Question) async {
         guard let packets = networks[request.network]?.responder.reply(
-            to: request.request, userBytes: 0, payload: data, now: now()
+            to: request.request, userBytes: userBytes, payload: data, now: now()
         ) else { return }
         await send(packets, to: request)
     }

@@ -38,6 +38,30 @@ public struct ParsedNBPName: Equatable, Hashable, Codable, Sendable {
     public var canonicalString: String {
         "\(object):\(type)@\(zone)"
     }
+
+    /// Whether this names the entity (`object`, `type`) in `zone`, for a node in `localZone`.
+    ///
+    /// Two zones can hold entities of the same name, so a name with a zone never means one in another
+    /// zone. `"*"` is the zone of the node that asks (*Inside AppleTalk, 2nd Ed.*, Ch. 7, p. 7-6).
+    public func isName(of object: String, type: String, zone: String, localZone: String?) -> Bool {
+        func explicit(_ name: String) -> String { name == "*" || name.isEmpty ? localZone ?? "*" : name }
+        return AppleTalkNameCodec.equalsCaseInsensitive(self.object, object)
+            && (self.type == "=" || AppleTalkNameCodec.equalsCaseInsensitive(self.type, type))
+            && AppleTalkNameCodec.equalsCaseInsensitive(explicit(self.zone), explicit(zone))
+    }
+
+    /// The entry of `entries` that this names. Without a zone the local one comes first, then any other.
+    public func firstMatch<Entry>(
+        in entries: [Entry], localZone: String?, name: (Entry) -> (object: String, type: String, zone: String)
+    ) -> Entry? {
+        func match(_ wanted: ParsedNBPName, ignoringZone: Bool = false) -> Entry? {
+            entries.first {
+                let (object, type, zone) = name($0)
+                return wanted.isName(of: object, type: type, zone: ignoringZone ? wanted.zone : zone, localZone: localZone)
+            }
+        }
+        return match(self) ?? (zone == "*" ? match(self, ignoringZone: true) : nil)
+    }
 }
 
 /// Shared parser for user-entered AppleTalk NBP entity specifications.

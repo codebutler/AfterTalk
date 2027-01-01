@@ -5,6 +5,7 @@
 // sessions to peers. Shared by the native and the browser build.
 
 import AFPServer
+public import AfterTalkChat
 import AppleTalkCore
 import AppleTalkRouter
 import Foundation
@@ -104,6 +105,8 @@ public struct P2PSnapshot: Equatable, Sendable {
     public let ddpPriorityStats: P2PGameModeQueueStats
     /// Live status of the automatic safe `.softSeed` local AppleTalk LAN bridge.
     public let autoLANBridgeStatus: P2PAutoLANBridgeStatus
+    /// The chat Lobby that trusted peers share.
+    public let lobby: LobbyService.Status
 
     public var pendingRequestCount: Int { incomingRequests.count }
     public var directoryCount: Int { directoryPeers.count }
@@ -139,8 +142,10 @@ public struct P2PSnapshot: Equatable, Sendable {
         activeGuestPeerIDs: [String] = [],
         peerPacketCounts: [String: UInt64] = [:],
         ddpPriorityStats: P2PGameModeQueueStats = P2PGameModeQueueStats(),
-        autoLANBridgeStatus: P2PAutoLANBridgeStatus = .standby
+        autoLANBridgeStatus: P2PAutoLANBridgeStatus = .standby,
+        lobby: LobbyService.Status = LobbyService.Status()
     ) {
+        self.lobby = lobby
         self.isRunning = isRunning
         self.peerID = peerID
         self.peerCode = peerCode

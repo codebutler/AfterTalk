@@ -133,6 +133,30 @@ test('pickSharedDirectory, listDir, and stat enumerate files and hide ._* sideca
   assert.equal(stNested.resourceForkSize, 0);
 });
 
+test('Hidden files are neither listed nor counted, and only .DS_Store goes with its folder', async () => {
+  const bridge = new FileSystemAccessBridge({
+    showDirectoryPicker: async () => createVirtualDirectoryHandle('Share', {
+      '.env': 'x',
+      '%2eNotes': 'a Mac calls this .Notes',
+      Viewed: { '.DS_Store': 'x', '._gone': 'x' },
+      Odd: { '.DS_Store': { 'notes.txt': 'x' } },
+      Repo: { '.git': { HEAD: 'x' } },
+    }),
+    windowObj: {},
+  });
+  const { handleId } = await bridge.pickSharedDirectory({ readOnly: false });
+  const entries = await bridge.listDir(handleId, '');
+  assert.deepEqual(entries.map((e) => e.name).sort(), ['%2eNotes', 'Odd', 'Repo', 'Viewed']);
+  assert.deepEqual(entries.filter((e) => e.isDirectory).map((e) => e.offspringCount), [0, 0, 0]);
+  assert.equal((await bridge.stat(handleId, '')).offspringCount, 4);
+  assert.equal((await bridge.stat(handleId, 'Repo')).offspringCount, 0);
+
+  await bridge.deleteEntry(handleId, 'Viewed');
+  for (const name of ['Repo', 'Odd']) {
+    await assert.rejects(() => bridge.deleteEntry(handleId, name), (err) => err.code === 'DIR_NOT_EMPTY');
+  }
+});
+
 test('pickSharedDirectory returns null cleanly on user AbortError', async () => {
   const bridge = new FileSystemAccessBridge({
     showDirectoryPicker: async () => {

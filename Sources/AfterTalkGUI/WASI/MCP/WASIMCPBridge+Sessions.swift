@@ -39,24 +39,14 @@ extension WASIMCPBridge {
             return (trimmed, defaultType, "*", AppleTalkAddress(network: net, node: node, socket: sock))
         }
 
-        // 2. Parse optional `object:type@zone` NBP syntax
-        var objQuery = trimmed
-        var typeQuery = defaultType
-        var zoneQuery = "*"
-        if let atIdx = objQuery.firstIndex(of: "@") {
-            zoneQuery = String(objQuery[objQuery.index(after: atIdx)...])
-            objQuery = String(objQuery[..<atIdx])
-        }
-        if let colonIdx = objQuery.firstIndex(of: ":") {
-            typeQuery = String(objQuery[objQuery.index(after: colonIdx)...])
-            objQuery = String(objQuery[..<colonIdx])
-        }
+        // 2. `object:type@zone`. The same name in another zone is another server.
+        let wanted = NBPNameParser.parse(trimmed, defaultType: defaultType)
+        let localZone = WASIVirtualEnvironment.node.router?.defaultZone
 
-        // 2b. Fast self-resolution for AfterTalk's own hosted AFP server (`AfterTalk` / `localhost`)
+        // 2b. AfterTalk's own file server (`AfterTalk` / `localhost`) needs no lookup.
         let hosted = WASIVirtualEnvironment.shared.hostedServerName
-        if (AppleTalkNameCodec.equalsCaseInsensitive(objQuery, hosted)
-            || objQuery.caseInsensitiveCompare("localhost") == .orderedSame),
-           (typeQuery == "=" || typeQuery.caseInsensitiveCompare("AFPServer") == .orderedSame),
+        let isLocalhost = wanted.object.caseInsensitiveCompare("localhost") == .orderedSame
+        if wanted.isName(of: isLocalhost ? wanted.object : hosted, type: "AFPServer", zone: "*", localZone: localZone),
            let localAddr = WASIVirtualEnvironment.node.address
         {
             let sock = WASIVirtualEnvironment.shared.activeServerSocketNumber
@@ -69,27 +59,24 @@ extension WASIMCPBridge {
         }
 
         // 3. Check cached NBP entries first (instant resolution for already-discovered Macs)
-        if let entries = boundAppState?.discovery.nbp.allEntries {
-            if let hit = entries.first(where: {
-                AppleTalkNameCodec.equalsCaseInsensitive($0.object, objQuery)
-                    && (typeQuery == "=" || AppleTalkNameCodec.equalsCaseInsensitive($0.type, typeQuery))
-            }) {
-                return (
-                    hit.object,
-                    hit.type,
-                    hit.zone,
-                    AppleTalkAddress(network: hit.network, node: hit.node, socket: hit.socket)
-                )
-            }
+        if let hit = wanted.firstMatch(
+            in: boundAppState?.discovery.nbp.allEntries ?? [], localZone: localZone, name: { ($0.object, $0.type, $0.zone) }
+        ) {
+            return (
+                hit.object,
+                hit.type,
+                hit.zone,
+                AppleTalkAddress(network: hit.network, node: hit.node, socket: hit.socket)
+            )
         }
 
         // 4. Live EtherTalk Phase 2 NBP lookup on WASIVirtualEnvironment.node
         let node = WASIVirtualEnvironment.node
         _ = try await node.start()
         let tuples = try await node.lookup(
-            object: objQuery,
-            type: typeQuery,
-            zone: zoneQuery,
+            object: wanted.object,
+            type: wanted.type,
+            zone: wanted.zone,
             timeout: .milliseconds(1800),
             interval: .milliseconds(400),
             limit: 16
@@ -103,7 +90,7 @@ extension WASIMCPBridge {
             )
         }
 
-        throw WASIMCPError.notFound("Could not resolve AppleTalk target '\(raw)' via NBP (\(objQuery):\(typeQuery)@\(zoneQuery)).")
+        throw WASIMCPError.notFound("Could not resolve AppleTalk target '\(raw)' via NBP (\(wanted.canonicalString)).")
     }
 
     func resolveAFPSessionAndPath(

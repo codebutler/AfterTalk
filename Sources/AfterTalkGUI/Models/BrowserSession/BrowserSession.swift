@@ -7,6 +7,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 import AFPProtocol
+import AppleTalkCore
 import ClassicMacArchives
 import Utilities
 
@@ -106,6 +107,9 @@ final class BrowserSession: Identifiable {
     let volumeID: UInt16
     let volumeName: String
     let serverName: String
+    /// Where the server is on this computer's AppleTalk network, if it was reached there. Two servers
+    /// can have the same name.
+    let serverAddress: AppleTalkAddress?
     let ownsVolume: Bool
     let volumePassword: String?
     let isReadOnly: Bool
@@ -243,6 +247,7 @@ final class BrowserSession: Identifiable {
         volumeID: UInt16,
         volumeName: String,
         serverName: String,
+        serverAddress: AppleTalkAddress? = nil,
         ownsVolume: Bool = false,
         volumePassword: String? = nil,
         isReadOnly: Bool = false
@@ -251,6 +256,7 @@ final class BrowserSession: Identifiable {
         self.volumeID = volumeID
         self.volumeName = volumeName
         self.serverName = serverName
+        self.serverAddress = serverAddress
         self.ownsVolume = ownsVolume
         self.volumePassword = volumePassword
         self.isReadOnly = isReadOnly
@@ -531,6 +537,7 @@ final class BrowserSession: Identifiable {
             volumeID: volumeID,
             volumeName: volumeName,
             serverName: serverName,
+            serverAddress: serverAddress,
             volumePassword: volumePassword,
             isReadOnly: isReadOnly
         )
@@ -561,6 +568,7 @@ final class BrowserSession: Identifiable {
             volumeID: volumeID,
             volumeName: volumeName,
             serverName: serverName,
+            serverAddress: serverAddress,
             volumePassword: volumePassword,
             isReadOnly: isReadOnly
         )

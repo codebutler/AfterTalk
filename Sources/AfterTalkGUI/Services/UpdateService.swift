@@ -55,10 +55,9 @@ final class UpdateService {
         self.automaticChecksEnabled = preferencesStore.automaticChecksEnabled
 
         let probe = InstallChannelProbe.current(isMacAppStoreBuild: Self.isMacAppStoreBuild)
-        let bundleShortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let config = UpdateCheckConfiguration.current(
             probe: probe,
-            infoDictionaryVersion: bundleShortVersion
+            infoDictionaryVersion: AfterTalkVersionResolver.version(inInfoDictionary: Bundle.main.infoDictionary)
         )
         self.detection = config.detection
         self.currentVersion = config.currentVersion

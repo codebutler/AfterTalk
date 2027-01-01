@@ -169,19 +169,23 @@ public struct IPv4Subnet: Hashable, Sendable, Codable, CustomStringConvertible {
 /// Best-effort system DNS server detection (reads `/etc/resolv.conf`, falling back to `1.1.1.1`).
 public enum SystemDNSResolver {
     public static func defaultDNSServer() -> IPv4Address {
-        if let contents = try? String(contentsOfFile: "/etc/resolv.conf", encoding: .utf8) {
-            for rawLine in contents.split(whereSeparator: \.isNewline) {
-                let line = rawLine.trimmingCharacters(in: .whitespaces)
-                guard line.hasPrefix("nameserver") else { continue }
-                let fields = line.split(whereSeparator: \.isWhitespace)
-                if fields.count >= 2,
-                   let ip = IPv4Address(String(fields[1])),
-                   !ip.isZero,
-                   ip.octets.0 != 127 {
-                    return ip
-                }
+        firstServer(in: "/etc/resolv.conf") ?? .cloudflareDNS
+    }
+
+    /// The first DNS server in a file laid out as `resolv.conf(5)` that other computers can reach too.
+    static func firstServer(in file: String) -> IPv4Address? {
+        guard let contents = try? String(contentsOfFile: file, encoding: .utf8) else { return nil }
+        for rawLine in contents.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("nameserver") else { continue }
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            if fields.count >= 2,
+               let ip = IPv4Address(String(fields[1])),
+               !ip.isZero,
+               ip.octets.0 != 127 {
+                return ip
             }
         }
-        return .cloudflareDNS
+        return nil
     }
 }

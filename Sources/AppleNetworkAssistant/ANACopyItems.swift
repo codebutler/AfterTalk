@@ -514,7 +514,6 @@ public struct ANACopyItem: Sendable, Equatable {
         return out
     }
 
-    #if !os(WASI)
     /// Load a local file or directory from disk into an `ANACopyItem`, automatically preserving
     /// native macOS resource forks (`..namedfork/rsrc`) & `com.apple.FinderInfo` xattrs, as well
     /// as AppleDouble (`._*`) sidecars on both macOS and Linux.
@@ -546,9 +545,8 @@ public struct ANACopyItem: Sendable, Equatable {
         overrideCreator: UInt32? = nil,
         readsDataForkLater: Bool
     ) throws -> ANACopyItem {
-        let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let isDir = attrs?[.type] as? FileAttributeType == .typeDirectory
         let creationDate = (attrs?[.creationDate] as? Date) ?? Date()
         let modDate = (attrs?[.modificationDate] as? Date) ?? Date()
 
@@ -562,9 +560,9 @@ public struct ANACopyItem: Sendable, Equatable {
                 // A link to a file is copied as that file. Links to folders could lead back here, and pipes and
                 // devices have no end, so both are left out, like links that lead nowhere.
                 let target = child.resolvingSymlinksInPath()
-                let isLink = (try? child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
-                let values = try? target.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
-                guard values?.isRegularFile == true || (values?.isDirectory == true && !isLink) else {
+                let isLink = Self.fileType(child) == .typeSymbolicLink
+                let targetType = Self.fileType(target)
+                guard targetType == .typeRegular || (targetType == .typeDirectory && !isLink) else {
                     logger.info("Copy Items skips \(entry): not a file or folder")
                     continue
                 }
@@ -657,6 +655,11 @@ public struct ANACopyItem: Sendable, Equatable {
 
     private static let logger = Logger(label: "com.codebutler.aftertalk.ana.copyitems")
 
+    /// What is at `url` itself, without following a link.
+    private static func fileType(_ url: URL) -> FileAttributeType? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+    }
+
     /// Whether a file starts with the AppleDouble magic number `0x00051607` (RFC 1740, Appendix A).
     private static func startsWithAppleDoubleMagic(_ url: URL) throws -> Bool {
         let handle = try FileHandle(forReadingFrom: url)
@@ -668,21 +671,24 @@ public struct ANACopyItem: Sendable, Equatable {
     /// announced to the workstation is an error, because the workstation would wait for the missing bytes.
     func loadedDataFork() async throws -> Data {
         guard let localDataFork else { return dataFork }
+        #if os(WASI)
+        return try Self.read(localDataFork, name: name)
+        #else
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result {
-                    let data = try Data(contentsOf: URL(fileURLWithPath: localDataFork.path))
-                    guard data.count == localDataFork.size else {
-                        throw ANAClientError.transportError("\(name) changed while it was being copied")
-                    }
-                    return data
-                })
+                continuation.resume(with: Result { try Self.read(localDataFork, name: name) })
             }
         }
+        #endif
     }
-    #else
-    func loadedDataFork() async throws -> Data { dataFork }
-    #endif
+
+    private static func read(_ fork: LocalDataFork, name: String) throws -> Data {
+        let data = try Data(contentsOf: URL(fileURLWithPath: fork.path))
+        guard data.count == fork.size else {
+            throw ANAClientError.transportError("\(name) changed while it was being copied")
+        }
+        return data
+    }
 }
 
 /// Transfer byte/item accounting embedded inside `0x28` Start (`+0x16..+0x35`; `FUN_0002a344`).

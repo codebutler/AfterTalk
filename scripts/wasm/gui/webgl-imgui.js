@@ -58,6 +58,14 @@ export class WebGL2ImGuiRenderer {
     this.stats = { drawCalls: 0, vertices: 0, textures: 0, glErrors: 0 };
 
     this._initPipeline();
+
+    // The browser can take the context away, for example when the graphics driver restarts, and only
+    // gives it back to a page that asks for it here. Everything in it is gone then.
+    canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
+    canvas.addEventListener('webglcontextrestored', () => {
+      this._initPipeline();
+      for (const entry of this.textures.values()) this._uploadTexture(entry);
+    });
   }
 
   _compileShader(type, source) {
@@ -116,23 +124,31 @@ export class WebGL2ImGuiRenderer {
   }
 
   createTexture(pixelsUint8, width, height, nearest) {
-    const gl = this.gl;
-    const tex = gl.createTexture();
     const id = this.nextTextureId++;
-    const filter = nearest ? gl.NEAREST : gl.LINEAR;
+    // The pixels are kept for a lost context. They come from memory that the app reuses.
+    const entry = { glTex: null, width, height, pixels: pixelsUint8.slice(), defaultNearest: Boolean(nearest) };
+    this._uploadTexture(entry);
+    this.textures.set(id, entry);
+    this.stats.textures = this.textures.size;
+    return id;
+  }
 
-    gl.bindTexture(gl.TEXTURE_2D, tex);
+  _uploadTexture(entry) {
+    const gl = this.gl;
+    const filter = entry.defaultNearest ? gl.NEAREST : gl.LINEAR;
+    entry.glTex = gl.createTexture();
+    entry.currentFilter = filter;
+
+    gl.bindTexture(gl.TEXTURE_2D, entry.glTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixelsUint8);
+    gl.texImage2D(
+      gl.TEXTURE_2D, 0, gl.RGBA, entry.width, entry.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, entry.pixels,
+    );
     gl.bindTexture(gl.TEXTURE_2D, null);
-
-    this.textures.set(id, { glTex: tex, width, height, defaultNearest: Boolean(nearest), currentFilter: filter });
-    this.stats.textures = this.textures.size;
-    return id;
   }
 
   updateTexture(texId, fullPixels, fullW, fullH, rx, ry, rw, rh) {
@@ -146,8 +162,10 @@ export class WebGL2ImGuiRenderer {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, fullW, fullH, 0, gl.RGBA, gl.UNSIGNED_BYTE, fullPixels);
       entry.width = fullW;
       entry.height = fullH;
+      entry.pixels = fullPixels.slice();
     } else if (rx === 0 && ry === 0 && rw === fullW && rh === fullH) {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, fullW, fullH, gl.RGBA, gl.UNSIGNED_BYTE, fullPixels);
+      entry.pixels.set(fullPixels);
     } else {
       // Extract tight sub-rect rows for texSubImage2D
       const sub = new Uint8Array(rw * rh * 4);
@@ -155,7 +173,9 @@ export class WebGL2ImGuiRenderer {
       const dstStride = rw * 4;
       for (let y = 0; y < rh; y++) {
         const srcOff = (ry + y) * srcStride + rx * 4;
-        sub.set(fullPixels.subarray(srcOff, srcOff + dstStride), y * dstStride);
+        const row = fullPixels.subarray(srcOff, srcOff + dstStride);
+        sub.set(row, y * dstStride);
+        entry.pixels.set(row, srcOff);
       }
       gl.texSubImage2D(gl.TEXTURE_2D, 0, rx, ry, rw, rh, gl.RGBA, gl.UNSIGNED_BYTE, sub);
     }
@@ -191,7 +211,7 @@ export class WebGL2ImGuiRenderer {
 
     const fbWidth = Math.round(displaySizeX * fbScaleX);
     const fbHeight = Math.round(displaySizeY * fbScaleY);
-    if (fbWidth <= 0 || fbHeight <= 0) {
+    if (fbWidth <= 0 || fbHeight <= 0 || gl.isContextLost()) {
       return { mouseCursor, isDarkMode, wantTextInput };
     }
 

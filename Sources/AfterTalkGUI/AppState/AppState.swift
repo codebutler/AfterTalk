@@ -236,7 +236,9 @@ final class AppState {
     ) -> [UInt16] {
         var ports: [UInt16] = []
         if proxy.enableHTTPProxy { ports.append(proxy.effectiveHTTPPort) }
-        if proxy.enableTLSBridge { ports += proxy.tlsRules.filter(\.enabled).map(\.localPort) }
+        if proxy.enableTLSBridge, RetroProxyService.supportsTLSBridge {
+            ports += proxy.tlsRules.filter(\.enabled).map(\.localPort)
+        }
         if sharing.enableTCP, let port = UInt16(sharing.tcpPort.trimmingCharacters(in: .whitespaces)) {
             ports.append(port)
         }
@@ -264,6 +266,7 @@ final class AppState {
         arapService.computerName = { computerName.name }
         anaService.computerName = { computerName.name }
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
+        macIPGatewayService.usesHelper = { [weak self] in self?.shouldUseHelper(forInterface: $0) ?? false }
         arapService.routerProvider = { [weak self] in self?.routerService.activeRouter }
         routerService.onRouterWillStop = { [weak self] in await self?.arapService.followRouter().value }
         arapService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }

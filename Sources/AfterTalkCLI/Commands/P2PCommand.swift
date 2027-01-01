@@ -614,7 +614,7 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(inversion: .prefixedNo, help: "Automatically attach a safe soft-seed local AppleTalk LAN bridge when bridged peers are configured (default: --auto-lan-bridge)")
         var autoLanBridge: Bool = true
 
-        @Option(name: .long, help: "Local AppleTalk interface(s) for automatic soft-seed LAN bridging (e.g. en0, ltoudp, tashtalk@/dev/...; repeatable)")
+        @Option(name: .long, help: "Local AppleTalk interface(s) for the Lobby and for automatic soft-seed LAN bridging (e.g. en0, ltoudp, tashtalk@/dev/...; repeatable). Default: all")
         var interface: [String] = []
 
         @Flag(name: .long, help: "Grant Local LAN Bridge permission when auto-approving incoming peers")
@@ -623,7 +623,7 @@ struct P2PCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Optional Peer Code (aft1...) or Invite URI to send a Trust Request to on startup (repeatable)")
         var trust: [String] = []
 
-        @Flag(inversion: .prefixedNo, help: "Take part in the chat Lobby that peers share, by passing on what its people say (default: --lobby)")
+        @Flag(inversion: .prefixedNo, help: "Take part in the chat Lobby that peers share: pass on what its people say, and let Macs with GlobalTalk Chat in (default: --lobby)")
         var lobby: Bool = true
 
         @Option(name: .long, help: "Enter the Lobby under this name: shows what people say, and sends each line you type ('/me waves' tells what you do)")
@@ -634,8 +634,8 @@ struct P2PCommand: AsyncParsableCommand {
 
         func validate() throws {
             if lobbyName != nil, !lobby { throw ValidationError("--lobby-name needs the Lobby. Leave out --no-lobby.") }
-            if let lobbyName, lobbyName.trimmingCharacters(in: .whitespaces).isEmpty {
-                throw ValidationError("--lobby-name must not be empty.")
+            if let lobbyName, (try? ChatServerConfiguration(roomName: LobbyRoom.name, nickname: lobbyName))?.nickname == nil {
+                throw ValidationError("--lobby-name: \(ChatServerError.invalidNickname.localizedDescription)")
             }
         }
 
@@ -769,6 +769,7 @@ struct P2PCommand: AsyncParsableCommand {
                 }
                 afpServer = server
             }
+            let lobbyNetworks = try globalOptions.networks(interfaces: interface)
             await manager.start()
 
             @Sendable func emitJSON(_ dict: [String: Any]) {
@@ -949,7 +950,7 @@ struct P2PCommand: AsyncParsableCommand {
                     }
                 }
             }
-            let chat = await enterLobby(of: manager, emitJSON: emitJSON)
+            let chat = try await enterLobby(of: manager, on: lobbyNetworks, emitJSON: emitJSON)
             await CLIServerTelemetry.withHeartbeat {
                 await shutdown.wait()
             }
@@ -963,10 +964,13 @@ struct P2PCommand: AsyncParsableCommand {
 
         /// Shows the conversation in the Lobby and sends what the person types, if they want to be there.
         private func enterLobby(
-            of manager: P2PManager, emitJSON: @escaping @Sendable ([String: Any]) -> Void
-        ) async -> [Task<Void, Never>] {
+            of manager: P2PManager, on networks: AppleTalkNetworks, emitJSON: @escaping @Sendable ([String: Any]) -> Void
+        ) async throws -> [Task<Void, Never>] {
+            guard lobby else { return [] }
+            let room = await manager.openLobbyRoom(on: networks)
             guard let lobbyName else { return [] }
-            let (lobby, statusJson, me) = (manager.lobby, statusJson, LobbyPerson(name: lobbyName))
+            let lobby = manager.lobby
+            let statusJson = statusJson
             @Sendable func show(_ line: LobbyLine) {
                 if statusJson {
                     emitJSON([
@@ -979,12 +983,12 @@ struct P2PCommand: AsyncParsableCommand {
                     printAtOnce("[\(time)] " + (line.isAction ? "* \(name) \(line.text)" : "\(name): \(line.text)"))
                 }
             }
+            try await room.enter(as: lobbyName)
             if !statusJson {
                 printAtOnce("You are in the Lobby as \(lobbyName). People beyond your own peers can see you and read what you write.")
             }
             let updates = await lobby.updates()
             for line in await lobby.lines.suffix(20) { show(line) }
-            await lobby.setPeople([me])
             return [
                 Task {
                     for await update in updates {
@@ -1001,12 +1005,7 @@ struct P2PCommand: AsyncParsableCommand {
                 },
                 Task {
                     while let line = await TerminalHelpers.readLineAsync() {
-                        let isAction = line.hasPrefix("/me ")
-                        do {
-                            try await lobby.post(isAction ? String(line.dropFirst(4)) : line, as: me, isAction: isAction)
-                        } catch {
-                            complain(error)
-                        }
+                        do { try await room.post(line) } catch { complain(error) }
                     }
                 },
             ]

@@ -31,6 +31,8 @@ aft daemon run
 ```bash
 sudo useradd --system --home-dir /var/lib/aftertalk --shell /usr/sbin/nologin aftertalk
 sudo install -m 0755 aft /usr/local/bin/aft
+# systemd would create this folder for root, and the daemon could not write its settings there.
+sudo install -d -o aftertalk -g aftertalk -m 0700 /etc/aftertalk
 sudo install -m 0644 deploy/systemd/aftertalk-daemon.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now aftertalk-daemon

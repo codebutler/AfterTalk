@@ -7,7 +7,7 @@
 import ArgumentParser
 import Foundation
 import AppleNetworkAssistant
-import AfterTalkMCP
+import AfterTalkClient
 
 extension ANACommand {
 

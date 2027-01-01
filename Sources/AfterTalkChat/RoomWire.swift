@@ -1,0 +1,214 @@
+// RoomWire.swift
+// AfterTalkChat
+//
+// The packets between AfterTalk Chat, our own chat program for classic Macs (`classic/chat/`), and a room.
+// Our own protocol, described in docs/CLASSIC_CHAT_PROTOCOL.md.
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import AppleTalkCore
+import Utilities
+
+/// Constants of the protocol (docs/CLASSIC_CHAT_PROTOCOL.md section 1).
+enum RoomProtocol {
+    static let nbpType = "AfterTalk Room"
+    static let version: UInt8 = 1
+    /// The longest time that a room holds a request for news, in seconds.
+    static let longestWait: UInt8 = 20
+
+    /// The first byte of an answer's user bytes.
+    enum Result: UInt8, Error {
+        case done, version, session, nickname, tooFast, full, text, person, request
+
+        init(_ problem: ChatRoom.Problem) {
+            self = switch problem {
+            case .nickname: .nickname
+            case .session: .session
+            case .text: .text
+            case .tooFast: .tooFast
+            case .full: .full
+            }
+        }
+
+        /// Result (1), version (1), zero (2).
+        var userBytes: UInt32 { UInt32(rawValue) << 24 | UInt32(RoomProtocol.version) << 16 }
+    }
+}
+
+/// A request (docs/CLASSIC_CHAT_PROTOCOL.md section 2).
+enum RoomRequest: Equatable {
+    case info
+    case join(nonce: UInt32, nickname: String, machine: String)
+    case poll(session: UInt32, run: UInt32, after: UInt32, people: UInt32, wait: UInt8)
+    case post(session: UInt32, number: UInt32, to: UInt32, isAction: Bool, text: String)
+    case people(session: UInt32, from: Int)
+    case leave(session: UInt32)
+
+    /// Whether the user bytes are those of this protocol: operation (1), version (1), zero (2).
+    /// GlobalTalk Chat has a constant there that starts with 0x47.
+    static func isOne(_ userBytes: UInt32) -> Bool { (1...0x3F).contains(userBytes >> 24) && userBytes & 0xFFFF == 0 }
+
+    init(userBytes: UInt32, _ data: Data) throws(RoomProtocol.Result) {
+        guard UInt8(truncatingIfNeeded: userBytes >> 16) == RoomProtocol.version else { throw .version }
+        var reader = Reader(data)
+        switch userBytes >> 24 {
+        case 1: self = .info
+        case 2: self = .join(nonce: try reader.long(), nickname: try reader.string(), machine: try reader.string())
+        case 3:
+            self = .poll(
+                session: try reader.long(), run: try reader.long(), after: try reader.long(),
+                people: try reader.long(), wait: try reader.byte()
+            )
+        case 4:
+            self = .post(
+                session: try reader.long(), number: try reader.long(), to: try reader.long(),
+                isAction: try reader.byte() & 1 != 0, text: try reader.text()
+            )
+        case 5:
+            let session = try reader.long()
+            _ = try reader.long()  // The version of a list that is not complete. The Mac notices a change itself
+            self = .people(session: session, from: Int(try reader.short()))
+        case 6: self = .leave(session: try reader.long())
+        default: throw .request
+        }
+    }
+
+    private struct Reader {
+        private var rest: Data
+
+        init(_ data: Data) { rest = data }
+
+        private mutating func take(_ count: Int) throws(RoomProtocol.Result) -> Data {
+            guard rest.count >= count else { throw .request }
+            defer { rest = rest.dropFirst(count) }
+            return rest.prefix(count)
+        }
+        private mutating func number(_ bytes: Int) throws(RoomProtocol.Result) -> UInt32 {
+            try take(bytes).reduce(0) { $0 << 8 | UInt32($1) }
+        }
+        mutating func byte() throws(RoomProtocol.Result) -> UInt8 { UInt8(try number(1)) }
+        mutating func short() throws(RoomProtocol.Result) -> UInt16 { UInt16(try number(2)) }
+        mutating func long() throws(RoomProtocol.Result) -> UInt32 { try number(4) }
+        private mutating func macRoman(_ count: Int) throws(RoomProtocol.Result) -> String {
+            guard let text = MacRomanCodec.decode(Data(try take(count))) else { throw .request }
+            return text
+        }
+        mutating func string() throws(RoomProtocol.Result) -> String { try macRoman(Int(try byte())) }
+        mutating func text() throws(RoomProtocol.Result) -> String { try macRoman(Int(try short())) }
+    }
+}
+
+/// Something that happened in a room, as sent: number (4), time (4), kind (1), flags (1), from (4), to (4),
+/// nickname (length byte first), text (length word first).
+struct RoomEvent: Equatable {
+    enum Kind: UInt8 { case message = 1, action, came, left, lost, note }
+
+    var number: UInt32
+    /// Seconds since 1904 by local time, like a Mac's own clock.
+    var time: UInt32
+    var kind: Kind
+    var isMine: Bool
+    var from: UInt32
+    /// 0 for the whole room.
+    var to: UInt32 = 0
+    var nickname: String
+    var text: String
+
+    var encoded: Data {
+        var data = Data()
+        data.appendUInt32BE(number)
+        data.appendUInt32BE(time)
+        data.append(kind.rawValue)
+        data.append(isMine ? 1 : 0)
+        data.appendUInt32BE(from)
+        data.appendUInt32BE(to)
+        data.append(RoomAnswer.string(nickname))
+        data.append(RoomAnswer.text(text))
+        return data
+    }
+}
+
+/// An entry of the list of people, as sent: person (4), level (1), flags (1), name and
+/// Mac model (each with its length byte first).
+struct RoomPerson: Equatable {
+    /// 0 for a computer.
+    var id: UInt32
+    /// How far it is indented below the computers it is behind.
+    var level: UInt8 = 0
+    var isMe = false
+    var takesDirectMessages = false
+    var name: String
+    /// The model of the Mac. Empty for a computer, and for someone at it.
+    var machine = ""
+
+    var encoded: Data {
+        var data = Data()
+        data.appendUInt32BE(id)
+        data.append(level)
+        data.append((isMe ? 1 : 0) | (takesDirectMessages ? 2 : 0))
+        data.append(RoomAnswer.string(name))
+        data.append(RoomAnswer.string(machine))
+        return data
+    }
+}
+
+/// The data of the answers (docs/CLASSIC_CHAT_PROTOCOL.md section 2).
+enum RoomAnswer {
+    static func string(_ text: String) -> Data {
+        let bytes = MacRomanCodec.encodeWithReplacement(text).prefix(31)
+        return Data([UInt8(bytes.count)]) + bytes
+    }
+
+    static func text(_ text: String) -> Data {
+        let bytes = MacRomanCodec.encodeWithReplacement(text).prefix(GlobalTalkChat.maxTextLength)
+        var data = Data()
+        data.appendUInt16BE(UInt16(bytes.count))
+        return data + bytes
+    }
+
+    static func info(people: Int, name: String, note: String, isLobby: Bool) -> Data {
+        var data = Data([isLobby ? 1 : 2])
+        data.appendUInt16BE(UInt16(clamping: people))
+        return data + string(name) + text(note)
+    }
+
+    static func join(session: UInt32, me: UInt32, run: UInt32, start: UInt32, note: String) -> Data {
+        var data = Data()
+        for number in [session, me, run, start] { data.appendUInt32BE(number) }
+        return data + text(note)
+    }
+
+    /// As many events as fit, the first ones first. The Mac gets the others with its next request.
+    static func news(run: UInt32, people: UInt32, events: [RoomEvent], limit: Int) -> Data {
+        let (body, count) = fill(events.lazy.map(\.encoded), limit: limit - 10, most: 255)
+        var data = Data()
+        data.appendUInt32BE(run)
+        data.appendUInt32BE(people)
+        data.append(count < events.count ? 1 : 0)
+        data.append(UInt8(count))
+        return data + body
+    }
+
+    /// The people from the one with index `from`, as many as fit.
+    static func people(_ people: [RoomPerson], version: UInt32, from: Int, limit: Int) -> Data {
+        let (body, count) = fill(people.dropFirst(from).lazy.map(\.encoded), limit: limit - 8, most: Int(UInt16.max))
+        var data = Data()
+        data.appendUInt32BE(version)
+        data.appendUInt16BE(UInt16(clamping: people.count))
+        data.appendUInt16BE(UInt16(count))
+        return data + body
+    }
+
+    private static func fill(_ entries: some Sequence<Data>, limit: Int, most: Int) -> (data: Data, count: Int) {
+        var data = Data(), count = 0
+        for entry in entries {
+            guard count < most, data.count + entry.count <= limit else { break }
+            data.append(entry)
+            count += 1
+        }
+        return (data, count)
+    }
+}

@@ -87,7 +87,22 @@ public enum PlatformFactory {
         )
     }
 
+    /// Opens `interface` for what is sent to a few IPv4 addresses. Needs the same rights as EtherTalk.
+    public static func openIPv4Device(interface: String) throws -> any RawEthernetIO & IPv4FilteringDevice {
+        try Platform.openIPv4Device(interface: interface)
+    }
+
     // MARK: - Network Interface
+
+    /// The address of this computer on `interface`, if it has an IPv4 one.
+    public static func ipv4Address(of interface: String) -> InterfaceIPv4Address? {
+        Platform.ipv4Address(of: interface)
+    }
+
+    /// The router that IPv4 packets to other networks go to through `interface`, in host byte order.
+    public static func ipv4Router(on interface: String) -> UInt32? {
+        Platform.ipv4Router(on: interface)
+    }
 
     /// Get the MAC address for the specified network interface.
     ///

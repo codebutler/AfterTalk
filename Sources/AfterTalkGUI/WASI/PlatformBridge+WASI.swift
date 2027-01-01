@@ -419,9 +419,7 @@ extension PlatformBridge {
 
     nonisolated static func finalizeExportFile(at url: URL) {
         guard url.isFileURL, url.path.hasPrefix(exportVirtualPrefix) else { return }
-        if let data = try? Data(contentsOf: url) {
-            WASIAssetRegistry.downloadFile(name: url.lastPathComponent, data: data)
-        }
+        download { try BrowserDownload.file(url) }
         let parent = url.deletingLastPathComponent()
         try? FileManager.default.removeItem(at: url)
         // Clean up any AppleDouble sidecar written alongside the exported file on non-macOS hosts.
@@ -447,33 +445,17 @@ extension PlatformBridge {
 
     nonisolated static func finalizeExportDirectory(at url: URL) {
         guard url.isFileURL, url.path.hasPrefix(exportVirtualPrefix) else { return }
-        let fm = FileManager.default
-        var files: [URL] = []
+        download { try BrowserDownload.contents(of: url) }
+        try? FileManager.default.removeItem(at: url)
+    }
 
-        func collectFiles(in dir: URL) {
-            guard let children = try? fm.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: nil,
-                options: []
-            ) else { return }
-            for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: child.path, isDirectory: &isDir) else { continue }
-                if isDir.boolValue {
-                    collectFiles(in: child)
-                } else if !child.lastPathComponent.hasPrefix("._") {
-                    files.append(child)
-                }
-            }
+    private nonisolated static func download(_ make: () throws -> BrowserDownload?) {
+        do {
+            guard let file = try make() else { return }
+            WASIAssetRegistry.downloadFile(name: file.name, data: file.data)
+        } catch {
+            WASIAssetRegistry.log(3, "Download failed: \(error)")
         }
-
-        collectFiles(in: url)
-        for fileURL in files {
-            if let data = try? Data(contentsOf: fileURL) {
-                WASIAssetRegistry.downloadFile(name: fileURL.lastPathComponent, data: data)
-            }
-        }
-        try? fm.removeItem(at: url)
     }
 
     nonisolated static func decodePNG(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {

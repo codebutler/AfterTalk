@@ -72,11 +72,13 @@ actor DaemonPeers {
         return loaded
     }
 
-    func start() async throws {
+    /// - Parameter networks: Where Macs find the Lobby.
+    func start(on networks: AppleTalkNetworks) async throws {
         let manager = try loadManager()
         guard !isStarted else { return }
         await attachServer()
         await manager.start()
+        await manager.openLobbyRoom(on: networks)
         isStarted = true
         // Printers follow the host. The file server is attached above.
         node.host = try await manager.startAppleTalkNode()
@@ -130,13 +132,17 @@ final class P2PService: ManagedService {
             }
         }
         parts.add { await peers.stop() }
-        try await peers.start()
+        try await peers.start(on: start.networks(nil))
     }
 
     func status() async -> DaemonValue {
         DaemonServiceSnapshots.encodeP2PSnapshot(
             await manager.snapshot(), config: await manager.currentConfig(), serviceID: id
         )
+    }
+
+    func perform(_ action: ServiceAction) async throws -> DaemonValue? {
+        try await ChatRoomActions.perform(action.name, action.params, inLobbyOf: manager).map(answer)
     }
 }
 

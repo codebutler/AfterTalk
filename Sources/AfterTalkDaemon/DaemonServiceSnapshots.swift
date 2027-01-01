@@ -381,6 +381,9 @@ public enum DaemonServiceSnapshots {
         dict["is_running"] = .bool(snap.isRunning)
         dict["gateway_name"] = .string(snap.gatewayName)
         dict["networks"] = encodeNetworks(snap.networks)
+        dict["mode"] = .string(snap.directInterface == nil ? "shared" : "direct")
+        if let interface = snap.directInterface { dict["lan_interface"] = .string(interface) }
+        if let problem = snap.problem { dict["problem"] = .string(problem) }
         dict["subnet"] = .string(snap.subnet.description)
         dict["gateway_ip"] = .string(snap.gatewayIP.description)
         dict["dns_server"] = .string(snap.dnsServer.description)
@@ -655,6 +658,27 @@ public enum DaemonServiceSnapshots {
             "zone_name": .string(config.zoneName),
             "connected_relays": .int(snap.connectedRelayCount),
             "trusted_peer_count": .int(snap.trustedPeers.count),
+            "lobby": encodeLobby(snap.lobby),
+        ])
+    }
+
+    /// The chat room that trusted peers share. Names come from anyone in it.
+    public static func encodeLobby(_ lobby: LobbyService.Status) -> DaemonValue {
+        .object([
+            "is_on": .bool(lobby.isOn),
+            "peer_count": .int(lobby.peerCount),
+            "nodes": .array(lobby.nodes.map { node in
+                .object([
+                    "name": .string(node.name),
+                    "is_this_computer": .bool(node.isSelf),
+                    "people": .array(node.people.map { person in
+                        .object([
+                            "name": .string(person.name),
+                            "computer": person.computer.map { .string($0) } ?? .null,
+                        ])
+                    }),
+                ])
+            }),
         ])
     }
 

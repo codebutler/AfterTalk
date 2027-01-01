@@ -10,6 +10,7 @@ import Foundation
 import AFPSession
 import AppleTalkCore
 import NetBootServer
+import Utilities
 
 extension NetBootSharingService {
     static let isSupported = true

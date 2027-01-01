@@ -19,6 +19,8 @@ final class MacIPGatewayService {
         fields: [
             .value("subnetCIDR", \.subnetCIDR),
             .value("dnsServer", \.dnsServer),
+            .value("connectsDirectly", \.connectsDirectly),
+            .value("directRange", \.directRange),
             .value("autoStart", \.autoStart),
         ]
     )
@@ -31,10 +33,17 @@ final class MacIPGatewayService {
     @State var gatewayName: String = ""
     @State var subnetCIDR: String = MacIPGatewayConfiguration.Defaults.subnetCIDR
     @State var dnsServer: String = ""
+    /// Macs get addresses of the local network, instead of sharing this computer's.
+    @State var connectsDirectly: Bool = false
+    /// Addresses of the local network for the Macs, such as `192.168.1.200-192.168.1.220`. Empty: from its
+    /// DHCP server.
+    @State var directRange: String = ""
     @State var autoStart: Bool = false
 
     /// Ports of AfterTalk's own services, reachable at the gateway address besides the standard ones.
     var hostPortsProvider: (() -> [UInt16])?
+    /// Whether the privileged helper opens an interface, for a direct connection to the network.
+    var usesHelper: ((String) -> Bool)?
 
     /// Non-UI advanced options wired to `MacIPGatewayConfiguration.build` for MCP parity.
     var zone: String = MacIPGatewayConfiguration.Defaults.zone
@@ -115,6 +124,17 @@ final class MacIPGatewayService {
         )
     }
 
+    /// Whether the settings can be used.
+    var canStart: Bool {
+        guard connectsDirectly else { return parsedSubnet != nil && parsedDNS != nil }
+        do {
+            _ = try MacIPDirectSettings.bounds(ofRange: directRange)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func persistConfig() {
         Self.settings.save(self)
         if let sub = parsedSubnet {
@@ -133,12 +153,12 @@ final class MacIPGatewayService {
     /// - Parameter serve: Starts the gateway, calls `showStarted`
     ///   and returns when the run is over.
     func run(
-        gatewayIP: IPv4Address,
+        gatewayIP: IPv4Address?,
         startingStatus: String,
         serve: @escaping @MainActor (ServiceRunner.Run) async throws -> Void
     ) {
         isStarting = true
-        gatewayIPDisplay = gatewayIP.description
+        if let gatewayIP { gatewayIPDisplay = gatewayIP.description }
         statusMessage = startingStatus
         runner.start(serve) { [self] error in
             showStopped()
@@ -187,7 +207,8 @@ final class MacIPGatewayService {
 
     func applySnapshot(_ snap: MacIPGatewaySnapshot) {
         networks = snap.networks
-        networkWarning = NetworkInterfaceDisplay.problems(of: networks)
+        networkWarning = snap.problem ?? NetworkInterfaceDisplay.problems(of: networks)
+        gatewayIPDisplay = snap.gatewayIP.description
         statusMessage = NetworkInterfaceDisplay.status(of: networks)
         leases = snap.leases
         activeTCPConnections = snap.activeTCPConnections

@@ -155,7 +155,7 @@ public struct AppleScriptTermResolver: Sendable {
     // MARK: - Term Lookups
 
     /// The code in `name`, if that is written as `«class insh»` or `«event fndrfupd»`.
-    private static func rawCode(_ name: String) -> AppleScriptRawCode? {
+    static func rawCode(_ name: String) -> AppleScriptRawCode? {
         guard name.hasPrefix("«"), name.hasSuffix("»") else { return nil }
         return AppleScriptRawCode(String(name.dropFirst().dropLast()))
     }

@@ -28,6 +28,7 @@ from l2_hub import (  # noqa: E402
 )
 from qmp import QMPClient, QMPError, ppm_bytes_to_png_bytes, ppm_to_png  # noqa: E402
 from results_store import (  # noqa: E402
+    detect_host_target,
     import_swift_test_log,
     init_results,
     load_catalog,
@@ -36,7 +37,7 @@ from results_store import (  # noqa: E402
     validate_catalog,
     validate_results,
 )
-from runner import build_exec_argv, lab_run, lab_up  # noqa: E402
+from runner import _command_arguments, _run_command, build_exec_argv, lab_run, lab_up  # noqa: E402
 from vm_profiles import (  # noqa: E402
     PROFILES,
     build_disk_clone_argv,
@@ -140,6 +141,63 @@ class ResultsStoreTests(unittest.TestCase):
             self.assertEqual(len(history["runs"]), 1)
             self.assertEqual(history["runs"][0]["runId"], "test-baseline")
             self.assertEqual(history["runs"][0]["resultsFile"], "runs/test-baseline.json")
+
+    def test_failed_swift_testing_tests_are_imported_as_failed(self) -> None:
+        # As Swift 6.4.4 prints it.
+        log = "\n".join([
+            "◇ Suite \"StuffItTests\" started.",
+            "✔ Test \"good\" passed after 0.001 seconds.",
+            "✔ Test \"many\" with 3 test cases passed after 0.002 seconds.",
+            "✘ Test \"bad\" recorded an issue at a.swift:3:25: Expectation failed: 1 == 2",
+            "✘ Test \"bad\" failed after 0.001 seconds with 1 issue.",
+            "✘ Test worse(n:) with 1 test case failed after 0.001 seconds with 2 issues (including 1 known issue).",
+            "✘ Suite \"StuffItTests\" failed after 0.001 seconds with 3 issues.",
+        ])
+        suite = parse_swift_test_log(log)["StuffItTests"]
+        self.assertEqual((suite["passed"], suite["failed"]), (2, 2))
+        doc = init_results(self.catalog, repo_root=REPO_ROOT, run_id="swift-import-test")
+        import_swift_test_log(self.catalog, doc, log, target_id="host-macos")
+        self.assertEqual(doc["results"]["ARC-004"]["host-macos"]["status"], "fail")
+
+    def test_suites_that_run_at_the_same_time_keep_their_own_result(self) -> None:
+        parsed = parse_swift_test_log("\n".join([
+            "◇ Suite \"StuffItTests\" started.",
+            "◇ Suite \"TimeServerTests\" started.",
+            "✘ Test \"bad\" failed after 0.001 seconds with 1 issue.",
+            "✘ Suite \"StuffItTests\" failed after 0.002 seconds with 1 issue.",
+            "✔ Suite \"TimeServerTests\" passed after 0.003 seconds.",
+        ]))
+        self.assertEqual(parsed["StuffItTests"]["failed"], 1)
+        self.assertEqual(parsed["TimeServerTests"]["failed"], 0)
+
+    def test_run_keeps_live_results_and_reports_failures(self) -> None:
+        host = detect_host_target()
+        catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+        commands = {"AT-004": "aft talk ping --interface vmenet0 <vm-name>", "ARC-003": "exit 3", "ARC-004": "cat"}
+        for test in catalog["tests"]:
+            if test["id"] in commands:
+                test["command"] = commands[test["id"]]
+                test["automation"] = "automated"
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = {name: Path(tmp) / f"{name}.json" for name in ("catalog", "results", "history")}
+            paths["catalog"].write_text(json.dumps(catalog), encoding="utf-8")
+            doc = init_results(catalog, repo_root=REPO_ROOT, run_id="live")
+            doc["results"]["AT-004"][host].update(status="pass", notes="Seen live")
+            paths["results"].write_text(json.dumps(doc), encoding="utf-8")
+
+            def run(test_id: str) -> int:
+                options = [arg for name, path in paths.items() for arg in (f"--{name}", str(path))]
+                return subprocess.run(
+                    [sys.executable, str(CLI_PATH), "run", "--test", test_id, *options], capture_output=True
+                ).returncode
+
+            self.assertEqual(run("AT-004"), 0)
+            self.assertEqual(run("ARC-003"), 1)
+            self.assertEqual(run("ARC-004"), 0, "a program that reads its input gets none")
+            results = json.loads(paths["results"].read_text(encoding="utf-8"))["results"]
+            self.assertEqual(results["AT-004"][host]["status"], "pass")
+            self.assertEqual(results["AT-004"][host]["notes"], "Seen live")
+            self.assertEqual(results["ARC-003"][host]["status"], "fail")
 
     def test_parse_and_import_swift_test_log(self) -> None:
         sample_log = "\n".join([
@@ -1055,6 +1113,29 @@ class Phase3TargetsAndEmulatorsTests(unittest.TestCase):
             )
             guide = json.loads(proc.stdout)
             self.assertEqual([r["id"] for r in guide["recipes"]], ["sys608", "macosx104", "a2gs"])
+
+
+class CatalogCommandTests(unittest.TestCase):
+    def test_arguments_and_variables(self) -> None:
+        arguments, variables = _command_arguments("SHOTS=/tmp/a aft run --filter 'A|B' x=1")
+        self.assertEqual(arguments, ["aft", "run", "--filter", "A|B", "x=1"])
+        self.assertEqual(variables, {"SHOTS": "/tmp/a"})
+        self.assertEqual(_command_arguments("ls ~/x")[0], ["ls", str(Path.home() / "x")])
+
+    def test_no_shell_reads_the_command(self) -> None:
+        self.assertEqual(_run_command("echo a; echo $HOME | cat", Path("/")), (0, "a; echo $HOME | cat\n", ""))
+
+    def test_a_command_that_cannot_start_fails(self) -> None:
+        for command in ("no-such-program-here", "echo 'open", "ONLY=variable", ""):
+            returncode, _, stderr = _run_command(command, Path("/"))
+            self.assertEqual(returncode, 127, command)
+            self.assertIn("Could not start the command", stderr)
+
+    def test_every_catalog_command_can_be_read(self) -> None:
+        catalog = json.loads((Path(__file__).parents[2] / "docs/test-matrix/catalog.json").read_text())
+        for test in catalog["tests"]:
+            if test.get("command"):
+                _command_arguments(test["command"])
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import NIOCore
 import NIOPosix
 import Testing
 @testable import NetBootServer
+import Utilities
 
 @Suite("NetBoot Limits")
 struct NetBootLimitsTests {

@@ -786,13 +786,16 @@ struct P2PLinkAndGuestTests {
             kind: .answer, sessionNonce: offer.sessionNonce, sdp: answer, keyExchange: ciphertext,
             offerHash: Data(count: 32), now: answered
         ))
-        let answerHash = try await send(PairwiseSignal(
+        let signedAnswer = try PairwiseSignal(
             kind: .answer, sessionNonce: offer.sessionNonce, sdp: answer, keyExchange: ciphertext, offerHash: offerHash,
             now: answered
-        ))
+        ).signed(by: peer, to: host.keys.publicKeys)
+        // Before the answer is out: the node may send as soon as it has it.
         await link.secure(
-            with: P2PKeyAgreement.secrets(sharedSecret: secret, offerHash: offerHash, answerHash: answerHash), as: .responder
+            with: P2PKeyAgreement.secrets(sharedSecret: secret, offerHash: offerHash, answerHash: signedAnswer.hash),
+            as: .responder
         )
+        try await sender.publish(topicTag: topic, content: signedAnswer.content(to: host.keys.publicKeys), ephemeral: true)
         let oneTimeKey = try XWingPrivateKey().publicKey
         try await send(PairwiseSignal(
             kind: .offer, sessionNonce: "late", sdp: otherOffer, keyExchange: oneTimeKey, now: answered

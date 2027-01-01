@@ -78,6 +78,7 @@ extension StandaloneMCPBackend {
                 "dropped_background": .int(Int(snap.ddpPriorityStats.droppedBackground)),
             ]),
             "connected_relays": .int(snap.connectedRelayCount),
+            "lobby": DaemonServiceSnapshots.encodeLobby(snap.lobby).toMCPValue(),
             "relays": .array(snap.relayStatuses.map { r in
                 var relayObj: [String: Value] = [
                     "url": .string(r.url),
@@ -196,6 +197,7 @@ extension StandaloneMCPBackend {
         }
         if enabled == true && p2pDesiredEnabled && !p2pStarted {
             await mgr.start()
+            await mgr.openLobbyRoom(on: try daemonSupervisor.allNetworks())
             if p2pDesiredEnabled && !isShuttingDown {
                 p2pStarted = true
             } else {
@@ -205,6 +207,20 @@ extension StandaloneMCPBackend {
         }
         await eventBus.notifyResourceUpdated("aftertalk://p2p/state")
         return try await p2pStatus(includeDirectory: false, query: nil, accessFilter: nil)
+    }
+
+    public func p2pLobby(action: String, params: [String: Value]) async throws -> Value {
+        try await Self.performInLobby(action, params, of: try ensureP2PManager(), nickname: nil)
+    }
+
+    /// Reads or writes in the Lobby. Shared by both backends.
+    public nonisolated static func performInLobby(
+        _ action: String, _ params: [String: Value], of manager: P2PManager, nickname: String?
+    ) async throws -> Value {
+        guard let answer = try await ChatRoomActions.perform(
+            action, params.mapValues(DaemonValue.fromMCPValue), inLobbyOf: manager, visitor: nickname
+        ) else { throw AfterTalkMCPError.invalidArgument("Unknown Lobby action '\(action)'.") }
+        return DaemonValue.object(answer).toMCPValue()
     }
 
     public func p2pPeerAction(
