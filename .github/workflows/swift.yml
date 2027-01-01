@@ -102,6 +102,7 @@ jobs:
                   - '.github/problem-matchers/**'
               - '!**/*.md'
               - '!Sources/AfterTalkCLI/**'
+              - '!Sources/AftProgram/**'
               - '!Sources/AfterTalkEmbed/**'
               - '!Sources/AfterTalkEmbedKit/**'
               - '!Sources/AfterTalkFS/**'
@@ -528,7 +529,9 @@ jobs:
       # at once tests ran into their time limits.
       - name: Run ThreadSanitizer tests
         env:
-          TSAN_OPTIONS: "suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt"
+          # strip_env=0: a test whose body runs in a child process needs the sanitizer there too. By default the
+          # sanitizer takes itself out of DYLD_INSERT_LIBRARIES, and the child aborts before the test starts.
+          TSAN_OPTIONS: "suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt:strip_env=0"
         run: python3 .github/scripts/annotate-swift-test.py --title "ThreadSanitizer (macOS)" -- python3 .github/scripts/run-tests-by-target.py --jobs 1 -- swift test --disable-index-store --sanitize=thread
 
   sanitize-asan-ubsan-macos:
@@ -552,6 +555,8 @@ jobs:
             ${{ runner.os }}-${{ github.repository }}-spm-v4-
 
       - name: Run AddressSanitizer + UndefinedBehaviorSanitizer tests
+        env:
+          ASAN_OPTIONS: "strip_env=0"  # See the ThreadSanitizer job.
         run: python3 .github/scripts/annotate-swift-test.py --title "ASan + UBSan (macOS)" -- python3 .github/scripts/run-tests-by-target.py --jobs 1 -- swift test --disable-index-store --sanitize=address --sanitize=undefined
 
   release-test-macos:
