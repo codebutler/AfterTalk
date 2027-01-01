@@ -47,6 +47,100 @@ public struct MCPBridgePreamble: Codable, Equatable, Sendable {
     }
 }
 
+/// The program on the other end of `mcp.sock` as the system reports it, and the program that started it.
+///
+/// MCP approvals are bound to ``approvalKey``, which a client cannot set by what it sends, unlike `clientInfo.name`.
+/// Assistants start `aft mcp` themselves, so the program that started it is the assistant. Another program that connects
+/// to the socket, or starts `aft mcp` itself, has a key of its own and needs its own approval.
+public struct MCPLocalPeer: Sendable, Equatable {
+    /// The program connected to the socket, normally `aft`.
+    public let executablePath: String
+    /// The program that started it, not counting shells and `env` in between: the assistant.
+    public let launcherPath: String
+
+    public init(executablePath: String, launcherPath: String) {
+        self.executablePath = executablePath
+        self.launcherPath = launcherPath
+    }
+
+    /// Names the approval this program gets.
+    ///
+    /// Any `aft` counts as the same bridge: an AppImage runs it from a new folder each time.
+    public var approvalKey: String {
+        let bridge = URL(fileURLWithPath: executablePath).lastPathComponent == "aft" ? "aft" : executablePath
+        return "\(launcherPath)\n\(bridge)"
+    }
+
+    /// Programs that start another without being the assistant.
+    static let passThroughPrograms: Set<String> = ["sh", "bash", "dash", "zsh", "fish", "env"]
+
+    /// The peer of the connected `AF_UNIX` socket `fd`, or `nil` when the system does not say which program it is,
+    /// or the program that started it has ended.
+    ///
+    /// Reads `/proc` on Linux and `libproc` on macOS, so call it off Swift's cooperative thread pool.
+    public static func of(socket fd: Int32) -> MCPLocalPeer? {
+        guard let pid = peerPID(fd), let executable = executablePath(of: pid) else { return nil }
+        var ancestor = parentPID(of: pid)
+        // A few levels cover an assistant that starts `aft mcp` through a shell.
+        for _ in 0..<8 {
+            // Process 1 adopts programs whose parent ended, so it names no assistant.
+            guard let current = ancestor, current > 1, let path = executablePath(of: current) else { return nil }
+            if !passThroughPrograms.contains(URL(fileURLWithPath: path).lastPathComponent) {
+                return MCPLocalPeer(executablePath: executable, launcherPath: path)
+            }
+            ancestor = parentPID(of: current)
+        }
+        return nil
+    }
+
+    private static func peerPID(_ fd: Int32) -> Int32? {
+        #if canImport(Darwin)
+        var pid: pid_t = 0
+        var length = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0, pid > 0 else { return nil }
+        return pid
+        #elseif canImport(Glibc)
+        // `struct ucred`: pid, uid and gid.
+        var credentials: (pid_t, uid_t, gid_t) = (0, 0, 0)
+        var length = socklen_t(MemoryLayout<(pid_t, uid_t, gid_t)>.size)
+        guard getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &length) == 0, credentials.0 > 0 else { return nil }
+        return credentials.0
+        #else
+        return nil
+        #endif
+    }
+
+    private static func executablePath(of pid: Int32) -> String? {
+        #if canImport(Darwin)
+        // PROC_PIDPATHINFO_MAXSIZE is 4 * MAXPATHLEN.
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard length > 0 else { return nil }
+        return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        #else
+        guard let path = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe"),
+              !path.isEmpty else { return nil }
+        return path
+        #endif
+    }
+
+    private static func parentPID(of pid: Int32) -> Int32? {
+        #if canImport(Darwin)
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Int32(bitPattern: info.pbi_ppid)
+        #else
+        // proc(5): "pid (comm) state ppid ...". The name may hold spaces and parentheses, so read after the last ')'.
+        guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
+              let close = stat.lastIndex(of: ")") else { return nil }
+        let fields = stat[stat.index(after: close)...].split(separator: " ")
+        guard fields.count > 1 else { return nil }
+        return Int32(fields[1])
+        #endif
+    }
+}
+
 /// Thread-safe one-shot file descriptor owner guaranteeing `shutdown` + `close`
 /// executes at most once and never races with an active `DispatchSource`.
 ///
@@ -131,13 +225,17 @@ public actor UnixSocketTransport: Transport {
     /// Optional bridge preamble parsed from the first line if the peer is `aft mcp`.
     public private(set) var preamble: MCPBridgePreamble?
     private let onPreamble: (@Sendable (MCPBridgePreamble) -> Void)?
+    /// The connected program as the system reported it when the listener accepted it.
+    public nonisolated let peer: MCPLocalPeer?
 
     public init(
         fd: Int32,
+        peer: MCPLocalPeer? = nil,
         logger: Logger = Logger(label: "com.codebutler.aftertalk.mcp.uds"),
         onPreamble: (@Sendable (MCPBridgePreamble) -> Void)? = nil
     ) {
         self.fdHandle = OwnedSocketFD(fd)
+        self.peer = peer
         self.ioQueue = DispatchQueue(label: "com.codebutler.aftertalk.mcp.uds.read.\(fd)")
         self.writeQueue = DispatchQueue(label: "com.codebutler.aftertalk.mcp.uds.write.\(fd)")
         self.logger = logger
@@ -516,7 +614,7 @@ public actor UnixSocketListener {
                     acceptQueue.asyncAfter(deadline: .now() + .milliseconds(500)) { paused.resume() }
                     break
                 }
-                let transport = UnixSocketTransport(fd: clientFD)
+                let transport = UnixSocketTransport(fd: clientFD, peer: MCPLocalPeer.of(socket: clientFD))
                 let connID = UUID()
                 let desc = "Unix socket (\(sockName))"
                 Task { [weak self] in

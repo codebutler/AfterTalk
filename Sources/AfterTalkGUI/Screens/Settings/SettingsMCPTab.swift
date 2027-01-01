@@ -191,7 +191,7 @@ extension SettingsScreen {
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), statusCol)
 
                         TableNextColumn()
-                        Text(row.transportDescription)
+                        Text(row.program.isEmpty ? row.transportDescription : "Started by \(row.program)")
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
@@ -232,11 +232,16 @@ extension SettingsScreen {
                         }
 
                         TableNextColumn()
-                        Text("Approved")
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        // Saved before approvals belonged to a program: kept for reference, it admits nothing.
+                        Text(row.needsApprovalAgain ? "Approve Again" : "Approved")
+                            .styleColor(
+                                ImGuiCol(ImGuiCol_Text.rawValue),
+                                row.needsApprovalAgain && !isSelected ? UI.platinumWarningTextColor : textCol
+                            )
 
                         TableNextColumn()
-                        Text("Approved \(Self.mcpDateTimeFormatter.string(from: row.approvedAt))")
+                        let approvedOn = "Approved \(Self.mcpDateTimeFormatter.string(from: row.approvedAt))"
+                        Text(row.program.map { "Started by \($0), \(approvedOn.lowercased())" } ?? approvedOn)
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()

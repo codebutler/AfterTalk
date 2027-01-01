@@ -79,7 +79,11 @@ struct SharedStateMCPTests {
     func parallelApproval() async throws {
         let store = MCPApprovalStore(storageURL: nil)
         func request(_ name: String, timeout: Duration = .seconds(60)) -> Task<Bool, Never> {
-            Task { await store.authorizeClient(name: name, version: "1", transportDescription: "t", timeout: timeout) }
+            Task {
+                await store.authorizeClient(
+                    name: name, version: "1", transportDescription: "t", approvalKey: "/apps/\(name)\naft", timeout: timeout
+                ) != nil
+            }
         }
         let first = request("X"), second = request("X"), other = request("Y")
         while await store.snapshot().pendingApprovals.count < 3 { try await Task.sleep(for: .milliseconds(5)) }

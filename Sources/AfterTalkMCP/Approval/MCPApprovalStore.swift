@@ -2,21 +2,27 @@
 // AfterTalkMCP
 //
 // Trust-once-approved client registry for AfterTalkGUI's in-process MCP host.
-// New MCP clients connecting via `mcp.sock` or local HTTP enter Pending Approval;
-// once approved by the user in MCP Activity, they are persisted (0600) and
-// trusted automatically on future reconnects until explicitly revoked.
+// New MCP clients connecting via `mcp.sock` enter Pending Approval; once approved by
+// the user in Settings > MCP, they are persisted (0600) and trusted automatically on
+// future reconnects until explicitly revoked. An approval belongs to the program that
+// connected (`MCPLocalPeer.approvalKey`), never to the name a client reports.
 
 #if !os(WASI)
 public import Foundation
 
 /// Persisted record of an approved MCP client identity.
 public struct ApprovedMCPClient: Codable, Equatable, Identifiable, Sendable {
-    public let id: String               // Stable client identifier (normalized clientName)
+    public let id: String               // Random per approval; the normalized name for records saved before `approvalKey`
     public var displayName: String      // Client display name (e.g. "Claude Desktop")
     public var version: String          // Last seen clientInfo.version
     public var approvedAt: Date
     public var lastSeenAt: Date
     public var readOnly: Bool
+    /// The ``MCPLocalPeer/approvalKey`` of the program that was approved. Records saved before it existed have none:
+    /// they are kept with their settings for reference, and admit no client.
+    public var approvalKey: String?
+    /// The program that started the client, shown in Settings.
+    public var program: String?
 
     public init(
         id: String,
@@ -24,7 +30,9 @@ public struct ApprovedMCPClient: Codable, Equatable, Identifiable, Sendable {
         version: String = "",
         approvedAt: Date = Date(),
         lastSeenAt: Date = Date(),
-        readOnly: Bool = false
+        readOnly: Bool = false,
+        approvalKey: String? = nil,
+        program: String? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -32,17 +40,25 @@ public struct ApprovedMCPClient: Codable, Equatable, Identifiable, Sendable {
         self.approvedAt = approvedAt
         self.lastSeenAt = lastSeenAt
         self.readOnly = readOnly
+        self.approvalKey = approvalKey
+        self.program = program
     }
+
+    /// Saved before approvals belonged to a program: the client has to be approved again.
+    public var needsApprovalAgain: Bool { approvalKey == nil }
 }
 
 /// Pending first-time MCP client approval request shown in `MCPActivityScreen`.
 public struct PendingMCPApproval: Equatable, Identifiable, Sendable {
     public let id: UUID
+    /// The ``MCPLocalPeer/approvalKey`` of the program asking.
     public let clientID: String
     public let displayName: String
     public let version: String
     public let transportDescription: String
     public let requestedAt: Date
+    /// The program that started the client.
+    public let program: String
 
     public init(
         id: UUID = UUID(),
@@ -50,7 +66,8 @@ public struct PendingMCPApproval: Equatable, Identifiable, Sendable {
         displayName: String,
         version: String,
         transportDescription: String,
-        requestedAt: Date = Date()
+        requestedAt: Date = Date(),
+        program: String = ""
     ) {
         self.id = id
         self.clientID = clientID
@@ -58,12 +75,14 @@ public struct PendingMCPApproval: Equatable, Identifiable, Sendable {
         self.version = version
         self.transportDescription = transportDescription
         self.requestedAt = requestedAt
+        self.program = program
     }
 }
 
 /// Live connected MCP client session metadata.
 public struct ConnectedMCPClientInfo: Equatable, Identifiable, Sendable {
     public let id: UUID
+    /// The ``ApprovedMCPClient/id`` of the approval it connected with.
     public let clientID: String
     public let displayName: String
     public let version: String
@@ -128,7 +147,7 @@ public actor MCPApprovalStore {
 
     private let storageURL: URL?
     private var approved: [String: ApprovedMCPClient] = [:]
-    private var pending: [UUID: (info: PendingMCPApproval, continuation: CheckedContinuation<Bool, Never>)] = [:]
+    private var pending: [UUID: (info: PendingMCPApproval, continuation: CheckedContinuation<String?, Never>)] = [:]
     private var connected: [UUID: (info: ConnectedMCPClientInfo, disconnect: @Sendable () -> Void)] = [:]
     private var activity: [MCPActivityEntry] = []
     private var autoApproveAll: Bool
@@ -175,50 +194,45 @@ public actor MCPApprovalStore {
         return trimmed.isEmpty ? "unknown-mcp-client" : trimmed
     }
 
-    /// Checks if a client is already approved; if not, registers a pending request and
+    /// Returns the approval of the program with `approvalKey`. Without one, registers a pending request and
     /// suspends until the user approves, denies, or `timeout` elapses.
+    ///
+    /// `name` is only shown to the user: it never selects an approval, so two clients that report the same name are
+    /// approved, limited and revoked separately.
+    ///
+    /// - Parameter approvalKey: ``MCPLocalPeer/approvalKey`` of the connected program. Without it the client is refused.
+    /// - Returns: The ``ApprovedMCPClient/id`` of the approval, or `nil` when the client is refused.
     public func authorizeClient(
         name: String,
         version: String,
         transportDescription: String,
+        approvalKey: String?,
+        program: String = "",
         timeout: Duration = .seconds(60)
-    ) async -> Bool {
-        let clientID = Self.normalizeClientID(name)
+    ) async -> String? {
         let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "MCP Client" : name
 
         if autoApproveAll {
-            if var existing = approved[clientID] {
-                existing.lastSeenAt = Date()
-                existing.version = version
-                approved[clientID] = existing
-            } else {
-                approved[clientID] = ApprovedMCPClient(
-                    id: clientID,
-                    displayName: displayName,
-                    version: version
-                )
-            }
-            persist()
-            emitChange()
-            return true
+            let key = approvalKey ?? "unidentified"
+            let id = record(forKey: key)?.id ?? addRecord(key: key, displayName: displayName, version: version, program: program)
+            touch(id, version: version)
+            return id
         }
+        guard let approvalKey else { return nil }
 
-        if var existing = approved[clientID] {
-            existing.lastSeenAt = Date()
-            existing.version = version
-            approved[clientID] = existing
-            persist()
-            emitChange()
-            return true
+        if let existing = record(forKey: approvalKey) {
+            touch(existing.id, version: version)
+            return existing.id
         }
 
         let requestID = UUID()
         let info = PendingMCPApproval(
             id: requestID,
-            clientID: clientID,
+            clientID: approvalKey,
             displayName: displayName,
             version: version,
-            transportDescription: transportDescription
+            transportDescription: transportDescription,
+            program: program
         )
 
         let timeoutTask = Task { [weak self] in
@@ -226,7 +240,7 @@ public actor MCPApprovalStore {
             await self?.resolvePending(id: requestID, approved: false)
         }
 
-        let decision = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        let decision = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
             pending[requestID] = (info, continuation)
             emitChange()
         }
@@ -244,17 +258,15 @@ public actor MCPApprovalStore {
         resolvePending(id: requestID, approved: false)
     }
 
-    /// Pre-approves a client ID directly (used by tests or CLI provisioning).
-    public func preApprove(name: String, version: String = "", readOnly: Bool = false) {
-        let clientID = Self.normalizeClientID(name)
-        approved[clientID] = ApprovedMCPClient(
-            id: clientID,
-            displayName: name,
-            version: version,
-            readOnly: readOnly
-        )
+    /// Approves the program with `approvalKey` directly (used by tests or CLI provisioning).
+    @discardableResult
+    public func preApprove(name: String, approvalKey: String, version: String = "", readOnly: Bool = false) -> String {
+        let id = record(forKey: approvalKey)?.id
+            ?? addRecord(key: approvalKey, displayName: name, version: version, program: "")
+        approved[id]?.readOnly = readOnly
         persist()
         emitChange()
+        return id
     }
 
     /// Revokes an approved client and immediately disconnects all its active sessions.
@@ -269,21 +281,35 @@ public actor MCPApprovalStore {
         emitChange()
     }
 
+    /// Whether the approval `clientID` still admits its client.
+    public func isApproved(clientID: String) -> Bool {
+        approved[clientID].map { !$0.needsApprovalAgain } ?? false
+    }
+
     /// Returns whether a client is constrained to read-only mode.
     ///
     /// A client without an approval record, such as one that was just revoked, may change nothing.
-    public func isClientReadOnly(_ name: String) -> Bool {
-        approved[Self.normalizeClientID(name)]?.readOnly ?? !autoApproveAll
+    public func isClientReadOnly(clientID: String) -> Bool {
+        guard let record = approved[clientID], !record.needsApprovalAgain else { return true }
+        return record.readOnly
     }
 
-    /// Returns the persisted `displayName` for an approved client matching `name`, if any.
-    public func displayName(for name: String) -> String? {
-        approved[Self.normalizeClientID(name)]?.displayName
+    /// The name the list of recent calls shows for the approval `clientID`. It names the program too when another
+    /// approval has the same name.
+    public func activityName(clientID: String) -> String? {
+        guard let record = approved[clientID] else { return nil }
+        let normalized = Self.normalizeClientID(record.displayName)
+        let shared = approved.values.contains { $0.id != clientID && Self.normalizeClientID($0.displayName) == normalized }
+        guard shared, let program = record.program, !program.isEmpty else { return record.displayName }
+        return "\(record.displayName) (\(URL(fileURLWithPath: program).lastPathComponent))"
     }
 
     /// Registers an active connected session with its teardown callback.
+    ///
+    /// - Parameter clientID: The ``ApprovedMCPClient/id`` the session was admitted with; revoking it ends the session.
     public func registerConnection(
         id: UUID = UUID(),
+        clientID: String,
         clientName: String,
         version: String,
         transportDescription: String,
@@ -291,7 +317,7 @@ public actor MCPApprovalStore {
     ) -> UUID {
         let info = ConnectedMCPClientInfo(
             id: id,
-            clientID: Self.normalizeClientID(clientName),
+            clientID: clientID,
             displayName: clientName,
             version: version,
             transportDescription: transportDescription
@@ -357,24 +383,53 @@ public actor MCPApprovalStore {
 
     private func resolvePending(id: UUID, approved isApproved: Bool, readOnly: Bool = false) {
         guard let entry = pending.removeValue(forKey: id) else { return }
-        if isApproved {
-            approved[entry.info.clientID] = ApprovedMCPClient(
-                id: entry.info.clientID,
-                displayName: entry.info.displayName,
-                version: entry.info.version,
-                readOnly: readOnly
-            )
-            persist()
+        guard isApproved else {
+            entry.continuation.resume(returning: nil)
+            emitChange()
+            return
         }
-        entry.continuation.resume(returning: isApproved)
-        if isApproved {
-            // A client can send a second request before the first is answered. Trust is given to the client,
-            // so the alert for the second would ask the same thing again.
-            for (otherID, other) in pending where other.info.clientID == entry.info.clientID {
-                pending.removeValue(forKey: otherID)
-                other.continuation.resume(returning: true)
-            }
+        let key = entry.info.clientID
+        let approvalID = record(forKey: key)?.id ?? addRecord(
+            key: key,
+            displayName: entry.info.displayName,
+            version: entry.info.version,
+            program: entry.info.program
+        )
+        approved[approvalID]?.readOnly = readOnly
+        persist()
+        entry.continuation.resume(returning: approvalID)
+        // A program can send a second request before the first is answered. Trust is given to the program,
+        // so the alert for the second would ask the same thing again.
+        for (otherID, other) in pending where other.info.clientID == key {
+            pending.removeValue(forKey: otherID)
+            other.continuation.resume(returning: approvalID)
         }
+        emitChange()
+    }
+
+    /// The approval of the program with `key`. Records saved before approval keys never match.
+    private func record(forKey key: String) -> ApprovedMCPClient? {
+        approved.values.first { $0.approvalKey == key }
+    }
+
+    private func addRecord(key: String, displayName: String, version: String, program: String) -> String {
+        let id = "mcp-\(UUID().uuidString.lowercased())"
+        approved[id] = ApprovedMCPClient(
+            id: id,
+            displayName: displayName,
+            version: version,
+            approvalKey: key,
+            program: program.isEmpty ? nil : program
+        )
+        persist()
+        emitChange()
+        return id
+    }
+
+    private func touch(_ id: String, version: String) {
+        approved[id]?.lastSeenAt = Date()
+        if !version.isEmpty { approved[id]?.version = version }
+        persist()
         emitChange()
     }
 

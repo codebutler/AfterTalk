@@ -27,7 +27,8 @@ extension MCPBridgeService {
                     displayName: "Cursor",
                     version: "0.49.0",
                     transportDescription: "Unix socket (aft mcp)",
-                    requestedAt: now.addingTimeInterval(-14)
+                    requestedAt: now.addingTimeInterval(-14),
+                    program: "/Applications/Cursor.app/Contents/MacOS/Cursor"
                 ),
             ]
             approvedClients = [
@@ -36,14 +37,18 @@ extension MCPBridgeService {
                     displayName: "Claude Desktop",
                     version: "1.2.0",
                     approvedAt: now.addingTimeInterval(-86400 * 3),
-                    lastSeenAt: now.addingTimeInterval(-42)
+                    lastSeenAt: now.addingTimeInterval(-42),
+                    approvalKey: "/Applications/Claude.app/Contents/MacOS/Claude\naft",
+                    program: "/Applications/Claude.app/Contents/MacOS/Claude"
                 ),
                 ApprovedMCPClient(
                     id: "claude-code",
                     displayName: "Claude Code",
                     version: "1.0.24",
                     approvedAt: now.addingTimeInterval(-3600 * 5),
-                    lastSeenAt: now.addingTimeInterval(-5)
+                    lastSeenAt: now.addingTimeInterval(-5),
+                    approvalKey: "/usr/local/bin/claude\naft",
+                    program: "/usr/local/bin/claude"
                 ),
             ]
             recentActivity = [

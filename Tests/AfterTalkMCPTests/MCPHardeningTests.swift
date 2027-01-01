@@ -246,15 +246,17 @@ struct MCPHardeningTests {
             users: [AFPServerUser(username: "eric", password: "classic9")]
         ) { spec in
             let store = MCPApprovalStore(storageURL: nil)
-            await store.preApprove(name: "Viewer", readOnly: true)
-            await store.preApprove(name: "Editor")
+            await store.preApprove(name: "Viewer", approvalKey: Self.peer("Viewer").approvalKey, readOnly: true)
+            await store.preApprove(name: "Editor", approvalKey: Self.peer("Editor").approvalKey)
             let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
             let transport = Value.object([
                 "type": .string("tcp"), "host": .string("127.0.0.1"), "port": .int(Int(try #require(spec.port))),
             ])
 
             func call(_ clientName: String, _ tool: String, _ arguments: [String: Value]) async throws -> CallTool.Result {
-                let (server, events) = await MCPServerFactory.makeServer(backend: backend, approvalStore: store)
+                let (server, events) = await MCPServerFactory.makeServer(
+                    backend: backend, approvalStore: store, peer: Self.peer(clientName)
+                )
                 let (clientSide, serverSide) = InMemoryTransport.makePair()
                 try await server.start(transport: serverSide)
                 let client = Client(name: clientName, version: "1")
@@ -600,7 +602,7 @@ struct MCPHardeningTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("approved.json")
-        await MCPApprovalStore(storageURL: url).preApprove(name: "Agent")
+        await MCPApprovalStore(storageURL: url).preApprove(name: "Agent", approvalKey: Self.peer("Agent").approvalKey)
         let records = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [Any])
         try JSONSerialization.data(withJSONObject: records + records).write(to: url)
         #expect(await MCPApprovalStore(storageURL: url).snapshot().approvedClients.count == 1)
@@ -609,24 +611,224 @@ struct MCPHardeningTests {
     @Test("Revoking a client makes it read-only and ends its session", .timeLimit(.minutes(1)))
     func revokeEndsSession() async throws {
         let store = MCPApprovalStore(storageURL: nil)
-        await store.preApprove(name: "Agent")
-        #expect(await store.isClientReadOnly("Agent") == false)
+        let approval = await store.preApprove(name: "Agent", approvalKey: Self.peer("Agent").approvalKey)
+        #expect(await store.isClientReadOnly(clientID: approval) == false)
 
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
-        let (server, events) = await MCPServerFactory.makeServer(backend: backend, approvalStore: store)
+        let (server, events) = await MCPServerFactory.makeServer(
+            backend: backend, approvalStore: store, peer: Self.peer("Agent")
+        )
         let (clientSide, serverSide) = InMemoryTransport.makePair()
         try await server.start(transport: serverSide)
         let client = Client(name: "Agent", version: "1")
         _ = try await client.connect(transport: clientSide)
         #expect(await store.snapshot().connectedClients.count == 1)
 
-        await store.revoke(clientID: MCPApprovalStore.normalizeClientID("Agent"))
-        #expect(await store.isClientReadOnly("Agent"))
+        await store.revoke(clientID: approval)
+        #expect(await store.isClientReadOnly(clientID: approval))
         #expect(await store.snapshot().connectedClients.isEmpty)
         try await server.waitUntilFinished()
         events.cancel()
         await client.disconnect()
         await backend.shutdown()
+    }
+
+    /// A program started by the assistant `name` through `aft mcp`.
+    static func peer(_ name: String) -> MCPLocalPeer {
+        MCPLocalPeer(executablePath: "/usr/bin/aft", launcherPath: "/apps/\(name)")
+    }
+
+    private static func pending(in store: MCPApprovalStore, count: Int) async throws -> [PendingMCPApproval] {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            let pending = await store.snapshot().pendingApprovals
+            if pending.count >= count { return pending }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("No approval request")
+        return []
+    }
+
+    /// Sends a 2026-07-28 `tools/call` whose `_meta` reports `clientName`, and returns the reply.
+    private static func statelessCall(
+        _ transport: InMemoryTransport,
+        replies: inout AsyncThrowingStream<Data, any Swift.Error>.AsyncIterator,
+        id: Int,
+        clientName: String
+    ) async throws -> [String: Any] {
+        let request: [String: Any] = [
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": [
+                "name": "talk_list_interfaces", "arguments": [String: Any](),
+                "_meta": [
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": ["name": clientName, "version": "1"],
+                    "io.modelcontextprotocol/clientCapabilities": [String: Any](),
+                ],
+            ],
+        ]
+        try await transport.send(JSONSerialization.data(withJSONObject: request), options: .init())
+        while let data = try await replies.next() {
+            if let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any], reply["id"] as? Int == id {
+                return reply
+            }
+        }
+        Issue.record("No reply to request \(id)")
+        return [:]
+    }
+
+    @Test("A client that reports an approved client's name from another program is asked for again")
+    func reportedNameIsNotIdentity() async throws {
+        let store = MCPApprovalStore(storageURL: nil)
+        await store.preApprove(name: "Agent", approvalKey: Self.peer("Agent").approvalKey)
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+
+        // Stateless requests: the name in `_meta` selects nothing.
+        let (server, events) = await MCPServerFactory.makeServer(
+            backend: backend, approvalStore: store, peer: Self.peer("Other")
+        )
+        let (clientSide, serverSide) = InMemoryTransport.makePair()
+        try await server.start(transport: serverSide)
+        try await clientSide.connect()
+        let refused = Task {
+            var replies = await clientSide.receive().makeAsyncIterator()
+            return try await Self.statelessCall(clientSide, replies: &replies, id: 1, clientName: "Agent")["error"] != nil
+        }
+        let request = try #require(try await Self.pending(in: store, count: 1).first)
+        #expect(request.displayName == "Agent")
+        #expect(request.program == "/apps/Other")
+        await store.deny(requestID: request.id)
+        #expect(try await refused.value)
+        #expect(await store.snapshot().recentActivity.isEmpty)
+        await server.stop()
+        events.cancel()
+
+        // A session with `initialize` as well.
+        let (handshake, handshakeEvents) = await MCPServerFactory.makeServer(
+            backend: backend, approvalStore: store, peer: Self.peer("Other")
+        )
+        let (client, served) = InMemoryTransport.makePair()
+        try await handshake.start(transport: served)
+        let connecting = Task { try await Client(name: "Agent", version: "1").connect(transport: client) }
+        await store.deny(requestID: try #require(try await Self.pending(in: store, count: 1).first).id)
+        await #expect(throws: (any Error).self) { _ = try await connecting.value }
+        await handshake.stop()
+        handshakeEvents.cancel()
+        await backend.shutdown()
+    }
+
+    @Test("A session keeps the approval it was admitted with whatever name later requests report")
+    func sessionKeepsItsApproval() async throws {
+        let store = MCPApprovalStore(storageURL: nil)
+        let viewer = await store.preApprove(name: "Viewer", approvalKey: Self.peer("Viewer").approvalKey, readOnly: true)
+        await store.preApprove(name: "Editor", approvalKey: Self.peer("Editor").approvalKey)
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let (server, events) = await MCPServerFactory.makeServer(
+            backend: backend, approvalStore: store, peer: Self.peer("Viewer")
+        )
+        let (clientSide, serverSide) = InMemoryTransport.makePair()
+        try await server.start(transport: serverSide)
+        try await clientSide.connect()
+        var replies = await clientSide.receive().makeAsyncIterator()
+        for (id, name) in [(1, "Viewer"), (2, "Editor"), (3, "Someone")] {
+            let reply = try await Self.statelessCall(clientSide, replies: &replies, id: id, clientName: name)
+            #expect(reply["result"] != nil)
+            #expect(await store.snapshot().recentActivity.first?.clientName == "Viewer")
+        }
+        #expect(await store.snapshot().pendingApprovals.isEmpty)
+        #expect(await store.snapshot().connectedClients.map(\.clientID) == [viewer])
+
+        // Revoking the approval ends the session, whatever name the client reports next.
+        await store.revoke(clientID: viewer)
+        try await server.waitUntilFinished()
+        events.cancel()
+        await backend.shutdown()
+    }
+
+    @Test("Clients with the same name are approved, limited and revoked separately")
+    func sameNameApprovalsAreIndependent() async throws {
+        let store = MCPApprovalStore(storageURL: nil)
+        func ask(_ program: String) -> Task<String?, Never> {
+            Task {
+                await store.authorizeClient(
+                    name: "Agent", version: "1", transportDescription: "t",
+                    approvalKey: Self.peer(program).approvalKey, program: "/apps/\(program)"
+                )
+            }
+        }
+        let one = ask("One"), two = ask("Two")
+        let requests = try await Self.pending(in: store, count: 2)
+        #expect(Set(requests.map(\.program)) == ["/apps/One", "/apps/Two"])
+        await store.approve(requestID: try #require(requests.first { $0.program == "/apps/One" }).id, readOnly: true)
+        await store.approve(requestID: try #require(requests.first { $0.program == "/apps/Two" }).id)
+        let first = try #require(await one.value), second = try #require(await two.value)
+        #expect(first != second)
+        #expect(await store.isClientReadOnly(clientID: first))
+        #expect(await !store.isClientReadOnly(clientID: second))
+        #expect(await store.activityName(clientID: first) == "Agent (One)")
+        #expect(await store.activityName(clientID: second) == "Agent (Two)")
+
+        await store.revoke(clientID: first)
+        #expect(await !store.isApproved(clientID: first))
+        #expect(await store.isApproved(clientID: second))
+        #expect(await ask("Two").value == second)
+        #expect(await store.activityName(clientID: second) == "Agent")
+        let again = ask("One")
+        await store.deny(requestID: try #require(try await Self.pending(in: store, count: 1).first).id)
+        #expect(await again.value == nil)
+    }
+
+    @Test("An approval saved by name only is kept but admits nobody")
+    func legacyNameOnlyRecord() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("approved.json")
+        try Data("""
+            [{"id":"agent","displayName":"Agent","version":"1","approvedAt":"2026-12-01T00:00:00Z",\
+            "lastSeenAt":"2026-12-02T00:00:00Z","readOnly":true}]
+            """.utf8).write(to: url)
+        let store = MCPApprovalStore(storageURL: url)
+        let legacy = try #require(await store.snapshot().approvedClients.first)
+        #expect(legacy.needsApprovalAgain)
+        #expect(await !store.isApproved(clientID: "agent"))
+        #expect(await store.isClientReadOnly(clientID: "agent"))
+
+        let asking = Task {
+            await store.authorizeClient(
+                name: "Agent", version: "2", transportDescription: "t", approvalKey: Self.peer("Agent").approvalKey
+            )
+        }
+        await store.approve(requestID: try #require(try await Self.pending(in: store, count: 1).first).id)
+        let approval = try #require(await asking.value)
+        #expect(approval != "agent")
+        #expect(await !store.isClientReadOnly(clientID: approval))
+
+        let reloaded = await MCPApprovalStore(storageURL: url).snapshot().approvedClients
+        #expect(reloaded.count == 2)
+        #expect(reloaded.first { $0.id == "agent" } == legacy)
+        #expect(reloaded.first { $0.id == approval }?.approvalKey == Self.peer("Agent").approvalKey)
+    }
+
+    @Test("The socket's peer is the program the system reports")
+    func socketPeer() throws {
+        var sockets: [Int32] = [0, 0]
+        #if canImport(Darwin)
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+        #else
+        #expect(socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &sockets) == 0)
+        #endif
+        defer { close(sockets[0]); close(sockets[1]) }
+        let peer = try #require(MCPLocalPeer.of(socket: sockets[0]))
+        #if os(Linux)
+        #expect(peer.executablePath == (try FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")))
+        #endif
+        #expect(!peer.executablePath.isEmpty && !peer.launcherPath.isEmpty)
+        // An AppImage runs `aft` from a new folder each time.
+        #expect(
+            MCPLocalPeer(executablePath: "/tmp/.mount_AfterT1/usr/bin/aft", launcherPath: "/apps/A").approvalKey
+                == MCPLocalPeer(executablePath: "/tmp/.mount_AfterT2/usr/bin/aft", launcherPath: "/apps/A").approvalKey
+        )
+        #expect(Self.peer("A").approvalKey != Self.peer("B").approvalKey)
     }
 
     // MARK: - AFP files

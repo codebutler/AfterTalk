@@ -15,11 +15,15 @@ public import MCP
 public enum MCPServerFactory {
     /// Creates an `MCP.Server` with all tools, resources, URI templates, prompts,
     /// subscription handlers, and optional trust-once-approved `MCPApprovalStore`.
+    ///
+    /// - Parameter peer: The program on the other end of the connection. With an `approvalStore`, the session gets the
+    ///   approval of this program, whatever client name its requests report; without a peer it is refused.
     public static func makeServer(
         backend: any AfterTalkMCPBackend,
         approvalStore: MCPApprovalStore? = nil,
         transportDescription: String = "stdio",
-        clientNameOverride: String? = nil
+        clientNameOverride: String? = nil,
+        peer: MCPLocalPeer? = nil
     ) async -> (server: Server, eventTask: Task<Void, Never>) {
         let config = backend.standalone.configuration
         let capabilities = Server.Capabilities(
@@ -49,44 +53,37 @@ public enum MCPServerFactory {
         // Enforce trust-once-approved admission when hosted inside AfterTalkGUI.
         // Handshake `initialize` carries `params.clientInfo` and is gated in the Initialize
         // handler below; stateless (2026-07-28) requests without an initialized session run here.
+        // The first admitted request binds the session to the approval of `peer`. Later requests keep it: the
+        // `clientInfo` a request carries in `_meta` is only a name to show.
         let subscribedURIs = SubscriptionURISet()
         let admissionCheck: Server.AdmissionCheck
         if let approvalStore {
             admissionCheck = { context in
                 guard context.method != Initialize.name else { return await subscribedURIs.startHandshakeSession() }
-                if let info = context.clientInfo {
-                    let trimmed = info.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        await sessionIdentity.update(name: trimmed, version: info.version)
+                if let approvalID = await sessionIdentity.approvalID {
+                    guard await approvalStore.isApproved(clientID: approvalID) else {
+                        throw MCPError.invalidRequest("This MCP client's approval was revoked in AfterTalk.")
                     }
+                    return
                 }
-                let clientName = await sessionIdentity.resolvedDisplayName(
-                    context: context,
-                    override: clientNameOverride,
-                    approvalStore: approvalStore
-                )
-                let storedVersion = await sessionIdentity.version
-                let clientVersion = context.clientInfo?.version ?? storedVersion
-                let allowed = await approvalStore.authorizeClient(
+                let reported = context.clientInfo?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let clientName = reported.isEmpty ? (clientNameOverride ?? "MCP Client") : reported
+                let clientVersion = context.clientInfo?.version ?? ""
+                guard let approvalID = await approvalStore.authorizeClient(
                     name: clientName,
                     version: clientVersion,
-                    transportDescription: transportDescription
-                )
-                guard allowed else {
+                    transportDescription: transportDescription,
+                    approvalKey: peer?.approvalKey,
+                    program: peer?.launcherPath ?? ""
+                ) else {
                     throw MCPError.invalidRequest("MCP client '\(clientName)' was not approved in AfterTalk.")
                 }
-                if let approvedName = await approvalStore.displayName(for: clientName) {
-                    await sessionIdentity.update(name: approvedName, version: clientVersion)
-                }
+                let displayName = await approvalStore.activityName(clientID: approvalID) ?? clientName
+                await sessionIdentity.bind(approvalID: approvalID, name: displayName, version: clientVersion)
                 // Clients that speak MCP 2026-07-28 never send `initialize`, so the first request
                 // registers them.
                 if context.isStateless {
-                    await sessionIdentity.registerConnection(
-                        clientName: clientName,
-                        version: clientVersion,
-                        transportDescription: transportDescription,
-                        in: approvalStore
-                    )
+                    await sessionIdentity.registerConnection(transportDescription: transportDescription, in: approvalStore)
                 }
             }
         } else {
@@ -116,26 +113,30 @@ public enum MCPServerFactory {
                 let trimmedName = params.clientInfo.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 let name = trimmedName.isEmpty ? (clientNameOverride ?? "MCP Client") : trimmedName
                 let version = params.clientInfo.version
-                let allowed = await approvalStore.authorizeClient(
+                let approvalID: String
+                if let bound = await sessionIdentity.approvalID {
+                    approvalID = bound
+                } else if let admitted = await approvalStore.authorizeClient(
                     name: name,
                     version: version,
-                    transportDescription: transportDescription
-                )
-                guard allowed else {
+                    transportDescription: transportDescription,
+                    approvalKey: peer?.approvalKey,
+                    program: peer?.launcherPath ?? ""
+                ) {
+                    approvalID = admitted
+                } else {
                     throw MCPError.invalidRequest("Connection from '\(name)' was denied in AfterTalk MCP Activity.")
                 }
-                let displayName = await approvalStore.displayName(for: name) ?? name
-                await sessionIdentity.update(name: displayName, version: version)
+                guard await approvalStore.isApproved(clientID: approvalID) else {
+                    throw MCPError.invalidRequest("This MCP client's approval was revoked in AfterTalk.")
+                }
+                let displayName = await approvalStore.activityName(clientID: approvalID) ?? name
+                await sessionIdentity.bind(approvalID: approvalID, name: displayName, version: version)
                 let negotiated = Server.Configuration.default.protocolVersions.contains(params.protocolVersion)
                     ? params.protocolVersion
                     : Version.latestHandshake
                 // Revoking the client closes this session through the registered callback.
-                await sessionIdentity.registerConnection(
-                    clientName: displayName,
-                    version: version,
-                    transportDescription: transportDescription,
-                    in: approvalStore
-                )
+                await sessionIdentity.registerConnection(transportDescription: transportDescription, in: approvalStore)
                 return Initialize.Result(
                     protocolVersion: negotiated,
                     capabilities: capabilities,
@@ -165,13 +166,7 @@ public enum MCPServerFactory {
             backend: backend,
             approvalStore: approvalStore,
             defaultClientName: clientNameOverride ?? "MCP Client",
-            resolveClientName: { ctx in
-                await sessionIdentity.resolvedDisplayName(
-                    context: ctx,
-                    override: clientNameOverride,
-                    approvalStore: approvalStore
-                )
-            }
+            resolveClient: { _ in await sessionIdentity.client }
         )
         await MCPResourceRegistrar.registerAll(on: server, backend: backend)
         await MCPPromptRegistrar.registerAll(on: server)
@@ -204,13 +199,13 @@ public enum MCPServerFactory {
     }
 }
 
-/// Actor tracking the initialized MCP client identity (`clientInfo.name` / `version`)
-/// for a single server session so `MCPActivityScreen` records the real approved client
-/// display name instead of a generic `"MCP Client"` placeholder.
+/// Actor holding the approval a single server session was admitted with, so tools check that approval's read-only
+/// setting and `MCPActivityScreen` records its name, whatever client name later requests report.
 private actor SessionClientIdentity {
     private let fallbackName: String
-    private var storedName: String?
-    private(set) var version: String = ""
+    private(set) var approvalID: String?
+    private var name: String?
+    private var version: String = ""
     private weak var server: Server?
     private var isRegistered = false
 
@@ -222,18 +217,28 @@ private actor SessionClientIdentity {
         self.server = server
     }
 
-    /// Lists this session in `store` until its server finishes. Revoking the client there stops the
+    /// The approval and the name to record for this session's calls; no approval before the session is admitted.
+    var client: MCPToolRegistrar.SessionClient {
+        MCPToolRegistrar.SessionClient(approvalID: approvalID, name: name ?? fallbackName)
+    }
+
+    /// Binds the session to `approvalID`. A session keeps the approval it was first admitted with.
+    func bind(approvalID: String, name: String, version: String) {
+        guard self.approvalID == nil || self.approvalID == approvalID else { return }
+        self.approvalID = approvalID
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { self.name = trimmed }
+        if !version.isEmpty { self.version = version }
+    }
+
+    /// Lists this session in `store` until its server finishes. Revoking the approval there stops the
     /// server. Later calls for the same session do nothing.
-    func registerConnection(
-        clientName: String,
-        version: String,
-        transportDescription: String,
-        in store: MCPApprovalStore
-    ) async {
-        guard !isRegistered, let server else { return }
+    func registerConnection(transportDescription: String, in store: MCPApprovalStore) async {
+        guard !isRegistered, let server, let approvalID else { return }
         isRegistered = true
         let id = await store.registerConnection(
-            clientName: clientName,
+            clientID: approvalID,
+            clientName: name ?? fallbackName,
             version: version,
             transportDescription: transportDescription,
             disconnect: { [weak server] in
@@ -244,39 +249,6 @@ private actor SessionClientIdentity {
             try? await server?.waitUntilFinished()
             await store.unregisterConnection(id: id)
         }
-    }
-
-    func update(name: String, version: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            self.storedName = trimmed
-        }
-        if !version.isEmpty {
-            self.version = version
-        }
-    }
-
-    func resolvedDisplayName(
-        context: Server.HandlerContext,
-        override: String?,
-        approvalStore: MCPApprovalStore?
-    ) async -> String {
-        let candidate: String
-        // The request's own client comes first: stateless HTTP clients share one server, so the stored
-        // name may belong to another client.
-        if let ctxName = context.clientInfo?.name.trimmingCharacters(in: .whitespacesAndNewlines), !ctxName.isEmpty {
-            candidate = ctxName
-        } else if let stored = storedName, !stored.isEmpty {
-            candidate = stored
-        } else if let ov = override?.trimmingCharacters(in: .whitespacesAndNewlines), !ov.isEmpty {
-            candidate = ov
-        } else {
-            candidate = fallbackName
-        }
-        if let approvalStore, let approvedDisplay = await approvalStore.displayName(for: candidate) {
-            return approvedDisplay
-        }
-        return candidate
     }
 }
 

@@ -230,8 +230,11 @@ struct AfterTalkMCPTests {
         let store = MCPApprovalStore(storageURL: storeURL)
 
         // 1. First connection suspends in pending state until approved
+        let desktopKey = MCPLocalPeer(executablePath: "/usr/bin/aft", launcherPath: "/apps/Claude").approvalKey
         let authTask = Task {
-            await store.authorizeClient(name: "Claude Desktop", version: "1.2.0", transportDescription: "Unix socket")
+            await store.authorizeClient(
+                name: "Claude Desktop", version: "1.2.0", transportDescription: "Unix socket", approvalKey: desktopKey
+            )
         }
         let pending1Deadline = ContinuousClock.now + .seconds(3)
         var snap1 = await store.snapshot()
@@ -244,21 +247,26 @@ struct AfterTalkMCPTests {
         #expect(pending1.displayName == "Claude Desktop")
 
         await store.approve(requestID: pending1.id)
-        let approved = await authTask.value
-        #expect(approved == true)
+        let approvedID = try #require(await authTask.value)
 
         // 2. Reconnect is immediately trusted with zero waiting
-        let reAuth = await store.authorizeClient(name: "Claude Desktop", version: "1.2.1", transportDescription: "Unix socket")
-        #expect(reAuth == true)
+        let reAuth = await store.authorizeClient(
+            name: "Claude Desktop", version: "1.2.1", transportDescription: "Unix socket", approvalKey: desktopKey
+        )
+        #expect(reAuth == approvedID)
 
         // 3. Persistence across store reload
         let reloaded = MCPApprovalStore(storageURL: storeURL)
-        let reloadedAuth = await reloaded.authorizeClient(name: "Claude Desktop", version: "1.2.1", transportDescription: "Unix socket")
-        #expect(reloadedAuth == true)
+        let reloadedAuth = await reloaded.authorizeClient(
+            name: "Claude Desktop", version: "1.2.1", transportDescription: "Unix socket", approvalKey: desktopKey
+        )
+        #expect(reloadedAuth == approvedID)
 
         // 4. Deny flow
         let denyTask = Task {
-            await store.authorizeClient(name: "Untrusted Agent", version: "0.1", transportDescription: "HTTP")
+            await store.authorizeClient(
+                name: "Untrusted Agent", version: "0.1", transportDescription: "Unix socket", approvalKey: "/apps/Other\naft"
+            )
         }
         let pending2Deadline = ContinuousClock.now + .seconds(3)
         var snap2 = await store.snapshot()
@@ -268,17 +276,17 @@ struct AfterTalkMCPTests {
         }
         let untrustedReq = try #require(snap2.pendingApprovals.first(where: { $0.displayName == "Untrusted Agent" }))
         await store.deny(requestID: untrustedReq.id)
-        #expect(await denyTask.value == false)
+        #expect(await denyTask.value == nil)
 
         // 5. Revoke drops active sessions immediately
         let disconnected = FlagBox()
         _ = await store.registerConnection(
+            clientID: approvedID,
             clientName: "Claude Desktop",
             version: "1.2.1",
             transportDescription: "Unix socket",
             disconnect: { disconnected.set() }
         )
-        let approvedID = MCPApprovalStore.normalizeClientID("Claude Desktop")
         await store.revoke(clientID: approvedID)
         #expect(disconnected.value == true)
         #expect((await store.snapshot()).approvedClients.isEmpty)
@@ -960,13 +968,15 @@ struct AfterTalkMCPTests {
     @Test("MCP Activity records approved client's actual displayName instead of generic 'MCP Client'")
     func testMCPActivityUsesApprovedClientDisplayName() async throws {
         let store = MCPApprovalStore(storageURL: nil, autoApproveAll: false)
-        await store.preApprove(name: "Claude Code", version: "1.0.24")
+        let peer = MCPLocalPeer(executablePath: "/usr/bin/aft", launcherPath: "/usr/local/bin/claude")
+        await store.preApprove(name: "Claude Code", approvalKey: peer.approvalKey, version: "1.0.24")
 
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
         let (server, eventTask) = await MCPServerFactory.makeServer(
             backend: backend,
             approvalStore: store,
-            transportDescription: "Unix socket (mcp.sock)"
+            transportDescription: "Unix socket (mcp.sock)",
+            peer: peer
         )
         let (cTx, sTx) = InMemoryTransport.makePair()
         try await server.start(transport: sTx)

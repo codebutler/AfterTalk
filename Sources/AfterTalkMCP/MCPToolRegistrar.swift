@@ -29,7 +29,7 @@ public enum MCPToolRegistrar {
         let standalone: StandaloneMCPBackend
         let approvalStore: MCPApprovalStore?
         let defaultClientName: String
-        let resolveClientName: (@Sendable (Server.HandlerContext) async -> String)?
+        let resolveClient: (@Sendable (Server.HandlerContext) async -> SessionClient)?
 
         /// Whether a tool does its work without connecting to another computer. The file tools reach other
         /// computers only through a session that `afp_connect` opened.
@@ -60,20 +60,27 @@ public enum MCPToolRegistrar {
             let isAllowed = standalone.configuration.allowsConnections || Self.staysOnThisComputer(tool)
             let approvalStore = self.approvalStore
             let defaultClientName = self.defaultClientName
-            let resolveClientName = self.resolveClientName
+            let resolveClient = self.resolveClient
 
             await server.addTool(tool) { args, ctx in
                 let resolvedClientName: String
-                if let resolveClientName {
-                    resolvedClientName = await resolveClientName(ctx)
+                let clientReadOnly: Bool
+                if let approvalStore {
+                    // The approval the session was admitted with; a session without one may change nothing.
+                    let client = await resolveClient?(ctx)
+                    resolvedClientName = client?.name ?? defaultClientName
+                    if let approvalID = client?.approvalID {
+                        clientReadOnly = await approvalStore.isClientReadOnly(clientID: approvalID)
+                    } else {
+                        clientReadOnly = true
+                    }
                 } else {
                     let raw = ctx.clientInfo?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let base = raw.isEmpty ? defaultClientName : raw
-                    resolvedClientName = await approvalStore?.displayName(for: base) ?? base
+                    resolvedClientName = raw.isEmpty ? defaultClientName : raw
+                    clientReadOnly = false
                 }
 
                 let effectiveMutating = isMutating?(args) ?? mutating
-                let clientReadOnly = await approvalStore?.isClientReadOnly(resolvedClientName) ?? false
                 let isReadOnly = readOnly || clientReadOnly
                 let summary = MCPToolRegistrar.summarizeArgs(args.filter { !unrecorded.contains($0.key) })
                 do {
@@ -124,12 +131,18 @@ public enum MCPToolRegistrar {
         return DescribedError(errorDescription: text)
     }
 
+    /// The approval a server session was admitted with, and the name its calls are recorded under.
+    public struct SessionClient: Sendable, Equatable {
+        public let approvalID: String?
+        public let name: String
+    }
+
     public static func registerAll(
         on server: Server,
         backend: any AfterTalkMCPBackend,
         approvalStore: MCPApprovalStore?,
         defaultClientName: String,
-        resolveClientName: (@Sendable (Server.HandlerContext) async -> String)? = nil
+        resolveClient: (@Sendable (Server.HandlerContext) async -> SessionClient)? = nil
     ) async {
         let standalone = backend.standalone
         let profiles = standalone.configuration.enabledProfiles
@@ -139,7 +152,7 @@ public enum MCPToolRegistrar {
             standalone: standalone,
             approvalStore: approvalStore,
             defaultClientName: defaultClientName,
-            resolveClientName: resolveClientName
+            resolveClient: resolveClient
         )
 
         if profiles.contains(.core) {

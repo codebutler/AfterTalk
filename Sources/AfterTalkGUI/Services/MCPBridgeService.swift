@@ -129,7 +129,8 @@ final class MCPBridgeService {
                 let (server, eventTask) = await MCPServerFactory.makeServer(
                     backend: backend,
                     approvalStore: store,
-                    transportDescription: transportDesc
+                    transportDescription: transportDesc,
+                    peer: transport.peer
                 )
                 do {
                     try await server.start(transport: transport)
@@ -218,7 +219,9 @@ final class MCPBridgeService {
                     displayName: item.displayName,
                     version: item.version,
                     approvedAt: Date(),
-                    lastSeenAt: Date()
+                    lastSeenAt: Date(),
+                    approvalKey: item.clientID,
+                    program: item.program
                 ),
                 at: 0
             )
