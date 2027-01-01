@@ -277,7 +277,7 @@ public actor P2PRouterPort: RouterPort {
         localVirtualNetwork: UInt16,
         closesLinkOnClose: Bool = true,
         aliasRegistry: NetworkAliasRegistry = NetworkAliasRegistry(),
-        occupiedRangesProvider: @escaping @Sendable () async -> [AppleTalkNetworkRange] = { [] },
+        occupiedRangesProvider: (@Sendable () async -> [AppleTalkNetworkRange])? = nil,
         onOwnedRangesChanged: (@Sendable ([AppleTalkNetworkRange]) -> Void)? = nil
     ) {
         let portID = "p2p-\(peerID.prefix(12))"
@@ -293,7 +293,7 @@ public actor P2PRouterPort: RouterPort {
         self.localDisplayName = localDisplayName
         self.localZoneName = localZoneName
         self.localVirtualNetwork = localVirtualNetwork
-        self.occupiedRangesProvider = occupiedRangesProvider
+        self.occupiedRangesProvider = occupiedRangesProvider ?? { [] }
         self.aliasRegistry = aliasRegistry
         self.onOwnedRangesChanged = onOwnedRangesChanged
         self.serviceGate = serviceGate
