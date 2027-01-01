@@ -232,7 +232,7 @@ extension ANACommand {
             }
 
             let maxSec = max(0.5, duration)
-            let stats: (ANAAudioSessionStats, [Float]) = try await ANACommand.withConnectedSession(
+            let stats: (ANAAudioSessionStats, [Float], ANAAudioHostError?) = try await ANACommand.withConnectedSession(
                 host: host,
                 transport: transport,
                 auth: auth,
@@ -268,6 +268,7 @@ extension ANACommand {
                 var txBytes = 0
                 var txSamples = 0
                 var txLevel: Float = 0
+                var micFailure: ANAAudioHostError?
 
                 do {
                     if let txWAV {
@@ -329,7 +330,7 @@ extension ANACommand {
                             }
                             txSamples += chunk.count
                         }
-                        if let failure = capture.failure { throw failure }
+                        micFailure = capture.failure
                     }
                 } catch {
                     rxTask.cancel()
@@ -352,7 +353,7 @@ extension ANACommand {
                     txLevel: txLevel,
                     rxLevel: rxSummary.lastLevel
                 )
-                return (sessionStats, rxSummary.recordedSamples)
+                return (sessionStats, rxSummary.recordedSamples, micFailure)
             }
 
             if let recordOut, !stats.1.isEmpty {
@@ -370,6 +371,8 @@ extension ANACommand {
                 "Talk session with \(host) ended (\(s.codec), \(Int(s.sampleRateHz.rounded())) Hz): "
                     + "TX \(s.packetsSent) pkts / \(s.bytesSent) B, RX \(s.packetsReceived) pkts / \(s.bytesReceived) B."
             )
+            // Only now, so that what the other side said is saved first.
+            if let micFailure = stats.2 { throw micFailure }
         }
     }
 }

@@ -187,7 +187,7 @@ private final class ExecutionContext {
             throw err
         } catch {
             // Program Linking and network errors. They end the log and have a number like every other error.
-            let failure = AppleScriptError.transportError(message: error.localizedDescription)
+            let failure = AppleScriptError(other: error)
             recordEvent(
                 kind: .error, target: currentTargetLabel, summary: "Error (\(failure.errorNumber))",
                 detail: failure.localizedDescription
@@ -259,7 +259,7 @@ private final class ExecutionContext {
                 throw AppleScriptError.cancelled
             } catch {
                 if let handlerBody {
-                    let asErr = (error as? AppleScriptError) ?? .runtimeError(message: error.localizedDescription)
+                    let asErr = (error as? AppleScriptError) ?? AppleScriptError(other: error)
                     if let msgVar {
                         setVariable(msgVar, value: .string(asErr.message))
                     }
@@ -1885,9 +1885,6 @@ private final class ExecutionContext {
             throw AppleScriptError.appleEventError(
                 code: -1712, message: "AppleEvent timed out.", target: target.spec.displayLabel
             )
-        } catch let error as AEDescCodecError where error.isUnencodableText {
-            // errAECoercionFail: the value can't be made into the text that classic programs understand.
-            throw AppleScriptError.runtimeError(message: error.localizedDescription + ".", number: -1700)
         }
         guard let reply else {
             recordEvent(

@@ -28,11 +28,19 @@ final class X11WindowPicture: @unchecked Sendable {
     private typealias QueryExtension = @convention(c) (
         OpaquePointer, UnsafeMutablePointer<CInt>, UnsafeMutablePointer<CInt>
     ) -> CInt
+    private typealias GetGeometry = @convention(c) (
+        OpaquePointer, CUnsignedLong, UnsafeMutablePointer<CUnsignedLong>, UnsafeMutablePointer<CInt>,
+        UnsafeMutablePointer<CInt>, UnsafeMutablePointer<CUnsignedInt>, UnsafeMutablePointer<CUnsignedInt>,
+        UnsafeMutablePointer<CUnsignedInt>, UnsafeMutablePointer<CUnsignedInt>
+    ) -> CInt
     private typealias RedirectWindow = @convention(c) (OpaquePointer, CUnsignedLong, CInt) -> Void
 
     private let lock = NSLock()
     private var display: OpaquePointer?
     private let closeDisplay: CloseDisplay
+    private let getGeometry: GetGeometry
+    private let setErrorHandler: SetErrorHandler
+    private let window: CUnsignedLong
 
     /// Blocks for a moment, so call it on a dispatch queue only.
     init(window: UInt32, display name: String) throws {
@@ -43,10 +51,14 @@ final class X11WindowPicture: @unchecked Sendable {
               let composite = unsafe dlopen("libXcomposite.so.1", RTLD_NOW),
               let open = unsafe dlsym(x11, "XOpenDisplay"), let close = unsafe dlsym(x11, "XCloseDisplay"),
               let sync = unsafe dlsym(x11, "XSync"), let setHandler = unsafe dlsym(x11, "XSetErrorHandler"),
+              let geometry = unsafe dlsym(x11, "XGetGeometry"),
               let query = unsafe dlsym(composite, "XCompositeQueryExtension"),
               let redirect = unsafe dlsym(composite, "XCompositeRedirectWindow") else { throw failure }
         let synchronize = unsafe unsafeBitCast(sync, to: Synchronize.self)
         let setErrorHandler = unsafe unsafeBitCast(setHandler, to: SetErrorHandler.self)
+        unsafe self.setErrorHandler = setErrorHandler
+        unsafe getGeometry = unsafeBitCast(geometry, to: GetGeometry.self)
+        self.window = CUnsignedLong(window)
         unsafe closeDisplay = unsafeBitCast(close, to: CloseDisplay.self)
         guard let connection = unsafe unsafeBitCast(open, to: OpenDisplay.self)(name) else { throw failure }
 
@@ -64,6 +76,19 @@ final class X11WindowPicture: @unchecked Sendable {
         unsafe display = connection
         // At first the picture holds what the screen showed there. Give the program time to draw the covered parts.
         usleep(300_000)
+    }
+
+    /// The window's size now, or `nil` if it was closed.
+    func size() -> (width: Int, height: Int)? {
+        lock.withLock {
+            guard let display = unsafe display else { return nil }
+            var root: CUnsignedLong = 0, x: CInt = 0, y: CInt = 0
+            var width: CUnsignedInt = 0, height: CUnsignedInt = 0, border: CUnsignedInt = 0, depth: CUnsignedInt = 0
+            let previous = unsafe setErrorHandler { _, _ in 0 }
+            defer { _ = unsafe setErrorHandler(previous) }
+            guard unsafe getGeometry(display, window, &root, &x, &y, &width, &height, &border, &depth) != 0 else { return nil }
+            return (Int(width), Int(height))
+        }
     }
 
     /// Lets the server drop the picture.

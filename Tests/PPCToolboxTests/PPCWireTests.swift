@@ -251,6 +251,8 @@ struct PPCWireTests {
         (" EPPC://eric:p@w:x@host", " EPPC://eric@host"),
         ("eppc://eric@host:3031", "eppc://eric@host:3031"),
         ("Power Mac: a@b", "Power Mac: a@b"),
+        ("eppc://eric:p/w@host/Finder", "eppc://eric@host/Finder"),
+        ("eppc://eric:p/@w@host", "eppc://eric@host"),
     ])
     func redactedAddress(raw: String, shown: String) {
         #expect(EPPCURL.redactingPassword(in: raw) == shown)

@@ -238,7 +238,7 @@ public actor PPCSession {
             let end = min(payload.endIndex, offset + maxChunk)
             let chunk = Data(payload[offset..<end])
             let isLast = end == payload.endIndex
-            try await withPPCDeadline(stallTimeout, onTimeout: { await self.end() }) { [connection] in
+            try await withPPCDeadline(stallTimeout, onTimeout: { await self.end(abort: true) }) { [connection] in
                 try await connection.send(chunk, eom: isLast && isFinal)
             }
             offset = end
@@ -410,10 +410,12 @@ public actor PPCSession {
     /// Verified in System 7.6.1 `lpch 31` & Mac OS 9.2.2 `nlib -20987` (`FUN_10007810` ->
     /// `FUN_100073fc` -> `FUN_100028c8`): `PPCEnd` closes the underlying ADSP connection
     /// directly with NO `'PEND'` wire message and NO ADSP attention packet.
-    public func end() async {
+    ///
+    /// - Parameter abort: Whether to close without waiting for data that the Mac has not taken yet.
+    public func end(abort: Bool = false) async {
         guard !isEnded else { return }
         isEnded = true
-        await connection.close()
+        await connection.close(abort: abort)
     }
 
     private func allocateReturnID() -> UInt16 {

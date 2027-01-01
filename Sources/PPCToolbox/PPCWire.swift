@@ -1502,7 +1502,7 @@ public struct EPPCURL: Equatable, Sendable {
             } else if afterBracket.hasPrefix(":") {
                 let portStr = String(afterBracket.dropFirst())
                 guard let parsed = UInt16(portStr), parsed > 0 else {
-                    throw PPCError.invalidEPPCURL("Invalid port '\(portStr)'")
+                    throw PPCError.invalidEPPCURL("Invalid port")
                 }
                 port = parsed
             } else {
@@ -1512,7 +1512,8 @@ public struct EPPCURL: Equatable, Sendable {
             host = String(hostPort[..<colonIdx])
             let portStr = String(hostPort[hostPort.index(after: colonIdx)...])
             guard let parsed = UInt16(portStr), parsed > 0 else {
-                throw PPCError.invalidEPPCURL("Invalid port '\(portStr)'")
+                // Without what was read: it is a part of the password if that has a `/` in it.
+                throw PPCError.invalidEPPCURL("Invalid port")
             }
             port = parsed
         } else {

@@ -159,6 +159,8 @@ public struct AppleScriptParser: Sendable {
             guard index == tokens.startIndex || tokens[index - 1].kind == .newline,
                   let name = tokens[index + 1].lowercasedWord, name != "error" else { continue }
             names.insert(name)
+            // `on |open|(f)` can also be called as `open(f)`.
+            names.insert(AppleScriptToken.bareName(name))
         }
         return names
     }

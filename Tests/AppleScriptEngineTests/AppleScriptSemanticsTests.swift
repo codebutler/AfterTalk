@@ -36,6 +36,7 @@ struct AppleScriptSemanticsTests {
     @Test("Local expressions", arguments: [
         // `as` binds less tightly than arithmetic and `&`, more tightly than comparisons.
         ("7 / 2 as integer", "4"),
+        ("5 as Unicode text", "\"5\""), ("5 as Unicode text & \"!\"", "\"5!\""),
         ("10 & 5 as string", #""105""#),
         (#""3" as integer + 1"#, "4"),
         (#""3" as integer = 3"#, "true"),
@@ -319,6 +320,64 @@ struct AppleScriptSemanticsTests {
         """
         let result = try await AppleScriptInterpreter.run(script, transport: RecordingTransport(failure: PPCError.timedOut))
         #expect(result.value.appleScriptDescription == "-1712")
+    }
+
+    @Test("A network error ends the log and has a number")
+    func networkErrorIsLogged() async throws {
+        let script = "tell application \"Finder\" of machine \"m\" to get name of desktop"
+        let report = await AppleScriptInterpreter.report(
+            try AppleScriptParser.parse(script), transport: RecordingTransport(failure: PPCError.sessionClosed)
+        )
+        #expect(throws: AppleScriptError.transportError(message: PPCError.sessionClosed.localizedDescription)) {
+            try report.outcome.get()
+        }
+        #expect(report.eventLog.last?.kind == .error)
+        #expect(report.eventLog.last?.summary == "Error (-906)")
+    }
+
+    @Test("Text that Mac OS has no characters for is refused and keeps the connection", arguments: [
+        "set name of file 1 to \"日本.txt\"", "delete every file whose name contains \"日\"",
+    ])
+    func unencodableText(command: String) async throws {
+        let application = PPCVirtualApplication(
+            portInfo: PortInfoRec(
+                authRequired: false, port: PPCPortRec(name: "Finder", kind: .creatorAndType(creator: "MACS", type: "ep01"))
+            ),
+            handler: { AppleEvent.reply(to: $0, directObject: .text("ok")) }
+        )
+        let responder = try await EPPCResponder.start(port: 0, applications: [application], users: ["e": "p"])
+        let transport = PPCAppleScriptTransport(defaultTarget: .init(
+            host: "eppc://127.0.0.1:\(responder.boundPort)", auth: .registeredUser(username: "e", password: "p")
+        ))
+        let result = try await AppleScriptInterpreter.run("""
+        tell application "Finder"
+        try
+        \(command)
+        on error m number n
+        set failure to n
+        end try
+        {failure, name of file 1}
+        end tell
+        """, transport: transport)
+        #expect(result.value.appleScriptDescription == #"{-1700, "ok"}"#)
+        await responder.stop()
+    }
+
+    @Test("A name between bars is a variable, whatever word it is", arguments: [
+        ("set |name| to 1\nset |end| to 2\nreturn |name| + |end|", "3"),
+        ("set |total| to 1\nreturn total", "1"),
+        ("on |make|(|in|)\nreturn |in| * 2\nend |make|\nreturn |make|(4)", "8"),
+        ("on |open|(a, b)\nreturn a + b\nend |open|\nreturn open(1, 2)", "3"),
+        ("set r to {|size|:3}\nset |size| of r to 4\nreturn |size| of r", "4"),
+        ("repeat with |file| from 1 to 3\nend repeat\nreturn |file|", "3"),
+    ])
+    func barredNames(body: String, expected: String) async throws {
+        #expect(try await AppleScriptInterpreter.run(body).value.appleScriptDescription == expected)
+        // With a program whose properties and classes have these names.
+        guard !body.hasPrefix("on ") else { return }
+        let (value, sent) = try await tell(body)
+        #expect(value == expected)
+        #expect(sent.isEmpty)
     }
 
     @Test("An endless loop lets other tasks on the same thread run, and can be stopped")
