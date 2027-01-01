@@ -23,6 +23,7 @@ public enum TimbuktuWire {
 
     @inline(__always)
     public static func readU16BE(_ data: Data, at offset: Int) -> UInt16 {
+        guard offset >= 0, data.count - offset >= 2 else { return 0 }
         let base = data.startIndex + offset
         return (UInt16(data[base]) << 8) | UInt16(data[base + 1])
     }
@@ -34,6 +35,7 @@ public enum TimbuktuWire {
 
     @inline(__always)
     public static func readU32BE(_ data: Data, at offset: Int) -> UInt32 {
+        guard offset >= 0, data.count - offset >= 4 else { return 0 }
         let base = data.startIndex + offset
         return (UInt32(data[base]) << 24)
             | (UInt32(data[base + 1]) << 16)

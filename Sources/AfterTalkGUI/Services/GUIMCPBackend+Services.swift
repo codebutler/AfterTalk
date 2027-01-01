@@ -24,6 +24,7 @@ extension GUIMCPBackend {
         case "router": return "gui:router"
         case "macip": return "gui:macip"
         case "time_server": return "gui:time_server"
+        case "chat": return "gui:chat"
         case "netboot": return "gui:netboot"
         case "retro_proxy": return "gui:retro_proxy"
         case "arap": return "gui:arap"
@@ -52,6 +53,7 @@ extension GUIMCPBackend {
                 ("gui:router", "router", appState.routerService.isRunning),
                 ("gui:macip", "macip", appState.macIPGatewayService.isRunning),
                 ("gui:time_server", "time_server", appState.timeServerService.isRunning),
+                ("gui:chat", "chat", appState.chatRoomService.isRunning),
                 ("gui:netboot", "netboot", appState.netBootService.isRunning),
                 ("gui:retro_proxy", "retro_proxy", appState.retroProxyService.isAnyRunning),
                 ("gui:arap", "arap", appState.arapService.isRunning),
@@ -155,6 +157,9 @@ extension GUIMCPBackend {
             case "gui:time_server":
                 appState.timeServerService.start(on: appState.serviceNetworks)
 
+            case "gui:chat":
+                appState.startChatRoom()
+
             case "gui:arap":
                 let svc = appState.arapService
                 svc.start(attachedRouter: appState.routerService.activeRouter)
@@ -209,6 +214,9 @@ extension GUIMCPBackend {
                     return (s.isAirPrintStarting, s.isAirPrintRunning, s.airPrintErrorMessage)
                 case "gui:time_server":
                     let s = appState.timeServerService
+                    return (s.isStarting, s.isRunning, s.errorMessage)
+                case "gui:chat":
+                    let s = appState.chatRoomService
                     return (s.isStarting, s.isRunning, s.errorMessage)
                 case "gui:arap":
                     let s = appState.arapService
@@ -270,6 +278,7 @@ extension GUIMCPBackend {
                     case "gui:router": appState.routerService.stop(); return true
                     case "gui:macip": appState.macIPGatewayService.stop(); return true
                     case "gui:time_server": appState.timeServerService.stop(); return true
+                    case "gui:chat": appState.chatRoomService.stop(); return true
                     case "gui:netboot": appState.netBootService.stop(); return true
                     case "gui:arap": appState.arapService.stop(); return true
                     case "gui:packet_monitor": appState.packetMonitor.stop(); return true

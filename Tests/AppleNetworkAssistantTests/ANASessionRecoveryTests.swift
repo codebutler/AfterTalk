@@ -73,6 +73,58 @@ private actor ScriptedWorkstation: ANADatagramTransport {
     func close() async { isClosed = true }
 }
 
+extension ANASession {
+    fileprivate func setCopyWaitLimit(_ limit: Duration) { copyWaitLimit = limit }
+}
+
+/// A workstation that takes files, but needs `diskTime` to write what it got before its fourth window.
+private actor SlowDiskWorkstation: ANADatagramTransport {
+    nonisolated var transportKind: ANATransportKind { .udpIPv4 }
+    nonisolated var maxPayloadSize: Int { 1450 }
+    nonisolated let localNetAddress: ANANetAddress = .ipv4(address: 0x7F00_0001, port: 3283)
+
+    private var inbound: [ANADatagram] = []
+    private var isClosed = false
+    private let diskTime: Duration
+    private var isReadyAt: ContinuousClock.Instant?
+
+    init(diskTime: Duration) { self.diskTime = diskTime }
+
+    func send(_ datagram: ANADatagram) {
+        let payload = datagram.payload
+        if datagram.handlerID == ANAOpcodes.fileTransferData {
+            // End or abort of the copy
+            if [2, 3].contains(payload[payload.startIndex + 1]) {
+                inbound.append(ANADatagram(handlerID: 0, payload: Data([0, 0x0F, 0, 0, 1])))
+            }
+            return
+        }
+        guard [ANAOpcodes.fileTransferStatus, ANAOpcodes.fileTransferStart].contains(datagram.handlerID) else { return }
+        // A short status request asks about one window, a long one about the start of the copy.
+        let isProbe = payload.count < 100
+        let window = isProbe ? ANAWireCodec.readBE32(payload, at: 12) : 0
+        var status: UInt16 = 0x10
+        if window == 3 {
+            let readyAt = isReadyAt ?? .now + diskTime
+            isReadyAt = readyAt
+            if .now < readyAt { status = 0x11 }
+        }
+        var answer = Data(count: 34)
+        ANAWireCodec.writeBE16(&answer, at: 0, isProbe ? 0x3D : 0x3E)
+        ANAWireCodec.writeBE16(&answer, at: 2, ANAWireCodec.readBE16(payload, at: 2))
+        ANAWireCodec.writeBE32(&answer, at: 12, window)
+        ANAWireCodec.writeBE16(&answer, at: 20, status)
+        inbound.append(ANADatagram(handlerID: ANAOpcodes.fileTransferAck, payload: answer))
+    }
+
+    func receive() async throws -> ANADatagram? {
+        while inbound.isEmpty, !isClosed, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(2)) }
+        return inbound.isEmpty ? nil : inbound.removeFirst()
+    }
+
+    func close() { isClosed = true }
+}
+
 @Suite("Network Assistant sessions with a workstation that misbehaves", .timeLimit(.minutes(1)))
 struct ANASessionRecoveryTests {
     private func session(_ workstation: ScriptedWorkstation) async -> ANASession {
@@ -227,5 +279,48 @@ struct ANASessionRecoveryTests {
         #expect(visible(x: 10, y: 20).map { [$0.x, $0.y, $0.width, $0.height] } == [10, 20, 400, 300])
         #expect(visible(x: -100, y: 700).map { [$0.x, $0.y, $0.width, $0.height] } == [0, 700, 300, 100])
         #expect(visible(x: 1000, y: 0) == nil)
+    }
+
+    private func copy(diskTime: Duration, waitLimit: Duration) async throws -> UInt64 {
+        let session = ANASession(
+            endpoint: ANAClientEndpoint(name: "Mac", host: "127.0.0.1"),
+            transport: SlowDiskWorkstation(diskTime: diskTime), authTier: .classicANA4,
+            loginReply: ANALoginReply(), sessionCipher: nil, requestTimeout: .seconds(2)
+        )
+        await session.startReaderLoop()
+        await session.setCopyWaitLimit(waitLimit)
+        do {
+            let result = try await session.copyItem(ANACopyItem(name: "Big", dataFork: Data(repeating: 7, count: 300_000)))
+            await session.disconnect()
+            return UInt64(result.totalDataForkBytes)
+        } catch {
+            await session.disconnect()
+            throw error
+        }
+    }
+
+    @Test("A copy waits for a Mac with a slow disk, but not for ever")
+    func slowDisk() async throws {
+        #expect(try await copy(diskTime: .seconds(4), waitLimit: .seconds(50)) == 300_000)
+        await #expect(throws: ANAClientError.self) { try await copy(diskTime: .seconds(50), waitLimit: .milliseconds(500)) }
+    }
+
+    @Test("A very large screen is made smaller without changing its shape", arguments: [
+        (5120, 2880, 4096, 2304), (2880, 5120, 2304, 4096), (4096, 4096, 4096, 4096), (1024, 768, 1024, 768),
+    ])
+    func largeScreen(width: Int, height: Int, expectedWidth: Int, expectedHeight: Int) {
+        let size = ANAPixelConverter.computeCaptureSize(sourceWidth: width, sourceHeight: height, maxWidth: nil, maxHeight: nil)
+        #expect(size == (expectedWidth, expectedHeight))
+    }
+
+    @Test("Impossible sizes and short data are refused or read as nothing")
+    func brokenNumbers() throws {
+        #expect(ANAWireCodec.readBE16(Data(), at: 0) == 0)
+        #expect(ANAWireCodec.readBE32(Data([1, 2, 3]), at: 0) == 0)
+        for size in [1e300, .infinity, .nan] as [Double] {
+            var payload = Data(count: ANACopyConstants.classicStartPayloadSize)
+            withUnsafeBytes(of: size.bitPattern.bigEndian) { payload.replaceSubrange(0x16..<0x1E, with: $0) }
+            #expect(throws: ANAWireError.self) { try ANACopyWireCodec.decodeSessionStart(payload) }
+        }
     }
 }

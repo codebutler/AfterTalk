@@ -92,6 +92,9 @@ final class AppState {
     @State var showP2PActivity: Bool = false
     @State var showRetroProxyLog: Bool = false
     @State var showTimeActivity: Bool = false
+    @State var showChatActivity: Bool = false
+    /// The room that is selected in the Chooser.
+    @State var selectedChatRoomID: String?
     @State var showNetBootActivity: Bool = false
     @State var showARAPActivity: Bool = false
     @State var showMCPActivity: Bool = false
@@ -123,6 +126,7 @@ final class AppState {
     let laserWriterUtility = LaserWriterUtilityService()
     let macIPGatewayService = MacIPGatewayService()
     let timeServerService = TimeServerService()
+    let chatRoomService = ChatRoomService()
     let netBootService = NetBootSharingService()
     let retroProxyService = RetroProxyService()
     let arapService = ARAPSharingService()
@@ -644,6 +648,11 @@ final class AppState {
             timeServerService.start(on: serviceNetworks)
         }
 
+        // Chat room
+        if chatRoomService.autoStart, !chatRoomService.isRunning, !chatRoomService.isStarting {
+            startChatRoom()
+        }
+
         // MacIP Gateway
         if macIPGatewayService.autoStart && !macIPGatewayService.isRunning && !macIPGatewayService.isStarting {
             macIPGatewayService.start(on: serviceNetworks)
@@ -723,6 +732,7 @@ final class AppState {
             ("AirPrint Bridge", printSharingService.isAirPrintRunning),
             ("MacIP Gateway", macIPGatewayService.isRunning),
             ("Network Time Server", timeServerService.isRunning),
+            ("Chat Room", chatRoomService.isRunning),
             ("NetBoot Server", netBootService.isRunning),
             ("Dial-In Server", arapService.isRunning),
             ("Retro Proxy", retroProxyService.isAnyRunning),

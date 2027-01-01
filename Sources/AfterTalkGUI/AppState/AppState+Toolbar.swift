@@ -129,6 +129,16 @@ extension AppState {
                 canToggle: canToggle
             )
 
+        case .chat:
+            let chat = chatRoomService
+            return ToolbarServiceRuntimeState(
+                isRunning: chat.isRunning,
+                isStarting: chat.isStarting,
+                hasError: !chat.errorMessage.isEmpty,
+                pendingBadgeCount: 0,
+                canToggle: chat.isRunning || chat.isStarting || canStartChatRoom
+            )
+
         case .netBoot:
             let n = netBootService
             let canToggle = n.isRunning || n.isStarting || n.canStart
@@ -225,6 +235,13 @@ extension AppState {
                 timeServerService.stop()
             } else {
                 timeServerService.start(on: serviceNetworks)
+            }
+
+        case .chat:
+            if chatRoomService.isRunning || chatRoomService.isStarting {
+                chatRoomService.stop()
+            } else {
+                startChatRoom()
             }
 
         case .netBoot:

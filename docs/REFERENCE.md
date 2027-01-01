@@ -617,6 +617,7 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 - A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: GlobalTalk Chat has no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
+- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**.
 - As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
 
 ### AppleTalk Printing (`aft print`)

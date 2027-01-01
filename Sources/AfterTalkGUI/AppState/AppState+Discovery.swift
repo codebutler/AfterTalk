@@ -37,10 +37,15 @@ extension AppState {
             if interface.isEmpty || !valid.contains(interface) { interface = fallback }
         }
         update(&resolverService.selectedInterface, valid: found, fallback: defaultInterface)
+        let shareable = chatRoomInterfaces
+        update(
+            &chatRoomService.selectedInterface, valid: shareable,
+            fallback: defaultInterface.isEmpty ? (shareable.first ?? "") : defaultInterface
+        )
     }
 
     /// The configured AURP peers as interface names.
-    private var aurpInterfaces: [String] {
+    var aurpInterfaces: [String] {
         aurpPeers.compactMap(AURPConstants.parseSpec).map {
             AURPConstants.interfaceString(peerHost: $0.peerHost, peerPort: $0.peerPort, localPort: $0.localPort)
         }

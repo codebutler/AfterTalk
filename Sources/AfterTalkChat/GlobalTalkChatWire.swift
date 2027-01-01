@@ -112,6 +112,15 @@ public struct ChatLogin: Sendable, Equatable {
         self.zone = zone
         self.machineName = machineName
     }
+
+    /// ``system`` as text, such as "7.5.5". Gestalt has the major version in the high byte of the low
+    /// word, as two decimal digits, then one digit each for the rest. `nil` if the client did not tell.
+    public var systemVersion: String? {
+        guard system != 0 else { return nil }
+        let major = (system >> 12 & 0xF) * 10 + (system >> 8 & 0xF)
+        let fix = system & 0xF
+        return "\(major).\(system >> 4 & 0xF)" + (fix == 0 ? "" : ".\(fix)")
+    }
 }
 
 /// A request of a client.

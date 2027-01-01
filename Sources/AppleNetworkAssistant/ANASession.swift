@@ -92,6 +92,8 @@ public actor ANASession {
     private var openItemTxID = UInt32.random(in: 1...0x7FFF_FFFF)
     /// Active Copy Items (`0x28`/`0x0F`/`0x2A`/`0x02`/`0x2B`) session counter and ACK queue.
     internal var nextFileTransferSessionID: UInt16 = 0x1001
+    /// How long a Mac may answer "wait" to one part of a copy before the copy is given up.
+    internal var copyWaitLimit: Duration = .seconds(120)
     /// Whether a Copy Items transfer runs on this session, and the ones waiting for it to end.
     internal var isCopyingItem = false
     internal var copyItemTurns: [CheckedContinuation<Void, Never>] = []

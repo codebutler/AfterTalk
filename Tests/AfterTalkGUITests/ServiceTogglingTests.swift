@@ -33,13 +33,13 @@ struct ServiceTogglingTests {
         case time, printers, httpProxy, tlsBridge, appleShare, dialIn, netBoot, router
         #if os(Linux)
         // These need AppleTalk. macOS asks the user before a test may use multicast.
-        case macIP, airPrint
+        case macIP, airPrint, chat
         #endif
 
         var pauses: [Int] {
             #if os(Linux)
             // Finding a free AppleTalk address takes two seconds each time.
-            if self == .airPrint { return [0, 5] }
+            if self == .airPrint || self == .chat { return [0, 5] }
             #endif
             return Array(0..<6)
         }
@@ -260,6 +260,14 @@ struct ServiceTogglingTests {
                 start: { macIP.start(on: networks) }, stop: { macIP.stop() },
                 isStarting: { macIP.isStarting }, isRunning: { macIP.isRunning },
                 status: { macIP.statusMessage }, error: { macIP.errorMessage }
+            )
+        case .chat:
+            let chat = ChatRoomService()
+            let interface = "ltoudp://239.192.76.84:\(try FreePort.udp())"
+            return ToggledService(
+                start: { chat.start(availableInterfaces: [interface]) }, stop: { chat.stop() },
+                isStarting: { chat.isStarting }, isRunning: { chat.isRunning },
+                status: { chat.statusLine }, error: { chat.errorMessage }
             )
         case .airPrint:
             let printing = PrintSharingService()

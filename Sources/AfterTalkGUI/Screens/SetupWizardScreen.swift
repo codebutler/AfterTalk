@@ -726,6 +726,16 @@ struct SetupWizardScreen: Screen {
             )
 
             renderExtraServiceRow(
+                id: "chat",
+                name: "Chat Room",
+                configSummary: "For Macs with GlobalTalk Chat",
+                checked: Binding<Bool>(
+                    get: { wizard.draft.enableChatRoom },
+                    set: { wizard.draft.enableChatRoom = $0 }
+                )
+            )
+
+            renderExtraServiceRow(
                 id: "macip",
                 name: "MacIP Internet Gateway",
                 configSummary: "Internet access over AppleTalk",
@@ -818,6 +828,7 @@ struct SetupWizardScreen: Screen {
             }()
             var enabledExtras: [String] = []
             if d.enableTimeServer { enabledExtras.append("Time Server") }
+            if d.enableChatRoom { enabledExtras.append("Chat Room") }
             if d.enableMacIPGateway { enabledExtras.append("MacIP") }
             if d.enableARAPServer { enabledExtras.append("Dial-In") }
             if d.enableNetBootServer { enabledExtras.append("NetBoot") }

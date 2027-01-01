@@ -68,6 +68,20 @@ struct StoredSettingsTests {
         )
     }
 
+    @Test func chatRoom() throws {
+        try expectSameAfterLoadAndSave(
+            ChatRoomService.settings, ChatRoomService(), key: "AfterTalkGUI.ChatRoomConfig.v1",
+            stored: """
+            {
+              "autoStart": true,
+              "nickname": "Ada",
+              "roomName": "Lounge",
+              "selectedInterface": "eth1"
+            }
+            """
+        )
+    }
+
     @Test func fileSharing() throws {
         try expectSameAfterLoadAndSave(
             FileSharingService.settings, FileSharingService(), key: "AfterTalkGUI.FileSharingConfig.v1",
