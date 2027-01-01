@@ -1001,11 +1001,11 @@ def test_macip_direct(lab: Lab) -> None:
             lab.boot()
             configure_macip(lab)
             lab.mount_by_address(server, "10.77.0.1")
-            copy_both_ways(lab)
             address = leases.read_text().split()[2]
             log(f"The Mac has {address}")
             # The other way, which address translation does not allow.
             run([*inside[lan], "ping", "-c", "3", "-W", "5", address])
+            copy_both_ways(lab)  # Shuts the Mac down at the end
             for other in lab.servers:
                 other.stop()
     finally:
