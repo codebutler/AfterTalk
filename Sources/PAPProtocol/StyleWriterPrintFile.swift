@@ -66,7 +66,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         header.append(be32: UInt32(out.count))
         header.append(be32: 0)
         header.append(be16: UInt16(pages.count))
-        header.append(Self.printRecord)
+        header.append(Self.printRecord(ofJob: false))
         out.replaceSubrange(0..<Self.headerSize, with: header)
         return out
     }
@@ -75,7 +75,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     ///
     /// AfterTalk keeps a job in this form, and also saves received ones this way.
     public func job(title: String) -> Data {
-        dataFork() + Self.resourceFork(title: title, user: "AfterTalk")
+        dataFork() + Self.resourceFork(title: title, user: "AfterTalk", pages: pages.count)
     }
 
     /// Splits what ``job(title:)`` makes. `nil` if it is not a StyleWriter print file.
@@ -112,7 +112,10 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     /// The print record for one copy of all pages on US Letter paper, upright, at the driver's normal quality.
     ///
     /// The recorded record, without the address of the application's idle procedure, which means nothing here.
-    static let printRecord: Data = {
+    ///
+    /// - Parameter ofJob: Whether it is for the resource fork. Two flags are off in that one. With them on, the
+    ///   sharing Mac says "Capturing Page #1" and goes no further.
+    static func printRecord(ofJob: Bool) -> Data {
         var record = Data()
         record.append(be16: 0x000C) // iPrVersion: driver version 12
         for value in [0, 72, 72, 0, 0, pageHeight, pageWidth] { record.append(be16: UInt16(value)) } // prInfo
@@ -123,14 +126,14 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         for value in [0, 360, 360, 0, 0, pageHeight * 5, pageWidth * 5] { record.append(be16: UInt16(value)) }
         // prXInfo: the driver's own band sizes
         for value: UInt16 in [1, 0x0100, 100, 1, 0, 1, 0, 0] { record.append(be16: value) }
-        // prJob: first and last page, copies, bJDocLoop 0 and fFromUsr 1, no idle procedure, no file
-        for value: UInt16 in [1, 9999, 1, 0x0001, 0, 0, 0, 0, 0, 0] { record.append(be16: value) }
+        // prJob: first and last page, copies, bJDocLoop 0 and fFromUsr, no idle procedure, no file
+        for value: UInt16 in [1, 9999, 1, ofJob ? 0 : 0x0001, 0, 0, 0, 0, 0, 0] { record.append(be16: value) }
         // printX: the driver's private part. After a flag, it has the paper at 360 dpi.
-        for value in [0x4000, 0, 0, 0, 0, 0, -99, -89, 3860, 2970, 8, 0, 0, 1, 0, 0, 0, 0, 0] {
+        for value in [ofJob ? 0 : 0x4000, 0, 0, 0, 0, 0, -99, -89, 3860, 2970, 8, 0, 0, 1, 0, 0, 0, 0, 0] {
             record.append(be16: UInt16(truncatingIfNeeded: value))
         }
         return record
-    }()
+    }
 
     // MARK: - Pages
 
@@ -385,7 +388,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     /// The resource fork, as it goes into opcode `0x0E` with flag 1.
     ///
     /// The recorded one also has `ics#` 131, the icon of the application that printed, which is left out.
-    public static func resourceFork(title: String, user: String) -> Data {
+    public static func resourceFork(title: String, user: String, pages: Int) -> Data {
         var target = Data()
         target.append(be16: 0xFFFF)
         // PSEL: the user, the shared printer, an empty name, and who gets the Mac's messages, as name, type and zone.
@@ -393,13 +396,14 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         for name in [user, "Shared Printer", "StyleWriterII", "*", "", "", "Printer Share", "*"] {
             target.append(name.pascalField(34))
         }
-        var application = Data() // PREC 126: what the Mac prints the file with
-        for value: UInt16 in [1, 0, 2, 1] { application.append(be16: value) }
+        // PREC 126: the number of pages, and the program that printed. PrintMonitor shows "3 pages from AfterTalk".
+        var application = Data()
+        for value in [1, 0, UInt16(clamping: pages), 1] { application.append(be16: value) }
         application.append(contentsOf: "IJR2".utf8) // Creator of `StyleWriter II`
-        application.append("PrintMonitor".pascalField(13))
+        application.append("AfterTalk".pascalField(13))
         return resourceFork([
             ("STR ", [(-8189, title.pascalField(80)), (-7998, user.pascalField(32))]),
-            ("PREC", [(124, "StyleWriter II".pascalField(15)), (-6900, printRecord), (126, application)]),
+            ("PREC", [(124, "StyleWriter II".pascalField(15)), (-6900, printRecord(ofJob: true)), (126, application)]),
             ("PSEL", [(-8191, target)]),
         ])
     }

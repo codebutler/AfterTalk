@@ -108,7 +108,7 @@ import Utilities
 
     @Test("The resource fork names the document and its owner")
     func resources() {
-        let fork = StyleWriterPrintFile.resourceFork(title: "Caf\u{E9} menu", user: "Ada")
+        let fork = StyleWriterPrintFile.resourceFork(title: "Caf\u{E9} menu", user: "Ada", pages: 3)
         let names = StyleWriterPrintFile.names(inResourceFork: fork)
         #expect(names.title == "Caf\u{E9} menu")
         #expect(names.user == "Ada")
@@ -116,8 +116,12 @@ import Utilities
         #expect(ResourceFork.getResource(from: fork, type: "STR ", id: -8189)?.count == 80)
         #expect(ResourceFork.getResource(from: fork, type: "STR ", id: -7998)?.prefix(4) == Data([3]) + Data("Ada".utf8))
         #expect(ResourceFork.getResource(from: fork, type: "PREC", id: 126)?.count == 25)
-        #expect(ResourceFork.getResource(from: fork, type: "PREC", id: -6900) == StyleWriterPrintFile.printRecord)
+        #expect(ResourceFork.getResource(from: fork, type: "PREC", id: 126)?.prefix(6) == Data([0, 1, 0, 0, 0, 3]), "3 pages")
+        #expect(ResourceFork.getResource(from: fork, type: "PREC", id: -6900) == StyleWriterPrintFile.printRecord(ofJob: true))
         #expect(ResourceFork.getResource(from: fork, type: "PSEL", id: -8191)?.count == 274)
+        // In Apple's file the two print records differ in the flag at byte 69 and the first word of `printX`.
+        let records = [false, true].map { [UInt8](StyleWriterPrintFile.printRecord(ofJob: $0)) }
+        #expect(zip(records[0], records[1]).enumerated().filter { $1.0 != $1.1 }.map(\.offset) == [69, 82])
         #expect(StyleWriterPrintFile.names(inResourceFork: Data()).title == nil)
     }
 
