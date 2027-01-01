@@ -199,7 +199,7 @@ final class ARAPSharingService {
     }
 
     /// Shown instead of starting a server that nobody could sign in to.
-    static let noAccessMessage = "Enter a username and password, or allow guests, before starting the Dial-In Server."
+    static let noAccessMessage = "Enter a user name and password, or allow guests, before starting the Dial-In Server."
 
     var selectedBaudRate: UInt32 {
         (ARAPBaudRatePreset(rawValue: baudRateIndex) ?? .b57600).bps
@@ -506,7 +506,7 @@ final class ARAPSharingService {
         }
         for (oldID, _) in lastClientPhases where currentPhases[oldID] == nil {
             let label = lastClientLabels[oldID] ?? "Session \(oldID.prefix(8))"
-            appendLog(event: "Disconnected", clientLabel: label, detail: "Dial-in session closed.")
+            appendLog(event: "Disconnected", clientLabel: label, detail: "Dial-In session closed.")
         }
         lastClientPhases = currentPhases
         lastClientLabels = currentLabels

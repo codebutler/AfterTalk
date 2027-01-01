@@ -798,8 +798,8 @@ extension AppState {
     ) {
         guard fileSharingService.isRunning else {
             showError(
-                title: "File Sharing Is Off",
-                message: "Turn on AppleShare File Sharing in Settings to share files via AfterTalk."
+                title: "AppleShare Is Off",
+                message: "Turn on AppleShare in Settings to share files via AfterTalk."
             )
             return
         }
