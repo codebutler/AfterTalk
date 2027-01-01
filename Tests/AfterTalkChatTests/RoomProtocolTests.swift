@@ -261,11 +261,10 @@ struct RoomProtocolTests {
         let expected = [
             RoomPerson(id: 0, name: "Studio"),
             RoomPerson(id: me, level: 1, isMe: true, takesDirectMessages: true, name: "Ada", machine: "Macintosh"),
-            RoomPerson(id: 0, name: "Eric"),
+            // Who uses AfterTalk at a computer has its name, so one entry is enough.
+            RoomPerson(id: try #require(users["Eric/Eric"]), name: "Eric"),
             RoomPerson(id: try #require(users["Eric/Bob"]), level: 1, name: "Bob", machine: "Macintosh Plus"),
-            RoomPerson(id: try #require(users["Eric/Eric"]), level: 1, name: "Eric"),
-            RoomPerson(id: 0, name: "Zoe"),
-            RoomPerson(id: try #require(users["Zoe/Zoe"]), level: 1, name: "Zoe"),
+            RoomPerson(id: try #require(users["Zoe/Zoe"]), name: "Zoe"),
         ]
         #expect(list.dropFirst(8) == expected.map(\.encoded).reduce(Data(), +))
         let refused = try await ada.post("Hello?", 1, session, to: try #require(users["Eric/Bob"]))

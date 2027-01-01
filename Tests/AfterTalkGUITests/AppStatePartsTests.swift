@@ -4,6 +4,7 @@
 // The parts AppState is made of, each tested without the rest of the app.
 
 import AppleTalkCore
+import AppleTalkP2P
 import Foundation
 import RetroProxy
 import Testing
@@ -77,7 +78,6 @@ struct AppStatePartsTests {
     func servicesUseComputerName() {
         let app = AppState()
         app.computerName.choose("Den", save: false)
-        #expect(app.resolvedNetworkMapHubName() == "Den")
         #expect(app.fileSharingService.computerName() == "Den")
         #expect(app.printSharingService.computerName() == "Den")
         #expect(app.macIPGatewayService.computerName() == "Den")
@@ -85,6 +85,8 @@ struct AppStatePartsTests {
         #expect(app.netBootService.computerName() == "Den")
         #expect(app.arapService.computerName() == "Den")
         #expect(app.anaService.computerName() == "Den")
+        #expect(app.p2pService.buildNodeConfig().displayName == "Den")
+        #expect(app.chatRoomService.nickname == "Den")
     }
 
     // MARK: - Server address

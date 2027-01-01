@@ -245,7 +245,8 @@ public actor DaemonSupervisor {
 
     /// Hot-reloads `daemon.json`: stops removed or disabled services, starts newly
     /// enabled services, and restarts services whose configuration changed. A service whose entry did not
-    /// change stays as someone set it, running or stopped, unless it uses a default network that changed.
+    /// change stays as someone set it, running or stopped, unless it uses a default network or a computer name that
+    /// changed.
     ///
     /// Reloads run one after the other, so that the services end up as the last file says.
     public func reloadConfig(_ newConfig: DaemonConfig) async -> DaemonReloadResult {
@@ -260,6 +261,7 @@ public actor DaemonSupervisor {
 
     private func applyConfig(_ newConfig: DaemonConfig) async -> DaemonReloadResult {
         let oldDefaults = networkDefaults
+        let isRenamed = newConfig.hostName != config.hostName
         let oldConfigByID = Dictionary(uniqueKeysWithValues: config.services.map { ($0.id, $0) })
         let newEnabledByID = Dictionary(uniqueKeysWithValues: newConfig.services.filter(\.enabled).map { ($0.id, $0) })
         self.config = newConfig
@@ -271,12 +273,14 @@ public actor DaemonSupervisor {
         let newDefaults = networkDefaults
         // A client may be starting a service with the old settings or on the old default network.
         while startingServiceIDs.contains(where: {
-            oldConfigByID[$0] != nil && (!unchangedIDs.contains($0) || oldDefaults != newDefaults)
+            oldConfigByID[$0] != nil && (!unchangedIDs.contains($0) || oldDefaults != newDefaults || isRenamed)
         }) {
             await withCheckedContinuation { startWaiters.append($0) }
         }
         let movedIDs = Set(newEnabledByID.keys.filter {
             guard unchangedIDs.contains($0), let entry = services[$0] else { return false }
+            // These two show the name of the computer (``ServiceStart/computerName``).
+            if isRenamed, [.chat, .p2p].contains(newEnabledByID[$0]?.kind) { return true }
             return entry.networkUse.differs(between: entry.defaults, and: newDefaults)
         })
 
@@ -319,8 +323,8 @@ public actor DaemonSupervisor {
         // A service that never started has no entry in `services`.
         failedServices = failedServices.filter { newEnabledByID[$0.key] != nil || oldConfigByID[$0.key] == nil }
 
-        // 2. Start newly added, newly enabled, or changed services, and move others to a changed default
-        // network, in the order of the file: a service may need those before it.
+        // 2. Start newly added, newly enabled, or changed services, and restart others for a changed default
+        // network or name, in the order of the file: a service may need those before it.
         for svc in newConfig.services where svc.enabled && svc.kind != .mcp {
             if movedIDs.contains(svc.id), services[svc.id] != nil {
                 // It keeps the settings that it runs with, which a client may have given.
@@ -557,6 +561,7 @@ public actor DaemonSupervisor {
                 id: sid,
                 name: lowerKind,
                 config: cfg,
+                computerName: ComputerName.fitted(config.hostName),
                 secrets: secrets,
                 options: options,
                 defaults: defaults,

@@ -40,11 +40,6 @@ struct ChatSignalTests {
         #expect(window.takeMentions().map(\.id) == [2])
     }
 
-    @Test(arguments: [(" Grace ", ChatWindow.Place.own, "Grace"), ("A/B", .lobby, "A-B"), ("A/B", .own, "A/B")])
-    func nickname(typed: String, place: ChatWindow.Place, shown: String) {
-        #expect(ChatRoomService.shown(nickname: typed, in: ChatWindow(title: "Room", place: place)) == shown)
-    }
-
     @Test("The last line says who is writing")
     func typing() {
         let window = ChatWindow(title: "Lounge", place: .own)
