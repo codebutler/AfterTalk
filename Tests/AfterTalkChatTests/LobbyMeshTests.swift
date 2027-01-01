@@ -512,7 +512,7 @@ struct LobbyMeshTests {
         late[45] = 0xFF
         #expect(LobbyRecord(content: late, signature: Data()) == nil)
 
-        let numbers: [UInt32] = [1, 2, 3, 5, .max - 1, .max]
+        let numbers: [UInt32] = [1, 2, 2, 3, 5, 5, .max - 1, .max, .max]
         let last: ClosedRange<UInt32> = (.max - 1)...(.max)
         let holdings = LobbyHoldings(floor: stamp, stamps: numbers.map { LobbyStamp(time: 1, run: run, number: $0) })
         #expect(holdings.ranges() == [LobbyHoldings.key(run): [1...3, 5...5, last]])

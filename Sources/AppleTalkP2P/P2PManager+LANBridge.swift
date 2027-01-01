@@ -367,10 +367,10 @@ extension P2PManager {
                 zones: [zone]
             ),
         ])
-        if let helloData = try? JSONEncoder().encode(hello) {
+        if let helloData = try? hello.encoded() {
             try? await fanout.upstream.sendControl(helloData)
         }
-        if let syncData = try? JSONEncoder().encode(routeSync) {
+        if let syncData = try? routeSync.encoded() {
             try? await fanout.upstream.sendControl(syncData)
         }
     }

@@ -5,7 +5,7 @@
 
 #if !os(WASI)
 
-import AfterTalkChat
+@testable import AfterTalkChat
 import Foundation
 import HybridCrypto
 import TestSupport
@@ -52,6 +52,18 @@ private struct Peers {
 @Suite("P2P: Lobby", .timeLimit(.minutes(2)))
 struct P2PLobbyTests {
     private let person = LobbyPerson(name: "Ada")
+
+    @Test("The list of the lines here fits into one message, whoever wrote them")
+    func longestList() throws {
+        let limits = LobbyMesh<UUID>.Limits()
+        let stamps = (0..<(limits.lines + limits.waitingLines)).map {
+            LobbyStamp(time: 1, run: LobbyRun(author: Data(repeating: 0xFF, count: 32), number: .max - UInt64($0)), number: .max)
+        }
+        let message = P2PControlMessage.lobby(.have(LobbyHoldings(floor: .zero, stamps: stamps)))
+        let data = try message.encoded()
+        #expect(data.count + SecureRecord.overhead <= WebRTCDataChannelTransport.maxMessageBytes)
+        #expect(try JSONDecoder().decode(P2PControlMessage.self, from: data) == message)
+    }
 
     @Test("Friends of friends are in one Lobby, and turning it off leaves it")
     func friendsOfFriends() async throws {
