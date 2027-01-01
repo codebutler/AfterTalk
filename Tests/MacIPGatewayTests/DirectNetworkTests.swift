@@ -149,7 +149,10 @@ private final class Harness: Sendable {
         let holder = Mutex<Harness?>(nil)
         network = DirectNetwork(
             settings: MacIPDirectSettings(range: range), openPort: { _ in await lan.isClosed ? PretendLAN() : lan },
-            findHost: { holder.withLock { $0.map { $0.place.withLock(\.self) } ?? host } }, pace: 0.1, firewallLog: log
+            findHost: {
+                guard let harness = holder.withLock({ $0 }) else { return host }
+                return harness.place.withLock { $0 }
+            }, pace: 0.1, firewallLog: log
         )
         let inUse = { @Sendable (address: IPv4Address) in
             holder.withLock { $0?.used.withLock { $0.contains(address) } ?? false }
