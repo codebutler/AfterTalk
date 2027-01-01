@@ -375,7 +375,7 @@ AFTERTALK_MCP_TOKEN="$(openssl rand -hex 32)" aft mcp --standalone --transport h
 
 `service_status` and `service_action` answer with the same fields for the desktop app's services as for those of `aft mcp` and the daemon. The app adds `gui_service_id`, `kind`, `managed_by`, and `is_running`.
 
-The HTTP endpoint answers only requests with `Authorization: Bearer <token>` (otherwise `401`), also on localhost. The desktop app keeps its token with the other passwords; copy or regenerate it in **Settings → MCP**.
+The HTTP endpoint answers only requests with `Authorization: Bearer <token>` (otherwise `401`), also on localhost. The desktop app has no HTTP endpoint: assistants reach it through `aft mcp` and are approved once in **Settings → MCP**.
 
 Claude Desktop / Cursor configuration (`claude_desktop_config.json` or `.cursor/mcp.json`):
 ```json

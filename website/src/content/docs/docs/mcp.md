@@ -20,13 +20,13 @@ AfterTalk remembers an approved assistant by the name it gives. The question is 
 
 To require the desktop app’s approval and access policies (failing instead of falling back to standalone mode when the app is closed), add `"--require-gui"` to the `args` array (for example `["mcp", "--require-gui"]`).
 
-![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](/AfterTalk/gui/light/mcp.png)
-![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](/AfterTalk/gui/dark/mcp.png)
+![MCP settings in AfterTalk showing the running server, and approved and pending AI clients](/AfterTalk/gui/light/mcp.png)
+![MCP settings in AfterTalk showing the running server, and approved and pending AI clients](/AfterTalk/gui/dark/mcp.png)
 
 *MCP settings and client approval in AfterTalk*
 
-![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP configuration](/AfterTalk/gui/light/mcp-agent-instructions.png)
-![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP configuration](/AfterTalk/gui/dark/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration for an assistant](/AfterTalk/gui/light/mcp-agent-instructions.png)
+![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration for an assistant](/AfterTalk/gui/dark/mcp-agent-instructions.png)
 
 *Agent Setup Instructions in AfterTalk*
 
@@ -133,31 +133,13 @@ Most stdio MCP clients accept the standard `mcpServers` JSON or launch command d
 aft mcp
 ```
 
-For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** in **Settings → MCP** and point your client at:
+Assistants start `aft mcp` themselves, so there is no address or password to set up. An app that can only connect to an HTTP address can use a server that you start yourself:
 
-```text
-http://127.0.0.1:8748/mcp
+```bash
+aft mcp --transport http
 ```
 
-Every HTTP request must carry the token shown in **Settings → MCP**, because other programs and user accounts on this computer can also reach the port. Click **Copy** next to **HTTP Token**, or copy a ready-made configuration from **Agent Instructions… → Other**:
-
-```json
-{
-  "mcpServers": {
-    "aftertalk": {
-      "type": "http",
-      "url": "http://127.0.0.1:8748/mcp",
-      "headers": {
-        "Authorization": "Bearer <HTTP Token>"
-      }
-    }
-  }
-}
-```
-
-Requests without the right token get `401 Unauthorized`. AfterTalk creates the token the first time you turn the endpoint on and keeps it in the Keychain on macOS or in an encrypted file on Linux. **Regenerate** replaces it, and clients that use the old one can no longer connect.
-
-`aft mcp --transport http` prints a new token at each start. To use your own, put it in an environment variable and name that variable with `--auth-token-env`.
+This server works without the desktop app and its **Clients** list. It prints its address, `http://127.0.0.1:8748/mcp`, and a token that the app must send in the header `Authorization: Bearer <token>`. The token is new at each start. To use your own, put it in an environment variable and name that variable with `--auth-token-env`.
 
 ## Available tools, profiles & resources
 

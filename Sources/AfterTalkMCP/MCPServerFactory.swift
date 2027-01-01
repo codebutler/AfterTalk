@@ -81,9 +81,8 @@ public enum MCPServerFactory {
                     await sessionIdentity.update(name: approvedName, version: clientVersion)
                 }
                 // Clients that speak MCP 2026-07-28 never send `initialize`, so the first request
-                // registers them. Over HTTP many of them share one server, which revoking a single
-                // client must not stop: there the check above refuses its next request.
-                if context.isStateless, context.httpRequest == nil {
+                // registers them.
+                if context.isStateless {
                     await sessionIdentity.registerConnection(
                         clientName: clientName,
                         version: clientVersion,
