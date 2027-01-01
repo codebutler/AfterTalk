@@ -1168,19 +1168,42 @@ def runs_by_itself(test: Dict[str, Any]) -> bool:
     )
 
 
+def _command_arguments(command: str) -> Tuple[List[str], Dict[str, str]]:
+    """The arguments of a catalog command, and the variables that it sets in front, as in `NAME=value aft`.
+
+    No shell reads the command, so `|`, `>` and `$` mean nothing in it. Only `~` at the start of an
+    argument stands for the home folder.
+    """
+    arguments = shlex.split(command)
+    variables: Dict[str, str] = {}
+    while arguments:
+        name, equals, value = arguments[0].partition("=")
+        if not equals or not name.isidentifier():
+            break
+        variables[name] = value
+        arguments.pop(0)
+    if not arguments:
+        raise ValueError("The command names no program.")
+    return [os.path.expanduser(argument) for argument in arguments], variables
+
+
 def _run_command(command: str, root: Path) -> Tuple[int, str, str]:
     """Runs a catalog command, and stops it with everything it started after the time limit."""
-    proc = subprocess.Popen(
-        command,
-        shell=True,
-        cwd=str(root),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        errors="replace",
-        start_new_session=True,
-    )
+    try:
+        arguments, variables = _command_arguments(command)
+        proc = subprocess.Popen(
+            arguments,
+            cwd=str(root),
+            env={**os.environ, **variables},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+        )
+    except (OSError, ValueError) as error:
+        return 127, "", f"Could not start the command: {error}"
     try:
         stdout, stderr = proc.communicate(timeout=COMMAND_TIME_LIMIT)
     except BaseException as error:  # Also Ctrl-C, which does not reach another process group by itself.

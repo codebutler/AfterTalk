@@ -37,7 +37,7 @@ from results_store import (  # noqa: E402
     validate_catalog,
     validate_results,
 )
-from runner import build_exec_argv, lab_run, lab_up  # noqa: E402
+from runner import _command_arguments, _run_command, build_exec_argv, lab_run, lab_up  # noqa: E402
 from vm_profiles import (  # noqa: E402
     PROFILES,
     build_disk_clone_argv,
@@ -1113,6 +1113,29 @@ class Phase3TargetsAndEmulatorsTests(unittest.TestCase):
             )
             guide = json.loads(proc.stdout)
             self.assertEqual([r["id"] for r in guide["recipes"]], ["sys608", "macosx104", "a2gs"])
+
+
+class CatalogCommandTests(unittest.TestCase):
+    def test_arguments_and_variables(self) -> None:
+        arguments, variables = _command_arguments("SHOTS=/tmp/a aft run --filter 'A|B' x=1")
+        self.assertEqual(arguments, ["aft", "run", "--filter", "A|B", "x=1"])
+        self.assertEqual(variables, {"SHOTS": "/tmp/a"})
+        self.assertEqual(_command_arguments("ls ~/x")[0], ["ls", str(Path.home() / "x")])
+
+    def test_no_shell_reads_the_command(self) -> None:
+        self.assertEqual(_run_command("echo a; echo $HOME | cat", Path("/")), (0, "a; echo $HOME | cat\n", ""))
+
+    def test_a_command_that_cannot_start_fails(self) -> None:
+        for command in ("no-such-program-here", "echo 'open", "ONLY=variable", ""):
+            returncode, _, stderr = _run_command(command, Path("/"))
+            self.assertEqual(returncode, 127, command)
+            self.assertIn("Could not start the command", stderr)
+
+    def test_every_catalog_command_can_be_read(self) -> None:
+        catalog = json.loads((Path(__file__).parents[2] / "docs/test-matrix/catalog.json").read_text())
+        for test in catalog["tests"]:
+            if test.get("command"):
+                _command_arguments(test["command"])
 
 
 if __name__ == "__main__":
