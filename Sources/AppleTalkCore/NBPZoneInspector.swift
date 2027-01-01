@@ -610,10 +610,76 @@ extension AppleTalkZoneDiscovery {
     /// The one to use of several that have the same name: names are only unique within a zone (*Inside AppleTalk*,
     /// 2nd Ed., Ch. 7), so one in this computer's own zone goes first.
     public static func nearest<Match>(
-        of matches: [Match], router: AppleTalkRouterInfo?, zone: (Match) -> String
+        of matches: [Match], router: AppleTalkRouterInfo?, ownZone: String? = nil, zone: (Match) -> String
     ) -> Match? {
-        let ownZone = AppleTalkNameCodec.normalizedBytes(router?.effectiveNBPZone(for: "*") ?? "*")
+        let ownZone = AppleTalkNameCodec.normalizedBytes(ownZone ?? router?.effectiveNBPZone(for: "*") ?? "*")
         return matches.first { AppleTalkNameCodec.normalizedBytes(zone($0)) == ownZone } ?? matches.first
+    }
+
+    /// Looks up the one host named `name`, and ends as soon as it is found.
+    ///
+    /// A host in this computer's own zone ends the search at once. One in another zone, or one whose name differs
+    /// in the case of an accented letter, is used when no better one answers within another half second, see
+    /// ``nearest(of:router:ownZone:zone:)``.
+    ///
+    /// - Parameters:
+    ///   - types: The types that the host may have.
+    ///   - zones: The zones to search without a `targetZone`; the own zone without any.
+    ///   - ownZone: The name of this computer's own zone, as ZIP gives it. A nonextended network doesn't name it
+    ///     otherwise.
+    /// - Returns: `nil` when nothing with that name answers within `timeout`.
+    public static func findHost(
+        named name: String,
+        types: [String],
+        io: any AppleTalkDatagramIO,
+        localAddress: AppleTalkAddress,
+        replySocket: UInt8,
+        router: AppleTalkRouterInfo?,
+        zones: [String] = [],
+        ownZone: String? = nil,
+        targetZone: String? = nil,
+        interface: String = "",
+        timeout: Duration
+    ) async throws -> NBPZoneEntity? {
+        // No host has a longer name (Ch. 7 p. 7-15), and the lookup would cut it off and find another one.
+        guard AppleTalkNameCodec.fitsNameField(name) else { return nil }
+
+        let ownZone = ownZone ?? router?.effectiveNBPZone(for: "*") ?? "*"
+        func isExact(_ entity: NBPZoneEntity) -> Bool { AppleTalkNameCodec.equalsCaseInsensitive(entity.object, name) }
+        func isMatch(_ entity: NBPZoneEntity) -> Bool {
+            // Appendix D, Table D-2 keeps some accented letters apart that differ only in case, such as "È" and
+            // "è". People who type a name don't expect that.
+            (isExact(entity) || entity.object.lowercased() == name.lowercased())
+                && types.contains { AppleTalkNameCodec.equalsCaseInsensitive(entity.type, $0) }
+        }
+        func isOwn(_ zone: String) -> Bool { AppleTalkNameCodec.equalsCaseInsensitive(zone, ownZone) }
+
+        let created = io is LocalAppleTalkService ? nil : AppleTalkDatagramInbox(io: io)
+        await created?.start()
+        defer { created?.stop() }
+        let found = try await nbpLookupAcrossZones(
+            io: io,
+            inbox: created,
+            localAddress: localAddress,
+            replySocket: replySocket,
+            router: router,
+            // The own zone goes first, in case there are more zones than fit in one batch.
+            zones: zones.filter(isOwn) + zones.filter { !isOwn($0) },
+            // The lookup leaves out spaces around a name, and a host compares accents by Table D-2, so such names
+            // are found among all.
+            object: trimWhitespace(name) == name && name.utf8.allSatisfy { $0 < 0x80 } ? name : "=",
+            type: types.count == 1 ? types[0] : "=",
+            targetZone: targetZone,
+            interface: interface,
+            timeout: timeout,
+            remainingTime: { entity in
+                guard isMatch(entity) else { return nil }
+                let isInBestZone = targetZone != nil || zones.count < 2 || isOwn(entity.zone)
+                return isExact(entity) && isInBestZone ? .zero : .milliseconds(500)
+            }
+        )
+        let matches = found.filter(isMatch), exact = matches.filter(isExact)
+        return nearest(of: exact.isEmpty ? matches : exact, router: router, ownZone: ownZone, zone: \.zone)
     }
 
     /// Maximum number of zones queried concurrently in a single NBP batch.
@@ -677,6 +743,8 @@ extension AppleTalkZoneDiscovery {
         )
     }
 
+    /// - Parameter remainingTime: Called with each new entity; how much longer to listen because of it, or
+    ///   `nil` to go on as before.
     internal static func nbpLookupAcrossZones(
         io: any AppleTalkDatagramIO,
         inbox: AppleTalkDatagramInbox?,
@@ -689,7 +757,8 @@ extension AppleTalkZoneDiscovery {
         targetZone: String? = nil,
         interface: String = "",
         timeout: Duration = .seconds(3),
-        retryInterval: Duration = .seconds(1)
+        retryInterval: Duration = .seconds(1),
+        remainingTime: ((NBPZoneEntity) -> Duration?)? = nil
     ) async throws -> [NBPZoneEntity] {
         let cleanObj = trimWhitespace(object).isEmpty ? "=" : trimWhitespace(object)
         let cleanType = trimWhitespace(type).isEmpty ? "=" : trimWhitespace(type)
@@ -787,6 +856,8 @@ extension AppleTalkZoneDiscovery {
 
         var seenKeys = Set<String>()
         var results: [NBPZoneEntity] = []
+        // When to stop because of what was found.
+        var stopAt: ContinuousClock.Instant?
         let batchCount = max(1, probeBatches.count)
         // Distribute total timeout evenly across batches (minimum 100ms per batch if multiple batches).
         let perBatchTimeout: Duration = batchCount == 1
@@ -794,7 +865,7 @@ extension AppleTalkZoneDiscovery {
             : max(.milliseconds(100), timeout / batchCount)
 
         for (batchIndex, batch) in probeBatches.enumerated() {
-            guard !Task.isCancelled else { break }
+            guard !Task.isCancelled, stopAt == nil else { break }
 
             var zoneByID: [UInt8: String] = [:]
             zoneByID.reserveCapacity(batch.count)
@@ -840,6 +911,10 @@ extension AppleTalkZoneDiscovery {
                     let dedupeKey = "\(entity.network).\(entity.node).\(entity.socket)|\(normObj)|\(normType)|\(normZone)"
                     if seenKeys.insert(dedupeKey).inserted {
                         results.append(entity)
+                        if let remaining = remainingTime?(entity) {
+                            let end = ContinuousClock.now + remaining
+                            stopAt = stopAt.map { min($0, end) } ?? end
+                        }
                     }
                 }
                 return true
@@ -859,7 +934,8 @@ extension AppleTalkZoneDiscovery {
             }
 
             var lastSend = ContinuousClock.now
-            let batchDeadline = lastSend + perBatchTimeout
+            let fullDeadline = lastSend + perBatchTimeout
+            var batchDeadline: ContinuousClock.Instant { stopAt.map { min($0, fullDeadline) } ?? fullDeadline }
 
             while !Task.isCancelled && ContinuousClock.now < batchDeadline {
                 if ContinuousClock.now - lastSend >= retryInterval {
@@ -891,7 +967,7 @@ extension AppleTalkZoneDiscovery {
             // from a late retransmission burst under heavy scheduler or ASan load) until matching
             // replies go quiet. Otherwise stale LkUp-Reply tuples echoing zone "*" from batch N
             // can collide with batch N+1's reused NBP IDs and be misattributed to batch N+1's zones.
-            if batchIndex + 1 < probeBatches.count {
+            if batchIndex + 1 < probeBatches.count, stopAt == nil {
                 let quietWindow: Duration = .milliseconds(100)
                 let drainCap = ContinuousClock.now + max(.seconds(2), perBatchTimeout)
                 var quietDeadline = min(drainCap, ContinuousClock.now + quietWindow)
