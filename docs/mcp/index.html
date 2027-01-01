@@ -67,6 +67,7 @@
 <li>Restart or reload your assistant. The first time it connects, select it in AfterTalk’s <strong>Clients</strong> list and click <strong>Approve</strong>.</li>
 <li>Click <strong>Activity…</strong> to audit every tool call, or select a client and click <strong>Revoke</strong> to withdraw access and end its open sessions.</li>
 </ol>
+<p>AfterTalk remembers an approved assistant by the name it gives. The question is there so that no assistant starts using your Macs without you noticing. It does not protect against other programs running under your user account.</p>
 <p>To require the desktop app’s approval and access policies (failing instead of falling back to standalone mode when the app is closed), add <code dir="auto">"--require-gui"</code> to the <code dir="auto">args</code> array (for example <code dir="auto">["mcp", "--require-gui"]</code>).</p>
 <p><img src="/AfterTalk/gui/light/mcp.png" alt="MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients">
 <img src="/AfterTalk/gui/dark/mcp.png" alt="MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients"></p>
