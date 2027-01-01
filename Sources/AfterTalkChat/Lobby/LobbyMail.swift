@@ -63,6 +63,8 @@ private struct LobbyMailContent: Codable {
 public actor LobbyMail {
     public enum Update: Sendable {
         case message(LobbyMessageToOne)
+        /// Someone began or stopped writing to the user. See ``LobbyMail/typing``.
+        case typing
         /// Someone was blocked or unblocked.
         case blocked
     }
@@ -85,18 +87,18 @@ public actor LobbyMail {
         var blocks: [Block] = []
         /// What blocked ones sent to the user alone. The Lobby still has it after the block has ended.
         var hidden: Set<LobbyStamp> = []
-        /// The public keys of the nodes that the user wrote to, and of the last ones that wrote.
+        /// The public keys of trusted peers, of the nodes that the user wrote to, and of the last ones that wrote.
         var keys: [Data: Data] = [:]
 
         /// Adds what another program saved.
-        func merging(_ other: Saved) -> Saved {
+        func merging(_ other: Saved, peers: Set<Data> = []) -> Saved {
             var all = self
             let known = Set(messages.map(\.id))
             all.messages += other.messages.filter { !known.contains($0.id) }
             for block in other.blocks { all.set(block) }
             all.hidden.formUnion(other.hidden)
             all.keys.merge(other.keys) { own, _ in own }
-            all.trim(now: Date())
+            all.trim(now: Date(), peers: peers)
             return all
         }
 
@@ -109,12 +111,24 @@ public actor LobbyMail {
         }
 
         /// Messages stay as long as the lines of the Lobby.
-        mutating func trim(now: Date) {
+        ///
+        /// - Parameter peers: The Lobby IDs of trusted peers.
+        mutating func trim(now: Date, peers: Set<Data>) {
             messages.removeAll { now.timeIntervalSince($0.date) > LobbyMail.retention }
             messages.sort { $0.id < $1.id }
-            messages.removeFirst(max(0, messages.count - 2_000))
+            // Strangers to whom the user never wrote have room of their own, so that they can't push out a
+            // conversation. In each part the one with most messages makes room first.
+            var needed = Set(messages.filter(\.isOwn).map(\.correspondent.node)).union(peers)
+            let nodes = Dictionary(messages.map { ($0.id, $0.correspondent.node) }) { first, _ in first }
+            let ids = messages.map(\.id), isWanted = { (id: LobbyStamp) in nodes[id].map(needed.contains) ?? false }
+            let excess = Set(
+                LobbyShares.excess(ids.filter(isWanted), limit: 2_000) { nodes[$0] }
+                    + LobbyShares.excess(ids.filter { !isWanted($0) }, limit: LobbyMail.maxFromStrangers) { nodes[$0] }
+            )
+            // What the user wrote last to each one stays: it tells that they are no strangers.
+            let latest = Dictionary(messages.filter(\.isOwn).map { ($0.correspondent.node, $0.id) }) { $1 }
+            messages.removeAll { excess.contains($0.id) && latest[$0.correspondent.node] != $0.id }
             // A key has a few kilobytes, and strangers can write from any number of nodes.
-            var needed = Set(messages.filter(\.isOwn).map(\.correspondent.node))
             var strangers = 0
             for message in messages.reversed() where strangers < 100 && needed.insert(message.correspondent.node).inserted {
                 strangers += 1
@@ -129,11 +143,17 @@ public actor LobbyMail {
     private let lobby: LobbyService
     private let storage: LobbyStorage?
     private var saved = Saved()
+    private var peers: Set<Data>
+    private var hasChanges = false
+    private var savingSoon: Task<Void, Never>?
     private var loading: Task<Void, Never>?
     private var listeners: [UUID: AsyncStream<Update>.Continuation] = [:]
+    /// By node, until when.
+    private var typingTimers: [Data: Task<Void, Never>] = [:]
 
-    public init(_ lobby: LobbyService, storage: LobbyStorage? = nil) {
-        (self.lobby, self.storage) = (lobby, storage)
+    /// - Parameter peers: The Lobby IDs of trusted peers, as in ``setPeers(_:)``.
+    public init(_ lobby: LobbyService, storage: LobbyStorage? = nil, peers: Set<Data> = []) {
+        (self.lobby, self.storage, self.peers) = (lobby, storage, peers)
     }
 
     /// Reads the file, once. Before the Lobby is turned on, so that nothing of a blocked one gets through.
@@ -142,26 +162,52 @@ public actor LobbyMail {
             guard let storage else { return }
             let data = try? await LobbyFiles.run { storage.load() }
             if let old = data.flatMap({ $0 }).flatMap({ try? JSONDecoder().decode(Saved.self, from: $0) }) {
-                saved = saved.merging(old)
+                saved = saved.merging(old, peers: peers)
             }
             await lobby.setBlocked(blockedNodes)
-            await lobby.remember(keys: Array(saved.keys.values))
+            await lobby.remember(saved.keys)
         }
         loading = task
         await task.value
     }
 
+    /// Saves what arrives, a little later together with what else comes. All of the file is written each time.
+    /// The Lobby still has it after a crash.
+    private func saveSoon() {
+        hasChanges = true
+        guard storage != nil, savingSoon == nil else { return }
+        savingSoon = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            await self?.saveNow()
+        }
+    }
+
+    private func saveNow() async {
+        savingSoon = nil
+        if hasChanges { await save() }
+    }
+
+    /// Saves what has not been saved yet. To be called before the program ends.
+    public func flush() async {
+        savingSoon?.cancel()
+        savingSoon = nil
+        if hasChanges { await save() }
+    }
+
     private func save() async {
         guard let storage else { return }
-        let saved = saved
+        hasChanges = false
+        let (saved, peers) = (saved, peers)
         do {
             try await LobbyFiles.run {
                 try storage.replace { old in
                     let other = old.flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
-                    return try JSONEncoder().encode(other.map(saved.merging) ?? saved)
+                    return try JSONEncoder().encode(other.map { saved.merging($0, peers: peers) } ?? saved)
                 }
             }
         } catch {
+            hasChanges = true
             logger.warning("Could not save the messages of the Lobby: \(error)")
         }
     }
@@ -170,6 +216,21 @@ public actor LobbyMail {
 
     /// How long messages are kept.
     public static let retention: TimeInterval = 7 * 86_400
+    /// How many messages are kept from people who are neither trusted peers nor got a message from the user.
+    static let maxFromStrangers = 200
+
+    /// Whose messages are kept like those of people to whom the user wrote: the Lobby IDs of trusted peers.
+    public func setPeers(_ peers: Set<Data>) { self.peers = peers }
+
+    /// Keeps the public keys of a trusted peer, so that the user can write to it although nobody there has ever
+    /// been in the Lobby.
+    public func addPeer(_ node: Data, publicKeys: Data) async {
+        peers.insert(node)
+        guard saved.keys[node] != publicKeys else { return }
+        saved.keys[node] = publicKeys
+        await lobby.remember(saved.keys)
+        saveSoon()
+    }
 
     /// By time.
     public var messages: [LobbyMessageToOne] {
@@ -206,12 +267,14 @@ public actor LobbyMail {
             node: nodeName, guest: sender.computer == nil ? nil : sender, isOwn: true, text: text, isAction: isAction
         )
         await add(message)
+        // Nobody else has what the user wrote, and it can't be read from the Lobby again.
+        await save()
         return message
     }
 
     /// Takes a message that arrived.
     public func receive(_ sealed: LobbySealed) async {
-        guard sealed.kind == .message, await admits(sealed),
+        guard sealed.kind == .message, admits(sealed),
               !saved.messages.contains(where: { $0.id == sealed.id }),
               let content = try? JSONDecoder().decode(LobbyMailContent.self, from: sealed.payload),
               let isAction = ["say": false, "do": true][content.kind],
@@ -226,15 +289,43 @@ public actor LobbyMail {
 
     private func add(_ message: LobbyMessageToOne) async {
         // Can be there already, when another call took the same one meanwhile.
+        if !message.isOwn { await setTyping(false, from: message.correspondent.node) }
         let node = message.correspondent.node, keys = await lobby.publicKeys(of: node)
         // No `await` from here until it is in the list.
         guard !saved.messages.contains(where: { $0.id == message.id }) else { return }
         if let keys { saved.keys[node] = keys }
         saved.messages.append(message)
-        saved.trim(now: Date())
+        saved.trim(now: Date(), peers: peers)
+        // Others wrote less or later.
+        guard saved.messages.contains(where: { $0.id == message.id }) else { return }
         tell(.message(message))
-        if let keys { await lobby.remember(keys: [keys]) }
-        await save()
+        await lobby.remember(saved.keys)
+        saveSoon()
+    }
+
+    // MARK: - Writing now
+
+    /// The nodes whose users are writing a message to the one here. Only linked peers tell each other, and it is
+    /// never kept.
+    public var typing: Set<Data> { Set(typingTimers.keys) }
+
+    /// Notes what a peer said about its user. It counts for a few seconds, unless the peer says it again.
+    public func setTyping(_ isTyping: Bool, from node: Data) async {
+        guard isTyping else {
+            if let timer = typingTimers.removeValue(forKey: node) {
+                timer.cancel()
+                tell(.typing)
+            }
+            return
+        }
+        guard await lobby.isOn, !isBlocked(node) else { return }
+        let old = typingTimers.updateValue(Task { [weak self] in
+            do { try await Task.sleep(for: ChatServer.typingTime) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.setTyping(false, from: node)
+        }, forKey: node)
+        old?.cancel()
+        if old == nil { tell(.typing) }
     }
 
     // MARK: - Blocking
@@ -248,12 +339,12 @@ public actor LobbyMail {
 
     /// Whether the user may see something that was sent to this computer alone. What comes from a blocked
     /// one stays hidden, also after the block has ended.
-    public func admits(_ sealed: LobbySealed) async -> Bool {
+    public func admits(_ sealed: LobbySealed) -> Bool {
         if saved.hidden.contains(sealed.id) { return false }
         guard isBlocked(sealed.author) else { return true }
         saved.hidden.insert(sealed.id)
-        saved.trim(now: Date())
-        await save()
+        saved.trim(now: Date(), peers: peers)
+        saveSoon()
         return false
     }
 
@@ -264,7 +355,10 @@ public actor LobbyMail {
             // Some of it may still be on its way here.
             saved.hidden.formUnion(await lobby.sealed.filter { $0.author == node }.map(\.id))
         }
-        saved.set(Block(node: node, name: name, isActive: isBlocked, date: Date()))
+        if isBlocked { await setTyping(false, from: node) }
+        // After the last change, also if the clock was ahead then.
+        let last = saved.blocks.first { $0.node == node }?.date.addingTimeInterval(0.001) ?? .distantPast
+        saved.set(Block(node: node, name: name, isActive: isBlocked, date: max(Date(), last)))
         await lobby.setBlocked(blockedNodes)
         tell(.blocked)
         await save()

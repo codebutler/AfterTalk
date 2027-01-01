@@ -174,7 +174,11 @@ public actor AFPBackupManager {
     }
 
     /// Removes a configured backup target (does NOT delete existing local snapshots on disk).
-    public func removeJob(id: String) async {
+    ///
+    /// - Returns: Whether there was one with that ID.
+    @discardableResult
+    public func removeJob(id: String) async -> Bool {
+        let isKnown = jobs.contains { $0.id == id }
         cancelBackup(jobID: id)
         if let removed = jobs.first(where: { $0.id == id }),
            removed.transport.savedServerKey == nil {
@@ -192,6 +196,7 @@ public actor AFPBackupManager {
             logger.error("The list of backups could not be saved: \(error.localizedDescription)")
         }
         notifyObserver()
+        return isKnown
     }
 
     // MARK: - Snapshot & Status Inspection
@@ -329,12 +334,15 @@ public actor AFPBackupManager {
         retries[jobID] = (failures: 0, notBefore: now.addingTimeInterval(cadence))
     }
 
-    /// Waits longer after each failed run, up to an hour, so a Mac that is switched off is not
-    /// called at every poll.
     private func delayRetry(jobID: String, cadence: Double, now: Date) {
         let failures = (retries[jobID]?.failures ?? 0) + 1
-        let delay = min(60 * pow(2, Double(min(failures - 1, 6))), 3_600, cadence)
-        retries[jobID] = (failures, now.addingTimeInterval(delay))
+        retries[jobID] = (failures, now.addingTimeInterval(Self.retryDelay(afterFailures: failures, cadence: cadence)))
+    }
+
+    /// The seconds to wait after a number of failed runs in a row: longer after each one, up to an hour, so a Mac
+    /// that is switched off is not called at every poll.
+    public static func retryDelay(afterFailures failures: Int, cadence: Double) -> Double {
+        min(60 * pow(2, Double(min(max(failures, 1) - 1, 6))), 3_600, cadence)
     }
 
     // MARK: - Manual / On-Demand Execution
@@ -486,9 +494,19 @@ public actor AFPBackupManager {
         return try result.get()
     }
 
+    /// Cancels the backup of `jobID` that runs now, and throws if there is none.
+    public func cancelRunningBackup(jobID: String) throws {
+        guard !cancelBackup(jobID: jobID) else { return }
+        guard let job = jobs.first(where: { $0.id == jobID }) else { throw AFPBackupError.jobNotFound(jobID) }
+        throw AFPBackupError.jobNotRunning(job.name)
+    }
+
     /// Cancels an active backup run for `jobID`, if one is running.
-    public func cancelBackup(jobID: String) {
-        guard let running = runningTasks.removeValue(forKey: jobID) else { return }
+    ///
+    /// - Returns: Whether one was running.
+    @discardableResult
+    public func cancelBackup(jobID: String) -> Bool {
+        guard let running = runningTasks.removeValue(forKey: jobID) else { return false }
         running.task.cancel()
         activeProgress.removeValue(forKey: jobID)
         // Also for a run that the user started by hand while the job was due: the next poll would start it again.
@@ -496,6 +514,7 @@ public actor AFPBackupManager {
             waitForNextTurn(jobID: jobID, cadence: cadence, now: Date())
         }
         notifyObserver()
+        return true
     }
 
     // MARK: - Helpers

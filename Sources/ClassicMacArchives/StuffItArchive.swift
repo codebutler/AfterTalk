@@ -272,8 +272,10 @@ public struct StuffItArchive: Sendable {
     ///
     /// For callers that extract one entry after another: each entry has its own limit, but thousands of them could
     /// still fill a disk. The limit is the one of ``ClassicMacUnpacker``, or 16 times the archive if that is more.
-    public func checkUnpackedSize() throws {
-        let limit = max(ClassicMacUnpackOptions.defaultOptions.maxTotalBytes, Int64(rawData.count) * 16)
+    ///
+    /// - Parameter maxTotalBytes: A limit to use instead.
+    public func checkUnpackedSize(maxTotalBytes: Int64? = nil) throws {
+        let limit = maxTotalBytes ?? max(ClassicMacUnpackOptions.defaultOptions.maxTotalBytes, Int64(rawData.count) * 16)
         guard unpackedByteCount <= limit else {
             throw ClassicMacArchiveError.archiveLimitExceeded(
                 "the files need \(unpackedByteCount) bytes, and at most \(limit) are allowed for this archive"

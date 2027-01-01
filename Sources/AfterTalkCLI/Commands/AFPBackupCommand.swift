@@ -277,6 +277,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
             print("Press Ctrl-C to stop.")
         }
 
+        var failures = 0
         while !Task.isCancelled {
             do {
                 let manifest = try await manager.runBackupNow(
@@ -285,16 +286,19 @@ struct AFPBackupCommand: AsyncParsableCommand {
                     credentials: credentials
                 )
                 printManifestSummary(manifest)
+                failures = manifest.status.countsAsSuccess ? 0 : failures + 1
             } catch is CancellationError {
                 break
             } catch {
                 Self.writeStderr("Backup run failed: \(error.localizedDescription)\n")
+                failures += 1
             }
 
+            let pause = failures == 0 ? seconds : AFPBackupManager.retryDelay(afterFailures: failures, cadence: seconds)
             if !json {
-                print("Next backup in \(AFPBackupHealthEvaluator.formatElapsedBrief(seconds)).")
+                print("\(failures == 0 ? "Next backup" : "Next try") in \(AFPBackupHealthEvaluator.formatElapsedBrief(pause)).")
             }
-            try await Task.sleep(for: .seconds(seconds))
+            try await Task.sleep(for: .seconds(pause))
         }
     }
 

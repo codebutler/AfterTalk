@@ -307,6 +307,10 @@ struct BrowserOnServerTests {
             info.finderFlags = FinderFlags(rawValue: 6 << 1)
             try await client.setFileDirParams(volumeID: volume, directoryID: 2, path: "Sub", finderInfo: info)
             let before = try #require(try await sub().finderInfo)
+            // Where the window opens is not saved: nobody has moved it.
+            window.updateWindowRect(pos: .init(20, 30), size: .init(300, 200))
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(try await sub().finderInfo?.windowRect?.left != 20)
             window.updateWindowRect(pos: .init(50, 60), size: .init(300, 200))
             for _ in 0..<1_000 where try await sub().finderInfo?.windowRect?.left != 50 {
                 try await Task.sleep(for: .milliseconds(5))
@@ -324,7 +328,8 @@ struct BrowserOnServerTests {
             try Data().write(to: setup.root.appendingPathComponent("File"))
             let window = try await setup.openWindow()
             var saved: [AFPFileInfo] = []
-            window.setTypeCreator(try #require(window.items.first), type: "TEXT", creator: "AB™D") {
+            let first = try #require(window.items.first)
+            window.setTypeCreator(first, type: "TEXT", creator: "AB™D") {
                 if let item = $0 { saved.append(item) }
             }
             try await waitUntil { saved.count == 1 }

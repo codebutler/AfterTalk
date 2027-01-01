@@ -711,6 +711,8 @@ public enum QuickLookSelectionStepper {
         guard let current, current >= 0, current < count else {
             return delta >= 0 ? 0 : (count - 1)
         }
+        // Larger steps than there are items mean nothing more, and could overflow.
+        let delta = mode == .wrap ? delta % count : max(-count, min(count, delta))
         switch mode {
         case .clamp:
             return max(0, min(count - 1, current + delta))

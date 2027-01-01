@@ -28,6 +28,7 @@ struct AfterTalkScene: Scene {
         // The services may still need a moment to stop.
         if state.isQuitting { return }
         state.followToolsTunnel()
+        state.chatRoomService.noteInput()
 
         // Render Platinum Widget Gallery if launched with --widget-gallery
         if state.showWidgetGallery {

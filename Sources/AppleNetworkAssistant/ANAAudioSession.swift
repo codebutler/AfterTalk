@@ -282,12 +282,6 @@ extension ANASession {
         }
 
         _ = try await startAudioAnnounce(config: config)
-        // Brief 40 ms settle window so Classic Mac `FUN_000045dc` (SystemTask/accRun loop) finishes
-        // opening the `SndChannel` before the first `0x0033` audio packet arrives.
-        if config.paceRealTime {
-            try await Task.sleep(for: .milliseconds(40))
-        }
-
         var encoderState = ANAAudioCodecState()
         let framesPerChunk = max(
             1,
@@ -299,9 +293,15 @@ extension ANASession {
         var bytesSent = 0
         var sampleCursor = 0
         var lastLevel: Float = 0
-        let streamStart = ContinuousClock.now
 
+        // Once the announcement has started, the Mac gets a stop (`0x32`) however this ends.
         do {
+            // Brief 40 ms settle window so Classic Mac `FUN_000045dc` (SystemTask/accRun loop) finishes
+            // opening the `SndChannel` before the first `0x0033` audio packet arrives.
+            if config.paceRealTime {
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            let streamStart = ContinuousClock.now
             while sampleCursor < resampled.count && !Task.isCancelled {
                 let end = min(resampled.count, sampleCursor + samplesPerChunk)
                 let slice = Array(resampled[sampleCursor..<end])

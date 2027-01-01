@@ -10,6 +10,7 @@
   <a href="docs/test-matrix/">Compatibility tests</a> ·
   <a href="https://github.com/codebutler/AfterTalk/releases">Releases</a> ·
   <a href="AGENTS.md">Agent Rules</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="LICENSE">License</a>
 </p>
 
@@ -219,4 +220,6 @@ See [Telemetry & Privacy](docs/REFERENCE.md#telemetry--privacy).
 
 - **Dear ImGui** (`Packages/SwiftImGui/Sources/CImGui/imgui/`) — MIT License, Copyright (c) 2014–2025 Omar Cornut.
 - **Fluent emoji** (`Emoji.pictures`, the small pictures of emoji) — MIT License, Copyright (c) Microsoft Corporation, and their names from **gemoji** — MIT License, Copyright (c) 2019 GitHub, Inc. and (c) 2014 Titus Wormer. Full text in [`classic/NOTICES.txt`](classic/NOTICES.txt).
+- **libdatachannel** and **libjuice** — Mozilla Public License 2.0, **usrsctp** — BSD 3-Clause, and **plog** — MIT License. Full texts in [`Packages/CLibDataChannel/LICENSES/`](Packages/CLibDataChannel/LICENSES/).
+- **Web demo only:** **BusyBox** — [GNU General Public License 2](scripts/wasm/demo/vendor/busybox/LICENSE), **Ghostty terminal** — [MIT License](scripts/wasm/demo/vendor/ghostty/LICENSE), and the **noble** cryptography libraries — [MIT License](scripts/wasm/crypto/LICENSE.noble).
 - **Swift Package dependencies** (`Package.swift`) — `swift-argument-parser`, `swift-log`, `swift-nio`, `swift-nio-ssl`, `swift-crypto`, `SwiftSoup`, `swift-sdk`, `swift-binary-parsing`, `linenoise-swift`, and `Sparkle` (macOS DMG builds only) are governed by their respective licenses.

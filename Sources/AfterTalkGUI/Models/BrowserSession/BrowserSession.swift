@@ -173,6 +173,14 @@ final class BrowserSession: Identifiable {
     /// Screen-space center positions of each icon cell (set during icon view render)
     var iconCenters: [ImVec2] = []
 
+    /// The part of the window that shows icons, in screen coordinates (set during icon view render).
+    var iconAreaRect: (minX: Float, minY: Float, maxX: Float, maxY: Float)?
+
+    func isInIconArea(_ point: ImVec2) -> Bool {
+        guard let area = iconAreaRect else { return false }
+        return point.x >= area.minX && point.x < area.maxX && point.y >= area.minY && point.y < area.maxY
+    }
+
     /// Icon drag state
     var draggingIndex: Int = -1
     var dragOffset: ImVec2 = ImVec2(0, 0)
@@ -188,6 +196,18 @@ final class BrowserSession: Identifiable {
     var listDragCandidateNodeID: UInt32? = nil
     var listDragStartGlobalPos: ImVec2 = ImVec2(0, 0)
     var isDraggingFromListView: Bool = false
+
+    /// Forgets a drag from this window, without dropping anything.
+    func cancelDrag() {
+        draggingIndex = -1
+        dragHoverFolderIndex = -1
+        mouseDownIndex = -1
+        iconPositionOverrides.removeAll()
+        listDragCandidateNodeID = nil
+        isDraggingFromListView = false
+        marqueeActive = false
+        marqueeMouseDown = false
+    }
 
     /// Marquee (rubber band) selection state
     var marqueeActive: Bool = false
@@ -741,7 +761,10 @@ final class BrowserSession: Identifiable {
            last.bottom == newRect.bottom && last.right == newRect.right {
             return
         }
+        let isOpening = lastWindowRect == nil
         lastWindowRect = newRect
+        // The folder keeps its position until the user moves or resizes the window.
+        guard !isOpening else { return }
 
         directoryFinderInfo?.windowRect = newRect
         // Moving a window must not write to a volume opened read-only.
@@ -783,6 +806,8 @@ final class BrowserSession: Identifiable {
     private(set) var dialogNumber = 0
     private var finishedDialogNumber: Int?
     var deleteTask: Task<Void, Never>?
+    /// The last change to a single item. See ``afterEarlierItemChanges(_:)``.
+    var lastItemChange: Task<Void, Never>?
 
     /// The change that was started in the open dialog is done, so the dialog closes.
     var isDialogFinished: Binding<Bool> {

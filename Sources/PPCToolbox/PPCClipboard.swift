@@ -91,7 +91,8 @@ public enum PPCClipboardCodec {
         if let text = content.text {
             // Convert LF/CRLF -> Classic Mac CR before AEDescCodec encodes MacRoman ('TEXT').
             let crText = MacClipboardCodec.normalizeLineEndingsToCR(text)
-            return .text(crText)
+            // Text copied from elsewhere arrives with "?" for what the Mac can't show, rather than not at all.
+            return .text(MacRomanCodec.decode(MacRomanCodec.encodeWithReplacement(crText)) ?? crText)
         }
         if let png = content.pngImage {
             let pict = try MacClipboardCodec.hostPNGToClassicPICT(png)

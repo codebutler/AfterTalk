@@ -171,6 +171,35 @@ struct UnfinishedWorkTests {
         }
     }
 
+    @Test("A folder chosen in the Setup Assistant takes the place of the shared one")
+    func wizardReplacesFolder() async throws {
+        let first = try makeFolder(), second = try makeFolder()
+        defer { for folder in [first, second] { try? FileManager.default.removeItem(at: folder) } }
+        try await keepingSettings {
+            let app = AppState()
+            app.hasCompletedSetupWizard = true
+            app.fileSharingService.volumes = [
+                SharedVolumeConfig(name: "Mine", path: first.path), SharedVolumeConfig(name: "Other", path: "/tmp"),
+            ]
+            let sharing = app.fileSharingService
+            sharing.replaceVolume(sharing.volumes[0].id, withFolderAt: second.path, name: "Mine")
+            #expect(sharing.volumes.map(\.path) == [second.path, "/tmp"])
+            sharing.replaceVolume(sharing.volumes[0].id, withFolderAt: "/tmp", name: "Any")
+            #expect(sharing.volumes.map(\.name) == ["Other"])
+        }
+    }
+
+    @Test("A home folder written as ~ works for print jobs")
+    func printFolderInHome() async throws {
+        try await keepingSettings {
+            let service = PrintSharingService()
+            service.outputDirectory = " ~/Prints "
+            #expect(service.outputDirectoryURL?.path == NSHomeDirectory() + "/Prints")
+            service.outputDirectory = " "
+            #expect(service.outputDirectoryURL == nil)
+        }
+    }
+
     // MARK: - Claude's tools
 
     @Test("A service that Claude starts with its own settings leaves the app's settings alone")

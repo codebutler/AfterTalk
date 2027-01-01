@@ -583,7 +583,7 @@ public actor AFPClient {
     /// - **`2-Way Randnum exchange`**: **NEVER sent on wire** (ASIP rejects with `-5002`); automatically falls back to `"Randnum Exchange"` with unshifted DES keys.
     /// - **`Cleartxt Passwrd`**: 1-round-trip `0x24` (`oldPwd[8] || newPwd[8]`).
     ///
-    /// Without an explicit `uam`, cleartext is used only if the last login allowed it; otherwise this
+    /// `uam` is one of AFP's names, or a short one that ``AFPLoginMethod/init(name:)`` knows. Without it, cleartext is used only if the last login allowed it; otherwise this
     /// throws `AFPError.cleartextPasswordRequired`.
     ///
     /// Calling this after a forced password-change login (`-5041`/`-5042`/`-5045`) upgrades the
@@ -600,7 +600,8 @@ public actor AFPClient {
 
         // Resolve UAM: explicit caller choice (falling back 2-Way -> Randnum) or automatic preference order
         let selectedUAM: String
-        if let requested = uam {
+        if let uam {
+            let requested = AFPLoginMethod(name: uam)?.uamName ?? uam
             if MacRomanFastRelString.equal(requested, "2-Way Randnum exchange") {
                 // Classic Mac OS clients MUST fall back to "Randnum Exchange" (PACK -4096 @ 0x403f)
                 selectedUAM = getMatchingUAM("Randnum Exchange") ?? "Randnum Exchange"

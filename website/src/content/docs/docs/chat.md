@@ -30,6 +30,10 @@ To add an emoji, click the smiley next to the text field. Pick one from the grou
 
 *Picking an emoji*
 
+To get someone’s attention, type `@` and their name, such as `@Grace`, or right-click them in the list and choose **Mention in Message**. They see their name in bold and are alerted if they’re doing something else.
+
+While someone is typing, you see it below the messages. Anyone who hasn’t touched their mouse or keyboard for five minutes is marked “idle” in the list. Neither is saved, and people who use GlobalTalk Chat don’t take part in either.
+
 The **Chat Activity** window lists everyone in the room, along with their Mac and its system version.
 
 ## Join a room from AfterTalk
@@ -50,7 +54,7 @@ Open the [Chooser](/AfterTalk/docs/chooser/) and select **Chat** to see the room
 3. Open it. The rooms on your network show up in a few seconds.
 4. Select a room, enter your name and click **Join**.
 
-The list on the right shows who’s in the room and which Mac they’re using. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat.
+The list on the right shows who’s in the room and which Mac they’re using. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat. The list also shows who is typing and who is idle, and you can mention people with `@` here too.
 
 Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. Only GlobalTalk Chat shows the name of an emoji instead of its picture.
 
@@ -127,6 +131,8 @@ To share files and printers with someone, select their computer, click **Ask to 
 
 Double-click someone in the list, or select them and click **Message…**. Only that person can read what you write, and they don’t have to be your peer. Others can tell that you wrote to someone, but not to whom. If their computer is off, the message waits for up to seven days.
 
+While you write to one of your peers, they can see that you’re typing, as long as your computers are connected directly. Nobody sees when you type in the Lobby itself.
+
 People you have written with stay in the list for seven days, marked “away” when they aren’t in the Lobby. Double-click them to read the conversation again or write more.
 
 ![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/light/chat-message.png)
@@ -136,7 +142,7 @@ People you have written with stay in the list for seven days, marked “away” 
 
 You can only write to people who use AfterTalk. Those on vintage Macs see just the room.
 
-To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and link requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
+To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. People who wrote in the Lobby stay in the list for a day after they leave, so you can still block them. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and link requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
 
 ### Vintage Macs in the Lobby
 
@@ -162,6 +168,6 @@ Add `--no-lobby-messages-from-anyone` to let only your peers, and people you wro
 
 ### Turn off the Lobby
 
-No central server runs the Lobby. Every linked computer stores the most recent messages (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
+No central server runs the Lobby. Every linked computer stores the messages of the last week (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
 
 The Lobby isn’t available in the browser yet.

@@ -10,6 +10,7 @@
 
 enum {
     kSleep = 6,                  // Ticks between two turns of the event loop
+    kIdleTicks = 5 * 60 * kTicksPerSecond,
     kExtraStack = 8 * 1024,      // A small Mac gives a program only 8 KB
     kWaitNextEventTrap = 0xA860, kIconDispatchTrap = 0xABC9,
 };
@@ -227,6 +228,30 @@ static pascal OSErr Quit(const AppleEvent *event, AppleEvent *reply, long refere
     return noErr;
 }
 
+// MARK: - Whether somebody is there
+
+static long gLastInput;
+
+// Looks at the mouse and the keys themselves, as events for other programs don't come here.
+static void NoteInput(void) {
+    static Point last;
+    static unsigned char lastKeys[16];
+    // The system's own copy of the place of the pointer (`Mouse`, among the global variables in Inside
+    // Macintosh, Volume III). `GetMouse` needs a window.
+    Point mouse = LMGetMouseLocation2();
+    unsigned char keys[16];
+    Boolean isNew = Button();
+    short i;
+    GetKeys(keys);
+    if (mouse.h != last.h || mouse.v != last.v) isNew = true;
+    for (i = 0; i < (short)sizeof keys; i++) if (keys[i] != lastKeys[i]) isNew = true;
+    last = mouse;
+    BlockMove((Ptr)keys, (Ptr)lastKeys, sizeof keys);
+    if (isNew) gLastInput = Ticks();
+}
+
+Boolean IsUnattended(void) { return Ticks() - gLastInput >= kIdleTicks; }
+
 // MARK: - Starting and quitting
 
 static Boolean HasTrap(short trap) {
@@ -313,10 +338,12 @@ void RunWhileWaiting(void) {
 int main(void) {
     EventRecord event;
     if (!StartUp()) return 0;
+    gLastInput = Ticks();
     ShowRoomList();
     while (!gQuit) {
         WindowPtr front = FrontWindow();
         Boolean got;
+        NoteInput();
         if (gHasWaitNextEvent) {
             got = WaitNextEvent(everyEvent, &event, kSleep, NULL);
         } else {

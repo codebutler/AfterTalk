@@ -63,16 +63,29 @@ public struct SerialPortDevice: Identifiable, Equatable, Hashable, Codable, Send
 public struct SerialPortConfiguration: Equatable, Hashable, Sendable {
     public let baudRate: UInt32
     public let hardwareFlowControl: Bool
+    /// How long the device may take no data at all before a write fails and the port is closed. `nil` waits forever.
+    public let writeStallLimit: Duration?
 
-    public init(baudRate: UInt32 = TashTalkConstants.defaultBaudRate, hardwareFlowControl: Bool = true) {
+    public init(
+        baudRate: UInt32 = TashTalkConstants.defaultBaudRate,
+        hardwareFlowControl: Bool = true,
+        writeStallLimit: Duration? = nil
+    ) {
         self.baudRate = baudRate
         self.hardwareFlowControl = hardwareFlowControl
+        self.writeStallLimit = writeStallLimit
     }
 
     /// Standard TashTalk configuration: 1,000,000 baud, 8N1, RTS/CTS hardware flow control.
+    ///
+    /// The adapter holds CTS off while its 128-byte queue is half full (`protocol.md`, "Flow Control"), which
+    /// lasts as long as the frames before take on the cable. The longest one, of 603 bytes, takes about 21 ms at
+    /// 230.4 kbit/s (*Inside AppleTalk, 2nd Ed.*, Ch. 1). An adapter that takes nothing for two seconds hangs or
+    /// is no TashTalk.
     public static let tashTalk = SerialPortConfiguration(
         baudRate: TashTalkConstants.defaultBaudRate,
-        hardwareFlowControl: true
+        hardwareFlowControl: true,
+        writeStallLimit: .seconds(2)
     )
 
     /// Standard async serial configuration for ARAP (AppleTalk Remote Access Protocol)
@@ -594,6 +607,9 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     /// Write the full payload to the non-blocking serial descriptor, using `poll(POLLOUT)`
     /// to yield cleanly whenever the TashTalk PIC deasserts hardware CTS backpressure
     /// (`lampmerchant/tashtalk/documentation/protocol.md`, "Flow Control").
+    ///
+    /// A device that takes nothing for ``SerialPortConfiguration/writeStallLimit`` counts as lost: the port is
+    /// closed as if it had been unplugged, so that the writes waiting behind this one fail too.
     private func writeAllBlockingWithPoll(_ data: Data) throws {
         let currentFD: Int32 = lock.withLock { fd }
         guard currentFD >= 0 else { throw SerialPortError.notOpen }
@@ -602,6 +618,8 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
             guard let base = rawBuf.baseAddress else { return }
             var offset = 0
             let total = rawBuf.count
+            // Counted in waits, not read from a clock, which also runs while the computer sleeps.
+            var stalled = Duration.zero
             while offset < total {
                 #if canImport(Darwin)
                 let written = unsafe Darwin.write(currentFD, base.advanced(by: offset), total - offset)
@@ -611,6 +629,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
 
                 if written > 0 {
                     offset += written
+                    stalled = .zero
                     continue
                 }
                 // Treat `written == 0` like `EAGAIN` (do NOT read stale `errno`).
@@ -635,6 +654,14 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
                     // Verify port wasn't closed while waiting
                     let stillOpen: Bool = lock.withLock { fd >= 0 }
                     guard stillOpen else { throw SerialPortError.notOpen }
+                    if pr == 0 { stalled += .milliseconds(200) }
+                    if let limit = configuration.writeStallLimit, stalled >= limit {
+                        // Otherwise `close(2)` waits for the driver to send what the device does not take
+                        // (`closing_wait` in Linux's setserial(8), 30 seconds).
+                        _ = tcflush(currentFD, TCOFLUSH)
+                        closeSync()
+                        throw SerialPortError.writeFailed(errno: ETIMEDOUT, message: "The device stopped taking data")
+                    }
                     continue
                 }
                 throw SerialPortError.writeFailed(errno: err, message: errnoString(err))

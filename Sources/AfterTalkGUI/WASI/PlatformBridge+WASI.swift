@@ -534,9 +534,11 @@ extension PlatformBridge {
         WASIAssetRegistry.isBrowserFocused
     }
 
-    static func postBackgroundNotification(title: String, body: String) {
-        _ = (title, body)
+    static func postBackgroundNotification(title: String, body: String, alsoInFront: Bool = false) {
+        _ = (title, body, alsoInFront)
     }
+
+    static var secondsSinceInput: TimeInterval? { nil }
 
     static func applyNativeAppearance(_ mode: AppearanceMode) {
         _ = mode

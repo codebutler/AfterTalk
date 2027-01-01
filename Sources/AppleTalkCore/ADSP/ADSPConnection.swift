@@ -764,19 +764,23 @@ public actor ADSPConnection {
         await executeActions(actions, now: now)
         rescheduleTimer(now: now)
 
-        // Wait for graceful drain to finish or hit `closeDrainDeadline`.
+        // Wait for graceful drain to finish or hit `closeDrainDeadline`. Callers also close in a task that was
+        // cancelled, where a sleep returns at once, so the wait has a task of its own.
         if stateMachine.state == .closing {
             let drainEnd = closeDrainDeadline ?? now.advanced(by: configuration.closeDrainTimeout)
-            while stateMachine.state == .closing {
-                let remaining = drainEnd - ContinuousClock.now
-                if remaining <= .zero {
-                    let forceActions = stateMachine.forceClose(error: nil)
-                    await executeActions(forceActions, now: .now)
-                    break
-                }
-                let step = min(remaining, .milliseconds(25))
-                try? await Task.sleep(for: step)
+            await Task { await waitForDrain(until: drainEnd) }.value
+        }
+    }
+
+    private func waitForDrain(until drainEnd: ContinuousClock.Instant) async {
+        while stateMachine.state == .closing {
+            let remaining = drainEnd - ContinuousClock.now
+            if remaining <= .zero {
+                let forceActions = stateMachine.forceClose(error: nil)
+                await executeActions(forceActions, now: .now)
+                break
             }
+            try? await Task.sleep(for: min(remaining, .milliseconds(25)))
         }
     }
 

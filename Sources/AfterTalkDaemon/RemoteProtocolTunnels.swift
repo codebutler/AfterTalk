@@ -1075,10 +1075,9 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         let remoteAddr: SocketAddress
         do {
             port = try Self.port(request, default: 3283)
-            // Name resolution blocks (getaddrinfo), so it must not run on Swift's own threads.
-            remoteAddr = try await ChunkedFileTransfer.runBlocking {
-                try SocketAddress.makeAddressResolvingHost(host, port: Int(port))
-            }
+            // Network Assistant uses IPv4 only, and the socket below is for IPv4.
+            let address = try await ANAUDPSocket.resolveIPv4Async(host)
+            remoteAddr = try SocketAddress(ipAddress: ANANetAddress.formatIPv4(address), port: Int(port))
         } catch {
             return BinaryTunnelOpenAck(ok: false, error: "Failed to resolve ANA host '\(host)': \(error.localizedDescription)")
         }

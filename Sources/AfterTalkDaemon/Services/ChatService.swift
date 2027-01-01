@@ -86,8 +86,13 @@ public enum ChatRoomActions {
             switch name {
             case "list_messages" where params["private"]?.boolValue == true:
                 let limit = try DaemonServiceConfigParser.integer(params["limit"], "limit", default: 100, in: 1...500)
-                let messages = await manager.lobbyMail.messages.filter { message in
-                    message.guest == nil && (computer == nil || [message.node, message.correspondent.node.p2pHexString].contains(computer))
+                var id: Data?
+                if let computer {
+                    id = try await manager.lobbyID(ofMessagesFrom: computer)
+                    if id == nil { return ["messages": .array([])] }
+                }
+                let messages = await manager.lobbyMail.messages.filter { [id] message in
+                    message.guest == nil && (id == nil || message.correspondent.node == id)
                 }
                 return ["messages": .array(messages.suffix(limit).map(DaemonServiceSnapshots.encodeLobbyMessage))]
             case "send_message" where computer != nil:
@@ -98,7 +103,10 @@ public enum ChatRoomActions {
                     throw DaemonError.invalidArgument("'nickname' is required to write to one person.")
                 }
                 let message = try await manager.sendLobbyMessage(text, toNodeNamed: computer ?? "", as: visitor)
-                return ["sent": .bool(true), "to": .string(message.name), "computer": .string(message.node)]
+                return [
+                    "sent": .bool(true), "to": .string(message.name), "computer": .string(message.node),
+                    "is_trusted_peer": .bool(await manager.isLobbyPeer(message.correspondent.node)),
+                ]
             case "request_link", "block", "unblock":
                 guard let computer else { throw DaemonError.invalidArgument("'computer' is required for \(name).") }
                 if name == "request_link" {

@@ -80,7 +80,7 @@ final class BackupService: ManagedService {
             return answer(["job": DaemonValue.fromEncodable(saved), "ok": true])
         case "remove_job":
             let jobID = try requiredJobID()
-            await manager.removeJob(id: jobID)
+            guard await manager.removeJob(id: jobID) else { throw AFPBackupError.jobNotFound(jobID) }
             return answer(["job_id": .string(jobID), "removed": true, "ok": true])
         case "run_now":
             let jobID = try requiredJobID()
@@ -99,7 +99,7 @@ final class BackupService: ManagedService {
             ])
         case "cancel":
             let jobID = try requiredJobID()
-            await manager.cancelBackup(jobID: jobID)
+            try await manager.cancelRunningBackup(jobID: jobID)
             return answer(["job_id": .string(jobID), "cancelled": true, "ok": true])
         case "list_snapshots":
             if let jobID {

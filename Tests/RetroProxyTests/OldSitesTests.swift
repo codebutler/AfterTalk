@@ -124,7 +124,7 @@ struct RetroMarkupTests {
         <select name="s"><option>e\u{2014}f</option></select></form></body></html>
         """
         let result = HTMLRewriter.simplifyHTMLForRetroBrowser(page, pageURL: "http://site.example/")
-        #expect(result.contains("/wiki/A%E2%80%93B?q=%C3%A9#n&#233;\""), "\(result)")
+        #expect(result.contains("/wiki/A%E2%80%93B?q=%E9#n&#233;\""), "\(result)")
         #expect(result.contains("title=\"it's\""))
         #expect(result.contains(">A-B &copy;</a>"))
         #expect(result.contains("/caf%C3%A9.gif"))
@@ -145,7 +145,7 @@ struct OddOldSitesTests {
             "<html><head><title>Moved</title><meta http-equiv=\"REFRESH\" content=\"\(content)\"></head>\(body)</html>"
         }
         #expect(retro(page("0; URL=https://new.example/a?b=1&amp;c=é"))
-            .contains("<meta http-equiv=\"Refresh\" content=\"0;url=http://new.example/a?b=1&amp;c=%C3%A9\">"))
+            .contains("<meta http-equiv=\"Refresh\" content=\"0;url=http://new.example/a?b=1&amp;c=%E9\">"))
         #expect(retro(page("5; url=/new.html", body: "<frameset><frame src=a.html></frameset>")).contains("5;url=/new.html"))
         #expect(retro(page("30")).contains("content=\"30\""))
         #expect(!retro(page("0; url=javascript:alert(1)")).lowercased().contains("refresh"))

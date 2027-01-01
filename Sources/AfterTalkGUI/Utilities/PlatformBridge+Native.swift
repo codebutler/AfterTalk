@@ -708,9 +708,25 @@ extension PlatformBridge {
         #endif
     }
 
-    static func postBackgroundNotification(title: String, body: String) {
-        guard !HeadlessCaptureConfig.isCaptureOrCheckActive(), !isAppActive else { return }
+    /// How long ago the user last touched the mouse or the keyboard, in any program. `nil` where only the input
+    /// for this one is known.
+    static var secondsSinceInput: TimeInterval? {
         #if os(macOS)
+        // `kCGAnyInputEventType`, which Swift has no name for.
+        CGEventType(rawValue: .max).map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }
+        #else
+        nil
+        #endif
+    }
+
+    /// Notifies the user while they use another program.
+    ///
+    /// - Parameter alsoInFront: Whether to do it in this program too. macOS shows no notification then, so it
+    ///   only plays the alert sound.
+    static func postBackgroundNotification(title: String, body: String, alsoInFront: Bool = false) {
+        guard !HeadlessCaptureConfig.isCaptureOrCheckActive(), alsoInFront || !isAppActive else { return }
+        #if os(macOS)
+        if isAppActive { return NSSound.beep() }
         NSApp?.requestUserAttention(.informationalRequest)
 
         guard Bundle.main.bundleIdentifier != nil else { return }

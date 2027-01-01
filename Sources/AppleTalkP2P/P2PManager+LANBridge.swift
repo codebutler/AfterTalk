@@ -394,8 +394,10 @@ extension P2PManager {
         shareNameForVolumeID: @escaping @Sendable (UInt16) -> (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)?
     ) -> @Sendable (UInt16, AFPSessionOrigin, String?, Bool) -> AFPShareAccessLevel? {
         let store = trustStore
+        let table = peerOriginTable
         return { volumeID, origin, _, _ in
             guard origin != .localLAN else { return nil }
+            if case .p2pPublicGuest = origin, !table.acceptsGuests { return .hidden }
             guard let info = shareNameForVolumeID(volumeID) else { return .hidden }
             return store.effectiveShareAccess(
                 origin: origin,

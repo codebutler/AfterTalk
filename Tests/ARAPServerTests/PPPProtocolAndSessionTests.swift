@@ -8,6 +8,7 @@
 // end-to-end PPP -> `MacIPGateway.UserspaceNATEngine` ICMP & TCP loopback.
 
 import Foundation
+import Synchronization
 import Testing
 @testable import ARAPServer
 import AppleTalkCore
@@ -336,7 +337,11 @@ struct PPPProtocolAndSessionTests {
             modemMode: .directRawMNP4,
             restartTimerMilliseconds: 30_000
         )
-        let session = PPPSession(id: "sess-pap", stream: serverEnd, configuration: cfg, networkBridge: bridge)
+        let published = Mutex<[ARAPClientSnapshot]>([])
+        let session = PPPSession(
+            id: "sess-pap", stream: serverEnd, configuration: cfg, networkBridge: bridge,
+            onUpdate: { snapshot in published.withLock { $0.append(snapshot) } }
+        )
         let peer = TestPPPClientPeer(endpoint: clientEnd)
 
         try await peer.open()
@@ -490,6 +495,21 @@ struct PPPProtocolAndSessionTests {
         #expect(snap.authMethod == "PAP")
         #expect(snap.assignedIPv4 == IPv4Address(192, 168, 200, 10))
         #expect(snap.addressDisplay == "192.168.200.10")
+
+        // The traffic is published, but not for each packet.
+        let before = published.withLock { $0.count }
+        for _ in 0..<50 { try await peer.sendFrame(protocolID: PPPProtocol.ipv4, information: Data(count: 20)) }
+        await bridge.injectOutbound(Data(count: 30), toSessionID: "sess-pap")
+        #expect(await peer.nextFrame()?.protocolID == PPPProtocol.ipv4)
+        var last = published.withLock { $0.last }
+        let end = ContinuousClock.now + .seconds(30)
+        while last?.rxPackets != 50 || last?.txPackets != 1, ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(20))
+            last = published.withLock { $0.last }
+        }
+        #expect(last?.rxPackets == 50 && last?.rxBytes == 1000)
+        #expect(last?.txPackets == 1 && last?.txBytes == 30)
+        #expect(published.withLock { $0.count } - before < 25)
 
         // 5. Terminate-Request -> Terminate-Ack & lease released.
         try await peer.sendFrame(

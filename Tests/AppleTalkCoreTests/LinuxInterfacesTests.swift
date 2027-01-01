@@ -36,5 +36,16 @@ struct LinuxInterfacesTests {
         #expect(LinuxPlatformServices.activeEthernetInterfaces(in: folder.path)
             == ["br-lan", "br0", "eth0", "macs", "tap0", "vethmac", "wlan0"])
     }
+
+    @Test("The default interface is never a VPN's tunnel", arguments: [
+        ("eth1", ["eth0", "eth1"], "eth1"), ("wg0", ["eth0"], "eth0"), ("wg0", [], nil), (nil, ["eth0"], "eth0"),
+        // One that is not in the list, but has Ethernet frames
+        ("vlan1", ["eth0"], "vlan1"),
+    ] as [(String?, [String], String?)])
+    func defaultInterface(route: String?, active: [String], expected: String?) {
+        #expect(PlatformFactory.defaultEthernetInterface(
+            defaultRoute: route, active: active, hasHardwareAddress: { $0 != "wg0" }
+        ) == expected)
+    }
 }
 #endif

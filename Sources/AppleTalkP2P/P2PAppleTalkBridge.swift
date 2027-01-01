@@ -44,6 +44,8 @@ public enum P2PControlMessage: Codable, Equatable, Sendable {
     case lobby(LobbyMessage)
     /// The keys that the sender uses in the Lobby, with a signature that they are its own (section 11.1).
     case lobbyID(keys: Data, signature: Data)
+    /// Whether the user of the sender is writing a message to the one of the recipient (section 11.8).
+    case lobbyTyping(Bool)
 
     /// The JSON for the channel. `/` stays as it is: a backslash before each one in Base64 can make a message too long.
     func encoded() throws -> Data {
@@ -532,7 +534,7 @@ public actor P2PRouterPort: RouterPort {
             remoteRoutes = P2PNetworkOwnership.usableAdvertisements(updated)
             await applyRemoteRoutes(remoteRoutes)
 
-        case .serviceCapabilities, .keepalive, .lobby, .lobbyID:
+        case .serviceCapabilities, .keepalive, .lobby, .lobbyID, .lobbyTyping:
             break
 
         case .goodbye:
@@ -865,7 +867,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
                 removedStarts.contains(adv.networkStart) || added.contains { $0.networkStart == adv.networkStart }
             }
             peer.adverts.append(contentsOf: added)
-        case .hello, .serviceCapabilities, .keepalive, .goodbye, .lobby, .lobbyID:
+        case .hello, .serviceCapabilities, .keepalive, .goodbye, .lobby, .lobbyID, .lobbyTyping:
             // The virtual network in `hello` is a claim; the real one follows from the peer's
             // public key and is already mapped.
             return
@@ -1331,7 +1333,7 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
     private func broadcastControl(_ data: Data) async {
         let message = try? JSONDecoder().decode(P2PControlMessage.self, from: data)
         switch message {
-        case .lobby, .lobbyID:
+        case .lobby, .lobbyID, .lobbyTyping:
             // Waiting here leaves later messages with the link, which limits how many it keeps.
             guard let message else { return }
             let handler = lock.withLock {

@@ -7,11 +7,15 @@ import Utilities
 
 /// The lines of a chat room as text with styles: the time in gray, the names bold, and what people do or
 /// who comes and goes in italics. A note from the program can follow the last line. Names such as `:tada:` in messages, which
-/// rooms of GlobalTalk Chat send, are shown as the emoji, and emoji without a picture as their name.
+/// rooms of GlobalTalk Chat send, are shown as the emoji, and emoji without a picture as their name. Where a message calls
+/// the user by name, that is bold.
 struct ChatTranscript: Equatable {
     let text: DecodedMacStyledText
 
-    init(_ lines: [ChatLine], note: String = "", timeZone: TimeZone = .current) {
+    /// - Parameters:
+    ///   - nickname: The one of the user.
+    ///   - computer: The name of this computer in the Lobby.
+    init(_ lines: [ChatLine], note: String = "", nickname: String = "", computer: String? = nil, timeZone: TimeZone = .current) {
         var runs: [MacStyledTextRun] = []
         let calendar = { var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone; return calendar }()
         for (index, line) in lines.enumerated() {
@@ -21,12 +25,24 @@ struct ChatTranscript: Equatable {
             switch line.event {
             case .message:
                 runs.append(Self.run("\(line.nickname): ", face: .bold))
-                runs.append(Self.run(EmojiPictures.message(line.text)))
+                runs += words(of: line, face: [])
             case .action:
-                runs.append(Self.run("\(line.nickname) \(EmojiPictures.message(line.text))", face: .italic))
+                runs.append(Self.run("\(line.nickname) ", face: .italic))
+                runs += words(of: line, face: .italic)
             case .presence:
                 runs.append(Self.run(line.summary, color: Self.gray))
             }
+        }
+        func words(of line: ChatLine, face: MacTextFace) -> [MacStyledTextRun] {
+            let text = line.text
+            var runs: [MacStyledTextRun] = [], start = text.startIndex
+            for name in line.nickname == nickname ? [] : ChatMention.ranges(of: nickname, at: computer, in: text) {
+                if start < name.lowerBound { runs.append(Self.run(EmojiPictures.message(String(text[start..<name.lowerBound])), face: face)) }
+                runs.append(Self.run(String(text[name]), face: face.union(.bold)))
+                start = name.upperBound
+            }
+            if start < text.endIndex { runs.append(Self.run(EmojiPictures.message(String(text[start...])), face: face)) }
+            return runs
         }
         if !note.isEmpty { runs.append(Self.run((lines.isEmpty ? "" : "\n") + note, color: Self.gray)) }
         text = DecodedMacStyledText(runs: runs, styleRecords: runs.map(\.style), plainText: runs.map(\.text).joined())

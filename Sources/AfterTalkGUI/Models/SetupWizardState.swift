@@ -139,6 +139,8 @@ final class SetupWizardState {
     /// Setup was finished before, so the draft holds today's settings and finishing keeps every setting
     /// that the assistant does not ask about.
     private(set) var isRerun = false
+    /// The shared volume that the Shared Folder field shows.
+    private var shownVolumeID: UUID?
 
     /// Fills the draft: with recommended defaults the first time (preserving user-specific paths if already
     /// configured), with the current settings once setup was completed.
@@ -171,6 +173,7 @@ final class SetupWizardState {
         )
 
         // Preserve any existing shared volume if the user already configured one before re-running the wizard
+        shownVolumeID = appState.fileSharingService.volumes.first?.id
         if let firstVol = appState.fileSharingService.volumes.first {
             nextDraft.sharedFolderPath = firstVol.path
             nextDraft.sharedVolumeName = firstVol.name
@@ -446,7 +449,9 @@ final class SetupWizardState {
         }
 
         let trimmedSharePath = draft.sharedFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isNewShare = !sharing.volumes.contains { $0.path == trimmedSharePath }
+        let shownVolume = sharing.volumes.first { $0.id == shownVolumeID }
+        let isNewShare = trimmedSharePath != shownVolume?.path
+            && (shownVolume != nil || !sharing.volumes.contains { $0.path == trimmedSharePath })
         // With file sharing off, going through the assistant again adds no folder to share.
         if !trimmedSharePath.isEmpty && isNewShare && (!isRerun || draft.enableFileSharing) {
             if draft.enableFileSharing {
@@ -459,8 +464,13 @@ final class SetupWizardState {
             let resolvedVolName = volName.isEmpty
                 ? (URL(fileURLWithPath: trimmedSharePath).lastPathComponent.isEmpty ? "Public" : URL(fileURLWithPath: trimmedSharePath).lastPathComponent)
                 : volName
-            sharing.volumes.insert(SharedVolumeConfig(name: resolvedVolName, path: trimmedSharePath), at: 0)
-            sharing.selectedVolumeIndex = 0
+            if let shown = shownVolume {
+                // Another folder in the field takes the place of the one that was there.
+                sharing.replaceVolume(shown.id, withFolderAt: trimmedSharePath, name: resolvedVolName)
+            } else {
+                sharing.volumes.insert(SharedVolumeConfig(name: resolvedVolName, path: trimmedSharePath), at: 0)
+                sharing.selectedVolumeIndex = 0
+            }
         }
         sharing.autoStart = draft.enableFileSharing
         sharing.persistConfig()
@@ -491,9 +501,9 @@ final class SetupWizardState {
         let trimmedPrintDir = draft.printOutputDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedPrintDir.isEmpty {
             printing.outputDirectory = trimmedPrintDir
-            if draft.enablePrinting {
+            if draft.enablePrinting, let directory = printing.outputDirectoryURL {
                 try? FileManager.default.createDirectory(
-                    at: URL(fileURLWithPath: trimmedPrintDir, isDirectory: true),
+                    at: directory,
                     withIntermediateDirectories: true
                 )
             }

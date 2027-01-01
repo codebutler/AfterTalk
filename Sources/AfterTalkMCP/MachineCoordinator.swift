@@ -38,6 +38,12 @@ public actor MachineCoordinator {
         return try await operation()
     }
 
+    /// Whether nothing runs for `machineKey`, and nothing has for `time`.
+    func isIdle(_ machineKey: String, for time: Duration) -> Bool {
+        guard let state = queues[machineKey.lowercased()] else { return true }
+        return !state.isRunning && state.lastCompletedAt.map { ContinuousClock.now - $0 >= time } ?? true
+    }
+
     private func acquire(key: String, pacingMs: Int) async {
         var state = queues[key] ?? QueueState()
         if state.isRunning {

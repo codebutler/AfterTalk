@@ -733,6 +733,8 @@ public actor RemoteAdminClient {
     /// Set when the daemon has closed the connection. Nothing reads replies after that, so a
     /// later request would wait forever.
     private var connectionEnded = false
+    /// Callers of `waitUntilConnectionEnds()`.
+    private var endWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     public init(
         transport: any AdminFrameTransport,
@@ -783,6 +785,7 @@ public actor RemoteAdminClient {
             }
         }
         connectionEnded = true
+        resumeEndWaiters()
         failAllPending(with: DaemonError.operationFailed("Remote daemon connection closed."))
         await tunnels?.closeAll(reason: "Remote daemon connection closed.")
     }
@@ -849,6 +852,32 @@ public actor RemoteAdminClient {
         }
     }
 
+    /// Returns once the connection has ended, from either side, or when the calling task is cancelled.
+    public func waitUntilConnectionEnds() async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if connectionEnded || isClosed || Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    endWaiters[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.resumeEndWaiter(id) }
+        }
+    }
+
+    private func resumeEndWaiter(_ id: UUID) {
+        endWaiters.removeValue(forKey: id)?.resume()
+    }
+
+    private func resumeEndWaiters() {
+        let waiters = endWaiters.values
+        endWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
     private func failRequest(id: UInt64, error: any Error) {
         if let cont = pending.removeValue(forKey: id) {
             cont.resume(throwing: error)
@@ -868,6 +897,7 @@ public actor RemoteAdminClient {
         isClosed = true
         receiveTask?.cancel()
         receiveTask = nil
+        resumeEndWaiters()
         failAllPending(with: DaemonError.operationFailed("Remote admin client closed."))
         await tunnels?.closeAll(reason: "Remote admin client closed.")
         await transport.close()

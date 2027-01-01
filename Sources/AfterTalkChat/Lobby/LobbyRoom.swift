@@ -24,6 +24,8 @@ public actor LobbyRoom {
     private enum Event: Sendable {
         case lobby(LobbyService.Update)
         case line(ChatLine)
+        /// Someone here is idle now, or not any more.
+        case idle
     }
 
     public nonisolated let lobby: LobbyService
@@ -98,7 +100,11 @@ public actor LobbyRoom {
         guard server == nil, let events, var configuration = try? ChatServerConfiguration(roomName: Self.name) else { return }
         configuration.sharedNote = Self.note
         let server = makeServer(configuration) { event in
-            if case .line(let line) = event, !line.isRelayed { events.yield(.line(line)) }
+            switch event {
+            case .line(let line) where !line.isRelayed: events.yield(.line(line))
+            case .idle: events.yield(.idle)
+            default: break
+            }
         }
         self.server = server
         do {
@@ -145,6 +151,9 @@ public actor LobbyRoom {
         try await server.post(text)
     }
 
+    /// Says whether the person at this computer has not touched it for a while.
+    public func setIdle(_ isIdle: Bool) async { await server?.setIdle(isIdle) }
+
     /// The room with the people on this computer's networks. `nil` while the Lobby is turned off.
     public var snapshot: ChatServerSnapshot? {
         get async { await server?.snapshot() }
@@ -172,6 +181,7 @@ public actor LobbyRoom {
         case .lobby(.sealed):
             // For the computer, not for the room.
             break
+        case .idle: await showPeople()
         case .line(let line):
             if case .presence = line.event { return await showPeople() }
             // Who came only to write this is gone again.
@@ -201,13 +211,14 @@ public actor LobbyRoom {
             return node.people.enumerated().filter { $0.offset < perNode || names.contains($0.element.name) }
                 .map { Self.guest($0.element, at: node.name, node.id) }
         })
-        await server.setGuests(guests, here: await lobby.nodeName)
+        let idle = Set(nodes.flatMap { node in node.idle.map { Self.guest($0, at: node.name, node.id) } })
+        await server.setGuests(guests, idle: idle, here: await lobby.nodeName)
     }
 
     /// Tells the other nodes who is here.
     private func showPeople() async {
         guard let snapshot = await server?.snapshot() else { return }
-        var present: [LobbyPerson] = []
+        var present: [LobbyPerson] = [], idle: Set<LobbyPerson> = []
         for user in snapshot.users where user.place == nil && user.presence == .online {
             let session = snapshot.sessions.first { $0.user == user.id }
             let machine = session?.login.machineName ?? ""
@@ -215,8 +226,9 @@ public actor LobbyRoom {
             let person = LobbyPerson(name: user.nickname, computer: computer)
             people[user.id] = person
             present.append(person)
+            if user.isIdle { idle.insert(person) }
         }
-        await lobby.setPeople(present)
+        await lobby.setPeople(present, idle: idle)
     }
 
     // MARK: - Names
