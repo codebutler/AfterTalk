@@ -501,6 +501,11 @@ struct MCPHardeningTests {
             path: folder.path, config: config, configURL: configURL, identityURL: identityURL
         )
         #expect(listing.entries.map(\.name) == ["notes.txt"])
+
+        // A folder chooser opens the first folder that it may show.
+        config.remoteManagement.allowedBrowseRoots = [configURL.path, folder.path]
+        let first = try RemoteHostPathBrowser.browse(path: nil, config: config, configURL: configURL, identityURL: identityURL)
+        #expect(first.entries.map(\.name) == ["notes.txt"])
     }
 
     @Test("allowedLocalRoots confines local paths, including through symbolic links")

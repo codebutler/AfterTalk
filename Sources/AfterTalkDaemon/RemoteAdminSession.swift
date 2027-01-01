@@ -117,11 +117,14 @@ public enum RemoteHostPathBrowser {
         path requestedPath: String?, config: DaemonConfig, configURL: URL? = nil, identityURL: URL? = nil
     ) throws -> RemoteHostDirectoryListing {
         let allowedRoots = effectiveAllowedRoots(for: config)
+        let privatePaths = DaemonPrivateFiles.paths(config: config, configURL: configURL, identityURL: identityURL)
+        func isPrivate(_ path: String) -> Bool { privatePaths.contains { DaemonPrivateFiles.isPath(path, in: $0) } }
         let rawTarget: String
         if let req = requestedPath?.trimmingCharacters(in: .whitespacesAndNewlines), !req.isEmpty {
             rawTarget = DaemonConfigStore.expandPath(req)
         } else {
-            rawTarget = allowedRoots.first ?? FileManager.default.homeDirectoryForCurrentUser.path
+            rawTarget = allowedRoots.first { !isPrivate(URL(fileURLWithPath: $0).resolvingExistingSymlinks.path) }
+                ?? allowedRoots.first ?? FileManager.default.homeDirectoryForCurrentUser.path
         }
 
         let resolvedURL = URL(fileURLWithPath: rawTarget).resolvingExistingSymlinks
@@ -132,8 +135,7 @@ public enum RemoteHostPathBrowser {
         guard resolvedRoots.contains(where: { DaemonPrivateFiles.isPath(resolvedPath, inAllowedFolder: $0) }) else {
             throw DaemonError.unauthorized("Path '\(resolvedPath)' is outside the daemon's allowed browse roots.")
         }
-        let privatePaths = DaemonPrivateFiles.paths(config: config, configURL: configURL, identityURL: identityURL)
-        guard !privatePaths.contains(where: { DaemonPrivateFiles.isPath(resolvedPath, in: $0) }) else {
+        guard !isPrivate(resolvedPath) else {
             throw DaemonError.unauthorized("Path '\(resolvedPath)' belongs to the daemon's own configuration and keys.")
         }
 
@@ -151,7 +153,7 @@ public enum RemoteHostPathBrowser {
 
         let entries: [RemoteHostDirectoryEntry] = urls.compactMap { url in
             let target = url.resolvingExistingSymlinks.path
-            guard !privatePaths.contains(where: { DaemonPrivateFiles.isPath(target, in: $0) }) else { return nil }
+            guard !isPrivate(target) else { return nil }
             let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .isReadableKey, .isWritableKey])
             return RemoteHostDirectoryEntry(
                 name: url.lastPathComponent,
