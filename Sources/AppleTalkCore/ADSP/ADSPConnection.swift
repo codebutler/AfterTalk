@@ -558,6 +558,19 @@ public actor ADSPConnection {
         }
     }
 
+    /// Runs `body`, and closes the connection if that takes longer than `duration`. For a server that waits for the
+    /// first message: a caller that opens connections and says nothing must not keep them.
+    public nonisolated func closing<T: Sendable>(
+        after duration: Duration, unless body: @Sendable () async throws -> T
+    ) async rethrows -> T {
+        let timer = Task {
+            guard (try? await Task.sleep(for: duration)) != nil else { return }
+            await self.close(abort: true)
+        }
+        defer { timer.cancel() }
+        return try await body()
+    }
+
     /// Receive up to `maxBytes` of contiguous in-order data, stopping at an EOM message
     /// boundary ("ADSP messages", p. 12-9).
     ///

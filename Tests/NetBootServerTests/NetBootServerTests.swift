@@ -1115,62 +1115,63 @@ struct NetBootIntegrationTests {
         let rival = TFTPServer(configuration: TFTPServerConfiguration(host: "127.0.0.1", port: tftpPort, rootDirectory: tmpRoot))
         await #expect(throws: (any Error).self) { _ = try await rival.start() }
 
-        // 1. Send real UDP BSDP SELECT packet with sub-option 5 replyPort to an ephemeral client UDP socket
-        let mac = try #require(NetBootMACAddress(string: "00:0a:95:12:34:56"))
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        func ask(_ type: BSDPMessageType) async throws -> Data { try await withCheckedThrowingContinuation { continuation in
-            let box = LoopbackUDPBox(continuation)
-            let handler = LoopbackUDPReceiver(box: box)
-            DatagramBootstrap(group: group)
-                .channelInitializer { $0.pipeline.addHandler(handler) }
-                .bind(host: "127.0.0.1", port: 0)
-                .whenComplete { res in
-                    switch res {
-                    case .failure(let err):
-                        box.finish(.failure(err))
-                    case .success(let ch):
-                        let clientPort = UInt16(ch.localAddress?.port ?? 0)
-                        let req = BOOTPPacket(
-                            op: .bootRequest,
-                            xid: 0xCAFE_BABE,
-                            ciaddr: serverIP,
-                            chaddr: Data(mac.bytes),
-                            options: [
-                                DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.inform.rawValue])),
-                                DHCPRawOption(code: .vendorClassIdentifier, value: Data("AAPLBSDPC/ppc/PowerMac3,1".utf8)),
-                                DHCPRawOption(
-                                    code: .vendorSpecificInformation,
-                                    value: BSDPOptions(
-                                        messageType: type,
-                                        version: BOOTPConstants.bsdpVersion1_1,
-                                        serverIdentifier: serverIP,
-                                        replyPort: clientPort,
-                                        selectedBootImageID: type == .select ? firstImage.id : nil
-                                    ).encode()
-                                ),
-                            ]
-                        )
-                        let wire = req.encode()
-                        var buf = ch.allocator.buffer(capacity: wire.count)
-                        buf.writeBytes(wire)
-                        let target = try! SocketAddress(ipAddress: "127.0.0.1", port: Int(bsdpPort))
-                        ch.writeAndFlush(AddressedEnvelope(remoteAddress: target, data: buf), promise: nil)
+        // 1. Send real UDP BSDP packets with sub-option 5 replyPort to an ephemeral client UDP socket
+        func ask(_ type: BSDPMessageType, _ mac: NetBootMACAddress) async throws -> BOOTPPacket {
+            let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+            let replyData: Data = try await withCheckedThrowingContinuation { continuation in
+                let box = LoopbackUDPBox(continuation)
+                let handler = LoopbackUDPReceiver(box: box)
+                DatagramBootstrap(group: group)
+                    .channelInitializer { $0.pipeline.addHandler(handler) }
+                    .bind(host: "127.0.0.1", port: 0)
+                    .whenComplete { res in
+                        switch res {
+                        case .failure(let err):
+                            box.finish(.failure(err))
+                        case .success(let ch):
+                            let clientPort = UInt16(ch.localAddress?.port ?? 0)
+                            let req = BOOTPPacket(
+                                op: .bootRequest,
+                                xid: 0xCAFE_BABE,
+                                ciaddr: serverIP,
+                                chaddr: Data(mac.bytes),
+                                options: [
+                                    DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.inform.rawValue])),
+                                    DHCPRawOption(code: .vendorClassIdentifier, value: Data("AAPLBSDPC/ppc/PowerMac3,1".utf8)),
+                                    DHCPRawOption(
+                                        code: .vendorSpecificInformation,
+                                        value: BSDPOptions(
+                                            messageType: type,
+                                            version: BOOTPConstants.bsdpVersion1_1,
+                                            serverIdentifier: serverIP,
+                                            replyPort: clientPort,
+                                            selectedBootImageID: type == .select ? firstImage.id : nil
+                                        ).encode()
+                                    ),
+                                ]
+                            )
+                            let wire = req.encode()
+                            var buf = ch.allocator.buffer(capacity: wire.count)
+                            buf.writeBytes(wire)
+                            let target = try! SocketAddress(ipAddress: "127.0.0.1", port: Int(bsdpPort))
+                            ch.writeAndFlush(AddressedEnvelope(remoteAddress: target, data: buf), promise: nil)
 
-                        let timeout = ch.eventLoop.scheduleTask(in: .seconds(10)) {
-                            box.finish(.failure(TFTPClientError.timeout))
-                            ch.close(promise: nil)
+                            let timeout = ch.eventLoop.scheduleTask(in: .seconds(10)) {
+                                box.finish(.failure(TFTPClientError.timeout))
+                                ch.close(promise: nil)
+                            }
+                            box.setTimeoutTask(timeout)
                         }
-                        box.setTimeoutTask(timeout)
                     }
-                }
-        } }
+            }
+            try? await group.shutdownGracefully()
+            return try BOOTPPacket.parse(replyData)
+        }
+        let mac = try #require(NetBootMACAddress(string: "00:0a:95:12:34:56"))
         // Asking for the list of images makes nothing on disk.
-        #expect(try BOOTPPacket.parse(await ask(.list)).op == .bootReply)
+        #expect(try await ask(.list, mac).op == .bootReply)
         #expect(!FileManager.default.fileExists(atPath: tmpRoot.appendingPathComponent("NetBootClients/client-000a95123456").path))
-        let replyData = try await ask(.select)
-        try? await group.shutdownGracefully()
-
-        let bsdpReply = try BOOTPPacket.parse(replyData)
+        let bsdpReply = try await ask(.select, mac)
         #expect(bsdpReply.op == .bootReply)
         #expect(bsdpReply.xid == 0xCAFE_BABE)
         #expect(bsdpReply.yiaddr == .zero) // ProxyDHCP invariant!
@@ -1180,8 +1181,10 @@ struct NetBootIntegrationTests {
         // Verify Classic Mac OS 9 top-level DHCP options `230, 232, 233, 234, 237, 238` in BSDP SELECT ACK
         let replyMacNC = bsdpReply.macNCOptions
         #expect(replyMacNC.serverVersion == 0)
-        #expect(replyMacNC.userName == BOOTPConstants.defaultNetBootAFPUsername)
-        #expect(replyMacNC.password == BOOTPConstants.defaultNetBootAFPPassword)
+        // Each client gets its own random login, never the shared default.
+        #expect(replyMacNC.userName == "netboot-000a95123456")
+        #expect(replyMacNC.password?.count == 8)
+        #expect(replyMacNC.password != BOOTPConstants.defaultNetBootAFPPassword)
         #expect(replyMacNC.bootImagePath == MacNCAFPPath(
             serverIP: serverIP,
             serverPort: afpPort,
@@ -1194,10 +1197,10 @@ struct NetBootIntegrationTests {
         #expect(replyMacNC.shadowBootImagePath == MacNCAFPPath(
             serverIP: serverIP,
             serverPort: afpPort,
-            volumeName: "NetBootClients",
+            volumeName: "NetBootClients-000a95123456",
             directoryID: 2,
             pathType: 0x02,
-            pathComponents: ["client-000a95123456", "shadow.img"]
+            pathComponents: ["shadow.img"]
         ))
 
         // 2. Download the advertised booter file via loopback TFTP with blksize+tsize!
@@ -1234,6 +1237,40 @@ struct NetBootIntegrationTests {
         )
         #expect(afpCheck.sharedFileType == Utilities.FourCharCode("dimg"))
         #expect(afpCheck.shadowFileType == Utilities.FourCharCode("dimg"))
+
+        // 5. A second client gets another login, and the first client's login cannot open its
+        //    shadow image, nor reach the clients folder through the boot images volume.
+        let otherMacNC = try await ask(.select, try #require(NetBootMACAddress(string: "00:0a:95:65:43:21"))).macNCOptions
+        #expect(otherMacNC.userName == "netboot-000a95654321")
+        #expect(otherMacNC.password != replyMacNC.password)
+        let otherShadow = try #require(otherMacNC.shadowBootImagePath)
+        let sharedVolume = try #require(replyMacNC.bootImagePath?.volumeName)
+        let sharedPath = try #require(replyMacNC.bootImagePath?.pathComponents)
+        await #expect(throws: (any Error).self) {
+            try await verifyLANDiskAFPLoginAndDimgType(
+                host: "127.0.0.1", port: afpPort,
+                username: try #require(replyMacNC.userName), password: try #require(replyMacNC.password),
+                sharedVolume: sharedVolume, sharedPath: sharedPath,
+                shadowVolume: otherShadow.volumeName, shadowPath: otherShadow.pathComponents
+            )
+        }
+        await #expect(throws: (any Error).self) {
+            try await verifyLANDiskAFPLoginAndDimgType(
+                host: "127.0.0.1", port: afpPort,
+                username: try #require(replyMacNC.userName), password: try #require(replyMacNC.password),
+                sharedVolume: sharedVolume, sharedPath: sharedPath,
+                shadowVolume: sharedVolume, shadowPath: ["NetBootClients", "client-000a95654321", "shadow.img"]
+            )
+        }
+        // The old shared login no longer opens anything.
+        await #expect(throws: (any Error).self) {
+            try await verifyLANDiskAFPLoginAndDimgType(
+                host: "127.0.0.1", port: afpPort,
+                username: BOOTPConstants.defaultNetBootAFPUsername, password: BOOTPConstants.defaultNetBootAFPPassword,
+                sharedVolume: sharedVolume, sharedPath: sharedPath,
+                shadowVolume: otherShadow.volumeName, shadowPath: otherShadow.pathComponents
+            )
+        }
 
         await coordinator.stop()
     }
@@ -1291,6 +1328,11 @@ private final class DSITCPClientHandler: ChannelInboundHandler, @unchecked Senda
             lock.unlock()
         }
     }
+}
+
+/// An AFP command of the probe was refused with `code`.
+private struct AFPProbeError: Error {
+    let code: Int32
 }
 
 /// Exercise the exact `.LANDisk` (`LANDisk_922.pef` `.afp_login @ 0x10002840`, `.OpenImageFile @ 0x10001f08`,
@@ -1356,7 +1398,7 @@ private func verifyLANDiskAFPLoginAndDimgType(
     do {
         // 1. DSIOpenSession (cmd=4)
         let openSess = try await sendDSI(command: 4, payload: Data([0x01, 0x04, 0x00, 0x00, 0x80, 0x00]))
-        #expect(openSess.errorCode == 0)
+        guard openSess.errorCode == 0 else { throw AFPProbeError(code: openSess.errorCode) }
 
         // 2. FPLogin (0x12): AFP2.2 + "Cleartxt Passwrd" + user + even pad + 8B zero-padded password
         var loginCmd = Data([0x12])
@@ -1368,14 +1410,14 @@ private func verifyLANDiskAFPLoginAndDimgType(
         while pass8.count < 8 { pass8.append(0x00) }
         loginCmd.append(contentsOf: pass8)
         let loginReply = try await sendDSI(command: 2, payload: loginCmd)
-        #expect(loginReply.errorCode == 0)
+        guard loginReply.errorCode == 0 else { throw AFPProbeError(code: loginReply.errorCode) }
 
         func openAndCheckFileType(volume: String, pathComponents: [String], accessMode: UInt16) async throws -> Utilities.FourCharCode {
             // FPOpenVol (0x18): pad + bitmap(0x0020 = volID) + volName Pascal string
             var openVolCmd = Data([0x18, 0x00, 0x00, 0x20])
             openVolCmd.append(pascal(volume))
             let volReply = try await sendDSI(command: 2, payload: openVolCmd)
-            #expect(volReply.errorCode == 0)
+            guard volReply.errorCode == 0 else { throw AFPProbeError(code: volReply.errorCode) }
             try #require(volReply.payload.count >= 4)
             // Reply: bitmap(2B) + volID(2B)
             let volBytes = Array(volReply.payload)
@@ -1398,7 +1440,7 @@ private func verifyLANDiskAFPLoginAndDimgType(
             openForkCmd.append(UInt8(pathBytes.count))
             openForkCmd.append(contentsOf: pathBytes)
             let forkReply = try await sendDSI(command: 2, payload: openForkCmd)
-            #expect(forkReply.errorCode == 0)
+            guard forkReply.errorCode == 0 else { throw AFPProbeError(code: forkReply.errorCode) }
             try #require(forkReply.payload.count >= 4)
             let forkBytes = Array(forkReply.payload)
             let forkRef = (UInt16(forkBytes[2]) << 8) | UInt16(forkBytes[3])
@@ -1410,7 +1452,7 @@ private func verifyLANDiskAFPLoginAndDimgType(
                 0x00, 0x20,
             ])
             let parmsReply = try await sendDSI(command: 2, payload: getParmsCmd)
-            #expect(parmsReply.errorCode == 0)
+            guard parmsReply.errorCode == 0 else { throw AFPProbeError(code: parmsReply.errorCode) }
             try #require(parmsReply.payload.count >= 34)
             // Reply: bitmap(2B) + FinderInfo(32B); first 4 bytes of FinderInfo are HFS File Type!
             let finderInfo = Data(Array(parmsReply.payload)[2..<34])

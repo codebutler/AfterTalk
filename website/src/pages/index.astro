@@ -89,6 +89,38 @@ const features: FeatureCard[] = [
     alt: 'AfterTalk Peers settings with the Mac OS 9.2.2 Chooser showing Alice’s Mac in the Alice’s Lab AppleTalk zone',
     text: 'Link your vintage Mac network directly to a friend’s over the internet with a single invite code. Their Macs show up right in your Chooser to share files, print across town, or play classic LAN games like Marathon and Bolo without port forwarding or a VPN.',
   },
+  {
+    slug: 'chat',
+    title: 'Chat',
+    icon: 'chat_32.png',
+    back: 'chat-room',
+    backAlt: 'AfterTalk chat room named Lounge, where Ada talks with Grace and Alan, who are on vintage Macs',
+    backWidth: 1160,
+    backHeight: 760,
+    front: {
+      src: 'classic/windows/macos9-chat.png',
+      width: 502,
+      height: 288,
+      alt: 'The same conversation in AfterTalk Chat on Mac OS 9.0.4',
+    },
+    alt: 'AfterTalk chat room with the same conversation in AfterTalk Chat on Mac OS 9.0.4',
+    text: 'Talk with people on vintage Macs, from System 6 to Mac OS 9. Open a chat room, and they join it with AfterTalk Chat, our free program for classic Macs. Once you link up with a friend, you can also meet their friends in the Lobby, a room shared over the internet.',
+  },
+  {
+    slug: 'mcp',
+    title: 'AI agents',
+    icon: 'mcp_32.png',
+    back: 'mcp',
+    backAlt: 'AfterTalk MCP settings with Claude Desktop and Claude Code approved and another assistant waiting for approval',
+    front: {
+      gui: 'script-editor',
+      width: 1520,
+      height: 1160,
+      alt: 'AfterTalk Script Editor after running an AppleScript on a Power Mac G4',
+    },
+    alt: 'AfterTalk MCP settings with the Script Editor in front, which ran an AppleScript on a Power Mac G4',
+    text: 'Ask Claude or another AI assistant to find a file on a vintage Mac, run an AppleScript there or show you what’s on its screen. In the AfterTalk app, you approve each new assistant first. To write scripts yourself, open the Script Editor.',
+  },
 ];
 const guides = [
   ['docs/transports/', 'appleTalk_32.png', 'Connect Macs over Ethernet, LocalTalk or USB'],
@@ -98,7 +130,6 @@ const guides = [
   ['docs/dial-in/#macip', 'macip_32.png', 'Get a LocalTalk Mac online'],
   ['docs/retro-proxy/#retro-tls-bridge', 'proxy_32.png', 'Connect classic mail, news and chat apps'],
   ['docs/network-tools/', 'tools_32.png', 'Inspect AppleTalk zones, nodes and packets'],
-  ['docs/chat/', 'chat_32.png', 'Chat with people on vintage Macs'],
   ['docs/time/', 'time_32.png', 'Set a vintage Mac’s clock from your computer'],
   ['docs/compatibility/', 'devices_32.png', 'Supported vintage Macs and operating systems'],
 ] as const;

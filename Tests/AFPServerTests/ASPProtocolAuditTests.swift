@@ -454,6 +454,32 @@ struct ASPProtocolAuditTests {
         await server.stopListening()
     }
 
+    @Test("An OpenSess naming an ASP version other than 0x0100 gets aspBadVersNum and no session (Ch. 11 p. 11-27)")
+    func openSessionWithWrongVersionIsRefused() async throws {
+        let io = AuditASPIO()
+        let server = try await ASPServer(name: "AuditASP", interface: "ltoudp", localNode: 1, network: 100, ioFactory: { io })
+        try await server.startListening()
+        defer { Task { await server.stopListening() } }
+        // `04 01 00 00` also reads as a PAP OpenConn; `04 82 02 00` names version 0x0200.
+        let refused = [ATPHeader.userBytes(ASPConstants.functionOpen, 1, 0, 0), ATPHeader.userBytes(ASPConstants.functionOpen, 130, 2, 0)]
+        for (index, userBytes) in refused.enumerated() {
+            await io.inject(AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 42, sourceSocket: 130,
+                destinationNet: 100, destinationNode: 1, destinationSocket: 250,
+                protocolType: DDPConstants.protocolATP,
+                payload: ATPPacketBuilder.requestPacket(
+                    transactionID: UInt16(index + 1), userBytes: userBytes, payload: Data(), exactlyOnce: true, bitmap: 1
+                )
+            ))
+            try #require(await io.waitForSent(count: index + 1))
+            let reply = try #require(ATPHeader(data: await io.sent[index].payload))
+            #expect(Int16(bitPattern: UInt16(reply.userBytes & 0xFFFF)) == ASPConstants.errorBadVersNum)
+            #expect(reply.userBytes >> 16 == 0)
+        }
+        #expect(await server.sessionIDs.isEmpty)
+        await server.stopListening()
+    }
+
     @Test("An OpenSess never gets the kept reply of a command with the same transaction ID")
     func openSessionDoesNotGetCommandReply() async throws {
         let io = AuditASPIO()

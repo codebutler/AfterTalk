@@ -22,9 +22,10 @@ The resources, all numbered from 128 (Glyphs.c reads them):
 - `EmoG`: where each group of emoji begins, and the end of the last
 - `UTab`: for each character its code point (24 bits), the nearest one in MacRoman or 0, its font and its place there
 
-`Emoji.pictures` has for the desktop app each emoji with a picture, and the 26 letters that flags are made of, as a PNG
-of 32 by 32 dots. It begins with their number, and for each, in the order of the code points, its code point and the end
-of its PNG after this table. All numbers have 32 bits, the highest byte first.
+`Emoji.pictures` has for the desktop app each emoji with a picture, and the 26 letters that flags are made of, in
+the same 12 by 12 dots and colors as on the Mac, but with clear dots around it. It begins with the number of pictures,
+then 256 colors of red, green, blue and alpha, then the code points in their order, then for each the colors of its dots.
+Numbers have 32 bits, the highest byte first.
 
 An emoji's place among all of them is 223 * font + place - 0x21. Those after the last group have no picture.
 """
@@ -39,7 +40,7 @@ import sys
 import unicodedata
 
 import resvg_py
-from PIL import Image, ImageDraw
+from PIL import Image
 
 SOURCE = pathlib.Path(sys.argv[1])
 FIRST, PAGE, DOTS = 0x21, 223, 12
@@ -105,6 +106,7 @@ def system_colors():
 
 
 COLORS = system_colors()
+CLEAR = -1
 nearest_memo = {}
 
 
@@ -128,46 +130,46 @@ def icon_set(name):
     return names
 
 
-def draw(icon):
+def dots(icon):
+    """Each fills its square, as 12 dots are few."""
     width, height = icon.get("width", 32), icon.get("height", 32)
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
            f'viewBox="0 0 {width} {height}" color="black">{icon["body"]}</svg>')
     drawn = resvg_py.svg_to_bytes(svg_string=svg, width=DOTS * 16, height=DOTS * 16)
     image = Image.open(io.BytesIO(bytes(drawn))).convert("RGBA")
-    # Each fills its square, as 12 dots are few.
     image = image.crop(image.getbbox())
     side = max(image.size)
-    square = Image.new("RGBA", (side, side), "white")
-    square.alpha_composite(image, ((side - image.width) // 2, (side - image.height) // 2))
-    small = square.convert("RGB").resize((DOTS, DOTS), Image.BOX)
+    square = Image.new("RGBA", (side, side))
+    square.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
+    return square
+
+
+def draw(icon):
+    square = dots(icon)
+    paper = Image.new("RGBA", square.size, "white")
+    paper.alpha_composite(square)
+    small = paper.convert("RGB").resize((DOTS, DOTS), Image.BOX)
     return [[small.getpixel((x, y)) for x in range(DOTS)] for y in range(DOTS)]
 
 
-def png(image):
-    """64 colors, some of them clear in part, can't be told from all at this size, and take a third less room."""
-    file = io.BytesIO()
-    image.quantize(64, method=Image.Quantize.FASTOCTREE).save(file, "PNG", optimize=True)
-    return file.getvalue()
-
-
 def picture(icon):
-    width, height = icon.get("width", 32), icon.get("height", 32)
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
-           f'viewBox="0 0 {width} {height}">{icon["body"]}</svg>')
-    return png(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg, width=32, height=32)))).convert("RGBA").crop((0, 0, 32, 32)))
+    """A dot is clear if the emoji covers less than half of it."""
+    small = dots(icon).resize((DOTS, DOTS), Image.BOX)
+    return [CLEAR if small.getpixel((x, y))[3] < 128 else nearest(small.getpixel((x, y))[:3])
+            for y in range(DOTS) for x in range(DOTS)]
 
 
 def letter_tile(glyph):
     """A letter of a flag: the set has no flags, and two of these say which one it is."""
     _, _, rows = glyph
-    image = Image.new("RGBA", (32, 32))
-    ImageDraw.Draw(image).rounded_rectangle((1, 2, 30, 29), 5, "#0074ba")
-    left, top = (32 - 3 * len(rows[0])) // 2, (32 - 3 * len(rows)) // 2
+    blue, white = nearest((0x00, 0x74, 0xBA)), nearest((255, 255, 255))
+    tile = [CLEAR if x in (0, DOTS - 1) and y in (0, DOTS - 1) else blue for y in range(DOTS) for x in range(DOTS)]
+    left, top = (DOTS - len(rows[0])) // 2, (DOTS - len(rows)) // 2
     for y, row in enumerate(rows):
         for x, dot in enumerate(row):
             if dot:
-                image.paste("white", (left + 3 * x, top + 3 * y, left + 3 * x + 3, top + 3 * y + 3))
-    return png(image)
+                tile[(top + y) * DOTS + left + x] = white
+    return tile
 
 
 def emoji_names():
@@ -305,11 +307,14 @@ print("groups", starts)
 lines = "\n".join(f"{code:x} {' '.join(words)}" for code, words in emoji + without)
 pictures = {code: picture(colored[code]) for code, _ in emoji}
 pictures |= {0x1F1E6 + i: letter_tile(drawn[ord("A") + i]) for i in range(26)}
-index, data = struct.pack(">I", len(pictures)), b""
-for code in sorted(pictures):
-    data += pictures[code]
-    index += struct.pack(">II", code, len(data))
-pathlib.Path(sys.argv[4]).write_bytes(index + data)
+used = sorted({color for dots_of_one in pictures.values() for color in dots_of_one} - {CLEAR})
+assert len(used) < 256
+place = {CLEAR: 0} | {color: i for i, color in enumerate(used, 1)}
+table = b"".join(bytes(COLORS[color]) + b"\xff" for color in used)
+pathlib.Path(sys.argv[4]).write_bytes(
+    struct.pack(">I", len(pictures)) + (bytes(4) + table).ljust(256 * 4, b"\0")
+    + b"".join(struct.pack(">I", code) for code in sorted(pictures))
+    + b"".join(bytes(place[color] for color in pictures[code]) for code in sorted(pictures)))
 parts = "\n".join(f'        ("{name}", {first}..<{last}),' for name, first, last in zip(GROUPS, starts, starts[1:]))
 
 pathlib.Path(sys.argv[3]).write_text(f'''// EmojiNameTable.swift

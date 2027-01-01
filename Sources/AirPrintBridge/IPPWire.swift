@@ -573,6 +573,9 @@ public struct IPPMessage: Equatable, Sendable {
     public static let maxCollectionDepth = 8
     /// Maximum total attributes accepted while decoding a single IPP message.
     public static let maxAttributeCount = 4096
+    /// Maximum total attribute groups and values accepted while decoding a single IPP message. Real requests have
+    /// a few hundred. An additional value (RFC 8010 §3.1.4) takes 5 bytes in a request, but far more once decoded.
+    public static let maxItemCount = 65_536
 
     /// Protocol version `(major, minor)`.
     public var version: IPPVersion
@@ -814,7 +817,7 @@ public struct IPPMessage: Equatable, Sendable {
 
         var cursor = 8
         var groups: [IPPAttributeGroup] = []
-        var totalAttributes = 0
+        var counts = DecodedCounts()
         var sawEndTag = false
 
         while cursor < bytes.count {
@@ -830,6 +833,7 @@ public struct IPPMessage: Equatable, Sendable {
                 guard let groupTag = IPPGroupTag(rawValue: tag) else {
                     throw IPPCodecError.invalidGroupTag(tag)
                 }
+                try counts.addItem()
                 groups.append(IPPAttributeGroup(tag: groupTag))
                 continue
             }
@@ -843,7 +847,7 @@ public struct IPPMessage: Equatable, Sendable {
                 bytes: bytes,
                 cursor: &cursor,
                 collectionDepth: 0,
-                totalAttributes: &totalAttributes
+                counts: &counts
             )
 
             let groupIdx = groups.count - 1
@@ -855,10 +859,7 @@ public struct IPPMessage: Equatable, Sendable {
                 let attrIdx = groups[groupIdx].attributes.count - 1
                 groups[groupIdx].attributes[attrIdx].values.append(value)
             } else {
-                totalAttributes += 1
-                guard totalAttributes <= maxAttributeCount else {
-                    throw IPPCodecError.tooManyAttributes
-                }
+                try counts.addAttribute()
                 groups[groupIdx].attributes.append(IPPAttribute(name: name, value: value))
             }
         }
@@ -877,13 +878,32 @@ public struct IPPMessage: Equatable, Sendable {
         )
     }
 
+    /// What was decoded of one message so far, checked against ``maxAttributeCount`` and ``maxItemCount``.
+    private struct DecodedCounts {
+        private var attributes = 0
+        private var items = 0
+
+        /// Count one more named attribute or collection member.
+        mutating func addAttribute() throws {
+            attributes += 1
+            guard attributes <= maxAttributeCount else { throw IPPCodecError.tooManyAttributes }
+        }
+
+        /// Count one more attribute group or value.
+        mutating func addItem() throws {
+            items += 1
+            guard items <= maxItemCount else { throw IPPCodecError.tooManyAttributes }
+        }
+    }
+
     private static func decodeAttributeEntry(
         tag: UInt8,
         bytes: [UInt8],
         cursor: inout Int,
         collectionDepth: Int,
-        totalAttributes: inout Int
+        counts: inout DecodedCounts
     ) throws -> (name: String, value: IPPValue) {
+        try counts.addItem()
         let nameLen = try readSignedShortLength(bytes, cursor: &cursor, context: "attribute name-length")
         guard cursor + nameLen <= bytes.count else {
             throw IPPCodecError.unexpectedEOF(context: "attribute name")
@@ -906,7 +926,7 @@ public struct IPPMessage: Equatable, Sendable {
                 bytes: bytes,
                 cursor: &cursor,
                 collectionDepth: collectionDepth + 1,
-                totalAttributes: &totalAttributes
+                counts: &counts
             )
             return (name, .collection(members))
         }
@@ -925,7 +945,7 @@ public struct IPPMessage: Equatable, Sendable {
         bytes: [UInt8],
         cursor: inout Int,
         collectionDepth: Int,
-        totalAttributes: inout Int
+        counts: inout DecodedCounts
     ) throws -> [IPPAttribute] {
         var members: [IPPAttribute] = []
 
@@ -956,10 +976,7 @@ public struct IPPMessage: Equatable, Sendable {
                 }
                 let memberName = String(decoding: bytes[cursor..<(cursor + mValLen)], as: UTF8.self)
                 cursor += mValLen
-                totalAttributes += 1
-                guard totalAttributes <= maxAttributeCount else {
-                    throw IPPCodecError.tooManyAttributes
-                }
+                try counts.addAttribute()
                 members.append(IPPAttribute(name: memberName, values: []))
                 continue
             }
@@ -973,7 +990,7 @@ public struct IPPMessage: Equatable, Sendable {
                 bytes: bytes,
                 cursor: &cursor,
                 collectionDepth: collectionDepth,
-                totalAttributes: &totalAttributes
+                counts: &counts
             )
             members[members.count - 1].values.append(val)
         }

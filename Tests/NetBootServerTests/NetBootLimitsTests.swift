@@ -53,6 +53,60 @@ struct NetBootLimitsTests {
         #expect(!FileManager.default.fileExists(atPath: second.fileURL.path))
     }
 
+    @Test("Every client gets its own random login, kept in an owner-only file")
+    func clientLogins() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = NetBootImageManager(imagesDirectory: folder, defaultShadowSizeBytes: 4_096)
+        let first = try await manager.provisionShadowImage(forClientMAC: mac(1), image: nil)
+        let second = try await manager.provisionShadowImage(forClientMAC: mac(2), image: nil)
+        #expect(first.afpUsername == "netboot-000a95000001")
+        #expect(second.afpUsername == "netboot-000a95000002")
+        #expect(first.afpPassword.count == 8)
+        #expect(first.afpPassword != second.afpPassword)
+        #expect(!"\(first)".contains(first.afpPassword))
+        #expect(try await manager.provisionShadowImage(forClientMAC: mac(1), image: nil).afpPassword == first.afpPassword)
+        let loginPath = first.clientDirectoryURL.appendingPathComponent(NetBootImageManager.clientLoginFileName).path
+        let permissions = try FileManager.default.attributesOfItem(atPath: loginPath)[.posixPermissions] as? Int
+        #expect(permissions == 0o600)
+    }
+
+    @Test("A client volume is hidden from every account but its own")
+    func clientVolumeAccess() throws {
+        let accounts = NetBootClientAccounts()
+        let folder = FileManager.default.temporaryDirectory
+        let a = accounts.register(mac: try mac(1), user: AFPServerUser(username: "netboot-a", password: "aaaaaaaa"), directory: folder)
+        let b = accounts.register(mac: try mac(2), user: AFPServerUser(username: "netboot-b", password: "bbbbbbbb"), directory: folder)
+        #expect(a.isNew && b.isNew)
+        #expect(a.volumeID >= 2 && a.volumeID != b.volumeID)
+        #expect(accounts.access(volumeID: a.volumeID, username: "NETBOOT-A", isGuest: false) == .readWrite)
+        #expect(accounts.access(volumeID: a.volumeID, username: "netboot-b", isGuest: false) == .hidden)
+        #expect(accounts.access(volumeID: a.volumeID, username: nil, isGuest: true) == .hidden)
+        #expect(accounts.access(volumeID: 1, username: "netboot-b", isGuest: false) == nil)
+        let again = accounts.register(mac: try mac(1), user: AFPServerUser(username: "netboot-a", password: "cccccccc"), directory: folder)
+        #expect(!again.isNew && again.volumeID == a.volumeID)
+    }
+
+    @Test("Client volume names fit in 27 bytes")
+    func clientVolumeNames() throws {
+        #expect(NetBootServerCoordinator.clientVolumeName(prefix: "NetBootClients", mac: try mac(1)) == "NetBootClients-000a95000001")
+        #expect(NetBootServerCoordinator.clientVolumeName(prefix: "A very long shadow volume", mac: try mac(1)).count == 27)
+        #expect(NetBootServerCoordinator.clientVolumeName(prefix: " ", mac: try mac(1)) == "NetBootClients-000a95000001")
+    }
+
+    @Test("Only listed computers may start up, when there is a list")
+    func allowedClients() throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let config = try NetBootServerConfiguration.build(
+            imagesDirectoryPath: folder.path, allowedClientMACs: ["00:0a:95:00:00:01", " "]
+        )
+        #expect(config.allowedClientMACs == [try mac(1)])
+        #expect(throws: NetBootConfigError.invalidClientMAC("nope")) {
+            try NetBootServerConfiguration.build(imagesDirectoryPath: folder.path, allowedClientMACs: ["nope"])
+        }
+    }
+
     @Test("A folder that holds other files is never deleted to make room")
     func shadowLimitKeepsOtherFiles() async throws {
         let folder = try makeFolder()

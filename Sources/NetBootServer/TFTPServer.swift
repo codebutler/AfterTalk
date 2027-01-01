@@ -17,6 +17,7 @@ public import Foundation
 import Foundation
 #endif
 import Logging
+import Utilities
 
 #if !os(WASI)
 import Dispatch
@@ -472,9 +473,13 @@ public actor TFTPServer {
         }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let pending = ConnectionLimiter(limit: NetBootServerDefaults.maxPendingDatagrams)
         let handler = TFTPListenerHandler { [weak self] remoteAddress, payload in
+            // Datagrams can come faster than they are handled. TFTP clients ask again (RFC 1350 section 2).
+            guard pending.acquire() else { return }
             Task { [weak self] in
                 await self?.handleIncomingDatagram(from: remoteAddress, data: payload)
+                pending.release()
             }
         }
 
