@@ -24,6 +24,11 @@ struct RetroFormCharsetTests {
         for charset in ["iso-8859-1", "windows-1252", "unknown"] {
             #expect(!page(form, charset: charset).contains("aftertalk-charset"))
         }
+        // The browser would put its own character set into the site's hidden field, but not into a visible one.
+        let named = page("<form><input name=a><input type=hidden name=_charset_></form>", charset: "gb2312")
+        #expect(named.contains("<input name=\"a\" /><input type=\"hidden\" name=\"aftertalk-charset\" value=\"gbk _charset_\""))
+        #expect(!named.contains("name=\"_charset_\""))
+        #expect(page("<form><input name=_charset_></form>", charset: "utf-8").contains("<input name=\"_charset_\""))
         let own = page("<form accept-charset='x-unknown, EUC-JP'><input name=q></form>", charset: "iso-8859-1")
         #expect(own.contains("value=\"euc-jp\""))
         #expect(!own.contains("accept-charset"))
@@ -63,9 +68,8 @@ struct RetroFormCharsetTests {
         ("aftertalk-charset=gb18030&q=%A0%80", "q=%810%842%A2%E3"),
         ("aftertalk-charset=iso-2022-jp&q=%26%2365393%3B", "q=%1B%24B%25%22%1B%28B"),
         // The field that tells the site what the form is written in
-        ("aftertalk-charset=utf-8&_charset_=windows-1252&q=%E9", "_charset_=utf-8&q=%C3%A9"),
-        ("_charset_=&aftertalk-charset=utf-8", "_charset_=utf-8"),
-        ("aftertalk-charset=utf-8&_charset_=other&&a=b=%E9&", "_charset_=other&&a=b%3D%C3%A9&"),
+        ("a=1&aftertalk-charset=utf-8+_charset_&q=%E9", "a=1&_charset_=utf-8&q=%C3%A9"),
+        ("aftertalk-charset=utf-8&_charset_=windows-1252&&a=b=%E9&", "_charset_=windows-1252&&a=b%3D%C3%A9&"),
         ("aftertalk-charset=euc-kr&q=%26%2354620%3B", "q=%C7%D1"),
         ("q=caf%E9", "q=caf%E9"),
         ("aftertalk-charset=nonsense&q=caf%E9", "aftertalk-charset=nonsense&q=caf%E9"),
@@ -126,7 +130,10 @@ struct RetroFormCharsetTests {
         let marker = part("aftertalk-charset", Array("utf-8".utf8))
         #expect(send(marker + part("t", [0x52, 0xE9]) + rest + end) == part("t", [0x52, 0xC3, 0xA9]) + rest + end)
         #expect(send(rest + part("t", Array("&#10003;".utf8)) + marker + end) == rest + part("t", Array("✓".utf8)) + end)
-        #expect(send(part("_charset_", Array("ISO-8859-1".utf8)) + marker + end) == part("_charset_", Array("utf-8".utf8)) + end)
+        #expect(send(part("aftertalk-charset", Array("gbk _charset_".utf8)) + end) == part("_charset_", Array("gbk".utf8)) + end)
+        // Files with the names of these fields
+        let named = part("f\"; filename=\"_charset_", []) + part("f\"; filename=\"aftertalk-charset", Array("utf-8".utf8))
+        #expect(send(named + marker + end) == named + end)
         #expect(send(part("t", [0xE9]) + rest + end) == part("t", [0xE9]) + rest + end)
         // Cut off anywhere, it must not crash.
         let whole = marker + part("t", [0xE9]) + rest + end

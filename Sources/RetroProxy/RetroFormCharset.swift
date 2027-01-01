@@ -17,6 +17,10 @@ import SwiftSoup
 enum RetroFormCharset {
     /// The hidden field's name.
     static let fieldName = "aftertalk-charset"
+    /// The hidden field of a site that browsers fill with the character set they send the form in (WHATWG
+    /// HTML section 4.10.21.4, RFC 7578 section 4.6). The browser would name its own, so the proxy's field
+    /// takes the place of this one. Its value then has this name after the character set and a space.
+    private static let charsetFieldName = "_charset_"
 
     // MARK: - The page
 
@@ -37,8 +41,28 @@ enum RetroFormCharset {
             guard try form.attr("enctype").lowercased() != "text/plain",
                   try !form.attr("action").lowercased().hasPrefix("mailto:") else { continue }
             let field = Element(try Tag.valueOf("input"), "")
-            try field.attr("type", "hidden").attr("name", fieldName).attr("value", name)
-            try form.prependChild(field)
+            try field.attr("type", "hidden").attr("name", fieldName).attr("value", encodingName(of: charset) ?? name)
+            let charsetField = try form.select("input[name]").array().first { input in
+                try input.attr("name") == charsetFieldName && input.attr("type").lowercased() == "hidden"
+            }
+            if let charsetField {
+                try field.attr("value", "\(field.attr("value")) \(charsetFieldName)")
+                try charsetField.replaceWith(field)
+            } else {
+                try form.prependChild(field)
+            }
+        }
+    }
+
+    /// The name of a character set that pages also call by the name of a smaller one (WHATWG Encoding
+    /// Standard section 4.2). A site that reads the name must be told the one that is really used.
+    private static func encodingName(of charset: HTMLTextDecoder.Charset) -> String? {
+        switch charset {
+        case .multiByte(.gbk): "gbk"
+        case .multiByte(.korean): "euc-kr"
+        case .singleByte(SingleByteCharsets.windows1254): "windows-1254"
+        case .singleByte(SingleByteCharsets.windows874): "windows-874"
+        default: nil
         }
     }
 
@@ -99,14 +123,13 @@ enum RetroFormCharset {
             start = marker.endIndex + 1
             marker = nextField(from: start)
         }
-        let name = percentDecoded(marker.dropFirst(prefix.count))
-        guard let charset = charset(named: name) else { return nil }
+        guard let (charset, replacement) = parse(percentDecoded(marker.dropFirst(prefix.count))) else { return nil }
 
         var result: [UInt8] = []
         result.reserveCapacity(form.count)
-        func appendConverted(_ text: ArraySlice<UInt8>, as converted: [UInt8]? = nil) {
+        func appendConverted(_ text: ArraySlice<UInt8>) {
             let bytes = percentDecoded(text)
-            let converted = converted ?? convert(bytes, to: charset)
+            let converted = convert(bytes, to: charset)
             if converted == bytes { result += text } else { result += percentEncoded(converted) }
         }
         var isFirst = true
@@ -114,28 +137,29 @@ enum RetroFormCharset {
         while start <= form.endIndex {
             let field = nextField(from: start)
             start = field.endIndex + 1
-            if field.startIndex == marker.startIndex { continue }
+            let isMarker = field.startIndex == marker.startIndex
+            if isMarker, replacement == nil { continue }
             if !isFirst { result.append(UInt8(ascii: "&")) }
             isFirst = false
+            if isMarker, let replacement {
+                result += Array("\(charsetFieldName)=\(replacement)".utf8)
+                continue
+            }
             // Only the first "=" ends the name.
             let nameEnd = field.firstIndex(of: UInt8(ascii: "=")) ?? field.endIndex
             appendConverted(field[..<nameEnd])
             guard nameEnd < field.endIndex else { continue }
             result.append(UInt8(ascii: "="))
-            let value = field[(nameEnd + 1)...]
-            let isCharset = field[..<nameEnd].elementsEqual(charsetFieldName) && isLatin1Name(percentDecoded(value))
-            appendConverted(value, as: isCharset ? name : nil)
+            appendConverted(field[(nameEnd + 1)...])
         }
         return result
     }
 
-    /// The hidden field that a browser fills with the character set it sends the form in (WHATWG HTML
-    /// section 4.10.21.4, RFC 7578 section 4.6).
-    private static let charsetFieldName = Array("_charset_".utf8)
-
-    /// Whether a browser put `value` into that field, or did not know the field and left it empty.
-    private static func isLatin1Name(_ value: [UInt8]) -> Bool {
-        value.isEmpty || charset(named: value).map(isLatin1) == true
+    /// Reads the value of the hidden field: the character set, and its name if the site has a field for it.
+    private static func parse(_ value: [UInt8]) -> (charset: HTMLTextDecoder.Charset, charsetFieldValue: String?)? {
+        let words = String(decoding: value, as: UTF8.self).split(separator: " ").map(String.init)
+        guard let name = words.first, let charset = HTMLTextDecoder.Charset(name: name) else { return nil }
+        return (charset, words.dropFirst().first == charsetFieldName ? name : nil)
     }
 
     /// Converts a form in `multipart/form-data` (RFC 7578). Files stay as they are, except for their
@@ -162,19 +186,19 @@ enum RetroFormCharset {
             guard let end = part.range(of: lineBreak + lineBreak) else { return nil }
             return ([UInt8](part[part.startIndex..<end.upperBound]), part[end.upperBound...])
         }
-        let marker = Array("name=\"\(fieldName)\"".utf8)
+        // With the space, so that a file called like it is not taken for it.
+        let markerName = Data(" name=\"\(fieldName)\"".utf8)
         guard let index = parts.indices.dropFirst().dropLast().first(where: { index in
-            split(parts[index]).map { Data($0.header).range(of: Data(marker)) != nil } ?? false
-        }), let field = split(parts[index]), let charset = charset(named: [UInt8](field.content)) else { return nil }
-        parts.remove(at: index)
-        let charsetField = Data("name=\"".utf8 + charsetFieldName + "\"".utf8)
+            split(parts[index]).map { Data($0.header).range(of: markerName) != nil } ?? false
+        }), let field = split(parts[index]), let (charset, replacement) = parse([UInt8](field.content)) else { return nil }
+        if let replacement {
+            parts[index] = Data("\r\nContent-Disposition: form-data; name=\"\(charsetFieldName)\"\r\n\r\n\(replacement)".utf8)
+        } else {
+            parts.remove(at: index)
+        }
 
         for index in parts.indices.dropFirst().dropLast() {
             guard let (header, content) = split(parts[index]) else { continue }
-            if Data(header).range(of: charsetField) != nil, isLatin1Name([UInt8](content)) {
-                parts[index] = Data(header) + field.content
-                continue
-            }
             let isFile = String(decoding: header, as: UTF8.self).lowercased().contains("filename=")
             parts[index] = Data(convert(header, to: charset)) + (isFile ? content : Data(convert([UInt8](content), to: charset)))
         }
@@ -191,10 +215,6 @@ enum RetroFormCharset {
             return value.isEmpty ? nil : value
         }
         return nil
-    }
-
-    private static func charset(named name: [UInt8]) -> HTMLTextDecoder.Charset? {
-        HTMLTextDecoder.Charset(name: String(decoding: name, as: UTF8.self))
     }
 
     // MARK: - Characters
