@@ -150,15 +150,15 @@ struct P2PRequestDeliveryTests {
     @Test("A relay gets the host and port of its address", arguments: ["127.0.0.1", "[::1]"])
     func relayHostHeader(host: String) async throws {
         let (requests, continuation) = AsyncStream.makeStream(of: String.self)
-        // Some computers that run tests, such as containers, have no IPv6.
-        guard let listener = try? await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+        let server = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandler(RequestRecorder(continuation: continuation))
                 }
             }
-            .bind(host: host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")), port: 0).get()
-        else {
+        let address = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        // Some computers that run tests, such as containers, have no IPv6.
+        guard let listener = try? await server.bind(host: address, port: 0).get() else {
             #expect(host == "[::1]")
             return
         }
