@@ -727,19 +727,18 @@ public actor MacIPGateway {
                 }
                 holderAnswers.insert(ip)
             }
-            leases.recordNBPAddress(ip: ip, appleTalkAddress: atAddr, linkSource: datagram.linkSource, now: now)
+            await noteAddress(of: ip, at: atAddr, linkSource: datagram.linkSource)
+        }
+    }
 
-            // Flush any queued outbound packets waiting on this IP's NBP ARP resolution.
-            if let queued = pendingNBPPackets.removeValue(forKey: ip) {
-                for item in queued where now.timeIntervalSince(item.queuedAt) < 5.0 {
-                    await deliverIPv4ToAppleTalk(
-                        ipv4Data: item.data,
-                        destinationIP: ip,
-                        appleTalkAddress: atAddr,
-                        linkSource: datagram.linkSource
-                    )
-                }
-            }
+    /// Records where the Mac with `ip` is, and sends it the packets that waited for that.
+    private func noteAddress(of ip: IPv4Address, at address: AppleTalkAddress, linkSource: [UInt8]?) async {
+        let now = Date()
+        leases.recordNBPAddress(ip: ip, appleTalkAddress: address, linkSource: linkSource, now: now)
+        for item in pendingNBPPackets.removeValue(forKey: ip) ?? [] where now.timeIntervalSince(item.queuedAt) < 5.0 {
+            await deliverIPv4ToAppleTalk(
+                ipv4Data: item.data, destinationIP: ip, appleTalkAddress: address, linkSource: linkSource
+            )
         }
     }
 
@@ -849,7 +848,7 @@ public actor MacIPGateway {
             }
             guard isRunning, addresses.isHeld(ip) else { return }
             await addresses.move(ip, to: new)
-            leases.recordNBPAddress(ip: ip, appleTalkAddress: new, linkSource: linkSource, now: Date())
+            await noteAddress(of: ip, at: new, linkSource: linkSource)
         }
     }
 
