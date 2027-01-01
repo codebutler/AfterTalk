@@ -4,6 +4,9 @@ services:
     container_name: aftertalk-daemon
     restart: unless-stopped
     # Host networking enables EtherTalk (AF_PACKET), LToUDP, Bonjour, SLP, and NetBoot.
+    # NET_RAW and host networking are only needed for those raw-frame transports. For a TCP/IP-only
+    # deployment (AFP over DSI on 548, MacIP), drop NET_RAW, replace `network_mode: host` with a bridge
+    # network and `ports:` publishing just what you serve, and keep NET_BIND_SERVICE only for ports < 1024.
     network_mode: host
     cap_add:
       - NET_RAW

@@ -95,13 +95,19 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
             var commands = ["sudo apt update && sudo apt upgrade"]
             // The name comes from the update manifest and ends up in a command run as root, so only plain names.
             if let download, isPlainFileName(download.fileName) {
-                // Manual fallback when the static APT repository is not configured.
-                commands.append("sudo apt install ./\(download.fileName)")
+                // Manual fallback when the static APT repository is not configured. The manifest
+                // carries the release's SHA-256, so gate the root install on matching that digest
+                // (`sha256sum --check` exits non-zero and stops the `&&` chain on any mismatch).
+                if let digest = download.sha256, isHexDigest(digest) {
+                    commands.append("echo '\(digest)  \(download.fileName)' | sha256sum --check && sudo apt install ./\(download.fileName)")
+                } else {
+                    commands.append("sudo apt install ./\(download.fileName)")
+                }
             }
             return UpgradeInstructions(
                 channel: channel,
                 headline: "Update with APT",
-                detail: "Run the command below in Terminal. If you installed the .deb by hand, download the new package and install it with apt.",
+                detail: "Run the command below in Terminal. If you installed the .deb by hand, download the new package and install it with apt; the command first checks the download against the release's SHA-256.",
                 commands: commands,
                 downloadURL: download?.url,
                 releaseURL: releaseURL
@@ -166,6 +172,16 @@ private func isPlainFileName(_ name: String) -> Bool {
     !name.hasPrefix("-") && !name.hasPrefix(".") && !name.isEmpty && name.unicodeScalars.allSatisfy { scalar in
         switch scalar {
         case "A"..."Z", "a"..."z", "0"..."9", ".", "_", "+", "-", "~": return true
+        default: return false
+        }
+    }
+}
+
+/// Whether a string is a 64-character lowercase hex SHA-256 digest, safe to place in a shell command.
+private func isHexDigest(_ value: String) -> Bool {
+    value.count == 64 && value.unicodeScalars.allSatisfy { scalar in
+        switch scalar {
+        case "0"..."9", "a"..."f": return true
         default: return false
         }
     }
