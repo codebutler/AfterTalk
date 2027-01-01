@@ -59,14 +59,14 @@ public actor TashTalkSerialLink {
         hotplugPolicy: TashTalkHotplugPolicy,
         serialStream: (any SerialByteStream)? = nil,
         streamFactory: (@Sendable () async throws -> any SerialByteStream)? = nil,
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil
     ) {
         self.name = name
         self.configuration = configuration
         self.hotplugPolicy = hotplugPolicy
         self.injectedStream = serialStream
         self.streamFactory = streamFactory
-        self.sleep = sleep
+        self.sleep = sleep ?? { try await Task.sleep(for: $0) }
     }
 
     /// Frames received and discarded since the link was opened or restored.

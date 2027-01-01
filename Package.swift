@@ -639,7 +639,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AppleScriptEngineTests",
         dependencies: [
-            "AppleScriptEngine", "PPCToolbox", "AppleTalkCore", "Utilities",
+            "TestSupport", "AppleScriptEngine", "PPCToolbox", "AppleTalkCore", "Utilities",
         ]
     ),
     .testTarget(

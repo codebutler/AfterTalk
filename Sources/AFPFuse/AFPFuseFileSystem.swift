@@ -150,7 +150,7 @@ public actor AFPFuseFileSystem {
     public init(
         client: AFPClient,
         config: AFPFuseConfiguration,
-        reconnectSleep: @escaping AFPFuseReconnectController<UInt16>.SleepFunction = { try await Task.sleep(for: $0) }
+        reconnectSleep: AFPFuseReconnectController<UInt16>.SleepFunction? = nil
     ) {
         self.client = client
         self.config = config

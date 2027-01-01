@@ -9,6 +9,7 @@ import Foundation
 import Testing
 import AppleTalkCore
 import PPCToolbox
+import TestSupport
 @testable import AppleScriptEngine
 
 // MARK: - Mock Program Linking Transport
@@ -794,12 +795,15 @@ struct AppleScriptEngineTests {
     }
 
     @Test("Deeply nested data is formatted in time and without using up the stack")
-    func deepNestingIsCutOff() {
+    func deepNestingIsCutOff() async {
         // More than the formatter writes out (100), far more than a script can build (64). Not
-        // thousands: releasing the list is recursive too, and test threads on macOS have 512 KB.
-        var value = AppleScriptValue.integer(1)
-        for _ in 0..<200 { value = .list([value]) }
-        #expect(value.prettyAppleScriptDescription().contains("…"))
+        // thousands: releasing the list is recursive too.
+        let text = await onSmallStack {
+            var value = AppleScriptValue.integer(1)
+            for _ in 0..<200 { value = .list([value]) }
+            return value.prettyAppleScriptDescription()
+        }
+        #expect(text.contains("…"))
         var shallow = AppleScriptValue.integer(1)
         for _ in 0..<40 { shallow = .list([shallow, .integer(2)]) }
         #expect(shallow.prettyAppleScriptDescription().contains("2"))
@@ -893,20 +897,13 @@ struct AppleScriptEngineTests {
 
     // MARK: - Nesting Limits
 
-    /// Parses `source` on a thread with a 512 KB stack, the size macOS gives secondary threads, and
-    /// releases the syntax tree there too. Returns the error message, or `nil` if the script is valid.
+    /// Parses `source` on a thread with a small stack, and releases the syntax tree there too. Returns the error message, or `nil` if the script is valid.
     private func parseOnSmallStack(_ source: String) async -> String? {
-        await withCheckedContinuation { continuation in
-            let thread = Thread {
-                let message: String?
-                switch AppleScriptParser.checkSyntax(source) {
-                case .success(let program): message = program == program ? nil : "unequal"
-                case .failure(let error): message = error.localizedDescription
-                }
-                continuation.resume(returning: message)
+        await onSmallStack {
+            switch AppleScriptParser.checkSyntax(source) {
+            case .success(let program): program == program ? nil : "unequal"
+            case .failure(let error): error.localizedDescription
             }
-            thread.stackSize = 512 * 1024
-            thread.start()
         }
     }
 
@@ -958,13 +955,15 @@ struct AppleScriptEngineTests {
         let items = Array(repeating: "1 + 1", count: 2_000).joined(separator: ", ")
         #expect(await parseOnSmallStack("return {\(items)}") == nil)
 
-        #expect(try await evaluate("return 1" + String(repeating: " + 1", count: limit)) == .integer(Int64(limit) + 1))
+        if #available(macOS 15.0, iOS 18.0, *) {
+            #expect(await evaluateOnSmallStack("return 1" + String(repeating: " + 1", count: limit)) == "\(limit + 1)")
+        }
         #expect(try await evaluate("return " + String(repeating: "(", count: 12) + "7" + String(repeating: ")", count: 12)) == .integer(7))
     }
 
     // MARK: - Values Nested at Run Time
 
-    /// Evaluates `source` on a thread with a 512 KB stack, then prints, compares, and releases the
+    /// Evaluates `source` on a thread with a small stack, then prints, compares, and releases the
     /// result there too. Returns the printed value or the error message.
     @available(macOS 15.0, iOS 18.0, *)
     private func evaluateOnSmallStack(_ source: String) async -> String {
@@ -1092,12 +1091,10 @@ struct AppleScriptEngineTests {
     }
 }
 
-/// Runs the jobs of a task on one thread with a 512 KB stack, the size macOS gives secondary threads.
+/// Runs the jobs of a task on one thread with a small stack.
 @available(macOS 15.0, iOS 18.0, *)
 private final class SmallStackExecutor: TaskExecutor {
-    private static let stackSize = 512 * 1024
-
-    static func isCurrentThread() -> Bool { Thread.current.stackSize == stackSize }
+    static func isCurrentThread() -> Bool { Thread.current.stackSize == smallStackSize }
 
     /// Waiting jobs. Separate from the executor, so that the thread does not keep the executor alive.
     private final class Queue: @unchecked Sendable {
@@ -1131,7 +1128,7 @@ private final class SmallStackExecutor: TaskExecutor {
                 job.runSynchronously(on: executor.asUnownedTaskExecutor())
             }
         }
-        thread.stackSize = Self.stackSize
+        thread.stackSize = smallStackSize
         thread.start()
     }
 

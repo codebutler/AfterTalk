@@ -26,7 +26,7 @@ public final class PrinterServers: Sendable {
         on networks: AppleTalkNetworks,
         configurations: [PAPServerConfiguration],
         onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)? = nil,
-        onEvent: @escaping @Sendable (AppleTalkNetworkEvent<PAPMultiPrinterServer>) async -> Void = { _ in }
+        onEvent: (@Sendable (AppleTalkNetworkEvent<PAPMultiPrinterServer>) async -> Void)? = nil
     ) {
         service = AppleTalkNetworkService(on: networks) { network in
             let server = PAPMultiPrinterServer(
@@ -38,7 +38,7 @@ public final class PrinterServers: Sendable {
         } stop: { server in
             await server.stop()
         } onEvent: { event in
-            await onEvent(event)
+            await onEvent?(event)
         }
     }
 
