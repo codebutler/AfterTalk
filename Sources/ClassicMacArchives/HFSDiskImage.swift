@@ -601,6 +601,34 @@ public struct HFSVolume: Sendable {
         )
     }
 
+    /// What may be copied out of the volume in one go. See ``ExtractionAllowance``.
+    public var extractionAllowance: ExtractionAllowance {
+        ExtractionAllowance(volumeName: volumeName, remainingBytes: Int64(volumeData.count))
+    }
+
+    /// Ends an extraction that copies more than the disk image can hold.
+    ///
+    /// On a real volume every file has its own blocks, and every item its own catalog record, so all of them together
+    /// fit in the image. A crafted one can give thousands of files the same blocks, or a folder itself as contents.
+    public struct ExtractionAllowance: Sendable {
+        fileprivate let volumeName: String
+        fileprivate var remainingBytes: Int64
+
+        /// Smallest catalog record: a folder's, without its key (`cdrDirRec`, *Inside Macintosh: Files*, p. 2-72).
+        private static let recordBytes: Int64 = 70
+
+        /// Count `item`, a file or a folder without its contents, before it is copied.
+        public mutating func charge(_ item: HFSCatalogItem) throws {
+            // The sizes come from 32-bit fields, so this can't overflow.
+            remainingBytes -= item.dataForkLength + item.resourceForkLength + Self.recordBytes
+            guard remainingBytes >= 0 else {
+                throw ClassicMacArchiveError.corruptedStructure(
+                    "The items on '\(volumeName)' are larger than the disk image itself"
+                )
+            }
+        }
+    }
+
     // MARK: - Container Unwrapping
 
     /// Most MacBinary wrappers removed around one disk image.
@@ -1329,7 +1357,9 @@ public struct HFSVolume: Sendable {
     ///   `bthNodeSize` at `+18` is 512 bytes in Classic HFS).
     /// - Each node begins with a 14-byte `NodeDescriptor` (`ndFLink` at `+0`, `ndType == 0xFF` for
     ///   leaf nodes at `+8`, `ndNRecs` at `+10`) and ends with a backwards table of `UInt16` record
-    ///   start offsets (`nodeSize - 2*(i+1)`).
+    ///   start offsets (`nodeSize - 2*(i+1)`). The records follow one another, so each starts where the one before
+    ///   ends or later. Any other record is skipped: a table that repeats offsets would list the same bytes
+    ///   thousands of times.
     private static func iterateBTreeLeafRecords(
         _ btreeData: Data,
         body: (_ record: Data) throws -> Void
@@ -1360,6 +1390,7 @@ public struct HFSVolume: Sendable {
             let numRecords = Int(btreeData.readUInt16(at: nodeOffset + 10))
 
             if nodeType == 0xFF && numRecords > 0 { // Leaf node (ndLeafNode = 0xFF)
+                var previousEnd = 14
                 for recIdx in 0..<numRecords {
                     let recOffPos = nodeOffset + nodeSize - 2 * (recIdx + 1)
                     let nextOffPos = nodeOffset + nodeSize - 2 * (recIdx + 2)
@@ -1367,7 +1398,8 @@ public struct HFSVolume: Sendable {
 
                     let recStart = Int(btreeData.readUInt16(at: recOffPos))
                     let recEnd = Int(btreeData.readUInt16(at: nextOffPos))
-                    guard recStart >= 14, recEnd > recStart, recEnd <= nodeSize else { continue }
+                    guard recStart >= previousEnd, recEnd > recStart, recEnd <= nodeSize else { continue }
+                    previousEnd = recEnd
 
                     if let record = btreeData.safeSubdata(offset: nodeOffset + recStart, length: recEnd - recStart) {
                         try body(record)
@@ -1400,6 +1432,11 @@ public struct HFSVolume: Sendable {
         return map
     }
 
+    /// Most files and folders read from one catalog. A volume has at most 65,535 allocation blocks
+    /// (*Inside Macintosh: Files*, p. 2-60, `drNmAlBlks`) and every file that is not empty needs one, so real disks
+    /// stay far below this.
+    private static let maxCatalogItems = 250_000
+
     /// Parse all Directory (`cdrType == 1`) and File (`cdrType == 2`) records from the HFS Catalog B-Tree (CNID 4).
     ///
     /// Per *Inside Macintosh: Files* Ch. 2 (pp. 2-71..2-75):
@@ -1409,6 +1446,9 @@ public struct HFSVolume: Sendable {
     private static func parseCatalogBTree(_ ctData: Data) throws -> [HFSCatalogItem] {
         var items: [HFSCatalogItem] = []
         try iterateBTreeLeafRecords(ctData) { record in
+            guard items.count < maxCatalogItems else {
+                throw ClassicMacArchiveError.corruptedStructure("HFS catalog lists more than \(maxCatalogItems) items")
+            }
             guard record.count >= 8 else { return }
             let keyLen = Int(record[0])
             guard keyLen >= 6 else { return }

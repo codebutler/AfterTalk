@@ -18,6 +18,8 @@ final class DiskImageSession: Identifiable {
     let volume: HFSVolume
     let sourceName: String
     let sourceLocation: String
+    /// Whether the image is on a server, or in an archive there. What is taken out then gets the mark of a download.
+    let isFromServer: Bool
 
     var onError: ((String) -> Void)?
 
@@ -42,6 +44,9 @@ final class DiskImageSession: Identifiable {
     /// Optional custom icon textures parsed directly from HFS resource forks (nodeID -> texture)
     private var iconTextures: [UInt32: ImTextureID] = [:]
     private var iconChecked: Set<UInt32> = []
+    /// Files whose icon is still to be looked up, and the one task that does it.
+    private var iconQueue: [HFSCatalogItem] = []
+    private(set) var iconTask: Task<Void, Never>?
 
     /// Unified Finder-style Quick Look controller (PICT, images, SimpleText, plain text, sound, archives, fallback info)
     let quickLook = QuickLookController()
@@ -99,10 +104,11 @@ final class DiskImageSession: Identifiable {
         currentDirectoryID != HFSVolume.rootDirectoryID
     }
 
-    init(volume: HFSVolume, sourceName: String, sourceLocation: String) {
+    init(volume: HFSVolume, sourceName: String, sourceLocation: String, isFromServer: Bool) {
         self.volume = volume
         self.sourceName = sourceName
         self.sourceLocation = sourceLocation
+        self.isFromServer = isFromServer
         loadCurrentDirectory()
         // Default to Icon View if root items have Finder positions, otherwise List View
         let hasPositions = items.contains { item in
@@ -115,6 +121,8 @@ final class DiskImageSession: Identifiable {
     func close() {
         quickLook.close()
         resourceViewer.close()
+        iconQueue.removeAll()
+        iconTask?.cancel()
         for (_, tex) in iconTextures {
             DeferredActionQueue.shared.enqueue {
                 CImGui_DestroyTexture(tex)
@@ -283,17 +291,9 @@ final class DiskImageSession: Identifiable {
         if !item.isDirectory && item.resourceForkLength > 0 {
             if !iconChecked.contains(item.nodeID) {
                 iconChecked.insert(item.nodeID)
-                if let hfsItem = volume.item(nodeID: item.nodeID),
-                   let rsrc = try? volume.readResourceFork(of: hfsItem),
-                   let parsed = ResourceFork.parse(rsrc),
-                   let icon = Self.extractBestIcon(from: parsed) {
-                    let bytes = [UInt8](icon.rgba)
-                    let tex = bytes.withUnsafeBufferPointer { ptr in
-                        CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(icon.width), Int32(icon.height))
-                    }
-                    if tex != ImTextureID_Invalid {
-                        iconTextures[item.nodeID] = tex
-                    }
+                if let hfsItem = volume.item(nodeID: item.nodeID) {
+                    iconQueue.append(hfsItem)
+                    lookUpQueuedIcons()
                 }
             }
             if let custom = iconTextures[item.nodeID] {
@@ -304,8 +304,36 @@ final class DiskImageSession: Identifiable {
         return (tex, tint)
     }
 
-    private static func extractBestIcon(from resources: [ResourceFork.Resource]) -> MacIconParser.MacIcon? {
-        MacIconParser.extractIconWithMetadata(from: resources, preferSmall: false)?.icon
+    /// Reads the icons of the queued files one after another, away from the main actor: a damaged resource fork can
+    /// take long. Until an icon is there, the window shows the standard one.
+    private func lookUpQueuedIcons() {
+        guard iconTask == nil else { return }
+        let volume = self.volume
+        iconTask = Task { [weak self] in
+            while !Task.isCancelled, let item = self?.nextQueuedIcon() {
+                let icon = await Task.detached(priority: .utility) {
+                    (try? volume.readResourceFork(of: item)).flatMap {
+                        MacIconParser.extractIconWithMetadata(from: $0, preferSmall: false)?.icon
+                    }
+                }.value
+                guard let icon, !Task.isCancelled else { continue }
+                self?.showIcon(icon, for: item.nodeID)
+            }
+            self?.iconTask = nil
+        }
+    }
+
+    private func nextQueuedIcon() -> HFSCatalogItem? {
+        iconQueue.isEmpty ? nil : iconQueue.removeFirst()
+    }
+
+    private func showIcon(_ icon: MacIconParser.MacIcon, for nodeID: UInt32) {
+        let texture = [UInt8](icon.rgba).withUnsafeBufferPointer { pixels in
+            CImGui_CreateTextureRGBA(pixels.baseAddress, Int32(icon.width), Int32(icon.height))
+        }
+        guard texture != ImTextureID_Invalid else { return }
+        iconTextures[nodeID] = texture
+        Application.requestRedraw()
     }
 
     // MARK: - Finder-Style Quick Look & Resource Viewers
@@ -422,8 +450,10 @@ final class DiskImageSession: Identifiable {
     func extractSingleFile(_ item: AFPFileInfo, to localURL: URL) {
         guard !item.isDirectory, let hfsItem = volume.item(nodeID: item.nodeID) else { return }
         let volume = self.volume
+        let isFromServer = self.isFromServer
         runExport {
             try Self.writeClassicMacFileLocally(volume.extractFile(hfsItem), to: localURL)
+            if isFromServer { localURL.markAsDownloaded() }
             PlatformBridge.finalizeExportFile(at: localURL)
         }
     }
@@ -444,8 +474,9 @@ final class DiskImageSession: Identifiable {
         let volume = self.volume
         let hfsItems = topLevelItems(targetItems).compactMap { volume.item(nodeID: $0.nodeID) }
         guard !hfsItems.isEmpty else { return }
+        let isFromServer = self.isFromServer
         runExport {
-            try Self.extract(hfsItems, of: volume, into: destinationDirectory)
+            try Self.extract(hfsItems, of: volume, into: destinationDirectory, isFromServer: isFromServer)
             PlatformBridge.finalizeExportDirectory(at: destinationDirectory)
         }
     }
@@ -453,6 +484,7 @@ final class DiskImageSession: Identifiable {
     /// Extract the entire HFS volume into a local folder named after the volume.
     func extractEntireVolume(to parentDirectory: URL) {
         let volume = self.volume
+        let isFromServer = self.isFromServer
         runExport {
             try FileManager.default.createDirectory(at: parentDirectory, withIntermediateDirectories: true)
             let canonicalParent = parentDirectory.standardizedFileURL.resolvingSymlinksInPath().path
@@ -464,19 +496,25 @@ final class DiskImageSession: Identifiable {
                 ),
                 isDirectory: true
             )
-            try Self.extract(volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID), of: volume, into: volFolder)
+            try Self.extract(
+                volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID), of: volume, into: volFolder,
+                isFromServer: isFromServer
+            )
             PlatformBridge.finalizeExportDirectory(at: parentDirectory)
         }
     }
 
-    nonisolated private static func extract(
-        _ items: [HFSCatalogItem], of volume: HFSVolume, into destinationDirectory: URL
+    /// Copies `items` with everything in them into a folder. Ends with an error when that is more than the image can hold.
+    nonisolated static func extract(
+        _ items: [HFSCatalogItem], of volume: HFSVolume, into destinationDirectory: URL, isFromServer: Bool
     ) throws {
         try FileManager.default.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
         let canonicalRoot = destinationDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+        var allowance = volume.extractionAllowance
         for item in items {
             try extractRecursive(
-                item, of: volume, canonicalRoot: canonicalRoot, into: destinationDirectory, depth: 0
+                item, of: volume, allowance: &allowance, canonicalRoot: canonicalRoot, into: destinationDirectory,
+                isFromServer: isFromServer, depth: 0
             )
         }
     }
@@ -501,13 +539,16 @@ final class DiskImageSession: Identifiable {
     nonisolated private static func extractRecursive(
         _ item: HFSCatalogItem,
         of volume: HFSVolume,
+        allowance: inout HFSVolume.ExtractionAllowance,
         canonicalRoot: String,
         into parentDir: URL,
+        isFromServer: Bool,
         depth: Int
     ) throws {
         guard depth < 64 else {
             throw BrowserTransferError.maxDepthExceeded
         }
+        try allowance.charge(item)
         let safeName = LocalNaming.uniqueName(for: safeLocalName(item.name), in: parentDir, withMetadata: true)
         let targetURL = try Self.resolveSafeExtractionURL(
             canonicalRootPath: canonicalRoot,
@@ -519,7 +560,8 @@ final class DiskImageSession: Identifiable {
             try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
             for child in volume.contents(ofDirectoryID: item.nodeID) {
                 try extractRecursive(
-                    child, of: volume, canonicalRoot: canonicalRoot, into: targetURL, depth: depth + 1
+                    child, of: volume, allowance: &allowance, canonicalRoot: canonicalRoot, into: targetURL,
+                    isFromServer: isFromServer, depth: depth + 1
                 )
             }
             // Restore directory FinderInfo and timestamps AFTER extracting children so child creation
@@ -533,6 +575,7 @@ final class DiskImageSession: Identifiable {
         } else {
             let macFile = try volume.extractFile(item)
             try Self.writeClassicMacFileLocally(macFile, to: targetURL)
+            if isFromServer { targetURL.markAsDownloaded() }
         }
     }
 

@@ -331,7 +331,14 @@ public enum BinHex4 {
     /// - Any other byte `B` is emitted verbatim and becomes `lastByte`.
     ///
     /// Enforces `maxDecodedBytes` before appending every byte or run so crafted RLE bombs cannot exhaust memory.
-    public static func decodeRLE90(_ input: Data, maxDecodedBytes: Int = defaultMaxDecodedBytes) throws -> Data {
+    ///
+    /// - Parameter stopsAtLimit: Return the first `maxDecodedBytes` bytes of longer output instead of throwing. For
+    ///   callers that know how long the output must be, such as StuffIt.
+    public static func decodeRLE90(
+        _ input: Data,
+        maxDecodedBytes: Int = defaultMaxDecodedBytes,
+        stopsAtLimit: Bool = false
+    ) throws -> Data {
         guard maxDecodedBytes >= 0 else {
             throw ClassicMacArchiveError.corruptedStructure("Negative RLE90 output budget")
         }
@@ -343,6 +350,7 @@ public enum BinHex4 {
         var idx = input.startIndex
 
         while idx < input.endIndex {
+            if stopsAtLimit, output.count == maxDecodedBytes { break }
             let b = input[idx]
             idx = input.index(after: idx)
 
@@ -367,7 +375,8 @@ public enum BinHex4 {
                         throw ClassicMacArchiveError.corruptedStructure("RLE90 repeat without preceding byte")
                     }
                     // `count` is total run length including the already-emitted `lastByte`.
-                    let extra = Int(count) - 1
+                    let run = Int(count) - 1
+                    let extra = stopsAtLimit ? min(run, maxDecodedBytes - output.count) : run
                     if extra > 0 {
                         guard extra <= maxDecodedBytes - output.count else {
                             throw ClassicMacArchiveError.corruptedStructure(

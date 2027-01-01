@@ -268,6 +268,7 @@ public enum MacIconParser {
         // A resource map can list the same data under thousands of IDs. Real files have one or two bundles, so
         // stop once more table entries were read than a whole resource fork can hold.
         var remainingBytes = maxBundleBytes
+        lazy var allFREFs = frefByID.values.sorted { $0.id < $1.id }
         for bndl in bndlResources {
             let data = bndl.data
             remainingBytes -= max(data.count, 64)
@@ -313,7 +314,10 @@ public enum MacIconParser {
             if !frefMap.isEmpty {
                 candidateFREFs = frefMap.compactMap { frefByID[$0.resourceID] }
             } else {
-                candidateFREFs = Array(frefByID.values).sorted { $0.id < $1.id }
+                // Each of these bundles goes through all of them again.
+                remainingBytes -= allFREFs.count * 8
+                guard remainingBytes >= 0 else { break }
+                candidateFREFs = allFREFs
             }
 
             for fref in candidateFREFs {
@@ -403,6 +407,22 @@ public enum MacIconParser {
         return ordered
     }
 
+    /// The icon resources, each once.
+    ///
+    /// ``ResourceFork/parse(_:)`` has already decompressed what it could, within a limit for the whole fork. A
+    /// resource that is still compressed failed or went over that limit. It is left out, because thousands of IDs can
+    /// share it and each of them would repeat the work.
+    private static func iconDataByTypeAndID(_ resources: [ResourceFork.Resource]) -> [FourCharCode: [Int16: Data]] {
+        var byTypeAndID: [FourCharCode: [Int16: Data]] = [:]
+        let iconTypes = Set(allIconTypeCodes.map { FourCharCode($0) })
+        for resource in resources where iconTypes.contains(resource.type) {
+            guard !ResourceDecompression.isCompressed(resource.data),
+                  byTypeAndID[resource.type]?[resource.id] == nil else { continue }
+            byTypeAndID[resource.type, default: [:]][resource.id] = resource.data
+        }
+        return byTypeAndID
+    }
+
     /// Extract the best available icon from already-parsed resources with full `BNDL`/`FREF`
     /// resolution, custom-icon precedence (`-16455`), companion mask application, and fallback
     /// across all present icon family IDs and sizes (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`).
@@ -425,15 +445,7 @@ public enum MacIconParser {
             ? [smallIcon8Bit, smallIcon4Bit, smallIcon1Bit, largeIcon8Bit, largeIcon4Bit, largeIcon1Bit]
             : [largeIcon8Bit, largeIcon4Bit, largeIcon1Bit, smallIcon8Bit, smallIcon4Bit, smallIcon1Bit]
 
-        // Index icon resources by (type, id) once for O(1) lookup of icon + companion mask
-        var byTypeAndID: [FourCharCode: [Int16: Data]] = [:]
-        let iconTypeSet = Set(allIconTypeCodes.map { FourCharCode($0) })
-        for res in resources where iconTypeSet.contains(res.type) {
-            if byTypeAndID[res.type]?[res.id] == nil {
-                byTypeAndID[res.type, default: [:]][res.id] = res.data
-            }
-        }
-
+        let byTypeAndID = iconDataByTypeAndID(resources)
         let smallMaskType = FourCharCode(smallIcon1Bit)
         let largeMaskType = FourCharCode(largeIcon1Bit)
 
@@ -494,13 +506,10 @@ public enum MacIconParser {
         default: maskCode = nil
         }
 
+        let byTypeAndID = iconDataByTypeAndID(resources)
         for candidateID in candidateIDs {
-            guard let iconData = resources.first(where: { $0.type == targetCode && $0.id == candidateID })?.data else {
-                continue
-            }
-            let maskData = maskCode.flatMap { mc in
-                resources.first(where: { $0.type == mc && $0.id == candidateID })?.data
-            }
+            guard let iconData = byTypeAndID[targetCode]?[candidateID] else { continue }
+            let maskData = maskCode.flatMap { byTypeAndID[$0]?[candidateID] }
             if let icon = parseIcon(data: iconData, type: type, maskData: maskData) {
                 return icon
             }

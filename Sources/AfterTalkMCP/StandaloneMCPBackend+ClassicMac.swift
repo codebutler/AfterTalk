@@ -504,6 +504,7 @@ extension StandaloneMCPBackend {
         // It belongs to the file that was there.
         if overwrite { try MetadataPreserver.removeSidecar(at: expanded) }
         #endif
+        if source.isOnServer { dstURL.markAsDownloaded() }
         return .object([
             "output_path": .string(expanded),
             "format": .string(lowerFormat),
@@ -608,7 +609,8 @@ extension StandaloneMCPBackend {
             let summary = try ClassicMacLocalUnpackWriter.write(
                 unpacked,
                 to: destURL,
-                wrapMultipleRoots: wrapMultipleRoots
+                wrapMultipleRoots: wrapMultipleRoots,
+                isDownloaded: source.isOnServer
             )
             response["destination_kind"] = .string("local")
             response["destination_path"] = .string(expanded)

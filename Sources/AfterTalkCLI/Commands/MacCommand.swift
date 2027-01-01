@@ -322,7 +322,7 @@ struct MacCommand: AsyncParsableCommand {
         @Argument(help: "Input .bin, .hqx, .sit, .zip, or disk image archive file")
         var input: String
 
-        @Option(name: [.short, .long], help: "Output directory (default: current directory)")
+        @Option(name: [.short, .long], help: "Output directory (default: current directory). Items that are already there are kept, and new ones with the same name get a number")
         var outputDir: String?
 
         @Flag(name: [.short, .long], help: "Recursively peel all nested Classic Mac archive and disk-image layers")
@@ -365,13 +365,12 @@ struct MacCommand: AsyncParsableCommand {
             // StuffIt archive (.sit)
             if StuffItArchive.isStuffIt(data) {
                 let archive = try StuffItArchive.parse(data)
+                try archive.checkUnpackedSize()
+                var destination = try ExtractionFolder(destDir)
                 var extractedFiles = 0
                 for entry in archive.entries {
-                    let safeComponents = entry.pathComponents.map(MacCommandHelpers.sanitizePathComponent)
-                    guard !safeComponents.isEmpty else { continue }
-                    let targetURL = try MacCommandHelpers.extractionURL(
-                        safeComponents, in: destDir, isDirectory: entry.isDirectory
-                    )
+                    guard !entry.pathComponents.isEmpty else { continue }
+                    let targetURL = try destination.url(for: entry.pathComponents, isDirectory: entry.isDirectory)
 
                     if entry.isDirectory {
                         try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
@@ -383,7 +382,7 @@ struct MacCommand: AsyncParsableCommand {
                         let file = try archive.extract(entry)
                         try MacCommandHelpers.writeClassicMacFile(file, to: targetURL)
                         extractedFiles += 1
-                        print("Extracted \(entry.relativePath.sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
+                        print("Extracted \(destination.relativePath(of: targetURL).sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
                     }
                 }
                 print("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
@@ -397,13 +396,11 @@ struct MacCommand: AsyncParsableCommand {
             // Lossless macOS ZIP (.zip)
             if MacZipArchive.isZip(data) {
                 let archive = try MacZipArchive.parse(data)
+                var destination = try ExtractionFolder(destDir)
                 var extractedFiles = 0
                 for entry in archive.entries {
-                    let safeComponents = entry.pathComponents.map(MacCommandHelpers.sanitizePathComponent)
-                    guard !safeComponents.isEmpty else { continue }
-                    let targetURL = try MacCommandHelpers.extractionURL(
-                        safeComponents, in: destDir, isDirectory: entry.isDirectory
-                    )
+                    guard !entry.pathComponents.isEmpty else { continue }
+                    let targetURL = try destination.url(for: entry.pathComponents, isDirectory: entry.isDirectory)
                     if entry.isDirectory {
                         try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
                     } else {
@@ -414,7 +411,7 @@ struct MacCommand: AsyncParsableCommand {
                         let file = entry.toClassicMacFile()
                         try MacCommandHelpers.writeClassicMacFile(file, to: targetURL)
                         extractedFiles += 1
-                        print("Extracted \(entry.relativePath.sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
+                        print("Extracted \(destination.relativePath(of: targetURL).sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
                     }
                 }
                 print("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
@@ -442,8 +439,8 @@ struct MacCommand: AsyncParsableCommand {
                 throw ValidationError("Unsupported archive format in '\(inputURL.lastPathComponent)'. Expected MacBinary (.bin), BinHex 4.0 (.hqx), StuffIt (.sit), a macOS .zip, or an HFS disk image.")
             }
 
-            let safeName = MacCommandHelpers.sanitizePathComponent(decoded.filename)
-            let targetURL = try MacCommandHelpers.extractionURL([safeName], in: destDir)
+            var destination = try ExtractionFolder(destDir)
+            let targetURL = try destination.url(for: [decoded.filename], isDirectory: false)
             try MacCommandHelpers.writeClassicMacFile(decoded, to: targetURL)
             print("Decoded [\(formatLabel)] -> \(targetURL.path)")
             print("  Type/Creator: \(MacCommandHelpers.formatFourCC(decoded.fileType)) / \(MacCommandHelpers.formatFourCC(decoded.creator))  data=\(decoded.dataFork.count)B  rsrc=\(decoded.resourceFork.count)B")
@@ -963,6 +960,56 @@ struct MacCommand: AsyncParsableCommand {
 }
 
 // MARK: - Shared Helpers for `aft mac`
+
+/// Gives the items of one archive their places in a folder, without replacing anything that is already there.
+///
+/// The archive chooses the names, and the folder is often the current one, so a file called `.profile` must not take
+/// the place of the user's. Such an item gets a number, as in ``ClassicMacLocalUnpackWriter``.
+struct ExtractionFolder {
+    private let directory: URL
+    /// The local path of each folder of the archive, by its path in the archive. Macs compare names without case.
+    private var folders: [[String]: [String]] = [[]: []]
+    /// The names in use in each local folder. Folders made here start empty.
+    private var usedNames: [[String]: Set<String>]
+
+    /// - Parameter directory: A folder that exists.
+    init(_ directory: URL) throws {
+        self.directory = directory
+        usedNames = [[]: try ClassicMacLocalUnpackWriter.lowercasedNames(in: directory)]
+    }
+
+    /// Where to write the item at `path` in the archive.
+    mutating func url(for path: [String], isDirectory: Bool) throws -> URL {
+        let components = path.map(MacCommandHelpers.sanitizePathComponent)
+        // A link with the archive's own name is refused rather than avoided, so that the user gets to know about it.
+        _ = try MacCommandHelpers.extractionURL(
+            Array(components.prefix(1)), in: directory, isDirectory: isDirectory || components.count > 1
+        )
+        let local = isDirectory ? folder(components) : newItem(components, isFile: true)
+        return try MacCommandHelpers.extractionURL(local, in: directory, isDirectory: isDirectory)
+    }
+
+    /// `url` as a path below the folder, for messages.
+    func relativePath(of url: URL) -> String {
+        url.pathComponents.dropFirst(directory.pathComponents.count).joined(separator: "/")
+    }
+
+    private mutating func folder(_ components: [String]) -> [String] {
+        let key = components.map { $0.lowercased() }
+        if let known = folders[key] { return known }
+        let local = newItem(components, isFile: false)
+        folders[key] = local
+        return local
+    }
+
+    private mutating func newItem(_ components: [String], isFile: Bool) -> [String] {
+        let parent = folder(Array(components.dropLast()))
+        let name = ClassicMacLocalUnpackWriter.uniqueLocalName(
+            base: components.last ?? "Untitled", usedLowercased: &usedNames[parent, default: []], isFile: isFile
+        )
+        return parent + [name]
+    }
+}
 
 enum MacCommandHelpers {
     struct LoadedForks {

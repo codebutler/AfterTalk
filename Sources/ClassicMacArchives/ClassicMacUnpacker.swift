@@ -878,7 +878,7 @@ public enum ClassicMacUnpacker {
         // Pre-flight declared uncompressed size check before decompressing any fork.
         var declaredBytes: Int64 = 0
         for entry in archive.entries where !entry.isDirectory {
-            let entrySize = Int64(entry.dataUncompressedLength) + Int64(entry.resourceUncompressedLength)
+            let entrySize = entry.unpackedByteCount
             guard entrySize <= budget.singleFileLimit else {
                 throw ClassicMacArchiveError.archiveLimitExceeded(
                     "StuffIt entry '\(entry.name)' (\(entrySize) bytes) exceeds single-file limit (\(budget.singleFileLimit) bytes)"
@@ -922,10 +922,7 @@ public enum ClassicMacUnpacker {
                 )
             } else {
                 // Charged first, so that an entry whose checksum turns out wrong uses up the budget too.
-                try budget.chargeIntermediateBytes(
-                    Int64(entry.dataUncompressedLength) + Int64(entry.resourceUncompressedLength),
-                    context: entry.name
-                )
+                try budget.chargeIntermediateBytes(entry.unpackedByteCount, context: entry.name)
                 let extracted: ClassicMacFile
                 do {
                     extracted = try archive.extract(entry)

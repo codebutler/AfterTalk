@@ -114,6 +114,29 @@ struct ArchiveTests {
         #expect(try String(contentsOf: computer.home.appendingPathComponent("Out"), encoding: .utf8) == expected)
     }
 
+    @Test("Unpacking keeps what is already in the folder", arguments: ["binhex", "maczip"])
+    func existingFilesAreKept(format: String) async throws {
+        defer { computer.remove() }
+        let home = computer.home
+        try BinHex4.encode(game).write(to: home.appendingPathComponent("game.hqx"))
+        for step in [
+            ["mac", "decode", "game.hqx", "--output-dir", "One"],
+            ["mac", "encode", "One/Maze Game", "--format", format, "--output", "archive"],
+        ] {
+            let result = try await computer.aft(step)
+            #expect(result.exitCode == 0, "\(result)")
+        }
+        let existing = home.appendingPathComponent("Maze Game")
+        try Data("mine".utf8).write(to: existing)
+        for name in ["Maze Game 2", "Maze Game 3"] {
+            let result = try await computer.aft(["mac", "decode", "archive"])
+            #expect(result.exitCode == 0, "\(result)")
+            #expect(result.output.contains(name), "\(result)")
+            #expect(try Data(contentsOf: home.appendingPathComponent(name)) == game.dataFork)
+        }
+        #expect(try Data(contentsOf: existing) == Data("mine".utf8))
+    }
+
     /// Only Linux writes a `._` file next to an unpacked file; macOS keeps the resource fork in the file itself.
     static let links: [(String, String)] = {
         #if canImport(Darwin)

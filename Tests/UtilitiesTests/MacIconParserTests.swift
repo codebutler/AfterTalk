@@ -946,6 +946,39 @@ import Testing
         }
     }
 
+    // MARK: - Damaged resource forks
+
+    @Test("An icon that could not be decompressed is left out, and the next size is used")
+    func iconStillCompressed() throws {
+        // A compressed resource (0xA89F6572) whose decompressor does not exist.
+        let broken = Data([0xA8, 0x9F, 0x65, 0x72, 0, 0x12, 9, 1, 0, 0, 4, 0, 0, 99, 0, 0, 0, 0]) + Data(count: 2_000)
+        let resources = [
+            ResourceFork.Resource(type: FourCharCode("icl8"), id: 128, name: nil, data: broken),
+            ResourceFork.Resource(type: FourCharCode("ICN#"), id: 128, name: nil, data: Data(repeating: 0xFF, count: 256)),
+        ]
+        let icon = try #require(MacIconParser.extractIconWithMetadata(from: resources, preferSmall: false))
+        #expect(icon.icon.width == 32)
+        #expect(MacIconParser.extractIconWithMetadata(from: Array(resources.prefix(1))) == nil)
+    }
+
+    @Test("Many bundles without icon references of their own do not go through every reference each time")
+    func manyBundles() {
+        let references = (0..<4_000).map { id in
+            ResourceFork.Resource(
+                type: FourCharCode("FREF"), id: Int16(id), name: nil, data: Data("APPL".utf8) + Data([0, 0, 0])
+            )
+        }
+        let bundles = (0..<4_000).map { id in
+            ResourceFork.Resource(
+                type: FourCharCode("BNDL"), id: Int16(id), name: nil,
+                data: Data("TEST".utf8) + Data([0, 0, 0xFF, 0xFF])
+            )
+        }
+        let clock = ContinuousClock()
+        // 16 million steps and 4,000 sorts took minutes here in a debug build.
+        #expect(clock.measure { _ = MacIconParser.extractIconWithMetadata(from: references + bundles) } < .seconds(20))
+    }
+
     // MARK: - Helper Functions
 
     /// Create a minimal valid resource fork for testing

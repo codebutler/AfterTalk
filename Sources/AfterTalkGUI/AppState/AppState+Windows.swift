@@ -26,11 +26,13 @@ extension AppState {
 
     // MARK: - HFS Disk Image Browsing
 
-    func openDiskImage(volume: HFSVolume, sourceName: String, sourceLocation: String) {
+    /// - Parameter isFromServer: Whether the image is on a server, or in an archive there.
+    func openDiskImage(volume: HFSVolume, sourceName: String, sourceLocation: String, isFromServer: Bool) {
         let session = DiskImageSession(
             volume: volume,
             sourceName: sourceName,
-            sourceLocation: sourceLocation
+            sourceLocation: sourceLocation,
+            isFromServer: isFromServer
         )
         session.onError = { [weak self] msg in
             self?.showError(title: "Disk Image Error", message: msg)
@@ -53,7 +55,7 @@ extension AppState {
             }.value
             switch result {
             case .success(let volume):
-                self?.openDiskImage(volume: volume, sourceName: url.lastPathComponent, sourceLocation: url.deletingLastPathComponent().path)
+                self?.openDiskImage(volume: volume, sourceName: url.lastPathComponent, sourceLocation: url.deletingLastPathComponent().path, isFromServer: false)
             case .failure(let error):
                 self?.showError(title: "Could Not Open Disk Image \"\(url.lastPathComponent)\"", message: error.localizedDescription)
             }

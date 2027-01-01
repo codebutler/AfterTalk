@@ -545,7 +545,7 @@ extension StandaloneMCPBackend {
                     try Self.requireAbsent(expanded)
                     try classicFile.dataFork.write(to: dstURL, options: .withoutOverwriting)
                 }
-                if case .afp = source { dstURL.markAsDownloaded() }
+                if source.isOnServer { dstURL.markAsDownloaded() }
                 if preserveMetadata {
                     #if os(macOS)
                     if !classicFile.resourceFork.isEmpty {

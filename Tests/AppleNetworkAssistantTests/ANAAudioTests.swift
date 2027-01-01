@@ -308,6 +308,14 @@ struct ANAAudioTests {
     }
 
     #if !os(WASI)
+    @Test("A WAV chunk that claims 4 GB ends with the file")
+    func hugeWAVChunk() throws {
+        var wav = ANAWAVCodec.encodeMono16BitPCM(samples: [0, 100, -100, 50], sampleRateHz: 22050.0)
+        let data = try #require(wav.range(of: Data("data".utf8)))
+        wav.replaceSubrange(data.upperBound..<(data.upperBound + 4), with: [0xFF, 0xFF, 0xFF, 0xFF])
+        #expect(try ANAWAVCodec.decode(wav).monoSamples.count == 4)
+    }
+
     @Test("End-to-end Audio Announce (WAV) and Talk over IPv4 UDP 3283 loopback")
     func testEndToEndAudioUDPLoopback() async throws {
         let agent = ANAMockClientAgent(

@@ -290,7 +290,7 @@ public struct MacZipArchive: Equatable, Sendable {
 
     /// ``parse(_:maxEntryBytes:maxTotalBytes:maxEntries:skippingUnsupported:)`` that also reports how much it unpacked.
     ///
-    /// - Parameter expandedBytes: Bytes unpacked so far. Set even when parsing fails, for example on a
+    /// - Parameter expandedBytes: Bytes unpacked or copied so far. Set even when parsing fails, for example on a
     ///   wrong checksum, so that a caller can count the work a damaged archive caused.
     static func parse(
         _ data: Data,
@@ -323,6 +323,7 @@ public struct MacZipArchive: Equatable, Sendable {
         var sidecarMap: [[String]: AppleDouble.ParsedData] = [:]
         var sawMacOSXSidecar = false
         var totalUncompressed = 0
+        var compressedBytes = 0
 
         var cdOffset = cd.offset
         let cdEnd = cd.offset + cd.size
@@ -434,6 +435,11 @@ public struct MacZipArchive: Equatable, Sendable {
             if isDirectory {
                 payload = Data()
             } else {
+                // Every file has its own data (APPNOTE §4.3.1). Entries that share it repeat the work for each.
+                compressedBytes += compressedSize
+                guard compressedBytes <= data.count else {
+                    throw ClassicMacArchiveError.corruptedStructure("ZIP entries share their data")
+                }
                 let compressedPayload = slice(data, offset: payloadStart, length: compressedSize)
                 switch method {
                 case methodStore:
@@ -442,6 +448,7 @@ public struct MacZipArchive: Equatable, Sendable {
                             "ZIP stored entry '\(rawName)' size mismatch (\(compressedPayload.count) vs \(uncompressedSize))"
                         )
                     }
+                    expandedBytes += uncompressedSize
                     payload = compressedPayload
                 case methodDeflate:
                     // Unpack one byte more than declared at most: that is enough to see that the size is wrong.

@@ -768,7 +768,8 @@ public enum ANAWAVCodec {
         var offset = 12
         while offset + 8 <= data.count {
             let chunkID = readFourCC(data, at: offset)
-            let chunkSize = Int(readLE32(data, at: offset + 4))
+            // Cut to the file before it is an Int, which has 32 bits in the browser.
+            let chunkSize = Int(min(readLE32(data, at: offset + 4), UInt32(clamping: data.count)))
             let bodyStart = offset + 8
             let bodyEnd = min(data.count, bodyStart + chunkSize)
 

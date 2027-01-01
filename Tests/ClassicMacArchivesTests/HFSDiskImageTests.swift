@@ -337,4 +337,48 @@ struct HFSDiskImageTests {
         #expect(HFSVolume.isSupportedDiskImage(wrapped(2)))
         #expect(!HFSVolume.isSupportedDiskImage(wrapped(3)))
     }
+
+    // MARK: - Crafted volumes
+
+    @Test("Catalog records that overlap are listed once")
+    func overlappingRecords() throws {
+        var builder = HFSImageBuilder(volumeName: "Disk")
+        builder.addFile("One", type: "TEXT", creator: "ttxt", dataFork: Data("1".utf8))
+        var image = builder.build()
+        let honest = try HFSVolume.parse(image).contents(ofDirectoryID: HFSVolume.rootDirectoryID)
+        #expect(honest.map(\.name) == ["One"])
+
+        // The catalog's leaf is allocation block 3. Its offset table gets the file's record 50 more times, each
+        // followed by a step back.
+        let leaf = (4 + 3) * 512
+        func offset(_ index: Int) -> Int { Int(image.readUInt16(at: leaf + 512 - 2 * (index + 1))) }
+        let (start, end) = (offset(1), offset(2))
+        func set(_ value: Int, at position: Int) {
+            image[position] = UInt8(value >> 8)
+            image[position + 1] = UInt8(value & 0xFF)
+        }
+        for index in 0..<50 {
+            set(start, at: leaf + 512 - 2 * (3 + 2 * index + 1))
+            set(end, at: leaf + 512 - 2 * (4 + 2 * index + 1))
+        }
+        set(103, at: leaf + 10)
+        let volume = try HFSVolume.parse(image)
+        #expect(volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID).map(\.name) == ["One"])
+    }
+
+    @Test("Copying out ends when it is more than the disk image can hold")
+    func extractionAllowance() throws {
+        var builder = HFSImageBuilder(volumeName: "Disk")
+        for index in 0..<4 {
+            builder.addFile("File \(index)", type: "TEXT", creator: "ttxt", dataFork: Data(count: 5_000), resourceFork: Data(count: 500))
+        }
+        let volume = try HFSVolume.parse(builder.build())
+        let items = volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID)
+        var allowance = volume.extractionAllowance
+        for item in items { try allowance.charge(item) }
+        // The disk has 34 KB, so the same files do not fit another time.
+        #expect(throws: ClassicMacArchiveError.self) {
+            for item in items { try allowance.charge(item) }
+        }
+    }
 }

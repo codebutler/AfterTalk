@@ -404,10 +404,14 @@ public enum ClassicMacLocalUnpackWriter {
     ///
     /// Items that are already there stay as they are. An unpacked item with the same name gets a
     /// number, for example `Read Me 2`.
+    ///
+    /// - Parameter isDownloaded: Whether the archive came from a server. Its files then get the mark of a download
+    ///   (see `URL.markAsDownloaded()`).
     public static func write(
         _ result: ClassicMacUnpackResult,
         to destinationDirectory: URL,
-        wrapMultipleRoots: Bool = true
+        wrapMultipleRoots: Bool = true,
+        isDownloaded: Bool = false
     ) throws -> ClassicMacUnpackWriteSummary {
         guard !result.nodes.isEmpty else {
             return ClassicMacUnpackWriteSummary(
@@ -458,6 +462,7 @@ public enum ClassicMacLocalUnpackWriter {
                 parentURL: extractionRoot,
                 canonicalRootPath: canonicalRoot,
                 usedNames: &usedAtRoot,
+                isDownloaded: isDownloaded,
                 filesWritten: &filesWritten,
                 directoriesCreated: &directoriesCreated,
                 dataBytes: &dataBytes,
@@ -482,6 +487,7 @@ public enum ClassicMacLocalUnpackWriter {
         parentURL: URL,
         canonicalRootPath: String,
         usedNames: inout Set<String>,
+        isDownloaded: Bool,
         filesWritten: inout Int,
         directoriesCreated: inout Int,
         dataBytes: inout Int64,
@@ -490,7 +496,9 @@ public enum ClassicMacLocalUnpackWriter {
         let fm = FileManager.default
         switch node {
         case .file(let file):
-            let name = uniqueLocalName(base: safeLocalComponent(file.filename), usedLowercased: &usedNames)
+            let name = uniqueLocalName(
+                base: safeLocalComponent(file.filename), usedLowercased: &usedNames, isFile: true
+            )
             let url = try resolveSafeURL(
                 canonicalRootPath: canonicalRootPath,
                 parentURL: parentURL,
@@ -498,6 +506,7 @@ public enum ClassicMacLocalUnpackWriter {
                 isDirectory: false
             )
             try writeClassicMacFile(file, to: url)
+            if isDownloaded { url.markAsDownloaded() }
             filesWritten += 1
             dataBytes += Int64(file.dataFork.count)
             rsrcBytes += Int64(file.resourceFork.count)
@@ -521,6 +530,7 @@ public enum ClassicMacLocalUnpackWriter {
                     parentURL: url,
                     canonicalRootPath: canonicalRootPath,
                     usedNames: &childUsed,
+                    isDownloaded: isDownloaded,
                     filesWritten: &filesWritten,
                     directoriesCreated: &directoriesCreated,
                     dataBytes: &dataBytes,
@@ -597,27 +607,33 @@ public enum ClassicMacLocalUnpackWriter {
     }
 
     /// Lowercased names of everything in `directory`, for ``uniqueLocalName(base:usedLowercased:)``.
-    static func lowercasedNames(in directory: URL) throws -> Set<String> {
+    public static func lowercasedNames(in directory: URL) throws -> Set<String> {
         Set(try FileManager.default.contentsOfDirectory(atPath: directory.path).map { $0.lowercased() })
     }
 
-    static func uniqueLocalName(base: String, usedLowercased: inout Set<String>) -> String {
-        if !usedLowercased.contains(base.lowercased()) {
-            usedLowercased.insert(base.lowercased())
-            return base
+    /// `base`, or `base 2`, `base 3`, ... when that name is taken. The result is added to `usedLowercased`.
+    ///
+    /// - Parameter isFile: Whether the item is a file. Except on macOS, its resource fork and Finder info go to an
+    ///   AppleDouble file (`._name`, RFC 1740 Appendix B), so a name whose `._` file exists is taken too.
+    public static func uniqueLocalName(
+        base: String, usedLowercased: inout Set<String>, isFile: Bool = false
+    ) -> String {
+        func isTaken(_ name: String) -> Bool {
+            let key = name.lowercased()
+            #if !canImport(Darwin)
+            if isFile, usedLowercased.contains("._" + key) { return true }
+            #endif
+            return usedLowercased.contains(key)
         }
-        var n = 2
-        while n < 10_000 {
-            let candidate = "\(base) \(n)"
-            if !usedLowercased.contains(candidate.lowercased()) {
-                usedLowercased.insert(candidate.lowercased())
-                return candidate
-            }
-            n += 1
+        // The names are finite, and every candidate has its own number, so this always ends.
+        var candidate = base
+        var number = 1
+        while isTaken(candidate) {
+            number += 1
+            candidate = "\(base) \(number)"
         }
-        let fallback = "\(base) \(usedLowercased.count + 1)"
-        usedLowercased.insert(fallback.lowercased())
-        return fallback
+        usedLowercased.insert(candidate.lowercased())
+        return candidate
     }
 
     /// The place of `componentName` in `parentURL`, which must exist, or an error when that is a link

@@ -482,7 +482,8 @@ extension ScreenshotCapture {
             appState.openDiskImage(
                 volume: volume,
                 sourceName: "stuffit_expander_5.5.img",
-                sourceLocation: "Quadra 800 — Macintosh HD"
+                sourceLocation: "Quadra 800 — Macintosh HD",
+                isFromServer: true
             )
             if let diskSession = appState.diskImageSessions.first {
                 diskSession.viewMode = .list
@@ -694,7 +695,7 @@ extension ScreenshotCapture {
 
         // 6. Quick Look inside Disk Image Browser (Light & Dark)
         if let hfsVol = try? HFSVolume.parse(diskImageData) {
-            appState.openDiskImage(volume: hfsVol, sourceName: "MacOS9_Utilities.img", sourceLocation: "PowerMac G4 — Macintosh HD:")
+            appState.openDiskImage(volume: hfsVol, sourceName: "MacOS9_Utilities.img", sourceLocation: "PowerMac G4 — Macintosh HD:", isFromServer: true)
             if let diskSession = appState.diskImageSessions.first {
                 diskSession.viewMode = .list
                 diskSession.rebuildListRows()
