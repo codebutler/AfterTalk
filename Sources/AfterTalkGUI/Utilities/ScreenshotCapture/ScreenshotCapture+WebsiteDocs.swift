@@ -68,6 +68,7 @@ extension ScreenshotCapture {
         ]
         appState.fileSharingService.selectedVolumeIndex = 0
         appState.fileSharingService.isRunning = true
+        appState.fileSharingService.serverName = appState.computerName.name
         appState.fileSharingService.showServerInfo = true
         appState.fileSharingService.connectedSessions = [
             AFPServerSessionInfo(

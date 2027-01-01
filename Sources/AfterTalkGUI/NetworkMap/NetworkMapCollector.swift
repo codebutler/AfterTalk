@@ -381,7 +381,7 @@ struct NetworkMapCollector {
         var names = ["AfterTalk", "AfterTalk LaserWriter"]
         if app.printSharingService.isRunning {
             let name = app.printSharingService.printerName
-            names += [name] + ClassicPrinterType.allCases.map { $0.derivedPrinterName(fromBaseName: name) }
+            names += ClassicPrinterType.allCases.map { $0.derivedPrinterName(fromBaseName: name) }
         }
         if app.netBootService.isRunning {
             names.append(NetBootServerDefaults.serverName(computer: app.computerName.name))

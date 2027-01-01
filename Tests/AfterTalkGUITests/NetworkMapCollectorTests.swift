@@ -33,8 +33,8 @@ struct NetworkMapCollectorTests {
             AppleTalkServedNetwork(interface: "eth0", address: AppleTalkAddress(network: 100, node: 7, socket: 0)),
         ]
         app.discovery.nbp.allEntries = [
-            entity("Office", "LaserWriter", network: 100, node: 7),
-            entity("Office", "LaserWriter", network: 100, node: 8),
+            entity("Office LaserWriter", "LaserWriter", network: 100, node: 7),
+            entity("Office LaserWriter", "LaserWriter", network: 100, node: 8),
         ]
         #expect(collect().nbpEntities.map(\.node) == [8])
     }

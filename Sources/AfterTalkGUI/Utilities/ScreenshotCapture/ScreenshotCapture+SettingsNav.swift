@@ -38,6 +38,7 @@ extension ScreenshotCapture {
         ]
         appState.fileSharingService.selectedVolumeIndex = 1
         appState.fileSharingService.isRunning = true
+        appState.fileSharingService.serverName = appState.computerName.name
         appState.fileSharingService.boundTCPAddress = "192.168.1.42:548"
         appState.fileSharingService.connectedSessions = [
             AFPServerSessionInfo(

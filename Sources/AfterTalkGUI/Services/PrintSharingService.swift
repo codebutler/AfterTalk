@@ -120,7 +120,7 @@ final class PrintSharingService {
 
     /// The name to start with, from Settings > Network.
     var computerName: () -> String = { ComputerName.system }
-    /// The name that the printers were last started with. Several printers add their own type to it.
+    /// The name that the printers were last started with. Each printer adds its type to it.
     @State var printerName: String = ""
     @State var enableLaserWriter: Bool = true
     @State var enableImageWriterII: Bool = false
@@ -458,10 +458,9 @@ final class PrintSharingService {
 
     /// The settings of the virtual printers as the servers take them.
     func serverConfiguration(lprPort: UInt16) -> PrintServerServiceConfiguration {
-        // With its type also in the name of a single printer, it keeps its name when another one is turned on.
-        let type = enabledPrinterTypes.first ?? .laserWriter
-        return PrintServerServiceConfiguration(
-            printerName: type.derivedPrinterName(fromBaseName: computerName()),
+        PrintServerServiceConfiguration(
+            printerName: computerName(),
+            alwaysAddsType: true,
             printerTypes: enabledPrinterTypes,
             zone: zone,
             maxConcurrentJobs: maxConcurrentJobs,

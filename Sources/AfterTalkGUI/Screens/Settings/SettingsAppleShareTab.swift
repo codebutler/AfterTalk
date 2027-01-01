@@ -22,8 +22,7 @@ extension SettingsScreen {
 
         if sharing.isRunning {
             title = "AppleShare is on."
-            let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
+            let namePart = "\"\(sharing.serverName)\""
             let tcpPart = sharing.boundTCPAddress.isEmpty ? "" : ", afp://\(sharing.boundTCPAddress)"
             subtitle = "Sharing \(namePart) \(NetworkInterfaceDisplay.summary(of: sharing.networks))\(tcpPart), \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
             control = .running { [self] in sharing.stop() }

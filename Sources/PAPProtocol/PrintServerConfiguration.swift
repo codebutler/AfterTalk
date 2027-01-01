@@ -59,6 +59,8 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
 
     /// Base printer name (single printer uses this verbatim; multiple printers derive clean per-type names).
     public var printerName: String
+    /// Adds its type to the name of a single printer too, so that it keeps its name when another one is turned on.
+    public var alwaysAddsType: Bool
     /// Ordered, deduplicated set of classic AppleTalk printer types to host.
     public var printerTypes: [ClassicPrinterType]
     /// AppleTalk NBP zone (`"*"` for local/default zone per *Inside AppleTalk* Ch. 7 p. 7-17).
@@ -84,6 +86,7 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
 
     public init(
         printerName: String = Defaults.printerName,
+        alwaysAddsType: Bool = false,
         printerTypes: [ClassicPrinterType] = Defaults.printerTypes,
         zone: String = Defaults.zone,
         maxConcurrentJobs: Int = Defaults.maxConcurrentJobs,
@@ -98,6 +101,7 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
     ) {
         let trimmedName = Self.trimWhitespace(printerName)
         self.printerName = trimmedName.isEmpty ? Defaults.printerName : trimmedName
+        self.alwaysAddsType = alwaysAddsType
         self.printerTypes = Self.deduplicated(printerTypes)
         let trimmedZone = Self.trimWhitespace(zone)
         self.zone = trimmedZone.isEmpty ? Defaults.zone : trimmedZone
@@ -184,7 +188,7 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
     /// ``ClassicPrinterType/derivedPrinterName(fromBaseName:)``.
     public func buildPAPConfigurations() -> [PAPServerConfiguration] {
         guard !lprOnly else { return [] }
-        let useDerivedName = printerTypes.count > 1
+        let useDerivedName = alwaysAddsType || printerTypes.count > 1
             || (printerTypes.count == 1 && printerTypes[0] != .laserWriter && printerName == Defaults.printerName)
         return printerTypes.map { pType in
             let effectiveName = useDerivedName

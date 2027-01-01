@@ -98,7 +98,8 @@ struct ServiceTogglingTests {
     @Test("A printer keeps its name when others are turned on")
     func printerNames() {
         let printing = PrintSharingService()
-        printing.computerName = { "Studio" }
+        var computer = "Studio"
+        printing.computerName = { computer }
         func names(_ laserWriter: Bool, _ styleWriter: Bool) -> [String] {
             printing.enableLaserWriter = laserWriter
             printing.enableStyleWriter = styleWriter
@@ -110,6 +111,10 @@ struct ServiceTogglingTests {
         #expect(names(true, false) == ["Studio LaserWriter"])
         #expect(names(false, true) == ["Studio Color StyleWriter"])
         #expect(names(true, true) == ["Studio LaserWriter", "Studio Color StyleWriter"])
+
+        // The types have different lengths, so a long name is cut in different places.
+        computer = "The computer in the back room"
+        #expect(names(true, false) + names(false, true) == names(true, true))
     }
 
     @Test("Refreshing keeps printers with the same name on two networks apart, also while one is off")
