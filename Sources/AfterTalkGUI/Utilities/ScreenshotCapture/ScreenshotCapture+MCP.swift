@@ -29,7 +29,6 @@ extension ScreenshotCapture {
         // 2. Agent Setup Instructions window (Light Platinum — all 6 tabs)
         appState.showSettings = false
         appState.openMCPAgentInstructions(
-            source: .settings,
             commandPath: "/Applications/AfterTalk.app/Contents/MacOS/aft"
         )
         let lightTabs: [(Int32, String)] = [
