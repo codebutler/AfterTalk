@@ -115,7 +115,7 @@ public actor LobbyService {
         try? mesh?.setPresence(nil, now: Date())
         send()
         for link in links.values { link.yield(.leave) }
-        let unsaved = mesh.flatMap { $0.historyVersion == savedVersion ? nil : $0.saved }
+        let unsaved = mesh.flatMap { $0.historyVersion == savedVersion ? nil : $0 }
         mesh = nil
         tell(.people)
         if let unsaved { _ = await write(unsaved) }
@@ -135,18 +135,18 @@ public actor LobbyService {
         savedAt = .now
         guard let mesh, mesh.historyVersion != savedVersion else { return }
         // Turned off and on again meanwhile, there is another history.
-        if await write(mesh.saved), self.mesh?.run == mesh.run { savedVersion = mesh.historyVersion }
+        if await write(mesh), self.mesh?.run == mesh.run { savedVersion = mesh.historyVersion }
     }
 
-    private func write(_ saved: Mesh.Saved) async -> Bool {
+    private func write(_ mesh: Mesh) async -> Bool {
         guard let storage else { return true }
-        let (limits, keys) = (limits, keys)
+        let (saved, floor, limits, keys) = (mesh.saved, mesh.floor(Date()), limits, keys)
         do {
             try await Self.withFiles {
                 try storage.replace { old in
                     // The desktop app and `aft` can run at once and share the file.
                     let other = old.flatMap { try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }
-                    return try JSONEncoder().encode(other.map { saved.merging($0, limits: limits, author: keys.author(of:)) } ?? saved)
+                    return try JSONEncoder().encode(other.map { saved.merging($0, limits: limits, floor: floor, author: keys.author(of:)) } ?? saved)
                 }
             }
             return true
@@ -224,8 +224,10 @@ public actor LobbyService {
 
     /// The nodes with people in the Lobby, by name.
     public var nodes: [LobbyNode] {
-        // After a restart the earlier run is still there for a while.
-        let newest = Dictionary(grouping: mesh?.presences ?? [], by: \.stamp.run.author)
+        // After a restart the earlier run is still there for a while. Its goodbye doesn't count for the others,
+        // also if it looks newer because the clock was set back, or if two programs run with the same keys.
+        let present = (mesh?.presences ?? []).filter { !$0.body.isEmpty }
+        let newest = Dictionary(grouping: present, by: \.stamp.run.author)
             .compactMapValues { $0.max { $0.stamp < $1.stamp } }
         return newest.compactMap { author, record -> LobbyNode? in
             guard let content = try? JSONDecoder().decode(LobbyPeopleContent.self, from: record.body),

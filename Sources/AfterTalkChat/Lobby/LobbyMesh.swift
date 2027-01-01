@@ -72,12 +72,15 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         ///
         /// It may judge times by a different clock, so this doesn't look at them. Only what this one has
         /// dropped stays away.
-        func merging(_ other: Saved, limits: Limits, author: (_ publicKeys: Data) -> Data?) -> Saved {
+        ///
+        /// - Parameter floor: Lines that wait are refused up to here.
+        func merging(_ other: Saved, limits: Limits, floor: LobbyStamp, author: (_ publicKeys: Data) -> Data?) -> Saved {
             var all = self
             var known = Set((lines + waiting).map(\.stamp))
             func isNew(_ record: LobbyRecord) -> Bool { record.stamp > dropped && known.insert(record.stamp).inserted }
             all.lines += other.lines.filter(isNew)
-            all.waiting += other.waiting.filter(isNew)
+            // What nobody was there to show in time takes no room from the others.
+            all.waiting += other.waiting.filter { $0.stamp > floor && isNew($0) }
             // What comes first stays, as in the running exchange.
             all.waiting = Array(all.waiting.sorted { $0.stamp < $1.stamp }.prefix(limits.waitingLines))
             if all.lines.count > limits.lines {
@@ -439,7 +442,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     ///
     /// Of this clock and the corrected one, the one that is behind decides. What expires doesn't come back,
     /// so neither one peer with a wrong clock nor an old correction may decide it.
-    private func floor(_ date: Date) -> LobbyStamp {
+    func floor(_ date: Date) -> LobbyStamp {
         let now = min(Self.milliseconds(date), time(date))
         return max(dropped, LobbyStamp(time: now - Self.milliseconds(limits.age), run: LobbyStamp.zero.run, number: 0))
     }

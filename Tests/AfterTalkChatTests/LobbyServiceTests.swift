@@ -86,6 +86,33 @@ struct LobbyServiceTests {
         await two.stop()
     }
 
+    @Test("Someone who is back is there, also if the clock was set back since they left")
+    func clockSetBack() async throws {
+        struct People: Encodable { let node: String, people: [LobbyPerson] }
+        let node = service(1)
+        await node.start()
+        for (run, ahead, isHere) in [(UInt64(1), 60.0, false), (2, 0, true)] {
+            var peer = LobbyMesh<UUID>(keys: SimulatedKeys(2), run: run, now: Date() + ahead)
+            let id = UUID()
+            let sent = Mutex<[LobbyMessage]>([])
+            try peer.setPresence(JSONEncoder().encode(People(node: "Node 2", people: [ada])), now: Date() + ahead)
+            if !isHere { try peer.setPresence(nil, now: Date() + ahead) }
+            peer.open(id, now: Date())
+            await node.connect(id) { message in sent.withLock { $0.append(message) } }
+            #expect(await eventually {
+                for message in sent.withLock({ messages in defer { messages = [] }; return messages }) {
+                    _ = peer.receive(message, from: id, now: Date())
+                }
+                for message in peer.messages(for: id, now: Date()) { await node.receive(message, from: id) }
+                let seen = await !node.nodes.isEmpty
+                return peer.openLinks == [id] && seen == isHere
+            })
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(await node.nodes.map(\.people) == [[ada]])
+        await node.stop()
+    }
+
     @Test("When a message could not be sent, the exchange starts again and nothing is missing")
     func failedSending() async throws {
         let (one, two) = (service(1), service(2))
@@ -139,12 +166,12 @@ struct LobbyServiceTests {
         }
         func texts(_ saved: Mesh.Saved) -> [String] { saved.lines.map { String(decoding: $0.body, as: UTF8.self) } }
         let (here, ahead) = (try saved(1, ["a", "b"], at: now), try saved(2, ["far ahead"], at: now + 200_000))
-        #expect(texts(here.merging(ahead, limits: limits(9), author: { $0 })) == ["a", "b", "far ahead"])
-        #expect(texts(here.merging(ahead, limits: limits(2), author: { $0 })) == ["b", "far ahead"])
-        #expect(here.merging(here, limits: limits(9), author: { $0 }) == here)
+        #expect(texts(here.merging(ahead, limits: limits(9), floor: .zero, author: { $0 })) == ["a", "b", "far ahead"])
+        #expect(texts(here.merging(ahead, limits: limits(2), floor: .zero, author: { $0 })) == ["b", "far ahead"])
+        #expect(here.merging(here, limits: limits(9), floor: .zero, author: { $0 }) == here)
         // "a" and "b" of the same program, which the first one still has.
         let full = try saved(1, ["a", "b", "c", "d"], at: now, lines: 2)
-        #expect(texts(full.merging(here, limits: limits(9), author: { $0 })) == ["c", "d"])
+        #expect(texts(full.merging(here, limits: limits(9), floor: .zero, author: { $0 })) == ["c", "d"])
     }
 
     @Test("Of the lines that wait in two programs, those that are due first are kept")
@@ -160,8 +187,12 @@ struct LobbyServiceTests {
         }
         var limits = Mesh.Limits()
         limits.waitingLines = 2
-        let merged = try saved(1, [2, 3]).merging(saved(2, [1, 4]), limits: limits, author: { $0 })
+        let merged = try saved(1, [2, 3]).merging(saved(2, [1, 4]), limits: limits, floor: .zero, author: { $0 })
         #expect(merged.waiting.map { String(decoding: $0.body, as: UTF8.self) } == ["1.0", "2.0"])
+        // What should have been shown before the history begins.
+        let old = try saved(2, [1, 1.5])
+        let fresh = try saved(1, [3]).merging(old, limits: limits, floor: old.waiting[1].stamp, author: { $0 })
+        #expect(fresh.waiting.map { String(decoding: $0.body, as: UTF8.self) } == ["3.0"])
     }
 
     @Test("What could not be saved is saved later")
