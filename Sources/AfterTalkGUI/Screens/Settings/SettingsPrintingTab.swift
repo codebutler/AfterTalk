@@ -223,7 +223,7 @@ extension SettingsScreen {
                     let printers = printing.availableCUPSPrinters
                     let preview = printing.cupsPrinterName.isEmpty
                         ? (printers.isEmpty ? "(No CUPS printers found)" : printers[0])
-                        : printing.cupsPrinterName
+                        : printing.cupsPrinterName + (printers.contains(printing.cupsPrinterName) ? "" : " (unavailable)")
 
                     Text("CUPS Printer:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)

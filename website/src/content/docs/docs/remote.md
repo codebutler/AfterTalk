@@ -31,7 +31,7 @@ The buttons above the screen do the following:
 
 - **Observe | Control** switches between watching and controlling without reconnecting. **⌘⇧O** goes back to watching. If a Timbuktu Mac only lets you watch, you can’t switch to **Control**.
 - **Screenshot** (**⌘⇧S**) saves the screen as a PNG picture at its original size.
-- **GIF Recording** (**⌘⇧R**) records the screen as an animated GIF. Click the button again to stop and save it.
+- **GIF Recording** (**⌘⇧R**) records the screen as an animated GIF. Click the button again to stop and save it. A recording can have 600 pictures, which is about 50 seconds of a screen that changes all the time. It then stops by itself and AfterTalk asks where to save it.
 - **Keys ▾** sends key combinations that your own computer would otherwise catch, such as **⌘⌥Esc** to force an application to quit or **⌘⇧3** to take a screenshot on the Mac. It also has keys that modern keyboards lack, such as **Help** and **F13**.
 - **Clipboard ▾** copies your clipboard to the Mac or the Mac’s clipboard to you. See [Clipboard sync](#clipboard-sync).
 

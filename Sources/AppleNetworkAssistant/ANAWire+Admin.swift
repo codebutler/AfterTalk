@@ -56,7 +56,9 @@ public struct ANAMachineActivity: RawRepresentable, Sendable, Equatable, Hashabl
     public static let copyingFiles = ANAMachineActivity(rawValue: 17)  // 0x11
     public static let textChat = ANAMachineActivity(rawValue: 18)      // 0x12
     public static let scheduledTask = ANAMachineActivity(rawValue: 21) // 0x15
-    public static let installingPackage = ANAMachineActivity(rawValue: 25) // 0x19
+    public static let installingSoftware = ANAMachineActivity(rawValue: 22) // 0x16
+    public static let installingPackage = ANAMachineActivity(rawValue: 23) // 0x17
+    public static let verifyingDisk = ANAMachineActivity(rawValue: 25) // 0x19
 
     public var description: String {
         switch self {
@@ -72,7 +74,8 @@ public struct ANAMachineActivity: RawRepresentable, Sendable, Equatable, Hashabl
         case .copyingFiles: return "Copying Files"
         case .textChat: return "Text Chat"
         case .scheduledTask: return "Scheduled Task"
-        case .installingPackage: return "Installing"
+        case .installingSoftware, .installingPackage: return "Installing"
+        case .verifyingDisk: return "Verifying Disk"
         default: return "Activity \(rawValue)"
         }
     }

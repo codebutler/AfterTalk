@@ -30,6 +30,8 @@ struct NBPNameTable: Sendable {
 
     init(limit: Int) { self.limit = limit }
 
+    var all: [NBPRegisteredName] { names }
+
     /// Adds a name. The same name on the same socket again changes nothing.
     ///
     /// Names on one socket are told apart by an 8-bit enumerator (Ch. 7 p. 7-9 & Fig. 7-2 p. 7-15).

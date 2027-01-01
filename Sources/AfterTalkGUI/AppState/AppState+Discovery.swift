@@ -26,6 +26,21 @@ extension AppState {
     func refreshInterfaces() {
         refreshSerialDevices()
         links.refreshInterfaces()
+        updateChosenInterfaces()
+    }
+
+    /// The Ethernet interfaces are others than before, whoever noticed it first.
+    func interfacesDidChange() {
+        guard !isInteractiveMockMode else { return }
+        #if os(macOS)
+        NetworkInterfaceDisplay.invalidateCache()
+        #endif
+        updateChosenInterfaces()
+        if hasAutoStartedDiscovery || discovery.nbp.isBrowsing { restartDiscoveryIfVisible() }
+        refreshServiceNetworks()
+    }
+
+    private func updateChosenInterfaces() {
         let found = links.interfaces
         let defaultInterface = links.defaultInterface
         if addressDraft.interface.isEmpty || !found.contains(addressDraft.interface) {
@@ -156,6 +171,7 @@ extension AppState {
 
     func startDiscovery() {
         guard !isInteractiveMockMode else { return }
+        updatePausedTunnels()
         discovery.startAppleTalk(
             interfaces: chooserInterfaces,
             accessMode: links.accessMode,
@@ -169,23 +185,37 @@ extension AppState {
         chooserPrinters.reconcileSelection()
     }
 
-    /// Stop NBP browsing only when connecting to `selection` needs a link the browser holds exclusively.
-    ///
-    /// Browsing and AFP sessions coexist on EtherTalk, LToUDP, and TCP, so the Chooser and Network
-    /// Map stay live while the user logs in. A native TashTalk serial port (`TIOCEXCL`) and the AURP
-    /// UDP port (RFC 1504, port 387, bound without `SO_REUSEPORT`) admit only one owner.
-    func pauseDiscoveryIfLinkIsExclusive(for selection: ServerSelection) {
-        switch selection.transport {
-        case .tcp, .etherTalk, .ltoUDP:
-            break
-        case .tashTalk:
-            // The browser build logs in through the same WebSerial bridge the browse worker keeps
-            // open, so stopping there would close the link instead of freeing it.
-            #if !os(WASI)
-            discovery.stopAppleTalk()
-            #endif
-        case .aurp:
-            discovery.stopAppleTalk()
+    /// Leaves the AURP tunnel that AppleTalk Tools is set to, while its window is open, to the tools.
+    func followToolsTunnel() {
+        var tunnel: AURPTunnelID?
+        // The field takes "host" and "host:port".
+        if showAppleTalkTools, resolverService.activeTransportMode == .aurp,
+           let peer = AURPConstants.parseSpec(resolverService.aurpPeerHost) {
+            tunnel = AURPTunnelID(
+                host: peer.peerHost.lowercased(),
+                localPort: UInt16(resolverService.aurpLocalPort) ?? AURPConstants.defaultPort
+            )
         }
+        guard tunnel != toolsTunnel else { return }
+        toolsTunnel = tunnel
+        updatePausedTunnels()
+    }
+
+    /// Leaves an AURP tunnel to the connection that uses it, and searches it again afterwards.
+    ///
+    /// All other networks can be searched during a login. A tunnel has one session with its peer
+    /// (RFC 1504, section 3.3), so the packets of a second one would never arrive.
+    func updatePausedTunnels() {
+        let transports = [pendingLogin?.transport].compactMap { $0 }
+            + clientContexts.values.map(\.selection.transport)
+            + fskitService.mountedTransports
+        var used: [(host: String, localPort: UInt16)] = transports.compactMap {
+            if case .aurp(let host, _, let localPort, _) = $0 { (host.lowercased(), localPort) } else { nil }
+        }
+        if let toolsTunnel { used.append((toolsTunnel.host, toolsTunnel.localPort)) }
+        discovery.nbp.pause(Set(aurpInterfaces.filter { interface in
+            guard let tunnel = AURPConstants.parseSpec(interface) else { return false }
+            return used.contains { $0 == (tunnel.peerHost.lowercased(), tunnel.localPort) }
+        }))
     }
 }

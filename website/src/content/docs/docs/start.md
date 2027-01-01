@@ -28,6 +28,8 @@ Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for
 
 The main window shows the [Network Map](/AfterTalk/docs/network-map/): your computer, the networks it’s connected to, and the vintage Macs and printers on them. If you prefer a list, press **⌘2** for the [Chooser](/AfterTalk/docs/chooser/). **⌘1** brings the map back.
 
+On Linux, hold **Ctrl** wherever this guide says **⌘**. If a shortcut also needs **⇧** or **⌥**, use the **Super** (Windows) key instead. While you control another computer, all keys go to that computer.
+
 The toolbar above it has buttons for connecting to a server, for mounted disks and utilities, and for each service you run, such as file sharing.
 
 ![AfterTalk main window showing the unified icon-only top toolbar and live 3-level orthogonal Network Map across EtherTalk, LocalTalk, and Internet Peering](/AfterTalk/gui/light/network-map.png)

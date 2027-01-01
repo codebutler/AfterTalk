@@ -412,6 +412,28 @@ struct AFPServerREFixesTests {
         serverTask.cancel()
     }
 
+    @Test("After a cancelled shutdown, start() goes on until the server really stops")
+    func cancelledShutdownKeepsRunning() async throws {
+        let config = AFPServerConfig(serverName: "Kept", enableAppleTalk: false, enableTCP: false)
+        let server = try await AFPServerCore(config: config, volumes: [])
+        let (ends, ended) = AsyncStream.makeStream(of: Bool.self)
+        let serving = Task {
+            try await server.start()
+            ended.yield(await server.isStopped)
+            ended.finish()
+        }
+        #expect(await server.waitUntilListening())
+        let countdown = Task { await server.stop(grace: .seconds(180)) }
+        while await !server.isGoingDown { try await Task.sleep(for: .milliseconds(5)) }
+        _ = await server.cancelShutdown()
+        await countdown.value
+        #expect(await !server.isStopped)
+        await server.stop()
+        // `start()` returned once, and only after the real stop.
+        for await wasStopped in ends { #expect(wasStopped) }
+        try await serving.value
+    }
+
     // MARK: - FPGetSrvrInfo Signature Flag Hygiene & Desktop DB & Throttle & FastRelString
 
     @Test("AFPServerCore strips supportsServerSignature and supportsTCP when enableTCP == false")

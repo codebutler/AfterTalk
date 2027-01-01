@@ -54,6 +54,14 @@ private final class VirtualARAPClient {
         self.incomingIterator = stream.makeAsyncIterator()
     }
 
+    /// Forgets the call, like a Mac that crashed and calls again.
+    func startOver() {
+        reassembler = ARAPStreamReassembler()
+        (nextSendSeq, lastRecvSeq, optimizedHeaders) = (1, 0, false)
+        (pendingLPDUs, pendingRawPackets, deferredPackets) = ([], [], [])
+        (txInternalSeq, rxExpectedInternalSeq) = (0, 0)
+    }
+
     /// Send a multi-part `ATD...;` or any AT command and wait until `expectedSubstring` arrives.
     func sendAT(_ command: String, waitFor expectedSubstring: String) async throws -> String {
         try await endpoint.write(Data(command.utf8))
@@ -980,6 +988,42 @@ struct ARAPWireAndSessionTests {
         let reAck = try await client.readNextARAPPacket(autoAckInternal: false)
         #expect(Data([reAck.flags]) + reAck.body == Data([0x10, 0x00, 0x00, 0x00]))
 
+        await session.stop()
+        await clientEnd.close()
+    }
+
+    @Test("A Mac that crashed can call again over the same cable")
+    func secondCallWithoutDisconnect() async throws {
+        let (serverEnd, clientEnd) = VirtualSerialEndpoint.makePair(label: "arap-again")
+        let session = ARAPSession(
+            stream: serverEnd,
+            configuration: ARAPSessionConfiguration(authPolicy: ARAPAuthPolicy(allowGuest: true, users: []), modemMode: .directRawMNP4)
+        )
+        try await session.start()
+        let client = VirtualARAPClient(endpoint: clientEnd)
+        try await client.open()
+        for _ in 0..<2 {
+            client.startOver()
+            _ = try await client.negotiateMNP4()
+            #expect(try await client.performStartupGreeting(version: .v1_0).version == .v1_0)
+            _ = try await client.readNextARAPPacket() // SRVRVERSION
+            try await client.sendInternalCommandAndExpectAck(.remoteVersion(.init(chosenVersion: .v1_0)))
+            _ = try await client.readNextARAPPacket() // AUTH_CHALLENGE
+            try await client.sendInternalCommandAndExpectAck(.authRequest(.init(isGuest: true)))
+            let result = try await client.readNextARAPPacket()
+            guard case .authResult(let answer) = try ARAPInternalMessage.decode(from: result).message else {
+                Issue.record("Expected authResult")
+                return
+            }
+            #expect(answer.resultCode == .ok)
+            _ = try await client.readNextARAPPacket() // STARTINFOFROMSERVER
+            try await client.sendInternalCommandAndExpectAck(.startInfoFromRemote(.init()))
+            let zones = try await client.readNextARAPPacket()
+            guard case .zoneListInfo = try ARAPInternalMessage.decode(from: zones).message else {
+                Issue.record("Expected zoneListInfo (0x0008)")
+                return
+            }
+        }
         await session.stop()
         await clientEnd.close()
     }

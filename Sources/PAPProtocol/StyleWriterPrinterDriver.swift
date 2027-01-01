@@ -46,6 +46,8 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
         }
         if StyleWriterPrintFile.pageCount(ofDataFork: data) != nil { return data }
 
+        let fileExtension = file.pathExtension.lowercased()
+        try PrintOutputBackend.rejectPageDescription(data, fileExtension: fileExtension)
         var pages = StyleWriterPrintFile(for: model)
         #if os(WASI)
         let image = (try? MacPNGDecoder.decode(data)).map { RasterPage(onPaper: $0, dpi: 72) }
@@ -59,7 +61,7 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
             try pages.appendImage(image, isSheet: false, color: color)
             return pages.job(title: file.lastPathComponent)
         }
-        try PrintOutputBackend.requirePlainText(data, fileExtension: file.pathExtension.lowercased())
+        try PrintOutputBackend.requirePlainText(data, fileExtension: fileExtension)
         // A text file from a Mac is in MacRoman, which has a character for every byte.
         try pages.appendText(String(data: data, encoding: .utf8) ?? MacRomanCodec.decode(data) ?? "")
         return pages.job(title: file.lastPathComponent)

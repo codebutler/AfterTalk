@@ -175,7 +175,7 @@ struct LobbyWindowTests {
         app.p2pService.manager = first
         await first.lobby.start()
         try await first.lobby.post("Good night", as: LobbyPerson(name: "Ada"))
-        app.disconnectAll()
+        await app.disconnectAll()()
         let second = manager()
         await second.lobby.start()
         #expect(await second.lobby.lines.map(\.text) == ["Good night"])

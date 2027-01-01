@@ -42,6 +42,9 @@ struct TrustCertificateDialog: Screen {
             maxSize: ImVec2(dialogWidth, 900),
             isModal: true
         ) { [self] in
+            OnWindowFocused {
+                appState._focusedWindow = .dialog(id: AfterTalkWindowID.trustCertificate) { appState.remoteHost.cancelTrustPrompt() }
+            }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
                 appState.remoteHost.cancelTrustPrompt()
             }

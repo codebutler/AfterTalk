@@ -283,12 +283,16 @@ extension GUIMCPBackend {
             defaultInterface: usual ?? NetworkInterfaces.defaultEthernetInterface()
         ).transport {
         case .etherTalk(let interface):
-            return .etherTalk(interface: interface, useXPC: appState.shouldUseHelper(forInterface: interface))
+            return AppleTalkToolTransportSpec(
+                interface: interface, useXPC: appState.shouldUseHelper(forInterface: interface)
+            )
         case .ltoUDP(let group, let port):
             return .ltoUDP(group: group, port: port)
         case .aurp(let peerHost, let peerPort, let localPort):
             return .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-        case .tashTalk, .tcp:
+        case .tashTalk(let device):
+            return .tashTalk(device: device)
+        case .tcp:
             return nil
         }
     }
@@ -298,9 +302,11 @@ extension GUIMCPBackend {
     func stopService(serviceID: String, graceSeconds: Int?, message: String?) async throws -> Value {
         if let guiID = resolveGUIServiceID(serviceID), let appState {
             let handled: Bool
+            // False for a file server whose countdown was called off: it goes on.
+            var isStopped = true
             switch guiID {
             case "gui:file_sharing":
-                await appState.fileSharingService.stopAndWait(graceSeconds: graceSeconds, message: message)
+                isStopped = await appState.fileSharingService.stopAndWait(graceSeconds: graceSeconds, message: message)
                 handled = true
             case "gui:retro_proxy":
                 await appState.retroProxyService.stopAllAndWait()
@@ -323,13 +329,13 @@ extension GUIMCPBackend {
                 }
             }
             if handled {
-                clearAliases(for: guiID)
+                if isStopped { clearAliases(for: guiID) }
                 await eventBus.notifyResourceUpdated("aftertalk://services", "aftertalk://gui/state/services")
                 return .object([
                     "service_id": .string(serviceID),
                     "gui_service_id": .string(guiID),
                     "managed_by": .string("gui"),
-                    "stopped": .bool(true),
+                    "stopped": .bool(isStopped),
                 ])
             }
         }

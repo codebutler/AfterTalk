@@ -371,7 +371,8 @@ final class PrintSharingService {
             let printers = await PrintOutputBackend.listCUPSPrintersAsync()
             guard let self else { return }
             self.availableCUPSPrinters = printers
-            if self.cupsPrinterName.isEmpty || !printers.contains(self.cupsPrinterName) {
+            // A chosen printer stays chosen when it isn't listed, which can be while CUPS starts again.
+            if self.cupsPrinterName.isEmpty {
                 self.cupsPrinterName = printers.first ?? ""
             }
         }

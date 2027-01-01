@@ -44,7 +44,7 @@ extension MCPToolRegistrar {
                     "text_content": ["type": "string"],
                     "postscript_content": ["type": "string"],
                     "printer_type": ["type": "string", "enum": ["laserwriter", "imagewriter", "lq", "deskwriter", "stylewriter", "epson", "csw6500", "lw300"]],
-                    "color": ["type": "boolean", "description": "Enable 4-color CMYK ribbon/ink encoding for ImageWriter II/LQ, DeskWriter or EPSON Stylus, or color for a Color StyleWriter (default false)."],
+                    "color": ["type": "boolean", "description": "Enable 4-color CMYK ribbon/ink encoding for ImageWriter II/LQ, DeskWriter or EPSON Stylus, or color for a Color StyleWriter or a color LaserWriter (default false)."],
                     "transport": transportSchema(),
                     "zone": ["type": "string"],
                 ],

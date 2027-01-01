@@ -122,8 +122,14 @@ final class AppleTalkPacketMonitorService {
                 await self.runFrameCapture(interface: iface, ifaceLabel: ifaceLabel, generation: gen)
             }
 
-        case .ltoUDP:
-            captureModeLabel = "LToUDP"
+        case .peers:
+            // A socket on the links to peers gets only its own datagrams.
+            captureTask = nil
+            isCapturing = false
+            errorMessage = "Packets on the links to peers can't be captured. Choose another transport."
+
+        case .ltoUDP, .tashTalk:
+            captureModeLabel = if case .tashTalk = transport { "TashTalk" } else { "LToUDP" }
             statusMessage = "Capturing on \(ifaceLabel)..."
             captureTask = Task { @MainActor [weak self] in
                 guard let self else { return }
