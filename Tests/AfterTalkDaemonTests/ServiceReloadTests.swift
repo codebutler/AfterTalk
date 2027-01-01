@@ -145,11 +145,16 @@ struct ServiceReloadTests {
         }
         #expect(await offered() == "last")
 
+        let taker = AFPSharedVolumeConfig(name: "C", path: "/other")
         config.services[0].enabled = false
         _ = await supervisor.reloadConfig(config)
+        #expect(await supervisor.peers.takesName(taker), "a disabled service can come back with its volumes")
         config.services[0].enabled = true
         #expect(await supervisor.reloadConfig(config).startedIDs == ["first"])
         #expect(await offered() == "first")
+        config.services.removeFirst()
+        _ = await supervisor.reloadConfig(config)
+        #expect(await !supervisor.peers.takesName(taker))
         await supervisor.shutdown()
     }
 

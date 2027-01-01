@@ -309,7 +309,8 @@ public actor DaemonSupervisor {
         }
 
         for (id, old) in oldConfigByID where newEnabledByID[id]?.kind != old.kind {
-            await peers.forget(id, isRemoved: true)
+            // One that is only disabled can come back with its volumes.
+            await peers.forget(id, isRemoved: newConfig.services.first { $0.id == id }?.kind != old.kind)
         }
 
         // The stops above are part of this reload, so these services start again below.
