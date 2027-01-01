@@ -53,7 +53,7 @@ struct ARAPActivityScreen: Screen {
                     headerTitle = "Dial-In Server is off."
                     headerSubtitle = "Start the Dial-In server here or in Settings > Dial-In."
                     headerControl = .stopped(canStart: arap.canStart) { [self] in
-                        arap.start(attachedRouter: appState.routerService.activeRouter)
+                        arap.start()
                     }
                 }
 

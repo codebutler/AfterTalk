@@ -74,7 +74,9 @@ public enum PrinterDrivers {
     /// The list to add a new driver to. Its printers then show in the Chooser and can be printed to everywhere.
     ///
     /// Tests can give a task a list of their own.
-    @TaskLocal public static var registered: [any PrinterDriver] = [PAPPrinterDriver(), StyleWriterPrinterDriver()]
+    @TaskLocal public static var registered: [any PrinterDriver] = [
+        PAPPrinterDriver(), RasterPAPPrinterDriver(), StyleWriterPrinterDriver(),
+    ]
 
     /// The driver for printers of this NBP type, or `nil` if AfterTalk can't print to them.
     public static func driver(forNBPType nbpType: String) -> (any PrinterDriver)? {
@@ -106,14 +108,13 @@ public enum PrinterDrivers {
     }
 }
 
-/// Prints over PAP (*Inside AppleTalk, 2nd Ed.*, Ch. 10), as LaserWriters, ImageWriters and DeskWriters do.
-///
-/// StyleWriters that a Mac shares are not among them, see ``StyleWriterPrinterDriver``.
+/// Prints over PAP (*Inside AppleTalk, 2nd Ed.*, Ch. 10) to LaserWriters, and to printers that AfterTalk doesn't
+/// know.
 public struct PAPPrinterDriver: PrinterDriver {
     public init() {}
 
     public func supports(nbpType: String) -> Bool {
-        ClassicPrinterType.from(nbpType: nbpType)?.transport == .pap
+        ClassicPrinterType.from(nbpType: nbpType) == .laserWriter
     }
 
     public func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
@@ -122,7 +123,7 @@ public struct PAPPrinterDriver: PrinterDriver {
 
     /// Sends `SendStatus`, which needs no connection (Ch. 10 p. 10-12).
     public func status(of printer: AppleTalkAddress, over link: PrinterLink) async throws -> PrinterStatus {
-        let reply = try await client(link).getStatusReply(at: printer)
+        let reply = try await PAPClient(link).getStatusReply(at: printer)
         return PrinterStatus(text: reply.status, flags: reply.rawStatus)
     }
 
@@ -133,10 +134,55 @@ public struct PAPPrinterDriver: PrinterDriver {
         status: (@Sendable (String) -> Void)?,
         progress: (@Sendable (Int, Int) -> Void)?
     ) async throws {
-        try await client(link).sendJob(job, to: printer, statusHandler: status, progress: progress)
+        try await PAPClient(link).sendJob(job, to: printer, statusHandler: status, progress: progress)
+    }
+}
+
+/// Prints over PAP to ImageWriters, DeskWriters and EPSON Stylus printers, which don't know PostScript.
+///
+/// A PAP printer should answer the end of a job with an end of its own (Ch. 10), but some never do. An EPSON
+/// Stylus Color 800 with a LocalTalk card left netatalk's `pap` waiting for ever, and then stayed busy until its
+/// plug was pulled (netatalk-admins, September 1997, messages 801 and 809). The Mac drivers of ImageWriters never
+/// ask for it: they close the connection once the printer has taken everything. So this driver does too, after
+/// ``endOfJobWait``.
+///
+/// StyleWriters that a Mac shares are not among its printers, see ``StyleWriterPrinterDriver``.
+public struct RasterPAPPrinterDriver: PrinterDriver {
+    /// How long a printer that has the whole job may take to say that the job has ended.
+    public static let endOfJobWait = Duration.seconds(10)
+
+    private let base = PAPPrinterDriver()
+
+    public init() {}
+
+    public func supports(nbpType: String) -> Bool {
+        guard let type = ClassicPrinterType.from(nbpType: nbpType) else { return false }
+        return type.transport == .pap && type != .laserWriter
     }
 
-    private func client(_ link: PrinterLink) -> PAPClient {
-        PAPClient(io: link.io, localSocket: link.localAddress.socket)
+    public func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
+        try await base.makeJob(from: file, for: printer, color: color)
+    }
+
+    public func status(of printer: AppleTalkAddress, over link: PrinterLink) async throws -> PrinterStatus {
+        try await base.status(of: printer, over: link)
+    }
+
+    public func send(
+        _ job: Data,
+        to printer: AppleTalkAddress,
+        over link: PrinterLink,
+        status: (@Sendable (String) -> Void)?,
+        progress: (@Sendable (Int, Int) -> Void)?
+    ) async throws {
+        try await PAPClient(link).sendJob(
+            job, to: printer, endOfJobWait: Self.endOfJobWait, statusHandler: status, progress: progress
+        )
+    }
+}
+
+extension PAPClient {
+    fileprivate init(_ link: PrinterLink) {
+        self.init(io: link.io, localSocket: link.localAddress.socket)
     }
 }

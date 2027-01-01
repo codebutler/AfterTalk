@@ -145,7 +145,7 @@ struct MCPAgentInstructionsView: Screen {
             switch sourceOverride {
             case .settings:
                 let mcp = appState.mcpService
-                httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: mcp.enableLocalHTTP, port: mcp.httpPort)
+                httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: mcp.enableLocalHTTP, port: mcp.reachableHTTPPort)
             case .setupWizard:
                 let draft = appState.setupWizard.draft
                 httpURL = MCPAgentSetupInstructions.localHTTPURL(enabled: draft.mcpEnableLocalHTTP, port: draft.mcpHTTPPort)

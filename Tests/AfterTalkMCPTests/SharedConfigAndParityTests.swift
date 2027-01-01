@@ -139,11 +139,11 @@ struct SharedConfigAndParityTests {
             lprBindHost: "127.0.0.1",
             lprPort: 1515
         )
-        #expect(cfg.printerTypes.count == ClassicPrinterType.allCases.count)
+        #expect(cfg.printerTypes.count == ClassicPrinterType.hostable.count)
         #expect(cfg.processingOptions.greenBarPaper == true)
 
         let papConfigs = cfg.buildPAPConfigurations()
-        #expect(papConfigs.count == ClassicPrinterType.allCases.count)
+        #expect(papConfigs.count == ClassicPrinterType.hostable.count)
         #expect(papConfigs.allSatisfy { $0.zone == "Design" && $0.maxConcurrentJobs == 3 })
 
         let lprCfg = cfg.buildLPRConfiguration()

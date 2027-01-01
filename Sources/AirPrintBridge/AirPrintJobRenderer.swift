@@ -216,7 +216,7 @@ public enum AirPrintJobRenderer {
                 title: title,
                 colorMode: colorMode
             )
-        case .imageWriterII, .imageWriterLQ, .deskWriter:
+        case .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus:
             return try renderForRasterPrinter(
                 documentData: documentData,
                 format: format,
@@ -314,6 +314,8 @@ public enum AirPrintJobRenderer {
                 wire = VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
             case .deskWriter:
                 wire = VintagePrinterEncoder.encodeTextForDeskWriter(text)
+            case .epsonStylus:
+                wire = ESCP2Encoder.encodeText(text)
             case .laserWriter, .styleWriter: // Not raster printers
                 wire = PrintOutputBackend.wrapPlainTextAsPostScript(text)
             }
@@ -325,36 +327,27 @@ public enum AirPrintJobRenderer {
             )
         }
 
-        let targetWidth: Int
-        let targetDPI: Int
-        switch targetPrinterType {
-        case .imageWriterII:
-            // 8.0 inches at 72 DPI (`ESC n` extended graphics pitch).
-            targetWidth = 576
-            targetDPI = 72
-        case .imageWriterLQ:
-            // ~6.67 inches at 216 DPI (`ESC C` 24-pin graphics).
-            targetWidth = 1440
-            targetDPI = 216
-        case .deskWriter:
-            // 8.0 inches at 150 DPI PCL3 raster.
-            targetWidth = 1200
-            targetDPI = 150
-        case .laserWriter, .styleWriter: // Not raster printers
-            targetWidth = 1200
-            targetDPI = 150
-        }
-
-        // A picture has no paper size, so fit it on a Letter page with half an inch free above and below.
+        let area = targetPrinterType.printableArea
+        // A picture has no paper size, so it must also fit on one page.
         let isPicture = format == .png || format == .jpeg
-        let targetHeight = isPicture ? targetDPI * 10 : .max
+        // A sheet loses the edges that the printer can't reach. At the bottom, rows beyond them would move on to the
+        // next sheet: a Stylus needs 9 points above and 40 below (`model_0.xml`, Stylus Color, Gutenprint 5.3.4).
+        func height(of page: RasterPage) -> Int {
+            if isPicture { return area.height }
+            guard targetPrinterType == .epsonStylus else { return .max }
+            // A page shorter than Letter paper, such as a label, goes on a Letter sheet and keeps its size.
+            let sheet = max(11 * area.dpi, page.height * area.dpi / page.dpiY)
+            let rows = sheet - area.dpi * (9 + 40) / 72
+            // Whole bands, so that the last one doesn't reach past the edge either.
+            return rows / ESCP2Encoder.bandHeight * ESCP2Encoder.bandHeight
+        }
 
         // Convert each page before decoding the next, so only one full-size page is in memory.
         var combined = Data()
         var pageCount = 0
-        try forEachPage(documentData: documentData, format: format, dpi: targetDPI) { page in
-            let scaled = page.reduced(maxWidth: targetWidth, maxHeight: targetHeight, dpi: targetDPI)
-            let dithered = floydSteinbergDither(scaled, colorMode: colorMode)
+        try forEachPage(documentData: documentData, format: format, dpi: area.dpi) { page in
+            let scaled = page.sized(maxWidth: area.width, maxHeight: height(of: page), dpi: area.dpi)
+            let dithered = scaled.dithered(color: colorMode)
             let encoded: Data
             switch targetPrinterType {
             case .imageWriterII:
@@ -373,8 +366,10 @@ public enum AirPrintJobRenderer {
                     dithered,
                     colorMode: colorMode ? .kcmy : .monochrome,
                     compression: .tiffPackBits,
-                    dpi: targetDPI
+                    dpi: area.dpi
                 )
+            case .epsonStylus:
+                encoded = ESCP2Encoder.encodeImage(dithered, color: colorMode)
             case .laserWriter, .styleWriter: // Not raster printers
                 encoded = encodePagesAsPostScript([dithered], title: "AirPrint", colorMode: colorMode)
             }
@@ -683,7 +678,7 @@ public enum AirPrintJobRenderer {
             }
         } else {
             // Monochrome 1-bit Floyd-Steinberg dithered Level 1 `image` (bit 1 = white, bit 0 = black).
-            let dithered = floydSteinbergDither(page, colorMode: false)
+            let dithered = page.dithered(color: false)
             let rowBytes = (dithered.width + 7) / 8
             let preamble = setup + """
             \(formatPSDouble(originX)) \(formatPSDouble(originY)) translate
@@ -729,90 +724,6 @@ public enum AirPrintJobRenderer {
         }
 
         out.append(contentsOf: "grestore\nshowpage\n".utf8)
-    }
-
-    // MARK: - Pure-Swift Floyd-Steinberg Dithering
-
-    /// Pure-Swift Floyd-Steinberg error-diffusion dithering (monochrome or 3-channel RGB -> 1-bit-per-channel
-    /// primaries matching ImageWriter CMYK ribbon & HP DeskWriter PCL3 ink thresholds).
-    public static func floydSteinbergDither(_ page: RasterPage, colorMode: Bool) -> RasterPage {
-        let w = page.width
-        let h = page.height
-        var out = RasterPage(width: w, height: h, dpiX: page.dpiX, dpiY: page.dpiY)
-
-        if !colorMode {
-            var err = [Float](repeating: 0, count: w * h)
-            for y in 0..<h {
-                for x in 0..<w {
-                    let idx = (y * w + x) * 4
-                    let r = Int(page.rgba[idx]) * 299
-                    let g = Int(page.rgba[idx + 1]) * 587
-                    let b = Int(page.rgba[idx + 2]) * 114
-                    err[y * w + x] = Float(r + g + b) / 1000.0
-                }
-            }
-            for y in 0..<h {
-                for x in 0..<w {
-                    let p = y * w + x
-                    let oldVal = err[p]
-                    let newVal: Float = oldVal < 128.0 ? 0.0 : 255.0
-                    let qErr = oldVal - newVal
-                    let c = UInt8(newVal)
-                    out.setPixel(x: x, y: y, color: RasterColor(r: c, g: c, b: c), markInk: c == 0)
-
-                    // Floyd-Steinberg kernel: 7/16 right, 3/16 bottom-left, 5/16 bottom, 1/16 bottom-right.
-                    if x + 1 < w { err[p + 1] += qErr * (7.0 / 16.0) }
-                    if y + 1 < h {
-                        if x > 0 { err[p + w - 1] += qErr * (3.0 / 16.0) }
-                        err[p + w] += qErr * (5.0 / 16.0)
-                        if x + 1 < w { err[p + w + 1] += qErr * (1.0 / 16.0) }
-                    }
-                }
-            }
-            return out
-        }
-
-        // Color Floyd-Steinberg per RGB channel (quantized to 0 or 255 for 4-color ribbon/CMYK separation).
-        var rBuf = [Float](repeating: 255, count: w * h)
-        var gBuf = [Float](repeating: 255, count: w * h)
-        var bBuf = [Float](repeating: 255, count: w * h)
-        for y in 0..<h {
-            for x in 0..<w {
-                let p = y * w + x
-                let idx = p * 4
-                rBuf[p] = Float(page.rgba[idx])
-                gBuf[p] = Float(page.rgba[idx + 1])
-                bBuf[p] = Float(page.rgba[idx + 2])
-            }
-        }
-        for y in 0..<h {
-            for x in 0..<w {
-                let p = y * w + x
-                let oldR = rBuf[p], oldG = gBuf[p], oldB = bBuf[p]
-                let newR: Float = oldR < 128.0 ? 0.0 : 255.0
-                let newG: Float = oldG < 128.0 ? 0.0 : 255.0
-                let newB: Float = oldB < 128.0 ? 0.0 : 255.0
-                let eR = oldR - newR, eG = oldG - newG, eB = oldB - newB
-                out.setPixel(
-                    x: x,
-                    y: y,
-                    color: RasterColor(r: UInt8(newR), g: UInt8(newG), b: UInt8(newB)),
-                    markInk: newR == 0 || newG == 0 || newB == 0
-                )
-                func spread(_ idx: Int, _ weight: Float) {
-                    rBuf[idx] += eR * weight
-                    gBuf[idx] += eG * weight
-                    bBuf[idx] += eB * weight
-                }
-                if x + 1 < w { spread(p + 1, 7.0 / 16.0) }
-                if y + 1 < h {
-                    if x > 0 { spread(p + w - 1, 3.0 / 16.0) }
-                    spread(p + w, 5.0 / 16.0)
-                    if x + 1 < w { spread(p + w + 1, 1.0 / 16.0) }
-                }
-            }
-        }
-        return out
     }
 
     // MARK: - Platform PDF / PostScript / Image Rasterization Helpers

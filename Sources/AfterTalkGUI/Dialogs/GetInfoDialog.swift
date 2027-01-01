@@ -316,7 +316,8 @@ struct GetInfoDialog: Screen {
             entry.savingName = nil
             if succeeded {
                 entry.item.name = trimmed
-            } else {
+            } else if !entry.session.isOperationRunning {
+                // While another change runs, the typed name stays and can be tried again.
                 entry.editName = oldItem.name
             }
         }

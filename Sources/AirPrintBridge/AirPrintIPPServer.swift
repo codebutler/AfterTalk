@@ -700,7 +700,7 @@ public actor AirPrintIPPServer {
         let pagesPerMinute: Int32 = {
             switch printer.printerType {
             case .laserWriter: return 8
-            case .deskWriter, .styleWriter: return 4
+            case .deskWriter, .styleWriter, .epsonStylus: return 4
             case .imageWriterII, .imageWriterLQ: return 2
             }
         }()
@@ -710,7 +710,7 @@ public actor AirPrintIPPServer {
                 return ("type=toner;maxcapacity=100;level=100;colorantname=black;", "Black Toner")
             case .imageWriterII, .imageWriterLQ:
                 return ("type=ribbon;maxcapacity=100;level=100;colorantname=black;", "Printer Ribbon")
-            case .deskWriter, .styleWriter:
+            case .deskWriter, .styleWriter, .epsonStylus:
                 return ("type=inkCartridge;maxcapacity=100;level=100;colorantname=black;", "Black Ink")
             }
         }()

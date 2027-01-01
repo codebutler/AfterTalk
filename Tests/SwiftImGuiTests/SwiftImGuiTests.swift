@@ -1745,6 +1745,56 @@ struct KeyboardNavigationTests {
         }
     }
 
+    @Test("Arrow keys select radio buttons in every window's own context")
+    func radioArrowsPerContext() {
+        withHeadlessImGuiContext {
+            let first = ImGui.GetCurrentContext()
+            withHeadlessImGuiContext {
+                let second = ImGui.GetCurrentContext()
+                var radio: Int32 = 0
+                let radioB = Binding(get: { radio }, set: { radio = $0 })
+                @MainActor @UIBuilder func render() -> Void {
+                    Window("Radios", size: ImVec2(300, 200), sizeCondition: .always) {
+                        RadioButtonInt("One", value: radioB, buttonValue: 0)
+                        RadioButtonInt("Two", value: radioB, buttonValue: 1)
+                    }
+                }
+                // As the desktop does: the frame starts in the first context, the window has its own.
+                @MainActor func frame() {
+                    ImGui.SetCurrentContext(first)
+                    KeyboardNavState.shared.beginFrame()
+                    ImGui.SetCurrentContext(second)
+                    ImGui.NewFrame()
+                    render()
+                    ImGui.Render()
+                }
+                for _ in 0..<2 { frame() }
+                UI.injectKeyPress(ImGuiKey_Tab)
+                for _ in 0..<2 { frame() }
+                UI.injectKeyPress(ImGuiKey_DownArrow)
+                for _ in 0..<3 { frame() }
+                #expect(radio == 1)
+            }
+            ImGui.SetCurrentContext(first)
+        }
+    }
+
+    // As on a Mac, where ImGui swaps Command and Control, and as elsewhere.
+    @Test("Letting go of held keys leaves none down", arguments: [true, false])
+    func releaseHeldKeys(macBehaviors: Bool) {
+        withHeadlessImGuiContext {
+            let io = ImGui.GetIO()
+            io.pointee.ConfigMacOSXBehaviors = macBehaviors
+            io.pointee.AddKeyEvent(ImGuiMod_Super, true)
+            io.pointee.AddKeyEvent(ImGuiKey_I, true)
+            for _ in 0..<2 { runHeadlessFrame {} }
+            #expect(io.pointee.KeyMods != 0 && ImGui.IsKeyDown(ImGuiKey_I))
+            CImGui_ReleaseHeldKeys()
+            for _ in 0..<2 { runHeadlessFrame {} }
+            #expect(io.pointee.KeyMods == 0 && !ImGui.IsKeyDown(ImGuiKey_I))
+        }
+    }
+
     @Test("Space activates Checkbox, RadioButton, DisclosureTriangle, and focused Button")
     func spaceActivationAcrossWidgets() {
         withHeadlessImGuiContext {

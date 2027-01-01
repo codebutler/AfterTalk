@@ -139,7 +139,7 @@ func aftertalk_demo_service_action(
             // The browser's own emulated Mac is the only possible caller, and it dials in as a guest.
             appState.arapService.allowGuest = true
             if startFlag != 0 {
-                appState.arapService.start(attachedRouter: appState.routerService.activeRouter)
+                appState.arapService.start()
             } else {
                 appState.arapService.stop()
             }

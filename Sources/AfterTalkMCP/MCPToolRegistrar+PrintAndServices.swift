@@ -15,12 +15,12 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "print_printers",
-            description: "Discover AppleTalk printers (LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, Color StyleWriter / GrayShare) via NBP and query live PAP status, or query one specific printer, plus list local CUPS printers.",
+            description: "Discover AppleTalk printers (LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, EPSON Stylus, Color StyleWriter / GrayShare) via NBP and query live PAP status, or query one specific printer, plus list local CUPS printers.",
             inputSchema: objSchema(properties: [
                 "printer": ["type": "string", "description": "Optional specific printer NBP name or net.node.socket."],
                 "transport": transportSchema(),
                 "zone": ["type": "string"],
-                "printer_types": ["type": "array", "items": ["type": "string"], "description": "Optional filter (default: all 5 classic printer families)."],
+                "printer_types": ["type": "array", "items": ["type": "string"], "description": "Optional filter (default: all classic printer families)."],
                 "query_status": ["type": "boolean"],
             ]),
             annotations: [.readOnly, .openWorld]
@@ -36,15 +36,15 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "print_send",
-            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to a LaserWriter, ImageWriter II/LQ, DeskWriter, or a StyleWriter that a Mac shares.",
+            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to a LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, or a StyleWriter that a Mac shares.",
             inputSchema: objSchema(
                 properties: [
                     "printer": ["type": "string"],
                     "local_path": ["type": "string"],
                     "text_content": ["type": "string"],
                     "postscript_content": ["type": "string"],
-                    "printer_type": ["type": "string", "enum": ["laserwriter", "imagewriter", "lq", "deskwriter", "stylewriter"]],
-                    "color": ["type": "boolean", "description": "Enable 4-color CMYK ribbon/ink encoding for ImageWriter II/LQ or DeskWriter, or color for a Color StyleWriter (default false)."],
+                    "printer_type": ["type": "string", "enum": ["laserwriter", "imagewriter", "lq", "deskwriter", "stylewriter", "epson"]],
+                    "color": ["type": "boolean", "description": "Enable 4-color CMYK ribbon/ink encoding for ImageWriter II/LQ, DeskWriter or EPSON Stylus, or color for a Color StyleWriter (default false)."],
                     "transport": transportSchema(),
                     "zone": ["type": "string"],
                 ],

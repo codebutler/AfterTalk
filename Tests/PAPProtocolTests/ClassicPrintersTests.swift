@@ -852,7 +852,7 @@ struct ClassicPrintersTests {
             closeTimeout: .milliseconds(200)
         )
 
-        let configs: [PAPServerConfiguration] = ClassicPrinterType.allCases.map { pType in
+        let configs: [PAPServerConfiguration] = ClassicPrinterType.hostable.map { pType in
             PAPServerConfiguration(
                 printerName: pType.derivedPrinterName(fromBaseName: "Lab"),
                 printerType: pType,
@@ -870,10 +870,10 @@ struct ClassicPrintersTests {
         )
 
         let boundPrinters = try await multiServer.start()
-        #expect(boundPrinters.count == ClassicPrinterType.allCases.count)
+        #expect(boundPrinters.count == ClassicPrinterType.hostable.count)
         // All 5 virtual printers must have distinct ATP/PAP SLS sockets
         let distinctSockets = Set(boundPrinters.map(\.address.socket))
-        #expect(distinctSockets.count == ClassicPrinterType.allCases.count)
+        #expect(distinctSockets.count == ClassicPrinterType.hostable.count)
 
         let client = PAPClient(node: clientNode, timing: fastTiming)
 
@@ -948,19 +948,22 @@ struct ClassicPrintersTests {
                 )
                 try await gsClient.commitJob(jobToken: spoolToken, cancel: false)
                 await gsClient.close()
+
+            case .epsonStylus:
+                Issue.record("AfterTalk can't pretend to be an EPSON Stylus")
             }
         }
 
         // Wait briefly for asynchronous job delivery callbacks
         let deadline = ContinuousClock.now + .seconds(5)
-        while collector.all.count < ClassicPrinterType.allCases.count && ContinuousClock.now < deadline {
+        while collector.all.count < ClassicPrinterType.hostable.count && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(25))
         }
 
         let received = collector.all
-        #expect(received.count == ClassicPrinterType.allCases.count)
+        #expect(received.count == ClassicPrinterType.hostable.count)
         let receivedTypes = Set(received.map(\.printerType))
-        #expect(receivedTypes == Set(ClassicPrinterType.allCases))
+        #expect(receivedTypes == Set(ClassicPrinterType.hostable))
 
         // Verify ImageWriter II & LQ jobs decode cleanly without PostScript DSC interference
         let iwJob = try #require(received.first(where: { $0.printerType == .imageWriterII }))

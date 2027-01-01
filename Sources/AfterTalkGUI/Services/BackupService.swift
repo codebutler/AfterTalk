@@ -614,6 +614,7 @@ final class BackupService {
     func applyManagerSnapshot(_ snap: AFPBackupManagerSnapshot) {
         guard !isDemoMode else { return }
         let prevSelectedID = selectedJobStatus?.job.id
+        let previousSnapshotID = selectedJobStatus?.lastSnapshot?.id
 
         isSchedulerRunning = snap.isSchedulerRunning
         jobStatuses = snap.jobs
@@ -626,6 +627,8 @@ final class BackupService {
             if draftJobID != prevID, !showTargetModal {
                 loadDraft(from: jobStatuses[newIdx].job)
             }
+            // The scheduler has made a snapshot, which a failed backup can also leave.
+            if jobStatuses[newIdx].lastSnapshot?.id != previousSnapshotID { loadSnapshotsForSelectedJob() }
         } else if !jobStatuses.isEmpty {
             selectedJobIndex = 0
             if !showTargetModal { loadDraft(from: jobStatuses[0].job) }
@@ -656,8 +659,11 @@ final class BackupService {
             let snaps = (try? await self.manager.listSnapshots(forJobID: jobID)) ?? []
             self.cachedSnapshotsByJobID[jobID] = snaps
             if self.selectedJobStatus?.job.id == jobID {
+                // A new snapshot moves the others down, so the selection follows the snapshot.
+                let selectedPath = self.selectedSnapshot?.snapshotPath
+                let row = snaps.firstIndex { $0.snapshotPath == selectedPath }
                 self.selectedSnapshots = snaps
-                self.selectedSnapshotIndex = snaps.isEmpty ? -1 : 0
+                self.selectedSnapshotIndex = snaps.isEmpty ? -1 : Int32(row ?? 0)
             }
         }
     }

@@ -8,12 +8,14 @@ import AFPServer
 import AfterTalkClient
 import AfterTalkDaemon
 import AfterTalkMCP
+import AppleNetworkAssistant
 import AppleTalkCore
 import AppleTalkP2P
 import ClassicMacArchives
 import MCP
 import PPCToolbox
 import RetroProxy
+import TimbuktuProtocol
 @testable import AfterTalkGUI
 
 @Suite("Transfers, sharing start and map cache")
@@ -277,7 +279,7 @@ struct TransferSafetyTests {
         dialIn.enableTCP = true
         dialIn.registeredUsername = "alice"
         dialIn.registeredPassword = ""
-        dialIn.start(attachedRouter: nil)
+        dialIn.start()
         #expect(!dialIn.isStarting && !dialIn.isRunning)
         #expect(dialIn.errorMessage == dialIn.missingPasswordMessage)
         #expect(!dialIn.errorMessage.isEmpty)
@@ -294,7 +296,7 @@ struct TransferSafetyTests {
         #expect(!fresh.allowGuest && !fresh.acceptsOtherComputers)
         #expect(fresh.tcpBindHost == "127.0.0.1")
         #expect(fresh.canStart)
-        fresh.start(attachedRouter: nil)
+        fresh.start()
         #expect(!fresh.isStarting && !fresh.isRunning)
         #expect(fresh.errorMessage == ARAPSharingService.noAccessMessage)
 
@@ -479,6 +481,61 @@ struct TransferSafetyTests {
         service.showTargetModal = false
         service.applyManagerSnapshot(snapshot)
         #expect(service.draftJobID == "First")
+    }
+
+    @Test("A Timbuktu host stays listed while its window is open, also when a scan misses it")
+    func openTimbuktuHostIsKept() {
+        let service = TimbuktuService()
+        let open = TimbuktuHostEntry(endpoint: TimbuktuEndpoint(name: "Open", address: .appleTalk(
+            AppleTalkAddress(network: 1, node: 2, socket: 3)
+        )))
+        let gone = TimbuktuHostEntry(endpoint: TimbuktuEndpoint(name: "Gone", address: .appleTalk(
+            AppleTalkAddress(network: 1, node: 4, socket: 3)
+        )))
+        service.hosts = [open, gone]
+        service.remoteWindows = [TimbuktuRemoteScreenWindow(entry: open, controlMode: false)]
+        service.mergeDiscoveredAppleTalk([])
+        #expect(service.hosts.map(\.endpoint.name) == ["Open"])
+        service.promptFlashNote(to: open)
+        service.hosts = []
+        #expect(service.flashNoteHost === open)
+    }
+
+    @Test("A Timbuktu host that a scan missed during the login is listed again with its window")
+    func loggedInTimbuktuHostIsListed() {
+        let service = TimbuktuService()
+        let host = service.addManualIPHost(host: "127.0.0.1", port: 9)
+        service.promptAndOpenRemoteScreen(for: host, controlMode: false)
+        service.hosts = []
+        service.submitAuthModal()
+        #expect(service.remoteWindows.map(\.hostID) == [host.id])
+        #expect(service.hosts.first === host)
+        service.stopAll()
+    }
+
+    @Test("An upload keeps the creation date, except where it is only the date of the local copy")
+    func uploadedCreationDate() {
+        let early = Date(timeIntervalSince1970: 1_000), late = Date(timeIntervalSince1970: 2_000)
+        #expect(BrowserSession.localCreationDate(early, modified: late) == early)
+        #expect(BrowserSession.localCreationDate(nil, modified: late) == late)
+        #if canImport(Darwin)
+        #expect(BrowserSession.localCreationDate(late, modified: early) == late)
+        #else
+        #expect(BrowserSession.localCreationDate(late, modified: early) == early)
+        #endif
+    }
+
+    @Test("A Network Assistant dialog keeps its computer when the selection changes or a scan misses it")
+    func assistantDialogKeepsItsComputer() {
+        let service = ANAService()
+        let first = ANALabMachine(endpoint: ANAClientEndpoint(name: "First", host: "192.0.2.1"))
+        let second = ANALabMachine(endpoint: ANAClientEndpoint(name: "Second", host: "192.0.2.2"))
+        service.machines = [first, second]
+        service.selectedMachineID = first.id
+        service.confirmPowerAction(.restart, for: first)
+        service.selectedMachineID = second.id
+        service.machines = [second]
+        #expect(service.dialogMachine === first)
     }
 
     @Test("A folder that is chosen after the backup dialog has closed changes nothing")

@@ -35,11 +35,9 @@ struct ANAQuitAppsModal: Screen {
     @UIBuilder var body: Void {
         AlertModal(name: popupID, trigger: trigger) { [self] in
             let machine = targetMachine
-                ?? ana.machines.first(where: { $0.id == ana.quitAppsTargetMachineID })
-                ?? ana.selectedMachine
             return Alert(
                 icon: .caution,
-                message: "Are you sure you want to quit all the applications running on workstation \"\(machine?.endpoint.name ?? "Selected Computer")\"?",
+                message: "Are you sure you want to quit all the applications running on workstation \"\(machine?.endpoint.name ?? "Classic Mac")\"?",
                 detail: "Sends a Quit Apple Event to every running application on Classic Mac OS (Finder stays open). On Mac OS X ARD, logs out the current console user.",
                 action: Alert.Action(title: "Quit", isEnabled: machine != nil) { [self] in
                     guard let machine else { return }

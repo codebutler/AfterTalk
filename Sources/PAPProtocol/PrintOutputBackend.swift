@@ -466,7 +466,7 @@ public enum PrintOutputBackend {
             let res = try StyleWriterDecoder().decode(data, limits: .streaming, onPage: output)
             isTruncated = res.isTruncated
             diagnosticNote = res.summary
-        case .laserWriter:
+        case .laserWriter, .epsonStylus:
             isTruncated = false
             diagnosticNote = nil
         }
@@ -682,7 +682,7 @@ public enum PrintOutputBackend {
     /// Prepare a local file for transmission to any classic AppleTalk printer over PAP:
     /// - `.laserWriter`: delegates to ``preparePostScript(from:)``.
     /// - `.styleWriter`: throws ``PrintBackendError/printerNotSupported(_:)``. ``StyleWriterPrinterDriver`` makes its jobs.
-    /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`:
+    /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`, `.epsonStylus`:
     ///   - Raw printer escape streams (`.iw2`, `.iwlq`, `.pcl`, `.prn`, `.raw`, or leading `ESC`) pass through verbatim.
     ///   - Raster images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.ppm`, `.tif`, `.tiff`, `.gif`) are decoded to RGBA
     ///     and encoded with ``VintagePrinterEncoder``.
@@ -704,14 +704,18 @@ public enum PrintOutputBackend {
         }
 
         let ext = fileURL.pathExtension.lowercased()
-        let rawExts: Set<String> = ["iw2", "iwlq", "pcl", "prn", "raw", "swraw"]
+        let rawExts: Set<String> = ["iw2", "iwlq", "pcl", "prn", "raw", "swraw", "escp2"]
         if rawExts.contains(ext) || rawData.first == 0x1B {
             return rawData
         }
 
         #if !os(WASI)
         if imageExts.contains(ext) || rawData.starts(with: Data(RasterPageEncoder.pngSignature)) {
-            if let page = loadRasterImage(from: rawData, maxWidth: printerType == .imageWriterLQ ? 1440 : 576) {
+            let area = printerType.printableArea
+            if let image = loadRasterImage(from: rawData, maxWidth: area.width) {
+                // One pixel per point, as on a Mac's screen, or smaller where the page can't hold that.
+                let page = image.sized(maxWidth: area.width, maxHeight: area.height, dpi: area.dpi)
+                    .dithered(color: colorMode)
                 switch printerType {
                 case .imageWriterII:
                     return VintagePrinterEncoder.encodeImageForImageWriterII(page, colorMode: colorMode, pitch: .extended72)
@@ -722,8 +726,10 @@ public enum PrintOutputBackend {
                         page,
                         colorMode: colorMode ? .cmy : .monochrome,
                         compression: .tiffPackBits,
-                        dpi: 150
+                        dpi: area.dpi
                     )
+                case .epsonStylus:
+                    return ESCP2Encoder.encodeImage(page, color: colorMode)
                 case .laserWriter, .styleWriter:
                     break
                 }
@@ -742,6 +748,8 @@ public enum PrintOutputBackend {
             return VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
         case .deskWriter:
             return VintagePrinterEncoder.encodeTextForDeskWriter(text)
+        case .epsonStylus:
+            return ESCP2Encoder.encodeText(text)
         case .laserWriter:
             return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
         case .styleWriter:
