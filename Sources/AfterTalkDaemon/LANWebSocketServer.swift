@@ -193,7 +193,9 @@ public actor LANWebSocketServer {
         }
 
         let actualPort = UInt16(ch.localAddress?.port ?? Int(config.port))
-        let displayHost = (config.bindHost == "0.0.0.0" || config.bindHost == "::") ? "127.0.0.1" : config.bindHost
+        let displayHost = (config.bindHost == "0.0.0.0" || config.bindHost == "::") ? "127.0.0.1"
+            // An IPv6 address stands in brackets (RFC 3986 §3.2.2).
+            : config.bindHost.contains(":") ? "[\(config.bindHost)]" : config.bindHost
         let tlsOn = sslContext != nil
         let httpScheme = tlsOn ? "https" : "http"
         let wsScheme = tlsOn ? "wss" : "ws"
@@ -829,7 +831,7 @@ public enum LANWebSocketClientConnector {
             .connectTimeout(.seconds(8))
             .detectingLostPeers()
             .channelInitializer { channel in
-                let httpHandler = LANWSClientUpgradeRequestHandler(host: "\(host):\(port)", path: path)
+                let httpHandler = LANWSClientUpgradeRequestHandler(host: (host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host) + ":\(port)", path: path)
                 let wsUpgrader = NIOWebSocketClientUpgrader(
                     requestKey: Data((0..<16).map { _ in UInt8.random(in: 0...255) }).base64EncodedString(),
                     maxFrameSize: 16 * 1024 * 1024,
@@ -878,7 +880,15 @@ public enum LANWebSocketClientConnector {
         }
         rawChannel.closeFuture.whenComplete { _ in
             timeoutTask.cancel()
-            upgradePromise.fail(DaemonError.operationFailed("WebSocket upgrade failed or TLS fingerprint rejected."))
+            let reason = if !useTLS {
+                "The host did not accept the WebSocket connection."
+            } else if expectedNorm != nil {
+                "The host did not accept the connection, or its TLS certificate has another fingerprint."
+            } else {
+                "The host did not accept the connection, or its TLS certificate is not from a known authority. "
+                    + "A daemon that made its own certificate prints the SHA-256 fingerprint when it starts: give that as the TLS fingerprint."
+            }
+            upgradePromise.fail(DaemonError.operationFailed(reason))
         }
 
         let upgraded: any Channel

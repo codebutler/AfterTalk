@@ -187,30 +187,41 @@ extension P2PManager {
         try await sendTrustRequest(request, to: keys)
     }
 
+    /// Sends a Trust Request, which counts as sent once a relay has taken it.
     private func sendTrustRequest(_ request: PendingTrustRequest, to keys: NodePublicKeys) async throws {
         // Without a relay it would be lost.
         guard await signaling.connectedRelayCount() > 0 else { return }
-        trustStore.setRequestSent(true, peerID: request.peerID)
-        do {
-            try await sendInboxMessage(
-                InboxMessage(
-                    kind: TrustInboxKind.trustRequest.rawValue, displayName: config.displayName,
-                    zoneName: config.zoneName, note: request.note, inviteToken: request.inviteToken,
-                    viaDirectory: request.viaDirectory
-                ),
-                to: keys
-            )
-        } catch {
-            trustStore.setRequestSent(false, peerID: request.peerID)
-            throw error
+        // Also keeps the next round from sending it again meanwhile.
+        requestRetries[request.attempt] = .now + noticeRetryDelay
+        let message = InboxMessage(
+            kind: TrustInboxKind.trustRequest.rawValue, displayName: config.displayName,
+            zoneName: config.zoneName, note: request.note, inviteToken: request.inviteToken,
+            viaDirectory: request.viaDirectory
+        )
+        let isTaken = try await signaling.publishConfirmed(
+            topicTag: TrysteroTopics.inboxTag(for: keys.peerID),
+            content: message.content(from: identity, to: keys, powDifficulty: config.powDifficulty)
+        )
+        if isTaken {
+            requestRetries[request.attempt] = nil
+            trustStore.markRequestSent(peerID: request.peerID, attempt: request.attempt)
+            notifCont.yield(.snapshotChanged)
+        } else {
+            p2pLogger.debug("No relay took the Trust Request for \(request.peerID.prefix(12)) yet")
         }
     }
 
-    /// Sends the Trust Requests that waited for the peer's keys or for a relay.
+    /// Sends the Trust Requests that waited for the peer's keys or for a relay. Each is kept until a relay
+    /// has taken it.
     func sendWaitingRequests() async {
-        for request in trustStore.outgoingRequests where request.sentAt == nil {
-            guard let keys = publicKeys(of: request.peerID) else { continue }
-            try? await sendTrustRequest(request, to: keys)
+        let waiting = trustStore.outgoingRequests.filter { $0.sentAt == nil }
+        requestRetries = requestRetries.filter { retry in waiting.contains { $0.attempt == retry.key } }
+        await withTaskGroup(of: Void.self) { group in
+            for request in waiting {
+                guard let keys = publicKeys(of: request.peerID),
+                      requestRetries[request.attempt].map({ $0 <= .now }) ?? true else { continue }
+                group.addTask { try? await self.sendTrustRequest(request, to: keys) }
+            }
         }
     }
 
@@ -246,7 +257,9 @@ extension P2PManager {
 
     func visitPublicPeer(_ card: DirectoryPeerCard) async throws {
         guard let keys = trustStore.publicKeys(for: card.peerID) else { throw P2PIdentityError.missingPeerKeys }
-        publicGuests[card.peerID] = PublicGuest(keys: keys, displayName: card.displayName, isInbound: false)
+        // A peer that is a guest here as well stays one, so that it goes when this node is no longer Public.
+        let isInbound = publicGuests[card.peerID]?.isInbound ?? false
+        publicGuests[card.peerID] = PublicGuest(keys: keys, displayName: card.displayName, isInbound: isInbound)
         await subscribePairwise(with: card.peerID)
         try await sendInboxMessage(kind: .publicHello, to: card.peerID)
         await initiatePeerConnection(

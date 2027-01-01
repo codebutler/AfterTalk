@@ -107,11 +107,7 @@ struct AFPCommand: AsyncParsableCommand {
                     if !nonInteractive { print("Logging in as guest...") }
                     try await state.loginGuest()
                 } else if let username = login.user {
-                    guard let password = try await login.password(for: network) else {
-                        await state.disconnect()
-                        serverEventTask.cancel()
-                        return
-                    }
+                    let password = try await login.password(for: network)
                     if let method = explicitMethod {
                         if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay()) (\(method.uamName))...") }
                         try await state.login(method: method, username: username, password: password)
@@ -341,7 +337,7 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .shortAndLong, help: "Username whose password to change. The passwords come from AFTERTALK_PASSWORD (current) and AFTERTALK_NEW_PASSWORD, or a prompt")
         var user: String
 
-        @Option(name: .long, help: "Specific UAM to use (DHCAST128, Randnum Exchange, Cleartxt Passwrd)")
+        @Option(name: .long, help: "Specific UAM to use (cleartext, randnum, 2way, dhcast128)")
         var uam: String?
 
         @Flag(name: .long, help: "Send the current password unencrypted if the server accepts nothing else. Anyone on the network could read it")
@@ -351,6 +347,7 @@ struct AFPCommand: AsyncParsableCommand {
             if user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 throw ValidationError("--user must not be empty.")
             }
+            try AFPLoginMethod.validate(passwordChangeUAM: uam)
         }
 
         func run() async throws {

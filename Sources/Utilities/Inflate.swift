@@ -36,6 +36,8 @@ public enum Inflate {
         output.reserveCapacity(min(max(0, bytes.count - startOffset) * 3, maxOutputBytes))
 
         while !(stopsAtLimit && output.count >= maxOutputBytes) {
+            // Blocks can be empty, so the limit for the output alone does not end a stream of them.
+            try WorkLimit.check()
             // RFC 1951 §3.2.3: 3-bit block header (1-bit BFINAL, 2-bit BTYPE).
             let isFinal = try reader.readBits(1)
             let blockType = try reader.readBits(2)

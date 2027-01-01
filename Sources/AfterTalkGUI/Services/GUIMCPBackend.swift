@@ -24,7 +24,10 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
 
     init(appState: AppState, configuration: MCPConfiguration) {
         self.appState = appState
-        self.standalone = StandaloneMCPBackend(configuration: configuration)
+        self.standalone = StandaloneMCPBackend(
+            configuration: configuration,
+            appPeerManager: { [weak appState] in await appState?.p2pService.manager }
+        )
     }
 
     func resolveGUIServiceID(_ serviceID: String) -> String? {

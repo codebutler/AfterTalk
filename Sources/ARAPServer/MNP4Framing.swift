@@ -882,6 +882,9 @@ public struct MNP4LinkStateMachine: Sendable {
     private var bufferedBytes = 0
     /// Most outbound bytes held for the peer before ``canQueue(_:)`` refuses more.
     private static let maxBufferedBytes = 65_536
+    /// Room above ``maxBufferedBytes`` that only control messages may use, so that they still fit when datagrams
+    /// have filled the buffer of a slow line.
+    private static let controlReserveBytes = 65_536
 
     /// Milliseconds since `T401` was (re)started by an `LT` transmission or an acknowledgement.
     private var retransmitElapsed = 0
@@ -1011,8 +1014,8 @@ public struct MNP4LinkStateMachine: Sendable {
 
     /// Whether `count` more bytes fit the send buffer. A best-effort packet that does not fit
     /// must be dropped as a whole before ``enqueueUserData(_:)``.
-    public func canQueue(_ count: Int) -> Bool {
-        bufferedBytes + count <= Self.maxBufferedBytes
+    public func canQueue(_ count: Int, isControl: Bool = false) -> Bool {
+        bufferedBytes + count <= Self.maxBufferedBytes + (isControl ? Self.controlReserveBytes : 0)
     }
 
     /// Assign sequence numbers to queued payloads and frame them while the window is open.

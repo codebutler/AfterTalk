@@ -69,14 +69,17 @@ struct MCPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Optional per-machine command pacing in milliseconds for vintage 68k Macs (default: 0)")
     var pacingMs: Int = 0
 
-    @Option(name: .long, help: "Tunnel MCP stdio to a paired remote daemon by peer code (aft1...) or host:port")
+    @Option(name: .long, help: "Tunnel MCP stdio to a paired remote daemon by its peer code (aft1...)")
     var remote: String?
 
     @Option(name: .long, help: "Pair using a single-use aftadmin1... key and tunnel MCP stdio to the remote daemon. With '-', the key is read from AFTERTALK_ADMIN_KEY, where other users of this computer cannot see it")
     var pair: String?
 
-    @Option(name: .long, help: "Direct host:port endpoint for --remote / --pair (omit to connect over P2P WebRTC)")
+    @Option(name: .long, help: "Direct address for --remote / --pair: wss://host:port/ws for a daemon that runs with --listen, or host:port for its --admin-port (omit to connect over P2P WebRTC)")
     var remoteEndpoint: String?
+
+    @Option(name: .long, help: "Expected SHA-256 fingerprint of the daemon's TLS certificate, for a wss:// --remote-endpoint")
+    var tlsFingerprint: String?
 
     @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling")
     var relays: String?
@@ -199,46 +202,38 @@ struct MCPCommand: AsyncParsableCommand {
         }
         let clientIdentity = try NodeIdentity.loadOrCreate(at: idURL)
 
-        // `--remote` names a peer. With `--pair` the key names the daemon, so it may be the address.
-        let isRemoteAnAddress = remote.map { (try? NodeIdentity.parsePeerReference($0)) == nil && $0.contains(":") } ?? false
-        if isRemoteAnAddress, pair == nil {
+        if let remote, (try? NodeIdentity.parsePeerReference(remote)) == nil {
             throw ValidationError(
-                "--remote takes the daemon's Peer ID, which proves its identity. Give the address with --remote-endpoint host:port."
+                "--remote takes the daemon's Peer ID, which proves its identity. Give the address with --remote-endpoint."
             )
         }
-        let endpointRaw = remoteEndpoint ?? (isRemoteAnAddress ? remote : nil)
+        var endpoint: RemoteAdminEndpoint?
+        if let remoteEndpoint, !remoteEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            do {
+                endpoint = try RemoteAdminEndpoint(remoteEndpoint, tlsFingerprint: tlsFingerprint)
+            } catch {
+                throw ValidationError("--remote-endpoint: \(error.localizedDescription)")
+            }
+        } else if tlsFingerprint != nil {
+            throw ValidationError("--tls-fingerprint needs --remote-endpoint wss://host:port/ws.")
+        }
 
         // Standard input belongs to the MCP client.
         var pairKey: String?
         if let pair { pairKey = try await AdminKeyInput.resolve(pair, readsInput: false) }
 
         let client: RemoteAdminClient
-        if let ep = endpointRaw, !ep.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // RFC 3986, §3.2: an IPv6 address stands in brackets, as in [fe80::1]:8749.
-            guard let url = URLComponents(string: "//" + ep.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  let bracketed = url.host, !bracketed.isEmpty, let port = url.port.flatMap(UInt16.init(exactly:)),
-                  url.path.isEmpty, url.user == nil else {
-                throw ValidationError("Invalid remote endpoint '\(ep)'. Expected host:port or [IPv6 address]:port.")
-            }
-            let host = bracketed.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if let endpoint {
             if let pairKey {
-                let parsed = try AdminPairingKey.parse(pairKey)
-                let (c, _) = try await LocalAdminControlClientConnector.connectAndPair(
-                    host: host,
-                    port: port,
+                client = try await endpoint.connectAndPair(
                     clientIdentity: clientIdentity,
                     clientLabel: "aft mcp",
-                    pairingKey: parsed
-                )
-                client = c
+                    pairingKey: try AdminPairingKey.parse(pairKey)
+                ).client
             } else if let peerID = remote {
-                let (c, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
-                    host: host,
-                    port: port,
-                    clientIdentity: clientIdentity,
-                    daemonPeerID: peerID
-                )
-                client = c
+                client = try await endpoint.connectAuthenticated(
+                    clientIdentity: clientIdentity, daemonPeerID: peerID
+                ).client
             } else {
                 throw ValidationError("Provide --remote <aft1...> or --pair <aftadmin1...>.")
             }

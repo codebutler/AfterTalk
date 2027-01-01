@@ -135,6 +135,12 @@ struct P2PCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Expiration in hours (default 168 = 7 days)")
         var expiresHours: Double = 168
 
+        func validate() throws {
+            guard expiresHours > 0, expiresHours <= 87_600 else {
+                throw ValidationError("--expires-hours must be more than 0 and at most 87600 (10 years).")
+            }
+        }
+
         func run() async throws {
             globalOptions.configureLogging()
             let identity = try NodeIdentity.loadOrCreate()
@@ -146,7 +152,7 @@ struct P2PCommand: AsyncParsableCommand {
             )
             let token = store.createOneTimeInvite(permissions: perms, expiresIn: expiresHours * 3600)
             let uri = identity.inviteURI(token: token.token, displayName: name ?? ComputerName.system)
-            printLine("One-Time Invite URI (single-use, expires in \(Int(expiresHours))h):")
+            printLine("One-Time Invite URI (single-use, expires in \(expiresHours.formatted())h):")
             print(uri)
         }
     }
@@ -186,8 +192,10 @@ struct P2PCommand: AsyncParsableCommand {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             if store.outgoingRequests.first(where: { $0.peerID == req.peerID })?.isWaitingToBeSent == true {
-                printLine("The keys of \(req.displayName) (\(req.fingerprint)) are not on the relays yet.")
-                print("The Trust Request is saved, and sent once they are found while `aft p2p run` or AfterTalk runs.")
+                printLine(store.publicKeys(for: req.peerID) == nil
+                    ? "The keys of \(req.displayName) (\(req.fingerprint)) are not on the relays yet."
+                    : "No relay has taken the Trust Request to \(req.displayName) (\(req.fingerprint)) yet.")
+                print("The Trust Request is saved, and sent as soon as possible while `aft p2p run` or AfterTalk runs.")
             } else {
                 printLine("Sent Trust Request to \(req.displayName) (\(req.fingerprint)).")
                 print("They will receive it even if currently offline.")
@@ -443,7 +451,7 @@ struct P2PCommand: AsyncParsableCommand {
             let store = TrustStore()
             let manager = P2PManager(identity: identity, trustStore: store)
             await manager.start(linksToPeers: false)
-            try? await Task.sleep(for: .milliseconds(Int(wait * 1000)))
+            try? await Task.sleep(for: .option(seconds: wait))
             let snap = await manager.snapshot()
             await manager.stop()
 
@@ -506,7 +514,7 @@ struct P2PCommand: AsyncParsableCommand {
             }
             printLine("Outgoing Requests (\(store.outgoingRequests.count)):")
             for r in store.outgoingRequests {
-                printLine("  • \(r.displayName) [\(r.fingerprint)]\(r.isWaitingToBeSent ? "  not sent yet, looking for its keys" : "")")
+                printLine("  • \(r.displayName) [\(r.fingerprint)]\(r.isWaitingToBeSent ? "  not sent yet" : "")")
             }
             printLine("Blocked Peers (\(store.blockedPeers.count)):")
             for b in store.blockedPeers {
@@ -794,7 +802,7 @@ struct P2PCommand: AsyncParsableCommand {
                         let req = try await manager.sendTrustRequest(peerReference: ref, note: note)
                         if !statusJson {
                             printAtOnce(req.isWaitingToBeSent
-                                ? "[TRUST] Looking for the keys of \(req.displayName) [\(req.fingerprint)] to send the Trust Request."
+                                ? "[TRUST] The Trust Request to \(req.displayName) [\(req.fingerprint)] is sent as soon as its keys and a relay are found."
                                 : "[TRUST] Sent Trust Request to \(req.displayName) [\(req.fingerprint)].")
                         }
                     } catch {

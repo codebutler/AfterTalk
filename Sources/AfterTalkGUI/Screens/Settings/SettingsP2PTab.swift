@@ -730,7 +730,7 @@ extension SettingsScreen {
                 } else {
                     Spacing()
                     Caption(req.isWaitingToBeSent
-                        ? "Not sent yet. Looking for this peer's keys on the relays."
+                        ? "Not sent yet. It is sent once the peer's keys and a relay are found."
                         : "Waiting for \(req.displayName) to approve your request.")
                     DialogButtonBar(
                         leading: [

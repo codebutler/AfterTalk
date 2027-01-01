@@ -178,7 +178,7 @@ Recursively peel nested Classic Mac archives (`.hqx` → `.bin` → `.sit` → `
 
 - **Arguments:** `<archive>` (local path, required), `[<remote-dir>]` (AFP destination directory; omit with `--dry-run` or `--output-dir`)
 - **Local modes:** `--dry-run`, `-o, --output-dir <dir>`
-- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`
+- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>` (in total; without it, one file can have 128 MiB), `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`
 - **AFP connection & auth:** Same host, transport, authentication, and volume flags as [`aft afp connect`](#aft-afp-connect) (`-H/--host`, `-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`)
 
 ```bash
@@ -195,7 +195,7 @@ AFTERTALK_PASSWORD="secret" aft afp unpack ~/Downloads/Marathon.img.sit.hqx "/Ga
 
 ### `aft afp passwd` & `aft afp mount`
 
-- **`aft afp passwd`** changes an account password on a remote AFP server (`-H/--host`, `-u/--user`, current password in `AFTERTALK_PASSWORD`, new one in `AFTERTALK_NEW_PASSWORD`, or both at the prompt, `--uam`, `--allow-cleartext-password` for a server that accepts passwords only unencrypted, plus transport flags).
+- **`aft afp passwd`** changes an account password on a remote AFP server (`-H/--host`, `-u/--user`, current password in `AFTERTALK_PASSWORD`, new one in `AFTERTALK_NEW_PASSWORD`, or both at the prompt, `--uam <cleartext|randnum|2way|dhcast128>`, `--allow-cleartext-password` for a server that accepts passwords only unencrypted, plus transport flags).
 - **`aft afp mount <mount-point>`** mounts a remote AFP volume via **FUSE 3** on Linux (accepts the same host/auth/transport/volume flags as `connect` except `--uam`, plus `--allow-cleartext-password`, `--read-only` and `--allow-other`, which lets other local users read the volume but not write to it). On macOS 26+, use `mount -F -t aft` as shown in [Mounting shared disks](/AfterTalk/docs/file-sharing/#mounting-shared-disks).
 
 ```bash
@@ -463,7 +463,7 @@ Inspect, encode, decode, and extract Classic Mac files locally without a network
 | --- | --- | --- |
 | `aft mac inspect` | `aft mac inspect <file>` | Identify and summarize `.bin`, `.hqx`, `.sit`, lossless Mac `.zip`, MacPaint (`PNTG`), HyperCard (`STAK`), HFS disk images (`.dsk`/`.img`/`.smi`/DC42/NDIF/APM), AppleDouble (`._*`), resource forks, or local files |
 | `aft mac encode` | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or lossless `__MACOSX` Mac `.zip` |
-| `aft mac decode` | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>]` | Decode `.bin`, `.hqx`, `.sit`, lossless Mac `.zip` or an HFS disk image preserving forks and FinderInfo. Files that are already in the folder stay as they are, and a new one with the same name gets a number, such as `Read Me 2`. Fails after unpacking what it can if an archive was cut off (pass `-r`/`--recursive` to peel all nested archive & disk-image layers) |
+| `aft mac decode` | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>] [--max-size-mb <n>]` | Decode `.bin`, `.hqx`, `.sit`, lossless Mac `.zip` or an HFS disk image preserving forks and FinderInfo. Files that are already in the folder stay as they are, and a new one with the same name gets a number, such as `Read Me 2`. Fails after unpacking what it can if an archive was cut off (pass `-r`/`--recursive` to peel all nested archive & disk-image layers) |
 | `aft mac diskimage list` | `aft mac diskimage list <image> [-p <path>]` | List files and folders inside a Classic HFS disk image |
 | `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]` | Extract a file from an HFS disk image preserving forks and FinderInfo |
 | `aft mac resources` | `aft mac resources <file> [-t <4CC>] [--id <int16>] [--disasm] [--hex] [-e <path>]` | List, decode, disassemble, or export resources (`DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `CURS`/`crsr`, `PAT `/`ppat`, `cicn`, `NFNT`/`FONT`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `CODE`/`DRVR`, `PICT`, `snd `, `styl`, `TEXT`) |
