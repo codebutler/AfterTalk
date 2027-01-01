@@ -365,7 +365,8 @@ final class NBPBrowseService {
     }
 
     /// Notes how many people a room has, if `datagram` is its answer to a question.
-    func takeRoomAnswer(_ datagram: AppleTalkDatagram) {
+    @discardableResult
+    func takeRoomAnswer(_ datagram: AppleTalkDatagram) -> Bool {
         guard datagram.protocolType == DDPConstants.protocolATP, let answer = ATPHeader(data: datagram.payload),
               let people = RoomHeadcount.people(in: answer),
               let place = roomQuestions.first(where: { place, question in
@@ -373,9 +374,10 @@ final class NBPBrowseService {
                       && place.address.socket == datagram.sourceSocket
                       && (place.address.network == datagram.sourceNet || datagram.sourceNet == 0)
               })?.key
-        else { return }
+        else { return false }
         roomQuestions[place]?.answeredAt = .now
         if roomPeople[place] != people { roomPeople[place] = people }
+        return true
     }
 
     // MARK: - Aggregation & Deduplication

@@ -100,6 +100,20 @@ extension UIComponent {
         )
     }
 
+    /// Calls the handler when Return is pressed while the previous item has the keyboard focus. The shortcuts of the
+    /// window that give way to a focused control don't see the key.
+    public func onReturnKey(_ handler: @escaping () -> Void) -> ModifiedComponent {
+        modifier(
+            after: {
+                if CImGui_IsNavFocusOnItem(ImGui.GetItemID()),
+                   ImGui.IsKeyPressed(ImGuiKey_Enter, false) || ImGui.IsKeyPressed(ImGuiKey_KeypadEnter, false) {
+                    KeyboardNavState.shared.markEnterConsumed()
+                    handler()
+                }
+            }
+        )
+    }
+
     /// Calls the handler when the previous item has been edited (e.g. slider moved, text input changed).
     public func onEdited(_ handler: @escaping () -> Void) -> ModifiedComponent {
         modifier(

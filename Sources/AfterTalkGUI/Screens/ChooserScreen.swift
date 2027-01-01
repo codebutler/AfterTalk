@@ -683,6 +683,10 @@ struct ChooserBodyView: Screen {
             state.selectedChatRoomID = room.id
             state.openChatRoom(room)
         }
+        .onReturnKey { [self] in
+            state.selectedChatRoomID = room.id
+            state.openChatRoom(room)
+        }
         .contextMenu { [self] in
             MenuItem("Join") { [self] in
                 state.selectedChatRoomID = room.id

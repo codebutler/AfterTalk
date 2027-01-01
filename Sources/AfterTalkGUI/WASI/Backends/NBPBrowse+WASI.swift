@@ -14,21 +14,23 @@ import Shared
 
 extension NBPBrowseService {
     /// Asks the chat rooms how many people they have, and waits a second for the answers.
-    private func askRooms(on interface: String, of node: AppleTalkNode) async {
+    ///
+    /// - Parameter open: Opens what sends the questions from a socket and gets the answers. Nothing is opened without
+    ///   a question.
+    private func askRooms(on interface: String, open: () async throws -> (any AppleTalkDatagramIO, socket: UInt8)) async {
         let questions = dueRoomQuestions(on: interface)
-        guard !questions.isEmpty, let socket = try? await node.openSocket() else { return }
+        guard !questions.isEmpty, let (io, socket) = try? await open() else { return }
         for question in questions {
-            try? await socket.sendDDP(
-                destination: question.room, sourceSocket: socket.number,
+            try? await io.sendDDP(
+                destination: question.room, sourceSocket: socket,
                 protocolType: DDPConstants.protocolATP, payload: question.request
             )
         }
         let deadline = ContinuousClock.now + .seconds(1)
-        for _ in questions {
-            guard let datagram = try? await socket.nextDatagram(before: deadline) else { break }
-            takeRoomAnswer(datagram)
+        var unanswered = questions.count
+        while unanswered > 0, let datagram = try? await io.nextDatagram(before: deadline) {
+            if takeRoomAnswer(datagram) { unanswered -= 1 }
         }
-        await socket.close()
     }
 
     /// Runs live EtherTalk Phase 2 NBP (`=:=@*`) discovery over AfterTalk's real
@@ -133,6 +135,7 @@ extension NBPBrowseService {
                     if dirty || expired {
                         recomputePublished()
                     }
+                    await askRooms(on: interface) { (tunnel, replySock) }
                     try? await Task.sleep(for: .seconds(4))
                 }
                 await tunnel.close()
@@ -254,7 +257,13 @@ extension NBPBrowseService {
                     recomputePublished()
                 }
 
-                await askRooms(on: interface, of: node)
+                var roomSocket: AppleTalkSocket?
+                await askRooms(on: interface) {
+                    let socket = try await node.openSocket()
+                    roomSocket = socket
+                    return (socket, socket.number)
+                }
+                await roomSocket?.close()
                 guard !Task.isCancelled && generation == gen else { break }
 
                 let wait = schedule[min(step, schedule.count - 1)]
