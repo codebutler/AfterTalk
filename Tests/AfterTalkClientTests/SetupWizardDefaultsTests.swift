@@ -330,14 +330,15 @@ struct SetupWizardDefaultsTests {
         let folder = "/tmp/appimage_extracted_14eb6d54"
         let gui = folder + "/usr/bin/AfterTalkGUI"
         let image = CLIPathResolver.runningAppImage(
-            executablePath: gui, environment: ["APPIMAGE": "/home/me/AfterTalk.AppImage", "APPDIR": folder]
+            executablePath: gui, environment: ["APPIMAGE": "/home/me/AfterTalk.AppImage", "APPDIR": folder, "HOME": "/home/me"]
         )
-        #expect(image == RunningAppImage(path: "/home/me/AfterTalk.AppImage", isExtracted: true))
+        #expect(image == RunningAppImage(path: "/home/me/AfterTalk.AppImage", unpackFolder: "/home/me/.cache/aftertalk/appimage"))
         let launch = CLIPathResolver.resolvedMCPCommand(
             bundlePath: folder, executablePath: gui, appImage: image, platform: .linux, fileExists: { _ in false }
         )
         #expect(MCPAgentSetupInstructions.stdioCommand(command: launch.path, args: launch.arguments)
-            == "/usr/bin/env APPIMAGE_EXTRACT_AND_RUN=1 NO_CLEANUP=1 /home/me/AfterTalk.AppImage --cli mcp")
+            == "/usr/bin/env TMPDIR=/home/me/.cache/aftertalk/appimage APPIMAGE_EXTRACT_AND_RUN=1 NO_CLEANUP=1 "
+                + "/home/me/AfterTalk.AppImage --cli mcp")
     }
 
     @Test func applicationsInstallPlanner() {

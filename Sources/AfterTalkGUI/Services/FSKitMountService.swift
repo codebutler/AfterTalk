@@ -211,7 +211,7 @@ final class FSKitMountService {
     func installCLISymlink() {
         cliInstallError = ""
         // A link cannot tell the AppImage to unpack itself.
-        if runningAppImage?.isExtracted == true {
+        if runningAppImage?.unpackFolder != nil {
             cliInstallError = "This AppImage runs without FUSE, so a link to it would not work. "
                 + "Install FUSE or the AfterTalk package instead."
             return

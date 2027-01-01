@@ -404,24 +404,26 @@ public struct MCPLaunchCommand: Sendable, Equatable {
 public struct RunningAppImage: Sendable, Equatable {
     /// The AppImage file itself.
     public var path: String
-    /// Whether the runtime unpacked it into a temporary folder instead of mounting it, which is how it
-    /// runs on a computer without FUSE.
-    public var isExtracted: Bool
+    /// Set when the runtime unpacked the AppImage instead of mounting it, which is how it runs on a
+    /// computer without FUSE: a folder of the user's own for the copy that `aft mcp` runs from.
+    public var unpackFolder: String?
 
-    public init(path: String, isExtracted: Bool = false) {
+    public init(path: String, unpackFolder: String? = nil) {
         self.path = path
-        self.isExtracted = isExtracted
+        self.unpackFolder = unpackFolder
     }
 
     /// Starts `aft mcp` from the AppImage: its `AppRun` passes what follows `--cli` on to `aft`.
     ///
-    /// Without FUSE the runtime has to be told again to unpack. `NO_CLEANUP` makes it leave the folder
-    /// alone at the end, because the app runs from the same one.
+    /// Without FUSE the runtime has to be told again to unpack. It uses files that are already in the
+    /// folder, so this must not be one in `/tmp`, where other users can write. `NO_CLEANUP` keeps the
+    /// folder at the end, because other assistants may run from the same one.
     var mcpCommand: MCPLaunchCommand {
         let arguments = ["--cli"] + MCPAgentSetupInstructions.stdioArgs
-        guard isExtracted else { return MCPLaunchCommand(path: path, arguments: arguments) }
+        guard let unpackFolder else { return MCPLaunchCommand(path: path, arguments: arguments) }
         return MCPLaunchCommand(
-            path: "/usr/bin/env", arguments: ["APPIMAGE_EXTRACT_AND_RUN=1", "NO_CLEANUP=1", path] + arguments
+            path: "/usr/bin/env",
+            arguments: ["TMPDIR=\(unpackFolder)", "APPIMAGE_EXTRACT_AND_RUN=1", "NO_CLEANUP=1", path] + arguments
         )
     }
 }
@@ -450,8 +452,13 @@ public enum CLIPathResolver {
               executablePath.hasPrefix(mount.hasSuffix("/") ? mount : mount + "/")
         else { return nil }
         // The runtime names the two kinds of folder `.mount_...` and `appimage_extracted_...`.
-        let isExtracted = URL(fileURLWithPath: mount).lastPathComponent.hasPrefix("appimage_extracted_")
-        return RunningAppImage(path: image, isExtracted: isExtracted)
+        guard URL(fileURLWithPath: mount).lastPathComponent.hasPrefix("appimage_extracted_") else {
+            return RunningAppImage(path: image)
+        }
+        // XDG Base Directory Specification: a relative path in the variable is ignored.
+        var cache = environment["XDG_CACHE_HOME"] ?? ""
+        if !cache.hasPrefix("/") { cache = (environment["HOME"] ?? NSHomeDirectory()) + "/.cache" }
+        return RunningAppImage(path: image, unpackFolder: cache + "/aftertalk/appimage")
     }
 
     /// Locate the bundled `aft` executable next to the running GUI binary or inside its `.app` bundle.
