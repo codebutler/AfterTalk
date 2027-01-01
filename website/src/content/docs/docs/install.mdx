@@ -30,7 +30,7 @@ curl -fsSL https://codebutler.github.io/AfterTalk/install.sh | sh
 For headless servers or Raspberry Pi OS Lite, pass `--cli` to install `aftertalk-cli` with zero GUI dependencies (`... | sh -s -- --cli`), or `--dry-run` to preview first.
 
 <details>
-<summary>Manual install (APT, Pacman, AppImage, Tarball)</summary>
+<summary>Manual install (APT, Pacman, AppImage, Tarball, Docker)</summary>
 
 <Tabs>
 <TabItem label="Debian / Ubuntu / Pi">
@@ -99,6 +99,11 @@ chmod +x AfterTalk-<version>-linux-x86_64.AppImage
 Standalone `.tar.gz` archives (desktop and CLI-only) are also included on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 
 </TabItem>
+<TabItem label="Docker">
+
+The image `ghcr.io/codebutler/aftertalk` runs AfterTalk’s services without a screen, on Linux. See [Headless Daemon](/AfterTalk/docs/remote-daemon/#with-docker).
+
+</TabItem>
 </Tabs>
 
 </details>
@@ -106,7 +111,7 @@ Standalone `.tar.gz` archives (desktop and CLI-only) are also included on [GitHu
 ## Updates
 
 - **macOS:** Checks for updates automatically (**Settings → Application → General** or **Check for Updates…**).
-- **Linux & CLI:** Upgrade through `apt` or `pacman`, or run [`aft update`](/AfterTalk/docs/cli/#aft-update--check-for-updates).
+- **Linux & CLI:** Upgrade through `apt`, `pacman` or Docker, or run [`aft update`](/AfterTalk/docs/cli/#aft-update--check-for-updates).
 
 ## More options
 

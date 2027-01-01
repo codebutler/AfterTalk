@@ -725,7 +725,7 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(inversion: .prefixedNo, help: "Take part in the chat Lobby that peers share: pass on what its people say, and let Macs with GlobalTalk Chat in (default: --lobby)")
         var lobby: Bool = true
 
-        @Option(name: .long, help: "Enter the Lobby under this name: shows what people say, and sends each line you type ('/me waves' tells what you do, '/msg Anna Hello' writes to the person at the computer Anna alone, '/link Anna' asks that computer to become a trusted peer, '/block Anna' and '/unblock Anna' hide and show what comes from there. Put a name with spaces in quotes)")
+        @Option(name: .long, help: "Enter the Lobby under this name: shows what people say, and sends each line you type ('/me waves' tells what you do, '/msg Anna Hello' writes to the person at the computer Anna alone, '/trust Anna' makes that computer a trusted peer once the person there agrees, '/block Anna' and '/unblock Anna' hide and show what comes from there. Put a name with spaces in quotes)")
         var lobbyName: String?
 
         @Flag(inversion: .prefixedNo, help: "Accept messages to you alone from people in the Lobby who are no peers of yours (default: --lobby-messages-from-anyone)")
@@ -1005,7 +1005,7 @@ struct P2PCommand: AsyncParsableCommand {
                             "note": req.note,
                         ])
                         if !statusJson {
-                            printAtOnce("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to connect: \"\(req.note)\"")
+                            printAtOnce("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to be a trusted peer: \"\(req.note)\"")
                             printAtOnce("          Run: aft p2p approve \(req.fingerprint)")
                         }
                         if autoApproval.approves(peerID: req.peerID) {
@@ -1157,11 +1157,11 @@ struct P2PCommand: AsyncParsableCommand {
         ) async throws {
             let words = LobbyCommand(line)
             switch words.name {
-            case "link":
+            case "trust":
                 let name = try await manager.requestLink(toLobbyNodeNamed: words.computer, from: person)
                 report(
-                    ["event": "lobby_link_requested", "node": name],
-                    "Asked \(name). It becomes a trusted peer when its user approves."
+                    ["event": "lobby_trust_requested", "node": name],
+                    "\(name) becomes a trusted peer once the person there agrees."
                 )
             case "msg":
                 try await manager.sendLobbyMessage(words.text, toNodeNamed: words.computer, as: person)
@@ -1176,7 +1176,7 @@ struct P2PCommand: AsyncParsableCommand {
                 try await room.post(line.trimmingCharacters(in: .whitespaces))
             default:
                 // A mistyped "/msg" must not go to everybody.
-                throw ValidationError("There is no command \"/\(words.name)\" in the Lobby. Use /me, /msg, /link, /block or /unblock.")
+                throw ValidationError("There is no command \"/\(words.name)\" in the Lobby. Use /me, /msg, /trust, /block or /unblock.")
             }
         }
     }

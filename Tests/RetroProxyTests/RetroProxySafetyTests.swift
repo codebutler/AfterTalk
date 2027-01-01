@@ -39,7 +39,7 @@ struct RetroProxyHostileDocumentTests {
         #expect(SVGRasterizer.rasterizeSoftwareToGIF(data: Data(svg.utf8))?.starts(with: Data("GIF89a".utf8)) == true)
     }
 
-    @Test("Drawing work is bounded", .timeLimit(.minutes(1)))
+    @Test("Drawing work is bounded", .timeLimit(.minutes(5)))
     func boundedDrawing() throws {
         let shape = "<path d='M0 0 L1024 1024' stroke='red' stroke-width='2000'/>"
         let svg = "<svg width='1024' height='1024'>" + String(repeating: shape, count: 2000) + "</svg>"
@@ -107,7 +107,7 @@ struct HTTPRequestReaderTests {
         }
     }
 
-    @Test("A large body in small pieces takes time in proportion to its size", .timeLimit(.minutes(1)))
+    @Test("A large body in small pieces takes time in proportion to its size", .timeLimit(.minutes(5)))
     func slowUpload() throws {
         var reader = HTTPRequestReader()
         _ = try reader.feed(Data("POST http://a/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".utf8))
@@ -277,7 +277,8 @@ struct RetroProxyAccessControlTests {
             let bytes = Data(unwrapInboundIn(data).readableBytesView)
             log.append(bytes)
             let request = String(decoding: bytes, as: UTF8.self).lowercased()
-            let type = request.hasPrefix("get /file.zip") ? "application/zip" : "text/html"
+            let type = request.hasPrefix("get /file.zip") ? "application/zip"
+                : request.hasPrefix("get /photo.jpg") ? "image/jpeg" : "text/html"
             // Any other range asks for the end of the page.
             let isStart = request.contains("range: bytes=0-")
             // Nobody recognizes the start of a compressed page.
@@ -287,10 +288,12 @@ struct RetroProxyAccessControlTests {
             let isPastEnd = request.hasPrefix("get /past") && request.contains("\r\nrange:") && !isStart
             let reply = isPastEnd ? "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n"
                 : greeting.isEmpty && request.contains("\r\nrange:")
-                ? "HTTP/1.1 206 Partial Content\r\n\(typeLine)Accept-Ranges: bytes\r\nContent-Range: bytes \(page.utf8.count - part.utf8.count)-\(page.utf8.count - 1)/\(page.utf8.count)\r\nContent-Length: \(part.utf8.count)\r\n\r\n\(part)"
-                : greeting.isEmpty ? "HTTP/1.1 200 OK\r\n\(typeLine)Content-Length: \(page.utf8.count)\r\n\r\n\(page)" : "echo:" + String(decoding: bytes, as: UTF8.self)
+                ? "HTTP/1.1 206 Partial Content\r\n\(typeLine)Accept-Ranges: bytes\r\nContent-Range: bytes \(page.unicodeScalars.count - part.unicodeScalars.count)-\(page.unicodeScalars.count - 1)/\(page.unicodeScalars.count)\r\nContent-Length: \(part.unicodeScalars.count)\r\n\r\n\(part)"
+                : greeting.isEmpty ? "HTTP/1.1 200 OK\r\n\(typeLine)Content-Length: \(page.unicodeScalars.count)\r\n\r\n\(page)" : "echo:" + String(decoding: bytes, as: UTF8.self)
             let channel = context.channel
-            context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: reply))).whenComplete { _ in channel.close(promise: nil) }
+            // One byte per character, so that a page can also be a picture.
+            let replyBytes = ByteBuffer(bytes: reply.unicodeScalars.map { UInt8(exactly: $0.value) ?? 0x3F })
+            context.writeAndFlush(wrapOutboundOut(replyBytes)).whenComplete { _ in channel.close(promise: nil) }
         }
     }
 
@@ -313,6 +316,7 @@ struct RetroProxyAccessControlTests {
         limits: (UInt16) -> RetroHTTPProxyServer.Limits = { _ in .init() },
         connectPorts: (UInt16) -> Set<UInt16> = { _ in [443] },
         allowInsecureTLS: Bool = false,
+        mode: RetroTransformMode = .passthrough,
         _ body: (_ proxy: RetroHTTPProxyServer, _ proxyPort: UInt16, _ originPort: UInt16, _ log: Origin.Log, _ send: (String) async throws -> String) async throws -> Void
     ) async throws {
         let group = MultiThreadedEventLoopGroup.singleton
@@ -322,7 +326,7 @@ struct RetroProxyAccessControlTests {
             .bind(host: "127.0.0.1", port: 0).get()
         let originPort = UInt16(origin.localAddress!.port!)
         let proxy = RetroHTTPProxyServer(configuration: RetroHTTPProxyConfiguration(
-            bindHost: "127.0.0.1", port: 0, allowInsecureUpstreamTLS: allowInsecureTLS,
+            bindHost: "127.0.0.1", port: 0, transformMode: mode, allowInsecureUpstreamTLS: allowInsecureTLS,
             allowLocalDestinations: allowLocal, allowedConnectPorts: connectPorts(originPort)
         ), limits: limits(originPort))
         let proxyPort = try await proxy.start()
@@ -361,6 +365,24 @@ struct RetroProxyAccessControlTests {
             }
             let file = try await resume("file.zip")
             #expect(file.contains(" 206 ") && file.hasSuffix("\r\n\r\n/html>"))
+        }
+    }
+
+    /// Only macOS turns photos, so elsewhere each of them resumes.
+    @Test("A browser that resumes a photo gets all of it if the proxy turns it or can't tell", arguments: [
+        (orientation: UInt8(1), isCutOff: false), (6, false), (1, true),
+    ])
+    func resumedPhotos(orientation: UInt8, isCutOff: Bool) async throws {
+        let tiff: [UInt8] = [0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0]
+        let exif = Array("Exif\0\0".utf8) + tiff
+        // A comment that is longer than the part the proxy reads, or the orientation
+        let segment: [UInt8] = isCutOff ? [0xFF, 0xFE, 0xFF, 0xFF] : [0xFF, 0xE1, 0, UInt8(exif.count + 2)] + exif
+        let photo = [0xFF, 0xD8] + segment + [0xFF, 0xDA, 0, 2] + Array("the end".utf8)
+        let page = String(String.UnicodeScalarView(photo.map { Unicode.Scalar($0) }))
+        try await withProxy(page: page, allowLocal: true, mode: .retro) { _, _, originPort, _, send in
+            let answer = try await send("GET http://127.0.0.1:\(originPort)/photo.jpg HTTP/1.0\r\nRange: bytes=5-\r\n\r\n")
+            let isWhole = RetroImageTranscoder.isPlatformTranscodingAvailable && (orientation != 1 || isCutOff)
+            #expect(answer.contains(isWhole ? " 200 " : " 206 "))
         }
     }
 

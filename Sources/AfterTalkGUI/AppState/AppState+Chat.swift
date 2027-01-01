@@ -46,8 +46,13 @@ extension AppState {
         )
     }
 
-    /// Whether a computer in the Lobby is a trusted peer, as peers tell each other.
-    func isLobbyPeer(_ id: Data) -> Bool { p2pService.snapshot.trustedPeers.contains { $0.lobbyID == id } }
+    /// The Peer ID of a computer in the Lobby, if it is a trusted peer. Peers tell each other their Lobby IDs.
+    func lobbyPeerID(_ id: Data) -> String? { p2pService.snapshot.trustedPeers.first { $0.lobbyID == id }?.peerID }
+
+    /// The IDs of this computer, as others see them in Get Info.
+    var ownChatIDs: ChatRoomService.ComputerIDs {
+        .init(peerID: p2pService.identity?.peerID, lobbyID: p2pService.snapshot.lobby.nodes.first(where: \.isSelf)?.id.p2pHexString)
+    }
 
     /// Asks a computer in the Lobby to become a trusted peer.
     /// - Parameter name: Who asks.

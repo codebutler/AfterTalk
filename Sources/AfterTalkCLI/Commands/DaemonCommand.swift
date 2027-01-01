@@ -52,7 +52,7 @@ struct DaemonCommand: AsyncParsableCommand {
         @Option(name: [.short, .long], help: "Path to daemon.json (default: platform config directory)")
         var config: String?
 
-        @Option(name: .long, help: "Friendly host name advertised to remote clients")
+        @Option(name: .long, help: "Host name advertised to remote clients")
         var hostName: String?
 
         @Option(name: .long, help: "Default Ethernet interface for AppleTalk services (e.g. eth0, en0)")
@@ -384,7 +384,7 @@ struct DaemonCommand: AsyncParsableCommand {
                         await writeStatusSnapshot()
                         writeStderr("Reloaded daemon.json: stopped=\(diff.stoppedIDs.count), started=\(diff.startedIDs.count), failed=\(diff.failed.count)\n")
                     } catch {
-                        writeStderr("Failed to reload daemon.json: \(error.localizedDescription)\n")
+                        writeStderr("Could not reload daemon.json: \(error.localizedDescription)\n")
                     }
                 }
             }
@@ -532,7 +532,7 @@ struct DaemonCommand: AsyncParsableCommand {
     struct Invite: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "invite",
-            abstract: "Generate a single-use aftadmin1... pairing key for remote management"
+            abstract: "Generate a single-use admin key (aftadmin1...) for remote management"
         )
 
         @OptionGroup var root: AFTCommand
@@ -540,10 +540,10 @@ struct DaemonCommand: AsyncParsableCommand {
         @Option(name: [.short, .long], help: "Path to daemon.json")
         var config: String?
 
-        @Option(name: .long, help: "Role granted to the paired client: admin (default) or read-only")
+        @Option(name: .long, help: "Role granted to the connecting computer: admin (default) or read-only")
         var role: String = "admin"
 
-        @Option(name: .long, help: "Optional friendly label for the paired client")
+        @Option(name: .long, help: "Optional label for the connecting computer")
         var label: String = ""
 
         @Option(name: .long, help: "Invite validity in seconds (default: 600)")
@@ -590,7 +590,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 let data = try enc.encode(created)
                 if let text = String(data: data, encoding: .utf8) { print(text) }
             } else {
-                print("Single-use AfterTalk Admin Pairing Key (expires in \(ttl)s, role: \(parsedRole.displayName)):")
+                print("Single-use admin key (expires in \(ttl)s, role: \(parsedRole.displayName)):")
                 print("  Key: \(created.adminKey)")
                 print("  URI: \(created.adminURI)")
             }
@@ -607,13 +607,13 @@ struct DaemonCommand: AsyncParsableCommand {
     struct Keys: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "keys",
-            abstract: "List or revoke authorized remote admin keys",
+            abstract: "List or remove the computers that may manage this one",
             subcommands: [List.self, Revoke.self],
             defaultSubcommand: List.self
         )
 
         struct List: AsyncParsableCommand {
-            static let configuration = CommandConfiguration(commandName: "list", abstract: "List authorized remote admin keys")
+            static let configuration = CommandConfiguration(commandName: "list", abstract: "List the computers that may manage this one")
             @OptionGroup var root: AFTCommand
             @Option(name: [.short, .long], help: "Path to daemon.json") var config: String?
             @Flag(name: .long, help: "Emit machine-readable JSON") var json: Bool = false
@@ -632,7 +632,7 @@ struct DaemonCommand: AsyncParsableCommand {
                     return
                 }
                 if admins.isEmpty {
-                    print("No authorized remote admin keys.")
+                    print("No computer may manage this one yet.")
                     return
                 }
                 for a in admins {
@@ -642,9 +642,9 @@ struct DaemonCommand: AsyncParsableCommand {
         }
 
         struct Revoke: AsyncParsableCommand {
-            static let configuration = CommandConfiguration(commandName: "revoke", abstract: "Revoke an authorized remote admin key by peer ID or fingerprint")
+            static let configuration = CommandConfiguration(commandName: "revoke", abstract: "Remove a computer's right to manage this one, by peer code or fingerprint")
             @OptionGroup var root: AFTCommand
-            @Argument(help: "Peer ID (aft1...) or fingerprint to revoke") var peerOrFingerprint: String
+            @Argument(help: "Peer code (aft1...) or fingerprint to remove") var peerOrFingerprint: String
             @Option(name: [.short, .long], help: "Path to daemon.json") var config: String?
 
             func run() async throws {
@@ -661,7 +661,7 @@ struct DaemonCommand: AsyncParsableCommand {
                         throw ValidationError("No authorized admin key matching '\(target)'.")
                     }
                 }
-                print("Revoked authorized admin key '\(peerOrFingerprint)'.")
+                print("Removed '\(peerOrFingerprint)'.")
             }
         }
     }
@@ -671,7 +671,7 @@ struct DaemonCommand: AsyncParsableCommand {
     struct Remote: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "remote",
-            abstract: "Pair with and control a remote AfterTalk host",
+            abstract: "Connect to and control a remote AfterTalk host",
             subcommands: [
                 Pair.self,
                 RemoteStatus.self,
@@ -703,10 +703,10 @@ struct DaemonCommand: AsyncParsableCommand {
 
         /// Which paired host to connect to, and how.
         struct RemoteHostOptions: ParsableArguments {
-            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
+            @Option(name: .long, help: "Peer code of the remote host (aft1...)") var peer: String
             @OptionGroup var direct: DirectEndpointOptions
             @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
-            @Option(name: .long, help: "Path to paired client identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Path to the JSON file with this computer's identity") var identityPath: String
 
             /// Connects, runs `body`, and has closed the connection when it returns or throws.
             func withClient<Result>(_ body: (RemoteAdminClient) async throws -> Result) async throws -> Result {
@@ -747,7 +747,7 @@ struct DaemonCommand: AsyncParsableCommand {
         }
 
         struct Pair: AsyncParsableCommand {
-            static let configuration = CommandConfiguration(commandName: "pair", abstract: "Pair using a single-use aftadmin1... key")
+            static let configuration = CommandConfiguration(commandName: "pair", abstract: "Connect using a single-use admin key (aftadmin1...)")
             @OptionGroup var root: AFTCommand
             @Argument(help: ArgumentHelp(
                 "Single-use aftadmin1... key or aftertalk://admin/... URI. Without it, or with '-', the key is read from AFTERTALK_ADMIN_KEY or standard input, where other users of this computer cannot see it"
@@ -777,7 +777,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 }
                 let statusResp = try await withCleanup({ await client.close() }) { try await client.call(.getStatus) }
                 if case .accepted(let hostName, _, let daemonPeerID, let role, _) = ack {
-                    printLine("Paired with '\(hostName)' (\(daemonPeerID)) as \(role.displayName).")
+                    printLine("Connected to '\(hostName)' (\(daemonPeerID)) as \(role.displayName).")
                 }
                 if case .status(let st) = statusResp {
                     printLine("Remote services: \(st.services.count), platform: \(st.platform)")
@@ -786,7 +786,7 @@ struct DaemonCommand: AsyncParsableCommand {
         }
 
         struct RemoteStatus: AsyncParsableCommand {
-            static let configuration = CommandConfiguration(commandName: "status", abstract: "Show status of a paired remote AfterTalk host")
+            static let configuration = CommandConfiguration(commandName: "status", abstract: "Show status of a remote host")
             @OptionGroup var root: AFTCommand
             @OptionGroup var remote: RemoteHostOptions
 
@@ -806,7 +806,7 @@ struct DaemonCommand: AsyncParsableCommand {
         }
 
         struct Browse: AsyncParsableCommand {
-            static let configuration = CommandConfiguration(commandName: "browse", abstract: "List a directory on a paired remote daemon host")
+            static let configuration = CommandConfiguration(commandName: "browse", abstract: "List a directory on a remote host")
             @OptionGroup var root: AFTCommand
             @OptionGroup var remote: RemoteHostOptions
             @Option(name: .long, help: "Remote folder path to list (defaults to first allowed root)") var path: String?
@@ -832,7 +832,7 @@ struct DaemonCommand: AsyncParsableCommand {
         }
 
         struct Upload: AsyncParsableCommand {
-            static let configuration = CommandConfiguration(commandName: "upload", abstract: "Upload a local file to a paired remote daemon host with SHA-256 verification")
+            static let configuration = CommandConfiguration(commandName: "upload", abstract: "Upload a local file to a remote host with SHA-256 verification")
             @OptionGroup var root: AFTCommand
             @Argument(help: "Local file path to upload") var localPath: String
             @Argument(help: "Destination path on the remote daemon host") var remotePath: String
@@ -851,7 +851,7 @@ struct DaemonCommand: AsyncParsableCommand {
         }
 
         struct Download: AsyncParsableCommand {
-            static let configuration = CommandConfiguration(commandName: "download", abstract: "Download a file from a paired remote daemon host with SHA-256 verification")
+            static let configuration = CommandConfiguration(commandName: "download", abstract: "Download a file from a remote host with SHA-256 verification")
             @OptionGroup var root: AFTCommand
             @Argument(help: "Source file path on the remote daemon host") var remotePath: String
             @Argument(help: "Destination local file path") var localPath: String
@@ -872,7 +872,7 @@ struct DaemonCommand: AsyncParsableCommand {
         struct TunneledAFPRoundTrip: AsyncParsableCommand {
             static let configuration = CommandConfiguration(
                 commandName: "afp-check",
-                abstract: "Connect to a Classic Mac or AFP server through a remote host"
+                abstract: "Connect to a vintage Mac or AFP server through a remote host"
             )
             @OptionGroup var root: AFTCommand
             @OptionGroup var remote: RemoteHostOptions
@@ -922,8 +922,8 @@ struct DaemonCommand: AsyncParsableCommand {
             )
             @OptionGroup var root: AFTCommand
             @Argument(help: "WebSocket URL (e.g. wss://192.168.1.50:8749/ws)") var wsURL: String
-            @Option(name: .long, help: "Daemon peer ID (aft1...) for authenticated reconnect") var peer: String?
-            @Option(name: .long, help: "Single-use aftadmin1... pairing key (first-time pairing over WSS), or '-' to read it from AFTERTALK_ADMIN_KEY or standard input") var pair: String?
+            @Option(name: .long, help: "Peer code of the remote host (aft1...) for authenticated reconnect") var peer: String?
+            @Option(name: .long, help: "Single-use admin key (aftadmin1...) for the first connection over WSS, or '-' to read it from AFTERTALK_ADMIN_KEY or standard input") var pair: String?
             @Option(name: .long, help: "Expected SHA-256 TLS certificate fingerprint for pinning") var tlsFingerprint: String?
             @Option(name: .long, help: "Client label shown in Authorized Admin Keys") var label: String = "LAN CLI Client"
             @Option(name: .long, help: "Path to client identity JSON file") var identityPath: String

@@ -9,6 +9,7 @@
 // - Debian / Ubuntu `.deb`                → `sudo apt update && sudo apt upgrade`
 // - Arch Linux / Pacman package           → `sudo pacman -Syu`
 // - AppImage                              → AppImageUpdate (`.zsync` delta) or re-download
+// - Docker image                          → `docker pull` of the new image, then a new container
 // - Local SwiftPM / source build          → GitHub Releases page
 //
 // Pure, WASI-safe value logic: every filesystem/environment lookup goes through
@@ -33,11 +34,13 @@ public enum InstallChannel: String, CaseIterable, Sendable, Codable, Hashable {
     case archAUR = "arch-aur"
     /// Self-contained `AfterTalk-<version>-linux-<arch>.AppImage` (`$APPIMAGE` is set by the runtime).
     case linuxAppImage = "linux-appimage"
+    /// Published container image `ghcr.io/codebutler/aftertalk` (`deploy/docker/Dockerfile`).
+    case docker
     /// Local `swift build`, extracted tarball, or any other unmanaged install.
     case sourceBuild = "source-build"
 
     /// Parses a channel identifier, accepting the canonical raw value plus common aliases
-    /// (`dmg`, `homebrew`, `mas`, `apt`, `deb`, `debian`, `ubuntu`, `aur`, `arch`, `appimage`, `source`, `swiftpm`).
+    /// (`dmg`, `homebrew`, `mas`, `apt`, `deb`, `debian`, `ubuntu`, `aur`, `arch`, `appimage`, `container`, `source`, `swiftpm`).
     public init?(identifier: String) {
         let normalized = identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let exact = InstallChannel(rawValue: normalized) {
@@ -55,6 +58,8 @@ public enum InstallChannel: String, CaseIterable, Sendable, Codable, Hashable {
             self = .archAUR
         case "appimage", "app-image", "linuxappimage":
             self = .linuxAppImage
+        case "container", "ghcr":
+            self = .docker
         case "source", "src", "swiftpm", "spm", "git", "tarball", "sourcebuild", "dev":
             self = .sourceBuild
         default:
@@ -70,6 +75,7 @@ public enum InstallChannel: String, CaseIterable, Sendable, Codable, Hashable {
         case .debianAPT: return "Debian / Ubuntu (APT)"
         case .archAUR: return "Arch Linux (Pacman)"
         case .linuxAppImage: return "AppImage"
+        case .docker: return "Docker"
         case .sourceBuild: return "Source Build"
         }
     }
@@ -139,8 +145,8 @@ public enum HostArchitecture: String, Sendable, Codable, CaseIterable {
 
 // MARK: - Baked Build Info
 
-/// Optional `share/aftertalk/build-info.json` written by `scripts/package-linux.sh` and the
-/// Arch `PKGBUILD`s next to the installed binaries (`/usr/share/aftertalk/build-info.json` for
+/// Optional `share/aftertalk/build-info.json` written by `scripts/package-linux.sh`, the
+/// Arch `PKGBUILD`s and `deploy/docker/Dockerfile` next to the installed binaries (`/usr/share/aftertalk/build-info.json` for
 /// `/usr/bin/aft`), carrying the packaged release version and install channel.
 ///
 /// ```json
