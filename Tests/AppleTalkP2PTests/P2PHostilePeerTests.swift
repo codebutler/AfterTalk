@@ -284,6 +284,32 @@ struct P2PNetworkOwnershipTests {
         #expect(table.resolve(address) == .p2pTrusted(peerID: "bb", displayName: "B"))
         #expect(table.resolve(AppleTalkAddress(network: 7, node: 1, socket: 0)) == .localLAN)
     }
+
+    @Test("A session request that came over a peer's link counts once")
+    func openingsCountOnce() {
+        let table = PeerOriginTable()
+        table.setServiceRanges([range(50000, 50000)], for: "bb")
+        let source = AppleTalkAddress(network: 50000, node: 1, socket: 130)
+        func request(_ id: UInt16) -> DDPDatagram {
+            DDPDatagram(
+                source: source, destination: AppleTalkAddress(network: 1, node: 1, socket: 250), protocolType: 3,
+                payload: ATPPacketBuilder.requestPacket(
+                    transactionID: id, userBytes: 0x0482_0100, payload: Data(), exactlyOnce: true, bitmap: 1
+                )
+            )
+        }
+        func take(_ id: UInt16) -> Bool {
+            table.takeDelivery(of: AFPSessionOpening(source: source, transactionID: id, userBytes: 0x0482_0100))
+        }
+        #expect(!take(1))
+        table.noteArrival(of: request(1), from: "bb")
+        #expect(!take(2))
+        #expect(take(1))
+        #expect(!take(1))
+        // The link repeats the request, because the server's reply got lost.
+        table.noteArrival(of: request(1), from: "bb")
+        #expect(take(1))
+    }
 }
 
 @Suite("P2P Hostile Peer: Signaling")
@@ -839,7 +865,8 @@ struct P2PLinkAndGuestTests {
         let bobNode = manager(bob, signaling: await hub.makeClient())
         await bobNode.start()
         #expect(await poll { await bobNode.snapshot().incomingRequests.first?.peerID == alice.peerID })
-        #expect(aliceStore.outgoingRequests.first?.sentAt != nil)
+        // The request can reach Bob before Alice hears that the relay took it.
+        #expect(await poll { aliceStore.outgoingRequests.first?.sentAt != nil })
         // A bare ID is accepted only from the Directory.
         await #expect(throws: P2PIdentityError.self) { try await aliceNode.sendTrustRequest(peerReference: identity(133).peerID) }
         await aliceNode.stop()
@@ -920,14 +947,15 @@ struct P2PLinkAndGuestTests {
         let hub = InMemorySignalingHub()
         let host = try identity(109), friend = try identity(110)
         let node = manager(host, store: trust, signaling: await hub.makeClient())
+        trust.rememberKeys(friend.keys.publicKeys)
+        _ = trust.recordOutgoingRequest(peerID: friend.peerID, displayName: "F")
+        // Else the node sends it as it starts, which writes the file too, now or after `before` below.
+        trust.markRequestSent(peerID: friend.peerID)
+        #expect(trust.outgoingRequests.first?.sentAt != nil)
         await node.start()
         let sender = await hub.makeClient()
         await sender.start()
-        trust.rememberKeys(friend.keys.publicKeys)
-        _ = trust.recordOutgoingRequest(peerID: friend.peerID, displayName: "F")
 
-        await node.sendWaitingRequests()
-        #expect(trust.outgoingRequests.first?.sentAt != nil)
         let before = try Data(contentsOf: file), last = try identity(10).peerID
         for number in UInt8(1)...10 {
             for kind in [TrustInboxKind.trustAccepted, .trustRevoked] {

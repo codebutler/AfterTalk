@@ -165,9 +165,11 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     // path separator (*Inside AppleTalk, 2nd Ed.*, Ch. 13); on macOS it is the other way round, so the two swap
     // places, as they do on HFS disks. Everything inside this class, the item cache included, has AFP names.
 
-    /// The server's name for a file that macOS calls `name`.
-    private static func serverName(_ name: FSFileName) -> String {
-        AFPPath.typed(name.string ?? "")
+    /// The server's name for a file that macOS calls `name`. Throws for a name that is not valid UTF-8: no file on the
+    /// server has it, and an empty name would mean the folder itself.
+    private static func serverName(_ name: FSFileName) throws -> String {
+        guard let string = name.string, !string.isEmpty else { throw POSIXError(.EILSEQ) }
+        return AFPPath.typed(string)
     }
 
     /// What macOS calls a file that the server calls `name`.
@@ -486,20 +488,23 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
                 )
                 return (ref, gen)
             }
-            let installed: Bool = withStateLock {
-                guard _reconnectGeneration == openGen else { return false }
+            let installed: UInt16? = withStateLock {
+                guard _reconnectGeneration == openGen else { return nil }
+                // Several reads go on at once, and another one may have reopened the fork first. The one that it
+                // stored stays, because nobody would close it if it were replaced.
+                let earlier = _openForks[afpItem.nodeID].flatMap { $0.generation == openGen ? $0 : nil }
+                if let earlier, earlier.writable || !modes.contains(.write) { return earlier.forkRef }
                 _openForks[afpItem.nodeID] = OpenForkEntry(
                     forkRef: newForkRef,
                     writable: modes.contains(.write),
-                    generation: openGen
+                    generation: openGen,
+                    readOnlyForkRef: earlier?.forkRef
                 )
-                return true
+                return newForkRef
             }
-            if !installed {
-                try? await self.client.closeFork(newForkRef)
-                throw POSIXError(.ESTALE)
-            }
-            return newForkRef
+            if installed != newForkRef { try? await self.client.closeFork(newForkRef) }
+            guard let installed else { throw POSIXError(.ESTALE) }
+            return installed
         } catch {
             throw POSIXError(.ESTALE)
         }
@@ -876,7 +881,10 @@ extension AFPVolume: FSVolume.Operations {
     }
 
     func lookupItem(named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSItem?, FSFileName?, (any Error)?) -> Void) {
-        let nameString = Self.serverName(name)
+        guard let nameString = try? Self.serverName(name) else {
+            reply(nil, nil, POSIXError(.ENOENT))
+            return
+        }
 
         guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
             reply(nil, nil, POSIXError(.ENOTDIR))
@@ -1052,7 +1060,10 @@ extension AFPVolume: FSVolume.Operations {
             return
         }
 
-        let nameString = Self.serverName(name)
+        guard let nameString = try? Self.serverName(name) else {
+            reply(nil, nil, POSIXError(.EILSEQ))
+            return
+        }
 
         if nameString == ".DS_Store" {
             let dirNodeID = afpDir.nodeID
@@ -1190,9 +1201,8 @@ extension AFPVolume: FSVolume.Operations {
             return
         }
 
-        let newName = Self.serverName(destinationName)
-        guard !newName.isEmpty else {
-            reply(nil, POSIXError(.EINVAL))
+        guard let newName = try? Self.serverName(destinationName) else {
+            reply(nil, POSIXError(.EILSEQ))
             return
         }
 

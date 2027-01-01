@@ -194,6 +194,7 @@ extension P2PManager {
             table.setServiceRanges(ranges, for: peerID)
             netCache.setRanges(ranges, own: ownRange, for: peerID)
         }
+        await datagramService.setArrivalCallback { table.noteArrival(of: $1, from: $0) }
         await datagramService.setOccupiedRangesProvider { [weak self] peerKey in
             await self?.routerRanges(excludingPeer: peerKey) ?? []
         }

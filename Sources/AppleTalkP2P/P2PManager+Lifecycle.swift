@@ -123,6 +123,7 @@ extension P2PManager {
         await datagramService.setPeerRangesCallback { peerID, ranges, _ in
             table.setServiceRanges(ranges, for: peerID)
         }
+        await datagramService.setArrivalCallback { table.noteArrival(of: $1, from: $0) }
         await datagramService.setOccupiedRangesProvider { [weak self] peerKey in
             await self?.routerRanges(excludingPeer: peerKey) ?? []
         }

@@ -287,7 +287,7 @@ struct AFPServerREFixesTests {
         config.transportUAMPolicy = AFPTransportUAMPolicy(tcpUAMs: AFPServerUAM.allNames)
 
         let server = try await AFPServerCore(config: config, volumes: [volume])
-        #expect(await server.advertisedFlags & AFPServerFlags.supportsChangePassword == 0)
+        #expect(server.advertisedFlags & AFPServerFlags.supportsChangePassword == 0)
 
         let serverTask = Task { try? await server.start() }
         await server.waitUntilListening()
@@ -452,7 +452,7 @@ struct AFPServerREFixesTests {
                 | AFPServerFlags.supportsTCP
         )
         let server = try await AFPServerCore(config: config, volumes: [volume])
-        let flags = await server.advertisedFlags
+        let flags = server.advertisedFlags
         #expect(flags & AFPServerFlags.supportsServerSignature == 0)
         #expect(flags & AFPServerFlags.supportsTCP == 0)
         #expect(flags & AFPServerFlags.supportsCopyFile != 0)

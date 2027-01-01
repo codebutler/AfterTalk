@@ -60,6 +60,8 @@ public final class CrashReportingService: @unchecked Sendable {
     private var activeIsDebugBuild = CrashReportingPolicy.defaultIsDebugBuild
     private var activeLinuxUploadTransport: (any SentryEnvelopeTransport)?
     private var activeStore: (any CrashReportingPreferencesStore)?
+    /// Sends the reports of earlier crashes, until ``stop()``.
+    private var pendingUpload: Task<Void, Never>?
     private let logger = Logger(label: "com.codebutler.aftertalk.crash")
 
     /// Creates a new isolated service instance (primarily for unit tests).
@@ -132,7 +134,6 @@ public final class CrashReportingService: @unchecked Sendable {
         installLinuxSignalHandler(config: config, crashDir: crashDir)
         isStarted = true
         activeBackend = .linuxSignalHandler
-        lock.unlock()
 
         // Upload any pending crash reports from previous runs asynchronously off the main/UI thread.
         let uploader = PendingCrashUploader(
@@ -144,9 +145,12 @@ public final class CrashReportingService: @unchecked Sendable {
             maxRetries: config.maxUploadRetries,
             transport: linuxUploadTransport
         )
-        Task.detached(priority: .background) {
+        pendingUpload = Task.detached(priority: .background) { [stopped = pendingUpload] in
+            // One that was stopped a moment ago may still be busy with the same files.
+            await stopped?.value
             _ = await uploader.uploadPendingCrashes(files: pendingFiles)
         }
+        lock.unlock()
         logger.debug("Crash reporting started via Linux POSIX signal handler (component=\(config.component.rawValue))")
         return .started(backend: .linuxSignalHandler)
         #else
@@ -205,6 +209,7 @@ public final class CrashReportingService: @unchecked Sendable {
         let backend = activeBackend
         isStarted = false
         activeBackend = nil
+        pendingUpload?.cancel()
         lock.unlock()
 
         #if os(macOS) && (canImport(SentryWithoutUIKit) || canImport(Sentry))

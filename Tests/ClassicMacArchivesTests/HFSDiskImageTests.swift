@@ -340,6 +340,17 @@ struct HFSDiskImageTests {
 
     // MARK: - Crafted volumes
 
+    @Test("Compressed disk image data that ends early is an error, not zeros")
+    func shortCompressedChunks() throws {
+        // ADC: 0x80 + (count - 1), then that many bytes. DART: a word count, then that many words.
+        #expect(try HFSVolume.decompressADC(Data([0x83, 1, 2, 3, 4]), expectedLength: 4) == Data([1, 2, 3, 4]))
+        #expect(throws: ClassicMacArchiveError.self) { try HFSVolume.decompressADC(Data([0x83, 1, 2, 3, 4]), expectedLength: 512) }
+        #expect(try HFSVolume.decompressDARTRLE16(Data([0, 2, 1, 2, 3, 4]), expectedLength: 4) == Data([1, 2, 3, 4]))
+        #expect(throws: ClassicMacArchiveError.self) {
+            try HFSVolume.decompressDARTRLE16(Data([0, 2, 1, 2, 3, 4]), expectedLength: 512)
+        }
+    }
+
     @Test("Catalog records that overlap are listed once")
     func overlappingRecords() throws {
         var builder = HFSImageBuilder(volumeName: "Disk")

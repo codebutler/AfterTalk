@@ -122,7 +122,7 @@ extension FileSharingService {
         if let mgr = p2pManagerProvider?() {
             let metaRegistry = liveVolumeMeta
             config.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in metaRegistry.lookup(volumeID: vid) }
-            config.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
+            mgr.addPeerChecks(to: &config)
         }
 
         isStarting = true

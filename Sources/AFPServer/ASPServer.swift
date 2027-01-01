@@ -140,6 +140,11 @@ public actor ASPServer: AFPServerTransport {
     /// receive `"No User Authent"` even when local LAN `allowGuest == false`).
     private var serverInfoProvider: (@Sendable (AppleTalkAddress) -> Data)?
 
+    /// Which peer an address belongs to, and whether that peer's link delivered an `OpenSess`
+    /// (``AFPServerConfig/sessionOriginResolver``, ``AFPServerConfig/peerLinkVerifier``).
+    private var peerOrigin: (@Sendable (AppleTalkAddress?) -> AFPSessionOrigin)?
+    private var arrivedOverPeerLink: (@Sendable (AFPSessionOpening) -> Bool)?
+
     // Session stream and continuation (created together to avoid race)
     private let sessionStream: AsyncStream<any AFPServerSession>
     private let sessionContinuation: AsyncStream<any AFPServerSession>.Continuation
@@ -211,6 +216,15 @@ public actor ASPServer: AFPServerTransport {
     /// restricted local LAN status block to non-P2P requesters.
     public func setServerInfoProvider(_ provider: (@Sendable (AppleTalkAddress) -> Data)?) {
         self.serverInfoProvider = provider
+    }
+
+    /// Tells the sessions of peers from those of local clients.
+    func setPeerChecks(
+        origin: @escaping @Sendable (AppleTalkAddress?) -> AFPSessionOrigin,
+        arrivedOverLink: (@Sendable (AFPSessionOpening) -> Bool)?
+    ) {
+        peerOrigin = origin
+        arrivedOverPeerLink = arrivedOverLink
     }
 
     /// Register a name for NBP advertisement
@@ -311,8 +325,7 @@ public actor ASPServer: AFPServerTransport {
         }
     }
 
-    func maintainSessions() async {
-        let now = ContinuousClock.now
+    func maintainSessions(now: ContinuousClock.Instant = .now) async {
         for sessionID in responders.keys { responders[sessionID]?.removeExpired(now: now) }
         openResponder.removeExpired(now: now)
         for (sessionID, session) in sessions.sorted(by: { $0.key < $1.key }) {
@@ -321,6 +334,11 @@ public actor ASPServer: AFPServerTransport {
                 logger.info("Session \(sessionID): nothing heard for \(now - heard), closing")
                 await forget(sessionID)
                 await session.markClosed(.timedOut)
+                continue
+            }
+            if await session.hasNotLoggedIn(by: now) {
+                logger.info("Session \(sessionID) never logged in, closing")
+                await closeSession(session, reason: .timedOut)
                 continue
             }
             await sendTickle(sessionID: sessionID, to: session)
@@ -344,6 +362,8 @@ public actor ASPServer: AFPServerTransport {
     private var lastTrustRenewal: [UInt8: ContinuousClock.Instant] = [:]
     /// A Mac opens one session per server; more are left behind by restarts.
     private static let maxSessionsPerNode = 32
+    /// The same limit for one peer, which can use every node number of its network.
+    private static let maxSessionsPerPeer = 32
     /// Session IDs being opened (held across an await in OpenSess).
     private var reservedSessionIDs: Set<UInt8> = []
 
@@ -622,8 +642,17 @@ public actor ASPServer: AFPServerTransport {
         let held = sessions.values.count {
             $0.workstationSocket.node == datagram.sourceNode && $0.workstationSocket.network == datagram.sourceNet
         }
+        // Nor may one peer.
+        let source = datagramSource(datagram)
+        let peerID = peerOrigin?(source).peerID
+        let isOriginVerified = peerID == nil || arrivedOverPeerLink?(AFPSessionOpening(
+            source: source, transactionID: header.transactionID, userBytes: header.userBytes
+        )) ?? true
+        let heldByPeer = peerID.map { peer in
+            sessions.values.count { $0.peerID == peer && $0.isOriginVerified == isOriginVerified }
+        } ?? 0
         // Allocate session ID
-        let sessionID = held < Self.maxSessionsPerNode ? allocateSessionID() : 0
+        let sessionID = held < Self.maxSessionsPerNode && heldByPeer < Self.maxSessionsPerPeer ? allocateSessionID() : 0
         guard sessionID != 0 else {
             // Too many sessions
             await sendOpenSessionError(
@@ -668,6 +697,8 @@ public actor ASPServer: AFPServerTransport {
             clientAddress: clientAddress,
             link: datagram.linkSource,
             transportKind: transportKind,
+            peerID: peerID,
+            isOriginVerified: isOriginVerified,
             server: self
         )
         sessions[sessionID] = session
@@ -1141,6 +1172,19 @@ actor ASPServerSessionImpl: AFPServerSession {
     /// The workstation's hardware address, bound at OpenSess (verified
     /// through AARP). Nil: intranode, or a link without hardware addresses.
     nonisolated let link: [UInt8]?
+    /// The peer that the workstation's network belongs to.
+    nonisolated let peerID: String?
+    public nonisolated let isOriginVerified: Bool
+
+    private var isLoggedIn = false
+    private let openedAt = ContinuousClock.now
+
+    public func noteLogin(_ loggedIn: Bool) { isLoggedIn = loggedIn }
+
+    /// Whether the time for a login is over. The same limit as on a DSI session.
+    func hasNotLoggedIn(by now: ContinuousClock.Instant) -> Bool {
+        !isLoggedIn && now - openedAt > DSISessionClock.loginLimit
+    }
 
     /// From the session's workstation node AND its bound hardware address.
     /// A hardware address change mid-session cannot be told from a hijack:
@@ -1154,8 +1198,12 @@ actor ASPServerSessionImpl: AFPServerSession {
         clientAddress: AppleTalkAddress,
         link: [UInt8]? = nil,
         transportKind: AFPTransportKind = .etherTalk,
+        peerID: String? = nil,
+        isOriginVerified: Bool = true,
         server: ASPServer
     ) {
+        self.peerID = peerID
+        self.isOriginVerified = isOriginVerified
         self.sessionID = sessionID
         self.clientAddress = clientAddress
         self.link = link

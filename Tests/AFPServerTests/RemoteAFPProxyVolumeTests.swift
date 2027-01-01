@@ -771,6 +771,57 @@ struct RemoteAFPProxyVolumeTests {
         new.task.cancel()
     }
 
+    @Test("An Apple II can set the ProDOS type of a file, and no other than its own of a folder")
+    func proDOSInfo() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Folder"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: root.appendingPathComponent("Game"))
+        let server = try await AFPServerCore(
+            config: AFPServerConfig.build(
+                serverName: "Upstream", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
+                enableBonjour: false, enableSLP: false, allowGuest: true,
+                volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
+            ),
+            volumes: [LocalFilesystemVolume(name: "Vol", volumeID: 1, rootPath: root, readOnly: false)]
+        )
+        let task = Task<Void, Never> { _ = try? await server.start() }
+        await server.waitUntilListening()
+        let proxy = RemoteAFPProxyVolume(
+            config: RemoteAFPProxyConfig(
+                host: "127.0.0.1", port: try #require(await server.boundTCPPort), remoteVolume: "Vol", displayName: "Proxy", isGuest: true),
+            volumeID: 1
+        )
+        // $06 is a binary file, here with auxiliary type $DB03 (low byte first).
+        var params = SettableFileDirParams()
+        params.bitmap = SettableFileDirParams.proDOSInfoBit
+        params.proDOSInfo = Data([0x06, 0, 0x03, 0xDB, 0, 0])
+        try await proxy.setFileDirParams(directoryID: 2, path: "Game", params: params)
+        let game = try await proxy.getFileDirParams(directoryID: 2, path: "Game")
+        // Inside AppleTalk p. 13-19: 'p', the type and the auxiliary type, high byte first.
+        #expect(Data(game.finderInfo.prefix(8)) == Data([0x70, 0x06, 0xDB, 0x03]) + Data("pdos".utf8))
+        #expect(AFPSessionHandler.proDOSInfo6(for: game) == params.proDOSInfo)
+        // Applications and files of no known type keep their auxiliary type too.
+        for type: UInt8 in [0xB3, 0xFF, 0x00] {
+            for aux: [UInt8] in [[0x03, 0xDB], [0, 0]] {
+                var info = SettableFileDirParams()
+                info.bitmap = SettableFileDirParams.proDOSInfoBit
+                info.proDOSInfo = Data([type, 0] + aux + [0, 0])
+                try await proxy.setFileDirParams(directoryID: 2, path: "Game", params: info)
+                let read = try await proxy.getFileDirParams(directoryID: 2, path: "Game")
+                #expect(AFPSessionHandler.proDOSInfo6(for: read) == info.proDOSInfo)
+            }
+        }
+
+        await #expect(throws: AFPVolumeError.self) { try await proxy.setFileDirParams(directoryID: 2, path: "Folder", params: params) }
+        params.proDOSInfo = Data([0x0F, 0, 0, 2, 0, 0])
+        try await proxy.setFileDirParams(directoryID: 2, path: "Folder", params: params)
+
+        await proxy.disconnect()
+        await server.stop()
+        task.cancel()
+    }
+
     // MARK: - 5. File Identity after a Reconnect
 
     @Test("Only a file with the same ID and creation date passes for the one that was open")
