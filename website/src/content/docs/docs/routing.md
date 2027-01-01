@@ -89,7 +89,7 @@ There is nothing to set up. **Router Activity → Firewall** shows the reason, s
 ![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](/AfterTalk/gui/light/router-firewall.png)
 ![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](/AfterTalk/gui/dark/router-firewall.png)
 
-Only clear violations are blocked, because some old software bends the rules. A harmful packet that follows the rules and isn’t a known attack still gets through. Macs on the same cable can also reach each other without AfterTalk, so it can’t protect them from one another. MacIP Macs that share this computer's connection and PPP Macs are behind network address translation, so computers on the internet can’t open connections to them.
+Only clear violations are blocked, because some old software bends the rules. A harmful packet that follows the rules and isn’t a known attack still gets through. Macs on the same cable can also reach each other without AfterTalk, so it can’t protect them from one another. Computers on the internet can’t open connections to Macs that use MacIP or dial in with PPP.
 
 ## Start a router from Terminal
 
