@@ -9,6 +9,7 @@ import AppleTalkCore
 import AFPProtocol
 import SwiftImGui
 
+/// Sends AppleTalk echo requests for the Ping tab.
 @MainActor
 final class AppleTalkPingService {
     @State var target: String = ""

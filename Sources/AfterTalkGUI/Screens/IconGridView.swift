@@ -20,6 +20,7 @@ struct IconGridActions {
     var isFolderOpen: (AFPFileInfo) -> Bool = { _ in false }
 }
 
+/// The files of a folder as icons that can be moved.
 @MainActor
 struct IconGridView: Screen {
     let session: BrowserSession

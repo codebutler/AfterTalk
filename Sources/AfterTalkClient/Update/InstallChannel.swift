@@ -145,6 +145,8 @@ public enum HostArchitecture: String, Sendable, Codable, CaseIterable {
 
 // MARK: - Baked Build Info
 
+/// What a Linux package says about itself: its version and where it came from.
+///
 /// Optional `share/aftertalk/build-info.json` written by `scripts/package-linux.sh`, the
 /// Arch `PKGBUILD`s and `deploy/docker/Dockerfile` next to the installed binaries (`/usr/share/aftertalk/build-info.json` for
 /// `/usr/bin/aft`), carrying the packaged release version and install channel.

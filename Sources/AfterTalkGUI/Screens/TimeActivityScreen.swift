@@ -9,6 +9,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 
+/// The Time Activity window: which computers asked for the time.
 @MainActor
 struct TimeActivityScreen: Screen {
     let appState: AppState

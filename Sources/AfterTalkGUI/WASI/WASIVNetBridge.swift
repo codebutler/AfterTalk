@@ -639,6 +639,8 @@ final class WASIVNetRegistry: @unchecked Sendable {
 
 // MARK: - Browser P2P Bridge Installation
 
+/// Connects to peers through the page's JavaScript.
+///
 /// Connects `AppleTalkP2P.P2PManager` on WASI directly to `scripts/wasm/demo/p2p-bridge.mjs`
 /// (`NostrRelayPool` + standard browser `RTCPeerConnection` DataChannels + optional `BroadcastChannel`).
 enum WASIP2PBridge {

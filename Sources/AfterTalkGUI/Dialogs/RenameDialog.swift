@@ -6,6 +6,7 @@ import CImGui
 import AFPProtocol
 import Foundation
 
+/// Asks for a new name of a file or folder on a server.
 @MainActor
 struct RenameDialog: Screen {
     let session: BrowserSession

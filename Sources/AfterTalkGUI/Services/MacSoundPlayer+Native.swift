@@ -11,6 +11,7 @@ import Utilities
 import AVFoundation
 #endif
 
+/// Plays sounds with the system's player.
 @MainActor
 final class NativeMacSoundPlaybackBackend: MacSoundPlaybackBackend {
     #if os(macOS)

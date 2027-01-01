@@ -19,6 +19,7 @@ import AppleNetworkAssistant
 
 // MARK: - Dedicated Platinum Text Chat Window
 
+/// A Network Assistant text chat with one computer.
 @MainActor
 struct ANATextChatView: Screen {
     let window: ANAChatWindow

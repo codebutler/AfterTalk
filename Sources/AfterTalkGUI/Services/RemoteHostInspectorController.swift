@@ -21,6 +21,7 @@ import AfterTalkClient
 import AppleTalkCore
 import Utilities
 
+/// Collects what is known about another computer, for its Get Info window.
 @MainActor
 final class RemoteHostInspectorController {
     /// Current progressively-enriched remote host info snapshot.

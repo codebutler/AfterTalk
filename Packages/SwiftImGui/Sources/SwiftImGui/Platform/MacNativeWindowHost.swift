@@ -10,6 +10,7 @@ import CImGui
 
 // MARK: - Borderless Platinum NSWindow
 
+/// A Mac window without the system's frame, because the app draws its own.
 final class PlatinumNSWindow: NSWindow {
     var isPopupWindow: Bool = false
     var isTooltipWindow: Bool = false
@@ -96,6 +97,7 @@ final class PlatinumMetalView: NSView {
 
 // MARK: - macOS Window Handle
 
+/// A window of the app on the Mac.
 @MainActor
 final class MacNativeWindowHandle: NativeWindowHandle {
     let window: PlatinumNSWindow?
@@ -164,6 +166,7 @@ final class MacNativeWindowHandle: NativeWindowHandle {
     }
 }
 
+/// Passes the events of a Mac window on to the window host.
 @MainActor
 final class MacWindowDelegate: NSObject, NSWindowDelegate {
     weak var host: MacNativeWindowHost?

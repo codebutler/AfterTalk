@@ -40,6 +40,7 @@ struct ScriptEditorTargetChoice: Equatable {
     let kind: Kind
 }
 
+/// Checks and runs the scripts of the Script Editor window.
 @MainActor
 final class ScriptEditorService {
     /// Default starter AppleScript demonstrating Classic Mac Program Linking, object

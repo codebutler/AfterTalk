@@ -10,6 +10,7 @@ import ClassicMacArchives
 import Foundation
 import Utilities
 
+/// A file window for a folder on a server.
 @MainActor
 struct FileBrowserScreen: Screen {
     let session: BrowserSession

@@ -10,6 +10,7 @@ import Foundation
 import Shared
 import SwiftImGui
 
+/// The Chooser's list of servers, merged from every way of finding them, and the selected row.
 @MainActor
 final class ChooserServers {
     private let discovery: ServerDiscovery

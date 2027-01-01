@@ -12,6 +12,7 @@ import ClassicMacArchives
 
 // MARK: - Main Scene
 
+/// All windows of the app, drawn once per frame on the Mac, Linux and in the browser.
 @MainActor
 struct AfterTalkScene: Scene {
     let state: AppState

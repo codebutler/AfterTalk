@@ -16,6 +16,7 @@ import SwiftImGui
 import AppleTalkCore
 import AppleTalkRouter
 
+/// The Router Activity window.
 @MainActor
 struct RouterActivityScreen: Screen {
     let appState: AppState

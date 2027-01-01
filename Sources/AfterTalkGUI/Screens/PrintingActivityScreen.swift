@@ -14,6 +14,7 @@ import SwiftImGui
 import PAPProtocol
 import AirPrintBridge
 
+/// The Printing Activity window: virtual printers, their queues and received jobs.
 @MainActor
 struct PrintingActivityScreen: Screen {
     let appState: AppState

@@ -9,6 +9,7 @@
 import Foundation
 import AppleNetworkAssistant
 
+/// The computer's microphone and speaker.
 final class PlatformAudioDevices: LiveAudioDevices {
     private var capture: ANAAudioCapture?
     private var player: ANAAudioPlayer?

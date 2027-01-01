@@ -291,6 +291,7 @@ struct RouterActivityLogEntry: Identifiable, Sendable {
     }
 }
 
+/// Runs the AppleTalk router and keeps its settings.
 @MainActor
 final class AppleTalkRouterService {
     private static let defaultsKey = "AfterTalkGUI.RouterPorts.v1"

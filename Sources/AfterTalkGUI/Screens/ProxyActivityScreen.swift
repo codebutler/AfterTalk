@@ -9,6 +9,7 @@ import CImGui
 import SwiftImGui
 import RetroProxy
 
+/// The Proxy Activity window.
 @MainActor
 struct ProxyActivityScreen: Screen {
     let appState: AppState

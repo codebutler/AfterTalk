@@ -176,6 +176,8 @@ private actor WASINodeAFPTransport: AFPTransport {
     }
 }
 
+/// Sends and receives AppleTalk packets for one client in the browser build.
+///
 /// Multiplexed `AppleTalkDatagramIO` wrapper over `WASIVirtualEnvironment.shared.node`
 /// so AppleTalk Tools (AEP Ping, NBP Lookup), PAP, and ANA diagnostics share the same
 /// EtherTalk Phase 2 virtual NIC (`QueuedFrameDevice`) as `AFPServerCore` and `AFPClient`.
@@ -274,6 +276,8 @@ actor WASINodeSocketIO: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTal
 
 // MARK: - Live Browser Virtual EtherTalk Phase 2 & AFP Environment
 
+/// The network and file server that the app runs inside the browser.
+///
 /// Owns AfterTalk's real `QueuedFrameDevice` (`RawFrameDevice`) and `AppleTalkNode`
 /// inside WebAssembly, bridging live IEEE 802.3 LLC/SNAP EtherTalk Phase 2 frames
 /// (`0x809B` DDP, `0x80F3` AARP, `09:00:07:ff:ff:ff` multicast) to and from the browser's

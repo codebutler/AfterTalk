@@ -24,6 +24,7 @@ struct MCPActivityPresentation {
     let columnWidths: (time: Float, client: Float, tool: Float)
 }
 
+/// The MCP Activity window: what AI assistants have called.
 @MainActor
 struct MCPActivityScreen: Screen {
     let appState: AppState

@@ -20,6 +20,8 @@ import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
 
+/// The pages of the Settings window.
+///
 /// Stable Settings pane identifiers whose raw values match `AppState.selectedSettingsTab`
 /// (preserved for MCP `gui_dispatch`, menus, toolbar shortcuts, and screenshot QA).
 enum SettingsPane: Int32 {
@@ -47,6 +49,7 @@ typealias SettingsMonitorAction = ServiceHeaderAction
 /// Primary Start / Stop / Cancel service button placed consistently at the top-right of service panes.
 typealias SettingsServiceControl = ServiceHeaderControl
 
+/// The Settings window: a list of pages and the selected page.
 @MainActor
 struct SettingsScreen: Screen {
     let appState: AppState

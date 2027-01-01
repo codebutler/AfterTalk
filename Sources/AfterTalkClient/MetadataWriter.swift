@@ -15,6 +15,7 @@ import Utilities
 import Darwin
 #endif
 
+/// Writes the resource fork and the Finder information of a Mac file to a local file.
 public enum MetadataWriter {
 
     /// Writes Finder information.

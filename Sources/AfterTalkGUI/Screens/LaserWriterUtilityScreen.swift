@@ -21,6 +21,7 @@ import AppleTalkCore
 import PAPProtocol
 import Utilities
 
+/// The LaserWriter Utility window.
 @MainActor
 struct LaserWriterUtilityScreen: Screen {
     let appState: AppState

@@ -14,6 +14,8 @@ import CImGui
 import AppleTalkCore
 import AfterTalkClient
 
+/// A short explanation in the small font.
+///
 /// Classic Mac OS 9 informational caption rendered in black small system font (Geneva),
 /// reserving dimmed gray strictly for disabled controls and empty-list placeholders.
 @MainActor
@@ -303,6 +305,8 @@ enum ServiceHeaderControl {
     case running(onStop: () -> Void)
 }
 
+/// The top of each service's settings page and activity window.
+///
 /// Consistent Classic Mac OS 9 Platinum top header shared across every Settings pane
 /// and every Service Activity window:
 /// `[32x32 Icon]  Title / 1-line Subtitle      [ Secondary... ]  [ Start / Stop ]`
@@ -431,6 +435,7 @@ struct ServiceHeaderBar: Screen {
     }
 }
 
+/// Sizes and texts that the app's forms and lists share.
 @MainActor
 enum PlatinumForm {
     /// Window-local content left inset (`WindowPadding.x = 8` in Application.swift).

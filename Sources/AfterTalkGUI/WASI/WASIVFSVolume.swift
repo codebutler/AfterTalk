@@ -39,6 +39,8 @@ private final class WASIVFSVolumeMetadata: @unchecked Sendable {
 
 // MARK: - WASI VFS Fork Handle
 
+/// An open fork of a file in `WASIVFSVolume`.
+///
 /// Fork handle for `WASIVFSVolume` routing data-fork I/O directly to POSIX files in
 /// the WASI VFS and resource-fork I/O to the file's `com.apple.ResourceFork` xattr
 /// (*Inside AppleTalk, 2nd Ed.* Ch. 13, pp. 13-118–13-128).
@@ -78,6 +80,8 @@ private final class WASIVFSForkHandle: ForkHandle, @unchecked Sendable {
 
 // MARK: - WASIVFSVolume
 
+/// A shared volume in the browser's own file system.
+///
 /// Real WASI VFS-backed `AFPServerVolume` serving files directly out of a POSIX
 /// directory (default `/home/aftertalk/Shared`) with Classic Mac resource forks
 /// (`com.apple.ResourceFork`), 32-byte HFS `FinderInfo` (`com.apple.FinderInfo`),

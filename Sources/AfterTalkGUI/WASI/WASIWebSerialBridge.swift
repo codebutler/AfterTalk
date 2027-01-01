@@ -84,6 +84,8 @@ enum WASIWebSerialError: Error, LocalizedError, Sendable {
 
 // MARK: - Shared WebSerial State & Registry
 
+/// Keeps track of the serial ports that the browser has opened.
+///
 /// Single-threaded WASI coordinator tracking browser WebSerial ARAP & TashTalk ports,
 /// live byte counters, open continuations, and JSON diagnostics for `aftertalk_demo_status_json`.
 enum WASIWebSerialBridge {
@@ -261,6 +263,8 @@ enum WASIWebSerialBridge {
 
 // MARK: - WASI `SerialByteStream` Backed by Browser WebSerial
 
+/// A serial port that the browser has opened.
+///
 /// `AppleTalkCore.SerialByteStream` implementation streaming raw bytes between
 /// AfterTalk's `ARAPSession` / `DialInAutoSession` and the browser's WebSerial API
 /// (`aftertalk_serial_tx` / `aftertalk_serial_rx`).
@@ -382,6 +386,8 @@ final class WASIWebSerialByteStream: SerialByteStream, @unchecked Sendable {
 
 // MARK: - WASI `SerialByteStream` Backed by Virtual TCP (`WASIVNetTCPConnection`)
 
+/// A dialed-in caller that is connected over TCP in the browser build.
+///
 /// `AppleTalkCore.SerialByteStream` implementation wrapping an accepted ``WASIVNetTCPConnection``
 /// so `ARAPSession` and `DialInAutoSession` accept ARAP dial-in connections over virtual TCP
 /// (`10.0.2.1:<port>`, default `2323`) from Classic Mac emulators, WiModem232 bridges, or Wisp peers.
@@ -456,6 +462,8 @@ final class WASIVNetTCPByteStream: SerialByteStream, @unchecked Sendable {
 
 // MARK: - WASI Dial-In Server Coordinator (Real `ARAPSession` + `ARAPRouterPort` + `AppleTalkRouter`)
 
+/// The dial-in server of the browser build.
+///
 /// WASI equivalent of `ARAPServer` (`Sources/ARAPServer/ARAPTransport.swift`), executing
 /// AfterTalk's real `ARAPSession` / `DialInAutoSession`, `ARAPRouterPort` (`OTLib_ServerFwd`),
 /// and `AppleTalkRouter` over a browser WebSerial port and/or virtual TCP listener

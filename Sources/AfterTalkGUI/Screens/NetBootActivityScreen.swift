@@ -10,6 +10,7 @@ import CImGui
 import SwiftImGui
 import NetBootServer
 
+/// The NetBoot Activity window: which computers start up from this one.
 @MainActor
 struct NetBootActivityScreen: Screen {
     let appState: AppState

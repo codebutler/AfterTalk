@@ -8,6 +8,7 @@ import SwiftImGui
 import CImGui
 import AppleNetworkAssistant
 
+/// What the Network Assistant dialogs have in common.
 private enum ANAModal {
     static let width: Float = 440
 }
@@ -56,6 +57,7 @@ struct ANALockModal: Screen {
     }
 }
 
+/// A Network Assistant dialog with one text field.
 @MainActor
 private struct ANATextModal: Screen {
     let name: String
@@ -117,6 +119,7 @@ struct ANAInventoryModal: Screen {
     }
 }
 
+/// The list of facts that another computer has reported about itself.
 @MainActor
 private struct ANAInventoryReportBody: Screen {
     let report: ANAInventoryReport

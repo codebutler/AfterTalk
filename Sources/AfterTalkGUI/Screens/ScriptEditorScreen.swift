@@ -17,6 +17,7 @@ import SwiftImGui
 import AppleScriptEngine
 import PPCToolbox
 
+/// The Script Editor window.
 @MainActor
 struct ScriptEditorScreen: Screen {
     let appState: AppState

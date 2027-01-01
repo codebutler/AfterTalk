@@ -307,6 +307,8 @@ enum WASIAssetRegistry {
 
 // MARK: - Async Browser `<input type="file">` Picker Bridge
 
+/// Lets the user pick files in the browser.
+///
 /// Coordinates asynchronous browser `<input type="file">` selections from `PlatformBridge.chooseOpenURLsAsync`,
 /// staging picked `File` bytes into WASI's in-memory filesystem under `/tmp/picked/<uuid>/<filename>`
 /// so every shared screen, service, and codec reads standard `URL`s without `#if os(WASI)` guards.
@@ -398,6 +400,8 @@ final class WASIBrowserFilePicker {
 
 // MARK: - Async Browser Image Decoder (`createImageBitmap` + 2D Canvas)
 
+/// Lets the browser decode pictures.
+///
 /// Bridges non-PNG raster image decoding (JPEG, GIF, WebP, BMP, QuickTime-embedded JPEG
 /// inside PICT, etc.) to the browser's native `createImageBitmap` + `getImageData()` pipeline.
 final class WASIBrowserImageDecoder: @unchecked Sendable {
@@ -427,6 +431,7 @@ final class WASIBrowserImageDecoder: @unchecked Sendable {
     }
 }
 
+/// Writes log messages to the browser's console.
 private struct WASIBrowserLogHandler: LogHandler {
     var metadata: Logger.Metadata = [:]
     var logLevel: Logger.Level = .warning
@@ -454,6 +459,7 @@ private struct WASIBrowserLogHandler: LogHandler {
 
 // MARK: - Browser Scene Wrapper (Classic Mac OS 9 Top Menu Bar + Real AfterTalkScene)
 
+/// The app's windows with a menu bar above them, as the browser shows them.
 @MainActor
 private struct BrowserDesktopScene: Scene {
     let inner: AfterTalkScene
@@ -538,6 +544,8 @@ private struct BrowserDesktopScene: Scene {
 
 // MARK: - WASI UserDefaults VFS Mirror (`~/.config/aftertalk/user_defaults_wasi.plist`)
 
+/// Keeps the app's preferences when the page is loaded again.
+///
 /// Mirrors `UserDefaults.standard` losslessly to a binary property list inside the
 /// IndexedDB-backed WASI VFS so every app preference (`AppState`, `P2PService`,
 /// `FileSharingService`, `NodeIdentity`, etc.) survives full browser page reloads
@@ -760,6 +768,7 @@ func wasi_gui_admin_connect_lan() -> Int32 {
     }
 }
 
+/// A service of the managed computer, as the page's JavaScript reports it.
 private struct WASILiveAdminServicePayload: Decodable {
     var id: String
     var kind: String
@@ -777,6 +786,7 @@ private struct WASILiveAdminServicePayload: Decodable {
     }
 }
 
+/// The connection to the managed computer, as the page's JavaScript reports it.
 private struct WASILiveAdminSessionPayload: Decodable {
     var hostName: String
     var hostID: String
@@ -852,6 +862,7 @@ func wasi_gui_admin_apply_live_session(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: 
     return 1
 }
 
+/// A file or folder of the managed computer, as the page's JavaScript reports it.
 private struct WASIRemoteDirEntryPayload: Decodable {
     var name: String
     var fullPath: String
@@ -861,6 +872,7 @@ private struct WASIRemoteDirEntryPayload: Decodable {
     var isWritable: Bool?
 }
 
+/// A folder's content on the managed computer, as the page's JavaScript reports it.
 private struct WASIRemoteDirListingPayload: Decodable {
     var path: String
     var parentPath: String?
@@ -908,6 +920,7 @@ func wasi_gui_admin_apply_directory_listing(_ jsonPtr: UnsafeRawPointer?, _ json
     return 1
 }
 
+/// All services of the managed computer, as the page's JavaScript reports them.
 private struct WASIRemoteServicesPayload: Decodable {
     var services: [WASILiveAdminServicePayload]
     /// The report follows a start, stop or restart from this page.

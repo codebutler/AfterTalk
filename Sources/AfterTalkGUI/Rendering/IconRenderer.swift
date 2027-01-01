@@ -21,6 +21,7 @@ struct IconTransform: OptionSet, Hashable, Sendable {
     static let selected = IconTransform(rawValue: 0x4000)
 }
 
+/// Picks the icon of a file or folder: the server's own, or a built-in one.
 @MainActor
 enum IconRenderer {
     /// Resolve the texture ID and tint color for an item's icon.

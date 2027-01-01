@@ -85,6 +85,7 @@ struct SLPAFPServer: Identifiable, Equatable, Sendable {
     }
 }
 
+/// What a server found with SLP has told about itself.
 struct SLPProbeOutcome: Sendable {
     var serverName: String?
     var supportedUAMs: [String]

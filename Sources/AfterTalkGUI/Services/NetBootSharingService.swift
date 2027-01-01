@@ -25,6 +25,7 @@ struct NetBootActivityRow: Sendable, Equatable, Identifiable {
     let timestamp: Date
 }
 
+/// Runs the NetBoot server and keeps its settings.
 @MainActor
 final class NetBootSharingService {
     static let settings = StoredSettings<NetBootSharingService>(

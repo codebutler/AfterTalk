@@ -13,6 +13,7 @@ import Shared
 import TimeServer
 import SwiftImGui
 
+/// A request for the time, in the Time Activity window.
 struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
     let id: String
     let protocolLabel: String
@@ -21,6 +22,7 @@ struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
     let timestamp: Date
 }
 
+/// Runs the time server and keeps its settings.
 @MainActor
 final class TimeServerService {
     static let settings = StoredSettings<TimeServerService>(

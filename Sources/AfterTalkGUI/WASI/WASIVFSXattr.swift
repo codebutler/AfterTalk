@@ -69,6 +69,8 @@ func aftertalk_vfs_listxattr(
 
 // MARK: - Swift VFS Extended Attribute API
 
+/// Reads and writes extended attributes in the browser's file system.
+///
 /// Safe Swift wrapper around the browser WASI VFS extended attribute host imports
 /// (`aftertalk_vfs_getxattr`, `aftertalk_vfs_setxattr`, `aftertalk_vfs_removexattr`,
 /// `aftertalk_vfs_listxattr`).

@@ -859,6 +859,7 @@ public enum AFPBackupHealthEvaluator {
 
 // MARK: - Backup Errors
 
+/// Why a backup could not be made.
 public enum AFPBackupError: Error, LocalizedError, Sendable {
     case invalidConfiguration(String)
     case jobNotFound(String)

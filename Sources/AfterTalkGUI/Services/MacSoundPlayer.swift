@@ -17,6 +17,7 @@ protocol MacSoundPlaybackBackend: AnyObject {
     func pollPlaybackTime(duration: Double) -> Double?
 }
 
+/// Plays Classic Mac sound resources.
 @MainActor
 final class MacSoundPlayer {
     private(set) var isPlaying: Bool = false

@@ -21,6 +21,7 @@ import SwiftImGui
 import CImGui
 import AfterTalkClient
 
+/// The Get Info window of a computer or printer on the network.
 @MainActor
 struct NetworkMapInspectorDialog: Screen {
     static let iconPickerModalName = "Choose Icon###nm_choose_icon_modal"

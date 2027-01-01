@@ -22,6 +22,7 @@ import Utilities
 
 // MARK: - Shared Classic Mac OS 9 Network Assistant Modals (Hosted Inside Chooser)
 
+/// The Network Assistant dialogs of the Chooser.
 @MainActor
 struct ANAActionModals: Screen {
     let appState: AppState
@@ -233,6 +234,7 @@ struct ANAActionModals: Screen {
 
 // MARK: - Dedicated Platinum Remote Screen Window (Observe & Control)
 
+/// A window that shows another Mac's screen with Apple Network Assistant, and can control it.
 @MainActor
 struct ANARemoteScreenView: Screen {
     let window: ANARemoteScreenWindow

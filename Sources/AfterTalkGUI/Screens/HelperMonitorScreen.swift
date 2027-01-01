@@ -8,6 +8,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 
+/// The Helper Monitor window: the connections and the log of AfterTalk Helper.
 @MainActor
 struct HelperMonitorScreen: Screen {
     let appState: AppState

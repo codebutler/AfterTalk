@@ -41,6 +41,7 @@ struct EmojiPictureFile: Sendable {
     }
 }
 
+/// Adds the emoji pictures to the app's fonts.
 enum EmojiPictures {
     private static let file = PlatformBridge.loadBundledData(named: "Emoji.pictures", in: "Fonts")
         .flatMap(EmojiPictureFile.init)

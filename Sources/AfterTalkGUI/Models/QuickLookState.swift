@@ -53,6 +53,8 @@ struct QuickLookArchivePreview {
     let totalBytes: Int64
 }
 
+/// A HyperCard stack in Quick Look, with the card that is shown.
+///
 /// Decoded HyperCard 1.x/2.x stack preview payload holding parsed stack metadata,
 /// active card index, GPU texture for the active card's 1-bit background+card artwork,
 /// and all extracted HyperTalk scripts.
@@ -73,6 +75,8 @@ struct QuickLookFallbackInfo {
     let note: String?
 }
 
+/// A preview that draws itself in the Quick Look window.
+///
 /// Extension protocol allowing future Classic Mac previewers (such as MacPaint `'PNTG'`,
 /// HyperCard `'STAK'`, or structured ResEdit inspectors) to render custom content inside
 /// `QuickLookDialog` without modifying the dialog itself.
@@ -86,6 +90,8 @@ protocol QuickLookCustomPreview: AnyObject {
     func cleanup()
 }
 
+/// Offers previews for more kinds of files than Quick Look knows itself.
+///
 /// Pluggable provider interface checked before built-in Quick Look decoders so upcoming
 /// previewers (MacPaint `'PNTG'`, HyperCard `'STAK'`, ResEdit) can register cleanly.
 @MainActor
@@ -171,6 +177,8 @@ enum QuickLookPreviewContent {
 
 // MARK: - Fork Reader Abstraction (AFP Browser & HFS Disk Image)
 
+/// Reads the forks of files for Quick Look, from a server or a disk image.
+///
 /// Async fork-reading abstraction allowing `QuickLookController` to operate identically
 /// over AFP volumes (`BrowserSession`) and in-memory HFS disk images (`DiskImageSession`).
 struct QuickLookForkReader {
@@ -180,6 +188,8 @@ struct QuickLookForkReader {
 
 // MARK: - Shared Quick Look Controller
 
+/// What one Quick Look window shows.
+///
 /// Manages Quick Look visibility, live selection-following, async cancellation, GPU image
 /// texture lifetime, and `'snd '` audio playback for one Finder or Disk Image window.
 @MainActor

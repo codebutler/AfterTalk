@@ -40,6 +40,7 @@ struct P2PActivityLogEntry: Identifiable, Sendable {
     }
 }
 
+/// Runs the connections to peers and keeps their settings.
 @MainActor
 final class P2PService {
     static let settings = StoredSettings<P2PService>(

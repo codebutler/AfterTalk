@@ -395,6 +395,8 @@ public struct VintageHardwareIconOverrideStore: @unchecked Sendable {
 
 // MARK: - Automatic Vintage Hardware Detection Catalog
 
+/// Finds the picture of a computer or printer from what is known about it.
+///
 /// Shared hardware detection pipeline mapping Bonjour `_device-info._tcp` TXT records,
 /// Apple `Gestalt('mach')` machine IDs, classic model/hostname strings, and AppleTalk
 /// NBP / PostScript PAP `product` strings to `VintageHardwareIcon` silhouettes.

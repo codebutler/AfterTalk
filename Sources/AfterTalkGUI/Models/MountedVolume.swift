@@ -6,6 +6,7 @@
 
 import Foundation
 
+/// A volume that the operating system has mounted through AfterTalk.
 struct MountedVolumeEntry: Identifiable, Sendable {
     let id: String
     let name: String
@@ -17,6 +18,7 @@ struct MountedVolumeEntry: Identifiable, Sendable {
     let freeBytes: UInt64
 }
 
+/// Whether the Finder extension can be used.
 enum ExtensionStatusKind: Equatable {
     case checking
     case enabled
@@ -39,6 +41,7 @@ enum ExtensionStatusKind: Equatable {
     var isWorking: Bool { self == .enabled }
 }
 
+/// Whether AfterTalk Helper can be used.
 enum HelperDaemonStatusKind: Equatable {
     case checking
     case enabled

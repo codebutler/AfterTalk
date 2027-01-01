@@ -13,6 +13,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 
+/// Asks whether to trust a computer's certificate on the first connection, and warns when it has changed.
 @MainActor
 struct TrustCertificateDialog: Screen {
     let appState: AppState

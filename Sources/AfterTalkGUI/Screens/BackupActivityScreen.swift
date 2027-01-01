@@ -11,6 +11,7 @@ import AfterTalkClient
 import CImGui
 import SwiftImGui
 
+/// The Backup Activity window: the state of each backup and its snapshots.
 @MainActor
 struct BackupActivityScreen: Screen {
     let appState: AppState

@@ -8,6 +8,7 @@ import Foundation
 import AfterTalkClient
 import SwiftImGui
 
+/// The app's icon in the menu bar or system tray, and its menu.
 @MainActor
 final class StatusBarController {
     private let appState: AppState
