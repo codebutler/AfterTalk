@@ -529,7 +529,8 @@ public struct ANAStatusCode: RawRepresentable, Sendable, Equatable, Hashable, Cu
     public static let talkNotSupported = ANAStatusCode(rawValue: 0x0015)
     /// Operation blocked because screen sharing is currently active (`0x0018` = 24).
     public static let screenSharingActive = ANAStatusCode(rawValue: 0x0018)
-    /// Operation disallowed or resource busy (`0x001D` = 29).
+    /// Operation disallowed or resource busy (`0x001D` = 29). Classic clients give it to `0x23 sub=1` while they make
+    /// or send a report (`docs/reverse-engineering/01-ana-ard.md` §5.1).
     public static let disallowed = ANAStatusCode(rawValue: 0x001D)
     /// Operation blocked because the workstation screen is locked (`0x001E` = 30).
     public static let screenLocked = ANAStatusCode(rawValue: 0x001E)
