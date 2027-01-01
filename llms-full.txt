@@ -227,18 +227,24 @@ https://codebutler.github.io/AfterTalk/docs/transports/
 
 AfterTalk supports every common way vintage Macs connect to a local network — physical Ethernet, USB LocalTalk adapters, emulators, and TCP/IP. You can enable more than one transport at a time under **Settings → Network**.
 
+## Computer name
+
+Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It starts out as the name that your computer already has. To change it, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
+
+Printers add their type to the name, such as `Studio LaserWriter`, and the NetBoot server adds `NetBoot`. Your name for [AfterTalk Peers](https://codebutler.github.io/AfterTalk/docs/peers/) is separate, because strangers may see it.
+
 ## Ethernet (EtherTalk)
 
 Any vintage Mac with built-in Ethernet, a NuBus or PDS Ethernet card, or a SCSI-to-Ethernet adapter works directly over AppleTalk Phase 2 (EtherTalk).
 
 1. Connect your vintage Mac and modern computer to the same unmanaged Ethernet switch, or directly to each other with an Ethernet cable.
 2. On **macOS**, **Setup Assistant** installs the **AfterTalk Helper** automatically so AfterTalk can use physical Ethernet without `sudo`. On **Linux**, the `.deb` and Arch packages give Ethernet access to the members of the `aftertalk` group. Run `sudo usermod -aG aftertalk $USER` once, then log out and in again.
-3. Open **Settings → Network → Interfaces**. Leave **Automatically use all active interfaces** selected, or clear it to pick a specific wired Ethernet port.
+3. AfterTalk uses every network of your computer, also one you connect later. To keep it off a network, clear the checkbox beside it in **Settings → Network → Networks**. This applies to the Chooser and to all services.
 
-![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](https://codebutler.github.io/AfterTalk/gui/light/network-interfaces.png)
-![Network Interfaces settings in AfterTalk showing automatic interface discovery across active Ethernet and virtual interfaces](https://codebutler.github.io/AfterTalk/gui/dark/network-interfaces.png)
+![Network settings in AfterTalk with a checkbox for each Ethernet network and for LocalTalk over UDP](https://codebutler.github.io/AfterTalk/gui/light/network-interfaces.png)
+![Network settings in AfterTalk with a checkbox for each Ethernet network and for LocalTalk over UDP](https://codebutler.github.io/AfterTalk/gui/dark/network-interfaces.png)
 
-*Network interface selection in Settings → Network → Interfaces*
+*The networks that AfterTalk uses, in Settings → Network*
 
 4. On the vintage Mac, open **Apple menu → Control Panels → AppleTalk**, confirm **Connect via** is set to **Ethernet**, and open the **Chooser**.
 
@@ -262,10 +268,10 @@ AfterTalk talks to TashTalk directly over USB serial (1,000,000 baud, 8N1, RTS/C
 
 1. Plug the TashTalk adapter into your modern computer and connect it to the vintage Mac’s printer port using PhoneNET adapters, phone cable, and terminators at both ends.
 2. On the vintage Mac, open the **Chooser** (or **AppleTalk** control panel) and confirm AppleTalk is active on the **Printer Port**.
-3. In AfterTalk, open **Settings → Network → LocalTalk**, select **Enable TashTalk USB LocalTalk**, and pick the adapter under **USB Device**.
+3. In AfterTalk, open **Settings → Network → TashTalk**, select **Enable TashTalk USB LocalTalk**, and pick the adapter under **USB Device**.
 
-![Network LocalTalk settings in AfterTalk with LocalTalk over UDP and TashTalk USB LocalTalk enabled](https://codebutler.github.io/AfterTalk/gui/light/network-localtalk.png)
-![Network LocalTalk settings in AfterTalk with LocalTalk over UDP and TashTalk USB LocalTalk enabled](https://codebutler.github.io/AfterTalk/gui/dark/network-localtalk.png)
+![Network settings in AfterTalk with TashTalk USB LocalTalk enabled](https://codebutler.github.io/AfterTalk/gui/light/network-localtalk.png)
+![Network settings in AfterTalk with TashTalk USB LocalTalk enabled](https://codebutler.github.io/AfterTalk/gui/dark/network-localtalk.png)
 
 *LocalTalk over UDP and TashTalk USB settings in Settings → Network*
 
@@ -285,7 +291,7 @@ To let Macs on a LocalTalk cable see Ethernet Macs and servers, add both ports i
 **LocalTalk over UDP** sends LocalTalk frames over standard UDP multicast (`239.192.76.84:1954`) with zero special permissions. It works out of the box with classic Mac and Apple IIgs emulators — including **Mini vMac**, **Snow**, and **GSport** — as well as **TashRouter**.
 
 1. Enable LocalTalk over UDP in your emulator’s network settings.
-2. In AfterTalk, open **Settings → Network → LocalTalk** and select **Enable LocalTalk over UDP**.
+2. In AfterTalk, check that **LocalTalk over UDP** is on in **Settings → Network → Networks**.
 
 From Terminal, pass `--ltoudp`:
 
@@ -410,7 +416,7 @@ If you would rather skip router setup, bypass Wi-Fi by connecting the two comput
 ## The Mac is missing from the Chooser
 
 1. Verify the vintage Mac is awake with File Sharing enabled, and that both machines share a network segment or are linked by an [AppleTalk Router](https://codebutler.github.io/AfterTalk/docs/routing/).
-2. In **Settings → Network → Interfaces**, confirm the wired Ethernet interface is active (or enable **Automatically use all active interfaces**).
+2. In **Settings → Network → Networks**, confirm that the wired Ethernet network is on.
 3. Use [AppleTalk Tools](https://codebutler.github.io/AfterTalk/docs/network-tools/) (or `aft talk discover --interface en0 --all`) to verify whether NBP packets are reaching your computer.
 4. Try connecting directly via **Connect to Server… (⌘K)** on the top toolbar using either the Mac’s IP address (**TCP/IP**) or full AppleTalk `net.node.socket` address. If you reach the login prompt, the network path works and only discovery is blocked.
 
@@ -598,11 +604,10 @@ AfterTalk works in both directions over AFP 1.1 through 3.2 (AppleTalk and TCP/I
 Share local folders and classic Mac disk images as AppleShare volumes for System 6 through Mac OS X and Apple IIgs clients. AfterTalk also automatically advertises server-side catalog search (`FPCatSearch` / `FPCatSearchExt`) on AFP 2.1+ volumes so Classic Mac **Find File / Sherlock (⌘F)** and Mac OS X Finder searches run fast on the server.
 
 1. Open **Settings → AppleShare** (click **Stop** first if the server is already running).
-2. Set **Server Name** (for example `AfterTalk`). The server appears on every network that AfterTalk uses, and on networks you connect later.
-3. Under **Shared Volumes**, click **Add…** to add a local **Folder…**, a read-only classic **Disk Image…** (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, or Disk Copy 6.x NDIF — or drag and drop a disk image onto the window), or a bridged **Remote AFP Server…** (picking a compatible TCP saved server or choosing **Add New Server…** for Mac OS X 10.6+, Netatalk, or NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation).
-4. Double-click any shared volume (or click **Edit…**) to customize its **Volume Name**, read-only flag, peer access rules, optional **Max Size (GB)** cap, or **Time Machine Target** (advertises `_adisk._tcp` via Bonjour for Mac OS X 10.5–10.7 Time Machine backups when TCP/IP and Bonjour are enabled on a read-write folder).
-5. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests**; guests can open and copy files, but change them only on volumes where you turn on **Guests can change files** in **Edit…**), then click **Start**. An account needs a password: sharing does not start while one is empty. Passwords are kept in the Keychain on macOS and in an encrypted file on Linux, and restored at launch.
-6. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X Finder & Time Machine `_adisk._tcp`).
+2. The server appears under your [Computer Name](https://codebutler.github.io/AfterTalk/docs/transports/#computer-name) on every network that AfterTalk uses, and on networks you connect later. Under **Shared Volumes**, click **Add…** to add a local **Folder…**, a read-only classic **Disk Image…** (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, or Disk Copy 6.x NDIF — or drag and drop a disk image onto the window), or a bridged **Remote AFP Server…** (picking a compatible TCP saved server or choosing **Add New Server…** for Mac OS X 10.6+, Netatalk, or NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation).
+3. Double-click any shared volume (or click **Edit…**) to customize its **Volume Name**, read-only flag, peer access rules, optional **Max Size (GB)** cap, or **Time Machine Target** (advertises `_adisk._tcp` via Bonjour for Mac OS X 10.5–10.7 Time Machine backups when TCP/IP and Bonjour are enabled on a read-write folder).
+4. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests**; guests can open and copy files, but change them only on volumes where you turn on **Guests can change files** in **Edit…**), then click **Start**. An account needs a password: sharing does not start while one is empty. Passwords are kept in the Keychain on macOS and in an encrypted file on Linux, and restored at launch.
+5. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X Finder & Time Machine `_adisk._tcp`).
 
 ![AppleShare settings in AfterTalk sharing folders and classic Mac disk images as live read-only AFP volumes over AppleTalk and TCP/IP](https://codebutler.github.io/AfterTalk/gui/light/appleshare.png)
 ![AppleShare settings in AfterTalk sharing folders and classic Mac disk images as live read-only AFP volumes over AppleTalk and TCP/IP](https://codebutler.github.io/AfterTalk/gui/dark/appleshare.png)
@@ -940,17 +945,16 @@ AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appe
 ## Save a printout as a PDF
 
 1. In AfterTalk, open **Settings → Printing** and select the **Virtual Printers** tab. If the printers are running, click **Stop** before you change their settings.
-2. Enter a **Base Name** you’ll recognize, such as `AfterTalk`. The printers appear on every network that AfterTalk uses.
-3. Select the printers to offer. Choose **LaserWriter (PostScript)** for Macs with the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver, and the ImageWriter, DeskWriter or StyleWriter models that match the Mac’s other printer drivers.
-4. Set **Destination** to **Save as PDF**. Click **Choose…** next to **Output Folder**, pick a folder and click **Start**.
+2. Select the printers to offer. Each appears in the Chooser under your [Computer Name](https://codebutler.github.io/AfterTalk/docs/transports/#computer-name) and its type, such as `Studio LaserWriter`, on every network that AfterTalk uses. Choose **LaserWriter (PostScript)** for Macs with the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver, and the ImageWriter, DeskWriter or StyleWriter models that match the Mac’s other printer drivers.
+3. Set **Destination** to **Save as PDF**. Click **Choose…** next to **Output Folder**, pick a folder and click **Start**.
 
 ![Printing settings in AfterTalk showing the Virtual Printers tab with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](https://codebutler.github.io/AfterTalk/gui/light/printing.png)
 ![Printing settings in AfterTalk showing the Virtual Printers tab with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](https://codebutler.github.io/AfterTalk/gui/dark/printing.png)
 
 *Virtual Printers settings in AfterTalk*
 
-5. On the vintage Mac, open **Apple menu → Chooser**. Select the printer driver, then the AfterTalk printer, and close the Chooser.
-6. Open a document and choose **File → Print**. To follow the job, click **Activity…** in Printing settings.
+4. On the vintage Mac, open **Apple menu → Chooser**. Select the printer driver, then the AfterTalk printer, and close the Chooser.
+5. Open a document and choose **File → Print**. To follow the job, click **Activity…** in Printing settings.
 
 ![Printing Activity window in AfterTalk showing active virtual printers with distinct LaserWriter and ImageWriter icons, AirPrint Bridge status, and recent AirPrint, LPR, and PAP print jobs](https://codebutler.github.io/AfterTalk/gui/light/printing-activity.png)
 ![Printing Activity window in AfterTalk showing active virtual printers with distinct LaserWriter and ImageWriter icons, AirPrint Bridge status, and recent AirPrint, LPR, and PAP print jobs](https://codebutler.github.io/AfterTalk/gui/dark/printing-activity.png)
@@ -1473,7 +1477,7 @@ AfterTalk’s remote control plane rides directly over the same encrypted, NAT-t
 - **Two binary wire planes (zero base64 overhead):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed RPCs (`DaemonRequest` / `DaemonResponse` / `DaemonEvent`) for status, service start/stop/reload, remote folder browsing, and configuration edits.
   - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 channelID][u8 opcode][payload]`) carrying MCP JSON-RPC, streaming file uploads/downloads with incremental SHA-256 verification, AFP, AppleTalk DDP, Timbuktu Pro, Program Linking (`eppc://`), Apple Network Assistant UDP, and batched live Packet Monitor frames.
-- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only access to the folders in `allowed_browse_roots`. A `read_only` key cannot connect to other computers through the daemon: it opens no AFP, AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and its MCP tools are limited to the daemon itself. It can list and download files only from folders listed in `allowed_browse_roots`. Revoking a key also ends its open sessions, within about five seconds.
+- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only access to the folders in `allowed_browse_roots`. A `read_only` key cannot connect to other computers through the daemon: it opens no AFP, AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and its MCP tools are limited to the daemon itself. It can list and download files only from folders listed in `allowed_browse_roots`. Without such a list, an `admin` key gets the home folder of the daemon's user. Revoking a key also ends its open sessions, within about five seconds.
 - **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) with an auto-generated persistent self-signed X.509 P-384 certificate and SHA-256 fingerprint pinning.
 
 ***
@@ -1524,7 +1528,9 @@ aft daemon config add-service afp_server --config-json '{
 }'
 ```
 
-Reference templates for Linux (`systemd`), macOS (`launchd`), Docker (`Dockerfile` & `docker-compose.yml`), and Debian `.deb` appliance builds live in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy).
+**When a service cannot start:** If it waits for something, such as a network adapter that is not plugged in yet, the daemon tries again after 5 seconds and then less often, up to every 5 minutes. Set `"auto_restart": false` on the service to turn this off. Wrong settings are not tried again. A dial-in service with a `router_service_id` uses that router's networks whenever the router runs, also after you restart it.
+
+Reference templates for Linux (`systemd`), macOS (`launchd`), Docker (`Dockerfile` & `docker-compose.yml`), and Debian `.deb` appliance builds live in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy). The Docker setup keeps the identity, settings and passwords on the volume `aftertalk_state`, so a new container is the same computer to its peers.
 
 ### 3. Generate a single-use pairing key
 
@@ -1824,7 +1830,7 @@ See [`aft talk dialin`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-tal
 ### Start the gateway
 
 1. Open **Settings → MacIP**.
-2. Set **Gateway Name**, keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
+2. Keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
 3. Click **Start**. The gateway runs on every network that AfterTalk uses: Ethernet, LocalTalk over UDP, and TashTalk. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac. Only AfterTalk’s own services are reachable there (their standard ports, and the ports set in Settings when the gateway starts), not other services on your computer. Under `aft daemon`, the ports of its own file sharing, printing, and Retro Proxy services count, and `"additional_host_ports": [8080]` in the `macip` or `arap` (dial-in) service adds others.
 
 ![MacIP settings in AfterTalk with the gateway running](https://codebutler.github.io/AfterTalk/gui/light/06-macip.png)
@@ -1871,7 +1877,7 @@ AfterTalk can set a vintage Mac’s clock over the network. Mac OS 8.5 through 9
 ## System 6 through Mac OS 8.1
 
 1. In **Settings → Time**, select **Enable TimeLord over AppleTalk**.
-2. Enter a **Server Name** and choose **Local Time (System 6 / Classic)**. If the client applies its own time zone correction, use **GMT / UTC (Netatalk default)**.
+2. Choose **Local Time (System 6 / Classic)**. If the client applies its own time zone correction, use **GMT / UTC (Netatalk default)**.
 3. Click **Start**. The server answers on every network that AfterTalk uses, and on networks you connect later. On the Mac, use a TimeLord client such as [Tardis](https://macintoshgarden.org/apps/tardis-and-timelord) to find the server and set the clock.
 
 You can enable both services if your Macs span several generations.
@@ -2360,7 +2366,7 @@ Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTal
   - `-v, --volume <local_path:VolumeName>` (repeatable) — share a local directory
   - `--image <path[:VolumeName]>` (repeatable) — serve a classic Mac disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2 / NDIF) as a live read-only AFP volume
   - `--proxy-volume <afp://[user@]host[:port]/VolumeName[?name=DisplayName&ro=1]>` (repeatable) — bridge a remote AFP-over-TCP server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs with zero host mounting
-- **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|aurp|tcp>`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <group[:port]>`, `--serial-device`, `--aurp` (each picks one network; without them the server is on every AppleTalk network), `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>`, `--no-bonjour`, `--no-slp`
+- **Identity & network:** `--name <computer name>`, `--transport <ethertalk|ltoudp|tashtalk|aurp|tcp>`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <group[:port]>`, `--serial-device`, `--aurp` (each picks one network; without them the server is on every AppleTalk network), `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>`, `--no-bonjour`, `--no-slp`
 - **Time Machine & quotas:** `--time-machine` (advertise writable `--volume` shares as native Time Machine `_adisk._tcp` targets via Bonjour; enables TCP/DSI automatically and cannot be combined with `--read-only`), `--quota-mb <MB>` (optional per-volume maximum capacity reported in `FPGetVolParms` and enforced on writes)
 - **Access & policies:** `--read-only`, `--auth-user <user>` (password in `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--guest-write` (guests may otherwise only read), `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
 - **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|all|strict-tcp|modern-tcp>` (`uniform`, the default, leaves Cleartext out on TCP/IP), `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
@@ -2565,7 +2571,7 @@ aft proxy serve --port 1984 --transform retro \
 
 Give LocalTalk or AppleTalk-only Macs IPv4 internet access using zero-root userspace NAT.
 
-- **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <AfterTalk MacIP>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable, 1-65535; lets clients reach a service on a non-standard port of this computer).
+- **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <computer name>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable, 1-65535; lets clients reach a service on a non-standard port of this computer).
 
 ```bash
 aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
@@ -2647,11 +2653,11 @@ See [Chat Rooms](https://codebutler.github.io/AfterTalk/docs/chat/) for how to j
 
 ## `aft netboot` — Classic Mac & Apple II NetBoot server
 
-| Subcommand            | Description                                                                                                                           | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `aft netboot serve`   | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <AfterTalk NetBoot>`, `--afp-user <netboot>`, `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
-| `aft netboot list`    | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files                                                         | `--images-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files                                                                               | `--clients-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Subcommand            | Description                                                                                                                           | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `aft netboot serve`   | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <computer name + NetBoot>`, `--afp-user <netboot>`, `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
+| `aft netboot list`    | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files                                                         | `--images-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files                                                                               | `--clients-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 ***
 
