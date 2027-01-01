@@ -100,6 +100,9 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
     public var gatewayIP: IPv4Address
     public var poolRange: ClosedRange<IPv4Address>
     public var dnsServer: IPv4Address
+    /// Nobody chose a DNS server, so it is this computer's. That one changes with the network, while the Macs keep
+    /// what they were told at their start. So they are given the gateway's address, which passes on their questions.
+    public let usesSystemDNS: Bool
     public var secondaryDNSServer: IPv4Address?
     public var socket: UInt8
     public var mtu: Int
@@ -117,7 +120,7 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
         subnet: IPv4Subnet = .defaultMacIP,
         gatewayIP: IPv4Address? = nil,
         poolRange: ClosedRange<IPv4Address>? = nil,
-        dnsServer: IPv4Address = SystemDNSResolver.defaultDNSServer(),
+        dnsServer: IPv4Address? = nil,
         secondaryDNSServer: IPv4Address? = nil,
         socket: UInt8 = Defaults.socket,
         mtu: Int = Defaults.mtu,
@@ -133,7 +136,8 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
         self.subnet = subnet
         self.gatewayIP = gatewayIP ?? subnet.defaultGateway
         self.poolRange = poolRange ?? subnet.defaultDynamicPool
-        self.dnsServer = dnsServer
+        self.dnsServer = dnsServer ?? SystemDNSResolver.defaultDNSServer()
+        self.usesSystemDNS = dnsServer == nil
         self.secondaryDNSServer = secondaryDNSServer
         self.socket = socket
         self.mtu = max(128, min(mtu, MacIPMTU.maxDDPPayload))
@@ -204,14 +208,14 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
 
         let interface = (lanInterface ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let parsedDNS: IPv4Address
+        let parsedDNS: IPv4Address?
         if let rawDNS = dnsServer?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDNS.isEmpty {
             guard let ip = IPv4Address(rawDNS) else {
                 throw MacIPGatewayConfigError.invalidIPv4Address(field: "dns_server", value: rawDNS)
             }
             parsedDNS = ip
         } else {
-            parsedDNS = SystemDNSResolver.defaultDNSServer()
+            parsedDNS = nil
         }
 
         let parsedSecondaryDNS: IPv4Address?
@@ -511,7 +515,7 @@ public actor MacIPGateway {
         { send in
             UserspaceNATEngine(
                 gatewayIP: configuration.gatewayIP,
-                dnsServer: configuration.dnsServer,
+                dnsServer: configuration.usesSystemDNS ? nil : configuration.dnsServer,
                 maxTCPMSS: MacIPMTU.clampedTCPMSS,
                 enableICMPProxy: configuration.enableICMPProxy,
                 hostServices: configuration.hostServices,
@@ -632,7 +636,7 @@ public actor MacIPGateway {
             networks: [AppleTalkServedNetwork(interface: interfaceName, address: socket?.boundAddress)],
             subnet: configuration.subnet,
             gatewayIP: configuration.gatewayIP,
-            dnsServer: dnsServer,
+            dnsServer: followsSystemDNS ? SystemDNSResolver.defaultDNSServer() : dnsServer,
             leases: activeLeases,
             activeTCPConnections: natStats.activeTCPConnections,
             activeUDPFlows: natStats.activeUDPFlows,
@@ -981,11 +985,14 @@ public actor MacIPGateway {
         )
     }
 
+    private var followsSystemDNS: Bool { configuration.usesSystemDNS && configuration.direct == nil }
+    var dnsServerForMacs: IPv4Address { followsSystemDNS ? configuration.gatewayIP : dnsServer }
+
     private func baseReply(opcode: KIPOpcode, ipAddress: IPv4Address = .zero, text: String = "") -> KIPControlMessage {
         KIPControlMessage(
             opcode: opcode.rawValue,
             ipAddress: ipAddress,
-            nameServer: dnsServer,
+            nameServer: dnsServerForMacs,
             broadcast: configuration.subnet.broadcast,
             gatewayIP: configuration.gatewayIP,
             subnetMask: configuration.subnet.mask,

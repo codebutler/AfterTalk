@@ -164,6 +164,7 @@ struct RouterCommand: AsyncParsableCommand {
                     phaseStr = ""
                 }
                 printLine("  - \(p.id) [\(p.kind.displayName), \(p.seedMode.displayName)\(phaseStr)] addr=\(addrStr) range=\(rangeStr) zones=\(zoneStr) rx=\(p.rxPackets) tx=\(p.txPackets) fwd=\(p.forwardedPackets) drop=\(p.droppedPackets)")
+                if let problem = p.problem { printLine("    Can't connect, trying again: \(problem)") }
             }
 
             print("Routing Table (\(snap.routes.count)):")

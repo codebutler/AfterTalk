@@ -425,6 +425,8 @@ aft router start \
   --port udp://127.0.0.1:15001:200-205:ZoneB
 ```
 
+An AURP tunnel that can't be opened doesn't stop the router. `aft router start` and **Router Activity** say why, for example that the peer's name was not found or that another program has the UDP port, and the router tries again every 15 seconds. While a peer does not answer, its name is looked up again, so that it can move to another address.
+
 In AfterTalk, configure router ports in **Settings → Router** and monitor live port telemetry, RTMP routing tables, ZIP zones, router events, and blocked packets in **Router Activity**.
 
 **Firewall (`PacketFirewall`)**: datagrams from AURP tunnels, peers, and ARAP callers, and those that another router on the cable passes on, are checked before they are forwarded. MacIP packets between two Macs and PPP packets between two callers go through the same IP checks. There is no option. Blocked datagrams are counted as `firewall` in the router's counters, and listed by reason and sender in the status of `aft router start`, in **Router Activity → Firewall**, and as `blocked` in the router status over MCP:
@@ -578,6 +580,8 @@ sudo aft macip start --direct
 # ...or from a range that nothing else uses
 sudo aft macip start --direct --pool-start 192.168.1.200 --pool-end 192.168.1.220
 ```
+
+**DNS**: without `--dns`, Macs are told to ask the gateway's address. It passes their questions (UDP and TCP port 53) to this computer's DNS server, also after that changes, for example on another network. With `--dns`, Macs ask that server themselves.
 
 **Directly on your network (`--direct`)**: each Mac gets an address of the local network instead of sharing this computer's. AfterTalk asks the network's DHCP server (RFC 2131) for one for each Mac, or takes one from `--pool-start` to `--pool-end` after checking that nothing answers for it (RFC 5227). It answers ARP requests for these addresses with this computer's own hardware address, so it also works over most Wi-Fi networks, and it changes no network settings. An address that a Mac was set to by hand works too, if it is free.
 

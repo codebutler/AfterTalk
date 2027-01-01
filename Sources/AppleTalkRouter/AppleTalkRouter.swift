@@ -90,6 +90,8 @@ public actor AppleTalkRouter {
     /// What each exterior port's peer offers now, by port and first network number, whether or not
     /// the routing table uses it. See ``restoreExteriorRoutes()``.
     private var exteriorReports: [String: [UInt16: ExteriorReport]] = [:]
+    /// Why some ports can't reach their peers, by port.
+    private var portProblems: [String: String] = [:]
     /// What each exterior port's peer may still ask this router for.
     private var answerAllowances: [String: AnswerAllowance] = [:]
     /// The last range each port was refused, so that a repeated one is logged once.
@@ -160,6 +162,7 @@ public actor AppleTalkRouter {
         pendingZIPQueries.removeAll()
         unannouncedNetworks.removeAll()
         refusedRanges.removeAll()
+        portProblems.removeAll()
 
         do {
             for port in portsToOpen {
@@ -488,6 +491,7 @@ public actor AppleTalkRouter {
             zit.removeNetwork(range)
         }
         exteriorReports.removeValue(forKey: portID)
+        portProblems.removeValue(forKey: portID)
         answerAllowances.removeValue(forKey: portID)
         if !removed.isEmpty { restoreExteriorRoutes() }
 
@@ -582,7 +586,8 @@ public actor AppleTalkRouter {
                 txPackets: active.txPackets,
                 forwardedPackets: active.forwardedPackets,
                 droppedPackets: active.droppedPackets,
-                localDeliveredPackets: active.localDeliveredPackets
+                localDeliveredPackets: active.localDeliveredPackets,
+                problem: portProblems[id]
             )
         }
 
@@ -2477,6 +2482,9 @@ public actor AppleTalkRouter {
                 activePorts[portID] = active
             }
             if restoreExteriorRoutes() { await broadcastRTMPDataAllPorts() }
+
+        case .problemChanged(let portID, let problem):
+            portProblems[portID] = problem
         }
     }
 

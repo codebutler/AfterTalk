@@ -156,14 +156,17 @@ public struct IPv4Subnet: Hashable, Sendable, Codable, CustomStringConvertible {
     }
 }
 
-/// Best-effort system DNS server detection (reads `/etc/resolv.conf`, falling back to `1.1.1.1`).
+/// Finds this computer's DNS server in `/etc/resolv.conf`.
 public enum SystemDNSResolver {
+    /// The DNS server that this computer uses, for questions that it sends itself. It can be a server on this
+    /// computer, such as systemd-resolved at 127.0.0.53, which alone may know the names of a VPN.
     public static func defaultDNSServer() -> IPv4Address {
-        firstServer(in: "/etc/resolv.conf") ?? .cloudflareDNS
+        firstServer(in: "/etc/resolv.conf", orOnThisComputer: true) ?? .cloudflareDNS
     }
 
-    /// The first DNS server in a file laid out as `resolv.conf(5)` that other computers can reach too.
-    static func firstServer(in file: String) -> IPv4Address? {
+    /// The first DNS server in a file laid out as `resolv.conf(5)` that other computers can reach too, unless
+    /// `orOnThisComputer` also allows one that only this computer can reach.
+    static func firstServer(in file: String, orOnThisComputer: Bool = false) -> IPv4Address? {
         guard let contents = try? String(contentsOfFile: file, encoding: .utf8) else { return nil }
         for rawLine in contents.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -172,7 +175,7 @@ public enum SystemDNSResolver {
             if fields.count >= 2,
                let ip = IPv4Address(String(fields[1])),
                !ip.isZero,
-               ip.octets.0 != 127 {
+               orOnThisComputer || ip.octets.0 != 127 {
                 return ip
             }
         }

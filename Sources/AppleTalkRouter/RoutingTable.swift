@@ -172,7 +172,9 @@ public struct RoutingTable: Sendable {
             if existing.portID != portID && existing.nextIR != nil && !existing.state.isBad {
                 return delta
             }
-            if existing.portID == portID || existing.state.isBad || existing.distance >= clampedDist {
+            // Nor one of another peer, unless the new way is shorter. Else the last peer to come would get the
+            // answers meant for the first.
+            if existing.portID == portID || existing.state.isBad || existing.distance > clampedDist {
                 entries[idx] = RouteEntry(
                     networkRange: range,
                     distance: clampedDist,
