@@ -226,9 +226,15 @@ extension StandaloneMCPBackend {
         ///
         /// - Parameter candidates: The peers that the action applies to, or `nil` if it accepts any peer.
         func resolvePeerQuery(_ raw: String?, among candidates: [String]?) throws -> String {
-            let known = Set((candidates ?? snap.trustedPeers.map(\.peerID) + snap.incomingRequests.map(\.peerID)
-                + snap.outgoingRequests.map(\.peerID) + snap.blockedPeers.map(\.peerID)
-                + snap.directoryPeers.map(\.peerID)).map { $0.lowercased() })
+            var peers: [String] = candidates ?? []
+            if candidates == nil {
+                peers += snap.trustedPeers.map(\.peerID)
+                peers += snap.incomingRequests.map(\.peerID)
+                peers += snap.outgoingRequests.map(\.peerID)
+                peers += snap.blockedPeers.map(\.peerID)
+                peers += snap.directoryPeers.map(\.peerID)
+            }
+            let known = Set(peers.map { $0.lowercased() })
             guard let q = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'peer_id' is required for P2P action '\(action)'.")
             }
