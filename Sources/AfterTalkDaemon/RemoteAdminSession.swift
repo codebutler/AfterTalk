@@ -114,10 +114,10 @@ public enum RemoteHostPathBrowser {
     ///
     /// The daemon's own files (``DaemonPrivateFiles``) are left out, and their folders cannot be listed.
     public static func browse(
-        path requestedPath: String?, config: DaemonConfig, configURL: URL? = nil, identityURL: URL? = nil
+        path requestedPath: String?, config: DaemonConfig, configURL: URL? = nil, keyFiles: [URL] = []
     ) throws -> RemoteHostDirectoryListing {
         let allowedRoots = effectiveAllowedRoots(for: config)
-        let privatePaths = DaemonPrivateFiles.paths(config: config, configURL: configURL, identityURL: identityURL)
+        let privatePaths = DaemonPrivateFiles.paths(config: config, configURL: configURL, keyFiles: keyFiles)
         func isPrivate(_ path: String) -> Bool { privatePaths.contains { DaemonPrivateFiles.isPath(path, in: $0) } }
         let rawTarget: String
         if let req = requestedPath?.trimmingCharacters(in: .whitespacesAndNewlines), !req.isEmpty {
@@ -198,7 +198,7 @@ public actor RemoteAdminDispatcher {
     private let supervisor: DaemonSupervisor
     private let daemonIdentity: NodeIdentity
     private let configURL: URL?
-    private let identityURL: URL?
+    private let keyFiles: [URL]
     private let pid: Int32
     private var configSnapshot: DaemonConfig
     /// Revision of the file contents in ``configSnapshot``. Older results that arrive late are
@@ -211,14 +211,14 @@ public actor RemoteAdminDispatcher {
     private let revocationCheckInterval: Duration
     private let logger = Logger(label: "com.codebutler.aftertalk.daemon.admin")
 
-    /// - Parameter identityURL: Where `daemonIdentity` is stored, if not beside `configURL`. Clients may
+    /// - Parameter keyFiles: Where `daemonIdentity` and other keys are stored, if not beside `configURL`. Clients may
     ///   not transfer it.
     public init(
         supervisor: DaemonSupervisor,
         daemonIdentity: NodeIdentity,
         config: DaemonConfig,
         configURL: URL? = nil,
-        identityURL: URL? = nil,
+        keyFiles: [URL] = [],
         pid: Int32 = 0,
         revocationCheckInterval: Duration = .seconds(5)
     ) {
@@ -227,7 +227,7 @@ public actor RemoteAdminDispatcher {
         self.daemonIdentity = daemonIdentity
         self.configSnapshot = config
         self.configURL = configURL
-        self.identityURL = identityURL
+        self.keyFiles = keyFiles
         self.pid = pid
     }
 
@@ -484,18 +484,18 @@ public actor RemoteAdminDispatcher {
     }
 
     /// Checks that a client with `role` may read `rawPath` and returns the resolved location.
-    /// See ``ChunkedFileTransfer/validateDownloadPath(_:config:configURL:identityURL:role:)``.
+    /// See ``ChunkedFileTransfer/validateDownloadPath(_:config:configURL:keyFiles:role:)``.
     public func validateReadablePath(_ rawPath: String, role: AdminRole) throws -> URL {
         try ChunkedFileTransfer.validateDownloadPath(
-            rawPath, config: configSnapshot, configURL: configURL, identityURL: identityURL, role: role
+            rawPath, config: configSnapshot, configURL: configURL, keyFiles: keyFiles, role: role
         )
     }
 
     /// Checks that an admin may write `rawPath` and returns the resolved location.
-    /// See ``ChunkedFileTransfer/validatePath(_:config:configURL:identityURL:)``.
+    /// See ``ChunkedFileTransfer/validatePath(_:config:configURL:keyFiles:)``.
     public func validateWritablePath(_ rawPath: String) throws -> URL {
         try ChunkedFileTransfer.validatePath(
-            rawPath, config: configSnapshot, configURL: configURL, identityURL: identityURL
+            rawPath, config: configSnapshot, configURL: configURL, keyFiles: keyFiles
         )
     }
 
@@ -603,7 +603,7 @@ public actor RemoteAdminDispatcher {
                     )
                 }
                 let listing = try RemoteHostPathBrowser.browse(
-                    path: path, config: configSnapshot, configURL: configURL, identityURL: identityURL
+                    path: path, config: configSnapshot, configURL: configURL, keyFiles: keyFiles
                 )
                 return .hostDirectory(listing)
 

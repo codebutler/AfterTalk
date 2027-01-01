@@ -8,9 +8,7 @@ public import Foundation
 #if os(macOS)
 import Security
 #endif
-#if !os(WASI)
 public import Utilities
-#endif
 
 // MARK: - Errors
 
@@ -369,7 +367,7 @@ public struct UserDefaultsCrashReportingPreferencesStore: CrashReportingPreferen
             self.sharedDefaults = nil
         }
         self.enabledKey = enabledKey
-        self.optOut = optOut ?? (defaults === UserDefaults.standard ? OptOutMarker(name: OptOutMarker.crashReportsName) : nil)
+        self.optOut = optOut ?? OptOutMarker.shared(name: OptOutMarker.crashReportsName, for: defaults)
     }
 
     public var isCrashReportingEnabled: Bool {

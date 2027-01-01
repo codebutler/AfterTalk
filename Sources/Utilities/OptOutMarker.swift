@@ -3,7 +3,6 @@
 //
 // "No, thanks" to telemetry and crash reports, kept where the app and `aft` both look.
 
-#if !os(WASI)
 public import Foundation
 
 /// An empty file that says that the user of this computer turned something off.
@@ -15,19 +14,26 @@ public struct OptOutMarker: Sendable {
     private let url: URL
 
     /// The marker with this file name in `directory`.
-    public init(name: String, directory: URL = Self.sharedDirectory) {
+    public init(name: String, directory: URL) {
         url = directory.appendingPathComponent(name)
+    }
+
+    /// The marker that belongs to `defaults`: one in `~/.config/aftertalk` for the program's own
+    /// preferences, none for others. The web demo has no other programs to tell.
+    public static func shared(name: String, for defaults: UserDefaults) -> OptOutMarker? {
+        #if os(WASI)
+        return nil
+        #else
+        guard defaults === UserDefaults.standard else { return nil }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return OptOutMarker(name: name, directory: home.appendingPathComponent(".config/aftertalk", isDirectory: true))
+        #endif
     }
 
     /// Send no usage counts.
     public static let telemetryName = "no-telemetry"
     /// Send no crash reports.
     public static let crashReportsName = "no-crash-reports"
-
-    /// `~/.config/aftertalk`, on macOS and Linux.
-    public static var sharedDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/aftertalk", isDirectory: true)
-    }
 
     /// Whether the user turned it off. Setting it writes or removes the file; the preferences of the
     /// program itself still hold the answer if that fails.
@@ -47,4 +53,3 @@ public struct OptOutMarker: Sendable {
         }
     }
 }
-#endif

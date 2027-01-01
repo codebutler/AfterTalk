@@ -47,7 +47,7 @@ final class AFPServerService: WarningService {
         let audiences = LiveVolumeMetaRegistry()
         start.peers.link.addResolvers(to: &config, audiences: audiences)
         let server = try await AFPServerCore(
-            config: config, volumes: volumes, networks: try start.networks(parsed.transportSpec)
+            config: config, volumes: volumes, networks: config.enableAppleTalk ? try start.networks(parsed.transportSpec) : nil
         )
         await Self.update(audiences, from: server)
         let startError = StartErrorBox()

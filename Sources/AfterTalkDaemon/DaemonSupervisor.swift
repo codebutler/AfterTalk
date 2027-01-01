@@ -28,7 +28,7 @@ public struct DaemonSupervisorOptions: Sendable, Equatable {
     /// Location of `daemon.json`, or nil for the default one, and of the identity file if it is not beside
     /// it. Shared folders leave these and the other ``DaemonPrivateFiles`` out.
     public var configURL: URL?
-    public var identityURL: URL?
+    public var keyFiles: [URL]
     /// How long a service with ``DaemonServiceConfig/autoRestart`` that could not start waits for the next
     /// try. The wait doubles after each, up to 5 minutes.
     public var firstRetryDelay: Duration = .seconds(5)
@@ -41,7 +41,7 @@ public struct DaemonSupervisorOptions: Sendable, Equatable {
         afterTalkVersion: String = "1.0.0",
         volumeStateDirectory: URL? = nil,
         configURL: URL? = nil,
-        identityURL: URL? = nil
+        keyFiles: [URL] = []
     ) {
         self.useXPC = useXPC
         self.defaultInterface = defaultInterface
@@ -50,7 +50,7 @@ public struct DaemonSupervisorOptions: Sendable, Equatable {
         self.afterTalkVersion = afterTalkVersion
         self.volumeStateDirectory = volumeStateDirectory
         self.configURL = configURL
-        self.identityURL = identityURL
+        self.keyFiles = keyFiles
     }
 }
 
@@ -113,8 +113,9 @@ public actor DaemonSupervisor {
         let config: [String: DaemonValue]
         /// Where their passwords come from. A restart must not allow more than the client that started it.
         let secrets: ServiceSecretSource
-        /// The networks that it uses.
+        /// The networks that it uses, and the defaults at its start.
         let networkUse: NetworkUse
+        let defaults: NetworkDefaults
         /// What it was first started with, to tell whether that is what the file says. A restart keeps it.
         var request: Request
 
@@ -266,13 +267,16 @@ public actor DaemonSupervisor {
             return old.kind == service.kind && old.config == service.config && old.enabled == service.enabled
         }.map(\.id))
 
-        // A client may be starting one of the changed services with the old settings.
-        while startingServiceIDs.contains(where: { oldConfigByID[$0] != nil && !unchangedIDs.contains($0) }) {
+        let newDefaults = networkDefaults
+        // A client may be starting a service with the old settings or on the old default network.
+        while startingServiceIDs.contains(where: {
+            oldConfigByID[$0] != nil && (!unchangedIDs.contains($0) || oldDefaults != newDefaults)
+        }) {
             await withCheckedContinuation { startWaiters.append($0) }
         }
-        let newDefaults = networkDefaults
         let movedIDs = Set(newEnabledByID.keys.filter {
-            unchangedIDs.contains($0) && services[$0]?.networkUse.differs(between: oldDefaults, and: newDefaults) == true
+            guard unchangedIDs.contains($0), let entry = services[$0] else { return false }
+            return entry.networkUse.differs(between: entry.defaults, and: newDefaults)
         })
 
         var stoppedIDs: [String] = []
@@ -287,10 +291,10 @@ public actor DaemonSupervisor {
             await retry?.value
         }
 
-        // 1. Stop services that were removed, disabled, or whose config or default network changed.
-        for id in Array(services.keys) where !unchangedIDs.contains(id) || movedIDs.contains(id) {
+        // 1. Stop services that were removed, disabled, or whose config changed.
+        for id in Array(services.keys) where !unchangedIDs.contains(id) {
             if let next = newEnabledByID[id] {
-                if !movedIDs.contains(id), let prev = oldConfigByID[id], prev.kind == next.kind, prev.config == next.config {
+                if let prev = oldConfigByID[id], prev.kind == next.kind, prev.config == next.config {
                     continue
                 }
                 // Config changed — stop and restart below.
@@ -304,8 +308,19 @@ public actor DaemonSupervisor {
             // A service that was started by hand and is not in daemon.json goes on.
         }
 
+        // A moved service keeps the settings that it runs with, which a client may have given.
+        for id in movedIDs.sorted() where services[id] != nil {
+            stoppedIDs.append(id)
+            do {
+                _ = try await restartService(serviceID: id)
+                startedIDs.append(id)
+            } catch {
+                failed[id] = error.localizedDescription
+            }
+        }
+
         // The stops above are part of this reload, so these services start again below.
-        stoppedServiceIDs.formIntersection(unchangedIDs.subtracting(movedIDs))
+        stoppedServiceIDs.formIntersection(unchangedIDs)
 
         // A service that never started has no entry in `services`.
         failedServices = failedServices.filter { newEnabledByID[$0.key] != nil || oldConfigByID[$0.key] == nil }
@@ -527,6 +542,7 @@ public actor DaemonSupervisor {
         // fails.
         var parts = ServiceParts()
         let networkUse = NetworkUse()
+        let defaults = networkDefaults
         var secrets = allowed
         secrets.keysOfOthers = vaultKeys(exceptOf: sid)
         secrets.currentKeysOfOthers = { [weak self] in await self?.vaultKeys(exceptOf: sid) ?? [] }
@@ -537,7 +553,7 @@ public actor DaemonSupervisor {
                 config: cfg,
                 secrets: secrets,
                 options: options,
-                defaults: networkDefaults,
+                defaults: defaults,
                 networkUse: networkUse,
                 privatePaths: { [weak self] in await self?.privatePaths ?? [] },
                 supervisor: self,
@@ -549,7 +565,7 @@ public actor DaemonSupervisor {
             stoppedServiceIDs.remove(sid)
             services[sid] = RunningService(
                 service: service, parts: parts, config: cfg.merging(service.restartSettings) { $1 },
-                secrets: allowed, networkUse: networkUse,
+                secrets: allowed, networkUse: networkUse, defaults: defaults,
                 // `lpr` has other defaults than `print_server`. Every other name of a kind means the same.
                 request: .init(kind: lowerKind == "lpr" ? lowerKind : type.kind.rawValue, config: cfg)
             )
@@ -585,7 +601,7 @@ public actor DaemonSupervisor {
 
     /// The daemon's own files (``DaemonPrivateFiles``).
     private var privatePaths: [String] {
-        DaemonPrivateFiles.paths(config: config, configURL: options.configURL, identityURL: options.identityURL)
+        DaemonPrivateFiles.paths(config: config, configURL: options.configURL, keyFiles: options.keyFiles)
     }
 
     /// Refuses settings of a remote client that lead to the daemon's own files.

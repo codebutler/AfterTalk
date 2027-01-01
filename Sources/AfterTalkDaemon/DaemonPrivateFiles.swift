@@ -16,9 +16,9 @@ import Utilities
 public enum DaemonPrivateFiles {
     /// - Parameters:
     ///   - configURL: Location of `daemon.json`, or nil for the default one.
-    ///   - identityURL: Location of the identity file, if it is not beside `daemon.json`.
+    ///   - keyFiles: The identity file and other keys, where they are not beside `daemon.json`.
     /// - Returns: Paths with symbolic links resolved. A folder stands for everything in it.
-    public static func paths(config: DaemonConfig, configURL: URL?, identityURL: URL? = nil) -> [String] {
+    public static func paths(config: DaemonConfig, configURL: URL?, keyFiles: [URL] = []) -> [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser
         // Whole folders that only AfterTalk uses.
         var urls = [
@@ -41,7 +41,7 @@ public enum DaemonPrivateFiles {
         ] {
             urls.append(folder.appendingPathComponent(name))
         }
-        if let identityURL { urls.append(identityURL) }
+        urls += keyFiles
         let lan = config.remoteManagement.lanFallback
         for custom in [config.credentialsPath, config.credentialsKeyPath, lan.privateKeyPath] {
             if let custom, !custom.isEmpty {
@@ -62,7 +62,7 @@ public enum DaemonPrivateFiles {
     /// - Parameters:
     ///   - allowsParents: Whether a folder that holds private files is fine, because the service
     ///     leaves them out itself (the file server).
-    ///   - privatePaths: From ``paths(config:configURL:identityURL:)``.
+    ///   - privatePaths: From ``paths(config:configURL:keyFiles:)``.
     static func refuse(in value: DaemonValue, allowsParents: Bool, privatePaths: [String]) throws {
         for path in hostPaths(in: value) {
             let resolved = URL(fileURLWithPath: DaemonConfigStore.expandPath(path)).resolvingExistingSymlinks.path

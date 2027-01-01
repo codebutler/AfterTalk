@@ -161,6 +161,7 @@ struct DaemonCommand: AsyncParsableCommand {
             let version = AfterTalkVersionResolver.resolve(probe: .current()).displayString
             // Beside daemon.json when that is a custom one.
             let idURL = resolveIdentityURL(explicit: identityPath, configURL: configURL)
+            let keyFiles = [idURL] + [tlsKey].compactMap { $0 }.filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) }
             let options = DaemonSupervisorOptions(
                 useXPC: root.globalOptions.mode == .xpc,
                 // Only what the command line says: the supervisor reads the rest from `daemon.json`, which can change.
@@ -169,7 +170,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 afterTalkVersion: version,
                 volumeStateDirectory: AFPVolumeStateStore.defaultDirectory,
                 configURL: configURL,
-                identityURL: idURL
+                keyFiles: keyFiles
             )
 
             let supervisor = DaemonSupervisor(
@@ -186,7 +187,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 daemonIdentity: daemonIdentity,
                 config: daemonConfig,
                 configURL: configURL,
-                identityURL: idURL,
+                keyFiles: keyFiles,
                 pid: pid
             )
 
@@ -203,7 +204,7 @@ struct DaemonCommand: AsyncParsableCommand {
                         supervisor: supervisor,
                         config: cfg,
                         configURL: configURL,
-                        identityURL: idURL,
+                        keyFiles: keyFiles,
                         role: role
                     )
                 }
