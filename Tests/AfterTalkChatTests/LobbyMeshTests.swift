@@ -220,10 +220,21 @@ struct LobbyMeshTests {
         _ = mesh.receive(.received(0), from: 2, now: now)
         hello(&mesh, 2, hours: 3)
         #expect(mesh.clockProblem == .seconds(-30 * 3_600))
+        // After a restart, one that agrees is enough to keep it.
+        var restarted = Mesh(keys: SimulatedKeys(1), run: 3, saved: mesh.saved, now: now)
+        hello(&restarted, 1, hours: -30.05)
+        #expect(restarted.clockProblem == .seconds(-30 * 3_600))
         // After this clock was set, it counts again.
         _ = mesh.tick(now: now - 3_600)
         hello(&mesh, 2, hours: 3)
         #expect(mesh.clockProblem == .seconds(3 * 3_600))
+
+        // Who leaves no longer counts, also before the next message.
+        mesh = Mesh(keys: SimulatedKeys(1), run: 4, now: now)
+        for (peer, hours) in [0.0, 30, 30].enumerated() { hello(&mesh, peer, hours: hours) }
+        #expect(mesh.clockProblem == .seconds(30 * 3_600))
+        mesh.close(2)
+        #expect(mesh.clockProblem == nil)
     }
 
     @Test("A line from a clock that is ahead waits, and an answer to it too")

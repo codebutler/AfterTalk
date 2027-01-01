@@ -244,6 +244,9 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
             // One alone may be wrong, so it doesn't change what several said. And it doesn't count if it is so
             // far ahead that the others would refuse what this node says.
             if isCorrectionConfirmed { return }
+            // It may be one of them, after a restart or when the computer woke up.
+            let tolerance = Self.milliseconds(limits.clockTolerance)
+            if clockCorrection != 0, abs(peers[0] - clockCorrection) <= tolerance { return }
             let limit = Self.milliseconds(limits.waitingTime) - 2 * Self.milliseconds(limits.clockTolerance)
             if middle > limit { middle = 0 }
         }
@@ -306,7 +309,10 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         return state
     }
 
-    public mutating func close(_ link: Link) { links[link] = nil }
+    public mutating func close(_ link: Link) {
+        links[link] = nil
+        correctClock()
+    }
 
     /// Takes in what a peer sent.
     public mutating func receive(_ message: LobbyMessage, from link: Link, now date: Date) -> News {
