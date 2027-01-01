@@ -20,8 +20,8 @@ public struct TextLook: OptionSet, Sendable, Hashable {
             CImGui_AddStyledText(drawList, font, size, position.x, position.y, color, $0, contains(.bold), contains(.italic))
         }
         if contains(.underline), !text.allSatisfy({ $0 == " " }) {
-            let y = position.y + size - 1, width = width ?? font.pointee.CalcTextSizeA(size, .greatestFiniteMagnitude, 0, text).x
-            // Not `ImDrawList.AddLine`: its default argument, used in this module, crashes the browser build's compiler.
+            let y = position.y + size - 1, width = width ?? font.pointee.CalcTextSizeA(size, .greatestFiniteMagnitude, 0, text, nil, nil).x
+            // C++ default arguments of methods, used in this module, crash the compiler of the browser build.
             CImGui_DrawListAddLine(drawList, position.x, y, position.x + width, y, color, contains(.bold) ? 1.5 : 1)
         }
     }
