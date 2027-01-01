@@ -12,9 +12,17 @@ import SwiftImGui
 extension AppState {
     // MARK: - The room of this computer
 
+    /// The interfaces to choose from for the chat room.
+    var chatRoomInterfaces: [String] {
+        links.interfaces.filter { !$0.isEmpty && $0 != "(none)" }
+            + (mountLabels.supportsLToUDP ? [LToUDPConstants.interfaceString()] : [])
+            + (links.tashTalkInterface.map { [$0] } ?? [])
+            + aurpInterfaces
+    }
+
     /// The interface that the chat room uses, or would use if it was started now.
     var chatRoomInterface: String {
-        let interfaces = printSharingInterfaces
+        let interfaces = chatRoomInterfaces
         for candidate in [chatRoomService.selectedInterface, links.defaultInterface] where interfaces.contains(candidate) {
             return candidate
         }
@@ -26,7 +34,7 @@ extension AppState {
     func startChatRoom() {
         chatRoomService.selectedInterface = chatRoomInterface
         chatRoomService.start(
-            availableInterfaces: printSharingInterfaces, useXPC: { self.shouldUseHelper(forInterface: $0) }
+            availableInterfaces: chatRoomInterfaces, useXPC: { self.shouldUseHelper(forInterface: $0) }
         )
     }
 

@@ -73,6 +73,7 @@ extension ScreenshotCapture {
         ])
 
         appState.fileSharingService.serverName = "My AfterTalk"
+        appState.computerName.choose("My AfterTalk", save: false)
         appState.fileSharingService.volumes = [
             SharedVolumeConfig(name: "Public", path: "/Users/Shared/Public"),
         ]
@@ -200,7 +201,7 @@ extension ScreenshotCapture {
         ]
 
         let tashTalkIface = TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-FT1")
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         appState.links.interfaces = ["en0"]
         appState.links.enableTashTalk = true
         appState.links.tashTalkDevice = "/dev/cu.usbserial-FT1"
@@ -303,8 +304,9 @@ extension ScreenshotCapture {
 
         let now = Date()
         appState.macIPGatewayService.isRunning = true
-        appState.macIPGatewayService.boundInterface = tashTalkIface
-        appState.macIPGatewayService.boundAddress = "200.1.72"
+        appState.macIPGatewayService.networks = [
+            AppleTalkServedNetwork(interface: tashTalkIface, address: AppleTalkAddress(network: 200, node: 1, socket: 72)),
+        ]
         appState.macIPGatewayService.gatewayIPDisplay = "10.42.0.1"
         appState.macIPGatewayService.leases = [
             MacIPLease(

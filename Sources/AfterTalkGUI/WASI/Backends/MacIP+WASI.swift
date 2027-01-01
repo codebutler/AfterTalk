@@ -13,8 +13,7 @@ import MacIPGateway
 // MARK: - MacIPGatewayService WASI Backend (AppleTalk DDP Type 22 <-> VirtualTCPIPRouter)
 
 extension MacIPGatewayService {
-    func start(availableInterfaces: [String], useXPC: Bool = false) {
-        _ = (availableInterfaces, useXPC)
+    func start(on _: AppleTalkNetworks) {
         guard !isRunning && !isStarting else { return }
 
         // Default cleanly to the virtual LAN subnet `10.0.2.0/24` (pool `10.0.2.200–10.0.2.240`,
@@ -30,7 +29,7 @@ extension MacIPGatewayService {
         let config: MacIPGatewayConfiguration
         do {
             config = try MacIPGatewayConfiguration.build(
-                gatewayName: gatewayName,
+                gatewayName: computerName(),
                 zone: zone,
                 subnetCIDR: effectiveCIDR,
                 gatewayIP: gatewayIPOverride.isEmpty ? nil : gatewayIPOverride,
@@ -49,6 +48,7 @@ extension MacIPGatewayService {
         }
 
         errorMessage = ""
+        gatewayName = config.gatewayName
         persistConfig()
         run(
             gatewayIP: config.gatewayIP,
@@ -67,15 +67,9 @@ extension MacIPGatewayService {
                 uplink: { WASIMacIPUplink(hosts: hosts, send: $0) }
             )
             run.onStop { await gateway.stop() }
-            let bound = try await gateway.start()
+            _ = try await gateway.start()
             try run.checkWanted()
-            showStarted(
-                gateway,
-                address: bound,
-                gatewayIP: config.gatewayIP,
-                interface: "wasm0",
-                status: "Active on wasm0, \(bound.network).\(bound.node).\(bound.socket), \(config.gatewayIP)"
-            )
+            showStarted(gatewayIP: config.gatewayIP) { await gateway.snapshot() }
             await run.poll { await gateway.snapshot() } show: { applySnapshot($0) }
         }
     }

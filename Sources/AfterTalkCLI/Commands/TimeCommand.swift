@@ -55,16 +55,16 @@ struct TimeCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Serve host local wall-clock timestamps in TimeLord (default; matches Timelord 1.4 & Netatalk timelord -l)")
         var local: Bool = false
 
-        @Option(name: [.short, .long], help: "TimeLord NBP server name (default: host name)")
+        @Option(name: [.short, .long], help: "TimeLord NBP server name (default: the computer's name)")
         var name: String?
 
         @Option(name: .long, help: "AppleTalk zone for TimeLord NBP registration (default: '*')")
         var zone: String = TimeServerServiceConfiguration.Defaults.zone
 
-        @Option(name: [.short, .long], help: "Interface name (e.g. en0, vmenet0), 'ltoudp', 'ltoudp://group:port', or 'aurp://host:port'")
+        @Option(name: [.short, .long], help: "Serve only this network: an interface name (e.g. en0, vmenet0), 'ltoudp', 'ltoudp://group:port', or 'aurp://host:port' (default: all networks of this computer)")
         var interface: String?
 
-        @Option(name: .long, help: "Transport: ethertalk, ltoudp, or aurp")
+        @Option(name: .long, help: "Serve only this transport: ethertalk, ltoudp, or aurp")
         var transport: String?
 
         @Option(name: .long, help: "Static DDP socket for TimeLord (default: 204)")
@@ -101,24 +101,21 @@ struct TimeCommand: AsyncParsableCommand {
                 throw ValidationError(error.localizedDescription)
             }
 
-            var activeTimeLord: TimeLordServer?
+            var activeTimeLord: TimeLordServers?
             let shutdown = ShutdownSignal()
-            var activeTimeLordIO: (any AppleTalkDatagramIO)?
             var activeSNTP: SNTPServer?
 
             do {
                 if serviceConfig.enableTimeLord {
-                    let (io, effectiveInterface, openSpec) = try makeAppleTalkIO(socket: serviceConfig.resolvedTimeLordSocket)
-                    try await io.open(interface: openSpec, promiscuous: true)
-                    activeTimeLordIO = io
-
+                    let networks = try parent.root.globalOptions.networks(interface: interface, transport: transport)
                     let tlConfig = serviceConfig.buildTimeLordConfiguration()
-                    let server = TimeLordServer(
-                        io: io,
-                        interface: effectiveInterface,
-                        ownsIO: false,
+                    print("TimeLord (AppleTalk ATP)")
+                    print("  NBP Entity: \(NBPNameMatcher.fitted(tlConfig.serverName)):\(TimeLordConstants.nbpType)@\(tlConfig.zone)")
+                    print("  Time Zone:  \(tlConfig.timeZoneMode.displayName)")
+                    let server = TimeLordServers(
+                        on: networks,
                         configuration: tlConfig,
-                        onEvent: { event in
+                        onEvent: { interface, event in
                             switch event {
                             case .timeServed(let rec):
                                 let who = rec.clientName.map { "\($0) (\(rec.clientAddress))" } ?? rec.clientAddress
@@ -128,17 +125,16 @@ struct TimeCommand: AsyncParsableCommand {
                             case .invalidRequest(let cmd, let client):
                                 print("[timelord] Rejected invalid command \(cmd) from \(client.network).\(client.node).\(client.socket)")
                                 fflush(nil)
-                            case .started, .stopped:
-                                break
+                            case .started(let address, _):
+                                ServedNetworks.printStarted(at: address, interface: interface)
+                            case .stopped:
+                                ServedNetworks.printStopped(interface: interface)
                             }
                         }
                     )
-                    let bound = try await server.start()
                     activeTimeLord = server
-                    print("TimeLord (AppleTalk ATP) started")
-                    print("  NBP Entity: \(NBPNameMatcher.fitted(tlConfig.serverName)):\(TimeLordConstants.nbpType)@\(tlConfig.zone)")
-                    print("  AppleTalk:  \(bound.network).\(bound.node).\(bound.socket) on \(effectiveInterface)")
-                    print("  Time Zone:  \(tlConfig.timeZoneMode.displayName)")
+                    try await server.start()
+                    ServedNetworks.printProblems(await server.snapshot().networks)
                     fflush(nil)
                 }
 
@@ -188,34 +184,11 @@ struct TimeCommand: AsyncParsableCommand {
                 fflush(nil)
                 await activeSNTP?.stop()
                 await activeTimeLord?.stop()
-                await activeTimeLordIO?.close()
             } catch {
                 await activeSNTP?.stop()
                 await activeTimeLord?.stop()
-                await activeTimeLordIO?.close()
                 throw error
             }
-        }
-
-        private func makeAppleTalkIO(socket: UInt8) throws -> (any AppleTalkDatagramIO, String, String) {
-            let rawInterface = interface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let resolved: NetworkTransport
-            do {
-                resolved = try AppleTalkDatagramOpener.resolveTransport(
-                    interface: rawInterface.isEmpty ? nil : rawInterface,
-                    transport: transport?.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
-            } catch {
-                throw ValidationError(error.localizedDescription)
-            }
-            let built = try AppleTalkDatagramOpener.make(
-                transport: resolved,
-                mode: parent.root.globalOptions.mode,
-                replySocket: socket,
-                receiveInterface: parent.root.globalOptions.receiveInterface,
-                isServerNode: true
-            )
-            return (built.io, built.interface, built.openSpec)
         }
     }
 

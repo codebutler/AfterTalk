@@ -109,6 +109,26 @@ enum NetworkInterfaceDisplay {
         return h.isEmpty ? bsdName : h
     }
 
+    /// Where a service runs, for its status line: "on Ethernet, LToUDP" or "on 4 networks".
+    static func summary(of networks: [AppleTalkServedNetwork]) -> String {
+        let labels = networks.filter { $0.address != nil && $0.sameNetworkAs == nil }.map { shortLabel(for: $0.interface) }
+        // Two interfaces can have the same short label.
+        if labels.count > 2 || Set(labels).count < labels.count { return "on \(labels.count) networks" }
+        return labels.isEmpty ? "waiting for a network" : "on " + labels.joined(separator: ", ")
+    }
+
+    /// The same as a sentence of its own: "Active on Ethernet, LToUDP".
+    static func status(of networks: [AppleTalkServedNetwork]) -> String {
+        networks.contains { $0.address != nil } ? "Active \(summary(of: networks))" : "Waiting for a network"
+    }
+
+    /// Why a service does not run on some of the networks, or "".
+    static func problems(of networks: [AppleTalkServedNetwork]) -> String {
+        networks.compactMap { network in
+            network.problem.map { "\(label(for: network.interface)): \(PlatinumForm.friendlyError($0))" }
+        }.joined(separator: "\n")
+    }
+
     private static func systemConfigurationNames() -> [String: String] {
         #if os(macOS)
         if let cached = cachedSCNames {

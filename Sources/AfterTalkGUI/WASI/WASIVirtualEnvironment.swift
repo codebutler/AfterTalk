@@ -12,6 +12,7 @@ import AFPServer
 import AfterTalkClient
 import AppleTalkCore
 import AppleTalkP2P
+import Shared
 import AppleTalkRouter
 import ClassicMacArchives
 import PAPProtocol
@@ -670,7 +671,7 @@ final class WASIVirtualEnvironment {
             guard let self, let appState else { return }
             if let manager = appState.p2pService.manager { startStandaloneP2PNodeRelay(manager: manager) }
             let sharing = appState.fileSharingService
-            if sharing.isRunning || sharing.isStarting { sharing.restart(availableInterfaces: ["wasm0"]) }
+            if sharing.isRunning || sharing.isStarting { sharing.restart(on: appState.serviceNetworks) }
         }
         appState.fileSharingService.onPeerOverridesMoved = { [weak appState] in appState?.p2pService.refreshSnapshot() }
         appState.fileSharingService.p2pManagerProvider = { [weak appState] in
@@ -689,17 +690,8 @@ final class WASIVirtualEnvironment {
             rootPath: Self.sharedVolumePath
         )
         primaryVolume = volume
-        let persistedSharingName = appState.fileSharingService.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultServerName = Self.isVirtualLANMode ? "AfterTalk" : "Macintosh Quadra 840AV"
-        let serverName: String = {
-            if Self.isVirtualLANMode,
-               !persistedSharingName.isEmpty,
-               persistedSharingName.lowercased() != "localhost",
-               persistedSharingName != AFPServerConfig.Defaults.serverName {
-                return persistedSharingName
-            }
-            return defaultServerName
-        }()
+        if !Self.isVirtualLANMode { appState.computerName.systemName = "Macintosh Quadra 840AV" }
+        let serverName = appState.computerName.name
         hostedServerName = serverName
 
         // Configure browser virtual TCP/IP defaults (`10.0.2.1/24`, Retro Proxy `:8080`,
@@ -806,9 +798,6 @@ final class WASIVirtualEnvironment {
                 // The emulated Mac signs in as a guest and must be able to save to its own shared folder.
                 let builtinGuestReadOnly = persistedBuiltin?.guestReadOnly ?? false
                 sharing.serverName = serverName
-                sharing.selectedInterface = "wasm0"
-                sharing.networkNumber = "\(nodeAddr.network)"
-                sharing.localNode = "\(nodeAddr.node)"
                 sharing.enableTCP = Self.isVirtualLANMode
                 sharing.tcpPort = "548"
                 sharing.enableBonjour = false
@@ -833,7 +822,7 @@ final class WASIVirtualEnvironment {
                         appState: appState, nodeAddress: nodeAddr, serverName: serverName, volume: volume, builtin: builtinConfig
                     )
                 } else {
-                    sharing.start(availableInterfaces: ["wasm0"])
+                    sharing.start(on: appState.serviceNetworks)
                 }
 
                 // 3b. Ensure P2P snapshot is synced after the AFP server starts (in case P2P was
@@ -850,8 +839,6 @@ final class WASIVirtualEnvironment {
                 //    discover it immediately in Chooser -> LaserWriter 8 without extra setup.
                 if Self.isVirtualLANMode {
                     let printing = appState.printSharingService
-                    printing.printerName = PrintServerServiceConfiguration.Defaults.printerName
-                    printing.selectedInterface = "wasm0"
                     printing.enableLaserWriter = true
                     printing.enableImageWriterII = false
                     printing.enableImageWriterLQ = false
@@ -862,7 +849,7 @@ final class WASIVirtualEnvironment {
                     if printing.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         printing.outputDirectory = "/Downloads/AfterTalk Prints"
                     }
-                    printing.start(availableInterfaces: ["wasm0"], useXPC: false)
+                    printing.start(on: appState.serviceNetworks)
                 }
 
                 // 5. Start live NBP + SLP discovery across the virtual EtherTalk & TCP/IP LAN.
@@ -945,9 +932,8 @@ final class WASIVirtualEnvironment {
         // volume, active sessions, and supports adding real local folders via the
         // File System Access API (`window.showDirectoryPicker()`) live without restart.
         sharing.serverCore = core
-        sharing.boundInterface = "wasm0"
-        sharing.boundAddress = "\(nodeAddr.network).\(nodeAddr.node).\(sock.number)"
         sharing.boundTCPAddress = Self.isVirtualLANMode ? "10.0.2.1" : ""
+        sharing.networks = [AppleTalkServedNetwork(interface: "wasm0", address: sock.boundAddress)]
         sharing.boundTCPPort = Self.isVirtualLANMode ? 548 : 0
         sharing.slpActive = Self.isVirtualLANMode
         sharing.startedAt = Date()

@@ -468,9 +468,7 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var sessionTokens: [Data: SessionTokenRecord] = [:]
     /// Cached per-transport `FPGetSrvrInfo` payloads populated by ``AFPServerCore/start()``
     /// so in-session `FPGetSrvrInfo` (`0x0F`) commands return byte-identical replies to `GetStatus`.
-    private var aspServerInfo: Data?
-    private var aspP2PServerInfo: Data?
-    private var dsiServerInfo: Data?
+    private var serverInfos: [AFPTransportKind: (local: Data, peer: Data)] = [:]
     /// Callback wired by ``AFPServerCore`` so `FPDisconnectOldSession` (`0x41`) can terminate
     /// the prior session immediately after verifying same-user ownership.
     private var disconnectSessionHandler: (@Sendable (UInt32) async -> Void)?
@@ -782,20 +780,13 @@ final class AFPServerSharedState: @unchecked Sendable {
     }
 
     /// Store pre-built `FPGetSrvrInfo` payloads for in-session `0x0F` queries.
-    func setServerInfo(asp: Data, aspP2P: Data, dsi: Data) {
-        lock.withLock {
-            aspServerInfo = asp
-            aspP2PServerInfo = aspP2P
-            dsiServerInfo = dsi
-        }
+    func setServerInfo(_ local: Data, forPeers peer: Data, on transport: AFPTransportKind) {
+        lock.withLock { serverInfos[transport] = (local, peer) }
     }
 
     /// Retrieve the cached `FPGetSrvrInfo` payload matching a session's transport and P2P origin.
-    func serverInfo(forTCP: Bool, isP2P: Bool) -> Data? {
-        lock.withLock {
-            if forTCP { return dsiServerInfo }
-            return isP2P ? (aspP2PServerInfo ?? aspServerInfo) : aspServerInfo
-        }
+    func serverInfo(on transport: AFPTransportKind, isP2P: Bool) -> Data? {
+        lock.withLock { serverInfos[transport].map { isP2P ? $0.peer : $0.local } }
     }
 
     /// Wire the server callback used by `FPDisconnectOldSession` (`0x41`) to drain and close an old session.
@@ -959,6 +950,14 @@ public actor AFPServerCore {
     private let logger = Logger(label: "com.codebutler.aftertalk.afpserver")
 
     public let config: AFPServerConfig
+    /// The networks to serve, each on a listener of its own.
+    private let networks: AppleTalkNetworks?
+    private var networkService: AppleTalkNetworkService<NetworkListener>?
+    private struct NetworkListener {
+        let id: UUID
+        let socket: any AppleTalkServerSocket
+    }
+    /// The listener on the link of `ioFactory`.
     private let aspTransport: ASPServer?
     /// AppleTalk listeners added while the server runs (``addListener(on:)``).
     private var addedListeners: [UUID: ASPServer] = [:]
@@ -998,17 +997,22 @@ public actor AFPServerCore {
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private var readyWaiters: [CheckedContinuation<Void, Never>] = []
     private var transportsStarted = false
+    /// ``addListener(on:)`` works.
+    private var acceptsListeners = false
     /// The last ``start()`` threw.
     private var startFailed = false
     /// Active per-session targeted disconnect countdowns (session ID → wake continuations + cancelled flag).
     private var disconnectWaiters: [UInt32: [CheckedContinuation<Bool, Never>]] = [:]
     private var disconnectCancelled: Set<UInt32> = []
 
-    /// - Parameter ioFactory: the link the AppleTalk server runs on. Nil opens
-    ///   `config.interface` with the platform's raw Ethernet device (NIO).
+    /// - Parameters:
+    ///   - networks: The AppleTalk networks to serve on, if `config.enableAppleTalk` is set.
+    ///   - ioFactory: Without `networks`, the one link that the AppleTalk server runs on. Nil opens
+    ///     `config.interface` with the platform's raw Ethernet device (NIO).
     public init(
         config: AFPServerConfig,
         volumes: [any AFPServerVolume],
+        networks: AppleTalkNetworks? = nil,
         ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = nil
     ) async throws {
         self.config = config
@@ -1032,7 +1036,8 @@ public actor AFPServerCore {
         )
         self.shared.loginMessage = config.loginMessage
 
-        if config.enableAppleTalk {
+        self.networks = config.enableAppleTalk ? networks : nil
+        if config.enableAppleTalk, networks == nil {
             self.aspTransport = try await ASPServer(
                 name: config.serverName,
                 interface: config.interface,
@@ -1514,32 +1519,19 @@ public actor AFPServerCore {
             return
         }
 
-        let aspKind: AFPTransportKind = aspTransport?.transportKind ?? .etherTalk
-        let aspInfo = buildServerInfo(
-            forTCP: false,
-            tcpPort: resolvedTCPPort,
-            origin: .localLAN,
-            transportKind: aspKind
-        )
-        let aspP2PInfo = buildServerInfo(
-            forTCP: false,
-            tcpPort: resolvedTCPPort,
-            origin: .p2pTrusted(peerID: "", displayName: ""),
-            transportKind: aspKind
-        )
         let dsiInfo = buildServerInfo(
             forTCP: true,
             tcpPort: resolvedTCPPort,
             origin: .localLAN,
             transportKind: .tcp
         )
-        shared.setServerInfo(asp: aspInfo, aspP2P: aspP2PInfo, dsi: dsiInfo)
+        shared.setServerInfo(dsiInfo, forPeers: dsiInfo, on: .tcp)
         shared.setDisconnectSessionHandler { [weak self] oldSessionID in
             await self?.disconnectSession(id: oldSessionID, grace: .zero, replyTimeout: .seconds(2))
         }
 
         if let aspTransport {
-            await prepare(aspTransport, info: aspInfo, peerInfo: aspP2PInfo)
+            await prepare(aspTransport, tcpPort: resolvedTCPPort)
             if stopping || stopped {
                 #if !os(WASI)
                 await dsiTransport?.stopListening()
@@ -1555,6 +1547,27 @@ public actor AFPServerCore {
                 #endif
                 throw error
             }
+        }
+
+        if let networks {
+            acceptsListeners = true
+            let service = AppleTalkNetworkService(on: networks) { [weak self] network in
+                guard let self else { throw CancellationError() }
+                return try await self.serve(on: network)
+            } stop: { [weak self] in
+                await self?.removeListener($0.id)
+            }
+            networkService = service
+            do {
+                try await service.start()
+            } catch where !stopping && !stopped {
+                acceptsListeners = false
+                networkService = nil
+                #if !os(WASI)
+                await dsiTransport?.stopListening()
+                #endif
+                throw error
+            } catch {}
         }
 
         if stopping || stopped {
@@ -1620,6 +1633,7 @@ public actor AFPServerCore {
         #endif
 
         transportsStarted = true
+        acceptsListeners = true
         resumeReadyWaiters()
 
         logger.info("AFP Server '\(config.serverName)' ready - listening for connections")
@@ -1645,15 +1659,24 @@ public actor AFPServerCore {
             }
         }
 
-        // The listeners end before `stop()` has saved the volumes' state. A program that exits
-        // when this method returns must not cut that short.
-        if stopping, !stopped {
+        // Without a stream of its own the server runs on added listeners until it is stopped. Otherwise the
+        // listeners end before `stop()` has saved the volumes' state. A program that exits when this method
+        // returns must not cut that short.
+        if streams.isEmpty || stopping, !stopped {
             await withCheckedContinuation { stopWaiters.append($0) }
         }
     }
 
     /// Gives a listener its status replies and registers the server's name on it.
-    private func prepare(_ listener: ASPServer, info: Data, peerInfo: Data) async {
+    private func prepare(_ listener: ASPServer, tcpPort: UInt16?) async {
+        // Which login methods are offered can depend on the kind of network.
+        let kind = listener.transportKind
+        func build(_ origin: AFPSessionOrigin) -> Data {
+            buildServerInfo(forTCP: false, tcpPort: tcpPort, origin: origin, transportKind: kind)
+        }
+        let info = build(.localLAN)
+        let peerInfo = build(.p2pTrusted(peerID: "", displayName: ""))
+        shared.setServerInfo(info, forPeers: peerInfo, on: kind)
         await listener.setServerInfo(info)
         if let originResolver = config.sessionOriginResolver {
             // Advertise "No User Authent" (Guest) in ASPGetStatus/FPGetSrvrInfo to verified
@@ -1685,12 +1708,8 @@ public actor AFPServerCore {
             await socket.close()
             throw error
         }
-        let port = await boundListenerPort()
-        func info(_ origin: AFPSessionOrigin) -> Data {
-            buildServerInfo(forTCP: false, tcpPort: port, origin: origin, transportKind: listener.transportKind)
-        }
-        await prepare(listener, info: info(.localLAN), peerInfo: info(.p2pTrusted(peerID: "", displayName: "")))
-        guard transportsStarted, !stopping, !stopped else {
+        await prepare(listener, tcpPort: await boundListenerPort())
+        guard acceptsListeners, !stopping, !stopped else {
             await listener.stopListening()
             throw CancellationError()
         }
@@ -1707,6 +1726,22 @@ public actor AFPServerCore {
             await self.removeListener(id)
         }
         return id
+    }
+
+    /// The AppleTalk networks that the server is on.
+    public func servedNetworks() async -> [AppleTalkServedNetwork] {
+        await networkService?.places.map { AppleTalkServedNetwork($0, address: $0.server?.socket.boundAddress) } ?? []
+    }
+
+    /// Serves one of ``networks``, on socket 250 if that is free there.
+    private func serve(on network: AppleTalkNetwork) async throws -> NetworkListener {
+        let socket: any AppleTalkServerSocket
+        do {
+            socket = try await network.bindSocket(ASPServer.defaultSocket)
+        } catch AppleTalkNodeError.socketInUse {
+            socket = try await network.bindSocket(nil)
+        }
+        return NetworkListener(id: try await addListener(on: socket), socket: socket)
     }
 
     /// Ends the listener's sessions, each after the reply it still owes (``AFPSessionHandler/drain(replyTimeout:)``,
@@ -1896,6 +1931,8 @@ public actor AFPServerCore {
             await listener.stopListening()
         }
         addedListeners.removeAll()
+        await networkService?.stop()
+        networkService = nil
         #if !os(WASI)
         await dsiTransport?.closeAllSessions(reason: .serverStopped)
         await dsiTransport?.stopListening()

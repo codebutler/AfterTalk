@@ -12,6 +12,7 @@ import AppleTalkP2P
 import AppleTalkRouter
 import Foundation
 import MacIPGateway
+import NetBootServer
 import PAPProtocol
 
 /// Collects one `NetworkMapInput`. Use a new collector for each.
@@ -170,11 +171,11 @@ struct NetworkMapCollector {
         if let portAddr = router.ports.first(where: { $0.isActive && $0.address != nil })?.address {
             return "\(portAddr.network).\(portAddr.node)"
         }
-        if !app.macIPGatewayService.boundAddress.isEmpty {
-            return app.macIPGatewayService.boundAddress
+        if let address = app.macIPGatewayService.networks.lazy.compactMap(\.addressText).first {
+            return address
         }
-        if !app.printSharingService.boundAddress.isEmpty {
-            return app.printSharingService.boundAddress
+        if let address = app.printSharingService.networks.lazy.compactMap(\.addressText).first {
+            return address
         }
         return nil
     }
@@ -224,9 +225,9 @@ struct NetworkMapCollector {
             portRx &+= rp.rxPackets
             portTx &+= rp.txPackets
         }
-        if app.macIPGatewayService.isRunning && app.macIPGatewayService.boundInterface.caseInsensitiveCompare(trimmed) == .orderedSame {
-            portRx &+= app.macIPGatewayService.totalPacketsRx
-            portTx &+= app.macIPGatewayService.totalPacketsTx
+        for lease in app.macIPGatewayService.leases where lease.interface.lowercased() == lower {
+            portRx &+= lease.packetsRx
+            portTx &+= lease.packetsTx
         }
         let pktCount = portRx &+ portTx
 
@@ -296,7 +297,7 @@ struct NetworkMapCollector {
     private mutating func nbpEntities(hubAddress: String?) -> [NetworkMapNBPEntityInput] {
         let afpIDs = Set(app.discovery.nbpServers.map(\.id))
         // AfterTalk's own services must not appear as another computer.
-        let ownNodes = Set([hubAddress, app.printSharingService.boundAddress, app.macIPGatewayService.boundAddress]
+        let ownNodes = Set(([hubAddress] + (app.printSharingService.networks + app.macIPGatewayService.networks).map(\.addressText))
             .compactMap { $0.flatMap(Self.nodeKey) })
         let papProduct = app.laserWriterUtility.diagnostics?.product
         var entities: [NetworkMapNBPEntityInput] = []
@@ -378,7 +379,13 @@ struct NetworkMapCollector {
 
     private func isOwnService(_ object: String) -> Bool {
         var names = ["AfterTalk", "AfterTalk LaserWriter"]
-        if app.printSharingService.isRunning { names.append(app.printSharingService.printerName) }
+        if app.printSharingService.isRunning {
+            let name = app.printSharingService.printerName
+            names += ClassicPrinterType.allCases.map { $0.derivedPrinterName(fromBaseName: name) }
+        }
+        if app.netBootService.isRunning {
+            names.append(NetBootServerDefaults.serverName(computer: app.computerName.name))
+        }
         if app.fileSharingService.isRunning { names.append(app.fileSharingService.serverName) }
         return names.contains { $0.caseInsensitiveCompare(object) == .orderedSame }
     }
@@ -499,9 +506,7 @@ struct NetworkMapCollector {
                 ipAddress: lease.ipAddress.description,
                 network: lease.appleTalkAddress.network,
                 node: lease.appleTalkAddress.node,
-                interfaceName: app.macIPGatewayService.boundInterface.isEmpty
-                    ? app.macIPGatewayService.selectedInterface
-                    : app.macIPGatewayService.boundInterface,
+                interfaceName: lease.interface,
                 packetCounter: lease.packetsRx &+ lease.packetsTx
             )
         }

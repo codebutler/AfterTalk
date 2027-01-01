@@ -14,21 +14,7 @@ import CImGui
 extension SettingsScreen {
     // MARK: - Pane 7: NetBoot Server
 
-    private var effectiveNetBootApple2Interface: String {
-        let interfaces = appState.printSharingInterfaces
-        if !netBoot.apple2Interface.isEmpty && interfaces.contains(netBoot.apple2Interface) {
-            return netBoot.apple2Interface
-        }
-        if !appState.links.defaultInterface.isEmpty && interfaces.contains(appState.links.defaultInterface) {
-            return appState.links.defaultInterface
-        }
-        return interfaces.first ?? ""
-    }
-
     @UIBuilder func renderNetBootHeader(width: Float) -> Void {
-        let interfaces = appState.printSharingInterfaces
-        let a2Iface = effectiveNetBootApple2Interface
-
         let title: String
         let subtitle: String
         let control: SettingsServiceControl
@@ -46,10 +32,7 @@ extension SettingsScreen {
             title = "NetBoot Server is off."
             subtitle = "Boots New World PowerPC Macs (BSDP/TFTP) and Apple IIgs/IIe (a2boot ATP + AFP)."
             control = .stopped(canStart: netBoot.canStart) { [self] in
-                netBoot.start(
-                    availableInterfaces: interfaces,
-                    useXPC: appState.shouldUseHelper(forInterface: a2Iface)
-                )
+                netBoot.start(on: appState.serviceNetworks)
             }
         }
 
@@ -117,28 +100,17 @@ extension SettingsScreen {
         // Group 1: Boot Server configuration (ProxyDHCP BSDP + TFTP + AFP)
         PlatinumGroupBox("Boot Server (ProxyDHCP BSDP + TFTP + AFP)", width: innerWidth) { [self] in
             BeginDisabled(ppcDisabled) { [self] in
-                let nameLabelW = UI.calcTextSize("Name:").x
                 let ipFieldW: Float = 124
-                let nameFieldW = max(100, fieldWidth - ipFieldW - nameLabelW - 18)
 
                 let ipBinding = Binding<String>(
                     get: { netBoot.serverIPText },
                     set: { netBoot.serverIPText = $0; netBoot.persistConfig() }
-                )
-                let nameBinding = Binding<String>(
-                    get: { netBoot.serverName },
-                    set: { netBoot.serverName = $0; netBoot.persistConfig() }
                 )
 
                 Text("Server IP:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(ipFieldW)
                 InputText("##netboot_server_ip", text: ipBinding)
-                SameLine(spacing: 12)
-                Text("Name:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(nameFieldW)
-                InputText("##netboot_server_name", text: nameBinding)
 
                 let bsdpPortBinding = Binding<String>(
                     get: { netBoot.bsdpPortText },
@@ -464,7 +436,7 @@ extension SettingsScreen {
     @UIBuilder private func renderNetBootApple2Tab(innerWidth: Float, locked: Bool) -> Void {
         let boxInnerWidth: Float = innerWidth - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Interface:", "NBP Name:", "AFP Volume:", "Username:"],
+            labels: ["Zone:", "AFP Volume:", "Username:"],
             startX: 0,
             gap: 10
         )
@@ -475,7 +447,6 @@ extension SettingsScreen {
             gap: 10
         )
         let bootFolderFieldWidth = max(140, boxInnerWidth - bootFolderLabelColX)
-        let interfaceItems = appState.printSharingInterfaceItems
 
         BeginDisabled(locked) { [self] in
             let enableA2Binding = Binding<Bool>(
@@ -491,34 +462,11 @@ extension SettingsScreen {
         // Group 1: a2boot AppleTalk Boot Responder & AFP 1.1/2.0 ProDOS Volume
         PlatinumGroupBox("Apple II Boot Server (a2boot NBP/ATP + AFP 1.1/2.0)", width: innerWidth) { [self] in
             BeginDisabled(a2Disabled) { [self] in
-                // AppleTalk Interface picker (EtherTalk, LToUDP, TashTalk LocalTalk)
-                let ifaceBinding = Binding<String>(
-                    get: { effectiveNetBootApple2Interface },
-                    set: { newBSD in
-                        netBoot.apple2Interface = newBSD
-                        netBoot.persistConfig()
-                    }
-                )
-                Text("Interface:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                NetworkInterfacePicker(
-                    "##netboot_a2_iface",
-                    items: interfaceItems,
-                    selectedBSDName: ifaceBinding,
-                    width: fieldWidth
-                )
-
-                // NBP Server Name + Zone + Socket
-                let zoneLabelW = UI.calcTextSize("Zone:").x
+                // Zone + Socket
                 let sockLabelW = UI.calcTextSize("Socket:").x
-                let zoneW: Float = 84
                 let sockW: Float = 42
-                let nameW = max(110, fieldWidth - zoneLabelW - sockLabelW - zoneW - sockW - 36)
+                let zoneW = max(84, fieldWidth - sockLabelW - sockW - 16)
 
-                let nameBinding = Binding<String>(
-                    get: { netBoot.serverName },
-                    set: { netBoot.serverName = $0; netBoot.persistConfig() }
-                )
                 let zoneBinding = Binding<String>(
                     get: { netBoot.apple2Zone },
                     set: { netBoot.apple2Zone = $0; netBoot.persistConfig() }
@@ -528,13 +476,8 @@ extension SettingsScreen {
                     set: { netBoot.apple2SocketText = String($0.filter(\.isNumber).prefix(3)); netBoot.persistConfig() }
                 )
 
-                Text("NBP Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(nameW)
-                InputText("##netboot_a2_name", text: nameBinding)
-                SameLine(spacing: 10)
                 Text("Zone:").alignTextToFramePadding()
-                SameLine(spacing: 6)
+                SameLine(offsetFromStartX: labelColX)
                 SetNextItemWidth(zoneW)
                 InputText("##netboot_a2_zone", text: zoneBinding)
                 SameLine(spacing: 10)
@@ -618,7 +561,7 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: Discovered Stage 0–2 Apple II Boot Files
-        let a2ErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
+        let a2ErrorReserve: Float = (netBoot.errorMessage + netBoot.networkWarning).isEmpty ? 0 : 24
         let a2TableH = max(78, (UI.contentRegionAvail.y - 102 - a2ErrorReserve).rounded(.down))
         let filesByKind = Dictionary(uniqueKeysWithValues: netBoot.apple2BootFiles.map { ($0.kind, $0) })
 
@@ -693,6 +636,6 @@ extension SettingsScreen {
             )
         }
 
-        renderPaneError(netBoot.errorMessage)
+        renderPaneError(netBoot.errorMessage.isEmpty ? netBoot.networkWarning : netBoot.errorMessage)
     }
 }

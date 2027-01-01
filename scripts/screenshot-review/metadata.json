@@ -349,6 +349,7 @@
         "17d-router-routes": null,
         "17e-router-zones": null,
         "17f-router-log": null,
+        "17g-router-firewall": null,
         "18-helper-monitor": null,
         "19-toolbar": null,
         "19b-toolbar-menu": "toolbar-compact-finder-menu"
@@ -410,6 +411,7 @@
         "23b-activity-router-routes": "activity-router-routes",
         "23c-activity-router-zones": "activity-router-zones",
         "23d-activity-router-log": "activity-router-log",
+        "23e-activity-router-firewall": "activity-router-firewall",
         "24-activity-time": "activity-time"
       }
     },
@@ -717,6 +719,7 @@
       "resource-viewer.png": "resedit-dlog",
       "router-activity.png": "activity-router-ports",
       "router-aurp.png": "settings-router-aurp",
+      "router-firewall.png": "activity-router-firewall",
       "script-editor.png": "script-editor-result",
       "server-address-tcp.png": "server-address-tcp",
       "settings-application.png": "settings-application-appearance",
@@ -2437,6 +2440,14 @@
       "slug": "activity-router-log",
       "category": "Service Activity Monitors",
       "title": "Router Activity — Event Log",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/RouterActivityScreen.swift"
+      ]
+    },
+    "activity-router-firewall": {
+      "slug": "activity-router-firewall",
+      "category": "Service Activity Monitors",
+      "title": "Router Activity — Firewall",
       "sources": [
         "Sources/AfterTalkGUI/Screens/RouterActivityScreen.swift"
       ]

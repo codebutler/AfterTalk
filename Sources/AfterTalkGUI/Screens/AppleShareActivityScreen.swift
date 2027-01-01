@@ -46,13 +46,8 @@ struct AppleShareActivityScreen: Screen {
             } else {
                 headerTitle = "AppleShare is off."
                 headerSubtitle = "Start AppleShare here or in Settings > AppleShare."
-                let canStart = !sharing.volumes.isEmpty && (!appState.links.interfaces.isEmpty || sharing.enableTCP)
-                headerControl = .stopped(canStart: canStart) { [self] in
-                    let iface = sharing.selectedInterface.isEmpty ? appState.links.defaultInterface : sharing.selectedInterface
-                    sharing.start(
-                        availableInterfaces: appState.links.interfaces,
-                        useXPC: appState.shouldUseHelper(forInterface: iface)
-                    )
+                headerControl = .stopped(canStart: !sharing.volumes.isEmpty) { [self] in
+                    sharing.start(on: appState.serviceNetworks)
                 }
             }
 
@@ -147,12 +142,9 @@ struct AppleShareActivityScreen: Screen {
 
             if sharing.showServerInfo {
                 Spacing()
-                let activeIface = !sharing.boundInterface.isEmpty
-                    ? NetworkInterfaceDisplay.label(for: sharing.boundInterface)
-                    : (!sharing.selectedInterface.isEmpty ? NetworkInterfaceDisplay.label(for: sharing.selectedInterface) : "—")
-                let addrText = !sharing.boundAddress.isEmpty
-                    ? sharing.boundAddress
-                    : "\(sharing.networkNumber).\(sharing.localNode).250"
+                let served = sharing.networks.filter { $0.address != nil && $0.sameNetworkAs == nil }
+                let networksText = served.isEmpty ? "None" : served.map { NetworkInterfaceDisplay.shortLabel(for: $0.interface) }.joined(separator: ", ")
+                let addrText = served.isEmpty ? "None" : served.compactMap(\.addressText).joined(separator: ", ")
                 let uptimeText = sharing.startedAt.map { PlatinumForm.formatDuration(Date().timeIntervalSince($0)) } ?? "Stopped"
 
                 GenevaScope { [self] in
@@ -162,7 +154,7 @@ struct AppleShareActivityScreen: Screen {
                     LabelValueRow("AppleTalk Name:", sharing.serverName, labelRightX: leftLabelRightX)
                     SameLine(spacing: 0)
                     LabelValueRow("Status:", sharing.isRunning ? "Running" : "Stopped", labelRightX: rightLabelRightX)
-                    LabelValueRow("Interface:", activeIface, labelRightX: leftLabelRightX)
+                    LabelValueRow("Networks:", networksText, labelRightX: leftLabelRightX)
                     SameLine(spacing: 0)
                     LabelValueRow("Guest Access:", sharing.allowGuest ? "On" : "Off", labelRightX: rightLabelRightX)
                     LabelValueRow("Address:", addrText, labelRightX: leftLabelRightX)

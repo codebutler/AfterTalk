@@ -6,33 +6,59 @@
 import AppleTalkCore
 import AppleTalkRouter
 import ARAPServer
+import Logging
+import Synchronization
 
 /// The dial-in server for Apple Remote Access and PPP.
 final class ARAPService: ManagedService {
     static let kind = DaemonServiceKind.arap
 
     let id: String
+    /// The router service whose network callers join, if any.
+    let routerServiceID: String?
     private let server: ARAPServer
+    private let lastMove = Mutex<Task<Void, Never>?>(nil)
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let parsed = try DaemonServiceConfigParser.parseARAP(
             start.config, secrets: start.secrets, serviceHostPorts: await start.supervisor.macServicePorts()
         )
         let server: ARAPServer
-        if let routerID = parsed.routerServiceID,
-           let router = await start.supervisor.runningService(routerID) as? RouterService {
-            server = ARAPServer(configuration: parsed.config, router: router.router)
-        } else if !parsed.bridgePortSpecs.isEmpty {
+        if let routerID = parsed.routerServiceID {
+            // A router that does not run yet is no error: `follow(_:)` is called when it starts.
+            let router = try await start.supervisor.router(routerID)
+            server = ARAPServer(configuration: parsed.config, router: router?.router)
+            if router == nil {
+                Logger(label: "com.codebutler.aftertalk.daemon.arap").warning(
+                    "Router service '\(routerID)' does not run. Until it does, callers only reach each other."
+                )
+            }
+        } else {
             server = ARAPServer(
                 configuration: parsed.config, bridgePorts: try parsed.bridgePortSpecs.map(Self.makeBridgePort)
             )
-        } else {
-            server = ARAPServer(configuration: parsed.config)
         }
         parts.add { await server.stop() }
         try await server.start()
         id = start.id
+        routerServiceID = parsed.routerServiceID
         self.server = server
+    }
+
+    /// Moves the callers to `router`, which has just started, or to a network of their own when their
+    /// router is about to stop. They stay connected.
+    func follow(_ router: AppleTalkRouter?) async {
+        // One move at a time, in the order of the calls (`ARAPServer.attachRouter`).
+        let move = lastMove.withLock { last in
+            let previous = last
+            let new = Task { [server] in
+                await previous?.value
+                await server.attachRouter(router)
+            }
+            last = new
+            return new
+        }
+        await move.value
     }
 
     private static func makeBridgePort(_ spec: String) throws -> any RouterPort {

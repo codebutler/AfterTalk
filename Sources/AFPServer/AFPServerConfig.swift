@@ -17,16 +17,16 @@ public struct AFPServerConfig: Sendable {
     /// Server name (visible in Chooser)
     public var serverName: String
 
-    /// Network interface for EtherTalk / LToUDP
+    /// Network interface, for a server without `AppleTalkNetworks`
     public var interface: String
 
-    /// Local node address
+    /// Local node address, for a server without `AppleTalkNetworks`
     public var localNode: UInt8
 
-    /// Network number
+    /// Network number, for a server without `AppleTalkNetworks`
     public var network: UInt16
 
-    /// Whether to serve over AppleTalk (EtherTalk / LToUDP / injected IO)
+    /// Whether to serve over AppleTalk
     public var enableAppleTalk: Bool
 
     /// Whether to serve over AFP-over-TCP (DSI, default port 548)
@@ -199,7 +199,7 @@ public struct AFPServerConfig: Sendable {
     /// Canonical single-source-of-truth default values shared by `AfterTalkCLI`,
     /// `AfterTalkGUI`, and `AfterTalkMCP` (`StandaloneMCPBackend` and `GUIMCPBackend`).
     public enum Defaults {
-        public static let serverName = "AfterTalk"
+        public static var serverName: String { ComputerName.system }
         public static let localNode: UInt8 = 0
         public static let network: UInt16 = 0xFF00
         public static let enableAppleTalk = true

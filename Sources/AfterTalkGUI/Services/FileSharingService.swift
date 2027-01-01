@@ -12,6 +12,7 @@ import AFPServer
 import Utilities
 import AppleTalkCore
 import AppleTalkP2P
+import Shared
 import SwiftImGui
 
 typealias SharedVolumeConfig = AFPSharedVolumeConfig
@@ -21,10 +22,6 @@ final class FileSharingService {
     static let settings = StoredSettings<FileSharingService>(
         key: "AfterTalkGUI.FileSharingConfig.v1",
         fields: [
-            .value("serverName", \.serverName),
-            .value("selectedInterface", \.selectedInterface),
-            .value("networkNumber", \.networkNumber),
-            .value("localNode", \.localNode),
             .value("allowGuest", \.allowGuest),
             .value("readOnly", \.readOnly),
             .value("authUsername", \.authUsername),
@@ -47,13 +44,10 @@ final class FileSharingService {
 
     let runner = ServiceRunner()
 
-    @State var serverName: String = Host.current().localizedName ?? AFPServerConfig.Defaults.serverName
-    /// A persisted picker choice distinct from the empty (automatic) interface.
-    static let tcpOnlyInterface = "TCP/IP Only"
-    @State var selectedInterface: String = ""
-    var isTCPOnly: Bool { selectedInterface == Self.tcpOnlyInterface }
-    @State var networkNumber: String = "\(AFPServerConfig.Defaults.network)"
-    @State var localNode: String = "1"
+    /// The name to start with, from Settings > Network.
+    var computerName: () -> String = { ComputerName.system }
+    /// The name that the server was last started with.
+    @State var serverName: String = ""
     @State var enableTCP: Bool = AFPServerConfig.Defaults.enableTCP
     @State var tcpPort: String = "\(AFPServerConfig.Defaults.tcpPort)"
     @State var enableBonjour: Bool = AFPServerConfig.Defaults.enableBonjour
@@ -112,8 +106,9 @@ final class FileSharingService {
     @State var selectedSessionIndex: Int32 = -1
 
     /// Live bound runtime values captured when the server starts (shown in Server Info).
-    var boundInterface: String = ""
-    var boundAddress: String = ""
+    var networks: [AppleTalkServedNetwork] = []
+    /// Why the server is not on some of the networks, or "".
+    var networkWarning: String { NetworkInterfaceDisplay.problems(of: networks) }
     var boundTCPAddress: String = ""
     var boundTCPPort: UInt16 = 0
     var slpActive: Bool = false
@@ -858,41 +853,18 @@ final class FileSharingService {
         }
     }
 
-    /// How the server was last started, for ``restart(availableInterfaces:useXPC:)``.
-    private var runOptions = (enableAppleTalk: true, allowEphemeralPort: false)
+    /// How the server was last started, for ``restart(on:)``.
+    private var allowedEphemeralPort = false
 
-    func start(
-        availableInterfaces: [String],
-        useXPC: Bool = false,
-        enableAppleTalk: Bool = true,
-        allowEphemeralPort: Bool = false
-    ) {
+    /// - Parameter networks: The AppleTalk networks to serve. AFP over TCP listens on every address.
+    func start(on networks: AppleTalkNetworks, allowEphemeralPort: Bool = false) {
         guard !isRunning, !isStarting else { return }
-        let useInterface = enableAppleTalk && !isTCPOnly
-        runOptions = (useInterface, allowEphemeralPort)
+        allowedEphemeralPort = allowEphemeralPort
         errorMessage = ""
         broadcastFeedback = ""
 
         guard !volumes.isEmpty else {
             errorMessage = "Add at least one folder to share before starting AppleShare."
-            return
-        }
-
-        let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-        let interfaceName: String
-        let useAppleTalk: Bool
-        if useInterface && !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
-            interfaceName = selectedInterface
-            useAppleTalk = true
-        } else if useInterface, let first = validInterfaces.first {
-            interfaceName = first
-            selectedInterface = first
-            useAppleTalk = true
-        } else if enableTCP {
-            interfaceName = ""
-            useAppleTalk = false
-        } else {
-            errorMessage = "No active network interface is available."
             return
         }
 
@@ -921,22 +893,12 @@ final class FileSharingService {
             return
         }
 
-        let net = UInt16(networkNumber.trimmingCharacters(in: .whitespaces)) ?? AFPServerConfig.Defaults.network
-        let rawNode = Int(localNode.trimmingCharacters(in: .whitespaces)) ?? 1
-        let node = UInt8(max(1, min(254, rawNode)))
-        let name = serverName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? AFPServerConfig.Defaults.serverName
-            : serverName.trimmingCharacters(in: .whitespacesAndNewlines)
-
+        serverName = computerName()
         startServer(
-            interfaceName: interfaceName,
-            useAppleTalk: useAppleTalk,
-            useXPC: useXPC,
+            on: networks,
             parsedTCPPort: parsedTCPPort,
             users: users,
-            net: net,
-            node: node,
-            name: name,
+            name: serverName,
             allowEphemeralPort: allowEphemeralPort
         )
     }
@@ -992,6 +954,14 @@ final class FileSharingService {
         runner.stop()
     }
 
+    /// Shows on which networks the running server is.
+    func showNetworks(_ networks: [AppleTalkServedNetwork]) {
+        self.networks = networks
+        let tcp = boundTCPAddress.isEmpty ? "" : " & TCP/IP (\(boundTCPAddress))"
+        statusMessage = "Sharing \"\(serverName)\" "
+            + NetworkInterfaceDisplay.summary(of: networks) + tcp
+    }
+
     /// Shows a server that has ended by itself, or never started.
     func showEnded(_ error: (any Error)?) {
         showStopped()
@@ -1002,12 +972,9 @@ final class FileSharingService {
     }
 
     /// Stops the server and starts it again with the options it was started with.
-    func restart(availableInterfaces: [String], useXPC: Bool = false) {
+    func restart(on networks: AppleTalkNetworks) {
         stop(persistStop: false)
-        start(
-            availableInterfaces: availableInterfaces, useXPC: useXPC,
-            enableAppleTalk: runOptions.enableAppleTalk, allowEphemeralPort: runOptions.allowEphemeralPort
-        )
+        start(on: networks, allowEphemeralPort: allowedEphemeralPort)
     }
 
     /// Clears what is shown and kept about a running server.
@@ -1020,8 +987,7 @@ final class FileSharingService {
         isStarting = false
         isRunning = false
         startedAt = nil
-        boundInterface = ""
-        boundAddress = ""
+        networks = []
         boundTCPAddress = ""
         boundTCPPort = 0
         slpActive = false
