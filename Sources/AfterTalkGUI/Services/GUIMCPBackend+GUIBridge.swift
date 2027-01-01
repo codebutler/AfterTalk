@@ -34,9 +34,9 @@ extension GUIMCPBackend {
 
     func guiScreenshot(windowID: String?) async throws -> (payload: Value, pngData: Data) {
         if let windowID, !windowID.isEmpty {
-            await MainActor.run { [weak appState] in
+            try await MainActor.run { [weak appState] in
                 guard let appState else { return }
-                GUIActions(appState).focusWindow(windowID)
+                try GUIActions(appState).focusWindow(windowID)
             }
             try? await Task.sleep(for: .milliseconds(150))
         }

@@ -62,6 +62,7 @@ struct SetupWizardDefaultsTests {
 
         // Extras default unchecked
         #expect(!draft.enableTimeServer)
+        #expect(!draft.enableChatRoom)
         #expect(!draft.enableMacIPGateway)
         #expect(!draft.enableARAPServer)
         #expect(!draft.enableNetBootServer)

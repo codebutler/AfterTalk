@@ -321,10 +321,10 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             // so callers connecting to servers with shortened ASP maintenance timers can match them.
             let timing: ASPSessionTiming
             if input.remaining >= 8 {
-                let tickle = max(250, try input.u32()), timeout = try input.u32()
+                let tickle = Int64(max(250, try input.u32())), timeout = Int64(try input.u32())
                 timing = ASPSessionTiming(
-                    tickleInterval: .milliseconds(Int64(tickle)),
-                    maintenanceTimeout: .milliseconds(Int64(max(timeout, 2 * tickle)))
+                    tickleInterval: .milliseconds(tickle),
+                    maintenanceTimeout: .milliseconds(max(timeout, 2 * tickle))
                 )
             } else {
                 timing = options.sessionTiming
@@ -486,10 +486,10 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             // Optional: u32 tickle interval ms, u32 session timeout ms
             // (each at least 1000; the timeout at least twice the interval).
             if input.remaining >= 8 {
-                let tickle = max(1000, try input.u32()), timeout = try input.u32()
+                let tickle = Int64(max(1000, try input.u32())), timeout = Int64(try input.u32())
                 timing = ASPServerTiming(
-                    tickleInterval: .milliseconds(Int64(tickle)),
-                    maintenanceTimeout: .milliseconds(Int64(max(timeout, 2 * tickle)))
+                    tickleInterval: .milliseconds(tickle),
+                    maintenanceTimeout: .milliseconds(max(timeout, 2 * tickle))
                 )
             }
         }

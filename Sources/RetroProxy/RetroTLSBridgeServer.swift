@@ -18,6 +18,7 @@ import Utilities
 import NIOCore
 import NIOPosix
 import NIOSSL
+import NIOTLS
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -306,14 +307,15 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                             context: sslContext,
                             serverHostname: sniHost
                         )
-                        try upstreamChannel.pipeline.syncOperations.addHandler(sslHandler)
+                        try upstreamChannel.pipeline.syncOperations.addHandlers([
+                            sslHandler, TLSHandshakeObserver(tracker: sessionTracker, status: "TLS Connected"),
+                        ])
                     }
                 }
 
             bootstrap.connect(host: rule.remoteHost, port: Int(rule.remotePort)).whenComplete { result in
                 switch result {
                 case .success(let upstreamChannel):
-                    sessionTracker.markOpened(status: "TLS Connected")
                     Self.wireBidirectionalPipe(
                         clientChannel: clientChannel,
                         acceptHandler: self,
@@ -343,7 +345,17 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                 sniHost: sniHost,
                 timeoutSeconds: bridge.startTLSTimeoutSeconds,
                 onUpgraded: { upstreamChannel, greeting in
-                    sessionTracker.markOpened(status: "\(rule.startTLS.shortLabel) Connected")
+                    // Added before the server can answer the handshake: this runs on the channel's event loop.
+                    do {
+                        try upstreamChannel.pipeline.syncOperations.addHandler(TLSHandshakeObserver(
+                            tracker: sessionTracker, status: "\(rule.startTLS.shortLabel) Connected"
+                        ))
+                    } catch {
+                        sessionTracker.markFailed(error)
+                        upstreamChannel.close(promise: nil)
+                        clientChannel.close(promise: nil)
+                        return
+                    }
                     Self.wireBidirectionalPipe(
                         clientChannel: clientChannel,
                         acceptHandler: self,
@@ -577,10 +589,41 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
     }
 }
 
+// MARK: - TLS Handshake Observer
+
+/// Logs whether the TLS handshake with the server worked. TCP connects before it, so a connection alone does not
+/// show that the server's certificate was accepted.
+private final class TLSHandshakeObserver: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+
+    private let tracker: BridgeSessionTracker
+    private let status: String
+
+    init(tracker: BridgeSessionTracker, status: String) {
+        self.tracker = tracker
+        self.status = status
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if case .handshakeCompleted? = event as? TLSUserEvent { tracker.markOpened(status: status) }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        tracker.markFailed(error)
+        context.fireErrorCaught(error)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        tracker.markFailed(nil)
+        context.fireChannelInactive()
+    }
+}
+
 // MARK: - Session Lifecycle Tracker
 
 /// Thread-safe one-shot session accounting helper ensuring each bridged TCP connection
-/// logs exactly one open and one close entry even when both peer channels tear down simultaneously.
+/// logs exactly one open and one close entry, or one failure, even when both peer channels tear down simultaneously.
 private final class BridgeSessionTracker: @unchecked Sendable {
     private let lock = NSLock()
     private let rule: TLSBridgeForwardRule
@@ -598,7 +641,7 @@ private final class BridgeSessionTracker: @unchecked Sendable {
 
     func markOpened(status: String) {
         lock.lock()
-        guard !opened else { lock.unlock(); return }
+        guard !opened && !closed else { lock.unlock(); return }
         opened = true
         lock.unlock()
 
@@ -619,6 +662,33 @@ private final class BridgeSessionTracker: @unchecked Sendable {
         lock.unlock()
         let b = bridge
         Task { await b.addTransferredBytes(count) }
+    }
+
+    /// Logs why the TLS handshake failed. Does nothing once the session has opened.
+    ///
+    /// - Parameter error: What went wrong, or `nil` if the connection just ended.
+    func markFailed(_ error: (any Error)?) {
+        lock.lock()
+        guard !opened && !closed else { lock.unlock(); return }
+        closed = true
+        lock.unlock()
+
+        let reason: String
+        if let error {
+            // BoringSSL has no text of its own for this most common cause.
+            let detail = String(describing: error)
+            reason = detail.contains("CERTIFICATE_VERIFY_FAILED") || error is NIOSSLExtraError
+                ? "The server's certificate is not trusted (\(detail))" : detail
+        } else {
+            reason = "Connection closed during the handshake"
+        }
+        bridge.logBuffer.append(
+            kind: .tlsBridge,
+            clientAddress: clientAddress,
+            summary: "\(rule.name) (:\(rule.localPort) -> \(rule.remoteEndpoint))",
+            status: "TLS failed: \(reason)",
+            isError: true
+        )
     }
 
     func markClosed() {

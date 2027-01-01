@@ -4,6 +4,7 @@ import Foundation
 import NIOCore
 import NIOPosix
 import Testing
+import TestSupport
 @testable import PAPProtocol
 
 @Suite("Contents of print jobs", .timeLimit(.minutes(1)))
@@ -140,5 +141,56 @@ struct PrintJobContentTests {
         #expect(pages(page + "\n\u{0C}").map(\.count) == [66])
         // Without form feeds the pages hold 54 lines, as before.
         #expect(pages(page).map(\.count) == [54, 12])
+    }
+
+    @Test("Every separator in a job's title is replaced, also one with an accent", arguments: ["/", ":", "\\", "%"])
+    func titleSeparators(separator: String) throws {
+        let folder = try makeTempDir("titles")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let output = folder.appendingPathComponent("a/b", isDirectory: true)
+        let result = try PrintOutputBackend.process(
+            data: Data("%!PS\n".utf8), title: "..\(separator)\u{301}x", mode: .savePostScript(directory: output)
+        )
+        #expect(result.outputURL?.deletingLastPathComponent().standardizedFileURL.path == output.standardizedFileURL.path)
+        #expect(result.outputURL?.lastPathComponent.unicodeScalars.contains { separator.unicodeScalars.contains($0) } == false)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 1)
+    }
+
+    private enum TextPrinter: CaseIterable {
+        case imageWriterII, imageWriterLQ, deskWriter
+
+        /// Whether each page that comes out has something on it.
+        func pagesWithInk(_ text: String) -> [Bool] {
+            switch self {
+            case .imageWriterII:
+                ImageWriterDecoder(options: .init(model: .imageWriterII))
+                    .decode(VintagePrinterEncoder.encodeTextForImageWriterII(text)).pages.map(\.hasInk)
+            case .imageWriterLQ:
+                ImageWriterDecoder(options: .init(model: .imageWriterLQ))
+                    .decode(VintagePrinterEncoder.encodeTextForImageWriterLQ(text)).pages.map(\.hasInk)
+            case .deskWriter:
+                PCL3Decoder().decode(VintagePrinterEncoder.encodeTextForDeskWriter(text)).pages.map(\.hasInk)
+            }
+        }
+    }
+
+    @Test("Text after more than a page of empty lines is printed", arguments: TextPrinter.allCases)
+    private func textAfterEmptyLines(printer: TextPrinter) {
+        let blank = String(repeating: "\n", count: 70)
+        let lines = String(repeating: "Some text\n", count: 20)
+        #expect(printer.pagesWithInk(blank + lines) == [true])
+        #expect(printer.pagesWithInk("First\u{0C}" + blank + lines) == [true, true])
+    }
+
+    @Test("Text of any length ends without an empty page", arguments: TextPrinter.allCases)
+    private func noEmptyLastPage(printer: TextPrinter) {
+        for count in 55...70 {
+            let pages = printer.pagesWithInk(String(repeating: "Some text\n", count: count))
+            #expect(pages.allSatisfy { $0 }, "\(count) lines")
+        }
+        #expect(printer.pagesWithInk("Some text\u{0C}") == [true])
+        #expect(printer.pagesWithInk("Some text\u{0C}\n") == [true])
+        // An empty page in the middle was asked for.
+        #expect(printer.pagesWithInk("One\u{0C}\u{0C}Two") == [true, false, true])
     }
 }

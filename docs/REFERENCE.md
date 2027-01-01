@@ -614,6 +614,7 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 - A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: GlobalTalk Chat has no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
+- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**.
 - As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
 
 ### AppleTalk Printing (`aft print`)
@@ -989,7 +990,7 @@ aft daemon remote mount-proxy --peer aft1... --endpoint wss://192.168.1.50:8749/
 aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
 ```
 
-In the desktop app, use **Switch Host → Add → Direct LAN Connection** with the daemon's `wss://` URL and a single-use Admin Key. Check the certificate fingerprint against the daemon before trusting it. The app saves the paired identity and certificate pin. Connecting to that saved host verifies access again. Desktop service controls still operate locally. Use the browser admin page or `aft daemon remote` to manage the daemon.
+In the desktop app, use **Switch Host → Add → Direct LAN Connection** with the daemon's `wss://` URL and a single-use Admin Key. Check the certificate fingerprint against the daemon before trusting it. The app saves the paired identity and certificate pin. Connecting to that saved host verifies access again. Desktop service controls still operate locally. Use the browser admin page or `aft daemon remote` to manage the daemon. The admin page lists the services of `daemon.json` and starts, stops and restarts them until the daemon restarts; settings are changed on the host.
 
 Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/). When deploying a macOS SwiftPM build, install its matching Sentry framework beside `aft` as described in the [launchd instructions](../deploy/README.md#macos-launchd).
 
@@ -1127,7 +1128,7 @@ The one-line Linux installer (`curl -fsSL https://codebutler.github.io/AfterTalk
 
 Stable tagged releases automatically publish to AfterTalk's self-hosted Cloudflare R2 bucket (`aftertalk`, public base URL `https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev`):
 
-- **APT repository (`/apt/`):** GPG-signed `dists/stable/InRelease`, `Release.gpg`, `Packages.gz`, `pool/main/a/aftertalk/*.deb` (merged with existing pool versions), and `apt/aftertalk-archive-keyring.gpg` (also mirrored at `/aftertalk-archive-keyring.gpg`).
+- **APT repository (`/apt/`):** GPG-signed `dists/stable/InRelease`, `Release.gpg`, `Packages.gz`, and `pool/main/a/aftertalk/*.deb` with the packages of every stable GitHub release. The public key is `apt/aftertalk-archive-keyring.gpg` (also at `/aftertalk-archive-keyring.gpg`).
   ```bash
   sudo install -d -m 0755 /etc/apt/keyrings
   curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt/aftertalk-archive-keyring.gpg \

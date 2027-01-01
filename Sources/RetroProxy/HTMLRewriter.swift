@@ -273,11 +273,11 @@ public enum HTMLRewriter {
             if let baseEl = try doc.head()?.select("base[href]").first() {
                 let rawBase = try baseEl.attr("href").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !rawBase.isEmpty {
-                    preservedBaseHref = rewriteURLValue(
+                    preservedBaseHref = percentEncodeNonASCII(rewriteURLValue(
                         rawBase,
                         unwrapWayback: false,
                         onDowngradedAuthority: onDowngradedAuthority
-                    )
+                    ))
                 }
             }
 
@@ -300,17 +300,16 @@ public enum HTMLRewriter {
                 unwrapWayback: false,
                 onDowngradedAuthority: onDowngradedAuthority
             )
+            try prepareCharactersForRetro(in: body)
 
             // 7. Serialize WITHOUT SwiftSoup raw source-range reuse so that EVERY parsed
             //    hex/decimal/named HTML entity (`&#x2F;`, `&#x27;`, `&ndash;`, `&mdash;`,
             //    `&ldquo;`, `&rdquo;`, `&apos;`, etc.) is emitted from the decoded DOM tree
             //    with only minimal HTML 2.0/3.2 escaping (`&amp;`, `&lt;`, `&gt;`, `&quot;`,
-            //    `&nbsp;`). Then map Unicode typographic scalars to Classic Mac–safe ASCII
-            //    or HTML 3.2 entities and encode remaining non-ASCII scalars as decimal
+            //    `&nbsp;`). Then encode non-ASCII scalars as HTML 3.2 entities or decimal
             //    `&#...;` references for strict `charset=iso-8859-1` byte agreement.
             let freshBodyHTML = String(decoding: try body.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
-            let normalized = normalizeTypographyForClassicMac(freshBodyHTML)
-            let asciiSafeBody = encodeNonASCIIAsNumericEntities(normalized)
+            let asciiSafeBody = encodeForRetroBrowser(freshBodyHTML)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
             return wrapRetroHTMLDocument(title: title, baseHref: preservedBaseHref, bodyHTML: asciiSafeBody)
@@ -408,6 +407,7 @@ public enum HTMLRewriter {
             }
         }
         try downgradeDOMURLs(in: frameset, unwrapWayback: false, onDowngradedAuthority: onDowngradedAuthority)
+        try prepareCharactersForRetro(in: frameset)
 
         // The parser keeps the content of <noframes>, for browsers without frames, as plain text.
         var noFrames = ""
@@ -419,6 +419,7 @@ public enum HTMLRewriter {
             guard let body = try SwiftSoup.parse(content).body() else { continue }
             try cleanForRetro(body)
             try downgradeDOMURLs(in: body, unwrapWayback: false, onDowngradedAuthority: onDowngradedAuthority)
+            try prepareCharactersForRetro(in: body)
             noFrames += String(decoding: try body.htmlUTF8WithoutSourceReuse(), as: UTF8.self)
         }
         if !noFrames.isEmpty { noFrames = "<noframes><body>\(noFrames)</body></noframes>" }
@@ -431,7 +432,7 @@ public enum HTMLRewriter {
         }
         return retroHTMLDocument(
             doctype: "-//W3C//DTD HTML 4.01 Frameset//EN", title: title, baseHref: baseHref,
-            content: encodeNonASCIIAsNumericEntities(normalizeTypographyForClassicMac(frames))
+            content: encodeForRetroBrowser(frames)
         )
     }
 
@@ -444,20 +445,14 @@ public enum HTMLRewriter {
             .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
-    /// Converts modern Unicode typographic punctuation into pure 7-bit ASCII or
-    /// universal HTML 2.0/3.2 ISO-8859-1 named character references (RFC 1866 / W3C
-    /// REC-html32) in a single O(n) Unicode scalar pass.
+    /// Replaces modern Unicode punctuation in text that a person reads with 7-bit ASCII.
     ///
-    /// Classic Mac OS browsers such as Internet Explorer 4.01 (Mac OS 8.1) and
-    /// Netscape Navigator 3–4 do NOT recognize HTML 4.0 named entities (`&ndash;`,
-    /// `&mdash;`, `&ldquo;`, `&rdquo;`, `&bull;`, `&hellip;`) or hexadecimal numeric
-    /// references (`&#x2F;`, `&#x27;`), rendering them literally as mangled fragments
-    /// (`&ndash`, `x2F;`, `x27;`). Emitting plain ASCII (`-`, `--`, `'`, `...`, `*`)
-    /// and universal HTML 2.0/3.2 entities (`&quot;`, `&nbsp;`, `&copy;`, `&reg;`,
-    /// `&times;`, `&middot;`, `&lt;`, `&gt;`) guarantees crisp rendering on every 68k
-    /// and PowerPC browser while remaining safe inside both HTML text and double-quoted
-    /// attributes.
-    public static func normalizeTypographyForClassicMac(_ text: String) -> String {
+    /// Classic Mac OS browsers such as Internet Explorer 4.01 (Mac OS 8.1) and Netscape Navigator 3–4 show
+    /// neither the characters nor the HTML 4.0 entities for them (`&ndash;`, `&ldquo;`, `&hellip;`). This changes
+    /// the text, so it is only for what is shown, never for an address or a value that goes back to the site.
+    static func plainTypography(_ text: String) -> String {
+        // Most text has nothing to replace.
+        guard text.utf8.contains(where: { $0 > 0x7F }) else { return text }
         var out = ""
         out.reserveCapacity(text.utf8.count)
         for scalar in text.unicodeScalars {
@@ -469,35 +464,25 @@ public enum HTMLRewriter {
             case 0x2018, 0x2019, 0x201A, 0x201B, 0x2032: // curly single quotes (‘ ’ ‚ ‛) & prime
                 out.append("'")
             case 0x201C, 0x201D, 0x201E, 0x201F, 0x2033: // curly double quotes (“ ” „ ‟) & double prime
-                out.append("&quot;")
+                out.append("\"")
             case 0x2026: // horizontal ellipsis (…)
                 out.append("...")
             case 0x2022, 0x2023, 0x25AA, 0x25CF: // bullets (• ‣ ▪ ●)
                 out.append("*")
-            case 0x00A0: // non-breaking space (ISO-8859-1 / HTML 2.0)
-                out.append("&nbsp;")
-            case 0x00A9: // copyright sign (ISO-8859-1 / HTML 3.2)
-                out.append("&copy;")
-            case 0x00AE: // registered sign (ISO-8859-1 / HTML 3.2)
-                out.append("&reg;")
-            case 0x00B7: // middle dot (ISO-8859-1 / HTML 3.2)
-                out.append("&middot;")
-            case 0x00D7: // multiplication sign (ISO-8859-1 / HTML 3.2)
-                out.append("&times;")
             case 0x2122: // trademark sign (™)
                 out.append("(TM)")
             case 0x20AC: // euro sign (€)
                 out.append("EUR")
             case 0x2190: // leftwards arrow (←)
-                out.append("&lt;-")
+                out.append("<-")
             case 0x2192: // rightwards arrow (→)
-                out.append("-&gt;")
+                out.append("->")
             case 0x2194: // left right arrow (↔)
-                out.append("&lt;-&gt;")
+                out.append("<->")
             case 0x2039: // single left-pointing angle quotation mark (‹)
-                out.append("&lt;")
+                out.append("<")
             case 0x203A: // single right-pointing angle quotation mark (›)
-                out.append("&gt;")
+                out.append(">")
             case 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x202F, 0x205F:
                 // Typographic spaces (en/em/thin/narrow NBSP) -> standard ASCII space.
                 out.append(" ")
@@ -509,6 +494,86 @@ public enum HTMLRewriter {
             }
         }
         return out
+    }
+
+    /// Encodes the non-ASCII characters of finished HTML: the named characters of HTML 3.2 (W3C REC-html32) for
+    /// the common signs, and numbers for the rest. The meaning stays the same, also in attributes.
+    private static func encodeForRetroBrowser(_ html: String) -> String {
+        var out = ""
+        out.reserveCapacity(html.utf8.count)
+        for scalar in html.unicodeScalars {
+            switch scalar.value {
+            case ...0x7F: out.unicodeScalars.append(scalar)
+            case 0x00A0: out.append("&nbsp;")
+            case 0x00A9: out.append("&copy;")
+            case 0x00AE: out.append("&reg;")
+            case 0x00B7: out.append("&middot;")
+            case 0x00D7: out.append("&times;")
+            default: out.append("&#\(scalar.value);")
+            }
+        }
+        return out
+    }
+
+    /// Attributes whose text a browser shows.
+    private static let visibleTextAttributes = ["alt", "title", "label", "summary", "standby"]
+
+    /// Makes the characters of a page fit for a browser that knows only Latin-1: plain punctuation in the text it
+    /// shows, and percent-encoded addresses. What a form sends back to the site stays as it is.
+    private static func prepareCharactersForRetro(in root: Element) throws {
+        for element in try root.getAllElements().array() {
+            for name in singleURLAttributes where element.hasAttr(name) {
+                let url = try element.attr(name)
+                let encoded = percentEncodeNonASCII(url)
+                if encoded != url { try element.attr(name, encoded) }
+            }
+            for name in visibleTextAttributes where element.hasAttr(name) {
+                let text = try element.attr(name)
+                let plain = plainTypography(text)
+                if plain != text { try element.attr(name, plain) }
+            }
+            let tag = element.tagName().lowercased()
+            // The user edits this text and sends it back.
+            if tag == "textarea" { continue }
+            if tag == "input", !element.hasAttr("name"), element.hasAttr("value") {
+                // The label of a button that sends nothing
+                try element.attr("value", plainTypography(try element.attr("value")))
+            }
+            if tag == "option", !element.hasAttr("value") {
+                // Without `value` the text is what the form sends (HTML 4.01 §17.6.1).
+                let text = try element.text()
+                if plainTypography(text) != text { try element.attr("value", text) }
+            }
+            for case let node as TextNode in element.getChildNodes() {
+                let text = node.getWholeText()
+                let plain = plainTypography(text)
+                if plain != text { node.text(plain) }
+            }
+        }
+    }
+
+    /// Percent-encodes the non-ASCII characters of an address as UTF-8 (RFC 3987 §3.1).
+    ///
+    /// An old browser would send them as Latin-1 bytes, or not at all. Left alone are the host, which would need
+    /// another encoding (RFC 3492), and the fragment, which has to match a name in the page.
+    static func percentEncodeNonASCII(_ url: String) -> String {
+        guard url.utf8.contains(where: { $0 > 0x7F }) else { return url }
+        let fragmentStart = url.firstIndex(of: "#") ?? url.endIndex
+        var pathStart = url.startIndex
+        if let slashes = url[..<fragmentStart].range(of: "//"),
+           slashes.lowerBound == url.startIndex || url[..<slashes.lowerBound].last == ":",
+           !url[..<slashes.lowerBound].contains(where: { "/?".contains($0) }) {
+            pathStart = url[slashes.upperBound..<fragmentStart].firstIndex { "/?".contains($0) } ?? fragmentStart
+        }
+        var out = String(url[..<pathStart])
+        for byte in url[pathStart..<fragmentStart].utf8 {
+            if byte > 0x7F {
+                out += "%" + (byte < 0x10 ? "0" : "") + String(byte, radix: 16, uppercase: true)
+            } else {
+                out.unicodeScalars.append(Unicode.Scalar(byte))
+            }
+        }
+        return out + url[fragmentStart...]
     }
 
     /// Returns `true` when `rawURL` uses an executable script pseudo-scheme (`javascript:`
@@ -690,11 +755,7 @@ public enum HTMLRewriter {
 
     /// A page with a clean `<head>`, followed by `content`, its body or frameset.
     private static func retroHTMLDocument(doctype: String, title: String, baseHref: String?, content: String) -> String {
-        // Escape HTML metacharacters FIRST, convert smart punctuation to named entities,
-        // then encode remaining non-ASCII scalars to `&#...;` for strict ISO-8859-1 compliance.
-        let escapedTitle = encodeNonASCIIAsNumericEntities(
-            normalizeTypographyForClassicMac(escapeHTML(title))
-        )
+        let escapedTitle = encodeForRetroBrowser(escapeHTML(plainTypography(title)))
         let baseTag: String
         if let baseHref, !baseHref.isEmpty {
             let safeBase = encodeNonASCIIAsNumericEntities(escapeHTML(baseHref))

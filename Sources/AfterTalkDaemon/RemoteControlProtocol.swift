@@ -186,6 +186,8 @@ public enum DaemonRequest: Codable, Equatable, Sendable {
     case getConfig
     case listServices(kind: String?)
     case startService(kind: String, config: [String: DaemonValue], serviceID: String?)
+    /// Starts a service of `daemon.json` with the settings stored there.
+    case startConfiguredService(serviceID: String)
     case stopService(serviceID: String, graceSeconds: Int?, message: String?)
     case restartService(serviceID: String)
     case serviceStatus(serviceID: String)
@@ -209,7 +211,7 @@ public enum DaemonRequest: Codable, Equatable, Sendable {
         case .hello, .getStatus, .getCapabilities, .getConfig, .listServices,
              .serviceStatus, .browseHostPath, .listAuthorizedAdmins, .ping:
             return false
-        case .startService, .stopService, .restartService, .serviceAction,
+        case .startService, .startConfiguredService, .stopService, .restartService, .serviceAction,
              .createAdminInvite, .revokeAuthorizedAdmin, .updateRemoteManagementConfig:
             return true
         }

@@ -2,7 +2,9 @@
 // Window-hosted WebGL2 + WebAssembly driver for `AfterTalkGUI.wasm` connected to
 // the shared in-browser L2EthernetSwitch via `aftertalk_eth_tx` / `aftertalk_eth_rx`.
 
+import { createYoreFSImports } from './yorefs.mjs';
 import { createWasiShim } from './wasi-shim.js';
+import { createKeyboardForwarder } from './keyboard.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
 import { FileSystemAccessBridge, createVirtualDirectoryHandle } from './fs-access-bridge.mjs';
 import { WebAudioANABridge } from './webaudio-ana.mjs';
@@ -14,27 +16,6 @@ const WASI_USER_DEFAULTS_PLIST_PATH = '/home/aftertalk/.config/aftertalk/user_de
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-// Exact Dear ImGui v1.93.1 ImGuiKey enum values (`imgui.h`)
-const KEY_MAP = {
-  Tab: 512, ArrowLeft: 513, ArrowRight: 514, ArrowUp: 515, ArrowDown: 516,
-  PageUp: 517, PageDown: 518, Home: 519, End: 520, Insert: 521, Delete: 522,
-  Backspace: 523, Space: 524, Enter: 525, Escape: 526,
-  ControlLeft: 527, ShiftLeft: 528, AltLeft: 529, MetaLeft: 530,
-  ControlRight: 531, ShiftRight: 532, AltRight: 533, MetaRight: 534,
-  ContextMenu: 535,
-  Digit0: 536, Digit1: 537, Digit2: 538, Digit3: 539, Digit4: 540,
-  Digit5: 541, Digit6: 542, Digit7: 543, Digit8: 544, Digit9: 545,
-  KeyA: 546, KeyB: 547, KeyC: 548, KeyD: 549, KeyE: 550, KeyF: 551, KeyG: 552,
-  KeyH: 553, KeyI: 554, KeyJ: 555, KeyK: 556, KeyL: 557, KeyM: 558, KeyN: 559,
-  KeyO: 560, KeyP: 561, KeyQ: 562, KeyR: 563, KeyS: 564, KeyT: 565, KeyU: 566,
-  KeyV: 567, KeyW: 568, KeyX: 569, KeyY: 570, KeyZ: 571,
-  F1: 572, F2: 573, F3: 574, F4: 575, F5: 576, F6: 577,
-  F7: 578, F8: 579, F9: 580, F10: 581, F11: 582, F12: 583,
-  Quote: 596, Comma: 597, Minus: 598, Period: 599, Slash: 600,
-  Semicolon: 601, Equal: 602, BracketLeft: 603, Backslash: 604,
-  BracketRight: 605, Backquote: 606, NumpadEnter: 627,
-};
 
 const CURSOR_CSS = [
   'default', 'text', 'move', 'ns-resize', 'ew-resize',
@@ -699,58 +680,6 @@ function createPrintImports({ onPrintJobReceived, onPrintJobOpen, getMemory, rea
   };
 }
 
-function createYoreFSImports({ onYoreFSMount, onYoreFSUnmount, onYoreFSReveal, getExports, readUTF8, withWasmBytes }) {
-  return {
-    aftertalk_yorefs_mount(reqId, jsonPtr, jsonLen) {
-      const id = reqId >>> 0;
-      const jsonStr = readUTF8(jsonPtr, jsonLen);
-      let req = {};
-      try {
-        req = jsonStr ? JSON.parse(jsonStr) : {};
-      } catch {
-        req = {};
-      }
-      if (!onYoreFSMount) {
-        queueMicrotask(() => {
-          const msgBytes = encoder.encode('Volumes cannot be mounted here.');
-          withWasmBytes(msgBytes, (mPtr, mLen) => {
-            getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
-          });
-        });
-        return;
-      }
-      queueMicrotask(() => {
-        Promise.resolve()
-          .then(() => onYoreFSMount(id, req))
-          .catch((err) => {
-            const msgBytes = encoder.encode(String(err?.message || err));
-            withWasmBytes(msgBytes, (mPtr, mLen) => {
-              getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
-            });
-          });
-      });
-    },
-    aftertalk_yorefs_unmount(pathPtr, pathLen) {
-      const mountPath = readUTF8(pathPtr, pathLen);
-      if (!mountPath || !onYoreFSUnmount) return;
-      queueMicrotask(() => {
-        Promise.resolve(onYoreFSUnmount(mountPath)).catch((err) => {
-          console.warn('[AfterTalk YoreFS] Unmount error:', err);
-        });
-      });
-    },
-    aftertalk_yorefs_reveal(pathPtr, pathLen) {
-      const mountPath = readUTF8(pathPtr, pathLen);
-      if (!mountPath || !onYoreFSReveal) return;
-      queueMicrotask(() => {
-        Promise.resolve(onYoreFSReveal(mountPath)).catch((err) => {
-          console.warn('[AfterTalk YoreFS] Reveal error:', err);
-        });
-      });
-    },
-  };
-}
-
 function createVfsXattrImports({ wasi, getMemory, readUTF8 }) {
   return {
     aftertalk_vfs_getxattr(pathPtr, pathLen, namePtr, nameLen, outPtr, outCap) {
@@ -811,31 +740,45 @@ function createVfsXattrImports({ wasi, getMemory, readUTF8 }) {
   };
 }
 
+/** How long a tool may take: 30 seconds, and more when it sends a file, for servers on a LocalTalk cable (about 16 KB a second). */
+function mcpTimeout(args) {
+  const size = Object.values(args ?? {}).reduce((sum, v) => sum + (typeof v === 'string' ? v.length : 0), 0);
+  return 30_000 + size / 16;
+}
+
 function createWebSerialImports({ webSerial, getMemory, getExports, withWasmBytes }) {
+  const openSerial = (baudRate, hardwareFlowControl, again) => {
+    if (!webSerial || !webSerial.isSupported()) return 0;
+    const sendResult = (ok, text) => {
+      const exp = getExports();
+      if (typeof exp?.aftertalk_serial_open_result !== 'function') return;
+      const msgBytes = encoder.encode(String(text || ''));
+      withWasmBytes(msgBytes, (ptr, len) => {
+        exp.aftertalk_serial_open_result(ok ? 1 : 0, ptr, len);
+      });
+    };
+    // Invoke `openArap` immediately so `navigator.serial.requestPort()` executes
+    // within Chromium's transient user-gesture activation from the Start click.
+    Promise.resolve()
+      .then(() => webSerial.openArap({
+        baudRate: baudRate > 0 ? baudRate : 57600,
+        hardwareFlowControl: hardwareFlowControl !== 0,
+        again,
+      }))
+      .then((opened) => sendResult(true, opened?.label || `WebSerial (${baudRate} bps)`))
+      .catch((err) => sendResult(false, err?.message || 'WebSerial port selection cancelled.'));
+    return 1;
+  };
+
   return {
     aftertalk_serial_is_supported() {
       return (webSerial ? webSerial.isSupported() : isWebSerialSupported()) ? 1 : 0;
     },
     aftertalk_serial_open(baudRate, hardwareFlowControl) {
-      if (!webSerial || !webSerial.isSupported()) return 0;
-      const sendResult = (ok, text) => {
-        const exp = getExports();
-        if (typeof exp?.aftertalk_serial_open_result !== 'function') return;
-        const msgBytes = encoder.encode(String(text || ''));
-        withWasmBytes(msgBytes, (ptr, len) => {
-          exp.aftertalk_serial_open_result(ok ? 1 : 0, ptr, len);
-        });
-      };
-      // Invoke `openArap` immediately so `navigator.serial.requestPort()` executes
-      // within Chromium's transient user-gesture activation from the Start click.
-      Promise.resolve()
-        .then(() => webSerial.openArap({
-          baudRate: baudRate > 0 ? baudRate : 57600,
-          hardwareFlowControl: hardwareFlowControl !== 0,
-        }))
-        .then((opened) => sendResult(true, opened?.label || `WebSerial (${baudRate} bps)`))
-        .catch((err) => sendResult(false, err?.message || 'WebSerial port selection cancelled.'));
-      return 1;
+      return openSerial(baudRate, hardwareFlowControl, false);
+    },
+    aftertalk_serial_reopen(baudRate, hardwareFlowControl) {
+      return openSerial(baudRate, hardwareFlowControl, true);
     },
     aftertalk_serial_tx(dataPtr, dataLen) {
       if (!dataPtr || dataLen <= 0 || !webSerial) return;
@@ -847,7 +790,7 @@ function createWebSerialImports({ webSerial, getMemory, getExports, withWasmByte
     aftertalk_serial_close() {
       if (!webSerial) return;
       queueMicrotask(() => {
-        webSerial.closeArap('Closed by AfterTalk').catch(() => {});
+        webSerial.closeArap('Closed by AfterTalk', { quietly: true }).catch(() => {});
       });
     },
     aftertalk_tashtalk_open(baudRate) {
@@ -877,7 +820,7 @@ function createWebSerialImports({ webSerial, getMemory, getExports, withWasmByte
   };
 }
 
-function createRemoteAdminImports({ onAdminConnectLAN, onAdminConnectP2P, onAdminBrowsePath, onAdminDisconnect, readUTF8 }) {
+function createRemoteAdminImports({ onAdminConnectLAN, onAdminConnectP2P, onAdminBrowsePath, onAdminServiceAction, onAdminDisconnect, readUTF8 }) {
   return {
     aftertalk_admin_connect_lan(urlPtr, urlLen, fpPtr, fpLen, keyPtr, keyLen) {
       if (typeof onAdminConnectLAN === 'function') {
@@ -900,6 +843,14 @@ function createRemoteAdminImports({ onAdminConnectLAN, onAdminConnectP2P, onAdmi
       if (typeof onAdminBrowsePath === 'function') {
         const pathStr = readUTF8(pathPtr, pathLen);
         return onAdminBrowsePath(pathStr) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_service_action(idPtr, idLen, actionPtr, actionLen) {
+      if (typeof onAdminServiceAction === 'function') {
+        const serviceID = readUTF8(idPtr, idLen);
+        const action = readUTF8(actionPtr, actionLen);
+        return onAdminServiceAction({ serviceID, action }) ? 1 : 0;
       }
       return 0;
     },
@@ -935,6 +886,7 @@ export async function startAfterTalkHost({
   onAdminConnectLAN,
   onAdminConnectP2P,
   onAdminBrowsePath,
+  onAdminServiceAction,
   onAdminDisconnect,
   onYoreFSMount,
   onYoreFSUnmount,
@@ -1041,6 +993,7 @@ export async function startAfterTalkHost({
     onAdminConnectLAN,
     onAdminConnectP2P,
     onAdminBrowsePath,
+    onAdminServiceAction,
     onAdminDisconnect,
     onWakeRenderer: () => wakeRendererFn?.(),
     getMemory: () => memory,
@@ -1334,32 +1287,12 @@ export async function startAfterTalkHost({
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
   };
 
-  window.addEventListener('keydown', async (e) => {
-    if (!isFocused() || isDomTextInputFocused(e)) return;
-    updateModifiers(e);
-    if ((e.metaKey || e.ctrlKey) && e.code === 'KeyV' && navigator.clipboard?.readText) {
-      try {
-        const clip = await navigator.clipboard.readText();
-        const bytes = encoder.encode(clip);
-        withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_set_clipboard_cache(ptr, len));
-      } catch {}
-    }
-    const imguiKey = KEY_MAP[e.code];
-    if (imguiKey) exports.wasi_gui_key(imguiKey, 1);
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key && e.key.length === 1) {
-      const bytes = encoder.encode(e.key);
-      withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_text(ptr, len));
-    }
-    if (['Tab', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
-      e.preventDefault();
-    }
+  const keyboard = createKeyboardForwarder(exports, withWasmBytes);
+  window.addEventListener('keydown', (e) => {
+    if (isFocused() && !isDomTextInputFocused(e)) keyboard.keydown(e);
   });
-
   window.addEventListener('keyup', (e) => {
-    if (!isFocused() || isDomTextInputFocused(e)) return;
-    updateModifiers(e);
-    const imguiKey = KEY_MAP[e.code];
-    if (imguiKey) exports.wasi_gui_key(imguiKey, 0);
+    if (isFocused() && !isDomTextInputFocused(e)) keyboard.keyup(e);
   });
 
   // Render loop
@@ -1606,7 +1539,7 @@ export async function startAfterTalkHost({
         );
       });
     },
-    callMCPTool(name, args = {}, { clientName = 'WebMCP', timeoutMs = 30000 } = {}) {
+    callMCPTool(name, args = {}, { clientName = 'WebMCP', timeoutMs = mcpTimeout(args) } = {}) {
       if (typeof exports.aftertalk_mcp_call_start !== 'function'
           || typeof exports.aftertalk_mcp_call_poll !== 'function') {
         return Promise.resolve({

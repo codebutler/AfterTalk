@@ -408,7 +408,8 @@ public enum P2PAdminSignalingClient {
             throw DaemonError.operationFailed("Could not connect to any Nostr relay (\(effectiveRelays.joined(separator: ", "))).")
         }
         let keyCardTopic = TrysteroTopics.keyCardTag(for: daemonPeerIDHex)
-        await pool.subscribe(topicTag: topic, since: Int64(Date().timeIntervalSince1970) - 5)
+        // The daemon's clock may be behind this one. The offer hash sorts out answers to earlier attempts.
+        await pool.subscribe(topicTag: topic, since: Int64(Date().timeIntervalSince1970) - 300)
         await pool.subscribe(topicTag: keyCardTopic, since: nil)
 
         let rtc = WebRTCDataChannelTransport(

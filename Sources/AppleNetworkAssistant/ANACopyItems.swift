@@ -1035,8 +1035,8 @@ public enum ANACopyWireCodec {
         let clientIndex = ANAWireCodec.readBE16(payload, at: 0x04)
         let maxPkt = ANAWireCodec.readBE16(payload, at: 0x10)
         let targetCount = max(1, ANAWireCodec.readBE16(payload, at: 0x14))
-        let logicalBytes = UInt64(max(0, readBEDouble(payload, at: 0x16)))
-        let physicalBytes = UInt64(max(0, readBEDouble(payload, at: 0x1E)))
+        let logicalBytes = try readByteCount(payload, at: 0x16)
+        let physicalBytes = try readByteCount(payload, at: 0x1E)
         let itemCount = ANAWireCodec.readBE32(payload, at: 0x26)
         let forkCount = ANAWireCodec.readBE32(payload, at: 0x2A)
         let allocBlock = ANAWireCodec.readBE32(payload, at: 0x32)
@@ -1289,6 +1289,16 @@ public enum ANACopyWireCodec {
         let bits = value.bitPattern
         ANAWireCodec.writeBE32(&data, at: offset, UInt32((bits >> 32) & 0xFFFF_FFFF))
         ANAWireCodec.writeBE32(&data, at: offset + 4, UInt32(bits & 0xFFFF_FFFF))
+    }
+
+    /// Reads a size that the protocol sends as a floating-point number. A negative one counts as 0.
+    private static func readByteCount(_ data: Data, at offset: Int) throws -> UInt64 {
+        let value = readBEDouble(data, at: offset)
+        if value < 0 { return 0 }
+        guard let count = UInt64(exactly: value.rounded(.towardZero)) else {
+            throw ANAWireError.invalidField("Impossible file size \(value)")
+        }
+        return count
     }
 
     private static func readBEDouble(_ data: Data, at offset: Int) -> Double {
@@ -1732,6 +1742,29 @@ extension ANASession {
         }
     }
 
+    /// The pauses after "wait" (`0x11`) answers of a Mac that is busy with its disk.
+    ///
+    /// Such a Mac is there and works on the copy, so its answers don't count as failed tries. A floppy, a disk
+    /// that has to spin up or a network volume can take many seconds.
+    private struct ReceiverPatience {
+        let limit: Duration
+        private var firstWait: ContinuousClock.Instant?
+        private var nextPause = Duration.milliseconds(50)
+
+        init(limit: Duration) { self.limit = limit }
+
+        /// Sleeps before the next probe, longer each time up to half a second. Returns `false` once the limit
+        /// has passed since the first "wait".
+        mutating func pause() async throws -> Bool {
+            let start = firstWait ?? .now
+            firstWait = start
+            guard ContinuousClock.now - start < limit else { return false }
+            try await Task.sleep(for: nextPause)
+            nextPause = min(nextPause * 2, .milliseconds(500))
+            return true
+        }
+    }
+
     /// Wait for the receiver's `0x02 sub=0x3E` Init Status reply, re-probing with `0x2A` (carrying
     /// the `0x28` init payload per `ARD Agent` `FUN_00036388` & `FUN_0003e910`) if the receiver
     /// replies `0x11` (Wait) while checking disk space / creating its temp directory, or on packet loss.
@@ -1740,7 +1773,9 @@ extension ANASession {
         startPayload: Data
     ) async throws -> ANAFileTransferAck {
         let maxProbes = 20
-        for attempt in 0..<maxProbes {
+        var attempt = 0
+        var patience = ReceiverPatience(limit: copyWaitLimit)
+        while attempt < maxProbes {
             let waitDuration: Duration = (attempt < 4) ? .milliseconds(250) : .milliseconds(500)
             if let ack = await nextMatchingAck(
                 sessionID: sessionID,
@@ -1751,10 +1786,17 @@ extension ANASession {
                 switch ack.status {
                 case .ack, .error:
                     return ack
-                case .wait, .nack, .throttle, .resync:
-                    // Receiver is still running `FUN_00039cac` (disk space / temp dir prep); sleep briefly & probe.
+                case .wait, .throttle:
+                    // Receiver is still running `FUN_00039cac` (disk space / temp dir prep).
+                    guard try await patience.pause() else {
+                        throw ANAClientError.timeout("the Mac to get ready for the copy (session \(sessionID))")
+                    }
+                case .nack, .resync:
                     try await Task.sleep(for: .milliseconds(100))
+                    attempt += 1
                 }
+            } else {
+                attempt += 1
             }
             // Send `0x2A` Init Probe carrying the same 574 B init block (`Handler_0x2a` `windowID == 0`).
             try await transport.send(ANADatagram(handlerID: ANAOpcodes.fileTransferStatus, payload: startPayload))
@@ -1849,7 +1891,9 @@ extension ANASession {
 
         var retransmitted = 0
         let maxRounds = 24
-        for round in 0..<maxRounds {
+        var round = 0
+        var patience = ReceiverPatience(limit: copyWaitLimit)
+        while round < maxRounds {
             let waitDur: Duration = (round < 4) ? .milliseconds(250) : .milliseconds(450)
             if let ack = await nextMatchingAck(
                 sessionID: sessionID,
@@ -1860,11 +1904,18 @@ extension ANASession {
                 switch ack.status {
                 case .ack:
                     return retransmitted
-                case .wait, .throttle, .resync:
-                    // Receiver is flushing 64 KB buffer to disk (`PBWriteAsync`); wait briefly & re-probe.
+                case .wait, .throttle:
+                    // Receiver is flushing 64 KB buffer to disk (`PBWriteAsync`).
+                    guard try await patience.pause() else {
+                        throw ANAClientError.timeout("the Mac to write window \(windowID) to its disk")
+                    }
+                    try await transport.send(ANADatagram(handlerID: ANAOpcodes.fileTransferStatus, payload: probePayload))
+                case .resync:
+                    round += 1
                     try await Task.sleep(for: .milliseconds(50))
                     try await transport.send(ANADatagram(handlerID: ANAOpcodes.fileTransferStatus, payload: probePayload))
                 case .nack:
+                    round += 1
                     // Selectively retransmit ONLY packet indices whose bit is set in `missingBitmask`
                     // (`1 << idx`; verified in `ARD Agent` `FUN_000363f8` & `FUN_00017d9c`).
                     let mask = ack.missingBitmask
@@ -1891,6 +1942,7 @@ extension ANASession {
                 }
             } else {
                 // No `0x02` arrived within window timeout — re-probe via `0x2A` (`FUN_00036660`).
+                round += 1
                 try await transport.send(ANADatagram(handlerID: ANAOpcodes.fileTransferStatus, payload: probePayload))
             }
         }

@@ -185,14 +185,12 @@ public struct AppleScriptTermResolver: Sendable {
         enumeratorNamesByCode[code]
     }
 
-    /// Resolve a parameter label on `verb` into its 4CC `AEKeyword` (e.g. `"saving"` -> `'savo'`).
+    /// Resolve a parameter label on `verb` into its 4CC `AEKeyword` (e.g. `"saving"` -> `'savo'`), or `nil` if
+    /// the command has no such parameter. An application ignores a parameter it doesn't know, and would then
+    /// run the command on more than the script asked for.
     public func resolveParameterKeyword(label: String, on verb: ResolvedVerb) -> AEFourCC? {
         let norm = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let param = verb.parametersByLabel[norm] {
-            return param.keyword
-        }
-        // Common Standard/Core/Finder prepositions fallback (`AERegistry.h`)
-        return Self.builtinPrepositions[norm]
+        return verb.parametersByLabel[norm]?.keyword
     }
 
     // MARK: - Object Specifier ('obj ') & Whose ('test') Builders
@@ -333,7 +331,14 @@ public struct AppleScriptTermResolver: Sendable {
         // Required Suite ('aevt')
         "run": ResolvedVerb(name: "run", eventClass: AEConstants.classRequired, eventID: AEConstants.eventOpenApplication),
         "launch": ResolvedVerb(name: "launch", eventClass: AEConstants.classRequired, eventID: AEConstants.eventOpenApplication),
-        "open": ResolvedVerb(name: "open", eventClass: AEConstants.classRequired, eventID: AEConstants.eventOpenDocuments),
+        "open": ResolvedVerb(
+            name: "open",
+            eventClass: AEConstants.classRequired,
+            eventID: AEConstants.eventOpenDocuments,
+            parametersByLabel: [
+                "using": AETEParameter(name: "using", keyword: "usin", type: AEConstants.typeObjectSpecifier),
+            ]
+        ),
         "print": ResolvedVerb(name: "print", eventClass: AEConstants.classRequired, eventID: AEConstants.eventPrintDocuments),
         "quit": ResolvedVerb(
             name: "quit",
@@ -370,6 +375,7 @@ public struct AppleScriptTermResolver: Sendable {
             eventID: "clos",
             parametersByLabel: [
                 "saving": AETEParameter(name: "saving", keyword: "savo", type: "savo", flags: 0xA000),
+                "saving in": AETEParameter(name: "saving in", keyword: "kfil", type: AEConstants.typeAlias),
             ]
         ),
         "save": ResolvedVerb(
@@ -378,6 +384,7 @@ public struct AppleScriptTermResolver: Sendable {
             eventID: "save",
             parametersByLabel: [
                 "in": AETEParameter(name: "in", keyword: "kfil", type: AEConstants.typeAlias),
+                "as": AETEParameter(name: "as", keyword: "fltp", type: AEConstants.typeType),
             ]
         ),
         "make": ResolvedVerb(
@@ -537,18 +544,5 @@ public struct AppleScriptTermResolver: Sendable {
         "yes ": "yes",
         "no  ": "no",
         "ask ": "ask",
-    ]
-
-    private static let builtinPrepositions: [String: AEFourCC] = [
-        "saving": "savo",
-        "to": "insh",
-        "at": "insh",
-        "in": "kfil",
-        "with properties": "prdt",
-        "replacing": "alrp",
-        "each": "kocl",
-        "as": "rtyp",
-        "from": "from",
-        "using": "usin",
     ]
 }

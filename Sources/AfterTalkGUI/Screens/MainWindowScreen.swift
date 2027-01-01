@@ -23,7 +23,9 @@ struct MainWindowScreen: Screen {
     let state: AppState
 
     @UIBuilder var body: Void {
-        let isCompact = state.isMainWindowCompact
+        // Toolbar, map and Chooser control this computer, so a remote host gets its own view.
+        let remoteSession = state.remoteHost.sessionMode.remoteSession
+        let isCompact = state.isMainWindowCompact && remoteSession == nil
         let serviceStates = state.allToolbarServiceStates
         let visibleServices = ToolbarServiceButton.visibleServices(
             pinned: state.pinnedToolbarServices,
@@ -51,7 +53,7 @@ struct MainWindowScreen: Screen {
             positionCondition: .firstUseEver,
             minSize: isCompact ? nil : ImVec2(minExpandedW, 404),
             maxSize: isCompact ? nil : ImVec2(1400, 960),
-            onZoom: { [self] in
+            onZoom: remoteSession != nil ? nil : { [self] in
                 state.toggleMainWindowCompactMode()
             }
         ) { [self] in
@@ -82,9 +84,7 @@ struct MainWindowScreen: Screen {
             let contentOrigin = UI.cursorPos
             var offsetY: Float = 0
 
-            // When attached to a remote daemon, place the Platinum Remote Host banner ABOVE the toolbar
-            // directly beneath the window titlebar so it scopes the entire toolbar + content below.
-            if case .remote(let remoteSession) = state.remoteHost.sessionMode {
+            if let remoteSession {
                 let barW = max(200, UI.contentRegionAvail.x)
                 let showSwitchHost = !PlatformBridge.isBrowserHosted || !state.remoteHost.savedHosts.isEmpty
                 let bannerH = RemoteHostHeaderBar.bannerHeight(
@@ -100,33 +100,38 @@ struct MainWindowScreen: Screen {
                     } : nil,
                     onDisconnect: { [self] in
                         state.remoteHost.disconnect()
+                    },
+                    onReconnect: { [self] in
+                        state.remoteHost.reconnect()
                     }
                 )
                 offsetY += bannerH
-            }
-
-            // Always-visible unified 48x42 icon-only Platinum top toolbar strip
-            SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + offsetY))
-            MainToolbarStrip(
-                appState: state,
-                isCompact: isCompact,
-                visibleServices: visibleServices,
-                serviceStates: serviceStates
-            )
-            offsetY += MainToolbarStrip.stripHeight
-
-            if !isCompact {
-                // Edge-to-edge frameless body directly beneath the unified top toolbar
                 SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + offsetY))
-                switch state.mainWindowViewMode {
-                case .map:
-                    NetworkMapView(state: state)
-                case .chooser:
-                    ChooserBodyView(state: state)
+                RemoteServicesView(host: state.remoteHost, session: remoteSession)
+            } else {
+                // Always-visible unified 48x42 icon-only Platinum top toolbar strip
+                SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + offsetY))
+                MainToolbarStrip(
+                    appState: state,
+                    isCompact: isCompact,
+                    visibleServices: visibleServices,
+                    serviceStates: serviceStates
+                )
+                offsetY += MainToolbarStrip.stripHeight
+
+                if !isCompact {
+                    // Edge-to-edge frameless body directly beneath the unified top toolbar
+                    SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + offsetY))
+                    switch state.mainWindowViewMode {
+                    case .map:
+                        NetworkMapView(state: state)
+                    case .chooser:
+                        ChooserBodyView(state: state)
+                    }
+                    // The Chooser and the Network Map both ask for passwords and notes with these.
+                    ANAActionModals(appState: state)
+                    TimbuktuActionModals(appState: state)
                 }
-                // The Chooser and the Network Map both ask for passwords and notes with these.
-                ANAActionModals(appState: state)
-                TimbuktuActionModals(appState: state)
             }
         }
         .edgeToEdge()
