@@ -51,9 +51,9 @@ struct RoomProtocolTests {
         let a = try await ada.join("Ada"), b = try await ben.join("Ben")
         let sent = try await ada.post("Hello \u{201C}Ben\u{201D}", 1, a.session)
         let news = try await room.roomAnswer(ben.poll(b.session, after: b.last))
-        // Ben came, and then Ada's message. Curly quotes are one byte each in MacRoman.
+        // Ben's own coming is before `last`. The room's clock stands at 1970, an hour ahead of UTC. Curly quotes are one byte each in MacRoman.
         let hello = RoomEvent(
-            number: try #require(sent.event), time: news.data.readUInt32(at: news.data.count - 37), kind: .message,
+            number: try #require(sent.event), time: 2_082_844_800 + 3_600, kind: .message,
             isMine: false, from: 1, nickname: "Ada", text: "Hello \u{201C}Ben\u{201D}"
         )
         #expect(news.data[9] == 1 && news.data.suffix(hello.encoded.count) == hello.encoded)
