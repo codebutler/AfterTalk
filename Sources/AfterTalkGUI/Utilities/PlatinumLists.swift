@@ -182,6 +182,11 @@ struct PlainList: Screen {
         with { $0.rowContextMenu(content) }
     }
 
+    /// Rows of their own height, whose content starts at the top of the row.
+    func rowHeight(_ height: @escaping (Int) -> Float) -> PlainList {
+        with { $0.rowHeight(height).centersRows(false) }
+    }
+
     /// Rows that are a line between two groups.
     func rowIsDivider(_ isDivider: @escaping (Int) -> Bool) -> PlainList {
         with { $0.rowIsDivider(isDivider) }

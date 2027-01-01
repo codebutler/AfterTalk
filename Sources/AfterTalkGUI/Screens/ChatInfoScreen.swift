@@ -89,7 +89,7 @@ struct ChatInfoScreen: Screen {
         }
         guard let computer = info.computer else { return nil }
         let name = EmojiPictures.readable(computer.name)
-        let check = "To be sure that this is \(name), compare the ID with the one that Get Info shows there for \"This computer\"."
+        let check = "To be sure that this is \(name), compare the ID with the one that Get Info shows there for the first computer in the list."
         return ids.peerID == nil ? check + " Only trusted peers see each other's Peer ID." : check
     }
 

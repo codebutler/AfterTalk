@@ -19,12 +19,14 @@ extension ScreenshotCapture {
         func id(_ seed: Int) -> String { ChatRoomService.demoID(seed).p2pHexString }
         chat.peerID = { $0 == ChatRoomService.demoID(1) ? id(21) : nil }
         chat.ownIDs = { .init(peerID: id(20), lobbyID: id(0)) }
-        let rooms = [("Test Room", 21), ("Mac Room", 42)].map { name, node in
+        // The room of this computer comes from the demo of the chat service.
+        let rooms = [("Mac Room", 42), ("Print Shop", 21)].map { name, node in
             DiscoveredServer(
                 object: name, type: GlobalTalkChat.nbpType, zone: "*",
                 network: 65280, node: UInt8(node), socket: 130, interface: "en0"
             )
         }
+        appState.p2pService.lobbyPeople = 6
 
         for (name, mode) in [("light", AppearanceMode.light), ("dark", .dark)] {
             let folder = outputDir.appendingPathComponent(name, isDirectory: true)
@@ -70,10 +72,6 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("chat-message.png", in: folder, focusedOnly: true)
 
-            chat.openDemoWindow(asksNickname: true)
-            await waitFrames(350)
-            await snap("chat-nickname.png", in: folder)
-            NativeWindowManager.shared.dismissAllModals()
             chat.windows = []
             await waitFrames(150)
 
@@ -98,7 +96,7 @@ extension ScreenshotCapture {
             appState.setMainWindowCompact(false, persist: false)
             appState.setMainWindowViewMode(.chooser, persist: false)
             appState.selectChooserService(.chat)
-            appState.discovery.nbp.seedDemo(entries: rooms, statuses: [])
+            appState.discovery.nbp.seedDemo(entries: rooms, statuses: [], roomPeople: [3])
             appState.selectedChatRoomID = rooms[0].id
             appState.showMainWindow = true
             SetWindowFocus.now(AfterTalkWindowID.main)

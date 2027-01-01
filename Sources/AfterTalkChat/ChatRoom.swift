@@ -28,7 +28,7 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
     public let date: Date
     public let event: Event
     public let user: UInt32
-    public let nickname: String
+    public internal(set) var nickname: String
     public let text: String
     public let styles: ChatStyles
     /// Whether the room got the line from elsewhere (``ChatRoom/relay(_:)``), and not from someone in it.

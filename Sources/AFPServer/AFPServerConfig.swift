@@ -289,11 +289,11 @@ public struct AFPServerConfig: Sendable {
         volumeAccess: [UInt16: AFPVolumeAccess] = [:],
         volumeStateDirectory: URL? = nil
     ) -> AFPServerConfig {
-        let trimmedName = trimWhitespace(serverName)
+        let trimmedName = serverName.trimmingWhitespace()
         let effectiveName = trimmedName.isEmpty ? Defaults.serverName : trimmedName
-        let trimmedHost = trimWhitespace(tcpHost)
+        let trimmedHost = tcpHost.trimmingWhitespace()
         let effectiveHost = trimmedHost.isEmpty ? Defaults.tcpHost : trimmedHost
-        let trimmedInterface = trimWhitespace(interface)
+        let trimmedInterface = interface.trimmingWhitespace()
         let effectiveInterface = enableAppleTalk ? trimmedInterface : ""
 
         // Phase 1 LocalTalk transports (LToUDP, TashTalk) use network 0 unless a router seeds them.
@@ -320,7 +320,7 @@ public struct AFPServerConfig: Sendable {
             enableBonjour: enableBonjour,
             enableSLP: enableSLP,
             slpPort: slpPort,
-            machineType: trimWhitespace(machineType).isEmpty ? Defaults.machineType : machineType,
+            machineType: machineType.trimmingWhitespace().isEmpty ? Defaults.machineType : machineType,
             supportedVersions: supportedVersions.isEmpty ? Defaults.supportedVersions : supportedVersions,
             supportedUAMs: effectiveUAMs,
             transportUAMPolicy: transportUAMPolicy,
@@ -349,27 +349,18 @@ public struct AFPServerConfig: Sendable {
     ) -> [AFPServerUser] {
         var result: [AFPServerUser] = []
         if let raw = username {
-            let trimmed = trimWhitespace(raw)
+            let trimmed = raw.trimmingWhitespace()
             if !trimmed.isEmpty {
                 result.append(AFPServerUser(username: trimmed, password: password, canChangePassword: canChangePassword))
             }
         }
         for pair in additional {
-            let trimmed = trimWhitespace(pair.username)
+            let trimmed = pair.username.trimmingWhitespace()
             if !trimmed.isEmpty && !result.contains(where: { MacRomanFastRelString.equal($0.username, trimmed) }) {
                 result.append(AFPServerUser(username: trimmed, password: pair.password, canChangePassword: canChangePassword))
             }
         }
         return result
-    }
-
-    private static func trimWhitespace(_ value: String) -> String {
-        let trimmedScalars = value.unicodeScalars
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-        return String(String.UnicodeScalarView(trimmedScalars))
     }
 
     /// The UAMs the server answers to and advertises on local LAN / TCP sessions:

@@ -48,16 +48,12 @@ struct PrinterMessages {
             let message = rest[start.upperBound..<end.lowerBound]
             rest = rest[end.upperBound...]
             guard let colon = message.firstIndex(of: ":") else { continue }
-            let text = Self.trimmed(message[message.index(after: colon)...])
-            switch Self.trimmed(message[..<colon]).lowercased() {
+            let text = message[message.index(after: colon)...].trimmingWhitespace()
+            switch message[..<colon].trimmingWhitespace().lowercased() {
             case "error": error = error ?? text
             case "printererror": conditions.append(text)
             default: break
             }
         }
-    }
-
-    private static func trimmed(_ text: Substring) -> String {
-        String(text.drop(while: \.isWhitespace).reversed().drop(while: \.isWhitespace).reversed())
     }
 }

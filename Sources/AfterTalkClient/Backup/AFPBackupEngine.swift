@@ -218,7 +218,7 @@ public enum AFPBackupEngine {
         now: Date = Date(),
         progress: (@Sendable (AFPBackupProgress) -> Void)? = nil
     ) async throws -> AFPBackupSnapshotManifest {
-        let destPath = config.destinationPath.afpTrimmedASCII()
+        let destPath = config.destinationPath.trimmingASCIIWhitespace()
         guard !destPath.isEmpty else {
             throw AFPBackupError.invalidConfiguration("Destination path cannot be empty.")
         }
@@ -226,8 +226,8 @@ public enum AFPBackupEngine {
         // 1. Resolve & open target AFP volume.
         let serverName = await session.serverName
         let resolvedVolumeName: String
-        if !config.volumeName.afpTrimmedASCII().isEmpty {
-            resolvedVolumeName = config.volumeName.afpTrimmedASCII()
+        if !config.volumeName.trimmingASCIIWhitespace().isEmpty {
+            resolvedVolumeName = config.volumeName.trimmingASCIIWhitespace()
             try await session.openVolume(resolvedVolumeName, password: volumePassword)
         } else {
             let volumes = try await session.listVolumes()
@@ -254,7 +254,16 @@ public enum AFPBackupEngine {
             jobID: config.id,
             address: config.source
         )
+        let heldBackups = config.lastUsedDestination == config.destinationPath
         let reusableSnapshots: [AFPBackupSnapshotManifest] = try await AFPBackupDiskIO.run {
+            // Creating the folder again would put a full copy on the system disk while the backup disk is not
+            // connected. A mount point is an empty folder then.
+            if heldBackups, (try? FileManager.default.contentsOfDirectory(atPath: destPath))?.isEmpty ?? true {
+                throw AFPBackupError.destinationUnavailable(
+                    "The folder '\(destPath)', which had the earlier backups, is missing or empty. "
+                        + "Connect its disk, or choose another folder."
+                )
+            }
             if !dryRun {
                 try FileManager.default.createDirectory(
                     atPath: destPath,
@@ -505,7 +514,7 @@ public enum AFPBackupEngine {
     // MARK: - Path & Snapshot ID Helpers
 
     static func normalizeRemoteSubpath(_ raw: String) -> String {
-        let trimmed = raw.afpTrimmedASCII()
+        let trimmed = raw.trimmingASCIIWhitespace()
         if trimmed.isEmpty || trimmed == "/" {
             return "/"
         }
@@ -525,7 +534,7 @@ public enum AFPBackupEngine {
         let afpLocal = AFPPath(components: [raw]).localName
         let cleaned = ClassicMacPath.sanitizeFilename(afpLocal)
         let out = cleaned.replacingScalars { $0 == "/" || $0 == "\\" || $0 == "\0" ? "_" : $0 }
-        let trimmed = out.afpTrimmedASCII()
+        let trimmed = out.trimmingASCIIWhitespace()
         if trimmed.isEmpty || trimmed == "." || trimmed == ".." || trimmed == AFPBackupSnapshotManifest.manifestFilename {
             return fallback
         }

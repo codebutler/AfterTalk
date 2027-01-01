@@ -223,7 +223,7 @@ public enum LaserWriterPostScriptBuilder {
     /// - Returns: The validated MacRoman-encoded name bytes (`1...31` bytes).
     @discardableResult
     public static func validateNBPPrinterName(_ name: String) throws -> Data {
-        let trimmed = trimWhitespace(name)
+        let trimmed = name.trimmingASCIIWhitespace()
         guard !trimmed.isEmpty else {
             throw LaserWriterUtilityError.invalidPrinterName("Printer name cannot be empty.")
         }
@@ -351,7 +351,7 @@ public enum LaserWriterPostScriptBuilder {
     /// Validates `newName` against the 31-byte MacRoman NBP name rules (*Inside AppleTalk*,
     /// Ch. 7 p. 7-4) and escapes all PostScript string metacharacters before emitting the job.
     public static func buildRenamePrinterCommand(newName: String, password: UInt32 = 0) throws -> Data {
-        let trimmed = trimWhitespace(newName)
+        let trimmed = newName.trimmingASCIIWhitespace()
         _ = try validateNBPPrinterName(trimmed)
         let escaped = escapePostScriptString(trimmed)
         let script = """
@@ -370,7 +370,7 @@ public enum LaserWriterPostScriptBuilder {
     /// Build an interactive PostScript execution payload from a user snippet, appending a
     /// trailing `flush` so `%stdout` output is sent immediately over PAP before EOF.
     public static func buildExecutiveSnippet(_ postScript: String) throws -> Data {
-        let trimmed = trimWhitespace(postScript)
+        let trimmed = postScript.trimmingASCIIWhitespace()
         guard !trimmed.isEmpty else {
             throw LaserWriterUtilityError.emptyScript
         }
@@ -396,7 +396,7 @@ public enum LaserWriterPostScriptBuilder {
         var diag = LaserWriterDiagnostics(papStatus: papStatus, rawOutput: text)
 
         for rawLine in lines {
-            let line = trimWhitespace(rawLine)
+            let line = rawLine.trimmingASCIIWhitespace()
             if line.isEmpty { continue }
 
             if let value = taggedValue(in: line, prefix: "@@PRODUCT:") {
@@ -447,7 +447,7 @@ public enum LaserWriterPostScriptBuilder {
         // Fallback for untagged 3-line `%%?BeginPrinterQuery` replies (product, version, revision).
         if diag.product == nil && diag.version == nil {
             let nonDiagLines = lines
-                .map { trimWhitespace($0) }
+                .map { $0.trimmingASCIIWhitespace() }
                 .filter { !$0.isEmpty && !$0.hasPrefix("%%[") }
             if nonDiagLines.count >= 3,
                !nonDiagLines[0].hasPrefix("@@") {
@@ -473,7 +473,7 @@ public enum LaserWriterPostScriptBuilder {
         var fonts: [String] = []
 
         for rawLine in lines {
-            let line = trimWhitespace(rawLine)
+            let line = rawLine.trimmingASCIIWhitespace()
             if line.isEmpty { continue }
             if line == "*" || line == "/*" || line == "(*)" {
                 break
@@ -485,7 +485,7 @@ public enum LaserWriterPostScriptBuilder {
             if candidate.hasPrefix("/") {
                 candidate = String(candidate.dropFirst())
             }
-            candidate = trimWhitespace(candidate)
+            candidate = candidate.trimmingASCIIWhitespace()
             guard !candidate.isEmpty, candidate != "*" else { continue }
             if seen.insert(candidate).inserted {
                 fonts.append(candidate)
@@ -499,7 +499,7 @@ public enum LaserWriterPostScriptBuilder {
     public static func parseStartupPageOutput(_ data: Data) -> Bool? {
         let text = decodePostScriptReply(data)
         for rawLine in splitPostScriptLines(text) {
-            let line = trimWhitespace(rawLine)
+            let line = rawLine.trimmingASCIIWhitespace()
             if let value = taggedValue(in: line, prefix: "@@DOSTARTPAGE:") {
                 return parsePostScriptBool(value)
             }
@@ -521,7 +521,7 @@ public enum LaserWriterPostScriptBuilder {
         var hasError = false
 
         for line in lines {
-            let trimmed = trimWhitespace(line)
+            let trimmed = line.trimmingASCIIWhitespace()
             if trimmed.hasPrefix("%%[") && trimmed.hasSuffix("]%%") {
                 stderrLines.append(trimmed)
                 let lowered = trimmed.lowercased()
@@ -534,10 +534,10 @@ public enum LaserWriterPostScriptBuilder {
         }
 
         // Trim leading/trailing blank lines from stdout while preserving internal formatting.
-        while stdoutLines.first.map({ trimWhitespace($0).isEmpty }) == true {
+        while stdoutLines.first.map({ $0.trimmingASCIIWhitespace().isEmpty }) == true {
             stdoutLines.removeFirst()
         }
-        while stdoutLines.last.map({ trimWhitespace($0).isEmpty }) == true {
+        while stdoutLines.last.map({ $0.trimmingASCIIWhitespace().isEmpty }) == true {
             stdoutLines.removeLast()
         }
 
@@ -590,13 +590,13 @@ public enum LaserWriterPostScriptBuilder {
 
     private static func taggedValue(in line: String, prefix: String) -> String? {
         guard line.hasPrefix(prefix) else { return nil }
-        return trimWhitespace(String(line.dropFirst(prefix.count)))
+        return line.dropFirst(prefix.count).trimmingASCIIWhitespace()
     }
 
     /// Unquote a PostScript `==` literal string `(LaserWriter 16/600 PS)` or `"..."` and
     /// unescape PostScript backslash escapes (`\(`, `\)`, `\\`, `\r`, `\n`, `\t`, `\nnn`).
     internal static func unquotePostScriptValue(_ raw: String) -> String {
-        let trimmed = trimWhitespace(raw)
+        let trimmed = raw.trimmingASCIIWhitespace()
         guard trimmed.count >= 2 else { return trimmed }
 
         if trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"") {
@@ -662,17 +662,6 @@ public enum LaserWriterPostScriptBuilder {
         case "false": return false
         default: return nil
         }
-    }
-
-    private static func trimWhitespace(_ text: String) -> String {
-        var s = text[...]
-        while let first = s.first, first == " " || first == "\t" || first == "\r" || first == "\n" {
-            s = s.dropFirst()
-        }
-        while let last = s.last, last == " " || last == "\t" || last == "\r" || last == "\n" {
-            s = s.dropLast()
-        }
-        return String(s)
     }
 }
 

@@ -36,7 +36,9 @@ public enum PeerVisibility: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// Who may send incoming Trust Requests to this node.
+/// Who may send incoming Trust Requests to this node. `.codesAndInvitesOnly` also keeps the node
+/// out of the Directory (``P2PNodeConfig/effectiveVisibility``), because a peer code holds nothing
+/// but the peer ID that a Directory card shows.
 public enum RequestPrivacyPolicy: String, Codable, CaseIterable, Sendable {
     case directoryAndCodes = "directory_and_codes"
     case codesAndInvitesOnly = "codes_only"
@@ -715,7 +717,8 @@ public final class TrustStore: @unchecked Sendable {
     /// privacy policy, and one-time invite auto-approval.
     ///
     /// - Parameter viaDirectory: the sender says it found this node in the public Directory;
-    ///   such requests are ignored under `.codesAndInvitesOnly`.
+    ///   such requests are ignored under `.codesAndInvitesOnly`. The sender chooses it, so it is not
+    ///   what keeps strangers out: under that policy the node publishes no Directory card.
     /// - Parameter answerToken: See ``PendingTrustRequest/answerToken``.
     public func recordIncomingRequest(
         peerID: String,

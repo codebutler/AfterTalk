@@ -7,6 +7,7 @@
 
 import Foundation
 import AFPSession
+import AfterTalkChat
 import AppleTalkCore
 import PAPProtocol
 import Logging
@@ -165,6 +166,13 @@ extension NBPBrowseService {
                         sendCount += 1
                     }
 
+                    for question in dueRoomQuestions(on: interface) {
+                        try? await client.io.sendDDP(
+                            destination: question.room, sourceSocket: client.socket,
+                            protocolType: DDPConstants.protocolATP, payload: question.request
+                        )
+                    }
+
                     // On a quiet network nothing arrives for minutes, and the next lookup must not wait for that.
                     if let datagram = try await client.io.nextDatagram(before: .now + .milliseconds(250)) {
                         if datagram.protocolType == DDPConstants.protocolNBP {
@@ -191,6 +199,8 @@ extension NBPBrowseService {
                                     publishSoon()
                                 }
                             }
+                        } else if datagram.protocolType == DDPConstants.protocolATP {
+                            takeRoomAnswer(datagram)
                         } else if datagram.protocolType == RTMPConstants.dataProtocolType,
                                   let rtmp = RTMPParser.parseData(datagram.payload) {
                             if let existing = routerByInterface[interface] {
@@ -303,10 +313,11 @@ extension NBPBrowseService {
         setStatus(interface: interface, state: .browsing, generation: gen)
         let reader = Task {
             while let datagram = try? await socket.readDDP(), self.generation == gen {
+                takeRoomAnswer(datagram)
                 guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
                 for tuple in NBPParser.parseLookupReply(datagram.payload)
                     where tuple.type == "AFPServer" || ClassicPrinterType.from(nbpType: tuple.type) != nil
-                        || Self.isChatRoom(type: tuple.type) {
+                        || Self.isChatRoom(type: tuple.type) || tuple.type == RoomHeadcount.nbpType {
                     let zone = tuple.zone == "*" ? selectedZone : tuple.zone
                     let address = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
                     guard let peer = PeerAppleTalkNode.owner?(address) else { continue }
@@ -343,6 +354,12 @@ extension NBPBrowseService {
                 next = .now + backoff[min(sent, backoff.count - 1)]
                 sent += 1
                 if pruneStaleEntries(for: interface, now: Date()) { recomputePublished() }
+            }
+            for question in dueRoomQuestions(on: interface) {
+                try? await socket.sendDDP(
+                    destination: question.room, sourceSocket: socket.number,
+                    protocolType: DDPConstants.protocolATP, payload: question.request
+                )
             }
             try? await Task.sleep(for: .milliseconds(250))
         }

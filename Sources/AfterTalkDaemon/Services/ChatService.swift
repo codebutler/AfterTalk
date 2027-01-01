@@ -16,7 +16,8 @@ final class ChatService: ManagedService {
     private let server: ChatServer
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
-        let (config, transport) = try DaemonServiceConfigParser.parseChat(start.config)
+        var (config, transport) = try DaemonServiceConfigParser.parseChat(start.config)
+        config.computerName = start.computerName
         let server = ChatServer(on: try start.networks(transport), configuration: config)
         parts.add { await server.stop() }
         try await server.start()
@@ -37,10 +38,9 @@ final class ChatService: ManagedService {
 public enum ChatRoomActions {
     /// Carries out one action.
     ///
-    /// - Parameter visitor: Who writes a message when nobody at this computer is in the room.
     /// - Returns: The answer without the ID of the service, or `nil` for an unknown action.
     public static func perform(
-        _ name: String, _ params: [String: DaemonValue], on server: ChatServer, visitor: String? = nil
+        _ name: String, _ params: [String: DaemonValue], on server: ChatServer
     ) async throws -> [String: DaemonValue]? {
         switch name {
         case "list_messages":
@@ -51,11 +51,7 @@ public enum ChatRoomActions {
         case "send_message":
             let (text, styles) = try message(in: params)
             do {
-                if let visitor {
-                    try await server.post(text, styles: styles, visitingAs: visitor)
-                } else {
-                    try await server.post(text, styles: styles)
-                }
+                try await server.visit(saying: text, styles: styles)
             } catch let error as ChatServerError {
                 throw DaemonError.invalidArgument(error.localizedDescription)
             }
@@ -97,17 +93,16 @@ public enum ChatRoomActions {
         return (runs.map(\.text).joined(), ChatStyles(runs))
     }
 
-    /// Carries out one action in the Lobby that trusted peers share. A message needs the `nickname` under
-    /// which it is sent. `request_trust` asks a computer there to become a trusted peer. `send_message`
+    /// Carries out one action in the Lobby that trusted peers share. `request_trust` asks a computer there to
+    /// become a trusted peer. `send_message`
     /// with a `computer` and `list_messages` with `private` are for messages to one person. `block` hides
     /// what comes from a computer.
     public static func perform(
-        _ name: String, _ params: [String: DaemonValue], inLobbyOf manager: P2PManager, visitor: String? = nil
+        _ name: String, _ params: [String: DaemonValue], inLobbyOf manager: P2PManager
     ) async throws -> [String: DaemonValue]? {
         guard let server = await manager.lobbyRoom?.server else {
             throw DaemonError.invalidArgument("The Lobby is turned off, or the connection to peers is.")
         }
-        let visitor = params["nickname"]?.stringValue ?? visitor
         let computer = params["computer"]?.stringValue
         // Otherwise a message that is meant for one person would go to everybody.
         if params["computer"] != nil, computer == nil {
@@ -128,12 +123,7 @@ public enum ChatRoomActions {
                 return ["messages": .array(messages.suffix(limit).map(DaemonServiceSnapshots.encodeLobbyMessage))]
             case "send_message" where computer != nil:
                 let (text, styles) = try message(in: params)
-                guard let visitor = await server.snapshot().nickname ?? visitor else {
-                    throw DaemonError.invalidArgument("'nickname' is required to write to one person.")
-                }
-                let message = try await manager.sendLobbyMessage(
-                    text, styles: styles, toNodeNamed: computer ?? "", as: visitor
-                )
+                let message = try await manager.sendLobbyMessage(text, styles: styles, toNodeNamed: computer ?? "")
                 return [
                     "sent": .bool(true), "to": .string(message.name), "computer": .string(message.node),
                     "is_trusted_peer": .bool(await manager.isLobbyPeer(message.correspondent.node)),
@@ -141,14 +131,14 @@ public enum ChatRoomActions {
             case "request_trust", "block", "unblock":
                 guard let computer else { throw DaemonError.invalidArgument("'computer' is required for \(name).") }
                 if name == "request_trust" {
-                    return ["asked": .string(try await manager.requestLink(toLobbyNodeNamed: computer, from: visitor))]
+                    return ["asked": .string(try await manager.requestLink(toLobbyNodeNamed: computer))]
                 }
                 let isBlocked = name == "block"
                 return [
                     "computer": .string(try await manager.setLobbyBlocked(isBlocked, nodeNamed: computer)),
                     "is_blocked": .bool(isBlocked),
                 ]
-            default: return try await perform(name, params, on: server, visitor: visitor)
+            default: return try await perform(name, params, on: server)
             }
         } catch let error as DaemonError {
             throw error

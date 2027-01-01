@@ -69,6 +69,7 @@ final class SystemIconTextures {
     private(set) var macOS9_32: ImTextureID = ImTextureID_Invalid
     // Vintage Mac & Apple IIgs hardware silhouettes (32x32 Platinum pixel art)
     private(set) var macCompact32: ImTextureID = ImTextureID_Invalid
+    private var vintageHardware16: [VintageHardwareIcon: ImTextureID] = [:]
     private(set) var macPizzaBox32: ImTextureID = ImTextureID_Invalid
     private(set) var macDesktop32: ImTextureID = ImTextureID_Invalid
     private(set) var macBeigeTower32: ImTextureID = ImTextureID_Invalid
@@ -238,6 +239,7 @@ final class SystemIconTextures {
         macSystem6_32 = loadIcon("macSystem6_32")
         macSystem7_32 = loadIcon("macSystem7_32")
         macOS9_32 = loadIcon("macOS9_32")
+        vintageHardware16 = Dictionary(uniqueKeysWithValues: VintageHardwareIcon.allCases.map { ($0, loadIcon($0.resourceName16)) })
         macCompact32 = loadIcon("macCompact_32")
         macPizzaBox32 = loadIcon("macPizzaBox_32")
         macDesktop32 = loadIcon("macDesktop_32")
@@ -422,6 +424,11 @@ final class SystemIconTextures {
         }
         if tex != ImTextureID_Invalid { return tex }
         return icon.category == .printers ? laserWriter32 : macSystem7_32
+    }
+
+    /// The same pictures drawn for lists, 16x16. A Mac of an unknown model is a compact one.
+    func vintageHardwareIcon16(for icon: VintageHardwareIcon?) -> ImTextureID {
+        vintageHardware16[icon ?? .macCompact] ?? ImTextureID_Invalid
     }
 
     /// Returns the 32x32 or 16x16 Classic Mac Platinum printer icon for a `ClassicPrinterType`

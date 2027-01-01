@@ -45,12 +45,12 @@ struct P2PConfigureTests {
         for computer in [Value.int(42), .null, .array(["Anna"])] {
             await #expect(throws: DaemonError.self, "\(computer)") {
                 _ = try await StandaloneMCPBackend.performInLobby(
-                    "send_message", ["text": "Psst", "computer": computer], of: node, nickname: "Ada"
+                    "send_message", ["text": "Psst", "computer": computer], of: node
                 )
             }
         }
         #expect(await node.lobby.lines.isEmpty)
-        _ = try await StandaloneMCPBackend.performInLobby("send_message", ["text": "Hello"], of: node, nickname: "Ada")
+        _ = try await StandaloneMCPBackend.performInLobby("send_message", ["text": "Hello"], of: node)
         // The room hands it to the Lobby.
         for _ in 0..<1_000 where await node.lobby.lines.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(await node.lobby.lines.map(\.text) == ["Hello"])

@@ -92,6 +92,9 @@ public enum VintageHardwareIcon: String, CaseIterable, Codable, Sendable, Hashab
         }
     }
 
+    /// Bundled 16×16 PNG asset base name (without `.png` extension).
+    public var resourceName16: String { resourceName32.replacing("_32", with: "_16") }
+
     /// Concise display name shown beneath each tile in the Get Info **Choose Icon** picker.
     public var displayName: String {
         switch self {

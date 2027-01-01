@@ -11,6 +11,7 @@
 // - RFC 4330 §4 & §6 / RFC 5905 §8: SNTP UDP port `123`, stratum `1`, Reference ID `"LOCL"`.
 
 public import AppleTalkCore
+import Utilities
 #if !os(WASI)
 public import Foundation
 #else
@@ -82,13 +83,13 @@ public struct TimeServerServiceConfiguration: Sendable, Equatable {
     ) {
         self.enableTimeLord = enableTimeLord
         self.enableSNTP = enableSNTP
-        let trimmedName = Self.trimWhitespace(serverName)
+        let trimmedName = serverName.trimmingWhitespace()
         self.serverName = trimmedName.isEmpty ? ComputerName.system : trimmedName
-        let trimmedZone = Self.trimWhitespace(zone)
+        let trimmedZone = zone.trimmingWhitespace()
         self.zone = trimmedZone.isEmpty ? Defaults.zone : trimmedZone
         self.timeZoneMode = timeZoneMode
         self.socket = socket
-        let trimmedHost = Self.trimWhitespace(sntpHost)
+        let trimmedHost = sntpHost.trimmingWhitespace()
         self.sntpHost = trimmedHost.isEmpty ? Defaults.sntpHost : trimmedHost
         self.sntpPort = sntpPort
         self.sntpStratum = sntpStratum
@@ -102,7 +103,7 @@ public struct TimeServerServiceConfiguration: Sendable, Equatable {
 
     /// Parse a TimeLord timezone token (`"local"`, `"gmt"`, `"utc"`).
     public static func parseTimeZoneMode(_ raw: String) throws -> TimeLordTimeZoneMode {
-        switch Self.trimWhitespace(raw).lowercased() {
+        switch raw.trimmingWhitespace().lowercased() {
         case "local", "wall", "wallclock":
             return .local
         case "gmt", "utc":
@@ -163,13 +164,4 @@ public struct TimeServerServiceConfiguration: Sendable, Equatable {
         )
     }
     #endif
-
-    private static func trimWhitespace(_ value: String) -> String {
-        let scalars = value.unicodeScalars
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-        return String(String.UnicodeScalarView(scalars))
-    }
 }

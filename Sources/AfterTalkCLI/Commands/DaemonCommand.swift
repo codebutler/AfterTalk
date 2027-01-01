@@ -390,24 +390,7 @@ struct DaemonCommand: AsyncParsableCommand {
             }
 
             await CLIServerTelemetry.withHeartbeat {
-                var intSrc: (any DispatchSourceSignal)?
-                var termSrc: (any DispatchSourceSignal)?
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    let lock = NSLock()
-                    nonisolated(unsafe) var resumed = false
-                    let resumeOnce: @Sendable () -> Void = {
-                        let go = lock.withLock {
-                            if resumed { return false }
-                            resumed = true
-                            return true
-                        }
-                        if go { continuation.resume() }
-                    }
-                    intSrc = installSignalSource(signalNumber: SIGINT, onSignal: resumeOnce)
-                    termSrc = installSignalSource(signalNumber: SIGTERM, onSignal: resumeOnce)
-                }
-                intSrc?.cancel()
-                termSrc?.cancel()
+                await ShutdownSignal(endsOnSecondSignal: false).wait()
             }
 
             sighupSource.cancel()

@@ -116,7 +116,7 @@ the test then presses keys in the emulator's window. What the program did is rea
 | Test | What it does |
 | --- | --- |
 | `scripts/vm-lab/live_chat_app.py` | Four Macs, from 6.0.8 to 9.0.4, talk in one room, and try menus, links and dragging |
-| `scripts/vm-lab/live_mcp_script.py` | Mac OS 8.1, used only through `aft mcp` where that is possible |
+| `scripts/vm-lab/live_mcp_script.py` | Mac OS 8.1, used only through `aft mcp` where that is possible. Installs the app in the three ways that AfterTalk explains to AI assistants (`ClassicChatInstallGuide.swift`) |
 | `scripts/vm-lab/live_mcp_chat.py` | The same for the small test program, with a second build copied over the first |
 
 ```bash
