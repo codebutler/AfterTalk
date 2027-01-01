@@ -51,9 +51,7 @@ extension ScreenshotCapture {
         // Seed clean, realistic, privacy-safe sample service states for Settings & Activity windows
         let now = Date()
         appState.fileSharingService.serverName = "AfterTalk Server"
-        appState.fileSharingService.selectedInterface = "en0"
-        appState.fileSharingService.boundInterface = "en0"
-        appState.fileSharingService.boundAddress = "65280.1.250"
+        appState.fileSharingService.networks = Self.sharingNetworks
         appState.fileSharingService.enableTCP = true
         appState.fileSharingService.enableBonjour = true
         appState.fileSharingService.enableSLP = true

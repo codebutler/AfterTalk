@@ -184,7 +184,7 @@ public actor ASPServer: AFPServerTransport {
         logger.info("ASPServer initialized on \(socket.boundAddress)")
     }
 
-    private static let defaultSocket: UInt8 = 250
+    static let defaultSocket: UInt8 = 250
 
     public nonisolated var incomingSessions: AsyncStream<any AFPServerSession> {
         sessionStream

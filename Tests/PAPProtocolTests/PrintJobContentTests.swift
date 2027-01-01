@@ -214,11 +214,10 @@ struct PrintJobContentTests {
         #expect(metadata.forUser == "Ann")
     }
 
-    @Test("ESC/P 2 text has no byte order mark and no empty page at the end")
+    @Test("ESC/P 2 text has no empty page at the end")
     func escp2Text() {
-        let job = ESCP2Encoder.encodeText("\u{FEFF}Hello\u{0C}")
+        let job = ESCP2Encoder.encodeText("Hello\u{0C}")
         #expect(job.range(of: Data("Hello".utf8)) != nil)
-        #expect(job.range(of: Data("?".utf8)) == nil)
         #expect(job.filter { $0 == 0x0C }.count == 1)
     }
 

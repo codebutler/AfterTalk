@@ -229,8 +229,9 @@ struct OddOldSitesTests {
         }
         let filled = try scene("<rect width=\"100%\" height=\"50%\" fill=\"#ff0000\"/>")
         let pixels = SVGRasterizer.rasterizeSoftwareRGBA(scene: filled)
-        #expect(pixels[(14 * 40 + 39) * 4 + 1] == 0)
-        #expect(pixels[(16 * 40 + 39) * 4 + 1] == 255)
+        // Opaque in the upper half, up to the right edge, and empty below
+        #expect(pixels[(14 * 40 + 39) * 4 + 3] == 255)
+        #expect(pixels[(16 * 40 + 39) * 4 + 3] == 0)
         #expect(try scene("<circle cx=\"50%\" cy=\"50%\" r=\"10%\"/>").shapes.count == 1)
         #expect(try scene("<symbol id=\"a\"><path d=\"M0 0h24v24H0z\"/></symbol>").shapes.isEmpty)
     }

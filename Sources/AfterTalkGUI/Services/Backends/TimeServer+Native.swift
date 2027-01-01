@@ -14,11 +14,6 @@ import TimeServer
 // MARK: - TimeServerService Native Backend
 
 extension TimeServerService {
-    /// Used for TimeLord when the list of interfaces is empty.
-    static let fallbackInterface: String? = nil
-
-    static func problem(withInterface interface: String) -> String? { nil }
-
     /// The running SNTP server.
     var sntpServer: SNTPServer? { platformRuntime as? SNTPServer }
 
@@ -27,30 +22,17 @@ extension TimeServerService {
     func serve(
         _ run: ServiceRunner.Run,
         configuration: TimeServerServiceConfiguration,
-        interface: String,
-        useXPC: Bool
+        networks: AppleTalkNetworks
     ) async throws {
-        var timeLord: TimeLordServer?
+        var timeLord: TimeLordServers?
         if configuration.enableTimeLord {
+            let servers = TimeLordServers(on: networks, configuration: configuration.buildTimeLordConfiguration())
+            run.onStop { await servers.stop() }
             do {
-                let io = try PlatformBridge.makeAppleTalkIO(
-                    interface: interface,
-                    useXPC: useXPC,
-                    replySocket: configuration.resolvedTimeLordSocket,
-                    isServerNode: true
-                ).io
-                run.onStop { await io.close() }
-                let server = TimeLordServer(
-                    io: io,
-                    interface: interface,
-                    ownsIO: true,
-                    configuration: configuration.buildTimeLordConfiguration()
-                )
-                run.onStop { await server.stop() }
-                let address = try await server.start()
+                try await servers.start()
                 try run.checkWanted()
-                timeLord = server
-                showTimeLord(server, address: address, interface: interface)
+                timeLord = servers
+                showTimeLord { await servers.snapshot() }
             } catch {
                 try run.checkWanted()
                 timeLordWarning = PlatinumForm.friendlyError(error)

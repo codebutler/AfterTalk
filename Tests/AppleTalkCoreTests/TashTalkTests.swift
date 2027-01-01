@@ -548,6 +548,63 @@ struct TashTalkTests {
     }
     #endif
 
+    @Test("Two nodes on one adapter get different IDs and hear each other", .timeLimit(.minutes(1)))
+    func sharedAdapter() async throws {
+        let master = posix_openpt(O_RDWR | O_NOCTTY)
+        try #require(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
+        // Takes what the nodes send, as an adapter does. Opening alone sends 1,024 bytes, more than a
+        // pseudo-terminal of macOS holds, and the port waits until all of them are taken.
+        _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+        let adapter = DispatchSource.makeReadSource(fileDescriptor: master, queue: DispatchQueue(label: "tests.tashtalk.adapter"))
+        adapter.setEventHandler {
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            while read(master, &bytes, bytes.count) > 0 {}
+        }
+        adapter.setCancelHandler { close(master) }
+        adapter.resume()
+        defer { adapter.cancel() }
+        let path = String(cString: try #require(ptsname(master)))
+        func service() -> TashTalkService {
+            TashTalkService(devicePath: path, preferredNode: 33, probeCount: 2, probeInterval: .milliseconds(20))
+        }
+        func payload(from service: TashTalkService) async throws -> Data {
+            while true {
+                try Task.checkCancellation()
+                // Each node also asks for a router.
+                if let datagram = try await service.readDDP(), datagram.protocolType == 99 { return datagram.payload }
+            }
+        }
+
+        // At the same time, so that they probe for the same node ID.
+        let first = service(), second = service()
+        async let opening: Void = first.open(interface: path, promiscuous: true)
+        try await second.open(interface: path, promiscuous: true)
+        try await opening
+        let a = try #require(await first.acquiredLocalAddress()), b = try #require(await second.acquiredLocalAddress())
+        #expect(a.node != b.node)
+
+        let toFirst = AppleTalkAddress(network: 0, node: a.node, socket: 99)
+        try await second.sendDDP(destination: toFirst, sourceSocket: 98, protocolType: 99, payload: Data("to one".utf8))
+        #expect(try await payload(from: first) == Data("to one".utf8))
+        let everybody = AppleTalkAddress(network: 0, node: 255, socket: 98)
+        try await first.sendDDP(destination: everybody, sourceSocket: 99, protocolType: 99, payload: Data("to all".utf8))
+        #expect(try await payload(from: second) == Data("to all".utf8))
+
+        // The adapter stays open for the other one. A third finds the other's node ID taken.
+        await first.close()
+        let third = service()
+        try await third.open(interface: path, promiscuous: true)
+        #expect(await third.acquiredLocalAddress()?.node != b.node)
+        try await third.sendDDP(
+            destination: AppleTalkAddress(network: 0, node: b.node, socket: 98), sourceSocket: 99, protocolType: 99,
+            payload: Data("still here".utf8)
+        )
+        #expect(try await payload(from: second) == Data("still here".utf8))
+        await second.close()
+        await third.close()
+        #expect(await third.currentLinkState() == .disconnected)
+    }
+
     @Test("POSIXSerialPort keeps PTY open across empty non-blocking reads (VMIN=1, VTIME=0 regression)")
     func posixSerialPortSurvivesIdleReadsAcrossChunksOnPTY() async throws {
         // Open a real POSIX pseudo-terminal pair (matching QEMU -chardev pty,id=serial0).

@@ -1,0 +1,95 @@
+// ServedNetworks.swift
+// AfterTalkCLI
+//
+// The networks that a server command runs on: all of this computer's, unless the user names one.
+
+import AFPSession
+import AppleTalkCore
+import ArgumentParser
+import Foundation
+import Shared
+import Utilities
+
+extension GlobalOptions {
+    /// The one network that the options name, or all networks of this computer if they name none.
+    func networks(
+        interface: String? = nil, transport: String? = nil, ltoudp: Bool = false, ltoudpGroup: String? = nil,
+        aurp: String? = nil, aurpLocalPort: UInt16? = nil, serialDevice: String? = nil
+    ) throws -> AppleTalkNetworks {
+        let given = [interface, transport, ltoudpGroup, aurp, serialDevice, receiveInterface]
+        guard ltoudp || given.contains(where: { AppleTalkDatagramOpener.given($0) != nil }) else { return .all(mode: mode) }
+        if let name = AppleTalkDatagramOpener.given(transport),
+           !["ethertalk", "appletalk", "ltoudp", "tashtalk", "aurp"].contains(name.lowercased()) {
+            throw ValidationError("Unknown AppleTalk transport '\(name)'. Use 'ethertalk', 'ltoudp', 'tashtalk', or 'aurp'.")
+        }
+        do {
+            return try .only(
+                AppleTalkDatagramOpener.resolveTransport(
+                    interface: interface, ltoudp: ltoudp, ltoudpGroup: ltoudpGroup, aurp: aurp,
+                    aurpLocalPort: aurpLocalPort, serialDevice: serialDevice, transport: transport
+                ),
+                mode: mode, receiveInterface: receiveInterface
+            )
+        } catch {
+            throw ValidationError(error.localizedDescription)
+        }
+    }
+
+    func networks(_ link: AppleTalkLinkOptions, transport: String?) throws -> AppleTalkNetworks {
+        try networks(
+            interface: link.interface, transport: transport, ltoudp: link.ltoudp, ltoudpGroup: link.ltoudpGroup,
+            aurp: link.aurp, aurpLocalPort: link.aurpLocalPort, serialDevice: link.serialDevice
+        )
+    }
+}
+
+/// Tells on which networks a server runs. They can change while it does.
+enum ServedNetworks {
+    static func printStarted(at address: AppleTalkAddress, interface: String) {
+        printLine("[network] On \(interface) at \(address.network).\(address.node)" + (address.socket == 0 ? "" : ".\(address.socket)"))
+        fflush(nil)
+    }
+
+    static func printStopped(interface: String) {
+        printLine("[network] No longer on \(interface)")
+        fflush(nil)
+    }
+
+    /// Tells about networks on which the server could not start.
+    static func printProblems(_ networks: [AppleTalkServedNetwork]) {
+        for network in networks {
+            if let problem = network.problem {
+                warn("Not on \(network.interface): \(problem)")
+            } else if let first = network.sameNetworkAs {
+                warn("\(network.interface) leads to the same network as \(first).")
+            }
+        }
+        if !networks.contains(where: { $0.address != nil }) {
+            warn("No network can be used yet. The server starts on one as soon as it can.")
+        }
+    }
+
+    /// Prints the networks of a server, and each change, until the task is cancelled.
+    static func follow(_ networks: () async -> [AppleTalkServedNetwork]) async {
+        var shown: [String: AppleTalkAddress] = [:]
+        var isFirst = true
+        while !Task.isCancelled {
+            let current = await networks()
+            guard !Task.isCancelled else { return }
+            var served: [String: AppleTalkAddress] = [:]
+            for network in current where network.sameNetworkAs == nil { served[network.interface] = network.address }
+            for (interface, _) in shown where served[interface] == nil { printStopped(interface: interface) }
+            for (interface, address) in served.sorted(by: { $0.key < $1.key }) where shown[interface] != address {
+                printStarted(at: address, interface: interface)
+            }
+            if isFirst { printProblems(current) }
+            isFirst = false
+            shown = served
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    private static func warn(_ text: String) {
+        try? FileHandle.standardError.write(contentsOf: Data((text.sanitizedForDisplay() + "\n").utf8))
+    }
+}

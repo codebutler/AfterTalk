@@ -2,6 +2,7 @@
 // AfterTalkGUITests
 
 import AFPServer
+import AFPSession
 import AfterTalkChat
 import AfterTalkDaemon
 import AfterTalkMCP
@@ -37,6 +38,9 @@ struct GUIServiceStatusTests {
         }
 
         var ethernet: String { "udp://127.0.0.1:\(hub.port)" }
+        func networks() throws -> AppleTalkNetworks {
+            try .only(AppleTalkDatagramOpener.resolveTransport(interface: ethernet))
+        }
         var transport: Value { .object(["type": .string("ethertalk"), "interface": .string(ethernet)]) }
 
         func remove() async {
@@ -64,7 +68,6 @@ struct GUIServiceStatusTests {
     /// Starts the app's service with the settings that ``daemonSettings(for:_:)`` gives the daemon's.
     private func start(_ kind: Kind, _ setup: Setup) async throws {
         let app = setup.app
-        let interfaces = [setup.ethernet]
         switch kind {
         case .fileSharing:
             let service = app.fileSharingService
@@ -78,7 +81,7 @@ struct GUIServiceStatusTests {
             service.tcpPort = "0"
             service.enableBonjour = false
             service.enableSLP = false
-            service.start(availableInterfaces: [], enableAppleTalk: false, allowEphemeralPort: true)
+            service.start(on: try setup.networks(), allowEphemeralPort: true)
             try await wait(for: service.isRunning, or: service.errorMessage)
         case .printSharing:
             let service = app.printSharingService
@@ -86,7 +89,7 @@ struct GUIServiceStatusTests {
             service.enableLPR = true
             service.lprBindHost = "127.0.0.1"
             service.lprPort = "0"
-            service.start(availableInterfaces: interfaces, allowEphemeralPort: true)
+            service.start(on: try setup.networks(), allowEphemeralPort: true)
             try await wait(for: service.isRunning, or: service.errorMessage)
         case .airPrint:
             let service = app.printSharingService
@@ -96,7 +99,7 @@ struct GUIServiceStatusTests {
             service.airPrintBindHost = "127.0.0.1"
             service.airPrintPort = "0"
             service.airPrintEnableBonjour = false
-            service.startAirPrintBridge(availableInterfaces: interfaces, allowEphemeralPort: true)
+            service.startAirPrintBridge(on: try setup.networks(), allowEphemeralPort: true)
             try await wait(for: service.isAirPrintRunning, or: service.airPrintErrorMessage)
         case .router:
             let service = app.routerService
@@ -106,7 +109,7 @@ struct GUIServiceStatusTests {
         case .macIP:
             let service = app.macIPGatewayService
             service.dnsServer = "10.0.0.53"
-            service.start(availableInterfaces: interfaces)
+            service.start(on: try setup.networks())
             try await wait(for: service.isRunning, or: service.errorMessage)
         case .timeServer:
             let service = app.timeServerService
@@ -114,12 +117,12 @@ struct GUIServiceStatusTests {
             service.enableSNTP = true
             service.sntpHost = "127.0.0.1"
             service.sntpPortText = "0"
-            service.start(availableInterfaces: interfaces, allowEphemeralPort: true)
+            service.start(on: try setup.networks(), allowEphemeralPort: true)
             try await wait(for: service.isRunning && service.timeLordRunning && service.sntpRunning, or: service.errorMessage)
         case .chat:
             let service = app.chatRoomService
             service.roomName = "Lounge"
-            service.start(availableInterfaces: interfaces)
+            service.start(availableInterfaces: [setup.ethernet])
             try await wait(for: service.isRunning, or: service.errorMessage)
             service.nickname = "Ada"
             service.openOwnRoom()
@@ -134,7 +137,7 @@ struct GUIServiceStatusTests {
             service.startAFPServer = false
             service.enableNetBoot1 = false
             service.enableApple2 = false
-            service.start(allowEphemeralPort: true)
+            service.start(on: try setup.networks(), allowEphemeralPort: true)
             try await wait(for: service.isRunning, or: service.errorMessage)
         case .retroProxy:
             let service = app.retroProxyService
@@ -164,7 +167,7 @@ struct GUIServiceStatusTests {
         switch kind {
         case .fileSharing:
             [
-                "enable_appletalk": .bool(false), "tcp_host": .string("127.0.0.1"), "tcp_port": .int(0),
+                "transport": setup.transport, "tcp_host": .string("127.0.0.1"), "tcp_port": .int(0),
                 "enable_bonjour": .bool(false), "enable_slp": .bool(false),
                 "allow_guest": .bool(true),
                 "volumes": .array([.object(["name": .string("Work"), "local_path": .string(setup.folder.path)])]),

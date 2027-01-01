@@ -17,6 +17,7 @@ import SwiftImGui
 import CImGui
 import AFPProtocol
 import AFPServer
+import AFPSession
 import AppleTalkCore
 import AppleTalkRouter
 import AppleNetworkAssistant
@@ -97,7 +98,6 @@ extension ScreenshotCapture {
 
         // Direction B: Start GUI Virtual LaserWriter in Settings -> Printing tab
         appState.printSharingService.printerName = serverName
-        appState.printSharingService.selectedInterface = iface
         appState.printSharingService.destinationKind = PrintDestinationKind.savePDF.rawValue
         appState.printSharingService.outputDirectory = serverOutDir
         appState.printSharingService.clearJobHistory()
@@ -106,7 +106,7 @@ extension ScreenshotCapture {
         SetWindowCollapsed.now("Settings\(AfterTalkWindowID.settings)", collapsed: false)
         await waitFrames(150)
 
-        appState.printSharingService.start(availableInterfaces: [iface], useXPC: false)
+        appState.printSharingService.start(on: .all())
         for _ in 0..<50 {
             await waitFrames(150)
             if appState.printSharingService.isRunning { break }
@@ -116,12 +116,14 @@ extension ScreenshotCapture {
             fflush(nil)
             PlatformBridge.exitProcess(1)
         }
-        print("[PAP-E2E] Direction B: Virtual LaserWriter '\(serverName)' running at \(appState.printSharingService.boundAddress)")
+        await waitFrames(50)
+        let printerAddress = appState.printSharingService.networks.first { $0.interface == iface }?.addressText ?? ""
+        print("[PAP-E2E] Direction B: Virtual LaserWriter '\(serverName)' running at \(printerAddress)")
         fflush(nil)
 
         // Signal external CLI test driver to send jobs into AfterTalkGUI
         let readyFile = outputDir.appendingPathComponent("gui-server-ready.txt")
-        try? "\(appState.printSharingService.boundAddress)\n".write(to: readyFile, atomically: true, encoding: .utf8)
+        try? "\(printerAddress)\n".write(to: readyFile, atomically: true, encoding: .utf8)
 
         // Wait up to 35s for expected live print jobs to arrive from CLI
         for _ in 0..<175 {
