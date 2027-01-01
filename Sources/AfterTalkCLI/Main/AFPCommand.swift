@@ -5,6 +5,12 @@
 
 public import ArgumentParser
 import Foundation
+#if canImport(Glibc)
+// `stdout` is a variable there. It is only read.
+@preconcurrency import Glibc
+#elseif canImport(Musl)
+@preconcurrency import Musl
+#endif
 import Logging
 import AFPSession
 import AfterTalkClient
@@ -99,4 +105,14 @@ struct AFTCommand: AsyncParsableCommand {
     )
 
     @OptionGroup var globalOptions: GlobalOptions
+
+    /// Runs `aft`.
+    ///
+    /// Each line of output is written as soon as it is complete, as on a terminal. Otherwise C holds back
+    /// what goes to a file, a pipe or a service's log until some kilobytes have gathered, and a command
+    /// that runs for days seems to do nothing.
+    static func main() async {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        await main(nil)
+    }
 }

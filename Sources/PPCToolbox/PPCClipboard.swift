@@ -278,6 +278,7 @@ extension PPCAppleEventSender {
             if hasText || hasPICT {
                 var mergedText: String?
                 var mergedPNG: Data?
+                var mergedJPEG: Data?
                 var mergedWidth: Int?
                 var mergedHeight: Int?
                 var mergedFlavors: [MacScrapFlavor] = []
@@ -303,6 +304,7 @@ extension PPCAppleEventSender {
                     )?.directObject {
                         let decoded = PPCClipboardCodec.decodeDescriptor(pictReply)
                         mergedPNG = decoded.pngImage
+                        mergedJPEG = decoded.jpegImage
                         mergedWidth = decoded.imageWidth
                         mergedHeight = decoded.imageHeight
                         mergedFlavors.append(contentsOf: decoded.rawFlavors)
@@ -311,6 +313,7 @@ extension PPCAppleEventSender {
                 return MacClipboardContent(
                     text: mergedText,
                     pngImage: mergedPNG,
+                    jpegImage: mergedJPEG,
                     imageWidth: mergedWidth,
                     imageHeight: mergedHeight,
                     rawFlavors: mergedFlavors

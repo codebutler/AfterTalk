@@ -645,6 +645,10 @@ public struct AppleScriptParser: Sendable {
                 )
             }
             advance()
+        } else if name.lowercased() == "run", case .word(let arguments) = current.kind {
+            // `on run argv`: the arguments are one list, and the parentheses are left out.
+            params.append(arguments)
+            advance()
         }
 
         try expectStatementEnd()
@@ -688,6 +692,12 @@ public struct AppleScriptParser: Sendable {
             let msg = try parseExpression()
             let params = try parseCommandParameters()
             return .command(verb: "display dialog", directObject: msg, parameters: params, location: loc)
+        }
+
+        // A raw event, `«event fndrfupd» file 1 given «class insh»:desktop`
+        if case .rawChevron(let code) = current.kind, case .event? = AppleScriptRawCode(code) {
+            advance()
+            return try parseCommandArguments(verb: "«\(code)»", location: loc)
         }
 
         // Built-in / standard single-word verbs that take optional direct objects + labeled parameters
@@ -808,15 +818,47 @@ public struct AppleScriptParser: Sendable {
     private func isCommandPrepositionStart() -> Bool {
         guard let w = current.lowercasedWord else { return false }
         if w == "in" { return inNamesParameter }
-        if w == "saving" || w == "at" || w == "to" || w == "with" || w == "without" || w == "using" || w == "replacing" || w == "buttons" || w == "giving" {
+        if w == "saving" || w == "at" || w == "to" || w == "with" || w == "without" || w == "using" || w == "replacing" || w == "buttons" || w == "giving" || w == "given" {
             return true
         }
         return false
     }
 
+    /// Parses the labels and values after `given`, separated by commas: `given «class insh»:desktop, replacing:true`
+    /// (*AppleScript Language Guide*, "Using Commands"). A raw code as a label keeps its « and ».
+    private mutating func parseGivenParameters() throws -> [CommandParameter] {
+        var params: [CommandParameter] = []
+        repeat {
+            let label: String
+            if case .rawChevron(let code) = current.kind, case .type? = AppleScriptRawCode(code) {
+                label = "«\(code)»"
+                advance()
+            } else {
+                var words: [String] = []
+                while let word = current.lowercasedWord {
+                    words.append(word)
+                    advance()
+                }
+                label = words.joined(separator: " ")
+            }
+            guard !label.isEmpty, current.kind == .colon else {
+                throw AppleScriptError.parseError(
+                    message: "Expected a parameter name and ':' after 'given'", location: current.location
+                )
+            }
+            advance()
+            params.append(CommandParameter(label: label, value: try parseExpression(stopAtPrepositions: true)))
+        } while matchComma()
+        return params
+    }
+
     private mutating func parseCommandParameters() throws -> [CommandParameter] {
         var params: [CommandParameter] = []
         while !isStatementTerminator() {
+            if matchWord("given") {
+                params += try parseGivenParameters()
+                continue
+            }
             // Parameter labels of several words, like `with properties`, `default button`, `giving up after`
             if checkWord("with"), let word = peek().lowercasedWord, Self.wordsAfterWith.contains(word) {
                 advance(); advance()
@@ -1512,8 +1554,17 @@ public struct AppleScriptParser: Sendable {
             advance()
             return .string(s)
         case .rawChevron(let inner):
-            advance()
-            return .rawChevron(inner, location: loc)
+            switch AppleScriptRawCode(inner) {
+            case nil:
+                throw AppleScriptError.parseError(message: "Unknown raw code '«\(inner)»'", location: loc)
+            case .event:
+                throw AppleScriptError.parseError(
+                    message: "The command '«\(inner)»' must be a statement or the value of 'set'", location: loc
+                )
+            case .type, .constant, .data:
+                advance()
+                return .rawChevron(inner, location: loc)
+            }
         case .lparen:
             advance()
             let inner = try parseExpression()

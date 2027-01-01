@@ -14,6 +14,6 @@ struct Settype: AsyncParsableCommand {
 
     func run() async throws {
         try await REPLCommands.state.setFileType(AFPPath(path), type: type, creator: creator)
-        print("Set type/creator: \(path) -> \(type)/\(creator)")
+        printLine("Set type/creator: \(path) -> \(type)/\(creator)")
     }
 }

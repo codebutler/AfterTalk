@@ -146,9 +146,20 @@ public struct AppleScriptTermResolver: Sendable {
 
     // MARK: - Term Lookups
 
-    /// Look up a verb command (e.g. `"open"`, `"shut down"`, `"empty"`, `"quit"`).
+    /// The code in `name`, if that is written as `«class insh»` or `«event fndrfupd»`.
+    private static func rawCode(_ name: String) -> AppleScriptRawCode? {
+        guard name.hasPrefix("«"), name.hasSuffix("»") else { return nil }
+        return AppleScriptRawCode(String(name.dropFirst().dropLast()))
+    }
+
+    /// Look up a verb command (e.g. `"open"`, `"shut down"`, `"empty"`, `"quit"`, or a raw `"«event fndrfupd»"`).
     public func resolveVerb(named name: String) -> ResolvedVerb? {
-        verbs[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        // A raw event is its own definition, and its codes are case-sensitive.
+        if name.hasPrefix("«") {
+            guard case .event(let eventClass, let eventID)? = Self.rawCode(name) else { return nil }
+            return ResolvedVerb(name: name, eventClass: eventClass, eventID: eventID)
+        }
+        return verbs[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
     }
 
     /// Look up a class 4CC code by singular or plural English name (e.g. `"disk"` / `"disks"` -> `'cdis'`).
@@ -188,7 +199,10 @@ public struct AppleScriptTermResolver: Sendable {
     /// Resolve a parameter label on `verb` into its 4CC `AEKeyword` (e.g. `"saving"` -> `'savo'`), or `nil` if
     /// the command has no such parameter. An application ignores a parameter it doesn't know, and would then
     /// run the command on more than the script asked for.
+    ///
+    /// A raw label such as `«class insh»` is the keyword itself.
     public func resolveParameterKeyword(label: String, on verb: ResolvedVerb) -> AEFourCC? {
+        if case .type(let keyword)? = Self.rawCode(label) { return keyword }
         let norm = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return verb.parametersByLabel[norm]?.keyword
     }

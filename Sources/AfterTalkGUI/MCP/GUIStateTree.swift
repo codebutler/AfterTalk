@@ -36,7 +36,8 @@ struct GUIStateTree {
 
     // MARK: - Windows
 
-    private var focusedWindow: String {
+    /// The ID of the front window, which `gui_dispatch` takes as the name of a window.
+    var focusedWindow: String {
         switch app._focusedWindow {
         case .mainWindow:
             if app.isMainWindowCompact { return "toolbar" }

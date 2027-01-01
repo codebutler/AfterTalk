@@ -162,6 +162,11 @@ enum REPLRunner {
         } catch is CleanExit {
             // Help was requested and already printed by ArgumentParser
         } catch {
+            // `--help` after a command arrives here too. It is an answer, not a failure.
+            if REPLCommands.Root.exitCode(for: error) == .success {
+                print(REPLCommands.Root.fullMessage(for: error))
+                return true
+            }
             // Always propagate errors so --command mode exits non-zero and interactive REPL handles them properly
             // Without the "Error: " that whoever reports the error puts in front.
             var message = REPLCommands.Root.fullMessage(for: error)
@@ -175,7 +180,10 @@ enum REPLRunner {
         return true
     }
 
-    /// Parse command line respecting single/double quotes and backslash escapes
+    /// Parse command line respecting single/double quotes and backslash escapes.
+    ///
+    /// Outside single quotes `\u{d}` stands for the character with that hexadecimal number, a carriage
+    /// return here, as in the name of every folder icon file (`Icon\u{d}`).
     static func parseCommandLine(_ input: String) -> [String] {
         var parts: [String] = []
         var current = ""
@@ -183,10 +191,18 @@ enum REPLRunner {
         var quoteChar: Character = "\""
         var escaping = false
 
-        for char in input {
+        var index = input.startIndex
+        while index < input.endIndex {
+            let char = input[index]
+            defer { index = input.index(after: index) }
             if escaping {
-                current.append(char)
                 escaping = false
+                if let (scalar, last) = escapedScalar(in: input, at: index) {
+                    current.unicodeScalars.append(scalar)
+                    index = last
+                } else {
+                    current.append(char)
+                }
                 continue
             }
             if inQuote {
@@ -222,6 +238,15 @@ enum REPLRunner {
         }
 
         return parts
+    }
+
+    /// Reads `u{1b}`, which begins at `start`, after a backslash.
+    /// - Returns: The character, and the position of the closing brace.
+    private static func escapedScalar(in text: String, at start: String.Index) -> (Unicode.Scalar, String.Index)? {
+        guard text[start...].hasPrefix("u{"), let end = text[start...].firstIndex(of: "}"),
+              let value = UInt32(text[text.index(start, offsetBy: 2)..<end], radix: 16),
+              let scalar = Unicode.Scalar(value) else { return nil }
+        return (scalar, end)
     }
 
     /// Tab completion callback
@@ -307,10 +332,25 @@ enum REPLRunner {
     }
 
     /// `argument` written so that ``parseCommandLine(_:)`` reads it back as one word.
+    ///
+    /// The terminal shows it, so characters that could drive the terminal are written as `\u{1b}`.
     static func quotedArgument(_ argument: String) -> String {
-        guard argument.contains(where: { " \t\"'\\".contains($0) }) else { return argument }
-        let escaped = argument.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        return "\"\(escaped)\""
+        var quoted = ""
+        var needsQuotes = false
+        for scalar in argument.unicodeScalars {
+            let text = String(scalar)
+            if text.sanitizedForDisplay() != text {
+                quoted += "\\u{\(String(scalar.value, radix: 16))}"
+                needsQuotes = true
+            } else if scalar == "\\" || scalar == "\"" {
+                quoted += "\\" + text
+                needsQuotes = true
+            } else {
+                quoted += text
+                if scalar == " " || scalar == "'" { needsQuotes = true }
+            }
+        }
+        return needsQuotes ? "\"\(quoted)\"" : argument
     }
 
     /// Complete local file paths. The folder stays as it was typed.
@@ -319,7 +359,8 @@ enum REPLRunner {
         let nameStart = partial.lastIndex(of: "/").map { partial.index(after: $0) } ?? partial.startIndex
         let typedFolder = String(partial[..<nameStart])
         let namePrefix = String(partial[nameStart...])
-        let folder = typedFolder.isEmpty ? fm.currentDirectoryPath : typedFolder
+        let folder = typedFolder.isEmpty
+            ? fm.currentDirectoryPath : (typedFolder as NSString).expandingTildeInPath
 
         guard let contents = try? fm.contentsOfDirectory(atPath: folder) else {
             return []

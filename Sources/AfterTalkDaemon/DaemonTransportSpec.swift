@@ -116,6 +116,8 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
         let named = interface.flatMap(Opener.network(ofInterface:))
         let defaultNamed = defaultInterface.flatMap(Opener.network(ofInterface:))
 
+        let defaultType = Opener.given(defaultTransportType)?.lowercased()
+
         var kind = if let type = Opener.given(type) {
             type.lowercased()
         } else if aurpPeer != nil {
@@ -129,9 +131,9 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
         } else if let host {
             // An AppleTalk address doesn't say which AppleTalk network it is on.
             NetworkInterfaces.detectTransport(from: host) == "tcp"
-                ? "tcp" : (interface == nil ? defaultNamed : nil) ?? "ethertalk"
+                ? "tcp" : (defaultType == "tcp" ? nil : defaultType) ?? (interface == nil ? defaultNamed : nil) ?? "ethertalk"
         } else {
-            Opener.given(defaultTransportType)?.lowercased() ?? (interface == nil ? defaultNamed : nil) ?? "ethertalk"
+            defaultType ?? (interface == nil ? defaultNamed : nil) ?? "ethertalk"
         }
         if kind == "appletalk" { kind = "ethertalk" }
         // An interface that names no network is an Ethernet interface, or a bare LToUDP group.

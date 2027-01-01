@@ -46,6 +46,12 @@ public struct AppleScriptList: RandomAccessCollection, ExpressibleByArrayLiteral
         nesting = Swift.max(nesting, other.nesting)
     }
 
+    /// Adds `value` before the first item or after the last one.
+    mutating func insert(_ value: AppleScriptValue, atEnd: Bool) {
+        elements.insert(value, at: atEnd ? elements.endIndex : 0)
+        nesting = Swift.max(nesting, value.nesting + 1)
+    }
+
     /// Replaces the item at `index`. Looks at the other items only if the deepest one may be gone.
     mutating func replace(at index: Int, with value: AppleScriptValue) {
         let oldNesting = elements[index].nesting

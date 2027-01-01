@@ -32,9 +32,10 @@ public struct DecodedPICT: Sendable, Equatable {
     public let isExtendedV2: Bool
     /// Whether a 512-byte standalone PICT file header preceded the `Picture` record.
     public let hadFileHeader: Bool
-    /// Decoded picture width in pixels (`picFrame.right - picFrame.left`).
+    /// Decoded picture width in pixels: that of `picFrame`, or of the source rectangle of an Extended Version 2
+    /// picture, which has more pixels than `picFrame` if the picture's resolution is above 72 dpi.
     public let width: Int
-    /// Decoded picture height in pixels (`picFrame.bottom - picFrame.top`).
+    /// Decoded picture height in pixels. See ``width``.
     public let height: Int
     /// Decoded straight-alpha RGBA8888 pixel buffer (`width * height * 4` bytes).
     public let rgba: [UInt8]
@@ -161,8 +162,8 @@ public enum MacPICTDecoder {
             return nil
         }
 
-        let width = header.frame.width
-        let height = header.frame.height
+        var width = header.frame.width
+        var height = header.frame.height
         guard width > 0, height > 0,
               width <= maxDimension, height <= maxDimension,
               width * height <= maxPixels else {
@@ -195,6 +196,8 @@ public enum MacPICTDecoder {
         var textPos = (x: header.frame.left, y: header.frame.top)
         var textSize = 12
         var isExtendedV2 = false
+        /// Whether the picture's own pixels are too many for the canvas, so that only a part of it would be drawn.
+        var isTooLargeToDraw = false
         var embeddedImageData: Data?
         var embeddedImageFormat: String?
         var extractedText: [String] = []
@@ -223,7 +226,7 @@ public enum MacPICTDecoder {
                 canvas.drawShape(QuickDrawShape(polygon: points), paint: paint(verb: verb), pen: nil)
             } else if points.count >= 2 {
                 for (from, to) in zip(points, points.dropFirst()) {
-                    canvas.drawLine(x0: from.x, y0: from.y, x1: to.x, y1: to.y, penW: penSize.w, penH: penSize.h, color: penColor ?? fgColor)
+                    canvas.drawLine(x0: from.x, y0: from.y, x1: to.x, y1: to.y, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: penColor ?? fgColor, bg: penColor ?? bgColor)
                 }
             }
         }
@@ -354,13 +357,13 @@ public enum MacPICTDecoder {
                 let x0 = Int(reader.readInt16())
                 let y1 = Int(reader.readInt16())
                 let x1 = Int(reader.readInt16())
-                canvas.drawLine(x0: x0, y0: y0, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: penColor ?? fgColor)
+                canvas.drawLine(x0: x0, y0: y0, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: penColor ?? fgColor, bg: penColor ?? bgColor)
                 penPos = (x: x1, y: y1)
 
             case 0x0021: // LineFrom (newPt Point relative to current penPos)
                 let y1 = Int(reader.readInt16())
                 let x1 = Int(reader.readInt16())
-                canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: penColor ?? fgColor)
+                canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: penColor ?? fgColor, bg: penColor ?? bgColor)
                 penPos = (x: x1, y: y1)
 
             case 0x0022: // ShortLine (pnLoc Point + signed 8-bit dh, dv)
@@ -370,7 +373,7 @@ public enum MacPICTDecoder {
                 let dv = Int(Int8(bitPattern: reader.readUInt8()))
                 let x1 = x0 + dh
                 let y1 = y0 + dv
-                canvas.drawLine(x0: x0, y0: y0, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: penColor ?? fgColor)
+                canvas.drawLine(x0: x0, y0: y0, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: penColor ?? fgColor, bg: penColor ?? bgColor)
                 penPos = (x: x1, y: y1)
 
             case 0x0023: // ShortLineFrom (signed 8-bit dh, dv from current penPos)
@@ -378,7 +381,7 @@ public enum MacPICTDecoder {
                 let dv = Int(Int8(bitPattern: reader.readUInt8()))
                 let x1 = advance(penPos.x, by: dh)
                 let y1 = advance(penPos.y, by: dv)
-                canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: penColor ?? fgColor)
+                canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, pattern: penPattern, fg: penColor ?? fgColor, bg: penColor ?? bgColor)
                 penPos = (x: x1, y: y1)
 
             case 0x0028: // LongText (txLoc Point + 1-byte count + MacRoman text bytes)
@@ -581,8 +584,30 @@ public enum MacPICTDecoder {
                     let headerVer = reader.readUInt16()
                     if headerVer == 0xFFFE {
                         isExtendedV2 = true
+                        // reserved (2), horizontal and vertical resolution (Fixed, 4 each), source rectangle (8),
+                        // reserved (4). The opcodes that follow use the coordinates of the source rectangle;
+                        // `picFrame` only gives the size at 72 dpi.
+                        reader.skip(10)
+                        let source = reader.readRectChecked()
+                        reader.skip(4)
+                        if let source, opcodeCount == 1, source.width > 0, source.height > 0 {
+                            if source.width <= maxDimension, source.height <= maxDimension,
+                               source.width * source.height <= maxPixels {
+                                width = source.width
+                                height = source.height
+                                canvas = CanvasBuffer(
+                                    width: width, height: height, originX: source.left, originY: source.top,
+                                    workLimit: pixelWorkLimit
+                                )
+                                penPos = (x: source.left, y: source.top)
+                                textPos = (x: source.left, y: source.top)
+                            } else {
+                                isTooLargeToDraw = true
+                            }
+                        }
+                    } else {
+                        reader.skip(22)
                     }
-                    reader.skip(22)
                 } else {
                     reader.skip(reader.remaining)
                 }
@@ -611,6 +636,7 @@ public enum MacPICTDecoder {
             }
         }
 
+        if isTooLargeToDraw, embeddedImageData == nil { return nil }
         return DecodedPICT(
             version: header.version,
             isExtendedV2: isExtendedV2,
@@ -1524,13 +1550,9 @@ public enum MacPICTDecoder {
         }
 
         mutating func invertRect(_ rect: QDRect) {
-            let x0 = max(originX, rect.left)
-            let x1 = min(originX + width, rect.right)
-            let y0 = max(originY, rect.top)
-            let y1 = min(originY + height, rect.bottom)
-            guard x0 < x1, y0 < y1, charge((x1 - x0) * (y1 - y0)) else { return }
-            for y in y0..<y1 {
-                for x in x0..<x1 {
+            guard let visible = visiblePart(of: rect), charge(visible.width * visible.height) else { return }
+            for y in visible.top..<visible.bottom {
+                for x in visible.left..<visible.right {
                     let cx = x - originX
                     let cy = y - originY
                     let idx = (cy * width + cx) * 4
@@ -1552,7 +1574,12 @@ public enum MacPICTDecoder {
         }
 
         /// Draws a Bresenham line stamped with the active QuickDraw rectangular pen (`penW x penH`).
-        mutating func drawLine(x0: Int, y0: Int, x1: Int, y1: Int, penW: Int, penH: Int, color: RGB) {
+        ///
+        /// The pen draws in its pattern, which is fixed to the picture's coordinates: a white pen erases
+        /// (*Inside Macintosh: Imaging with QuickDraw*, Ch. 3, "The Graphics Pen").
+        mutating func drawLine(
+            x0: Int, y0: Int, x1: Int, y1: Int, penW: Int, penH: Int, pattern: [UInt8], fg: RGB, bg: RGB
+        ) {
             var cx = x0
             var cy = y0
             let dx = abs(x1 - x0)
@@ -1565,9 +1592,10 @@ public enum MacPICTDecoder {
             guard charge((max(dx, dy) + 1).saturatingMultiply(pw * ph)) else { return }
 
             while true {
-                for py in 0..<ph {
-                    for px in 0..<pw {
-                        setPixel(qdX: cx + px, qdY: cy + py, color: color)
+                for y in cy..<(cy + ph) {
+                    for x in cx..<(cx + pw) {
+                        let isForeground = pattern[y & 7] & (0x80 >> UInt8(x & 7)) != 0
+                        setPixel(qdX: x, qdY: y, color: isForeground ? fg : bg)
                     }
                 }
                 if cx == x1 && cy == y1 { break }

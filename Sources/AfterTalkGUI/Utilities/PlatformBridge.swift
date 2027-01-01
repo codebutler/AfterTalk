@@ -103,6 +103,11 @@ enum PlatformBridge {
 
     /// Writes a ``MacClipboardContent`` snapshot (text and/or PNG image) to the host OS/browser clipboard.
     static func writeClipboardContent(_ content: MacClipboardContent) {
-        writeClipboard(text: content.text, pngImage: content.pngImage)
+        let png = content.pngImage ?? content.jpegImage.flatMap(decodeImage).flatMap {
+            MacIconParser.encodePNG(rgba: Data($0.rgba), width: $0.width, height: $0.height)
+        }
+        // With nothing to write, what is on the clipboard stays.
+        guard content.text != nil || png != nil else { return }
+        writeClipboard(text: content.text, pngImage: png)
     }
 }

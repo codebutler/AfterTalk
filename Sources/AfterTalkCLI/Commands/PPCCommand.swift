@@ -537,7 +537,8 @@ private func executeAppleScriptCLI(
         defaultTarget: PPCAppleScriptDefaultTarget(
             host: defaultHost,
             zone: tx.zone,
-            auth: auth
+            auth: auth,
+            usesAuthForNamedMachines: true
         ),
         openAppleTalkIO: { replySocket in
             let opened = try await txCopy.openDatagramIO(mode: modeCopy, replySocket: replySocket)
@@ -723,23 +724,23 @@ extension PPCCommand {
 
                     if let outPath = out {
                         let url = URL(fileURLWithPath: outPath)
-                        if (type == .pict || (type == .auto && content.pngImage != nil && content.text == nil)),
-                           let png = content.pngImage {
-                            try png.write(to: url)
-                            printLine("Saved PNG image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes) -> \(outPath)")
+                        if (type == .pict || (type == .auto && content.imageFile != nil && content.text == nil)),
+                           let image = content.imageFile {
+                            try image.data.write(to: url)
+                            printLine("Saved \(image.formatName) image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(image.data.count) bytes) -> \(outPath)")
                         } else if let text = content.text {
                             try Data(text.utf8).write(to: url)
                             printLine("Saved UTF-8 text (\(text.count) chars) -> \(outPath)")
-                        } else if let png = content.pngImage {
-                            try png.write(to: url)
-                            printLine("Saved PNG image (\(png.count) bytes) -> \(outPath)")
+                        } else if let image = content.imageFile {
+                            try image.data.write(to: url)
+                            printLine("Saved \(image.formatName) image (\(image.data.count) bytes) -> \(outPath)")
                         } else {
                             throw CLIError.nothingToSave(clipboard: content)
                         }
                     } else if let text = content.text {
                         printText(text)
-                    } else if let png = content.pngImage {
-                        printLine("Remote clipboard contains PICT image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes PNG). Pass --out <file.png> to save.")
+                    } else if let image = content.imageFile {
+                        printLine("Remote clipboard contains PICT image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(image.data.count) bytes \(image.formatName)). Pass --out <file> to save.")
                     } else {
                         printLine("Remote clipboard: \(content.summaryDescription)")
                     }

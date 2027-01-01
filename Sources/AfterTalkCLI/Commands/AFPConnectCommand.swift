@@ -245,7 +245,7 @@ struct AFPCommand: AsyncParsableCommand {
                 let lnBox = LineNoiseBox(ln)
 
                 while true {
-                    let prompt = "afp:\(await state.currentPath)> "
+                    let prompt = "afp:\(await state.currentPath.sanitizedForDisplay())> "
                     let line: String? = await withCheckedContinuation { continuation in
                         TerminalHelpers.stdinQueue.async {
                             continuation.resume(returning: try? lnBox.ln.getLine(prompt: prompt))
@@ -598,6 +598,16 @@ struct AFPCommand: AsyncParsableCommand {
             return policy
         }
 
+        /// Refuses a second volume with the same name. A Mac opens a volume by its name (*Inside AppleTalk,
+        /// 2nd Ed.*, Ch. 13, FPOpenVol), so it could never open the second of two.
+        private func requireNewVolumeName(_ name: String, among volumes: [any AFPServerVolume]) throws {
+            guard !volumes.contains(where: { MacRomanFastRelString.equal($0.name, name) }) else {
+                throw ValidationError(
+                    "Two volumes are named '\(name.sanitizedForDisplay())'. Give each its own name: --volume path:Name, --image path:Name, or --proxy-volume 'afp://host/Volume?name=Name'."
+                )
+            }
+        }
+
         /// The `--proxy-volume` settings with passwords from the environment.
         ///
         /// A URL that contains a password is refused, because every local user can read it in the
@@ -705,11 +715,7 @@ struct AFPCommand: AsyncParsableCommand {
                 let volumeName = String(parts[1])
 
                 let url = try existingFolder(localPath, option: "--volume")
-                // A Mac opens a volume by its name (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPOpenVol), so it could
-                // never open the second of two.
-                guard !volumes.contains(where: { MacRomanFastRelString.equal($0.name, volumeName) }) else {
-                    throw ValidationError("Two volumes are named '\(volumeName)'. Give each --volume its own name.")
-                }
+                try requireNewVolumeName(volumeName, among: volumes)
 
                 let vol = LocalFilesystemVolume(
                     name: volumeName,
@@ -735,18 +741,16 @@ struct AFPCommand: AsyncParsableCommand {
 
             for rawImageSpec in image {
                 let (imagePath, explicitName) = AFPVolumeFactory.parseImageSpec(rawImageSpec)
+                let diskVol: DiskImageAFPVolume
                 do {
-                    let diskVol = try AFPVolumeFactory.makeDiskImageVolume(
-                        at: imagePath,
-                        volumeID: volumeID,
-                        name: explicitName
-                    )
-                    volumes.append(diskVol)
-                    volumeID += 1
-                    logger.info("Disk Image Volume (Read-Only): \(diskVol.name) -> \(imagePath) [\(diskVol.containerFormat.rawValue)]")
+                    diskVol = try AFPVolumeFactory.makeDiskImageVolume(at: imagePath, volumeID: volumeID, name: explicitName)
                 } catch {
                     throw ValidationError("Could not open the disk image '\(rawImageSpec)': \(error.localizedDescription)")
                 }
+                try requireNewVolumeName(diskVol.name, among: volumes)
+                volumes.append(diskVol)
+                volumeID += 1
+                logger.info("Disk Image Volume (Read-Only): \(diskVol.name) -> \(imagePath) [\(diskVol.containerFormat.rawValue)]")
             }
 
             for config in try proxyConfigs() {
@@ -762,6 +766,7 @@ struct AFPCommand: AsyncParsableCommand {
                     macEncoding: resolvedMacEncoding,
                     unicodeNormalization: resolvedNormalization
                 )
+                try requireNewVolumeName(proxyVol.name, among: volumes)
                 volumes.append(proxyVol)
                 volumeID += 1
                 let roDesc = proxyVol.isReadOnly ? " (Read-Only)" : ""
