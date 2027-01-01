@@ -87,6 +87,30 @@ struct TimbuktuDrawingTests {
         #expect(rows(painted)[12] == "########........")
     }
 
+    /// Draws `row` on all 16 rows, as a bitmap or as pixels with a color table of white and black.
+    private func copyBits(_ row: [UInt8], mode: UInt16, hasColors: Bool, rect: [UInt8]) -> [UInt8] {
+        let flags = mode << 10 | (hasColors ? 1 << 1 : 0)
+        return [0x3E] + rect + [UInt8(flags >> 8), UInt8(flags & 255)] + (hasColors ? [1, 0, 255] : [])
+            + (0..<16).flatMap { _ in [0] + row }
+    }
+
+    /// *Inside Macintosh: Imaging With QuickDraw*, Ch. 3, Table 3-1 and Ch. 4, "Transparent".
+    @Test("A picture is combined with what is there as its mode says", arguments: [
+        (0, "####....####...."), (1, "############...."), (2, "....########...."), (3, "....####........"),
+        (4, "....####....####"), (5, "########....####"), (6, "####........####"), (7, "####............"),
+        (36, "############...."),
+    ], [false, true])
+    func copyModes(mode: (number: UInt16, row: String), hasColors: Bool) throws {
+        let decoder = try dec()
+        try draw(copyBits(
+            [0xFF, 0x00], mode: 0, hasColors: hasColors,
+            rect: TimbuktuQDPEncoder.encodeDeltaRect(dt: 0, dl: 0, dh: 16, dw: 16)
+        ), decoder)
+        #expect(rows(decoder)[5] == "########........")
+        try draw(copyBits([0xF0, 0xF0], mode: mode.number, hasColors: hasColors, rect: same), decoder)
+        #expect(rows(decoder)[5] == mode.row)
+    }
+
     @Test("A line drawn twice with an XOR pen disappears")
     func xorLine() throws {
         let decoder = try dec()

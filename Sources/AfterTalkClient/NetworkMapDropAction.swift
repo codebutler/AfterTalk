@@ -210,8 +210,6 @@ public enum NetworkMapDropAction: Equatable, Sendable, Hashable, Codable {
     )
     /// Open Apple Network Assistant "Copy Items" pre-targeted to `hostName` (when AFP is unavailable).
     case copyViaANA(nodeID: String, hostName: String)
-    /// Trigger Timbuktu Send Files / remote transfer to `hostName` (when AFP and ANA are unavailable).
-    case sendViaTimbuktu(nodeID: String, hostName: String)
     /// Open dropped Classic Mac disk image(s) in the Disk Image Browser (center Hub node).
     case openDiskImage(nodeID: String)
     /// Open dropped Classic Mac archive(s) (`.sit`, `.hqx`, `.bin`) for archive inspection (center Hub node).
@@ -226,7 +224,6 @@ public enum NetworkMapDropAction: Equatable, Sendable, Hashable, Codable {
              .uploadToOpenAFPVolume(let id, _, _, _),
              .uploadToAFPServer(let id, _, _),
              .copyViaANA(let id, _),
-             .sendViaTimbuktu(let id, _),
              .openDiskImage(let id),
              .inspectArchive(let id),
              .shareViaAfterTalk(let id):
@@ -245,8 +242,6 @@ public enum NetworkMapDropAction: Equatable, Sendable, Hashable, Codable {
             return isInAppCopy ? "Copy to \(serverName)" : "Upload to \(serverName)"
         case .copyViaANA(_, let hostName):
             return "Copy Items to \(hostName)"
-        case .sendViaTimbuktu(_, let hostName):
-            return "Send to \(hostName)"
         case .openDiskImage:
             return "Open Disk Image"
         case .inspectArchive:
@@ -263,7 +258,7 @@ public enum NetworkMapDropAction: Equatable, Sendable, Hashable, Codable {
 public enum NetworkMapDropResolver {
     /// Returns `true` when `node` can accept at least one kind of drop in the given `context`.
     /// Pure routers (`routerGateway`), local ports (`localPort`), `arapGateway`, and devices
-    /// advertising no drop-capable services (AFP, PAP, ANA, Timbuktu) return `false`.
+    /// advertising no drop-capable services (AFP, PAP, ANA) return `false`.
     public static func isNodeDroppable(
         _ node: NetworkMapNode,
         context: NetworkMapDropContext = NetworkMapDropContext()
@@ -285,7 +280,6 @@ public enum NetworkMapDropResolver {
             return node.supportsAFP
                 || node.canPrint
                 || node.services.contains(.ana)
-                || node.services.contains(.timbuktu)
         }
     }
 
@@ -359,16 +353,13 @@ public enum NetworkMapDropResolver {
             }
 
             // 3. ANA Copy Items fallback (Mac without AFP, with Apple Network Assistant).
+            // Files from an AfterTalk window get a temporary copy for that, which folders can't have.
             if node.services.contains(.ana) {
+                guard !isInAppCopy || payload.items.contains(where: { !$0.isDirectory }) else { return nil }
                 return .copyViaANA(nodeID: node.id, hostName: node.title)
             }
 
-            // 4. Timbuktu Send Files fallback (Mac without AFP or ANA, with Timbuktu Host).
-            if node.services.contains(.timbuktu) {
-                return .sendViaTimbuktu(nodeID: node.id, hostName: node.title)
-            }
-
-            // 5. Fallback printer capability if present.
+            // 4. Fallback printer capability if present.
             if node.canPrint && payload.hasPrintableCandidate {
                 return .printToPrinter(nodeID: node.id, printerName: node.title)
             }

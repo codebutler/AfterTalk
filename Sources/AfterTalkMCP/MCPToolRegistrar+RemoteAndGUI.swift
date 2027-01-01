@@ -232,7 +232,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "ana_screenshot",
-            description: "Capture a live remote Mac display screenshot over Apple Network Assistant / ARD 1.x screen sharing (opcode 0x23/0x03/0x05) and return geometry metadata plus an inline PNG image block. Remote Mac requirement: **ANA 3.6-4.0 Client** or **ARD 1.0-1.2 Client** installed and enabled with Observe/Control privileges.",
+            description: "Capture a live remote Mac display screenshot over Apple Network Assistant / ARD 1.x screen sharing (opcode 0x23/0x03/0x05) and return geometry metadata plus an inline PNG image block. If 'complete' is false, a slow Mac had not sent the whole screen within the timeout and the missing parts are gray: try again with a longer timeout_seconds. Remote Mac requirement: **ANA 3.6-4.0 Client** or **ARD 1.0-1.2 Client** installed and enabled with Observe/Control privileges.",
             inputSchema: objSchema(properties: [
                 "target": ["type": "string", "description": "IPv4 host[:port], AppleTalk address, or NBP 'MLS 2.0' name (omit when reusing ana_session_id)."],
                 "ana_session_id": ["type": "string", "description": "Optional persistent ANA session ID to capture from without re-handshaking."],

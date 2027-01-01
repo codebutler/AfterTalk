@@ -109,7 +109,12 @@ public struct Window: UIComponent {
         self.isModal = isModal
         if let size { self.nextSize = (size, sizeCondition.rawValue) }
         if let position { self.nextPos = (position, positionCondition.rawValue, pivot) }
-        if let minSize, let maxSize { self.nextSizeConstraints = (minSize, maxSize) }
+        if minSize != nil || maxSize != nil {
+            self.nextSizeConstraints = (
+                minSize ?? ImVec2(0, 0),
+                maxSize ?? ImVec2(.greatestFiniteMagnitude, .greatestFiniteMagnitude)
+            )
+        }
         self.nextContentSize = contentSize
         self.onZoom = onZoom
         self.content = content

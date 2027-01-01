@@ -11,6 +11,7 @@
 //   (Apple Event Manager OSErr / OSStatus reply error codes `'errn'`/`'errs'`).
 
 public import Foundation
+import PPCToolbox
 
 /// 1-based line and column coordinates and UTF-8 byte offset within an AppleScript source string.
 public struct AppleScriptSourceLocation: Equatable, Hashable, Sendable, CustomStringConvertible {
@@ -55,6 +56,16 @@ public enum AppleScriptError: Error, Equatable, Sendable, LocalizedError {
     case transportError(message: String)
     /// Execution was cancelled cooperatively (e.g. via the Script Editor Stop button).
     case cancelled
+
+    /// Gives an error from Program Linking or the network a number that a script can look at.
+    init(other error: any Error) {
+        if let error = error as? AEDescCodecError, error.isUnencodableText {
+            // errAECoercionFail: the value can't be made into the text that classic programs understand.
+            self = .runtimeError(message: error.localizedDescription + ".", number: -1700)
+        } else {
+            self = .transportError(message: error.localizedDescription)
+        }
+    }
 
     /// Numeric Classic Mac OS / AppleScript error number exposed to `on error ... number n`.
     public var errorNumber: Int32 {

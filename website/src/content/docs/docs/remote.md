@@ -45,6 +45,8 @@ Select a Mac in **Chooser → Remote Control** (or right-click it) and open **Ac
 
 Show your screen, a single window or a picture on the vintage Mac’s display. Choose what to share and click **Share**. If it’s too slow, pick fewer colors or a lower frame rate.
 
+When you share one window on Linux, the other windows on your screen stay private. With Wayland (Sway or Hyprland), the picture on the Mac stands still while another window covers the shared one, but notifications and menus in front of it can be seen.
+
 ![Share Screen dialog in AfterTalk configured to project a modern display to a vintage Mac over Apple Network Assistant](/AfterTalk/gui/light/remote-share-screen.png)
 ![Share Screen dialog in AfterTalk configured to project a modern display to a vintage Mac over Apple Network Assistant](/AfterTalk/gui/dark/remote-share-screen.png)
 

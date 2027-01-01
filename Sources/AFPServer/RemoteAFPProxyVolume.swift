@@ -90,6 +90,13 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
     /// Optional so that configurations saved before it existed still decode.
     public var allowCleartextPassword: Bool?
 
+    /// Whether both settings open the same volume on the same server.
+    public func hasSameVolume(as other: RemoteAFPProxyConfig?) -> Bool {
+        guard let other else { return false }
+        return host.lowercased() == other.host.lowercased()
+            && port == other.port && remoteVolume == other.remoteVolume
+    }
+
     public init(
         host: String,
         port: UInt16 = Self.defaultPort,

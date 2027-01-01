@@ -5,6 +5,7 @@
 
 #if !os(WASI)
 
+import AppleNetworkAssistant
 import Foundation
 import AfterTalkClient
 import AppleTalkCore
@@ -67,6 +68,13 @@ extension SLPAFPBrowser {
                 }
             }
         }
+    }
+
+    /// Whether `host`, the name or address in an announcement, is the computer at `address`.
+    nonisolated static func isAddress(_ address: String, of host: String) async -> Bool {
+        if address == host || address.hasPrefix("127.") { return true }
+        guard let wanted = try? await ANAUDPSocket.resolveIPv4Async(address) else { return false }
+        return (try? await ANAUDPSocket.resolveIPv4Async(host)) == wanted
     }
 
     nonisolated static func probeEndpoint(host: String, port: UInt16) async -> SLPProbeOutcome {
