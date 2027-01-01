@@ -19,6 +19,13 @@ struct AppleScriptProgramCommands: Sendable {
         let words: [String]
         /// Names with more words come first.
         let parameters: [Parameter]
+
+        /// Whether the command has a parameter of this name. A raw code such as `«class insh»` always counts, as in
+        /// ``AppleScriptTermResolver/resolveParameterKeyword(label:on:)``.
+        func hasParameter(_ label: String) -> Bool {
+            if case .type? = AppleScriptTermResolver.rawCode(label) { return true }
+            return parameters.contains { $0.label == label }
+        }
     }
 
     private let byFirstWord: [String: [Command]]

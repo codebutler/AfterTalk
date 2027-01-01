@@ -470,7 +470,7 @@ public struct AppleScriptParser: Sendable {
         variableNames = start.parser.variableNames
         parameterNames = start.parser.parameterNames
         inNamesParameter = start.parser.inNamesParameter
-        guard skipTellBody(isSingleLine: isSingleLine) else { throw error }
+        guard try skipTellBody(isSingleLine: isSingleLine) else { throw error }
         addTell(target, at: location, isSingleLine: isSingleLine, start: start, failure: error)
     }
 
@@ -492,37 +492,52 @@ public struct AppleScriptParser: Sendable {
     }
 
     /// Moves behind the body of a `tell`, going only by the words that open and close blocks.
-    /// Returns whether there is an end.
-    private mutating func skipTellBody(isSingleLine: Bool) -> Bool {
-        var depth = isSingleLine ? 0 : 1
+    /// Returns whether there is an end. An `end` with the word of another block is a mistake that no dictionary
+    /// can explain, so it is reported.
+    private mutating func skipTellBody(isSingleLine: Bool) throws -> Bool {
+        var open = isSingleLine ? [] : ["tell"]
         skipNewlines()
         while !isAtEnd() {
-            if checkWord("end") {
-                depth -= 1
-            } else if lineOpensBlock() {
-                depth += 1
+            if checkWord("end"), let block = open.popLast() {
+                advance()
+                // The word is optional, and after a handler the parser takes any name.
+                if block == "on", case .word = current.kind { advance() } else { matchWord(block) }
+                guard isStatementTerminator() else {
+                    throw AppleScriptError.parseError(
+                        message: block == "on" ? "Expected a new line after the end of the handler"
+                            : "Expected 'end \(block)' to close '\(block)' block",
+                        location: current.location
+                    )
+                }
+            } else if let block = blockOpenedByLine() {
+                open.append(block)
             }
             while !isStatementTerminator() { advance() }
             skipNewlines()
-            if depth <= 0 { return true }
+            if open.isEmpty { return true }
         }
         return false
     }
 
-    /// Whether the line at the cursor starts a block that an `end` closes.
-    private func lineOpensBlock() -> Bool {
+    /// The first word of the block that the line at the cursor starts and that an `end` closes, if it does.
+    private func blockOpenedByLine() -> String? {
         var start = cursor
         while true {
             let line = tokens[start...].prefix { $0.kind != .newline && $0.kind != .eof }
             switch tokens[start].lowercasedWord {
-            case "repeat", "try": return true
-            case "on": return line.dropFirst().first?.lowercasedWord != "error"
-            case "if": return line.last?.lowercasedWord == "then"
+            case "repeat": return "repeat"
+            case "try": return "try"
+            case "on": return line.dropFirst().first?.lowercasedWord == "error" ? nil : "on"
+            case "if":
+                // `if … then <statement>`, where the statement can open a block itself.
+                guard let then = line.firstIndex(where: { $0.lowercasedWord == "then" }) else { return nil }
+                guard then + 1 < line.endIndex else { return "if" }
+                start = then + 1
             case "tell":
                 // `tell … to <statement>`, where the statement can open a block itself.
-                guard let to = line.firstIndex(where: { $0.lowercasedWord == "to" }), to + 1 < line.endIndex else { return true }
+                guard let to = line.firstIndex(where: { $0.lowercasedWord == "to" }), to + 1 < line.endIndex else { return "tell" }
                 start = to + 1
-            default: return false
+            default: return nil
             }
         }
     }
@@ -918,8 +933,7 @@ public struct AppleScriptParser: Sendable {
         defer { (parameterNames, inNamesParameter) = enclosing }
 
         var direct: AppleScriptExpr?
-        if !isStatementTerminator(), current.kind != .rparen, !isAtParameterName(),
-           !checkWord("given"), !checkWord("with"), !checkWord("without") {
+        if !isStatementTerminator(), !isAtParameterName(), !isBehindCommand() {
             direct = try parseExpression(stopAtPrepositions: true)
         }
         var parameters: [CommandParameter] = []
@@ -937,8 +951,32 @@ public struct AppleScriptParser: Sendable {
                 break
             }
         }
+        // A misspelled name after `given` or `with` must not show only when other commands have run already.
+        if let unknown = parameters.first(where: { !command.hasParameter($0.label) }) {
+            throw AppleScriptError.parseError(
+                message: "Unknown parameter '\(unknown.label)' for command '\(command.name)'", location: location
+            )
+        }
         return .command(verb: command.name, directObject: direct, parameters: parameters, location: location)
     }
+
+    /// Whether what comes next can't start the direct parameter of a command: it belongs to the statement or list
+    /// around the command, as in `copy list people to p` or `{list people, list rooms}`, or names other parameters.
+    private func isBehindCommand() -> Bool {
+        switch current.kind {
+        case .rparen, .rbrace, .comma, .colon, .possessive, .plus, .star, .slash, .caret, .ampersand,
+             .equal, .notEqual, .less, .lessEqual, .greater, .greaterEqual: true
+        case .word: current.lowercasedWord.map(Self.wordsBehindCommand.contains) ?? false
+        default: false
+        }
+    }
+
+    /// Reserved words that continue a statement or an expression and never start one
+    /// (*AppleScript Language Guide*, Ch. 6, "Operators", and Ch. 7, "Control Statements").
+    private static let wordsBehindCommand: Set<String> = [
+        "given", "with", "without", "to", "then", "times", "by", "as", "and", "or", "div", "mod", "is", "equal", "equals",
+        "contains", "contain", "starts", "begins", "ends", "comes", "does", "greater", "less", "exists",
+    ]
 
     /// Whether a parameter of the program's command being parsed starts here.
     private func isAtParameterName() -> Bool {

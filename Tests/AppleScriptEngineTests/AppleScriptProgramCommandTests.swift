@@ -71,9 +71,39 @@ struct AppleScriptProgramCommandTests {
         #expect(try await run(named).sent == ["LPeo"])
     }
 
+    @Test("What follows a command without parameters belongs to the statement around it")
+    func boundaries() async throws {
+        #expect(try await chat("copy list people to p\nreturn p").result == "\"Ada, Bob\"")
+        #expect(try await chat("return {list people, list rooms}").result == "{\"Ada, Bob\", \"Ada, Bob\"}")
+        #expect(try await chat("if list people contains \"Bob\" then refresh").sent == ["LPeo", "Refr"])
+        #expect(try await chat("return list people & \"!\"").result == "\"Ada, Bob!\"")
+        let copied = try await chat("copy send message \"Hi\" to person \"Bob\" to p\nreturn p")
+        #expect(copied.result == "\"Ada, Bob\"" && copied.sent.first?.contains("Pers=") == true, "\(copied)")
+        #expect(try await chat("send message \"Hi\" given in room:\"Lobby\", «class Pers»:\"Bob\"").sent
+            .map { $0.contains("Room=") && $0.contains("Pers=") } == [true])
+    }
+
+    @Test("A block with unknown words ends where its own 'end' is")
+    func blockEnds() async throws {
+        let inner = "if true then tell application \"Finder\"\nactivate\nend tell"
+        #expect(try await chat("list rooms\n\(inner)\nlist people").sent.map { String($0.prefix(4)) } == ["LRoo", "actv", "LPeo"])
+        #expect(try await chat("if true then\nlist rooms\nelse\nrefresh\nend\nif true then refresh").sent == ["LRoo", "Refr"])
+        // No dictionary can explain a wrong `end`, also if a variable names the program.
+        for target in ["application \"AfterTalk Chat\"", "application a"] {
+            #expect(throws: AppleScriptError.self, "\(target)") { try AppleScriptParser.parse("tell \(target)\nlist people\nend if") }
+        }
+        #expect(throws: AppleScriptError.self) {
+            try AppleScriptParser.parse("tell application a\nrepeat\nlist people\nend try\nend tell")
+        }
+    }
+
     @Test("A mistake is found before anything is sent")
     func mistakes() async throws {
-        for bad in ["lisst people", "send message \"Hi\" in rooom \"Lobby\""] {
+        let bad = [
+            "lisst people", "send message \"Hi\" in rooom \"Lobby\"", "send message \"Hi\" given in rooom:\"Lobby\"",
+            "send message \"Hi\" with sownd",
+        ]
+        for bad in bad {
             let transport = ChatTransport()
             let script = "tell application \"Finder\" to empty trash\ntell application \"AfterTalk Chat\"\nrefresh\n\(bad)\nend tell"
             await #expect(throws: AppleScriptError.self, "\(bad)") { try await AppleScriptInterpreter.run(script, transport: transport) }
