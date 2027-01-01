@@ -1327,6 +1327,7 @@ def test_chat(lab: Lab) -> None:
     lab.mac.screenshot("aft-visited")
 
 
+# --shard deals these out in turn, so a test in the middle would change which ones share a machine. Add new ones at the end.
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
     "print-7.5.5": (test_print, SYSTEM_755),
@@ -1338,7 +1339,6 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "friends-8.1": (test_friends, MAC_OS_81),
     "tunnel-7.5.5": (test_tunnel, SYSTEM_755),
     "tunnel-8.1": (test_tunnel, MAC_OS_81),
-    "networks-7.5.5": (test_two_networks, SYSTEM_755),
     "ltoudp-7.5.5": (test_ltoudp, SYSTEM_755),
     "tashtalk-8.1": (test_tashtalk, MAC_OS_81),
     "killed-8.1": (test_server_killed, MAC_OS_81),
@@ -1348,6 +1348,7 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "assistant-8.1": (test_assistant, MAC_OS_81),
     "assistant4-8.1": (test_assistant_4, MAC_OS_81),
     "arap-9.0.4": (test_arap, MAC_OS_904),
+    "networks-7.5.5": (test_two_networks, SYSTEM_755),
     "chat-7.5.5": (test_chat, SYSTEM_755),
 }
 # Three Macs at once slow down the other tests, so these only run when they are named.
@@ -1367,7 +1368,7 @@ def run_test(name: str, index: int, args: argparse.Namespace) -> bool:
                 for mac in lab.macs:
                     try:
                         mac.screenshot("failure")
-                        mac.log_traffic()
+                        mac.log_activity()
                     except Exception as error:  # The guest may already be gone
                         log(f"No failure screenshot: {error}")
                 raise
