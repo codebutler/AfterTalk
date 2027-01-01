@@ -131,6 +131,8 @@ private final class ExecutionContext {
     private(set) var logs: [String] = []
     private(set) var eventLog: [AppleScriptEventLogEntry] = []
     private var loadedDictionaries: [AETEDictionary] = []
+    /// The `tell application` blocks by their place in the script.
+    private var tells: [AppleScriptSourceLocation: AppleScriptTellBlock] = [:]
     private var callDepth: Int = 0
     /// Whether the script's own statements have called its `run` handler.
     private var hasCalledRunHandler = false
@@ -160,6 +162,7 @@ private final class ExecutionContext {
 
         // If a default target was supplied, seed a base resolver (without eagerly opening network I/O).
         do {
+            try await checkTells(program.tells)
             for stmt in program.statements {
                 if case .handlerDecl = stmt { continue }
                 try await executeStatement(stmt)
@@ -205,8 +208,8 @@ private final class ExecutionContext {
         try checkNotCancelled()
 
         switch stmt {
-        case .tell(let targetExpr, let body, _):
-            try await executeTell(targetExpr, body: body)
+        case .tell(let targetExpr, let body, let location):
+            try await executeTell(targetExpr, body: body, at: location)
 
         case .set(let lvalue, let valueExpr, let loc):
             let val = try await evalExpression(valueExpr)
@@ -342,28 +345,52 @@ private final class ExecutionContext {
 
     // MARK: - `tell` Execution & Live `'aete'` Dictionary Loading
 
-    private func executeTell(_ targetExpr: TellTargetExpr, body: [AppleScriptStatement]) async throws {
+    private func targetSpec(application: AppleScriptExpr, machine: AppleScriptExpr?, zone: AppleScriptExpr?) async throws -> AppleScriptTargetSpec {
+        let appName = (try await evalExpression(application)).stringValue
+        let machineName: String? = if let machine {
+            (try await evalExpression(machine)).stringValue
+        } else {
+            defaultTarget?.machine
+        }
+        let zoneName: String = if let zone {
+            (try await evalExpression(zone)).stringValue
+        } else {
+            defaultTarget?.zone ?? "*"
+        }
+        return AppleScriptTargetSpec(
+            application: appName,
+            machine: machineName,
+            zone: zoneName,
+            // They belong to the default machine, not to one that the script names.
+            auth: machine == nil && !appName.lowercased().hasPrefix("eppc://") ? defaultTarget?.auth : nil
+        )
+    }
+
+    /// Parses the blocks with unknown words again, with the commands of their programs, before anything runs. A
+    /// mistake in the last block must not show only after the first one has changed something on a Mac.
+    ///
+    /// A block whose program is named by a variable has to wait until it is reached.
+    private func checkTells(_ blocks: [AppleScriptTellBlock]) async throws {
+        for block in blocks { tells[block.location] = block }
+        for block in blocks {
+            guard let failure = block.failure, case .application(let name, let machine, let zone) = block.target else { continue }
+            guard let transport else { throw failure }
+            let isFixed = [name, machine, zone].allSatisfy { part in
+                if case .string? = part { true } else { part == nil }
+            }
+            guard isFixed else { continue }
+            let spec = try await targetSpec(application: name, machine: machine, zone: zone)
+            try await checkTells(try block.parse(with: try await transport.fetchDictionaries(for: spec)).tells)
+        }
+    }
+
+    private func executeTell(
+        _ targetExpr: TellTargetExpr, body: [AppleScriptStatement], at location: AppleScriptSourceLocation
+    ) async throws {
         switch targetExpr {
         case .application(let nameExpr, let machineExpr, let zoneExpr):
-            let appName = (try await evalExpression(nameExpr)).stringValue
-            let machineName: String? = if let machineExpr {
-                (try await evalExpression(machineExpr)).stringValue
-            } else {
-                defaultTarget?.machine
-            }
-            let zoneName: String = if let zoneExpr {
-                (try await evalExpression(zoneExpr)).stringValue
-            } else {
-                defaultTarget?.zone ?? "*"
-            }
-
-            let spec = AppleScriptTargetSpec(
-                application: appName,
-                machine: machineName,
-                zone: zoneName,
-                // They belong to the default machine, not to one that the script names.
-                auth: machineExpr == nil && !appName.lowercased().hasPrefix("eppc://") ? defaultTarget?.auth : nil
-            )
+            let spec = try await targetSpec(application: nameExpr, machine: machineExpr, zone: zoneExpr)
+            let (appName, machineName) = (spec.application, spec.machine)
             recordEvent(
                 kind: .tell,
                 target: spec.displayLabel,
@@ -391,10 +418,18 @@ private final class ExecutionContext {
                 }
             }
 
+            // Read the block with the commands of this program.
+            var statements = body
+            if let block = tells[location], !dictionaries.isEmpty || block.failure != nil {
+                let parsed = try block.parse(with: dictionaries)
+                statements = parsed.body
+                for inner in parsed.tells { tells[inner.location] = inner }
+            }
+
             let resolver = AppleScriptTermResolver(dictionaries: dictionaries)
             targetStack.append(ActiveTarget(spec: spec, resolver: resolver, container: .null))
             defer { _ = targetStack.popLast() }
-            try await executeStatements(body)
+            try await executeStatements(statements)
 
         case .object(let objExpr):
             guard let parent = targetStack.last else {

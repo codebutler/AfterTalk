@@ -17,7 +17,11 @@ final class MacIPService: ManagedService {
         let parsed = try DaemonServiceConfigParser.parseMacIP(
             start.config, serviceHostPorts: await start.supervisor.macServicePorts()
         )
-        let gateway = MacIPGateways(on: try start.networks(parsed.transportSpec), configuration: parsed.config)
+        let mode: RuntimeMode = start.options.useXPC ? .xpc : .standalone
+        let gateway = MacIPGateways(
+            on: try start.networks(parsed.transportSpec), configuration: parsed.config,
+            openPort: { try await LANPorts.open($0, mode: mode) }
+        )
         parts.add { await gateway.stop() }
         try await gateway.start()
         id = start.id

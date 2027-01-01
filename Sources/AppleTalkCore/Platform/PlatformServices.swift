@@ -31,6 +31,16 @@ public protocol PlatformServices {
         enableSNAPFilter: Bool
     ) throws -> any RawEthernetIO
 
+    /// Opens `interface` for what is sent to a few IPv4 addresses. The device receives for none until
+    /// `setFilter(_:)` names them.
+    static func openIPv4Device(interface: String) throws -> any RawEthernetIO & IPv4FilteringDevice
+
+    /// The address of this computer on `interface`, if it has an IPv4 one.
+    static func ipv4Address(of interface: String) -> InterfaceIPv4Address?
+
+    /// The router that IPv4 packets to other networks go to through `interface`, in host byte order.
+    static func ipv4Router(on interface: String) -> UInt32?
+
     /// Errno for "wrong object type" errors.
     /// EFTYPE on macOS (BSD), EIO on Linux.
     static var objectTypeErrno: Int32 { get }

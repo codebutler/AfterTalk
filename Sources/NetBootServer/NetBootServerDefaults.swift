@@ -6,7 +6,7 @@
 
 import AppleTalkCore
 import Foundation
-import Utilities
+public import Utilities
 
 /// Default addresses, ports and names of the NetBoot server, shared by every frontend.
 public enum NetBootServerDefaults {

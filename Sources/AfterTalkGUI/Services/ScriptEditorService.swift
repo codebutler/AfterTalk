@@ -516,6 +516,7 @@ final class ScriptEditorService {
         case .success(let program):
             let stmtCount = program.statements.count
             statusMessage = "Syntax OK (\(PlatinumForm.plural(stmtCount, "top-level statement")))."
+                + (program.uncheckedNote.map { " \($0)." } ?? "")
         case .failure(let err):
             errorMessage = err.localizedDescription
             errorLine = err.location?.line

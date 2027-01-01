@@ -39,8 +39,7 @@ extension SettingsScreen {
             } else {
                 subtitle = "Provides TCP/IP access to Classic Macs over AppleTalk."
             }
-            let canStart = macip.parsedSubnet != nil && macip.parsedDNS != nil
-            control = .stopped(canStart: canStart) { [self] in
+            control = .stopped(canStart: macip.canStart) { [self] in
                 macip.start(on: appState.serviceNetworks)
             }
         }
@@ -61,7 +60,7 @@ extension SettingsScreen {
     @UIBuilder func renderMacIPBody(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Subnet:"],
+            labels: ["Connection:", "Addresses:", "Subnet:"],
             startX: 0,
             gap: 10
         )
@@ -69,41 +68,32 @@ extension SettingsScreen {
 
         PlatinumGroupBox("Gateway Configuration", width: width) { [self] in
             BeginDisabled(macip.isRunning || macip.isStarting) { [self] in
-                let dnsLabelW = UI.calcTextSize("DNS:").x
-                let gap: Float = 12
-                let avail = max(140, fieldWidth - gap - dnsLabelW - 6)
-                let subnetW = (avail * 0.56).rounded(.down)
-                let dnsW = max(80, avail - subnetW)
-
-                let subnetBinding = Binding<String>(
-                    get: { macip.subnetCIDR },
-                    set: { macip.subnetCIDR = $0; macip.persistConfig() }
-                )
-                let dnsBinding = Binding<String>(
-                    get: { macip.dnsServer },
-                    set: { macip.dnsServer = $0; macip.persistConfig() }
-                )
-
-                let gwIP = macip.gatewayIPDisplay
-                let proxyPort = proxy.effectiveHTTPPort
-                let gatewayTooltip = "Host-local AfterTalk services (Retro Proxy \(gwIP):\(proxyPort), AFP \(gwIP):548, LPR \(gwIP):515) are always reachable at gateway IP \(gwIP)."
-
-                Text("Subnet:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(subnetW)
-                InputText("##macip_subnet", text: subnetBinding)
-                    .tooltip(gatewayTooltip, allowWhenDisabled: true)
-                SameLine(spacing: gap)
-                Text("DNS:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(dnsW)
-                InputText("##macip_dns", text: dnsBinding)
+                renderMacIPConnectionChoice(labelColX: labelColX)
+                if macip.connectsDirectly {
+                    let rangeBinding = Binding<String>(
+                        get: { macip.directRange },
+                        set: { macip.directRange = $0; macip.persistConfig() }
+                    )
+                    Text("Addresses:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(fieldWidth)
+                    InputTextWithHint("##macip_range", hint: "Automatic (DHCP)", text: rangeBinding)
+                        .tooltip(
+                            "Empty: your network's DHCP server gives each Mac an address. Or give a range that nothing else uses, such as 192.168.1.200-192.168.1.220.",
+                            allowWhenDisabled: true
+                        )
+                } else {
+                    renderMacIPSharedFields(labelColX: labelColX, fieldWidth: fieldWidth)
+                }
             }
 
             Spacing()
-            let gwIP = macip.gatewayIPDisplay
-            let proxyPort = proxy.effectiveHTTPPort
-            Caption("Gateway \(gwIP) routes to this host (Retro Proxy \(gwIP):\(proxyPort), AFP :548, LPR :515).")
+            if macip.connectsDirectly {
+                Caption("Each Mac gets an address of your network, where other computers can reach it. Some Wi-Fi networks don't allow this.")
+            } else {
+                let gwIP = macip.gatewayIPDisplay
+                Caption("Gateway \(gwIP) routes to this host (Retro Proxy \(gwIP):\(proxy.effectiveHTTPPort), AFP :548, LPR :515).")
+            }
         }
 
         renderPaneError(macip.errorMessage.isEmpty ? macip.networkWarning : macip.errorMessage)
@@ -117,4 +107,52 @@ extension SettingsScreen {
         )
     }
 
+    /// Two radio buttons. The browser has no local network to connect to, and so no choice.
+    @UIBuilder private func renderMacIPConnectionChoice(labelColX: Float) -> Void {
+        #if !os(WASI)
+        let choice = Binding<Int32>(
+            get: { macip.connectsDirectly ? 1 : 0 },
+            set: { macip.connectsDirectly = $0 == 1; macip.persistConfig() }
+        )
+        Text("Connection:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: labelColX)
+        RadioButtonInt("Share this computer's connection", value: choice, buttonValue: 0)
+        Text("").alignTextToFramePadding()
+        SameLine(offsetFromStartX: labelColX)
+        RadioButtonInt("Connect directly to the network", value: choice, buttonValue: 1)
+        #endif
+    }
+
+    /// What is only needed for a network of the gateway's own.
+    @UIBuilder private func renderMacIPSharedFields(labelColX: Float, fieldWidth: Float) -> Void {
+        let dnsLabelW = UI.calcTextSize("DNS:").x
+        let gap: Float = 12
+        let avail = max(140, fieldWidth - gap - dnsLabelW - 6)
+        let subnetW = (avail * 0.56).rounded(.down)
+        let dnsW = max(80, avail - subnetW)
+
+        let subnetBinding = Binding<String>(
+            get: { macip.subnetCIDR },
+            set: { macip.subnetCIDR = $0; macip.persistConfig() }
+        )
+        let dnsBinding = Binding<String>(
+            get: { macip.dnsServer },
+            set: { macip.dnsServer = $0; macip.persistConfig() }
+        )
+
+        let gwIP = macip.gatewayIPDisplay
+        let proxyPort = proxy.effectiveHTTPPort
+        let gatewayTooltip = "Host-local AfterTalk services (Retro Proxy \(gwIP):\(proxyPort), AFP \(gwIP):548, LPR \(gwIP):515) are always reachable at gateway IP \(gwIP)."
+
+        Text("Subnet:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: labelColX)
+        SetNextItemWidth(subnetW)
+        InputText("##macip_subnet", text: subnetBinding)
+            .tooltip(gatewayTooltip, allowWhenDisabled: true)
+        SameLine(spacing: gap)
+        Text("DNS:").alignTextToFramePadding()
+        SameLine(spacing: 6)
+        SetNextItemWidth(dnsW)
+        InputText("##macip_dns", text: dnsBinding)
+    }
 }

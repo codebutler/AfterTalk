@@ -303,6 +303,30 @@ struct DaemonServiceConfigTests {
         }
     }
 
+    @Test("MacIP connects directly to the network when its mode says so")
+    func macIPMode() throws {
+        func direct(_ cfg: [String: DaemonValue]) throws -> String {
+            let config = try DaemonServiceConfigParser.parseMacIP(cfg, serviceHostPorts: []).config
+            return String(describing: try #require(Mirror(reflecting: config).children.first { $0.label == "direct" }).value)
+        }
+        #expect(try direct([:]) == "nil")
+        #expect(try direct(["mode": .string("shared")]) == "nil")
+        #expect(try direct(["mode": .string("direct")]).contains("range: nil"))
+        let all = try direct([
+            "mode": .string("direct"), "pool_start": .string("10.0.0.5"), "pool_end": .string("10.0.0.9"),
+            "lan_interface": .string("eth7"),
+        ])
+        #expect(all.contains("eth7"))
+        #expect(all.contains("10.0.0.5"))
+        #expect(all.contains("10.0.0.9"))
+        for bad: [String: DaemonValue] in [
+            ["mode": .string("bridge")], ["mode": .string("direct"), "pool_start": .string("10.0.0.5")],
+            ["mode": .string("direct"), "pool_start": .string("10.0.0.9"), "pool_end": .string("10.0.0.5")],
+        ] {
+            #expect(throws: (any Error).self, "\(bad)") { _ = try direct(bad) }
+        }
+    }
+
     @Test("PPP dial-in adds the listed ports and those of the daemon's own services")
     func dialInPorts() throws {
         func ports(_ cfg: [String: DaemonValue], services: [UInt16] = [], in name: String = "pppAdditionalHostPorts") throws -> [UInt16] {

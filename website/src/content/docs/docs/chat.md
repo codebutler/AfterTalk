@@ -3,7 +3,7 @@ title: Chat Rooms
 description: Host a chat room for the vintage Macs on your network, and join in from AfterTalk or Terminal.
 ---
 
-AfterTalk can host a chat room for the vintage Macs on your network. They connect with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases), a free program by Karl Baron for System 7 through Mac OS 9. You can join in from AfterTalk or from Terminal.
+AfterTalk can host a chat room for the vintage Macs on your network. They connect with AfterTalk Chat, our own program for System 6 through Mac OS 9, or with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases), a free program by Karl Baron for System 7 through Mac OS 9. You can join in from AfterTalk or from Terminal.
 
 ## Open a room
 
@@ -35,6 +35,27 @@ Open the [Chooser](/AfterTalk/docs/chooser/) and select **Chat** to see the room
 *Chat rooms in the Chooser*
 
 ## Join from a vintage Mac
+
+### With AfterTalk Chat
+
+1. Download **AfterTalkChat** from [Releases](https://github.com/codebutler/AfterTalk/releases) and unzip it.
+2. Copy `AfterTalkChat.bin` to the Mac, for example with [file sharing](/AfterTalk/docs/file-sharing/). If you’d rather use a floppy disk, `AfterTalkChat.dsk` is an image of one with the program on it.
+3. Open it. The rooms on your network show up in a few seconds.
+4. Select a room, enter your name and click **Join**.
+
+The list on the right shows who’s in the room and which Mac they’re using. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat.
+
+When someone writes while you’re busy in another program, the AfterTalk Chat icon blinks in the menu bar. Newer Macs can do more:
+
+| Feature | What the Mac needs |
+| --- | --- |
+| Click a web address to open it | Internet Config and a browser |
+| Hear messages read aloud, in a different voice for each person (**Chat → Speak Messages**) | Speech Manager |
+| Drag text in and out of the window | Drag Manager |
+| Control it with scripts | AppleScript |
+| See the number of new messages in the Control Strip | `AfterTalkChatStrip.bin` in the Control Strip Modules folder |
+
+### With GlobalTalk Chat
 
 1. Download GlobalTalk Chat, copy it to the Mac and open it.
 2. Choose **File → Join…**.
@@ -71,7 +92,7 @@ See [`aft chat`](/AfterTalk/docs/cli/#aft-chat--chat-rooms-for-classic-macs) in 
 
 ## Who can join your room
 
-Anyone who can reach your AppleTalk network can join the room and read the conversation, including people on networks you’ve linked to yours. GlobalTalk Chat has no passwords or encryption, and people can pick any nickname that you aren’t using in the room yourself.
+Anyone who can reach your AppleTalk network can join the room and read the conversation, including people on networks you’ve linked to yours. These rooms have no passwords or encryption, and people can pick any nickname that you aren’t using in the room yourself. Private messages in AfterTalk Chat aren’t encrypted either.
 
 ## Meet other AfterTalk users in the Lobby
 

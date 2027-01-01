@@ -96,6 +96,27 @@ struct MacBinaryAndBinHexTests {
         }
     }
 
+    /// `writeMacBinary` in Retro68's ResourceFile.cc fills in the CRC, but not the two version bytes before it.
+    @Test("A MacBinary file from the Retro68 compiler is recognized")
+    func macBinaryFromRetro68() throws {
+        var encoded = MacBinary.encode(
+            ClassicMacFile(
+                filename: "AfterTalk Chat",
+                fileType: Utilities.FourCharCode("APPL"),
+                creator: Utilities.FourCharCode("ATch"),
+                dataFork: Data(),
+                resourceFork: Data(repeating: 0xA5, count: 150)
+            ), version: .v2)
+        encoded.replaceSubrange(122..<124, with: [0, 0])
+        // The old CRC is of other bytes.
+        #expect(MacBinary.detectVersion(encoded) == nil)
+
+        let crc = ClassicMacCRC.ccitt(encoded.subdata(in: 0..<124))
+        encoded.replaceSubrange(124..<126, with: [UInt8(crc >> 8), UInt8(crc & 0xFF)])
+        #expect(MacBinary.detectVersion(encoded) == .v2)
+        #expect(try MacBinary.decode(encoded).resourceFork.count == 150)
+    }
+
     @Test("MacBinary I heuristic detection and decoding")
     func macBinaryIHeuristic() throws {
         let original = ClassicMacFile(

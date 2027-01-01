@@ -25,7 +25,7 @@ import time
 import traceback
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -350,9 +350,9 @@ class Lab:
         server.wait_for("Auth Policy", 30)
         return server
 
-    def start_ip_file_server(self, port: int) -> Server:
+    def start_ip_file_server(self, port: int, host: str = "127.0.0.1", prefix: Sequence[str] = ()) -> Server:
         server = Server("file server", [
-            str(self.aft), "--log-level", "debug", "afp", "serve", "--tcp-only", "--tcp-host", "127.0.0.1", "--tcp-port", str(port),
+            *prefix, str(self.aft), "--log-level", "debug", "afp", "serve", "--tcp-only", "--tcp-host", host, "--tcp-port", str(port),
             "--no-bonjour", "--no-slp", "--name", SERVER_NAME, "--volume", f"{self.share}:{VOLUME_NAME}", "--guest-write",
         ], self.dir / "file-server.log")
         self.servers.append(server)
@@ -966,6 +966,53 @@ def test_macip(lab: Lab) -> None:
         copy_both_ways(lab)
 
 
+def test_macip_direct(lab: Lab) -> None:
+    """Give the Mac an address of a network from its own DHCP server, and copy files with another computer there."""
+    gateway, lan = (f"aft{name}{lab.index}" for name in ("gw", "lan"))
+    inside = {name: ["ip", "netns", "exec", name] for name in (gateway, lan)}
+    leases = lab.dir / "leases"
+    for name in (gateway, lan):
+        subprocess.run(["ip", "netns", "del", name], stderr=subprocess.DEVNULL)
+        run(["ip", "netns", "add", name])
+        run(["ip", "-n", name, "link", "set", "lo", "up"])
+    try:
+        run(["ip", "-n", gateway, "link", "add", "eth0", "type", "veth", "peer", "name", "eth0", "netns", lan])
+        for name, address in ((gateway, "10.77.0.2/24"), (lan, "10.77.0.1/24")):
+            run(["ip", "-n", name, "address", "add", address, "dev", "eth0"])
+            run(["ip", "-n", name, "link", "set", "eth0", "up"])
+        run(["ip", "-n", gateway, "route", "add", "default", "via", "10.77.0.1"])
+        run(["ip", "link", "set", lab.network.add_host_port("ip"), "netns", gateway, "name", "appletalk"])
+        run(["ip", "-n", gateway, "link", "set", "appletalk", "up"])
+
+        with nearly_full_disk(lab):
+            add_files(lab)
+            dhcp = Server("DHCP server", [
+                *inside[lan], "dnsmasq", "--conf-file=/dev/null", "--no-daemon", "--user=root", "--port=0", "--log-dhcp",
+                "--interface=eth0", "--bind-interfaces", "--dhcp-range=10.77.0.100,10.77.0.150,10m", "--pid-file=",
+                f"--dhcp-leasefile={leases}",
+            ], lab.dir / "dhcp.log")
+            lab.servers.append(dhcp)
+            macip = Server("MacIP gateway", [
+                *inside[gateway], str(lab.aft), "--log-level", "debug", "macip", "start", "--interface", "appletalk", "--direct",
+            ], lab.dir / "macip.log")
+            lab.servers.append(macip)
+            macip.wait_for("Press Ctrl+C", 30)
+            server = lab.start_ip_file_server(548, "10.77.0.1", inside[lan])
+            lab.boot()
+            configure_macip(lab)
+            lab.mount_by_address(server, "10.77.0.1")
+            address = leases.read_text().split()[2]
+            log(f"The Mac has {address}")
+            # The other way, which address translation does not allow.
+            run([*inside[lan], "ping", "-c", "3", "-W", "5", address])
+            copy_both_ways(lab)  # Shuts the Mac down at the end
+            for other in lab.servers:
+                other.stop()
+    finally:
+        for name in (gateway, lan):
+            run(["ip", "netns", "del", name])
+
+
 @contextlib.contextmanager
 def nearly_full_disk(lab: Lab) -> Iterator[None]:
     """Share a folder on a disk with less than 2 GB free, and far more used than the Mac has room for.
@@ -1429,6 +1476,7 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "killed-8.1": (test_server_killed, MAC_OS_81),
     "killed-7.5.5": (test_server_killed, SYSTEM_755),
     "macip-8.1": (test_macip, MAC_OS_81),
+    "macip-direct-8.1": (test_macip_direct, MAC_OS_81),
     "dial-8.1": (test_dial, MAC_OS_81),
     "assistant-8.1": (test_assistant, MAC_OS_81),
     "assistant4-8.1": (test_assistant_4, MAC_OS_81),

@@ -716,6 +716,8 @@ def lab_up(
                 _stop_l2_hub(existing_hubs[seg], rdir)
             started = _start_l2_hub(hplan)
             existing_hubs[seg] = started
+            # Saved after each start, so that `status` and `down` know it when a later one fails.
+            save_runtime_state(rdir, state)
             started_hubs.append(started)
 
     launched: List[Dict[str, Any]] = []
@@ -851,9 +853,9 @@ def lab_up(
             "startedAt": utc_now_iso(),
         }
         state.setdefault("vms", {})[vm_id] = vm_state
+        save_runtime_state(rdir, state)
         launched.append(vm_state)
 
-    save_runtime_state(rdir, state)
     return {
         "dryRun": False,
         "topology": topology,
@@ -1149,6 +1151,73 @@ def lab_exec(
     }
 
 
+# What a catalog command has when it can't run by itself: a value to fill in, a Mac or its network, a
+# server that waits for clients, a mounted volume, or this very tool.
+_NEEDS_LIVE_SETUP = ("<", "...", "vmenet0", " serve ", "aft mcp", "/tmp/afpmount", "aft-vm-lab")
+
+#: Seconds after which a catalog command counts as failed.
+COMMAND_TIME_LIMIT = 1800
+
+
+def runs_by_itself(test: Dict[str, Any]) -> bool:
+    command = test.get("command", "")
+    return (
+        test.get("automation") == "automated"
+        and bool(command)
+        and not any(part in command for part in _NEEDS_LIVE_SETUP)
+    )
+
+
+def _command_arguments(command: str) -> Tuple[List[str], Dict[str, str]]:
+    """The arguments of a catalog command, and the variables that it sets in front, as in `NAME=value aft`.
+
+    No shell reads the command, so `|`, `>` and `$` mean nothing in it. Only `~` at the start of an
+    argument stands for the home folder.
+    """
+    arguments = shlex.split(command)
+    variables: Dict[str, str] = {}
+    while arguments:
+        name, equals, value = arguments[0].partition("=")
+        if not equals or not name.isidentifier():
+            break
+        variables[name] = value
+        arguments.pop(0)
+    if not arguments:
+        raise ValueError("The command names no program.")
+    return [os.path.expanduser(argument) for argument in arguments], variables
+
+
+def _run_command(command: str, root: Path) -> Tuple[int, str, str]:
+    """Runs a catalog command, and stops it with everything it started after the time limit."""
+    try:
+        arguments, variables = _command_arguments(command)
+        proc = subprocess.Popen(
+            arguments,
+            cwd=str(root),
+            env={**os.environ, **variables},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+        )
+    except (OSError, ValueError) as error:
+        return 127, "", f"Could not start the command: {error}"
+    try:
+        stdout, stderr = proc.communicate(timeout=COMMAND_TIME_LIMIT)
+    except BaseException as error:  # Also Ctrl-C, which does not reach another process group by itself.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = proc.communicate()
+        if not isinstance(error, subprocess.TimeoutExpired):
+            raise
+        stderr += f"\nStopped after {COMMAND_TIME_LIMIT} seconds."
+    return proc.returncode, stdout, stderr
+
+
 def lab_run(
     *,
     suite: str = "all",
@@ -1227,12 +1296,12 @@ def lab_run(
                 )
                 continue
 
-            if target == host_target and test.get("automation") == "automated" and test.get("command"):
+            if target == host_target and runs_by_itself(test):
                 cmd = test["command"]
                 started = time.monotonic()
-                proc = subprocess.run(cmd, shell=True, cwd=str(root), capture_output=True, text=True)
+                returncode, stdout, stderr = _run_command(cmd, root)
                 elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
-                status = "pass" if proc.returncode == 0 else "fail"
+                status = "pass" if returncode == 0 else "fail"
                 update_cell(
                     results_doc,
                     tid,
@@ -1240,19 +1309,12 @@ def lab_run(
                     status=status,
                     duration_ms=elapsed_ms,
                     command=cmd,
-                    stdout=proc.stdout[-8000:],
-                    stderr=proc.stderr[-8000:],
+                    stdout=stdout[-8000:],
+                    stderr=stderr[-8000:],
                 )
                 executed.append({"testId": tid, "target": target, "status": status, "durationMs": elapsed_ms})
             else:
-                update_cell(
-                    results_doc,
-                    tid,
-                    target,
-                    status="skip",
-                    command=test.get("command", ""),
-                    notes="Skipped: requires live Classic Mac VM session (`aft-vm-lab up`).",
-                )
+                # The cell may hold the result of a live run, so it stays as it is.
                 executed.append({"testId": tid, "target": target, "status": "skip"})
 
     recompute_summary(catalog, results_doc)

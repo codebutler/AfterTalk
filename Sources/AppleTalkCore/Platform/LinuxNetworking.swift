@@ -27,7 +27,40 @@ public enum LinuxPlatformServices: PlatformServices {
         )
     }
 
+    public static func openIPv4Device(interface: String) throws -> any RawEthernetIO & IPv4FilteringDevice {
+        let device = try AFPacketDevice(interfaceName: interface, promiscuous: false, enableSNAPFilter: false)
+        do {
+            try device.setFilter(IPv4FrameFilter(addresses: []))
+        } catch {
+            device.close()
+            throw error
+        }
+        return device
+    }
+
     // MARK: - Network Interface
+
+    public static func ipv4Address(of interface: String) -> InterfaceIPv4Address? { .first(of: interface) }
+
+    /// Reads the default routes of `/proc/net/route`. The lowest metric wins.
+    public static func ipv4Router(on interface: String) -> UInt32? {
+        guard let contents = try? String(contentsOfFile: "/proc/net/route", encoding: .utf8) else { return nil }
+        return ipv4Router(on: interface, inRoutes: contents)
+    }
+
+    static func ipv4Router(on interface: String, inRoutes table: String) -> UInt32? {
+        // Iface Destination Gateway Flags RefCnt Use Metric Mask. The addresses are the numbers that the
+        // network byte order makes on this computer.
+        let routes = table.split(separator: "\n").dropFirst().compactMap { line -> (metric: Int, router: UInt32)? in
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            // RTF_UP and RTF_GATEWAY.
+            guard fields.count >= 8, fields[0] == interface, fields[1] == "00000000", fields[7] == "00000000",
+                  let flags = UInt32(fields[3], radix: 16), flags & 3 == 3,
+                  let gateway = UInt32(fields[2], radix: 16), let metric = Int(fields[6]) else { return nil }
+            return (metric, UInt32(bigEndian: gateway))
+        }
+        return routes.min { $0.metric < $1.metric }?.router
+    }
 
     /// Get the MAC address for the specified network interface.
     /// Reads from /sys/class/net/<interface>/address.

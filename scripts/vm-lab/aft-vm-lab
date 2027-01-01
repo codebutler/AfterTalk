@@ -296,16 +296,22 @@ def cmd_run(args: argparse.Namespace) -> int:
         label=args.label,
         write_snapshot=args.snapshot,
     )
+    failed = [] if args.dry_run else [c for c in res["executed"] if c["status"] == "fail"]
     if args.json:
         print(json.dumps(res, indent=2))
-        return 0
+        return 1 if failed else 0
     mode = "dry-run" if args.dry_run else "run"
     print(
         f"[{mode}] Suite={res['suite']} targets={','.join(res['targets'])} "
         f"tests={res['selectedTests']} cells={res['processedCells']}"
     )
+    skipped = sum(c["status"] == "skip" for c in res["executed"])
+    if skipped:
+        print(f"Left {skipped} cell(s) as they were: they need a Classic Mac or other live setup.")
+    for cell in failed:
+        print(f"FAILED: {cell['testId']} on {cell['target']}")
     print(f"Wrote {res['resultsPath']} (overall pass rate: {res['summary']['passRate']}%)")
-    return 0
+    return 1 if failed else 0
 
 
 def cmd_import_swift_test(args: argparse.Namespace) -> int:

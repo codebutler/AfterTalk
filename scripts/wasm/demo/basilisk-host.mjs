@@ -12,6 +12,7 @@ import {
 } from './basilisk-protocol.mjs';
 import { ETHER_RING_BYTES, createEtherRingWriter } from './basilisk-ether-ring.mjs';
 import { toMacKeyCode } from './basilisk-keymap.mjs';
+import { createGuestKeys } from './guest-keys.mjs';
 
 const CLIPBOARD_BUFFER_SIZE = 10240;
 
@@ -357,27 +358,16 @@ export async function startBasiliskMachine({
 
   const onContextMenu = (e) => e.preventDefault();
 
-  // Keys that the Mac believes are down. Their key-up can go to another window or be lost altogether.
-  const heldKeys = new Set();
-  const releaseHeldKeys = () => {
-    for (const mkc of heldKeys) enqueueInput({ type: 'keyup', mkc });
-    heldKeys.clear();
-  };
+  const keys = createGuestKeys(enqueueInput);
+  const releaseHeldKeys = () => keys.releaseAll();
 
   const onKeyDown = (e) => {
     if (paused || !isFocused()) return;
-    const mkc = toMacKeyCode(e.code);
-    if (mkc === null) return;
-    e.preventDefault();
-    heldKeys.add(mkc);
-    enqueueInput({ type: 'keydown', mkc });
+    if (keys.keydown(e)) e.preventDefault();
   };
 
   const onKeyUp = (e) => {
-    const mkc = toMacKeyCode(e.code);
-    if (mkc === null || !heldKeys.delete(mkc)) return;
-    if (isFocused()) e.preventDefault();
-    enqueueInput({ type: 'keyup', mkc });
+    if (keys.keyup(e) && isFocused()) e.preventDefault();
   };
 
   canvas.addEventListener('pointermove', onPointerMove);

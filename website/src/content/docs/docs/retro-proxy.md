@@ -64,7 +64,7 @@ To check that the proxy is reachable, open its address, such as `http://192.168.
 
 ## Retro TLS Bridge
 
-Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintoshgarden.org/apps/eudora-4)**, **[Outlook Express](https://macintoshgarden.org/apps/outlook-express)**, **[Ircle](https://macintoshgarden.org/apps/ircle)**, and **[MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x)** — use no encryption, or a kind that modern servers reject. With **Retro TLS Bridge**, they connect to your computer instead, and AfterTalk passes everything on over an encrypted connection. Only computers on your own network can use it.
+Classic Mac mail, chat, and news clients — such as **[Eudora](https://macintoshgarden.org/apps/eudora-4)**, **[Outlook Express](https://macintoshgarden.org/apps/outlook-express)**, **[Ircle](https://macintoshgarden.org/apps/ircle)**, and **[MT-NewsWatcher](https://macintoshgarden.org/apps/mt-newswatcher-3x)** — use no encryption, or a kind that modern servers reject. With **Retro TLS Bridge**, they connect to your computer instead, and AfterTalk passes everything on over an encrypted connection. Only computers on your own network can use it. The browser version of AfterTalk does not have the bridge; use the macOS or Linux app.
 
 ### Enable the bridge
 

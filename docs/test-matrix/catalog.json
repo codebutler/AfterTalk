@@ -1599,7 +1599,7 @@
         "host-macos"
       ],
       "defaultStatus": "untested",
-      "command": "pluginkit -m -v | grep -i aftertalk",
+      "command": "sh -c 'pluginkit -m -v | grep -i aftertalk'",
       "swiftTestFilters": [
         "XPCConnectionInfoTests",
         "XPCLogMessageTests",
