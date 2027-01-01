@@ -246,7 +246,16 @@ struct LobbyMeshTests {
             var mesh = Mesh(keys: SimulatedKeys(1), run: 1, limits: limits, now: now)
             for number in 0..<3 { try mesh.post(Data("\(number)".utf8), now: now + hours * 3_600) }
             let record = try mesh.post(Data("Hi".utf8), now: now)
+            #expect(record.stamp.time == 1_800_000_000_000)
             #expect(mesh.records.contains(record))
+            // And so does a line of someone else.
+            var nodes = TwoNodes(limits: limits)
+            nodes.meshes[0] = mesh
+            nodes.now = now + 300
+            try nodes.post("Hello", at: 1)
+            nodes.link()
+            #expect(nodes.texts(0).contains("Hello"))
+            #expect(nodes.texts(1).contains("Hi"))
         }
     }
 

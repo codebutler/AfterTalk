@@ -134,6 +134,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     private var dropped = LobbyStamp.zero
     /// Lines from a clock that is ahead, by stamp.
     private var waiting: [LobbyRecord] = []
+    /// Lines that wait although they were shown already.
+    private var shownBefore: Set<LobbyStamp> = []
     private var presenceByRun: [LobbyRun: LobbyRecord] = [:]
     private var publicKeys: [Data: Data] = [:]
 
@@ -162,7 +164,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         if saved.dropped.time <= time(now) + Self.milliseconds(limits.clockTolerance) { dropped = saved.dropped }
         // A file is as little to be trusted as a peer, except that its order is ours.
         for record in saved.lines.suffix(limits.lines) where !stamps.contains(record.stamp) && isAuthentic(record) {
-            append(record)
+            append(record, time(now))
         }
         for record in saved.waiting.prefix(limits.waitingLines) where !stamps.contains(record.stamp) && isAuthentic(record) {
             waiting.append(record)
@@ -217,15 +219,12 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         // Later than all that this node has shown, except what is far ahead because it was written before
         // a wrong clock was corrected. The others don't show that yet, and would only show this line
         // after it, maybe hours from now.
-        let limit = now + 2 * Self.milliseconds(limits.clockTolerance)
-        let times = lines.map(\.record.stamp.time)
-        var time = max(now, dropped.time + 1, (times.lazy.filter { $0 <= limit }.max() ?? 0) + 1)
-        // If this node has only such lines, a line before them would be dropped at once to make room.
-        if times.count >= limits.lines, let first = times.min(), let last = times.max(), time <= first { time = last + 1 }
-        let stamp = LobbyStamp(time: time, run: run, number: nextNumber)
+        let limit = farAhead(now)
+        let newest = max(dropped.time, lines.lazy.map(\.record.stamp.time).filter { $0 <= limit }.max() ?? 0)
+        let stamp = LobbyStamp(time: max(now, newest + 1), run: run, number: nextNumber)
         let record = try sign(.line, stamp, body: body)
         nextNumber += 1
-        append(record)
+        append(record, now)
         return record
     }
 
@@ -292,8 +291,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         case .have(let holdings):
             guard let ranges = holdings.ranges() else { return news }
             var known = Set(state.underway.compactMap(\.line))
-            for line in lines {
-                let stamp = line.record.stamp
+            // What waits is sent later, unless the peer has it already.
+            for stamp in stamps.union(waiting.map(\.stamp)) {
                 guard let ranges = ranges[LobbyHoldings.key(stamp.run)] else { continue }
                 // The first that ends at or after this number.
                 let index = Self.firstIndex(in: ranges) { $0.upperBound >= stamp.number }
@@ -362,10 +361,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
                   !waiting.contains(where: { $0.stamp == record.stamp }),
                   record.stamp.time <= now + Self.milliseconds(limits.waitingTime), isAuthentic(record) else { return }
             if record.stamp.time > now + Self.milliseconds(limits.clockTolerance) {
-                waiting.append(record)
-                waiting.sort { $0.stamp < $1.stamp }
-                if waiting.count > limits.waitingLines { waiting.removeLast() }
-            } else if append(record) {
+                wait(record)
+            } else if append(record, now), shownBefore.remove(record.stamp) == nil {
                 news.lines.append(record)
             }
         }
@@ -392,10 +389,20 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     ///
     /// - Returns: Whether the line is still there.
     @discardableResult
-    private mutating func append(_ record: LobbyRecord) -> Bool {
+    private mutating func append(_ record: LobbyRecord, _ now: Int64) -> Bool {
         lines.append(Line(record: record, position: nextPosition))
         nextPosition += 1
         stamps.insert(record.stamp)
+        if lines.count > limits.lines, let last = lines.indices.max(by: { lines[$0].record.stamp < lines[$1].record.stamp }),
+           lines[last].record.stamp.time > farAhead(now) {
+            // Left from before a wrong clock was corrected. It gives way to what is said now and waits, as it
+            // does at the peers. It isn't counted as dropped, which would refuse all lines before it.
+            let record = lines.remove(at: last).record
+            stamps.remove(record.stamp)
+            shownBefore.insert(record.stamp)
+            wait(record)
+            return true
+        }
         guard lines.count > limits.lines,
               let first = lines.indices.min(by: { lines[$0].record.stamp < lines[$1].record.stamp }) else { return true }
         dropped = max(dropped, lines[first].record.stamp)
@@ -413,19 +420,29 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         return max(dropped, LobbyStamp(time: now - Self.milliseconds(limits.age), run: LobbyStamp.zero.run, number: 0))
     }
 
+    /// Lines after this are not from a clock that is only a bit ahead.
+    private func farAhead(_ now: Int64) -> Int64 { now + 2 * Self.milliseconds(limits.clockTolerance) }
+
     private func holdings(_ date: Date) -> LobbyHoldings {
         LobbyHoldings(floor: floor(date), stamps: stamps.union(waiting.map(\.stamp)))
+    }
+
+    private mutating func wait(_ record: LobbyRecord) {
+        waiting.append(record)
+        waiting.sort { $0.stamp < $1.stamp }
+        if waiting.count > limits.waitingLines { waiting.removeLast() }
     }
 
     private mutating func releaseWaiting(_ now: Int64) -> [LobbyRecord] {
         let limit = now + Self.milliseconds(limits.clockTolerance)
         let due = waiting.prefix { $0.stamp.time <= limit }
         waiting.removeFirst(due.count)
-        return due.filter { append($0) }
+        return due.filter { append($0, now) && shownBefore.remove($0.stamp) == nil }
     }
 
     private mutating func expire(_ date: Date) {
         let floor = floor(date)
+        shownBefore = shownBefore.filter { $0 > floor }
         // Also lines so far ahead that nobody takes them, which stay behind when a wrong clock is set right.
         let limit = max(Self.milliseconds(date), time(date)) + Self.milliseconds(limits.waitingTime)
         guard lines.contains(where: { $0.record.stamp <= floor || $0.record.stamp.time > limit }) else { return }
