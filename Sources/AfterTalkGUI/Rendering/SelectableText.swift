@@ -107,13 +107,13 @@ struct SelectableText: Screen {
     fileprivate struct Piece {
         /// Offset of the first character in the whole text.
         let start: Int
-        let source: [Character]
+        var source: [Character]
         /// `source` with its tabs replaced by spaces.
-        let text: String
+        var text: String
         let font: UnsafeMutablePointer<ImFont>
         let fontSize: Float
         let x: Float
-        let width: Float
+        var width: Float
         /// `nil` for plain text, which has the color of the app's own text.
         let style: MacStyleRecord?
     }
@@ -393,12 +393,22 @@ struct SelectableText: Screen {
         }
 
         for run in runs() {
+            // Dear ImGui starts a text at a whole point, so a piece for each word would leave uneven gaps.
+            penX = penX.rounded(.up)
+            var startsPiece = true
             func add(_ source: ArraySlice<Character>, width: Float) {
-                line.pieces.append(Piece(
-                    start: characters.count, source: Array(source), text: Self.expandTabs(String(source)),
-                    font: run.font, fontSize: run.fontSize,
-                    x: penX, width: width, style: run.style
-                ))
+                if !startsPiece, let last = line.pieces.indices.last {
+                    line.pieces[last].source += source
+                    line.pieces[last].text += Self.expandTabs(String(source))
+                    line.pieces[last].width += width
+                } else {
+                    line.pieces.append(Piece(
+                        start: characters.count, source: Array(source), text: Self.expandTabs(String(source)),
+                        font: run.font, fontSize: run.fontSize,
+                        x: penX, width: width, style: run.style
+                    ))
+                    startsPiece = false
+                }
                 line.height = max(line.height, run.lineHeight)
                 characters.append(contentsOf: source)
                 penX += width
