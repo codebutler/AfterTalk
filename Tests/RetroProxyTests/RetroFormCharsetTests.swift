@@ -88,6 +88,9 @@ struct RetroFormCharsetTests {
         let charset = try #require(HTMLTextDecoder.Charset(name: name))
         // Rows 1 to 84 of JIS X 0208 by way of EUC-JP, where the bytes are the row and cell.
         for row in UInt8(0xA1)...0xF4 {
+            // Rows 9 to 12, 14 and 15 are empty in the standard. macOS reads Apple's own characters there, which
+            // it does not write, and the site would not know them.
+            if (0xA9...0xAF).contains(row), row != 0xAD { continue }
             for cell in UInt8(0xA1)...0xFE {
                 let text = HTMLTextDecoder.decode(Data([row, cell]), contentType: "text/html; charset=euc-jp")
                 // An empty cell
