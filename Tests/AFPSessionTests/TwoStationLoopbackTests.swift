@@ -223,6 +223,10 @@ struct TwoStationLoopbackTests {
         let upload = Data((0..<5000).map { UInt8($0 & 0xFF) })  // spans several ATP packets
         try await session.upload(upload, to: "New File")
         #expect(await volume.contents(of: "New File") == upload)
+        #expect(try await session.readFork("New File", offset: 100, length: 4000) == upload.subdata(in: 100..<4100))
+        // Less than asked for, only where the fork ends.
+        #expect(try await session.readFork("New File", offset: 4990, length: 4000) == upload.suffix(10))
+        #expect(try await session.readFork("New File", offset: 6000, length: 10).isEmpty)
         try await session.rename(from: "New File", to: "Renamed")
         #expect(await volume.names() == ["Read Me", "Renamed"])
         try await session.delete("Renamed")

@@ -105,6 +105,11 @@ async function startDaemon() {
   const statusFile = path.join(dir, 'status.json');
   const options = ['--config', config, '--identity-path', path.join(dir, 'identity.json')];
   execFileSync(liveAftBin, ['daemon', 'init', '--config', config, '--host-name', 'Browser Test Host']);
+  execFileSync(liveAftBin, ['daemon', 'config', 'add-service', 'time_server', '--config', config, '--config-json', JSON.stringify({
+    enable_timelord: false, enable_sntp: true, sntp_host: '127.0.0.1', sntp_port: 0,
+  })]);
+  /** What the daemon itself says about its time server. */
+  const timeServerState = () => JSON.parse(fs.readFileSync(statusFile, 'utf8')).services.find((s) => s.kind === 'time_server')?.state;
   const invite = () => JSON.parse(execFileSync(liveAftBin, ['daemon', 'invite', ...options, '--json'], { encoding: 'utf8' })).admin_key;
   const adminKey = invite();
   const log = fs.openSync(path.join(outDir, 'daemon.log'), 'w');
@@ -129,7 +134,7 @@ async function startDaemon() {
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  return { adminKey, invite, stop };
+  return { adminKey, invite, stop, timeServerState };
 }
 
 /** Same key with another daemon's ID in it. */
@@ -188,6 +193,26 @@ async function verifyWebRTCSignIn(page, daemon) {
   }
   console.log('LIVE_WEBRTC_PAIRED');
 
+  // The buttons act on the daemon, not on services in the page.
+  const service = paired.services.find((s) => s.kind === 'time_server');
+  if (service?.state !== 'running') throw new Error(`Unexpected services: ${JSON.stringify(paired.services)}`);
+  for (const [action, state] of [['stop', 'stopped'], ['start', 'running'], ['restart', 'running']]) {
+    const accepted = await page.evaluate(([id, a]) => window.afterTalkGUI.adminServiceAction(id, a), [service.id, action]);
+    if (!accepted) throw new Error(`The page did not ask for '${action}'.`);
+    await page.waitForFunction(
+      ([id, expected]) => window.__AFTERTALK_ADMIN_SERVICE_REPORTS__?.shift()?.services.some((s) => s.id === id && s.state === expected),
+      [service.id, state], { timeout: 20_000 },
+    );
+    if (daemon.timeServerState() !== state) {
+      throw new Error(`The daemon's time server is '${daemon.timeServerState()}' after '${action}', not '${state}'.`);
+    }
+    if (action === 'stop') {
+      await page.waitForTimeout(350);
+      await page.screenshot({ path: path.join(outDir, 'browser-admin-service-stopped.png') });
+    }
+  }
+  console.log('LIVE_WEBRTC_SERVICE_BUTTONS');
+
   // 2. After a reload the page signs in by itself with its saved identity.
   await page.reload({ waitUntil: 'domcontentloaded' });
   const reconnected = await waitForSession(page);
@@ -227,6 +252,18 @@ async function verifyWebRTCSignIn(page, daemon) {
     throw new Error(`Expected a refusal after the hello, got: ${JSON.stringify({ refusal, frames })}`);
   }
   console.log('LIVE_WEBRTC_WRONG_DAEMON_REFUSED:', refusal);
+
+  // 5. A second attempt replaces one that still waits, and the page notices when the daemon goes away.
+  await page.evaluate(([first, second]) => {
+    window.afterTalkGUI.adminConnectKey(first);
+    setTimeout(() => window.afterTalkGUI.adminConnectKey(second), 300);
+  }, [wrongKey, daemon.invite()]);
+  await waitForSession(page);
+  await daemon.stop();
+  await page.waitForFunction(() => !window.__AFTERTALK_ADMIN_LIVE_SESSION__, null, { timeout: 40_000 });
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: path.join(outDir, 'browser-admin-connection-lost.png') });
+  console.log('LIVE_WEBRTC_LOSS_NOTICED');
 }
 
 let playwright;

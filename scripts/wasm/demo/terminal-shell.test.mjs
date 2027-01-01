@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 
 import { createWasiShim } from '../gui/wasi-shim.js';
 import { YoreFS, createWasiVfsBackend, normalizePath } from './yorefs.mjs';
-import { BusyBoxShell, WELCOME_BANNER } from './busybox-shell.mjs';
+import { BusyBoxShell, WELCOME_BANNER, shellQuote } from './busybox-shell.mjs';
+import { createYoreFSAdapter } from './sync-vfs-bridge.mjs';
 import {
   OP,
   createSab,
@@ -47,10 +48,12 @@ function createDemoMCPHarness() {
     ],
   ]);
 
+  const calls = [];
   const ok = (obj) => ({ content: [{ type: 'text', text: JSON.stringify(obj) }], isError: false });
   const fail = (msg) => ({ content: [{ type: 'text', text: JSON.stringify({ error: msg }) }], isError: true });
 
   async function callMCPTool(name, args = {}) {
+    calls.push({ name, args });
     switch (name) {
       case 'talk_discover':
         return ok({
@@ -129,6 +132,7 @@ function createDemoMCPHarness() {
           if (k === dir || !k.startsWith(prefix)) continue;
           const rest = k.slice(prefix.length);
           if (rest.includes('/')) continue;
+          if (v.invisible && !args.include_hidden) continue;
           entries.push({
             name: rest,
             is_directory: v.type === 'dir',
@@ -164,26 +168,22 @@ function createDemoMCPHarness() {
         const p = normalizePath(args.path);
         const node = files.get(p);
         if (!node || node.type !== 'file') return fail(`Object not found (-5018): ${p}`);
-        if (args.encoding === 'base64') {
-          return ok({
-            path: p,
-            encoding: 'base64',
-            total_bytes: node.data.byteLength,
-            bytes_returned: node.data.byteLength,
-            content: Buffer.from(node.data).toString('base64'),
-          });
-        }
+        // At most 512 KB for each call, like the real server.
+        const offset = args.offset ?? 0;
+        const part = node.data.subarray(offset, offset + Math.min(args.length ?? Infinity, 512 * 1024));
+        const encoding = args.encoding === 'base64' ? 'base64' : 'utf8';
         return ok({
           path: p,
-          encoding: 'utf8',
+          encoding,
           total_bytes: node.data.byteLength,
-          bytes_returned: node.data.byteLength,
-          content: dec.decode(node.data),
+          bytes_returned: part.byteLength,
+          content: encoding === 'base64' ? Buffer.from(part).toString('base64') : dec.decode(part),
         });
       }
 
       case 'afp_write_file': {
         const p = normalizePath(args.path);
+        if (/full/.test(p) && args.content) return fail('Disk full');
         const data = args.encoding === 'base64'
           ? new Uint8Array(Buffer.from(args.content || '', 'base64'))
           : enc.encode(args.content || '');
@@ -209,7 +209,7 @@ function createDemoMCPHarness() {
     }
   }
 
-  return { callMCPTool, sessions, files };
+  return { callMCPTool, sessions, files, calls };
 }
 
 test('SAB futex codecs round-trip VFS, spawn, pipeline, and redirect frames accurately', () => {
@@ -539,6 +539,231 @@ test('BusyBoxShell supports macOS-style xattr command with list, -l, -p/-px, -w/
     const longText = await shell.executeLine('xattr -l ~/Shared/ReadMe.txt | grep user.tag', { printOutput: false });
     assert.equal(longText.exitCode, 0);
     assert.equal(longText.stdout.trim(), 'user.tag: vintage');
+  } finally {
+    shell.dispose();
+  }
+});
+
+/** A started shell on an empty file system, and what it printed. */
+async function startShell(options = {}) {
+  const wasi = createWasiShim();
+  const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(wasi) });
+  const screen = { text: '' };
+  const shell = new BusyBoxShell({
+    yorefs,
+    write: (chunk) => {
+      screen.text += typeof chunk === 'string' ? chunk : dec.decode(chunk);
+    },
+    ...options,
+  });
+  await shell.start({ printBanner: false });
+  const run = (line) => shell.runInteractiveCommand(line, { silent: true });
+  return { wasi, yorefs, shell, screen, run };
+}
+
+async function until(condition, what) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`Timed out: ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+test('a name that ends in white space is another file', async () => {
+  const { wasi, yorefs, shell, run } = await startShell();
+  try {
+    wasi.writeFile('/home/aftertalk/Foo', enc.encode('PLAIN'));
+    await run("echo other > 'Foo '");
+    assert.equal(dec.decode(wasi.readFile('/home/aftertalk/Foo')), 'PLAIN');
+    assert.equal(dec.decode(wasi.readFile('/home/aftertalk/Foo ')), 'other\n');
+    assert.equal((await run('cat Foo\\ ')).stdout, 'other\n');
+
+    // The Finder's own name for the file of a custom icon.
+    wasi.writeFile('/home/aftertalk/icon/Icon\r', new Uint8Array(3));
+    await yorefs.cp('/home/aftertalk/icon', '/home/aftertalk/icon2', { recursive: true });
+    assert.equal(wasi.readFile('/home/aftertalk/icon2/Icon\r').length, 3);
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('rm -r deletes a folder with hundreds of files, and invisible ones', async () => {
+  const mcp = createDemoMCPHarness();
+  const { wasi, shell, run } = await startShell({ callMCPTool: mcp.callMCPTool });
+  try {
+    for (let i = 0; i < 400; i++) wasi.writeFile(`/home/aftertalk/big/file-number-${i}`, new Uint8Array(1));
+    assert.deepEqual(await run('rm -r big'), { exitCode: 0, stdout: '', stderr: '' });
+    assert.equal(wasi.stat('/home/aftertalk/big'), null);
+
+    await run('aft afp mount AfterTalk "AfterTalk Shared"');
+    mcp.files.set('/Notes/Icon\r', { type: 'file', data: new Uint8Array(0), invisible: true });
+    const removed = await run('rm -r "/Volumes/AfterTalk Shared/Notes"');
+    assert.equal(removed.stderr, '');
+    assert.equal(mcp.files.has('/Notes'), false);
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('a file is stored once, and every program sees what was written', async () => {
+  const mcp = createDemoMCPHarness();
+  const { wasi, shell, run } = await startShell({ callMCPTool: mcp.callMCPTool });
+  const volume = '"/Volumes/AfterTalk Shared"';
+  try {
+    const big = new Uint8Array(1 << 20).map((_, i) => i * 7);
+    wasi.writeFile('/home/aftertalk/big', big);
+    await run('aft afp mount AfterTalk "AfterTalk Shared"');
+
+    mcp.calls.length = 0;
+    assert.equal((await run(`cp big ${volume}/big`)).stderr, '');
+    // Once to create it, once with the content.
+    assert.equal(mcp.calls.filter((c) => c.name === 'afp_write_file').length, 2);
+    assert.deepEqual(mcp.files.get('/big').data, big);
+
+    mcp.calls.length = 0;
+    assert.equal((await run(`cp ${volume}/big back`)).stderr, '');
+    assert.deepEqual(wasi.readFile('/home/aftertalk/back'), big);
+    assert.equal(mcp.calls.filter((c) => c.name === 'afp_read_file').length, 2, 'two parts of 512 KB');
+
+    // A program sees what a file holds that another one still has open.
+    const log = `${volume}/log`;
+    const shared = await run(`{ echo one; cat ${log}; echo two; } > ${log}; echo three >> ${log}; cat ${log}`);
+    assert.equal(shared.stderr, '');
+    assert.equal(shared.stdout, 'one\none\ntwo\nthree\n');
+
+    await run(`printf 0123456789 > n; dd if=/dev/null of=n bs=1 seek=4 2>/dev/null; mv n m; cat m`);
+    assert.equal(dec.decode(wasi.readFile('/home/aftertalk/m')), '0123');
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('a file that the server refuses is reported', async () => {
+  const mcp = createDemoMCPHarness();
+  const { wasi, shell, run } = await startShell({ callMCPTool: mcp.callMCPTool });
+  try {
+    wasi.writeFile('/home/aftertalk/a', new Uint8Array(10));
+    await run('aft afp mount AfterTalk "AfterTalk Shared"');
+    const copied = await run('cp a "/Volumes/AfterTalk Shared/full"');
+    assert.notEqual(copied.exitCode, 0);
+    assert.match(copied.stderr, /full/);
+    const echoed = await run('echo hi > "/Volumes/AfterTalk Shared/full2" && echo saved');
+    assert.match(echoed.stderr, /write error/);
+    assert.notEqual(echoed.exitCode, 0);
+    assert.doesNotMatch(echoed.stdout, /saved/);
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('a volume with changes that cannot be saved stays, and never lands on the local disk', async () => {
+  const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(createWasiShim()) });
+  const stored = [];
+  let refuse = true;
+  const backend = {
+    list: async () => [],
+    stat: async (p) => (p === '/' ? { type: 'dir', size: 0 } : p === '/log' ? { type: 'file', size: 0 } : null),
+    readFile: async () => new Uint8Array(0),
+    writeFile: async (p, bytes) => {
+      if (refuse) throw new Error('Disk full');
+      stored.push([p, dec.decode(bytes)]);
+    },
+  };
+  yorefs.mount('/Volumes/Studio', backend, { volume: 'Studio' });
+  const vfs = createYoreFSAdapter(yorefs);
+  await vfs.write('/Volumes/Studio/log', 0, enc.encode('one'));
+  await assert.rejects(yorefs.unmount('/Volumes/Studio'));
+  await assert.rejects(vfs.flush());
+  assert.equal(yorefs.listMounts().length, 1);
+
+  // Nothing was lost: it is stored as soon as the server takes it.
+  refuse = false;
+  assert.equal(await yorefs.unmount('/Volumes/Studio'), true);
+  assert.deepEqual(stored, [['/log', 'one']]);
+
+  // Unmounted by force: the write fails instead of making a local file.
+  yorefs.mount('/Volumes/Studio', backend, { volume: 'Studio' });
+  refuse = true;
+  await vfs.write('/Volumes/Studio/log', 0, enc.encode('two'));
+  await yorefs.unmount('/Volumes/Studio', { force: true });
+  refuse = false;
+  await assert.rejects(vfs.close('/Volumes/Studio/log'));
+  assert.equal(await yorefs.stat('/Volumes/Studio/log'), null);
+  await vfs.dispose();
+});
+
+test('aft afp cat shows the whole of a file over 512 KB', async () => {
+  const mcp = createDemoMCPHarness();
+  const text = 'A line of text\n'.repeat(50_000);
+  mcp.files.set('/Long', { type: 'file', data: enc.encode(text) });
+  const { shell, run } = await startShell({ callMCPTool: mcp.callMCPTool });
+  try {
+    const res = await run('aft afp cat AfterTalk "AfterTalk Shared" /Long | wc -c');
+    assert.equal(res.stdout.trim(), String(text.length));
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('pasted lines all run, one after the other', async () => {
+  const { shell, screen } = await startShell();
+  try {
+    shell.handleInput('echo one | cat\recho two\recho three\rech');
+    await until(() => /three\r?\nthree|\nthree\r?\n/.test(screen.text) && shell.line === 'ech', screen.text);
+    assert.match(screen.text, /\none\r?\n[^]*\ntwo\r?\n[^]*\nthree\r?\n/);
+    assert.equal(shell.line, 'ech');
+    shell.handleInput('\x03');
+
+    // A running program still gets what is typed.
+    shell.handleInput('cat\r');
+    await until(() => shell._currentSink !== shell._ashQueue, 'cat did not start');
+    shell.handleInput('typed\r\x04');
+    await until(() => shell._atPrompt, 'cat did not end');
+    assert.match(screen.text, /typed\r?\ntyped/);
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('after exit, commands are answered at once', async () => {
+  const { shell, run } = await startShell();
+  try {
+    const last = run('exit 3');
+    const waiting = run('pwd');
+    assert.equal((await last).exitCode, 3);
+    assert.match((await waiting).stderr, /exited/);
+    assert.equal(shell.hasExited, true);
+    assert.equal((await run('pwd')).exitCode, 1);
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('Tab completion quotes names, and leaves a line that changed meanwhile', async () => {
+  const { wasi, yorefs, shell, run } = await startShell();
+  const complete = async (typed) => {
+    shell.handleInput(`\x03${typed}\t`);
+    await new Promise((r) => setTimeout(r, 25));
+    return shell.line;
+  };
+  try {
+    const name = "Tom's $HOME `id` 5\" disk";
+    wasi.writeFile(`/home/aftertalk/${name}`, enc.encode('content'));
+    const quoted = "'Tom'\\''s $HOME `id` 5\" disk'";
+    assert.equal(shellQuote(name), quoted);
+    for (const typed of ['cat To', "cat 'To", 'cat "Tom\'s', "cat Tom\\'s\\ "]) {
+      assert.equal(await complete(typed), `cat ${quoted} `);
+    }
+    assert.equal((await run(`cat ${quoted}`)).stdout, 'content');
+
+    const readdir = yorefs.readdir.bind(yorefs);
+    yorefs.readdir = async (...args) => {
+      await new Promise((r) => setTimeout(r, 20));
+      return readdir(...args);
+    };
+    shell.handleInput('\x03cat To\tx');
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(shell.line, 'cat Tox');
   } finally {
     shell.dispose();
   }

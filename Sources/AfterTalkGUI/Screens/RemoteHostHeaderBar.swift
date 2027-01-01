@@ -2,7 +2,7 @@
 // AfterTalkGUI
 //
 // Remote daemon connection banner displayed directly beneath the window
-// titlebar and ABOVE the main toolbar ONLY when attached to a remote
+// titlebar and above the host's services ONLY when attached to a remote
 // AfterTalk daemon (hidden in `.local` mode).
 //
 // Built directly on the shared Classic Mac OS 9 CDEF 21 `PlatinumBanner`
@@ -18,17 +18,21 @@ struct RemoteHostHeaderBar: Screen {
     let width: Float
     let onSwitchHost: (() -> Void)?
     let onDisconnect: () -> Void
+    /// Offered once the connection is lost.
+    let onReconnect: () -> Void
 
     init(
         session: RemoteHostSession,
         width: Float,
         onSwitchHost: (() -> Void)? = nil,
-        onDisconnect: @escaping () -> Void
+        onDisconnect: @escaping () -> Void,
+        onReconnect: @escaping () -> Void
     ) {
         self.session = session
         self.width = width
         self.onSwitchHost = onSwitchHost
         self.onDisconnect = onDisconnect
+        self.onReconnect = onReconnect
     }
 
     private static func disconnectLabel(for session: RemoteHostSession) -> String {
@@ -36,6 +40,11 @@ struct RemoteHostHeaderBar: Screen {
             return "Cancel"
         }
         return PlatformBridge.isBrowserHosted ? "Sign Out" : "Disconnect"
+    }
+
+    private static func isLost(_ session: RemoteHostSession) -> Bool {
+        if case .disconnected = session.connectionState { return true }
+        return false
     }
 
     private static func actionLabels(
@@ -47,6 +56,7 @@ struct RemoteHostHeaderBar: Screen {
         if hasSwitchHost && width >= 430 {
             labels.append("Switch Host...")
         }
+        if isLost(session) { labels.append("Reconnect") }
         labels.append(disconnectLabel(for: session))
         return labels
     }
@@ -78,6 +88,9 @@ struct RemoteHostHeaderBar: Screen {
                     tooltip: "Switch to another saved host or local machine",
                     action: onSwitchHost
                 ))
+            }
+            if Self.isLost(session) {
+                list.append(PlatinumBannerAction("Reconnect", idSuffix: "reconnect", action: onReconnect))
             }
             list.append(PlatinumBannerAction(
                 disconnectTitle,
