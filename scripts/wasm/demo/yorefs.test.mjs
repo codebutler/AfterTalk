@@ -15,6 +15,7 @@ import {
   normalizePath,
 } from './yorefs.mjs';
 import { createYoreFSAdapter } from './sync-vfs-bridge.mjs';
+import { runAftCommand } from './aft-cli.mjs';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -493,6 +494,32 @@ test('mv keeps the source when the destination cannot hold its resource fork', a
   });
   await assert.rejects(() => yorefs.mv('/Volumes/V/App', '/Volumes/Plain/'), /resource fork/);
   assert.equal(mock.volumes.get('V').has('/App'), true);
+});
+
+test('a plain file copied over a Mac file leaves nothing of the old one', async () => {
+  const { mock, wasi, yorefs } = await mountedMock({ V: { '/App': classicApp() } });
+  wasi.writeFile('/home/aftertalk/notes', enc.encode('plain'));
+  await yorefs.cp('/home/aftertalk/notes', '/Volumes/V/App');
+  const file = mock.volumes.get('V').get('/App');
+  assert.equal(dec.decode(file.data), 'plain');
+  assert.equal(file.resourceFork, null);
+  assert.ok(!file.finderInfo?.some((byte) => byte !== 0));
+});
+
+test('aft afp get and put carry the resource fork and the Finder information', async () => {
+  const { mock, wasi, yorefs } = await mountedMock({ V: { '/App': classicApp() } });
+  const context = { yorefs, cwd: '/home/aftertalk', callMCPTool: mock.callMCPTool };
+  const aft = async (...args) => {
+    const result = await runAftCommand(['afp', ...args], context);
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+  };
+  await aft('get', 'Quadra', 'V', '/App', 'App');
+  assert.deepEqual([...wasi.getXattr('/home/aftertalk/App', 'com.apple.ResourceFork')], [1, 2, 3, 4, 5]);
+  await aft('put', 'App', 'Quadra', 'V', '/Copy');
+  const { finderInfo, resourceFork } = classicApp();
+  const copy = mock.volumes.get('V').get('/Copy');
+  assert.deepEqual([...copy.resourceFork], [...resourceFork]);
+  assert.deepEqual([...copy.finderInfo], [...finderInfo]);
 });
 
 test('a move over an existing AFP file replaces it, and keeps it when the move fails', async () => {

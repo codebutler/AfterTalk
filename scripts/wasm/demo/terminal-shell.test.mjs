@@ -944,3 +944,25 @@ test('cp keeps resource forks and Finder information', async () => {
     shell.dispose();
   }
 });
+
+test('redirected errors, variables and long output reach their programs', async () => {
+  const { shell, run } = await startShell();
+  const output = async (line) => {
+    const { stdout, stderr } = await run(line);
+    assert.equal(stderr, '', line);
+    return stdout;
+  };
+  try {
+    assert.match(await output('ls /nope > o 2>&1; cat o'), /nope: No such file/);
+    assert.match(await output('ls /nope 2>&1 | cat > p; cat p'), /nope: No such file/);
+    assert.match(await output('X=$(ls /nope 2>&1); echo "got $X"'), /^got .*nope: No such file/);
+
+    assert.equal(await output('export FOO=bar; env | grep FOO'), 'FOO=bar\n');
+    assert.equal(await output(`BAR=x awk 'BEGIN{print ENVIRON["BAR"]}'`), 'x\n');
+    assert.equal(await output('env | grep -c BAR'), '0\n');
+
+    assert.equal(await output('seq 1 100000 > n; X=$(cat n); echo ${#X}'), '588894\n');
+  } finally {
+    shell.dispose();
+  }
+});
