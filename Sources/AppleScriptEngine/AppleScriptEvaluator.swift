@@ -106,10 +106,20 @@ private final class ExecutionContext {
         let location: AppleScriptSourceLocation
     }
 
+    /// What one or more variables stand for. `set b to a` and a handler's parameter make another name for the same
+    /// list or record, and only `copy` makes a second one (*AppleScript Language Guide*, Ch. 7, "Set").
+    private final class Variable {
+        var value: AppleScriptValue
+
+        init(_ value: AppleScriptValue) {
+            self.value = value
+        }
+    }
+
     /// Variables of one running handler call (*AppleScript Language Guide*, Ch. 8, "Scope of
     /// Script Variables and Properties"). Keys are lowercased names.
     private struct HandlerScope {
-        var variables: [String: AppleScriptValue]
+        var variables: [String: Variable]
         /// Names declared `local`, which are variables even before they have a value.
         var locals: Set<String> = []
         /// Names declared `global`, which bypass `variables`.
@@ -119,7 +129,7 @@ private final class ExecutionContext {
     private let transport: (any AppleScriptSessionTransport)?
     private let defaultTarget: AppleScriptTargetSpec?
 
-    private var globalVars: [String: AppleScriptValue] = [:]
+    private var globalVars: [String: Variable] = [:]
     private var localScopes: [HandlerScope] = []
     private var handlers: [String: Handler] = [:]
     /// Names declared `global` at the top level so far. Handlers that follow the declaration see them.
@@ -131,6 +141,8 @@ private final class ExecutionContext {
     private(set) var logs: [String] = []
     private(set) var eventLog: [AppleScriptEventLogEntry] = []
     private var loadedDictionaries: [AETEDictionary] = []
+    /// One sentence for each program whose dictionary can't be read.
+    private var dictionaryProblems: [String] = []
     /// The `tell application` blocks by their place in the script.
     private var tells: [AppleScriptSourceLocation: AppleScriptTellBlock] = [:]
     private var callDepth: Int = 0
@@ -182,7 +194,8 @@ private final class ExecutionContext {
         } catch is CancellationError {
             recordEvent(kind: .error, target: currentTargetLabel, summary: "Cancelled", detail: "Execution stopped by user.")
             throw AppleScriptError.cancelled
-        } catch let err as AppleScriptError {
+        } catch let error as AppleScriptError {
+            let err = dictionaryProblems.isEmpty ? error : error.unknownWord(adding: dictionaryProblems.joined(separator: " "))
             recordEvent(kind: .error, target: currentTargetLabel, summary: "Error (\(err.errorNumber))", detail: err.localizedDescription)
             throw err
         } catch {
@@ -221,11 +234,15 @@ private final class ExecutionContext {
 
         case .set(let lvalue, let valueExpr, let loc):
             let val = try await evalExpression(valueExpr)
-            try await assign(value: val, to: lvalue, at: loc)
+            if case .variable(let name) = lvalue, !isApplicationProperty(name), let variable = sharedVariable(valueExpr) {
+                bind(name, to: variable)
+            } else {
+                try await assign(value: val, to: lvalue, at: loc)
+            }
             lastResult = val
 
         case .copy(let valueExpr, let lvalue, let loc):
-            // AppleScript `copy` produces an independent value copy (Swift enums are value types).
+            // `copy` gives the variable a list or record of its own.
             let val = try await evalExpression(valueExpr)
             try await assign(value: val, to: lvalue, at: loc)
             lastResult = val
@@ -314,7 +331,11 @@ private final class ExecutionContext {
         case .log(let expr, _):
             let val = try await evalExpression(expr)
             let activeResolver = targetStack.last?.resolver ?? AppleScriptTermResolver()
-            let formatted = val.stringValue
+            let formatted = switch val {
+            // The text of a list has nothing between its items.
+            case .list, .record: val.prettyAppleScriptDescription(resolver: activeResolver)
+            default: val.stringValue
+            }
             logs.append(formatted)
             switch val {
             case .string:
@@ -388,8 +409,19 @@ private final class ExecutionContext {
             }
             guard isFixed else { continue }
             let spec = try await targetSpec(application: name, machine: machine, zone: zone)
-            try await checkTells(try block.parse(with: try await transport.fetchDictionaries(for: spec)).tells)
+            let dictionaries = try await transport.fetchDictionaries(for: spec)
+            await noteDictionaryProblem(of: spec)
+            try await checkTells(try block.parse(with: dictionaries).tells)
         }
+    }
+
+    /// Says in the event log, once for each program, that its dictionary can't be read.
+    private func noteDictionaryProblem(of spec: AppleScriptTargetSpec) async {
+        guard let problem = await transport?.dictionaryProblem(for: spec) else { return }
+        let note = "AfterTalk can't read the dictionary of \(EPPCURL.redactingPassword(in: spec.application)): \(problem)"
+        guard !dictionaryProblems.contains(note) else { return }
+        dictionaryProblems.append(note)
+        recordEvent(kind: .error, target: spec.displayLabel, summary: "Can't read the dictionary", detail: note)
     }
 
     private func executeTell(
@@ -411,6 +443,7 @@ private final class ExecutionContext {
             var dictionaries: [AETEDictionary] = []
             if let transport {
                 dictionaries = try await transport.fetchDictionaries(for: spec)
+                await noteDictionaryProblem(of: spec)
                 if !dictionaries.isEmpty {
                     for dict in dictionaries where !loadedDictionaries.contains(dict) {
                         loadedDictionaries.append(dict)
@@ -600,10 +633,7 @@ private final class ExecutionContext {
     ) async throws {
         switch lvalue {
         case .variable(let name):
-            // Inside `tell`, a word from the application's dictionary is the application's property, unless the
-            // script uses it as a variable. Reading it works the same way (``evalIdentifier``).
-            if let target = targetStack.last, !isVariable(name),
-               target.resolver.resolvePropertyCode(named: name.lowercased()) != nil {
+            if isApplicationProperty(name) {
                 try await assign(value: value, to: .objectReference(.property(name: name.lowercased(), of: .root)), at: loc)
                 return
             }
@@ -636,7 +666,7 @@ private final class ExecutionContext {
             }
             let zeroIdx = try resolveAppleScriptIndex(rawIdx, count: arr.count, at: loc)
             arr.replace(at: zeroIdx, with: value)
-            setVariable(listVar, value: try checkedNesting(.list(arr), at: loc))
+            updateVariable(listVar, value: try checkedNesting(.list(arr), at: loc))
 
         case .objectReference(let refNode):
             // `set end of myList to x` and `set beginning of myList to x` add an item (*AppleScript Language
@@ -645,7 +675,7 @@ private final class ExecutionContext {
                ["end", "beginning"].contains(place.lowercased()),
                case .list(var items)? = lookupVariable(varName) {
                 items.insert(value, atEnd: place.lowercased() == "end")
-                setVariable(varName, value: try checkedNesting(.list(items), at: loc))
+                updateVariable(varName, value: try checkedNesting(.list(items), at: loc))
                 return
             }
 
@@ -659,7 +689,7 @@ private final class ExecutionContext {
                 } else {
                     fields.append((key: propName, value: value))
                 }
-                setVariable(varName, value: try checkedNesting(.record(AppleScriptRecord(fields)), at: loc))
+                updateVariable(varName, value: try checkedNesting(.record(AppleScriptRecord(fields)), at: loc))
                 return
             }
 
@@ -1079,15 +1109,16 @@ private final class ExecutionContext {
         }
 
         if name.lowercased() == "run" { hasCalledRunHandler = true }
-        var evaluatedArgs: [AppleScriptValue] = []
+        var evaluatedArgs: [Variable] = []
         evaluatedArgs.reserveCapacity(argExprs.count)
         for arg in argExprs {
-            evaluatedArgs.append(try await evalExpression(arg))
+            let value = try await evalExpression(arg)
+            evaluatedArgs.append(sharedVariable(arg) ?? Variable(value))
         }
 
-        var frame: [String: AppleScriptValue] = [:]
+        var frame: [String: Variable] = [:]
         for (idx, paramName) in handler.params.enumerated() {
-            frame[paramName.lowercased()] = idx < evaluatedArgs.count ? evaluatedArgs[idx] : .null
+            frame[paramName.lowercased()] = idx < evaluatedArgs.count ? evaluatedArgs[idx] : Variable(.null)
         }
 
         try await checkLoopCancelled()
@@ -1942,11 +1973,31 @@ private final class ExecutionContext {
     // MARK: - Variable Scope & Utilities
 
     private func lookupVariable(_ name: String) -> AppleScriptValue? {
+        variable(name)?.value
+    }
+
+    private func variable(_ name: String) -> Variable? {
         let key = AppleScriptToken.bareName(name).lowercased()
-        if let scope = localScopes.last, !scope.globals.contains(key), let val = scope.variables[key] {
-            return val
+        if let scope = localScopes.last, !scope.globals.contains(key), let variable = scope.variables[key] {
+            return variable
         }
         return globalVars[key]
+    }
+
+    /// The variable that `expr` names, if it holds a list or record, which another name then shares.
+    private func sharedVariable(_ expr: AppleScriptExpr) -> Variable? {
+        guard case .identifier(let name, _) = expr, let variable = variable(name) else { return nil }
+        switch variable.value {
+        case .list, .record: return variable
+        default: return nil
+        }
+    }
+
+    /// Whether `name` is the property of the application inside `tell`: it is in the dictionary, and the script
+    /// doesn't use it as a variable. Reading it works the same way (``evalIdentifier``).
+    private func isApplicationProperty(_ name: String) -> Bool {
+        guard let target = targetStack.last, !isVariable(name) else { return false }
+        return target.resolver.resolvePropertyCode(named: name.lowercased()) != nil
     }
 
     /// Whether the script itself uses `name`: it has a value or was declared.
@@ -1958,11 +2009,26 @@ private final class ExecutionContext {
     }
 
     private func setVariable(_ name: String, value: AppleScriptValue) {
+        bind(name, to: Variable(value))
+    }
+
+    /// Changes a part of the list or record in the variable `name`, which every name for it sees.
+    private func updateVariable(_ name: String, value: AppleScriptValue) {
+        let key = AppleScriptToken.bareName(name).lowercased()
+        if let scope = localScopes.last, !scope.globals.contains(key), scope.variables[key] == nil {
+            // The script's own variable, which this handler has not declared `global`: it gets one of its own.
+            setVariable(name, value: value)
+        } else {
+            variable(name)?.value = value
+        }
+    }
+
+    private func bind(_ name: String, to variable: Variable) {
         let key = AppleScriptToken.bareName(name).lowercased()
         if let scope = localScopes.last, !scope.globals.contains(key) {
-            localScopes[localScopes.count - 1].variables[key] = value
+            localScopes[localScopes.count - 1].variables[key] = variable
         } else {
-            globalVars[key] = value
+            globalVars[key] = variable
         }
     }
 

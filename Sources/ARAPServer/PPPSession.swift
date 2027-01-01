@@ -435,19 +435,10 @@ public actor PPPSession {
             return
         }
 
-        if configuration.modemMode == .directRawMNP4 {
-            phase = .lcpNegotiation
-            if connectSpeed == nil {
-                connectSpeed = configuration.baudRate
-            }
-            await sendLCPConfigureRequest()
-        } else {
-            phase = .awaitingCarrier
+        if configuration.modemMode == .directRawMNP4, connectSpeed == nil {
+            connectSpeed = configuration.baudRate
         }
-        guard !isStopped else {
-            await stream.close()
-            return
-        }
+        phase = .awaitingCarrier
         publishSnapshot()
 
         let incoming = await stream.incomingBytes()
@@ -570,6 +561,13 @@ public actor PPPSession {
             return
         }
 
+        // Without modem commands, a call begins with the first bytes. Requests sent before would run out of retries
+        // while nobody is calling.
+        if phase == .awaitingCarrier {
+            phase = .lcpNegotiation
+            publishSnapshot()
+            await sendLCPConfigureRequest()
+        }
         await feedPPPBytes(data)
     }
 
@@ -1173,9 +1171,7 @@ public actor PPPSession {
         case .terminateRequest:
             let ack = PPPControlPacket(code: .terminateAck, identifier: pkt.identifier)
             await sendFrame(protocolID: PPPProtocol.ipcp, information: ack.encode())
-            ipcpOpened = false
-            ipcpSelfAcked = false
-            ipcpPeerAcked = false
+            resetIPCP()
 
         case .terminateAck, .codeReject:
             break
@@ -1185,8 +1181,25 @@ public actor PPPSession {
         }
     }
 
+    /// Forgets what was agreed, because the caller closed IPCP or negotiates it again during the call.
+    private func resetIPCP() {
+        ipcpOpened = false
+        ipcpSelfAcked = false
+        ipcpPeerAcked = false
+        ipcpReqSentAt = nil
+        ipcpReqRetries = 0
+    }
+
     private func handleIPCPConfigureRequest(_ pkt: PPPControlPacket) async {
         guard let options = PPPConfigOption.decodeList(pkt.data) else { return }
+        // IPCP was open, or the caller closed it and now opens it again. Both sides then need a new request and answer
+        // (RFC 1661 section 4.1).
+        if phase == .active {
+            resetIPCP()
+            phase = .ipcpNegotiation
+            publishSnapshot()
+            await sendIPCPConfigureRequest()
+        }
 
         // Extract peer's requested IPv4 address (if any) before allocating from the pool.
         let requestedIP: IPv4Address? = options.first(where: {

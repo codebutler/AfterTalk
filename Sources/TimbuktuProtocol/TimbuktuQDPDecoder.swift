@@ -2577,18 +2577,23 @@ public final class TimbuktuQDPDecoder {
         default: (pattern, pixPat, mode) = (port.penPat, port.penPixPat, port.penMode)
         }
         try charge((x1 - x0) * (y1 - y0))
+        // The pattern modes are 8 (`patCopy`) to 15 and do the same as the source modes 0 to 7.
+        let operation = Int(mode < 16 ? mode & 7 : mode)
+        // `PnPixPat` and `PnPat` start at a point that the program can move, so that a pattern continues in a scrolled area.
+        let alignH = Int(port.patAlign.h)
+        let alignV = Int(port.patAlign.v)
         if let pp = pixPat, pp.width > 0, pp.height > 0 {
             let pw = pp.width
             let ph = pp.height
-            let alignH = Int(port.patAlign.h)
-            let alignV = Int(port.patAlign.v)
             for y in y0..<y1 {
                 let py = ((y + alignV) % ph + ph) % ph
                 let pRow = py * pw
                 let fbRow = y * width
                 for x in try spans(onRow: y, from: x0, to: x1, in: area).joined() {
                     let px = ((x + alignH) % pw + pw) % pw
-                    nativePixels[fbRow + x] = pp.pixels[pRow + px]
+                    nativePixels[fbRow + x] = pixel(
+                        pp.pixels[pRow + px], bit: 0, over: nativePixels[fbRow + x], mode: .color(operation)
+                    )
                 }
             }
             return
@@ -2610,20 +2615,14 @@ public final class TimbuktuQDPDecoder {
             }
             return
         }
-        let isXor = (mode & 0x07 == 2) // QuickDraw patXor (10 & 7 == 2) or srcXor (2)
-        let isOr  = (mode & 0x07 == 1) // QuickDraw patOr (9 & 7 == 1)
         for y in y0..<y1 {
-            let patByte = pattern[y & 7]
+            let patByte = pattern[(y + alignV) & 7]
             let fbRow = y * width
             for x in try spans(onRow: y, from: x0, to: x1, in: area).joined() {
-                let bit = (patByte >> (7 - (x & 7))) & 1
-                if isXor {
-                    if bit != 0 { nativePixels[fbRow + x] ^= pixelMask }
-                } else if isOr {
-                    if bit != 0 { nativePixels[fbRow + x] = port.fgColor }
-                } else {
-                    nativePixels[fbRow + x] = (bit != 0) ? port.fgColor : port.bgColor
-                }
+                let bit = Int(patByte >> (7 - ((x + alignH) & 7))) & 1
+                nativePixels[fbRow + x] = pixel(
+                    bit != 0 ? port.fgColor : port.bgColor, bit: bit, over: nativePixels[fbRow + x], mode: .oneBit(operation)
+                )
             }
         }
     }

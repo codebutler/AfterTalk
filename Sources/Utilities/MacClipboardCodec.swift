@@ -290,18 +290,29 @@ public enum MacClipboardCodec {
     /// into a standard host PNG image plus pixel dimensions.
     ///
     /// Uses ``MacPICTDecoder/decode(_:hasFileHeader:)`` and ``MacIconParser/encodePNG(rgba:width:height:)``.
-    /// If the PICT embeds a raw PNG via `CompressedQuickTime` (`0x8200`), returns it directly.
+    /// If the PICT holds only a PNG in a `CompressedQuickTime` (`0x8200`) opcode, returns it directly.
     ///
-    /// Returns `nil` for a picture whose content is a JPEG (see ``classicPICTToHostJPEG(_:)``) or another
-    /// QuickTime format: those are not decoded here, and the empty canvas is not the picture.
+    /// Returns `nil` for a picture that is only a JPEG (see ``classicPICTToHostJPEG(_:)``) or another QuickTime
+    /// format: those are not decoded here, and the empty canvas is not the picture. A JPEG beside other content is
+    /// drawn as a crossed box.
     public static func classicPICTToHostPNG(_ pictData: Data) -> (png: Data, width: Int, height: Int)? {
-        guard let decoded = MacPICTDecoder.decode(pictData) else {
+        guard var decoded = MacPICTDecoder.decode(pictData) else {
             return nil
         }
-        if decoded.embeddedImageFormat == "PNG", let embedded = decoded.embeddedImageData {
-            return (embedded, decoded.width, decoded.height)
+        if let embedded = decoded.embeddedImageData {
+            return decoded.embeddedImageFormat == "PNG" ? (embedded, decoded.width, decoded.height) : nil
         }
-        if decoded.embeddedImageFormat == "JPEG" { return nil }
+        if !decoded.embeddedImages.isEmpty {
+            var pixelsLeft = MacPICTDecoder.maxPixels
+            let images = decoded.embeddedImages.map { file -> DecodedPICTImage? in
+                guard pixelsLeft > 0, let image = try? MacPNGDecoder.decode(file) else { return nil }
+                pixelsLeft -= image.width * image.height
+                return DecodedPICTImage(rgba: image.rgba, width: image.width, height: image.height)
+            }
+            if images.contains(where: { $0 != nil }) {
+                decoded = MacPICTDecoder.decode(pictData, embeddedImages: images) ?? decoded
+            }
+        }
         // Beside an unknown QuickTime image there can be drawings, and often a text for Macs without QuickTime.
         if decoded.embeddedImageFormat != nil, decoded.rgba.allSatisfy({ $0 == 255 }) { return nil }
         guard let png = MacIconParser.encodePNG(
@@ -314,7 +325,7 @@ public enum MacClipboardCodec {
         return (png, decoded.width, decoded.height)
     }
 
-    /// Returns the JPEG file that a QuickDraw `'PICT'` holds in a `CompressedQuickTime` (`0x8200`) opcode.
+    /// Returns the JPEG file of a QuickDraw `'PICT'` that holds nothing else, in a `CompressedQuickTime` (`0x8200`) opcode.
     public static func classicPICTToHostJPEG(_ pictData: Data) -> (jpeg: Data, width: Int, height: Int)? {
         guard let decoded = MacPICTDecoder.decode(pictData), decoded.embeddedImageFormat == "JPEG",
               let jpeg = decoded.embeddedImageData else { return nil }

@@ -103,7 +103,10 @@ public struct AppleScriptTermResolver: Sendable {
                     if !normClass.isEmpty {
                         classes[normClass] = cls.classID
                         // Register canonical singular class name for reverse 4CC formatting.
-                        classNamesByCode[cls.classID] = trimmedClass
+                        // The plural is a second class with the same code (`AEUserTermTypes.r`), as in `disks`.
+                        if !cls.isPlural || classNamesByCode[cls.classID] == nil {
+                            classNamesByCode[cls.classID] = trimmedClass
+                        }
                         // Register simple English plural form if not explicitly overridden by a plural entry
                         if !normClass.hasSuffix("s") {
                             let autoPlural = normClass + "s"
@@ -189,8 +192,11 @@ public struct AppleScriptTermResolver: Sendable {
     }
 
     /// Look up a property 4CC code by English name (e.g. `"name"` -> `'pnam'`, `"startup disk"` -> `'sdsk'`).
+    ///
+    /// A raw code such as `«class pnam»` is the code itself.
     public func resolvePropertyCode(named name: String) -> AEFourCC? {
-        properties[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        if case .type(let code)? = Self.rawCode(name) { return code }
+        return properties[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
     }
 
     /// Reverse-lookup a human-readable English property name from its 4CC keyword.

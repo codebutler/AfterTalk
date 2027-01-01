@@ -136,7 +136,25 @@ public enum PPCRemoteAction: String, CaseIterable, Sendable {
 /// wire-level timeout, so a peer that accepts the stream and then stays silent would otherwise
 /// suspend the caller forever. When the deadline passes, `onTimeout` closes the stream (which also
 /// releases a blocked read) and ``PPCError/timedOut`` is thrown.
+///
+/// A write that waits for the peer does not notice when its task is cancelled, so the stream is closed then too.
+///
+/// - Parameter closesWhenCancelled: Pass `false` if `operation` only reads, which ends by itself, and the stream can be
+///   used again afterwards.
 internal func withPPCDeadline<T: Sendable>(
+    _ timeout: Duration,
+    closesWhenCancelled: Bool = true,
+    onTimeout: @escaping @Sendable () async -> Void,
+    operation: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    try await withTaskCancellationHandler {
+        try await runWithPPCDeadline(timeout, onTimeout: onTimeout, operation: operation)
+    } onCancel: {
+        if closesWhenCancelled { Task { await onTimeout() } }
+    }
+}
+
+private func runWithPPCDeadline<T: Sendable>(
     _ timeout: Duration,
     onTimeout: @escaping @Sendable () async -> Void,
     operation: @escaping @Sendable () async throws -> T
@@ -343,7 +361,7 @@ public actor PPCSession {
     /// the underlying ADSP stream if a Classic Mac target stalls (for example, while a modal dialog
     /// blocks `WaitNextEvent` -> `AEProcessAppleEvent`).
     private func readBlockWithTimeout(_ timeout: Duration) async throws -> PPCMessageBlock {
-        try await withPPCDeadline(timeout, onTimeout: { await self.end() }) {
+        try await withPPCDeadline(timeout, closesWhenCancelled: false, onTimeout: { await self.end() }) {
             try await self.readBlock()
         }
     }
@@ -1555,7 +1573,7 @@ public actor EPPCClient {
     /// Read the next `eppc://` reply block bounded by `timeout`, closing the TCP connection and
     /// throwing ``PPCError/timedOut`` if the remote Classic Mac does not reply in time.
     private func readBlockWithTimeout(_ timeout: Duration) async throws -> PPCMessageBlock {
-        try await withPPCDeadline(timeout, onTimeout: { await self.close() }) {
+        try await withPPCDeadline(timeout, closesWhenCancelled: false, onTimeout: { await self.close() }) {
             try await self.readBlock()
         }
     }

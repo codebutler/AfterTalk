@@ -386,13 +386,14 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
     /// Resolve a raw 4CC record key (e.g. `"pnam"` -> `"name"`) when it is not already an
     /// English property identifier in the active terminology resolver.
     private static func resolvedRecordKey(_ key: String, resolver: AppleScriptTermResolver) -> String {
-        if resolver.resolvePropertyCode(named: key) == nil,
-           key.utf8.count == 4,
-           let fourCC = AEFourCC(macRoman: key),
-           let resolved = resolver.propertyName(for: fourCC) {
-            return resolved
-        }
-        return key
+        recordKeyword(key).flatMap(resolver.propertyName(for:)) ?? key
+    }
+
+    /// The Apple event keyword in a record key that is written as a raw code, such as `«class pnam»`. Any other key
+    /// is a name, also if it has four letters, such as `city`.
+    private static func recordKeyword(_ key: String) -> AEFourCC? {
+        guard case .type(let keyword)? = AppleScriptTermResolver.rawCode(key) else { return nil }
+        return keyword
     }
 
     /// Escape backslashes, double quotes, and control whitespace (`\n`, `\r`, `\t`) into a
@@ -605,10 +606,8 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
             var aeFields: [AERecordField] = []
             var userFields: [PPCToolbox.AEDesc] = []
             for (key, val) in fields {
-                if let code = termResolver?.resolvePropertyCode(named: key) {
+                if let code = Self.recordKeyword(key) ?? termResolver?.resolvePropertyCode(named: key) {
                     aeFields.append(AERecordField(keyword: code, value: val.toAEDesc(termResolver: termResolver)))
-                } else if key.utf8.count == 4, let fourCC = AEFourCC(macRoman: key) {
-                    aeFields.append(AERecordField(keyword: fourCC, value: val.toAEDesc(termResolver: termResolver)))
                 } else {
                     // AppleScript user-defined record keys live in `keyASUserRecordFields = 'usrf'`
                     // as alternating `[name, value, ...]` pairs (`ASRegistry.h`).
@@ -687,7 +686,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
                         idx += 2
                     }
                 } else {
-                    let name = termResolver?.propertyName(for: field.keyword) ?? field.keyword.description
+                    let name = termResolver?.propertyName(for: field.keyword) ?? "«class \(field.keyword.description)»"
                     result.append((key: name, value: fromAEDesc(field.value, termResolver: termResolver)))
                 }
             }

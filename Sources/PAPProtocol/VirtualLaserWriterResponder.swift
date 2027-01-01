@@ -2,7 +2,7 @@
 // PAPProtocol
 //
 // Stateful virtual PostScript printer responder for LaserWriter Utility queries,
-// `exitserver` administration (`setdostartpage`, `setprintername`, font downloads),
+// `exitserver` administration (`setdostartpage`, `setprintername`),
 // and interactive PostScript `executive` console snippets inside `PAPServer` and tests.
 //
 // Authoritative specifications:
@@ -16,8 +16,8 @@ import Utilities
 /// Mutable runtime state and lightweight PostScript utility responder hosted inside
 /// a virtual LaserWriter ``PAPServer`` (and reusable in loopback unit tests and WASI `/demo/`).
 ///
-/// Tracks live `pageCount`, `doStartPage`, `printerName`, `fonts` (including dynamically
-/// downloaded Type 1 fonts), and VM usage across sequential PAP utility connections.
+/// Tracks live `pageCount`, `doStartPage` and `printerName` across sequential PAP utility connections. Downloaded
+/// fonts are refused.
 public struct VirtualLaserWriterState: Sendable {
     public var profile: PostScriptPrinterProfile
     public var printerName: String
@@ -38,7 +38,7 @@ public struct VirtualLaserWriterState: Sendable {
         self.fonts = profile.fonts
     }
 
-    /// Snapshot an updated `PostScriptPrinterProfile` reflecting any downloaded fonts or state changes.
+    /// Snapshot an updated `PostScriptPrinterProfile` reflecting any state changes.
     public var effectiveProfile: PostScriptPrinterProfile {
         var copy = profile
         copy.fonts = fonts
@@ -70,7 +70,7 @@ public struct VirtualLaserWriterState: Sendable {
         if text.contains("@@PRODUCT:") || text.contains("@@DOSTARTPAGE:") {
             return true
         }
-        // ExitServer administrative commands & font downloads
+        // ExitServer administrative commands
         if text.contains("exitserver")
             && (text.contains("setdostartpage")
                 || text.contains("setprintername")
@@ -104,10 +104,6 @@ public struct VirtualLaserWriterState: Sendable {
     /// Longest console snippet, far above anything typed by hand.
     private static let maxSnippetBytes = 64 * 1024
     private static let maxOperandStack = 500
-    /// Longest PostScript name (PLRM 2nd Ed., Appendix B).
-    private static let maxFontNameBytes = 127
-    /// Most fonts listed. They stay until the printer is stopped, and every font list query repeats them all.
-    private static let maxFonts = 1_000
     private static let maxSnippetOutputBytes = 256 * 1024
 
     /// Whether `source` is short, ends with an operator, and consists only of PostScript literals,
@@ -201,20 +197,9 @@ public struct VirtualLaserWriterState: Sendable {
 
         // 5. Font download (RAM or disk `exitserver` job).
         if text.contains("@@FONT_LOADED:") || text.contains("@@FONT_SAVED_DISK:") || (text.contains("exitserver") && text.contains("/FontName")) {
-            let fontName = PostScriptFontConverter.extractFontName(from: data)
-                ?? extractParenLiteralAfter(marker: "AfterTalk Disk Font Download ", in: text)
-                ?? extractParenLiteralAfter(marker: "AfterTalk Font Download ", in: text)
-                ?? "DownloadedFont"
-            // A name longer than PostScript allows, or one font too many, is taken but not listed.
-            if !fonts.contains(fontName), fontName.utf8.count <= Self.maxFontNameBytes, fonts.count < Self.maxFonts {
-                fonts.append(fontName)
-                fonts.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-                // Account for font dictionary VM consumption (~48 KiB typical Type 1 font).
-                vmUsedBytes = min(vmTotalBytes, vmUsedBytes + max(16_384, data.count))
-            }
-            let tag = text.contains("@@FONT_SAVED_DISK:") ? "@@FONT_SAVED_DISK:" : "@@FONT_LOADED:"
-            let escaped = LaserWriterPostScriptBuilder.escapePostScriptString(fontName)
-            return Data("\(tag)(\(escaped))\r".utf8)
+            // Each job is converted by itself, so a font can't stay for the next ones. If the printer said that it has the
+            // font, Macs would leave it out of their jobs. `VMerror` says that there is no room for it.
+            return Data("%%[ Error: VMerror; OffendingCommand: definefont ]%%\r".utf8)
         }
 
         // 6. Standard DSC `%%?Begin...` queries (e.g. `%%?BeginFontListQuery`).
@@ -559,13 +544,5 @@ public struct VirtualLaserWriterState: Sendable {
             idx = prefix.index(before: idx)
         }
         return nil
-    }
-
-    private func extractParenLiteralAfter(marker: String, in text: String) -> String? {
-        guard let markerRange = text.range(of: marker) else { return nil }
-        let suffix = text[markerRange.upperBound...]
-        guard let openIdx = suffix.firstIndex(of: "(") else { return nil }
-        guard let closeIdx = suffix[suffix.index(after: openIdx)...].firstIndex(of: ")") else { return nil }
-        return String(suffix[suffix.index(after: openIdx)..<closeIdx])
     }
 }

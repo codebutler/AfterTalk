@@ -112,6 +112,11 @@ enum PlatformBridge {
            size.width <= MacPICTDecoder.maxPixels / size.height, let image = await decodeImageAsync(jpeg) {
             png = MacIconParser.encodePNG(rgba: Data(image.rgba), width: image.width, height: image.height)
         }
+        // Here there was no decoder for a JPEG beside other content, so the picture has a box in its place.
+        if png != nil, let pict = content.rawFlavors.first(where: { $0.type == MacScrapFlavor.typePICT }),
+           let drawn = await PICTImages.draw(in: pict.data) {
+            png = MacIconParser.encodePNG(rgba: Data(drawn.rgba), width: drawn.width, height: drawn.height)
+        }
         let isImageMissing = png == nil && content.jpegImage != nil
         guard content.text != nil || png != nil else {
             return isImageMissing ? "The JPEG image can't be copied here" : "Nothing that can be copied here"

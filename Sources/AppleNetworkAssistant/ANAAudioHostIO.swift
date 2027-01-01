@@ -355,6 +355,10 @@ public final class ANAAudioPlayer: @unchecked Sendable {
     /// Bytes handed to `ioQueue` that the player hasn't taken yet.
     private var queuedBytes = 0
     #endif
+    private var storedFailure: ANAAudioHostError?
+
+    /// Why the playback ended by itself, or `nil`. Only Linux reports this.
+    public var failure: ANAAudioHostError? { lock.withLock { storedFailure } }
 
     public init(sampleRateHz: Double = 22050.0) {
         self.sampleRateHz = sampleRateHz
@@ -370,6 +374,7 @@ public final class ANAAudioPlayer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         sampleRing.removeAll()
+        storedFailure = nil
 
         #if os(macOS)
         try startMacOSLocked()
@@ -556,30 +561,59 @@ public final class ANAAudioPlayer: @unchecked Sendable {
             ("/usr/bin/paplay", ["--raw", "--format=s16le", "--rate=\(rateStr)", "--channels=1"]),
             ("/usr/bin/aplay", ["-q", "-f", "S16_LE", "-r", rateStr, "-c", "1", "-t", "raw", "-"]),
         ]
-        guard let tool = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+        let tools = candidates.filter { FileManager.default.isExecutableFile(atPath: $0.path) }
+        guard !tools.isEmpty else {
             throw ANAAudioHostError.noAudioDevice("No Linux playback tool found (pw-play, paplay, or aplay).")
         }
 
         // Writing to a player that has ended raises SIGPIPE, which ends the process by default. Linux has no
         // per-pipe option for that, so ignore it as SwiftNIO does; the write then fails with EPIPE.
         _ = signal(SIGPIPE, SIG_IGN)
+        try startLinuxLocked(tools: tools, sampleRate: rateStr)
+    }
 
+    /// Plays with the first of `tools` that starts. The others are for when it ends by itself, as `pw-play` does on a
+    /// computer that has it but doesn't run PipeWire.
+    private func startLinuxLocked(tools: [(path: String, args: [String])], sampleRate: String) throws {
+        let tool = tools[0], others = Array(tools.dropFirst())
         let proc = Process()
         let command = tool.path.hasPrefix("/usr/bin/pw-")
-            ? ANAPipeWire.command(program: tool.path, sampleRate: rateStr) : tool
+            ? ANAPipeWire.command(program: tool.path, sampleRate: sampleRate) : tool
         proc.executableURL = URL(fileURLWithPath: command.path)
         proc.arguments = command.args
         let pipe = Pipe()
         proc.standardInput = pipe
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
+        proc.terminationHandler = { [weak self] ended in
+            self?.playerEnded(ended, name: tool.path, others: others, sampleRate: sampleRate)
+        }
         do {
             try proc.run()
         } catch {
+            guard others.isEmpty else { return try startLinuxLocked(tools: others, sampleRate: sampleRate) }
             throw ANAAudioHostError.deviceFailed("Failed to launch \(tool.path): \(error)")
         }
         self.process = proc
         self.writeHandle = pipe.fileHandleForWriting
+    }
+
+    /// Goes on with the next program, or ends the playback and says why, unless ``stop()`` ended it.
+    private func playerEnded(
+        _ ended: Process, name: String, others: [(path: String, args: [String])], sampleRate: String
+    ) {
+        let oldHandle: FileHandle? = lock.withLock {
+            guard isRunning, process === ended else { return nil }
+            let oldHandle = writeHandle
+            if !others.isEmpty, (try? startLinuxLocked(tools: others, sampleRate: sampleRate)) != nil { return oldHandle }
+            isRunning = false
+            process = nil
+            writeHandle = nil
+            storedFailure = .deviceFailed("\((name as NSString).lastPathComponent) stopped playing. Check that speakers are connected and sound works")
+            return oldHandle
+        }
+        // After the writes that still use it, as in `stop()`.
+        if let oldHandle { ioQueue.async { try? oldHandle.close() } }
     }
     #endif
 }

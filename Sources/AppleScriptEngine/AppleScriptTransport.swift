@@ -149,6 +149,9 @@ public protocol AppleScriptSessionTransport: Sendable {
     /// return an empty array if the remote application does not implement `GetAETE`.
     func fetchDictionaries(for target: AppleScriptTargetSpec) async throws -> [AETEDictionary]
 
+    /// Why the dictionary that `target` sent can't be read, or `nil` if it has none or it was read.
+    func dictionaryProblem(for target: AppleScriptTargetSpec) async -> String?
+
     /// Send an ``AppleEvent`` to `target` and return the decoded reply event when `expectReply` is true.
     func sendAppleEvent(
         _ event: PPCToolbox.AppleEvent,
@@ -222,6 +225,10 @@ public struct PPCAppleScriptDefaultTarget: Sendable {
     }
 }
 
+extension AppleScriptSessionTransport {
+    public func dictionaryProblem(for target: AppleScriptTargetSpec) async -> String? { nil }
+}
+
 /// Live Program Linking transport connecting ``AppleScriptInterpreter`` directly to real
 /// Classic Mac OS hosts (System 7.5.5–Mac OS 9.2.2) over both native AppleTalk ADSP
 /// (`PPCToolBox`) and Mac OS 9 `eppc://` (TCP port 3031).
@@ -245,6 +252,7 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
     private let openAppleTalk: AppleTalkOpener?
     private let openEPPCStream: EPPCStreamOpener?
     private var cachedDictionaries: [AppleScriptTargetSpec: [AETEDictionary]] = [:]
+    private var dictionaryProblems: [AppleScriptTargetSpec: String] = [:]
     private var adspSessions: [AppleScriptTargetSpec: (session: PPCSession, io: any AppleTalkDatagramIO)] = [:]
     private var eppcSessions: [AppleScriptTargetSpec: EPPCClient] = [:]
     private var nextLocalSocket: UInt8 = 0xA0
@@ -281,7 +289,13 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
                 cachedDictionaries[key] = []
                 return []
             }
-            let dicts = (try? AETEDecoder.decodeFromReply(reply)) ?? []
+            var dicts: [AETEDictionary] = []
+            do {
+                dicts = try AETEDecoder.decodeFromReply(reply)
+            } catch {
+                // The standard commands work without the dictionary, so the script goes on.
+                dictionaryProblems[key] = error.localizedDescription
+            }
             cachedDictionaries[key] = dicts
             return dicts
         } catch {
@@ -296,6 +310,10 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             cachedDictionaries[key] = []
             return []
         }
+    }
+
+    public func dictionaryProblem(for target: AppleScriptTargetSpec) -> String? {
+        dictionaryProblems[normalizedTarget(target)]
     }
 
     public func sendAppleEvent(

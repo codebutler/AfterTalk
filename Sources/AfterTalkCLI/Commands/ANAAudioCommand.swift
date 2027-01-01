@@ -353,7 +353,7 @@ extension ANACommand {
                     txLevel: txLevel,
                     rxLevel: rxSummary.lastLevel
                 )
-                return (sessionStats, rxSummary.recordedSamples, micFailure)
+                return (sessionStats, rxSummary.recordedSamples, micFailure ?? player?.failure)
             }
 
             if let recordOut, !stats.1.isEmpty {
@@ -372,7 +372,7 @@ extension ANACommand {
                     + "TX \(s.packetsSent) pkts / \(s.bytesSent) B, RX \(s.packetsReceived) pkts / \(s.bytesReceived) B."
             )
             // Only now, so that what the other side said is saved first.
-            if let micFailure = stats.2 { throw micFailure }
+            if let audioFailure = stats.2 { throw audioFailure }
         }
     }
 }

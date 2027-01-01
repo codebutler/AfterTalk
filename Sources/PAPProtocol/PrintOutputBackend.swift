@@ -86,6 +86,8 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
     case inputReadFailed(String)
     /// Neither Ghostscript (`gs`) nor Poppler (`pdftops`) is available to convert PDF to PostScript.
     case pdfConversionUnavailable
+    /// The PDF file could not be converted to PostScript, for the given reason.
+    case pdfConversionFailed(String)
     /// Client-side input file is binary data that cannot be printed on the chosen printer.
     case unsupportedInputFormat(String)
     /// Jobs can't be sent to printers of this type.
@@ -108,6 +110,8 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
             return "Could not read input file: \(detail)"
         case .pdfConversionUnavailable:
             return "Cannot convert PDF to PostScript (install Ghostscript 'gs' or Poppler 'pdftops')."
+        case .pdfConversionFailed(let reason):
+            return "Cannot convert PDF to PostScript: \(reason)."
         case .unsupportedInputFormat(let detail):
             return "Cannot print this file: \(detail)"
         case .printerNotSupported(let type):
@@ -348,7 +352,14 @@ public enum PrintOutputBackend {
         case .savePNG(let directory):
             try ensureDirectory(directory)
             let psURL = try saveUnique(data, in: directory, baseName: baseName, ext: "ps")
-            let pngURLs = convertPostScriptToPNG(inputPS: psURL, directory: directory, baseName: baseName)
+            let pngURLs: [URL]
+            do {
+                pngURLs = try convertPostScriptToPNG(inputPS: psURL, directory: directory, baseName: baseName)
+            } catch {
+                return PrintOutputResult(
+                    outputURL: psURL, format: "PostScript", detail: "Saved \(psURL.lastPathComponent) (\(error.text(for: "PNG")))"
+                )
+            }
             if let firstURL = pngURLs.first {
                 var detail = pngURLs.count == 1
                     ? "Saved \(firstURL.lastPathComponent)"
@@ -366,7 +377,7 @@ public enum PrintOutputBackend {
                 return PrintOutputResult(
                     outputURL: psURL,
                     format: "PostScript",
-                    detail: "Saved \(psURL.lastPathComponent) (PNG converter unavailable)"
+                    detail: "Saved \(psURL.lastPathComponent) (\(PrintConversionFailure.failed.text(for: "PNG")))"
                 )
             }
 
@@ -376,19 +387,20 @@ public enum PrintOutputBackend {
             let pdfURL = try reserveFileURL(in: directory, baseName: baseName, ext: "pdf")
 
             // Convert staged .ps -> .pdf; remove staging .ps on success, or fall back to keeping .ps.
-            if convertPostScriptToPDF(inputPS: psURL, outputPDF: pdfURL) {
+            do {
+                try convertPostScriptToPDF(inputPS: psURL, outputPDF: pdfURL)
                 try? FileManager.default.removeItem(at: psURL)
                 return PrintOutputResult(
                     outputURL: pdfURL,
                     format: "PDF",
                     detail: "Saved \(pdfURL.lastPathComponent)"
                 )
-            } else {
+            } catch {
                 try? FileManager.default.removeItem(at: pdfURL)
                 return PrintOutputResult(
                     outputURL: psURL,
                     format: "PostScript",
-                    detail: "Saved \(psURL.lastPathComponent) (PDF converter unavailable)"
+                    detail: "Saved \(psURL.lastPathComponent) (\(error.text(for: "PDF")))"
                 )
             }
 
@@ -741,8 +753,7 @@ public enum PrintOutputBackend {
 
         // Everything that was not decoded above must be text, not binary printed as characters.
         try requirePlainText(rawData, fileExtension: ext)
-        let text = String(data: rawData, encoding: .utf8)
-            ?? String(decoding: rawData, as: UTF8.self)
+        let text = plainText(rawData)
         switch printerType {
         case .imageWriterII:
             return VintagePrinterEncoder.encodeTextForImageWriterII(text)
@@ -778,6 +789,12 @@ public enum PrintOutputBackend {
         if data.contains(0x00) {
             throw PrintBackendError.unsupportedInputFormat("it is binary data, not text, PostScript or a printer stream")
         }
+    }
+
+    /// The text of a file in UTF-8, or else in MacRoman, as text files of a classic Mac are. MacRoman has a character
+    /// for every byte.
+    static func plainText(_ data: Data) -> String {
+        String(data: data, encoding: .utf8) ?? MacRomanCodec.decode(data) ?? ""
     }
 
     /// Whether the extension or the first bytes say that this is an image.
@@ -832,11 +849,16 @@ public enum PrintOutputBackend {
         let isPDFMagic = rawData.starts(with: Data("%PDF-".utf8))
         if ext == "pdf" || isPDFMagic {
             #if !os(WASI)
-            if let ps = convertPDFToPostScript(inputPDF: fileURL) {
-                return ps
+            do {
+                return try convertPDFToPostScript(inputPDF: fileURL)
+            } catch .noProgram {
+                throw PrintBackendError.pdfConversionUnavailable
+            } catch {
+                throw PrintBackendError.pdfConversionFailed(error.text(for: "PostScript"))
             }
-            #endif
+            #else
             throw PrintBackendError.pdfConversionUnavailable
+            #endif
         }
 
         #if !os(WASI)
@@ -850,8 +872,7 @@ public enum PrintOutputBackend {
 
         // Plain text -> minimal DSC 2.0 PostScript document.
         try requirePlainText(rawData, fileExtension: ext)
-        let text = String(data: rawData, encoding: .utf8)
-            ?? String(decoding: rawData, as: UTF8.self)
+        let text = plainText(rawData)
         return try wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
     }
 
@@ -1122,7 +1143,8 @@ public enum PrintOutputBackend {
     ///
     /// A converter stopped by ``SubprocessRunner`` ends the search: the next one would run the
     /// same endless program.
-    private static func convertPostScriptToPDF(inputPS: URL, outputPDF: URL) -> Bool {
+    private static func convertPostScriptToPDF(inputPS: URL, outputPDF: URL) throws(PrintConversionFailure) {
+        var failure = PrintConversionFailure.noProgram
         // 1. macOS built-in pstopdf
         if let pstopdf = SubprocessRunner.findExecutable("pstopdf") {
             let result = SubprocessRunner.run(
@@ -1130,10 +1152,9 @@ public enum PrintOutputBackend {
                 arguments: [inputPS.path, "-o", outputPDF.path],
                 outputPath: outputPDF.path
             )
-            if result.stopReason != nil { return false }
-            if result.succeeded, hasContent(outputPDF) {
-                return true
-            }
+            if let reason = result.stopReason { throw .stopped(reason) }
+            if result.succeeded, hasContent(outputPDF) { return }
+            failure = .failed
         }
 
         // 2. Ghostscript (gs) with its sandbox enabled for untrusted PostScript
@@ -1145,10 +1166,9 @@ public enum PrintOutputBackend {
             ],
             outputPath: outputPDF.path
         ) {
-            if result.stopReason != nil { return false }
-            if result.succeeded, hasContent(outputPDF) {
-                return true
-            }
+            if let reason = result.stopReason { throw .stopped(reason) }
+            if result.succeeded, hasContent(outputPDF) { return }
+            failure = .failed
         }
 
         // 3. CUPS filter (cupsfilter) emitting PDF bytes to stdout
@@ -1158,22 +1178,23 @@ public enum PrintOutputBackend {
                 arguments: ["-m", "application/pdf", inputPS.path]
             )
             if result.succeeded, result.stdout.starts(with: Data("%PDF-".utf8)) {
-                if (try? result.stdout.write(to: outputPDF, options: .atomic)) != nil {
-                    return true
-                }
+                if (try? result.stdout.write(to: outputPDF, options: .atomic)) != nil { return }
             }
+            // macOS always has this program, and it may lack the filter for PostScript.
         }
 
-        return false
+        throw failure
     }
 
     /// Rasterize a PostScript file to one PNG image per page via Ghostscript
     /// (`gs -sDEVICE=png16m`) if installed.
     ///
     /// Pages are written as `<baseName>.png` for a one-page job and `<baseName>-p<n>.png`
-    /// otherwise. Returns the images in page order, or an empty array on failure.
-    private static func convertPostScriptToPNG(inputPS: URL, directory: URL, baseName: String) -> [URL] {
-        guard let workDir = try? PrintToolRunner.makePrivateTemporaryDirectory() else { return [] }
+    /// otherwise. Returns the images in page order.
+    private static func convertPostScriptToPNG(
+        inputPS: URL, directory: URL, baseName: String
+    ) throws(PrintConversionFailure) -> [URL] {
+        guard let workDir = try? PrintToolRunner.makePrivateTemporaryDirectory() else { throw .failed }
         defer { try? FileManager.default.removeItem(at: workDir) }
         // A PNG file holds one page, so `%06d` gives every page its own file.
         let pattern = PrintToolRunner.ghostscriptOutputPath(workDir.path) + "/page-%06d.png"
@@ -1186,9 +1207,10 @@ public enum PrintOutputBackend {
             ],
             outputPath: workDir.path
         )
-        guard let result, result.succeeded,
-              let names = try? FileManager.default.contentsOfDirectory(atPath: workDir.path) else {
-            return []
+        guard let result else { throw .noProgram }
+        if let reason = result.stopReason { throw .stopped(reason) }
+        guard result.succeeded, let names = try? FileManager.default.contentsOfDirectory(atPath: workDir.path) else {
+            throw .failed
         }
         let pages = names.filter { $0.hasSuffix(".png") }.sorted()
         var outputs: [URL] = []
@@ -1198,7 +1220,7 @@ public enum PrintOutputBackend {
                 outputs.append(try moveToUnique(workDir.appendingPathComponent(name), in: directory, baseName: stem, ext: "png"))
             } catch {
                 for url in outputs { try? FileManager.default.removeItem(at: url) }
-                return []
+                throw .failed
             }
         }
         return outputs
@@ -1316,15 +1338,17 @@ public enum PrintOutputBackend {
 
     /// Convert a PDF file to PostScript Level 2 using Ghostscript (`gs -sDEVICE=ps2write`)
     /// or Poppler (`pdftops`).
-    private static func convertPDFToPostScript(inputPDF: URL) -> Data? {
+    private static func convertPDFToPostScript(inputPDF: URL) throws(PrintConversionFailure) -> Data {
+        var failure = PrintConversionFailure.noProgram
         // 1. Ghostscript (gs) PostScript Level 2 writer
         if let result = PrintToolRunner.runGhostscript(
             arguments: ["-sDEVICE=ps2write", "-sOutputFile=-", inputPDF.path]
         ) {
-            if result.stopReason != nil { return nil }
+            if let reason = result.stopReason { throw .stopped(reason) }
             if result.succeeded, !result.stdout.isEmpty {
                 return result.stdout
             }
+            failure = .failed
         }
 
         // 2. Poppler pdftops
@@ -1333,13 +1357,37 @@ public enum PrintOutputBackend {
                 executablePath: pdftops,
                 arguments: [inputPDF.path, "-"]
             )
-            if result.stopReason != nil { return nil }
+            if let reason = result.stopReason { throw .stopped(reason) }
             if result.succeeded, !result.stdout.isEmpty {
                 return result.stdout
             }
+            failure = .failed
         }
 
-        return nil
+        throw failure
     }
     #endif
 }
+
+#if !os(WASI)
+/// Why a print job or file was not converted.
+enum PrintConversionFailure: Error, Equatable {
+    /// No program that could do it is installed.
+    case noProgram
+    /// The program was stopped before it was done.
+    case stopped(SubprocessRunner.StopReason)
+    /// The program ran and reported an error, as it does for a damaged file.
+    case failed
+
+    /// What went wrong, for a message to the user.
+    func text(for format: String) -> String {
+        switch self {
+        case .noProgram: "\(format) converter unavailable"
+        case .stopped(.cancelled): "stopped during the conversion to \(format)"
+        case .stopped(.timedOut): "the conversion to \(format) took too long"
+        case .stopped(.outputTooLarge): "the result of the conversion to \(format) is too large"
+        case .failed: "the file has an error and can't be converted to \(format)"
+        }
+    }
+}
+#endif

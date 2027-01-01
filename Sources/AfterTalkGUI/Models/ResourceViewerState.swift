@@ -208,7 +208,20 @@ final class ResourceViewerState {
                 primaryRGBA = uploaded.rgba
                 primaryTextureID = uploaded.texID
                 primaryTextureSize = ImVec2(Float(uploaded.width), Float(uploaded.height))
-                if let embedded = pict.embeddedImageData,
+                if !pict.embeddedImages.isEmpty, pict.embeddedImageData == nil {
+                    let expectedKey = key
+                    Task { @MainActor [weak self] in
+                        guard let drawn = await PICTImages.draw(in: res.data, decoded: pict), let self, self.isOpen,
+                              self.lastSelectedKey == expectedKey,
+                              let texID = QuickLookController.uploadRGBATexture(
+                                  drawn.rgba, width: drawn.width, height: drawn.height
+                              ) else { return }
+                        self.destroyPrimaryTexture()
+                        self.primaryRGBA = drawn.rgba
+                        self.primaryTextureID = texID
+                        self.primaryTextureSize = ImVec2(Float(drawn.width), Float(drawn.height))
+                    }
+                } else if let embedded = pict.embeddedImageData,
                    PlatformBridge.decodeImage(embedded) == nil {
                     let expectedKey = key
                     Task { @MainActor [weak self] in
