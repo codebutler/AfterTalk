@@ -1311,8 +1311,8 @@ extension AFPBackupTests {
         #expect(config.lastSuccess(in: [snapshot]) == nil)
     }
 
-    @Test("A backup folder that disappeared is not made again on the system disk", .timeLimit(.minutes(1)), arguments: [false, true])
-    func missingBackupDisk(leavesMountPoint: Bool) async throws {
+    @Test("A backup folder that disappeared is not made again on the system disk", .timeLimit(.minutes(1)), arguments: [false, true], [false, true])
+    func missingBackupDisk(leavesMountPoint: Bool, jobsAreSaved: Bool) async throws {
         let root = try makeTempDir("src"), destination = try makeTempDir("dst")
         let other = destination.appendingPathExtension("other")
         defer {
@@ -1323,7 +1323,9 @@ extension AFPBackupTests {
         let settings = root.appendingPathExtension("json")
         defer { try? FileManager.default.removeItem(at: settings) }
         func makeManager() -> AFPBackupManager {
-            AFPBackupManager(configURL: settings, sessionOpener: { _, _ in try await openGuestSession(port: port) })
+            AFPBackupManager(
+                configURL: jobsAreSaved ? settings : nil, destinationsURL: jobsAreSaved ? nil : settings,
+                sessionOpener: { _, _ in try await openGuestSession(port: port) })
         }
 
         // The first run makes the folder.

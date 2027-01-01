@@ -29,6 +29,8 @@ public actor AFPBackupManager {
     private let logger = Logger(label: "com.codebutler.aftertalk.backup.manager")
 
     private let configURL: URL?
+    /// Where the ``AFPBackupJobConfig/lastUsedDestination`` of each job is kept when the jobs themselves are not.
+    private let destinationsURL: URL?
     private let credentialsStore: (any CredentialStoring)?
     /// Passwords by job ID that no store keeps, such as those in the daemon's settings. They last as long as the manager.
     private var unsavedCredentials: [String: AFPBackupCredentials] = [:]
@@ -59,17 +61,21 @@ public actor AFPBackupManager {
     ///
     /// - Parameters:
     ///   - configURL: Optional JSON file for persisting configured jobs (`nil` for ephemeral/in-memory).
+    ///   - destinationsURL: Optional JSON file for the folders that had backups, by job ID. For jobs that come from a
+    ///     command line or the daemon's settings at every start, so that they stop too when their disk is missing.
     ///   - credentialsStore: Optional credential store for saved server secrets. Without one, the passwords of a job
     ///     are kept in memory.
     ///   - pollInterval: How often the background scheduler wakes to check due jobs (default 30 seconds).
     ///   - sessionOpener: Optional custom AFP session opener. Defaults to the native transport opener on macOS/Linux.
     public init(
         configURL: URL? = nil,
+        destinationsURL: URL? = nil,
         credentialsStore: (any CredentialStoring)? = nil,
         pollInterval: Duration = .seconds(30),
         sessionOpener: AFPBackupSessionOpener? = nil
     ) {
         self.configURL = configURL
+        self.destinationsURL = destinationsURL
         self.credentialsStore = credentialsStore
         self.pollInterval = pollInterval
         self.sessionOpener = sessionOpener ?? Self.defaultSessionOpener
@@ -94,6 +100,11 @@ public actor AFPBackupManager {
             .appendingPathComponent("aftertalk", isDirectory: true)
             .appendingPathComponent("backups.json")
         #endif
+    }
+
+    /// Where the command line and the daemon remember the folders that had backups.
+    public static func defaultDestinationsURL() -> URL {
+        defaultConfigURL().deletingLastPathComponent().appendingPathComponent("backup-destinations.json")
     }
 
     /// Registers a reactive state observer invoked whenever jobs, snapshots, progress, or scheduler state change.
@@ -151,11 +162,13 @@ public actor AFPBackupManager {
         if let credentials { keep(credentials, for: job) }
 
         var job = job
+        let remembered = await rememberedDestination(ofJobID: job.id)
         if let idx = jobs.firstIndex(where: { $0.id == job.id }) {
             job.sourceChangedAt = jobs[idx].source == job.source ? jobs[idx].sourceChangedAt : Date()
             job.lastUsedDestination = jobs[idx].lastUsedDestination
             jobs[idx] = job
         } else {
+            job.lastUsedDestination = remembered
             jobs.append(job)
         }
         retries.removeValue(forKey: job.id)
@@ -187,6 +200,7 @@ public actor AFPBackupManager {
         }
         unsavedCredentials.removeValue(forKey: id)
         jobs.removeAll { $0.id == id }
+        await saveDestination(nil, ofJobID: id)
         snapshotCache.removeValue(forKey: id)
         lastErrors.removeValue(forKey: id)
         retries.removeValue(forKey: id)
@@ -529,9 +543,36 @@ public actor AFPBackupManager {
         notifyObserver()
     }
 
+    private static func loadDestinationsSync(from url: URL) -> [String: String] {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+    }
+
+    private func rememberedDestination(ofJobID jobID: String) async -> String? {
+        guard let destinationsURL else { return nil }
+        return try? await AFPBackupDiskIO.run { Self.loadDestinationsSync(from: destinationsURL)[jobID] }
+    }
+
+    /// Reads the file again each time, because another `aft` may have written to it.
+    private func saveDestination(_ path: String?, ofJobID jobID: String) async {
+        guard let destinationsURL else { return }
+        do {
+            try await AFPBackupDiskIO.run {
+                var destinations = Self.loadDestinationsSync(from: destinationsURL)
+                guard destinations[jobID] != path else { return }
+                destinations[jobID] = path
+                try FileManager.default.createDirectory(
+                    at: destinationsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(destinations).writeAtomicallyIfSupported(to: destinationsURL)
+            }
+        } catch {
+            logger.error("The folder of the backup could not be remembered: \(error.localizedDescription)")
+        }
+    }
+
     private func rememberDestination(_ path: String, ofJobID jobID: String) async {
         guard let index = jobs.firstIndex(where: { $0.id == jobID }), jobs[index].lastUsedDestination != path else { return }
         jobs[index].lastUsedDestination = path
+        await saveDestination(path, ofJobID: jobID)
         do {
             try await persistJobs()
         } catch {
