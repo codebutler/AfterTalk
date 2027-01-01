@@ -665,7 +665,7 @@ struct NetworkMapView: Screen {
                     MenuItem("AppleShare Settings...") {
                         state.openAppleShareSettingsWindow()
                     }
-                    MenuItem("Printing Settings...") {
+                    MenuItem("Printing Activity...") {
                         state.openPrintersWindow()
                     }
                     MenuItem("Router Settings...") {

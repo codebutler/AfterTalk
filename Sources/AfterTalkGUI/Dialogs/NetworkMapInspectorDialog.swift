@@ -809,7 +809,7 @@ struct NetworkMapInspectorDialog: Screen {
                     state.closeNetworkMapInspector()
                     state.openAppleShareSettingsWindow()
                 },
-                ActionItem(label: "Printing Settings...") {
+                ActionItem(label: "Printing Activity...") {
                     state.closeNetworkMapInspector()
                     state.openPrintersWindow()
                 },
