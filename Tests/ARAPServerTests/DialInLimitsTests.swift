@@ -313,6 +313,14 @@ struct DialInLimitsTests {
         return false
     }
 
+    @Test("Many other clients do not end the lockout of one")
+    func throttleCapacity() {
+        let throttle = LoginThrottle()
+        for _ in 0..<LoginThrottle.maxFailuresPerClient { throttle.failed("locked") }
+        for number in 0..<LoginThrottle.maxClients + 100 { throttle.failed("client \(number)") }
+        #expect(throttle.isLockedOut("locked"))
+    }
+
     @Test("A caller that keeps guessing passwords is locked out over new connections, others are not", .timeLimit(.minutes(1)))
     func loginThrottle() async throws {
         let throttle = LoginThrottle()

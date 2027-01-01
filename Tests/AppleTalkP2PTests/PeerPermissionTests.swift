@@ -156,9 +156,16 @@ struct PeerPermissionTests {
 private final class SwitchableRelay: SignalingTransport, Sendable {
     private let client: InMemorySignalingClient
     private let isUp = Mutex(true)
+    private let refuses = Mutex(false)
 
     init(_ hub: InMemorySignalingHub) { client = InMemorySignalingClient(hub: hub) }
 
+    func set(refuses new: Bool) { refuses.withLock { $0 = new } }
+    func publishConfirmed(topicTag: String, content: String) async throws -> Bool {
+        guard isUp.withLock({ $0 }), !refuses.withLock({ $0 }) else { return false }
+        try await client.publish(topicTag: topicTag, content: content, ephemeral: false)
+        return true
+    }
     func set(up: Bool) { isUp.withLock { $0 = up } }
     var events: AsyncStream<SignalingEvent> { client.events }
     func start() async { await client.start() }
@@ -233,6 +240,46 @@ struct OfflineDecisionTests {
         await bensNode.stop()
     }
 
+    @Test("A revocation that the relay refuses is kept and sent again")
+    func refusedNotice() async throws {
+        let hub = InMemorySignalingHub(), network = InMemoryPeerNetwork()
+        let anna = try NodeIdentity(), ben = try NodeIdentity()
+        let annasStore = TrustStore(storageURL: nil), bensStore = TrustStore(storageURL: nil)
+        for (store, other) in [(annasStore, ben), (bensStore, anna)] {
+            store.rememberKeys(other.keys.publicKeys)
+            _ = store.recordOutgoingRequest(peerID: other.peerID, displayName: "Peer")
+            _ = store.markOutgoingAccepted(peerID: other.peerID, displayName: "Peer", zoneName: "")
+        }
+        let relay = SwitchableRelay(hub)
+        let annasNode = node(anna, annasStore, relay, network), bensNode = node(ben, bensStore, SwitchableRelay(hub), network)
+        await annasNode.start()
+        await bensNode.start()
+        relay.set(refuses: true)
+        await annasNode.revokePeer(peerID: ben.peerID)
+        #expect(annasStore.unsentNotices == [ben.peerID: .trustRevoked])
+        relay.set(refuses: false)
+        await annasNode.sendAgainAtOnce()
+        #expect(annasStore.unsentNotices.isEmpty)
+        await annasNode.stop()
+        await bensNode.stop()
+    }
+
+    @Test("A decision and the notice of it are saved together")
+    func decisionAndNotice() {
+        let store = TrustStore(storageURL: nil)
+        let peers = (1...3).map { String(format: "%064x", $0) }
+        for peer in peers {
+            _ = store.recordIncomingRequest(
+                peerID: peer, displayName: "Peer", zoneName: "", note: "", inviteToken: nil, privacyPolicy: .directoryAndCodes
+            )
+            store.approveIncoming(peerID: peer)
+        }
+        store.removeTrustedPeer(peerID: peers[1])
+        store.blockPeer(peerID: peers[2])
+        store.blockPeer(peerID: String(format: "%064x", 4))
+        #expect(store.unsentNotices == [peers[0]: .trustAccepted, peers[1]: .trustRevoked, peers[2]: .trustRevoked])
+    }
+
     @Test("A new request to a peer that is still in the list of friends ends when the peer accepts it")
     func renewedRequest() throws {
         let store = TrustStore(storageURL: nil)
@@ -263,6 +310,13 @@ struct OfflineDecisionTests {
         let waiting = Set(store.incomingRequests.map(\.peerID))
         #expect(waiting.count == TrustStore.maxPendingIncomingRequests)
         #expect(waiting.isSuperset(of: earlier + [later]))
+    }
+}
+
+private extension P2PManager {
+    func sendAgainAtOnce() async {
+        noticeRetries = [:]
+        await sendWaitingNotices()
     }
 }
 #endif

@@ -282,21 +282,41 @@ extension P2PManager {
     /// also over a restart (``TrustStore/unsentNotices``).
     private func notify(peerID: String, of kind: TrustInboxKind) async {
         trustStore.addUnsentNotice(kind, peerID: peerID)
+        noticeRetries[peerID] = nil
         if publicKeys(of: peerID) == nil { await requestKeys(of: peerID) }
         await sendWaitingNotices()
     }
 
-    /// Sends the approvals and revocations that waited for a relay or for the peer's keys.
+    /// Sends the approvals and revocations that waited for a relay or for the peer's keys. Each is kept until
+    /// a relay has taken it.
     func sendWaitingNotices() async {
-        for (peerID, kind) in trustStore.unsentNotices where publicKeys(of: peerID) != nil {
-            // Without a relay it would be lost.
-            guard await signaling.connectedRelayCount() > 0 else { return }
-            do {
-                try await sendInboxMessage(kind: kind, to: peerID)
-                trustStore.removeUnsentNotice(kind, peerID: peerID)
-            } catch {
-                p2pLogger.debug("\(kind.rawValue) for \(peerID.prefix(12)) waits: \(error.localizedDescription)")
+        let notices = trustStore.unsentNotices
+        noticeRetries = noticeRetries.filter { notices[$0.key] != nil }
+        guard !notices.isEmpty, await signaling.connectedRelayCount() > 0 else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for (peerID, kind) in notices {
+                guard let keys = publicKeys(of: peerID), noticeRetries[peerID].map({ $0 <= .now }) ?? true else { continue }
+                // Also keeps the next round from sending it again meanwhile.
+                noticeRetries[peerID] = .now + noticeRetryDelay
+                group.addTask { await self.sendNotice(kind, to: keys) }
             }
+        }
+    }
+
+    private func sendNotice(_ kind: TrustInboxKind, to keys: NodePublicKeys) async {
+        do {
+            let message = InboxMessage(kind: kind.rawValue, displayName: config.displayName, zoneName: config.zoneName)
+            let isTaken = try await signaling.publishConfirmed(
+                topicTag: TrysteroTopics.inboxTag(for: keys.peerID),
+                content: message.content(from: identity, to: keys, powDifficulty: config.powDifficulty)
+            )
+            if isTaken {
+                trustStore.removeUnsentNotice(kind, peerID: keys.peerID)
+            } else {
+                p2pLogger.debug("No relay took \(kind.rawValue) for \(keys.peerID.prefix(12)) yet")
+            }
+        } catch {
+            p2pLogger.debug("\(kind.rawValue) for \(keys.peerID.prefix(12)) waits: \(error.localizedDescription)")
         }
     }
 

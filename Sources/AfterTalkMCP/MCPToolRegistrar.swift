@@ -43,6 +43,7 @@ public enum MCPToolRegistrar {
             _ tool: Tool,
             mutating: Bool = false,
             isMutating: (@Sendable ([String: Value]) -> Bool)? = nil,
+            staysOnThisComputer: (@Sendable ([String: Value]) -> Bool)? = nil,
             handler: @escaping @Sendable ([String: Value], Server.HandlerContext) async throws -> CallTool.Result
         ) async {
             let readOnly = standalone.configuration.readOnly
@@ -67,7 +68,7 @@ public enum MCPToolRegistrar {
                 if effectiveMutating && isReadOnly {
                     throw AfterTalkMCPError.readOnlyMode(tool.name)
                 }
-                guard isAllowed else { throw AfterTalkMCPError.connectionsNotAllowed(tool.name) }
+                guard isAllowed || staysOnThisComputer?(args) == true else { throw AfterTalkMCPError.connectionsNotAllowed(tool.name) }
                 do {
                     let result = try await MCPStoredSecrets.$areAllowed.withValue(!isReadOnly) {
                         try await handler(args, ctx)

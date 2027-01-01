@@ -356,7 +356,7 @@ A signed message with the sender's keys, sealed to the recipient (§3.2), on `in
 
 - **`kind` values (`TrustInboxKind`):**
   - `"trust_request"` — request mutual trust (optionally carrying a single-use `inviteToken` for auto-approval).
-  - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection. Without a relay, or without the peer's keys, it waits like a `trust_request`, and `trust_revoked` does too. The waiting ones are kept in the trust store (`unsentNotices`), so they also go out after a restart.
+  - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection. Without a relay, or without the peer's keys, it waits like a `trust_request`, and `trust_revoked` does too. The waiting ones are kept in the trust store (`unsentNotices`), so they also go out after a restart, until a relay answers `["OK", <event id>, true, ...]` (NIP-01).
   - `"trust_revoked"` — sender revoked or blocked the peer; triggers immediate session teardown.
   - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen`.
 - **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.

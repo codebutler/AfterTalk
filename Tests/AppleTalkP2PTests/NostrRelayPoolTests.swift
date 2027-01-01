@@ -3,6 +3,7 @@
 
 #if !os(WASI)
 
+import Foundation
 import NIOCore
 import NIOHTTP1
 import NIOPosix
@@ -28,13 +29,17 @@ struct NostrRelayPoolTests {
         }
 
         static func start(answersPings: Bool) async throws -> any Channel {
+            try await start { QuietRelay(answersPings: answersPings) }
+        }
+
+        static func start(_ makeHandler: @escaping @Sendable () -> any ChannelInboundHandler) async throws -> any Channel {
             try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                 .childChannelInitializer { channel in
                     let upgrader = NIOWebSocketServerUpgrader(
                         shouldUpgrade: { channel, _ in channel.eventLoop.makeSucceededFuture(HTTPHeaders()) },
                         upgradePipelineHandler: { channel, _ in
                             channel.eventLoop.makeCompletedFuture {
-                                try channel.pipeline.syncOperations.addHandler(QuietRelay(answersPings: answersPings))
+                                try channel.pipeline.syncOperations.addHandler(makeHandler())
                             }
                         }
                     )
@@ -131,6 +136,36 @@ struct NostrRelayPoolTests {
             await pool.stop()
         }
         try await relay.close().get()
+    }
+
+    /// Answers each published event with `OK`, and whether it was taken.
+    private final class AnsweringRelay: ChannelInboundHandler {
+        typealias InboundIn = WebSocketFrame
+        typealias OutboundOut = WebSocketFrame
+        private let accepts: Bool
+        init(accepts: Bool) { self.accepts = accepts }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            let text = String(buffer: unwrapInboundIn(data).unmaskedData)
+            guard text.hasPrefix("[\"EVENT\""), let event = (try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any])?.last,
+                  let id = (event as? [String: Any])?["id"] as? String else { return }
+            let answer = WebSocketFrame(fin: true, opcode: .text, data: ByteBuffer(string: "[\"OK\",\"\(id)\",\(accepts),\"\"]"))
+            context.writeAndFlush(wrapOutboundOut(answer), promise: nil)
+        }
+    }
+
+    @Test("An event counts as published once one relay has taken it", arguments: [[true], [false], [false, true], [false, false]])
+    func confirmation(relays: [Bool]) async throws {
+        var servers: [any Channel] = []
+        for accepts in relays { servers.append(try await QuietRelay.start { AnsweringRelay(accepts: accepts) }) }
+        let pool = NostrRelayPool(relayURLs: servers.compactMap { $0.localAddress?.port }.map { "ws://127.0.0.1:\($0)/" })
+        await pool.start()
+        #expect(await pool.connectedRelayCount() == relays.count)
+        let start = ContinuousClock.now
+        #expect(try await pool.publishConfirmed(topicTag: "topic", content: "x") == relays.contains(true))
+        #expect(ContinuousClock.now - start < .seconds(4), "A refusal by all is known at once")
+        await pool.stop()
+        for server in servers { try await server.close().get() }
     }
 
     /// A relay's port that accepts the connection and then says nothing.

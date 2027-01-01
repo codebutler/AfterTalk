@@ -77,6 +77,9 @@ function createMockNostrRelayFactory() {
       } else if (frame[0] === 'EVENT') {
         const ev = frame[1];
         assert.equal(verifyNostrEvent(ev), true, 'Every published NIP-01 Nostr event MUST have valid BIP-340 signature');
+        const accepted = !this._hub.refuses;
+        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['OK', ev.id, accepted, accepted ? '' : 'blocked: ']) }));
+        if (!accepted) return;
         if (ev.kind >= 30000 && ev.kind < 40000) {
           // NIP-01: an addressable event replaces the one with the same author, kind and `d` tag.
           const address = (e) => [e.pubkey, e.kind, e.tags.find((t) => t[0] === 'd')?.[1]].join();
@@ -671,6 +674,33 @@ test('an approval and a revocation made without a relay go out once one connects
     bridge.stop();
     other.stop();
   }
+});
+
+test('an approval that every relay refuses is sent again later', async () => {
+  const { MockNostrWebSocket, relaysByUrl } = createMockNostrRelayFactory();
+  const [alice, bob] = [1, 2].map(seededIdentity);
+  const got = [];
+  const bridge = makeBridge(alice, MockNostrWebSocket, {
+    RTCPeerConnectionImpl: createMockRTCClass(), onInboxMessage: (m) => got.push(m.kind),
+  });
+  bridge._rememberKeys(bob.keys.publicKeys);
+  bridge.start();
+  await until(() => bridge.nostrPool.connectedRelayCount() > 0);
+  for (const hub of relaysByUrl.values()) hub.refuses = true;
+  await bridge.handleAction({ action: 'approve_request', peerID: bob.peerID, displayName: 'Bob' });
+  assert.deepEqual(got, []);
+  const waiting = bridge._waitingActions.get(bob.peerID);
+  assert.equal(waiting.action, 'approve_request');
+
+  for (const hub of relaysByUrl.values()) hub.refuses = false;
+  bridge._relaysChanged();
+  assert.equal(bridge._waitingActions.get(bob.peerID), waiting, 'not again at once');
+  waiting.retryAt = 0;
+  bridge._relaysChanged();
+  await until(() => got.length > 0);
+  assert.deepEqual(got, ['trust_accepted_sent']);
+  assert.equal(bridge._waitingActions.size, 0);
+  bridge.stop();
 });
 
 test('a trusted link starts when the keys come with another message than the key card', async () => {

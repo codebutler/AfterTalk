@@ -62,16 +62,6 @@ public enum DialInSessionHandle: Sendable {
     }
 }
 
-extension SerialByteStream {
-    /// Who is calling, for ``LoginThrottle``: the IP address without its port, or the serial line.
-    var callerKey: String {
-        guard deviceDescription.hasPrefix("tcp://"), let port = deviceDescription.lastIndex(of: ":") else {
-            return deviceDescription
-        }
-        return String(deviceDescription[..<port])
-    }
-}
-
 // MARK: - SwiftNIO TCP -> SerialByteStream Adapter
 
 /// Wraps an accepted SwiftNIO TCP `Channel` as a `SerialByteStream` so ARAP and PPP

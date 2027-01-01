@@ -518,10 +518,16 @@ public final class TrustStore: @unchecked Sendable {
         lock.withLock { (state.unsentNotices ?? [:]).compactMapValues(TrustInboxKind.init(rawValue:)) }
     }
 
+    /// Notes in the same write as a decision that the peer has to be told of it, so that it is not forgotten
+    /// if the program ends before it is sent.
+    private func noteLocked(_ kind: TrustInboxKind, for key: String) {
+        state.unsentNotices = (state.unsentNotices ?? [:]).merging([key: kind.rawValue]) { $1 }
+    }
+
     /// Notes what to tell `peerID`. A later decision replaces an earlier one that was not sent.
     func addUnsentNotice(_ kind: TrustInboxKind, peerID: String) {
         change {
-            state.unsentNotices = (state.unsentNotices ?? [:]).merging([peerID.lowercased(): kind.rawValue]) { $1 }
+            noteLocked(kind, for: peerID.lowercased())
             persistLocked()
         }
     }
@@ -646,6 +652,7 @@ public final class TrustStore: @unchecked Sendable {
                     lastSeenAt: now
                 )
                 state.trustedPeers.insert(peer, at: 0)
+                noteLocked(.trustAccepted, for: key)
                 persistLocked()
                 return .autoApprovedByInvite(peer)
             }
@@ -663,6 +670,7 @@ public final class TrustStore: @unchecked Sendable {
                     lastSeenAt: now
                 )
                 state.trustedPeers.insert(peer, at: 0)
+                noteLocked(.trustAccepted, for: key)
                 persistLocked()
                 return .autoApprovedByInvite(peer)
             }
@@ -734,6 +742,7 @@ public final class TrustStore: @unchecked Sendable {
             state.pendingRequests.removeAll { $0.peerID == key }
             state.blockedPeers.removeAll { $0.peerID == key }
             state.ignoredCooldownUntil.removeValue(forKey: key)
+            noteLocked(.trustAccepted, for: key)
             if let trusted = state.trustedPeers.firstIndex(where: { $0.peerID == key }) {
                 if let permissions { state.trustedPeers[trusted].permissions = permissions }
                 state.trustedPeers[trusted].shareOverrides.merge(shareOverrides) { _, new in new }
@@ -807,6 +816,7 @@ public final class TrustStore: @unchecked Sendable {
     public func removeTrustedPeer(peerID: String) {
         let key = peerID.lowercased()
         change {
+            if state.trustedPeers.contains(where: { $0.peerID == key }) { noteLocked(.trustRevoked, for: key) }
             state.trustedPeers.removeAll { $0.peerID == key }
             persistLocked()
         }
@@ -820,6 +830,7 @@ public final class TrustStore: @unchecked Sendable {
                    ?? state.pendingRequests.first(where: { $0.peerID == key })?.displayName
                    ?? "")
                 : displayName
+            if state.trustedPeers.contains(where: { $0.peerID == key }) { noteLocked(.trustRevoked, for: key) }
             state.trustedPeers.removeAll { $0.peerID == key }
             state.pendingRequests.removeAll { $0.peerID == key }
             if !state.blockedPeers.contains(where: { $0.peerID == key }) {

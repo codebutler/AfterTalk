@@ -152,6 +152,13 @@ struct AfterTalkMCPTests {
             #expect(answer.isError == true)
             #expect("\(answer.content)".contains("connects to other computers"), "\(name): \(answer.content)")
         }
+        for (params, isLocal) in [([:], true), (["destination": .string("/tmp")], false)] as [([String: Value], Bool)] {
+            let answer = try await client.callTool(
+                name: "service_action",
+                arguments: ["service_id": .string("none"), "action": .string("list_jobs"), "params": .object(params)]
+            )
+            #expect("\(answer.content)".contains("connects to other computers") != isLocal, "\(answer.content)")
+        }
         for name in ["service_list", "talk_packets", "talk_list_interfaces"] {
             #expect(try await client.callTool(name: name, arguments: [:]).isError != true, "\(name)")
         }

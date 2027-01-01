@@ -1182,3 +1182,13 @@ public actor ARAPSession {
         }.joined(separator: " ")
     }
 }
+
+extension SerialByteStream {
+    /// Who is calling, for ``LoginThrottle``: the IP address without its port, or the serial line.
+    var callerKey: String {
+        guard deviceDescription.hasPrefix("tcp://"), let port = deviceDescription.lastIndex(of: ":") else {
+            return deviceDescription
+        }
+        return String(deviceDescription[..<port])
+    }
+}
