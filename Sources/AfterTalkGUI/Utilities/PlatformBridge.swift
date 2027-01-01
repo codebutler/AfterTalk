@@ -109,7 +109,7 @@ enum PlatformBridge {
         var png = content.pngImage
         // The file says itself how large it is, whatever the picture around it says.
         if png == nil, let jpeg = content.jpegImage, let size = JPEGFrame.size(of: jpeg),
-           size.width * size.height <= MacPICTDecoder.maxPixels, let image = await decodeImageAsync(jpeg) {
+           size.width <= MacPICTDecoder.maxPixels / size.height, let image = await decodeImageAsync(jpeg) {
             png = MacIconParser.encodePNG(rgba: Data(image.rgba), width: image.width, height: image.height)
         }
         let isImageMissing = png == nil && content.jpegImage != nil

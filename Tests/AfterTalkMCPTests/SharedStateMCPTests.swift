@@ -28,6 +28,14 @@ struct SharedStateMCPTests {
         #expect(try network(#"{"host":"65280.12.128","interface":"en0"}"#, default: nil) == "ethertalk")
     }
 
+    @Test("An error without a localized text is reported with its description")
+    func errorText() {
+        struct Silent: Error, CustomStringConvertible { let description = "no answer after 4 attempts" }
+        #expect((MCPToolRegistrar.withText(Silent()) as? any LocalizedError)?.errorDescription == "no answer after 4 attempts")
+        #expect(MCPToolRegistrar.withText(AfterTalkMCPError.operationFailed("x")) is AfterTalkMCPError)
+        #expect(MCPToolRegistrar.withText(CancellationError()) is CancellationError)
+    }
+
     @Test("talk_probe looks for names and addresses on the default AppleTalk network", arguments: ["Mac7", "65280.226", "65280.226.254"])
     func probe(target: String) async throws {
         var configuration = MCPConfiguration()
