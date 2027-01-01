@@ -84,9 +84,9 @@ struct TextViewerDialog: Screen {
                 archivePrimaryActionLabel: { format in
                     switch format {
                     case .diskImage: return "Open in Browser"
-                    case .stuffIt: return "Extract StuffIt..."
+                    case .stuffIt: return "Unpack StuffIt..."
                     case .macZip: return "Unpack Mac .zip..."
-                    case .macBinary, .binHex: return "Decode Archive..."
+                    case .macBinary, .binHex: return "Unpack Archive..."
                     }
                 }
             )

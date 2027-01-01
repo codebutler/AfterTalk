@@ -938,7 +938,7 @@ final class FileSharingService {
             return user
         }
         if !allowGuest && users.isEmpty {
-            errorMessage = "Disabling guest access requires a username."
+            errorMessage = "Disabling guest access requires a user name."
             return
         }
 

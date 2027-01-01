@@ -160,9 +160,9 @@ enum WASIVNetError: Error, LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .bindFailed(let port):
-            return "Failed to bind virtual port \(port) on 10.0.2.1."
+            return "Could not bind virtual port \(port) on 10.0.2.1."
         case .connectFailed(let host, let port):
-            return "Failed to connect to \(host):\(port) over the virtual TCP/IP network."
+            return "Could not connect to \(host):\(port) over the virtual TCP/IP network."
         case .connectionClosed:
             return "Virtual TCP connection closed."
         case .timeout:

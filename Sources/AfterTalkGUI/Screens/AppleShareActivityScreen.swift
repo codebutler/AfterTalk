@@ -95,7 +95,7 @@ struct AppleShareActivityScreen: Screen {
 
                         TableNextColumn()
                         let addrStr = s.peerID != nil
-                            ? "P2P Peer"
+                            ? "Peer"
                             : (s.client.map { "\($0.network).\($0.node).\($0.socket)" }
                                ?? (s.clientDescription.isEmpty ? "—" : s.clientDescription))
                         Text(addrStr)
@@ -159,7 +159,7 @@ struct AppleShareActivityScreen: Screen {
                     LabelValueRow("Guest Access:", sharing.allowGuest ? "On" : "Off", labelRightX: rightLabelRightX)
                     LabelValueRow("Address:", addrText, labelRightX: leftLabelRightX)
                     SameLine(spacing: 0)
-                    LabelValueRow("Read-Only:", sharing.readOnly ? "On" : "Off", labelRightX: rightLabelRightX)
+                    LabelValueRow("Read-only:", sharing.readOnly ? "On" : "Off", labelRightX: rightLabelRightX)
                     let tmCount = sharing.volumes.filter { $0.isTimeMachineTarget && !sharing.effectiveReadOnly(for: $0) }.count
                     if !sharing.boundTCPAddress.isEmpty {
                         let bonjourText: String = {

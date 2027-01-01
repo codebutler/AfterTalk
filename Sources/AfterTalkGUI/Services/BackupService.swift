@@ -503,7 +503,7 @@ final class BackupService {
                 throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
             }
             guard let parsed = tx.interface.flatMap({ AURPConstants.parseSpec($0) }) else {
-                throw AFPBackupError.invalidConfiguration("Invalid AURP peer '\(tx.interface ?? "")'.")
+                throw AFPBackupError.invalidConfiguration("Invalid remote router '\(tx.interface ?? "")'.")
             }
             selectionTransport = .aurp(
                 peerHost: parsed.peerHost,
