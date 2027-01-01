@@ -509,6 +509,120 @@ struct LiveSharedFoldersAndP2PAuthTests {
         await server.stop()
         serverTask.cancel()
     }
+
+    // MARK: - 5. FPMapID / FPMapName do not enumerate usernames for guests or P2P peers
+
+    @Test("FPMapID and FPMapName only map the caller's own user for guests and non-LAN sessions")
+    func mapIDAndMapNameDoNotEnumerateUsers() async throws {
+        let rootDir = try makeTempDir("mapid")
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+        let volume = LocalFilesystemVolume(name: "Vol", volumeID: 1, rootPath: rootDir, readOnly: false)
+        var config = AFPServerConfig(
+            serverName: "MapID Server",
+            enableAppleTalk: false,
+            enableTCP: false,
+            enableBonjour: false,
+            enableSLP: false,
+            supportedUAMs: AFPServerUAM.allNames,
+            allowGuest: true,
+            users: [
+                AFPServerUser(username: "alice", password: "pw"),
+                AFPServerUser(username: "backup", password: "pw2"),
+            ]
+        )
+        // The scripted session has no AppleTalk address, so it counts as TCP; allow cleartext there.
+        config.transportUAMPolicy = AFPTransportUAMPolicy(tcpUAMs: AFPServerUAM.allNames)
+
+        func mapID(_ function: UInt8, _ id: UInt32) -> AFPIncomingCommand {
+            var payload = Data([0x15, function])
+            payload.append(contentsOf: [UInt8(id >> 24), UInt8((id >> 16) & 0xFF), UInt8((id >> 8) & 0xFF), UInt8(id & 0xFF)])
+            return AFPIncomingCommand(commandCode: 0x15, payload: payload)
+        }
+        func mapNamePascal(_ name: String) -> AFPIncomingCommand {
+            var payload = Data([0x16, 0x03, UInt8(name.utf8.count)])
+            payload.append(contentsOf: Array(name.utf8))
+            return AFPIncomingCommand(commandCode: 0x16, payload: payload)
+        }
+        func mapNameUTF8(_ name: String) -> AFPIncomingCommand {
+            var payload = Data([0x16, 0x01])
+            payload.append(contentsOf: [UInt8(name.utf8.count >> 8), UInt8(name.utf8.count & 0xFF)])
+            payload.append(contentsOf: Array(name.utf8))
+            return AFPIncomingCommand(commandCode: 0x16, payload: payload)
+        }
+        func run(origin: AFPSessionOrigin, login: Data, _ commands: [AFPIncomingCommand]) async -> [AFPServerResponse] {
+            let session = OriginScriptedSession(
+                origin: origin,
+                commands: [AFPIncomingCommand(commandCode: 0x12, payload: login)] + commands
+            )
+            let handler = AFPSessionHandler(
+                session: session,
+                id: 1,
+                config: config,
+                shared: AFPServerSharedState(users: config.users, volumes: [volume], volumeAccess: config.volumeAccess)
+            )
+            await handler.run()
+            return session.responses
+        }
+        func pascalName(_ response: AFPServerResponse) -> String {
+            let len = Int(response.payload[0])
+            return String(decoding: response.payload[1..<(1 + len)], as: UTF8.self)
+        }
+
+        let guestLogin = AFPCommandBuilder.loginGuest(afpVersion: "AFP3.1")
+        let notFound = AFPResultCode.itemNotFound.rawValue
+        let probes = [
+            mapID(1, 0), mapID(1, 2), mapID(1, 3), mapID(3, 3),
+            mapNamePascal("backup"), mapNameUTF8("alice"), mapNamePascal("guest"),
+        ]
+
+        // Guests (LAN, trusted P2P peer, public P2P guest) learn nothing beyond the guest ID 0.
+        let guestOrigins: [AFPSessionOrigin] = [
+            .localLAN,
+            .p2pTrusted(peerID: "peer-alice", displayName: "Alice's Mac"),
+            .p2pPublicGuest(peerID: "peer-guest", displayName: "Visitor"),
+        ]
+        for origin in guestOrigins {
+            let responses = await run(origin: origin, login: guestLogin, probes)
+            try #require(responses.count == 1 + probes.count)
+            #expect(responses[0].errorCode == 0)
+            #expect(responses[1].errorCode == 0)
+            #expect(responses[1].payload == Data([0]))
+            for response in responses[2...] {
+                #expect(response.errorCode == notFound)
+            }
+        }
+
+        // A registered user over a P2P origin maps only their own ID and name.
+        let aliceLogin = AFPCommandBuilder.loginCleartext(afpVersion: "AFP3.1", username: "alice", password: "pw")
+        let p2pUser = await run(
+            origin: .p2pTrusted(peerID: "peer-alice", displayName: "Alice's Mac"),
+            login: aliceLogin,
+            [mapID(1, 2), mapID(1, 3), mapNamePascal("ALICE"), mapNamePascal("backup"), mapNameUTF8("backup")]
+        )
+        try #require(p2pUser.count == 6)
+        #expect(p2pUser[0].errorCode == 0)
+        #expect(p2pUser[1].errorCode == 0)
+        #expect(pascalName(p2pUser[1]) == "alice")
+        #expect(p2pUser[2].errorCode == notFound)
+        #expect(p2pUser[3].errorCode == 0)
+        #expect(p2pUser[3].payload == Data([0, 0, 0, 2]))
+        #expect(p2pUser[4].errorCode == notFound)
+        #expect(p2pUser[5].errorCode == notFound)
+
+        // A registered LAN user keeps classic AppleShare mapping of every account.
+        let lanUser = await run(
+            origin: .localLAN,
+            login: aliceLogin,
+            [mapID(1, 2), mapID(1, 3), mapNamePascal("backup")]
+        )
+        try #require(lanUser.count == 4)
+        #expect(lanUser[0].errorCode == 0)
+        #expect(pascalName(lanUser[1]) == "alice")
+        #expect(lanUser[2].errorCode == 0)
+        #expect(pascalName(lanUser[2]) == "backup")
+        #expect(lanUser[3].errorCode == 0)
+        #expect(lanUser[3].payload == Data([0, 0, 0, 3]))
+    }
 }
 #endif
 
