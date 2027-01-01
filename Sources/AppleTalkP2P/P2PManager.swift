@@ -90,6 +90,15 @@ public actor P2PManager {
     var autoBridgeProbeNotifyTask: Task<Void, Never>?
     let localInterfacesProvider: @Sendable () async -> [String]
 
+    /// Work that waits in between and must not run twice at once.
+    enum Turn: Hashable {
+        case activation(peerID: String)
+        case routerPort(peerID: String)
+        case browserUpdate
+    }
+    /// The work that is going on, with those waiting to do the same.
+    private var turns: [Turn: [CheckedContinuation<Void, Never>]] = [:]
+
     #if os(WASI)
     // MARK: Browser
 
@@ -163,14 +172,6 @@ public actor P2PManager {
     /// Digests of signals already handled, per peer, with the time each may be forgotten.
     var handledSignals: [String: [Data: ContinuousClock.Instant]] = [:]
     var pendingWebRTCTransports: [String: PendingWebRTC] = [:]
-    /// Work that waits in between and must not run twice at once.
-    enum Turn: Hashable {
-        case activation(peerID: String)
-        case routerPort(peerID: String)
-        case browserUpdate
-    }
-    /// The work that is going on, with those waiting to do the same.
-    private var turns: [Turn: [CheckedContinuation<Void, Never>]] = [:]
     var inMemoryEstablishingPeers: Set<String> = []
     /// Per-peer monotonic generation bumped on every disconnect/revoke/stop so an in-flight
     /// `activateSession` or `attachPeerRouterPort` cannot resurrect a port after disconnect returns.
