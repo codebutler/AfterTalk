@@ -47,11 +47,13 @@ extension BrowserSession {
         }
     }
 
-    func askWhatToUpload(autoDecodeArchives: Bool) {
+    /// - Parameter folders: Choose folders only. Without it, files and folders can be chosen, except on Linux:
+    ///   its file panel shows one kind at a time.
+    func askWhatToUpload(folders: Bool = false, autoDecodeArchives: Bool) {
         PlatformBridge.chooseOpenURLsAsync(
-            title: "Upload Files",
+            title: folders ? "Upload Folders" : "Upload Files",
             prompt: "Upload",
-            canChooseFiles: true,
+            canChooseFiles: !folders,
             canChooseDirectories: true,
             allowsMultipleSelection: true
         ) { urls in

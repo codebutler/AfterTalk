@@ -741,7 +741,7 @@ final class FSKitMountService {
                 let session = FuseMountSession(
                     mountPoint: mountPath,
                     filesystem: fs,
-                    fsName: "aft://\(hostLabel)/\(volumeName)"
+                    fsName: FuseMountSession.sourceName(host: hostLabel, volume: volumeName)
                 )
 
                 let runTask = Task { @MainActor [weak self] in
@@ -760,6 +760,7 @@ final class FSKitMountService {
                     }.value
                     if let mountError {
                         self?.errorMessage = PlatinumForm.friendlyError(mountError)
+                        self?.statusMessage = ""
                     }
                     self?.activeFuseSessions.removeValue(forKey: mountPath)
                     self?.transportsByMount[mountID] = nil

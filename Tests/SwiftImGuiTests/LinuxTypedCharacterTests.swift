@@ -19,6 +19,7 @@ struct LinuxTypedCharacterTests {
         #expect(TypedCharacter.of(scancode: 97, modifiers: 0x1000) == 0x39)
         #expect(TypedCharacter.of(scancode: 98, modifiers: 0x1000) == 0x30)
         #expect(TypedCharacter.of(scancode: 98, modifiers: 0) == nil)
+        #expect(TypedCharacter.of(scancode: 98, modifiers: 0x1001) == nil)
         #expect(TypedCharacter.of(scancode: 87, modifiers: 0) == 0x2B)
     }
 

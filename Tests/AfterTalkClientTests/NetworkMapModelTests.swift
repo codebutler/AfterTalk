@@ -927,8 +927,8 @@ struct NetworkMapModelTests {
                 ),
             ],
             gameLatencyByNodeKey: [
-                "100.42": lowLatency,
-                "41000.12": highJitterLatency,
+                "100.42@en0": lowLatency,
+                "41000.12@p2p:alice-peer-01": highJitterLatency,
             ]
         )
 
@@ -1022,12 +1022,12 @@ struct NetworkMapModelTests {
 
         // Wait until at least 2 samples arrive so jitter is computed
         for _ in 0..<40 {
-            if let m = await monitor.metrics(forNetwork: 41000, node: 12), m.sampleCount >= 2 {
+            if let m = await monitor.metrics(for: target), m.sampleCount >= 2 {
                 break
             }
             try? await Task.sleep(for: .milliseconds(15))
         }
-        let measured = await monitor.metrics(forNetwork: 41000, node: 12)
+        let measured = await monitor.metrics(for: target)
         #expect(measured != nil)
         #expect((measured?.sampleCount ?? 0) >= 2)
         #expect(!(measured?.isLockstepStallRisk ?? true))
@@ -1297,5 +1297,52 @@ struct NetworkMapModelTests {
             )] : []
         ))
         #expect(snap.nodes.first { $0.title == "LocalMac" }?.parentID == "port:en0")
+    }
+
+    // MARK: - Same numbers on several networks
+
+    @Test("A Mac behind a tunnel belongs to that tunnel, whatever its port and its zone's name")
+    func tunnelOfMac() throws {
+        func server(_ id: String, on interface: String) -> NetworkMapNBPEntityInput {
+            .init(id: id, object: id, type: "AFPServer", zone: "AfterTalk", network: 4200, node: 9, socket: 250, interfaceName: interface, isAFP: true)
+        }
+        let peer = NetworkMapP2PPeerInput(
+            peerID: "abc", displayName: "Friend", zoneName: "AfterTalk", isConnected: true,
+            virtualNetworks: [40_000], remoteZones: ["AfterTalk"]
+        )
+        let map = NetworkMapSnapshot.build(from: .init(
+            nbpEntities: [
+                server("Far", on: "aurp://gw.example.org:387?localPort=3870"),
+                server("Other", on: "aurp://other.example.org:400"),
+            ],
+            p2pPeers: [peer],
+            routerGateways: [.init(id: "gw", label: "AURP gw.example.org", isAURP: true, portID: "aurp:gw.example.org")]
+        ))
+        func router(of title: String) throws -> String {
+            let mac = try #require(map.nodes.first { $0.title == title })
+            return try #require(map.nodes.first { $0.id == mac.parentID }).title
+        }
+        #expect(try router(of: "Far") == "AURP gw.example.org")
+        #expect(try router(of: "Other") == "AURP other.example.org:400")
+    }
+
+    @Test("Without a router, a MacIP address and a latency belong to the Mac of one network only")
+    func sameNodeOnTwoNetworks() throws {
+        let map = NetworkMapSnapshot.build(from: .init(
+            localPorts: [
+                .init(id: "p1", label: "LToUDP", fabric: .localTalk, interfaceName: "ltoudp://x"),
+                .init(id: "p2", label: "TashTalk", fabric: .localTalk, interfaceName: "tashtalk:///dev/x"),
+            ],
+            nbpEntities: [
+                .init(id: "a", object: "Mac A", type: "AFPServer", network: 0, node: 5, socket: 250, interfaceName: "ltoudp://x", isAFP: true),
+            ],
+            macIPLeases: [.init(ipAddress: "192.168.99.2", network: 0, node: 5, interfaceName: "tashtalk:///dev/x")]
+        ))
+        #expect(try #require(map.nodes.first { $0.title == "Mac A" }).macIPAddress == nil)
+        #expect(map.nodes.contains { $0.macIPAddress == "192.168.99.2" && $0.title != "Mac A" })
+        #expect(
+            NetworkMapGameLobby.latencyKey(network: 0, node: 5, interfaceName: "ltoudp://x")
+                != NetworkMapGameLobby.latencyKey(network: 0, node: 5, interfaceName: "tashtalk:///dev/x")
+        )
     }
 }

@@ -211,10 +211,16 @@ extension BrowserSession {
             var unsaved: [String] = []
             let longNames = await dstClient.afpVersion >= .afp30
             let sameVolume = ObjectIdentifier(srcClient) == ObjectIdentifier(dstClient) && srcVolID == dstVolID
-            if sameVolume, let destDirID, itemsToCopy.contains(where: \.isDirectory) {
-                let enclosing = try await Self.enclosingFolders(
-                    of: destDirID, client: dstClient, volumeID: dstVolID
-                )
+            if let destDirID, itemsToCopy.contains(where: \.isDirectory) {
+                // Two logins to one server have the same folders.
+                var isSameFolder = sameVolume
+                if !isSameFolder {
+                    isSameFolder = await Self.isSameFolder(
+                        destDirID, on: srcClient, volumeID: srcVolID, as: dstClient, volumeID: dstVolID
+                    )
+                }
+                let enclosing: Set<UInt32> = isSameFolder
+                    ? try await Self.enclosingFolders(of: destDirID, client: dstClient, volumeID: dstVolID) : []
                 if let folder = itemsToCopy.first(where: { $0.isDirectory && enclosing.contains($0.nodeID) }) {
                     throw BrowserTransferError.copyIntoItself(folder.name)
                 }
@@ -249,6 +255,19 @@ extension BrowserSession {
                 throw BrowserTransferError.finderInfoNotCopied(first, others: unsaved.count - 1)
             }
         }
+    }
+
+    /// Whether two logins show the same folder under `directoryID`. AFP has no number for a volume that holds for
+    /// every login, so the server's name and what it says about the folder are compared.
+    nonisolated private static func isSameFolder(
+        _ directoryID: UInt32, on client: AFPClient, volumeID: UInt16, as other: AFPClient, volumeID otherVolumeID: UInt16
+    ) async -> Bool {
+        guard await client.serverName == other.serverName,
+              let folder = try? await client.getFileDirParams(volumeID: volumeID, directoryID: directoryID, path: ""),
+              let same = try? await other.getFileDirParams(volumeID: otherVolumeID, directoryID: directoryID, path: "")
+        else { return false }
+        return folder.name == same.name && folder.parentDirectoryID == same.parentDirectoryID
+            && folder.creationDate == same.creationDate
     }
 
     /// `directoryID` and every folder above it, up to the volume root (directory ID 2, *Inside

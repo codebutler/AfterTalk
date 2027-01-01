@@ -129,17 +129,17 @@ struct TrustCertificateDialog: Screen {
     }
 
     @UIBuilder private func renderCertificateDetailsBox(width: Float) -> Void {
-        let subjectText = prompt.subjectCommonName.map { "CN=\($0)" } ?? "CN=\(prompt.host)"
-        let issuerBase = prompt.issuerCommonName.map { "CN=\($0)" } ?? subjectText
+        let subjectText = prompt.subjectCommonName.map { "CN=\($0)" } ?? "Not given"
+        let issuerBase = prompt.issuerCommonName.map { "CN=\($0)" } ?? "Not given"
         let issuerText = prompt.isSelfSigned ? "\(issuerBase) (Self-Signed)" : issuerBase
         let endpointText = "\(prompt.host):\(prompt.port)"
-        let algorithmText = prompt.publicKeyAlgorithm ?? "ECDSA P-384 (SHA-384)"
+        let algorithmText = prompt.publicKeyAlgorithm ?? "Not given"
         let validityText: String = {
             switch (prompt.validFrom, prompt.validUntil) {
             case let (from?, until?): return "\(from) to \(until)"
             case let (nil, until?): return "Expires \(until)"
             case let (from?, nil): return "Valid from \(from)"
-            case (nil, nil): return prompt.isSelfSigned ? "Self-signed host certificate" : "X.509 v3 certificate"
+            case (nil, nil): return "Not given"
             }
         }()
 

@@ -374,14 +374,18 @@ public actor TimbuktuScreenSession {
     /// or older Timbuktu hosts that do not advertise ``TimbuktuConstants/hostCapClipboard``).
     ///
     /// Normalizes `\r\n` and `\n` to Classic Mac Return (`0x0D`) before emitting ADB keystrokes.
-    /// Returns the number of keystrokes transmitted.
+    /// Returns the number of keystrokes transmitted. Cancelling stops it after a whole key.
     @discardableResult
     public func typeClipboardText(_ text: String, interKeyDelay: Duration = .milliseconds(25)) async throws -> Int {
         let normalized = MacClipboardCodec.normalizeLineEndingsToCR(text)
         var count = 0
         for scalar in normalized.unicodeScalars {
             let (code, charByte, mods) = TimbuktuADBKeyMap.lookup(scalar)
-            try await pressKey(adbKeyCode: code, character: charByte, modifiers: mods, holdDuration: .milliseconds(15))
+            try Task.checkCancellation()
+            // Not cancelled between the two halves of a key, which would leave it pressed on the Mac.
+            try await Task {
+                try await pressKey(adbKeyCode: code, character: charByte, modifiers: mods, holdDuration: .milliseconds(15))
+            }.value
             count += 1
             if interKeyDelay > .zero {
                 try await Task.sleep(for: interKeyDelay)

@@ -137,6 +137,8 @@ final class ANARemoteScreenWindow: Identifiable {
     var wasLeftMouseDown: Bool = false
     /// Keeps mouse and keyboard events in order on their way to the Mac.
     let input = RemoteInputQueue()
+    /// Types the clipboard, a key at a time.
+    var typing: Task<Void, Never>?
     /// Observing has ended, because the window was closed or the connection was lost.
     var isDisconnected: Bool = false
     /// Text to type as soon as the first picture is there.
@@ -245,6 +247,8 @@ final class ANAChatWindow: Identifiable {
 
     @State var isOpen: Bool = true
     @State var isActive: Bool = true
+    /// The Mac has not answered yet, so there is no chat to send to.
+    @State var isOpening: Bool = false
     @State var statusText: String = "Connected (ANA Text Chat)"
     @State var messages: [ANAChatMessage] = []
     @State var peerLiveText: String = ""
@@ -274,8 +278,10 @@ final class ANAService {
     @State var machines: [ANALabMachine] = []
     @State var selectedMachineID: String?
     @State var isDiscovering: Bool = false
-    @State var statusFeedback: String = ""
-    @State var errorMessage: String = ""
+    /// Why the last search failed on every interface. The Chooser shows it in its empty list.
+    @State var discoveryError: String = ""
+    /// Shows an alert with this title and message, for commands that have no window to show a failure in.
+    var onFailure: ((String, String) -> Void)?
     @State var isDemoMode: Bool = false
 
     /// Active open Remote Screen windows.
@@ -340,9 +346,6 @@ final class ANAService {
     private var pendingTyping: (machineID: String, text: String)?
     /// The Mac of each copy that is running or waiting for its turn.
     @State var copyingMachineIDs: [String] = []
-    @State var copyItemsProgressFraction: Float = 0
-    @State var copyItemsProgressLabel: String = ""
-    @State var copyItemsErrorText: String = ""
 
     @State var showQuitAppsModal: Bool = false
 
@@ -388,8 +391,7 @@ final class ANAService {
         discoveryTask?.cancel()
         isDemoMode = false
         isDiscovering = true
-        errorMessage = ""
-        statusFeedback = "Searching AppleTalk ('MLS 2.0') and UDP 3283..."
+        discoveryError = ""
 
         var normalizedTargets: [(io: any AppleTalkDatagramIO, openSpec: String, displayIface: String)] = []
         var prepError: String? = nil
@@ -517,18 +519,8 @@ final class ANAService {
 
             if self.machines.isEmpty {
                 if scanResult.succeededCount == 0, let rawErr = scanResult.firstError ?? prepError {
-                    self.errorMessage = PlatinumForm.friendlyError(rawErr)
-                } else {
-                    self.errorMessage = ""
+                    self.discoveryError = PlatinumForm.friendlyError(rawErr)
                 }
-                if let z = targetZone {
-                    self.statusFeedback = "No Network Assistant computers found in \(z)."
-                } else {
-                    self.statusFeedback = "No Network Assistant computers found on the network."
-                }
-            } else {
-                self.errorMessage = ""
-                self.statusFeedback = "Found \(PlatinumForm.plural(self.machines.count, "computer"))."
             }
         }
     }
@@ -538,14 +530,10 @@ final class ANAService {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedHost.isEmpty else { return }
         if let reason = PlatformBridge.validateTCPUDPAddress(trimmedHost) {
-            errorMessage = reason
-            statusFeedback = "Cannot connect to \(trimmedHost)."
+            onFailure?("Cannot add \u{201C}\(trimmedHost)\u{201D}.", reason)
             return
         }
         let port = UInt16(portString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? ANAConstants.udpPort
-
-        statusFeedback = "Probing \(trimmedHost):\(port) via UDP 3283..."
-        errorMessage = ""
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -581,11 +569,12 @@ final class ANAService {
                 self.machines.append(machine)
                 self.selectedMachineID = machine.id
             }
-            self.statusFeedback = "Added \(displayName) (\(trimmedHost):\(port))."
         }
     }
 
-    func stopAll() {
+    /// Closes every window and logs out. The result waits until the Macs have been told.
+    @discardableResult
+    func stopAll() -> Task<Void, Never> {
         audioController.stop()
         discoveryTask?.cancel()
         discoveryTask = nil
@@ -593,29 +582,36 @@ final class ANAService {
         for win in chatWindows {
             win.eventTask?.cancel()
             win.eventTask = nil
-            if let chat = win.chatSession {
-                win.chatSession = nil
-                Task { await chat.close() }
-            }
+            win.chatSession = nil
             win.isActive = false
+            win.isOpening = false
             win.isOpen = false
         }
         chatWindows.removeAll()
+        for win in remoteWindows { win.typing?.cancel() }
+        stopShareScreen()
+        // Logging out also ends the chat, the pictures, the shared screen and the audio of a session.
+        var connections: [(session: ANASession?, io: (any AppleTalkDatagramIO)?)] = []
         for machine in machines {
             machine.observeTask?.cancel()
             machine.observeTask = nil
             machine.releaseTask?.cancel()
             machine.releaseTask = nil
-            if let session = machine.activeSession {
-                machine.activeSession = nil
-                Task { await session.disconnect() }
-            }
+            let io = activeIOs.removeValue(forKey: machine.id)
+            if machine.activeSession != nil || io != nil { connections.append((machine.activeSession, io)) }
+            machine.activeSession = nil
         }
-        let ios = activeIOs.values
+        connections += activeIOs.values.map { (nil, $0) }
         activeIOs.removeAll()
-        stopShareScreen()
-        for io in ios {
-            Task { await io.close() }
+        return Task { [connections] in
+            await withTaskGroup(of: Void.self) { group in
+                for connection in connections {
+                    group.addTask {
+                        await connection.session?.disconnect()
+                        await connection.io?.close()
+                    }
+                }
+            }
         }
     }
 
@@ -674,6 +670,7 @@ final class ANAService {
     /// sending clicks and keys.
     func setControlMode(_ controlMode: Bool, of window: ANARemoteScreenWindow) {
         window.isControlMode = controlMode
+        if !controlMode { window.typing?.cancel() }
         switch window.pictures {
         case .demo, .starting(control: true), .running(control: true):
             break
@@ -696,8 +693,14 @@ final class ANAService {
 
     /// Shows why a request failed. If the Mac no longer answers at all, its session is dropped, so that
     /// the next action asks to log in again instead of failing for ever.
-    func requestFailed(_ error: any Error, session: ANASession, machine: ANALabMachine) {
-        errorMessage = PlatinumForm.friendlyError(error)
+    /// - Parameter title: What failed, for the alert. `nil` if a window already shows it.
+    func requestFailed(
+        _ error: any Error, session: ANASession, machine: ANALabMachine,
+        title: String? = "The command was not carried out."
+    ) {
+        if let title, !(error is CancellationError) {
+            onFailure?(title, "\(machine.endpoint.name): \(PlatinumForm.friendlyError(error))")
+        }
         Task { @MainActor [weak self] in
             if case ANAClientError.timeout = error {
                 // One lost answer proves nothing. A status poll (0x14) is answered without a login too, so it can't
@@ -802,7 +805,6 @@ final class ANAService {
             machine.syntheticState = state
             machine.statusText = "Message Sent"
             refreshSyntheticVisuals(for: machine)
-            statusFeedback = "Sent message to \(machine.endpoint.name)."
             return
         }
 
@@ -811,7 +813,6 @@ final class ANAService {
                 guard let self else { return }
                 do {
                     _ = try await session.sendMessage(trimmed, from: computerName())
-                    self.statusFeedback = "Sent message to \(machine.endpoint.name)."
                 } catch {
                     self.requestFailed(error, session: session, machine: machine)
                 }
@@ -855,9 +856,6 @@ final class ANAService {
                 )
             }
             refreshSyntheticVisuals(for: machine)
-            statusFeedback = locked
-                ? "Locked screen on \(machine.endpoint.name)."
-                : "Unlocked screen on \(machine.endpoint.name)."
             return
         }
 
@@ -874,9 +872,6 @@ final class ANAService {
                         win.curtainMessage = message
                         win.updateStatusText()
                     }
-                    self.statusFeedback = locked
-                        ? "Locked screen on \(machine.endpoint.name)."
-                        : "Unlocked screen on \(machine.endpoint.name)."
                 } catch {
                     self.requestFailed(error, session: session, machine: machine)
                 }
@@ -898,7 +893,6 @@ final class ANAService {
             state.frontmostApplication = trimmed
             machine.syntheticState = state
             refreshSyntheticVisuals(for: machine)
-            statusFeedback = "Opened \(trimmed) on \(machine.endpoint.name)."
             return
         }
 
@@ -907,7 +901,6 @@ final class ANAService {
                 guard let self else { return }
                 do {
                     _ = try await session.openApplication(trimmed)
-                    self.statusFeedback = "Opened \(trimmed) on \(machine.endpoint.name)."
                 } catch {
                     self.requestFailed(error, session: session, machine: machine)
                 }
@@ -919,7 +912,6 @@ final class ANAService {
 
     func emptyTrash(on machine: ANALabMachine, useHelper: Bool) {
         if isDemoMode {
-            statusFeedback = "Emptied Trash on \(machine.endpoint.name)."
             return
         }
         if let session = machine.activeSession {
@@ -927,7 +919,6 @@ final class ANAService {
                 guard let self else { return }
                 do {
                     _ = try await session.emptyTrash()
-                    self.statusFeedback = "Emptied Trash on \(machine.endpoint.name)."
                 } catch {
                     self.requestFailed(error, session: session, machine: machine)
                 }
@@ -939,7 +930,6 @@ final class ANAService {
 
     func logoutUser(on machine: ANALabMachine, useHelper: Bool) {
         if isDemoMode {
-            statusFeedback = "Logged out user on \(machine.endpoint.name)."
             return
         }
         if let session = machine.activeSession {
@@ -947,7 +937,6 @@ final class ANAService {
                 guard let self else { return }
                 do {
                     _ = try await session.logoutUser()
-                    self.statusFeedback = "Logged out user on \(machine.endpoint.name)."
                 } catch {
                     self.requestFailed(error, session: session, machine: machine)
                 }
@@ -960,7 +949,6 @@ final class ANAService {
     func performPowerAction(_ action: ANAPowerAction, on machine: ANALabMachine, useHelper: Bool) {
         if isDemoMode {
             machine.statusText = "\(action.description) sent"
-            statusFeedback = "Sent \(action.description) command to \(machine.endpoint.name)."
             return
         }
 
@@ -975,7 +963,6 @@ final class ANAService {
                     default:
                         machine.statusText = "\(action.description) sent"
                     }
-                    self.statusFeedback = "Sent \(action.description) command to \(machine.endpoint.name)."
                 } catch {
                     self.requestFailed(error, session: session, machine: machine)
                 }
@@ -1074,7 +1061,7 @@ final class ANAService {
         type(PlatformBridge.readClipboardText() ?? "", to: window)
     }
 
-    private func type(_ text: String, to window: ANARemoteScreenWindow) {
+    func type(_ text: String, to window: ANARemoteScreenWindow) {
         guard window.isControlMode && !window.isScreenLocked else {
             window.clipboardStatusText = window.isScreenLocked
                 ? "Unlock screen to type clipboard"
@@ -1102,7 +1089,7 @@ final class ANAService {
             x: Int16(clamping: max(0, window.lastPointerX)),
             y: Int16(clamping: max(0, window.lastPointerY))
         )
-        Task { @MainActor in
+        window.typing = Task { @MainActor in
             do {
                 let result = try await session.typeClipboardText(
                     text,
@@ -1117,7 +1104,7 @@ final class ANAService {
                 }
             } catch {
                 window.isClipboardBusy = false
-                window.clipboardStatusText = "Type failed: \(error.localizedDescription)"
+                window.clipboardStatusText = error is CancellationError ? "Typing stopped" : "Type failed: \(error.localizedDescription)"
             }
         }
     }
@@ -1135,6 +1122,7 @@ final class ANAService {
 
     func disconnectRemoteWindow(_ window: ANARemoteScreenWindow) {
         window.capture.cancelRecording()
+        window.typing?.cancel()
         window.isOpen = false
         window.isDisconnected = true
         guard let machine = machines.first(where: { $0.id == window.machineID }) else { return }
@@ -1150,8 +1138,11 @@ final class ANAService {
 
     func openTextChat(for machine: ANALabMachine, useHelper: Bool) {
         if let existing = chatWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) {
-            SetWindowFocus.now(existing.windowID)
-            return
+            if existing.isActive || existing.isOpening {
+                SetWindowFocus.now(existing.windowID)
+                return
+            }
+            existing.isOpen = false
         }
         if isDemoMode {
             openDemoTextChat(for: machine)
@@ -1206,6 +1197,8 @@ final class ANAService {
         guard let session = machine.activeSession else { return }
         let effectiveAdmin = computerName()
         let win = ANAChatWindow(machine: machine, adminName: effectiveAdmin)
+        win.isActive = false
+        win.isOpening = true
         win.statusText = "Opening Text Chat..."
         chatWindows.append(win)
         SetWindowFocus.now(win.windowID)
@@ -1222,6 +1215,7 @@ final class ANAService {
                 }
                 win.chatSession = chat
                 win.isActive = true
+                win.isOpening = false
                 win.statusText = "Connected (0x0035 / 0x0036)"
                 machine?.statusText = "Text Chat"
 
@@ -1260,9 +1254,10 @@ final class ANAService {
             } catch {
                 guard !Task.isCancelled, let win else { return }
                 win.isActive = false
+                win.isOpening = false
                 win.statusText = PlatinumForm.friendlyError(error)
                 if let machine {
-                    self?.requestFailed(error, session: session, machine: machine)
+                    self?.requestFailed(error, session: session, machine: machine, title: nil)
                 }
             }
         }
@@ -1292,6 +1287,8 @@ final class ANAService {
             } catch {
                 window?.statusText = PlatinumForm.friendlyError(error)
                 window?.isActive = false
+                // What was typed meanwhile stays behind it.
+                window?.inputDraft = textToSend + (window?.inputDraft ?? "")
             }
         }
     }
@@ -1299,6 +1296,7 @@ final class ANAService {
     func closeChatWindow(_ window: ANAChatWindow) {
         let wasActive = window.isActive
         window.isActive = false
+        window.isOpening = false
         window.isOpen = false
         window.eventTask?.cancel()
         window.eventTask = nil
@@ -1340,7 +1338,7 @@ final class ANAService {
 
     private func hasWindow(for machineID: String) -> Bool {
         remoteWindows.contains { $0.machineID == machineID && $0.isOpen }
-            || chatWindows.contains { $0.machineID == machineID && $0.isOpen && $0.isActive }
+            || chatWindows.contains { $0.machineID == machineID && $0.isOpen && ($0.isActive || $0.isOpening) }
     }
 
     // MARK: - Password Auth Prompt & Live Session Establishment
@@ -1521,8 +1519,7 @@ final class ANAService {
                 // The user may have asked for a login to another Mac meanwhile. That dialog stays as
                 // it is, so that its password does not go to this Mac.
                 guard self.loginPromptCount == promptCount else {
-                    self.errorMessage = "Could not connect to \(machine.endpoint.name). "
-                        + PlatinumForm.friendlyError(error)
+                    self.onFailure?("Could not connect to \u{201C}\(machine.endpoint.name)\u{201D}.", PlatinumForm.friendlyError(error))
                     return
                 }
                 self.passwordPromptError = PlatinumForm.friendlyError(error)
@@ -1569,9 +1566,11 @@ final class ANAService {
                     win.uploadFramebuffer(frame.framebuffer)
                     win.frameCount += 1
                     machine.isScreenLocked = frame.framebuffer.isScreenLocked
-                    machine.statusText = frame.framebuffer.isScreenLocked
-                        ? "Screen Locked"
-                        : (win.isControlMode ? "Controlling" : "Observing")
+                    if self?.copyingMachineIDs.contains(machine.id) != true {
+                        machine.statusText = frame.framebuffer.isScreenLocked
+                            ? "Screen Locked"
+                            : (win.isControlMode ? "Controlling" : "Observing")
+                    }
                     machine.updateThumbnail(from: frame.framebuffer)
                     if let text = win.textToTypeWhenReady {
                         win.textToTypeWhenReady = nil
@@ -1604,7 +1603,7 @@ final class ANAService {
         remoteWindows.removeAll()
         isDemoMode = true
         isDiscovering = false
-        errorMessage = ""
+        discoveryError = ""
 
         let specs: [(name: String, zone: String, addr: AppleTalkAddress, inv: ANAInventoryReport, state: ANASyntheticDesktop.State, status: String)] = [
             (
@@ -1786,7 +1785,6 @@ final class ANAService {
             return machine
         }
         selectedMachineID = machines.first?.id
-        statusFeedback = "4 vintage Macs discovered (MLS 2.0, DDP socket 39) across 2 AppleTalk zones."
     }
 
     private func renderSyntheticFramebuffer(for machine: ANALabMachine, width: Int, height: Int) -> ANAFramebuffer? {

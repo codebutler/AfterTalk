@@ -99,6 +99,8 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
     let input = RemoteInputQueue()
     fileprivate var session: TimbuktuScreenSession?
     fileprivate var pumpTask: Task<Void, Never>?
+    /// Types the clipboard, a key at a time.
+    fileprivate(set) var typing: Task<Void, Never>?
     /// The connection failed or ended, so this window gets no more pictures.
     fileprivate(set) var hasEnded = false
 
@@ -130,6 +132,7 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
     func setControlMode(_ controlMode: Bool) {
         guard canControl || !controlMode, controlMode != isControlMode else { return }
         isControlMode = controlMode
+        if !controlMode { typing?.cancel() }
         // Before the first picture the text says that the window connects, and afterwards why it ended.
         if frameCount > 0, !hasEnded {
             statusText = controlMode ? "Controlling" : "Observing"
@@ -168,7 +171,8 @@ final class TimbuktuService {
     var remoteWindows: [TimbuktuRemoteScreenWindow] = []
     var isDiscovering: Bool = false
     var isDemoMode: Bool = false
-    var lastError: String = ""
+    /// Shows an alert with this title and message, for a clipboard exchange without an open window.
+    var onFailure: ((String, String) -> Void)?
 
     // Login and FlashNote dialogs. They keep the host itself, because a scan can miss it meanwhile.
     @State var showAuthModal: Bool = false
@@ -212,7 +216,6 @@ final class TimbuktuService {
             return
         }
         isDiscovering = true
-        lastError = ""
         let targetInterfaces = interfaces.map { (interface: $0, useXPC: usesHelper($0)) }
         let targetZone = zone.isEmpty ? "*" : zone
 
@@ -420,7 +423,6 @@ final class TimbuktuService {
             } catch {
                 win?.statusText = "Error: \(error.localizedDescription)"
                 win?.connectionErrorText = error.localizedDescription
-                self?.lastError = error.localizedDescription
                 if case TimbuktuError.authenticationFailed = error {
                     self?.savedCredentialsByHostID.removeValue(forKey: entry.id)
                 }
@@ -469,6 +471,7 @@ final class TimbuktuService {
     func handleClosedRemoteWindows(_ closed: [TimbuktuRemoteScreenWindow]) {
         for win in closed {
             win.capture.cancelRecording()
+            win.typing?.cancel()
             win.pumpTask?.cancel()
             win.pumpTask = nil
             // Ends the frame stream; `pumpTask` then closes the transport.
@@ -521,7 +524,6 @@ final class TimbuktuService {
     private func flashNoteFailed(
         _ error: any Error, to entry: TimbuktuHostEntry, message: String, window: TimbuktuRemoteScreenWindow?
     ) {
-        lastError = error.localizedDescription
         let reason = "The FlashNote was not sent. \(error.localizedDescription)"
         if let window, window.isOpen {
             window.connectionErrorText = reason
@@ -594,7 +596,9 @@ final class TimbuktuService {
                 await MainActor.run { [weak self] in
                     window?.isClipboardBusy = false
                     window?.clipboardStatusText = "Pull failed: \(error.localizedDescription)"
-                    self?.lastError = error.localizedDescription
+                    if window == nil, !(error is CancellationError) {
+                        self?.onFailure?("Could not pull the clipboard.", "\(entry.endpoint.name): \(error.localizedDescription)")
+                    }
                 }
             }
         }
@@ -650,7 +654,9 @@ final class TimbuktuService {
                 await MainActor.run { [weak self] in
                     window?.isClipboardBusy = false
                     window?.clipboardStatusText = "Push failed: \(error.localizedDescription)"
-                    self?.lastError = error.localizedDescription
+                    if window == nil, !(error is CancellationError) {
+                        self?.onFailure?("Could not push the clipboard.", "\(entry.endpoint.name): \(error.localizedDescription)")
+                    }
                 }
             }
         }
@@ -682,7 +688,7 @@ final class TimbuktuService {
         guard !window.isClipboardBusy else { return }
         window.isClipboardBusy = true
         window.clipboardStatusText = "Typing \(text.count) chars..."
-        Task { [weak self] in
+        window.typing = Task {
             do {
                 let sent = try await session.typeClipboardText(text, interKeyDelay: .milliseconds(20))
                 await MainActor.run {
@@ -690,10 +696,9 @@ final class TimbuktuService {
                     window.clipboardStatusText = "Typed \(sent) keystrokes"
                 }
             } catch {
-                await MainActor.run { [weak self] in
+                await MainActor.run {
                     window.isClipboardBusy = false
-                    window.clipboardStatusText = "Type failed: \(error.localizedDescription)"
-                    self?.lastError = error.localizedDescription
+                    window.clipboardStatusText = error is CancellationError ? "Typing stopped" : "Type failed: \(error.localizedDescription)"
                 }
             }
         }
@@ -713,13 +718,17 @@ final class TimbuktuService {
         pushClipboard(to: entry, window: window)
     }
 
-    func stopAll() {
+    /// Closes every window. The result waits until the Macs have been told.
+    @discardableResult
+    func stopAll() -> Task<Void, Never> {
         discoveryTask?.cancel()
         discoveryTask = nil
         let open = remoteWindows
+        let connections = open.compactMap(\.pumpTask)
         remoteWindows.removeAll()
         handleClosedRemoteWindows(open)
         isDiscovering = false
+        return Task { for connection in connections { await connection.value } }
     }
 
     // MARK: - Demo Seeding for Screenshot QA

@@ -18,6 +18,36 @@
 
 static const int kMaxGLTextureDimension = 16384;
 
+// What this program has on the clipboard. Other programs read it later, in the form they ask for.
+struct ClipboardContent {
+    char* text;
+    void* png;
+    size_t pngSize;
+};
+
+static const char* const kImageClipboardTypes[] = {
+    "image/png", "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT",
+};
+
+static const void* read_clipboard_content(void* userdata, const char* type, size_t* size) {
+    const ClipboardContent* content = (const ClipboardContent*)userdata;
+    *size = 0;
+    if (!type) return nullptr;
+    if (strcmp(type, "image/png") == 0) {
+        *size = content->pngSize;
+        return content->png;
+    }
+    *size = content->text ? strlen(content->text) : 0;
+    return content->text;
+}
+
+static void free_clipboard_content(void* userdata) {
+    ClipboardContent* content = (ClipboardContent*)userdata;
+    free(content->text);
+    free(content->png);
+    free(content);
+}
+
 static GL3WglProc sdl3_gl_get_proc_address(const char* proc) {
     return (GL3WglProc)SDL_GL_GetProcAddress(proc);
 }
@@ -147,6 +177,24 @@ bool CImGui_WritePNG(const char* path, const void* rgba, int width, int height, 
     free(flipped);
     png_image_free(&image);
     return ok != 0;
+}
+
+bool CImGui_SetClipboardImage(const char* text, const void* png, size_t pngSize) {
+    if (!png || pngSize == 0) return false;
+    ClipboardContent* content = (ClipboardContent*)calloc(1, sizeof(ClipboardContent));
+    if (!content) return false;
+    content->text = text ? strdup(text) : nullptr;
+    content->png = malloc(pngSize);
+    content->pngSize = pngSize;
+    if (!content->png || (text && !content->text)) {
+        free_clipboard_content(content);
+        return false;
+    }
+    memcpy(content->png, png, pngSize);
+    size_t typeCount = text ? sizeof(kImageClipboardTypes) / sizeof(kImageClipboardTypes[0]) : 1;
+    // SDL frees the content itself once it has taken it, and that is also when the clipboard changes hands.
+    return SDL_SetClipboardData(read_clipboard_content, free_clipboard_content, content,
+                                (const char**)kImageClipboardTypes, typeCount);
 }
 
 } // extern "C"
