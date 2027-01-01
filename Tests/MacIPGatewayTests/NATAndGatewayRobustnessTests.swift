@@ -683,6 +683,33 @@ struct NATAndGatewayRobustnessTests {
         await gateway.stop()
     }
 
+    @Test("The gateway does not pass attacks from one Mac on to another")
+    func attacksBetweenMacs() async throws {
+        let io = TestIO(), log = PacketFirewallLog()
+        let gateway = MacIPGateway(io: io, interface: "test", localAddress: Self.address)
+        await gateway.setFirewallLog(log)
+        try await gateway.start()
+        let (macA, macB) = (IPv4Address(192, 168, 199, 20), IPv4Address(192, 168, 199, 21))
+        let ping = ICMPPacket(type: ICMPPacket.typeEchoRequest, identifier: 1, sequence: 1, payload: Data(count: 32)).serialize()
+        func send(from node: UInt8, _ source: IPv4Address, to destination: IPv4Address, offset: Int = 0) async {
+            await io.receive(from: node, type: MacIPConstants.ddpProtocolIP, IPv4Packet(
+                identification: 1, fragmentOffsetBytes: offset, protocolNumber: IPProtocol.icmp.rawValue,
+                source: source, destination: destination, payload: ping
+            ).serialize())
+        }
+        await send(from: 21, macB, to: Self.gateway)
+        #expect(try await io.payloads(to: 21, type: MacIPConstants.ddpProtocolIP, count: 1).count == 1)
+
+        await send(from: 20, macB, to: macB)
+        await send(from: 20, macA, to: macB, offset: 65_504)
+        await send(from: 20, macA, to: macB)
+        // Only the plain ping arrives, and the forged address did not move Mac B's lease to the attacker.
+        #expect(try await io.payloads(to: 21, type: MacIPConstants.ddpProtocolIP, count: 2).count == 2)
+        #expect(await io.sentPayloads(to: 20, type: MacIPConstants.ddpProtocolIP).isEmpty)
+        #expect(Set(log.snapshot().map(\.rule)) == [.sentToItself, .pingOfDeath])
+        await gateway.stop()
+    }
+
     /// Records what the gateway hands to it.
     private actor RecordingUplink: MacIPUplink {
         private(set) var packets: [IPv4Packet] = []

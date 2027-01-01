@@ -770,6 +770,9 @@ extension ScreenshotCapture {
             appState.routerService.selectedTabIndex = 3
             await waitFrames(250)
             await snap("17f-router-log.png", in: outputDir, focusedOnly: true)
+            appState.routerService.selectedTabIndex = 4
+            await waitFrames(250)
+            await snap("17g-router-firewall.png", in: outputDir, focusedOnly: true)
             appState.routerService.clearDemo()
             appState.showRouterActivity = false
 

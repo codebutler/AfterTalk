@@ -417,7 +417,20 @@ aft router start \
   --port udp://127.0.0.1:15001:200-205:ZoneB
 ```
 
-In AfterTalk, configure router ports in **Settings → Router** and monitor live port telemetry, RTMP routing tables, ZIP zones, and router events in **Router Activity**.
+In AfterTalk, configure router ports in **Settings → Router** and monitor live port telemetry, RTMP routing tables, ZIP zones, router events, and blocked packets in **Router Activity**.
+
+**Firewall (`PacketFirewall`)**: datagrams from AURP tunnels, peers, and ARAP callers, and those that another router on the cable passes on, are checked before they are forwarded. MacIP packets between two Macs and PPP packets between two callers go through the same IP checks. There is no option. Blocked datagrams are counted as `firewall` in the router's counters, and listed by reason and sender in the status of `aft router start`, in **Router Activity → Firewall**, and as `blocked` in the router status over MCP:
+
+| Rule | What is blocked |
+|------|-----------------|
+| `malformed_ddp`, `_nbp`, `_rtmp`, `_zip`, `_aep`, `_atp`, `_adsp`, `_ip` | Names over 32 characters, lengths that do not fit, and numbers that the protocol does not have |
+| `forged_sender` | A tunnel's datagram from network 0 or a cable here, a lookup whose answers would go to a cable here, IP from a loopback, multicast, or broadcast address |
+| `sent_to_itself` | Same sender and receiver (LAND, CVE-1999-0016) |
+| `remote_routing` | RTMP Data to socket 1 from another network |
+| `remote_zone_change` | ZIP Notify (also CVE-2009-1236) or GetNetInfo Reply to socket 6 from another network |
+| `broadcast_echo` | Echo requests to a whole network, lookups answered to one |
+| `ping_of_death` | IP fragments that end beyond 65,535 bytes (CVE-1999-0128) |
+| `syn_flood` | More than 100 new TCP connections to one Mac in a second |
 
 ### Apple Network Assistant (`aft ana`)
 
