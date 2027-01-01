@@ -600,14 +600,16 @@ class OutputParser:
         # 3. Swift Testing summary line.
         m_st_sum = SWIFT_TESTING_SUMMARY_RE.match(line)
         if m_st_sum:
+            # On Linux, `swift test` runs each test target on its own, with a summary line for each.
+            stats = self.stats
             symbol, total_s, suites_s, outcome, duration_s, issues_s = m_st_sum.groups()
-            self.stats.swift_testing_total = int(total_s)
+            stats.swift_testing_total = (stats.swift_testing_total or 0) + int(total_s)
             if suites_s is not None:
-                self.stats.swift_testing_suites = int(suites_s)
-            self.stats.swift_testing_duration = duration_s
-            self.stats.swift_testing_passed_flag = outcome == "passed"
+                stats.swift_testing_suites = (stats.swift_testing_suites or 0) + int(suites_s)
+            stats.swift_testing_duration = f"{float(stats.swift_testing_duration or 0) + float(duration_s):.3f}"
+            stats.swift_testing_passed_flag = stats.swift_testing_passed_flag is not False and outcome == "passed"
             if issues_s is not None:
-                self.stats.swift_testing_issues = int(issues_s)
+                stats.swift_testing_issues = (stats.swift_testing_issues or 0) + int(issues_s)
             return
 
         # 4. Swift Testing recorded issue (error or known issue).

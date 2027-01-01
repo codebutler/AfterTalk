@@ -584,6 +584,8 @@
       "mode": "dual",
       "files": {
         "chat-room": "chat-room",
+        "chat-emoji": "chat-emoji",
+        "chat-lobby": "chat-lobby",
         "chat-nickname": "chat-nickname",
         "chat-activity": "activity-chat",
         "settings-chat": "settings-chat",
@@ -668,6 +670,8 @@
       "appleshare-activity.png": "activity-appleshare",
       "appleshare.png": "settings-appleshare-proxy",
       "backup-activity.png": "activity-backups",
+      "chat-emoji.png": "chat-emoji",
+      "chat-lobby.png": "chat-lobby",
       "chat-room.png": "chat-room",
       "choose-icon.png": "network-map-icon-picker",
       "chooser-chat.png": "chooser-chat",
@@ -2474,6 +2478,22 @@
       "slug": "chat-room",
       "category": "Service Activity Monitors",
       "title": "Chat Room",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ChatRoomScreen.swift"
+      ]
+    },
+    "chat-emoji": {
+      "slug": "chat-emoji",
+      "category": "Service Activity Monitors",
+      "title": "Emoji Palette",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/EmojiPalette.swift"
+      ]
+    },
+    "chat-lobby": {
+      "slug": "chat-lobby",
+      "category": "Service Activity Monitors",
+      "title": "Chat Lobby",
       "sources": [
         "Sources/AfterTalkGUI/Screens/ChatRoomScreen.swift"
       ]

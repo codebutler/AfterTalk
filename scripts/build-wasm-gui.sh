@@ -121,7 +121,7 @@ else
   swift build -c "$CONFIG" --disable-index-store --product AfterTalkGUI \
     --scratch-path "$SCRATCH" "${SDK_ARGS[@]}" \
     -Xlinker -L -Xlinker "$SDK_BASE/swift.xctoolchain/usr/lib/swift/wasi" \
-    "${EXTRA_LINKER_ARGS[@]}"
+    ${EXTRA_LINKER_ARGS[@]+"${EXTRA_LINKER_ARGS[@]}"}
   BIN="$(swift build -c "$CONFIG" --disable-index-store --product AfterTalkGUI --scratch-path "$SCRATCH" "${SDK_ARGS[@]}" --show-bin-path)/AfterTalkGUI.wasm"
   cp "$BIN" "$OUT/AfterTalkGUI.raw.wasm"
 fi

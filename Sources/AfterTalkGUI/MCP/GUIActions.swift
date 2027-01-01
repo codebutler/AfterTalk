@@ -154,6 +154,7 @@ struct GUIActions {
         case "chat_activity": app.openChatActivityWindow()
         case "chat_settings": app.openChatSettingsWindow()
         case "chat_room": app.chatRoomService.openOwnRoom()
+        case "lobby": app.chatRoomService.openLobby()
         case "netboot_activity": app.openNetBootActivityWindow()
         case "arap_activity": app.openARAPActivityWindow()
         case "mcp_activity": app.openMCPActivityWindow()
@@ -230,7 +231,8 @@ struct GUIActions {
         case "retro_proxy_log", "proxy_activity": app.showRetroProxyLog = false
         case "time_activity": app.showTimeActivity = false
         case "chat_activity": app.showChatActivity = false
-        case "chat_room": app.chatRoomService.windows.first { $0.room == nil }?.isOpen = false
+        case "chat_room": app.chatRoomService.windows.first(where: \.isOwn)?.isOpen = false
+        case "lobby": app.chatRoomService.windows.first(where: \.isLobby)?.isOpen = false
         case "netboot_activity": app.showNetBootActivity = false
         case "arap_activity": app.showARAPActivity = false
         case "network_map_inspector": app.closeNetworkMapInspector()

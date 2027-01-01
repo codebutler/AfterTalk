@@ -1184,6 +1184,7 @@ jobs:
 
             zap trash: [
               "~/Library/Application Support/AfterTalk",
+              "~/Library/Application Support/AfterTalkGUI",
               "~/Library/Caches/com.codebutler.aftertalk",
               "~/Library/Preferences/com.codebutler.aftertalk.plist",
             ]

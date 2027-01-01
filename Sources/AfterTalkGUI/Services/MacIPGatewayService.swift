@@ -77,9 +77,11 @@ final class MacIPGatewayService {
     init() {
         self.dnsServer = SystemDNSResolver.defaultDNSServer().description
         loadPersistedConfig()
+        #if !os(WASI) // The web demo fills an empty field with its own DNS server.
         if self.dnsServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             self.dnsServer = SystemDNSResolver.defaultDNSServer().description
         }
+        #endif
         if let sub = parsedSubnet {
             self.gatewayIPDisplay = sub.defaultGateway.description
         }

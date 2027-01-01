@@ -43,7 +43,7 @@ aft daemon config add-service afp_server --config-json '{
 aft daemon run
 ```
 
-To start it with the system, use the templates for `systemd`, `launchd`, Docker and Debian in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy). With Docker, settings, passwords and the computer’s identity are kept on the volume `aftertalk_state`, so they survive when you replace the container.
+To start it with the system, use the templates for `systemd`, `launchd`, Docker and Debian in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy). With Docker, your settings, passwords and the daemon’s own identity are kept on the volume `aftertalk_config`, and trusted peers on `aftertalk_state`. Both survive when you replace the container. If you back up or move the daemon, take both with you, or paired computers won’t recognize it.
 
 ### Pair your computer
 

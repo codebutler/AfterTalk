@@ -39,6 +39,10 @@ extension ScreenshotCapture {
             NativeWindowManager.shared.dismissAllPopups()
             await waitFrames(150)
 
+            chat.openDemoLobby()
+            await waitFrames(350)
+            await snap("chat-lobby.png", in: folder, focusedOnly: true)
+
             chat.openDemoWindow(asksNickname: true)
             await waitFrames(350)
             await snap("chat-nickname.png", in: folder)

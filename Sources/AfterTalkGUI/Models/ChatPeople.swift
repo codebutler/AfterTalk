@@ -1,0 +1,45 @@
+// ChatPeople.swift
+// AfterTalkGUI
+//
+// The rows of the list of people in a chat window.
+
+import AfterTalkChat
+import Foundation
+
+/// A row in the list of people: someone in the room, or the AfterTalk computer that they use.
+@MainActor
+struct ChatPersonRow: Equatable {
+    enum Kind: Equatable {
+        case person
+        /// An AfterTalk computer, with the people who use it in the rows below.
+        case computer
+        /// Someone who uses the computer above.
+        case member
+    }
+
+    let kind: Kind
+    let name: String
+    /// More about this row, in the tooltip.
+    var detail = ""
+
+    /// One row for each name, for a room without a tree.
+    static func list(_ names: [String]) -> [ChatPersonRow] { names.map { ChatPersonRow(kind: .person, name: $0) } }
+
+    /// The people in the Lobby under their AfterTalk computers, this one first. A computer with one person has
+    /// a row of its own too: "Radia, Studio" would look like someone at a Mac called Studio.
+    static func tree(_ nodes: [LobbyNode]) -> [ChatPersonRow] {
+        let shown = EmojiPictures.readable
+        return (nodes.filter(\.isSelf) + nodes.filter { !$0.isSelf }).flatMap { node -> [ChatPersonRow] in
+            let place = node.isSelf ? "this computer" : shown(node.name)
+            let title = node.isSelf ? "This computer" : shown(node.name)
+            return [ChatPersonRow(kind: .computer, name: title, detail: "\(title) runs AfterTalk. \(PlatinumForm.plural(node.people.count, "person", "people")) here.")]
+                + (node.people.filter { $0.computer == nil } + node.people.filter { $0.computer != nil }).map { person in
+                    let (name, computer) = (shown(person.name), person.computer.map(shown))
+                    return ChatPersonRow(
+                        kind: .member, name: [name, computer].compactMap(\.self).joined(separator: ", "),
+                        detail: "\(name) uses \(computer.map { "a \($0) behind \(place)" } ?? "AfterTalk on \(place)")."
+                    )
+                }
+        }
+    }
+}

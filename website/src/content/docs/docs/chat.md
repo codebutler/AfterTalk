@@ -23,6 +23,13 @@ To start chatting, click **Activity…**, then **Open Chat Window**. Closing the
 
 *Chatting with two vintage Macs*
 
+To add an emoji, click the smiley next to the text field. Pick one from the groups, or type a word such as “pizza” to find it. You can also type its name between colons, so `:tada:` turns into 🎉.
+
+![The palette of emoji in AfterTalk](/AfterTalk/gui/light/chat-emoji.png)
+![The palette of emoji in AfterTalk](/AfterTalk/gui/dark/chat-emoji.png)
+
+*Picking an emoji*
+
 The **Chat Activity** window lists everyone in the room, along with their Mac and its system version.
 
 ## Join a room from AfterTalk
@@ -45,7 +52,7 @@ Open the [Chooser](/AfterTalk/docs/chooser/) and select **Chat** to see the room
 
 The list on the right shows who’s in the room and which Mac they’re using. To talk to one person in private, double-click their name. This works with anyone who also uses AfterTalk Chat.
 
-Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. AfterTalk’s own window has the same smiley button, and a search field to find an emoji by name. Only GlobalTalk Chat shows the name of an emoji instead of its picture.
+Emoji work too, even on System 6. Click the smiley next to the text field to pick one, or type a name between colons: `:tada:` turns into 🎉. Letters such as ł, й and λ also show up correctly. Only GlobalTalk Chat shows the name of an emoji instead of its picture.
 
 When someone writes while you’re busy in another program, the AfterTalk Chat icon blinks in the menu bar. Newer Macs can do more:
 
@@ -98,16 +105,32 @@ Anyone who can reach your AppleTalk network can join the room and read the conve
 
 ## Meet other AfterTalk users in the Lobby
 
-The Lobby is a single chat room shared over the internet by everyone who is [linked as peers](/AfterTalk/docs/peers/): you, your friends, their friends, and so on. For now you can only enter it from Terminal:
+The Lobby is a single chat room shared over the internet by everyone who is [linked as peers](/AfterTalk/docs/peers/): you, your friends, their friends, and so on.
+
+1. Turn on Peer Sharing in **Settings → Peers**.
+2. Select **Chat** in the Chooser and double-click **Lobby**.
+
+![The Lobby in AfterTalk](/AfterTalk/gui/light/chat-lobby.png)
+![The Lobby in AfterTalk](/AfterTalk/gui/dark/chat-lobby.png)
+
+*The Lobby*
+
+Others see you only while the window is open. The list on the right shows each computer that runs AfterTalk, with its people and vintage Macs below it. Messages from the last seven days that you missed arrive once you’re connected to a friend.
+
+Expect to meet people you don’t know. Everyone in the Lobby can see your name, your computer’s name and what you write. They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
+
+### Vintage Macs in the Lobby
+
+While Peer Sharing is on, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat lists everyone under the computer they’re at. In GlobalTalk Chat, Ben at Anna’s computer appears as “Anna/Ben”. Only Macs on the same network as your computer see your Lobby, not those behind a router.
+
+### Use the Lobby from Terminal
 
 ```bash
 aft p2p run --lobby-name Ada
 ```
 
-Messages from the last seven days that you missed arrive once you’re connected to a friend.
+### Turn off the Lobby
 
-Expect to meet people you don’t know. Everyone in the Lobby can see your name, your computer’s name and what you write. They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
+No central server runs the Lobby. Every linked computer stores the most recent messages (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, turn off **Show the Lobby** in **Settings → Chat**. In Terminal, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
 
-While `aft p2p run` or the daemon’s `p2p` service is running, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat lists everyone under the computer they’re at. In GlobalTalk Chat, Ben at Anna’s computer appears as “Anna/Ben”. Only Macs on the same network as your computer see your Lobby, not those behind a router.
-
-No central server runs the Lobby. Every linked computer stores the most recent messages (up to 2,000) and passes them along, even if nobody there is chatting. To opt out, run `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service in `aft daemon`.
+The Lobby isn’t available in the browser yet.

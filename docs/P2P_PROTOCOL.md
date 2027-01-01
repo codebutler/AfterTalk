@@ -1078,7 +1078,7 @@ Two nodes speak over an ordered, reliable channel. Messages are the JSON encodin
 | `received` | how many records arrived in this session | After `records` |
 | `leave` | | The Lobby was turned off |
 
-- **Order:** a node sends the lines that the peer lacks in the order in which it received them itself, old ones and new ones alike. So whoever gets a line has got what its author had seen, or gets it first, unless the sender has dropped that to make room.
+- **Order:** a node sends the lines that the peer lacks in the order in which it received them itself, old ones and new ones alike. So whoever gets a line has got what its author had seen, or gets it first, unless the sender has dropped that to make room. When a message could not be sent, nothing more goes out on that link until the exchange starts again with a new hello.
 - **Flow control:** once 256 KiB of records are on the way, no more are added until `received` comes. A node delays it for a peer that sends more than 20 records a second after the first 4,000, and takes nothing more from one that doesn't wait. A line that pushes out another one counts as 4 records, a new session or a `have` as 200. Until the peer has waited, a node doesn't answer a new session and ignores further `have`.
 - **Verification:** the hash of an author's keys must be its Lobby ID, and the signature must be valid. Anything else is dropped.
 
