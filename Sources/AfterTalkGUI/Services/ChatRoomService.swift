@@ -580,7 +580,6 @@ final class ChatRoomService {
             line(4, "Ada", "Sure. Ask me to link, then you find it in your Chooser."),
             line(5, "Radia", "looks for the button", isAction: true),
         ], people: [])
-        window.typing = ["Radia"]
         windows = [window]
         focus(window)
     }
