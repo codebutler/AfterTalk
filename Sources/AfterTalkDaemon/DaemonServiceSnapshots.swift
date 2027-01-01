@@ -660,12 +660,25 @@ public enum DaemonServiceSnapshots {
             "zone_name": .string(config.zoneName),
             "connected_relays": .int(snap.connectedRelayCount),
             "trusted_peer_count": .int(snap.trustedPeers.count),
-            "lobby": encodeLobby(snap.lobby),
+            "lobby": encodeLobby(snap.lobby, peers: snap.trustedPeers),
+        ])
+    }
+
+    /// A message between two people in the Lobby.
+    public static func encodeLobbyMessage(_ message: LobbyMessageToOne) -> DaemonValue {
+        .object([
+            "date": .string(message.date.ISO8601Format()),
+            "kind": .string(message.isAction ? "action" : "message"),
+            "direction": .string(message.isOwn ? "sent" : "received"),
+            "nickname": .string(message.name),
+            "computer": .string(message.node),
+            "computer_id": .string(message.correspondent.node.p2pHexString),
+            "text": .string(message.text),
         ])
     }
 
     /// The chat room that trusted peers share. Names come from anyone in it.
-    public static func encodeLobby(_ lobby: LobbyService.Status) -> DaemonValue {
+    public static func encodeLobby(_ lobby: LobbyService.Status, peers: [TrustedPeerRecord]) -> DaemonValue {
         .object([
             "is_on": .bool(lobby.isOn),
             "peer_count": .int(lobby.peerCount),
@@ -674,6 +687,8 @@ public enum DaemonServiceSnapshots {
                     "id": .string(node.id.p2pHexString),
                     "name": .string(node.name),
                     "is_this_computer": .bool(node.isSelf),
+                    "is_trusted_peer": .bool(peers.contains { $0.lobbyID == node.id }),
+                    "is_blocked": .bool(node.isBlocked),
                     "people": .array(node.people.map { person in
                         .object([
                             "name": .string(person.name),

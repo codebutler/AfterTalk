@@ -20,6 +20,8 @@ public struct LobbySealed: Sendable, Equatable, Identifiable {
     public enum Kind: UInt8, Sendable {
         /// Asks to become a trusted peer.
         case linkRequest = 1
+        /// A message for one person.
+        case message = 2
     }
 
     /// The place in the order, which also tells when it was sent and by whom.

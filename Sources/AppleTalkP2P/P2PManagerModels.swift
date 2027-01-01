@@ -29,6 +29,8 @@ public struct P2PNodeConfig: Equatable, Sendable {
     /// Whether this node takes part in the chat Lobby (`docs/P2P_PROTOCOL.md` section 11). The browser
     /// can't yet.
     public var lobbyEnabled: Bool
+    /// Whether people in the Lobby who are no trusted peers may write to this computer alone.
+    public var lobbyMessagesFromAnyone: Bool
 
     /// Non-blocking local host name suitable for calling from any Swift cooperative context
     /// without invoking deprecated `Host.current()` Mach/DNS lookups.
@@ -51,7 +53,8 @@ public struct P2PNodeConfig: Equatable, Sendable {
         advertisedServices: [String] = ["AppleShare"],
         powDifficulty: Int = 12,
         autoLANBridge: P2PAutoLANBridgeConfig = P2PAutoLANBridgeConfig(),
-        lobbyEnabled: Bool = true
+        lobbyEnabled: Bool = true,
+        lobbyMessagesFromAnyone: Bool = true
     ) {
         self.displayName = displayName
         self.zoneName = zoneName
@@ -64,6 +67,7 @@ public struct P2PNodeConfig: Equatable, Sendable {
         self.powDifficulty = powDifficulty
         self.autoLANBridge = autoLANBridge
         self.lobbyEnabled = lobbyEnabled
+        self.lobbyMessagesFromAnyone = lobbyMessagesFromAnyone
     }
 }
 

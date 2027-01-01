@@ -78,7 +78,7 @@ extension StandaloneMCPBackend {
                 "dropped_background": .int(Int(snap.ddpPriorityStats.droppedBackground)),
             ]),
             "connected_relays": .int(snap.connectedRelayCount),
-            "lobby": DaemonServiceSnapshots.encodeLobby(snap.lobby).toMCPValue(),
+            "lobby": DaemonServiceSnapshots.encodeLobby(snap.lobby, peers: snap.trustedPeers).toMCPValue(),
             "relays": .array(snap.relayStatuses.map { r in
                 var relayObj: [String: Value] = [
                     "url": .string(r.url),
@@ -188,6 +188,7 @@ extension StandaloneMCPBackend {
             cfg.turnServer = turnServer
             if let autoBridge = params["auto_lan_bridge"]?.boolValue { cfg.autoLANBridge.enabled = autoBridge }
             if let lobby = params["lobby"]?.boolValue { cfg.lobbyEnabled = lobby }
+            if let anyone = params["lobby_messages_from_anyone"]?.boolValue { cfg.lobbyMessagesFromAnyone = anyone }
             if let bridgeIfaces = params["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue) {
                 cfg.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(bridgeIfaces)
             }

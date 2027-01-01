@@ -67,7 +67,9 @@ public enum ChatRoomActions {
     }
 
     /// Carries out one action in the Lobby that trusted peers share. A message needs the `nickname` under
-    /// which it is sent. `request_link` asks a computer there to become a trusted peer.
+    /// which it is sent. `request_link` asks a computer there to become a trusted peer. `send_message`
+    /// with a `computer` and `list_messages` with `private` are for messages to one person. `block` hides
+    /// what comes from a computer.
     public static func perform(
         _ name: String, _ params: [String: DaemonValue], inLobbyOf manager: P2PManager, visitor: String? = nil
     ) async throws -> [String: DaemonValue]? {
@@ -75,12 +77,38 @@ public enum ChatRoomActions {
             throw DaemonError.invalidArgument("The Lobby is turned off, or the connection to peers is.")
         }
         let visitor = params["nickname"]?.stringValue ?? visitor
-        guard name == "request_link" else { return try await perform(name, params, on: server, visitor: visitor) }
-        guard let computer = params["computer"]?.stringValue else {
-            throw DaemonError.invalidArgument("'computer' is required for request_link.")
-        }
+        let computer = params["computer"]?.stringValue
         do {
-            return ["asked": .string(try await manager.requestLink(toLobbyNodeNamed: computer, from: visitor))]
+            switch name {
+            case "list_messages" where params["private"]?.boolValue == true:
+                let limit = try DaemonServiceConfigParser.integer(params["limit"], "limit", default: 100, in: 1...500)
+                let messages = await manager.lobbyMail.messages.filter { message in
+                    message.guest == nil && (computer == nil || [message.node, message.correspondent.node.p2pHexString].contains(computer))
+                }
+                return ["messages": .array(messages.suffix(limit).map(DaemonServiceSnapshots.encodeLobbyMessage))]
+            case "send_message" where computer != nil:
+                guard let text = params["text"]?.stringValue else {
+                    throw DaemonError.invalidArgument("'text' is required for send_message.")
+                }
+                guard let visitor = await server.snapshot().nickname ?? visitor else {
+                    throw DaemonError.invalidArgument("'nickname' is required to write to one person.")
+                }
+                let message = try await manager.sendLobbyMessage(text, toNodeNamed: computer ?? "", as: visitor)
+                return ["sent": .bool(true), "to": .string(message.name), "computer": .string(message.node)]
+            case "request_link", "block", "unblock":
+                guard let computer else { throw DaemonError.invalidArgument("'computer' is required for \(name).") }
+                if name == "request_link" {
+                    return ["asked": .string(try await manager.requestLink(toLobbyNodeNamed: computer, from: visitor))]
+                }
+                let isBlocked = name == "block"
+                return [
+                    "computer": .string(try await manager.setLobbyBlocked(isBlocked, nodeNamed: computer)),
+                    "is_blocked": .bool(isBlocked),
+                ]
+            default: return try await perform(name, params, on: server, visitor: visitor)
+            }
+        } catch let error as DaemonError {
+            throw error
         } catch let error as any LocalizedError {
             throw DaemonError.invalidArgument(error.localizedDescription)
         }

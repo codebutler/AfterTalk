@@ -15,15 +15,18 @@ import Utilities
 
 private let logger = Logger(label: "com.codebutler.aftertalk.lobby")
 
-/// Why no computer in the Lobby could be asked.
-public enum LobbyLinkError: LocalizedError, Equatable {
+/// Why it is not clear who in the Lobby is meant.
+public enum LobbyAddressError: LocalizedError, Equatable {
     case notFound(String)
     /// Several have the name. Their Lobby IDs tell them apart.
     case ambiguous(String, [String])
+    /// At this computer nobody can get a message, because only Macs use the Lobby there.
+    case nobody(String)
 
     public var errorDescription: String? {
         switch self {
         case .notFound(let name): "No computer in the Lobby has the name \"\(name)\"."
+        case .nobody(let name): "Nobody at \"\(name)\" can get messages. They need AfterTalk, and Macs only see the room."
         case .ambiguous(let name, let ids):
             "\(ids.count) computers in the Lobby have the name \"\(name)\". Use one of their IDs: \(ids.joined(separator: ", "))."
         }
@@ -32,10 +35,14 @@ public enum LobbyLinkError: LocalizedError, Equatable {
 
 extension P2PManager {
     static func makeLobby(identity: NodeIdentity, trustStore: TrustStore, nodeName: String) -> LobbyService {
-        // Next to the list of peers. A node that keeps that in memory keeps this in memory too.
-        let file = trustStore.storageURL?.deletingLastPathComponent().appendingPathComponent("lobby.json")
-        let storage = file.map { file in
-            LobbyService.Storage(
+        LobbyService(keys: identity.lobbyKeys, nodeName: nodeName, storage: lobbyStorage(trustStore, file: "lobby.json"))
+    }
+
+    /// A file next to the list of peers. A node that keeps that in memory keeps this in memory too.
+    static func lobbyStorage(_ trustStore: TrustStore, file name: String) -> LobbyStorage? {
+        let file = trustStore.storageURL?.deletingLastPathComponent().appendingPathComponent(name)
+        return file.map { file in
+            LobbyStorage(
                 load: { try? Data(contentsOf: file) },
                 // Only for the owner: the messages are as private as the links.
                 replace: { contents in
@@ -45,7 +52,6 @@ extension P2PManager {
                 }
             )
         }
-        return LobbyService(keys: identity.lobbyKeys, nodeName: nodeName, storage: storage)
     }
 
     /// Lets the people at this computer and the Macs on `networks` into the Lobby, until ``stop()``. Without
@@ -62,7 +68,10 @@ extension P2PManager {
     /// Turns the Lobby on or off, as the settings say.
     func applyLobbySettings() async {
         await lobby.setNodeName(config.displayName)
-        if config.lobbyEnabled { await lobby.start() } else { await lobby.stop() }
+        guard config.lobbyEnabled else { return await lobby.stop() }
+        await lobbyMail.load()
+        await lobby.start()
+        await takeWaitingFromLobby()
     }
 
     // MARK: - Link requests
@@ -98,13 +107,58 @@ extension P2PManager {
     /// Asks the one computer in the Lobby that has this name or Lobby ID (in hexadecimal).
     /// - Returns: Its name.
     public func requestLink(toLobbyNodeNamed name: String, from person: String? = nil) async throws -> String {
+        let node = try await lobbyNode(named: name)
+        try await requestLink(toLobbyNode: node.id, from: person)
+        return node.name
+    }
+
+    private func lobbyNode(named name: String) async throws -> LobbyNode {
         let others = await lobby.nodes.filter { !$0.isSelf }
         let found = others.filter { $0.id.p2pHexString == name.lowercased() }
         let matches = found.isEmpty ? others.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame } : found
-        guard let node = matches.first else { throw LobbyLinkError.notFound(name) }
-        guard matches.count == 1 else { throw LobbyLinkError.ambiguous(name, matches.map(\.id.p2pHexString)) }
-        try await requestLink(toLobbyNode: node.id, from: person)
+        guard let node = matches.first else { throw LobbyAddressError.notFound(name) }
+        guard matches.count == 1 else { throw LobbyAddressError.ambiguous(name, matches.map(\.id.p2pHexString)) }
+        return node
+    }
+
+    // MARK: - Messages to one person
+
+    /// Writes to the person who uses AfterTalk at the computer with this name or Lobby ID. Nobody else can
+    /// read it (`docs/P2P_PROTOCOL.md` §11.8).
+    ///
+    /// - Parameter text: `/me waves` tells what the sender does.
+    /// - Returns: The message, with the names that it went to.
+    @discardableResult
+    public func sendLobbyMessage(
+        _ text: String, toNodeNamed name: String, as sender: String
+    ) async throws -> LobbyMessageToOne {
+        let node = try await lobbyNode(named: name)
+        guard let person = node.people.first(where: { $0.computer == nil }) else {
+            throw LobbyAddressError.nobody(node.name)
+        }
+        let parsed = ChatText.parse(text)
+        return try await lobbyMail.send(
+            parsed.text, to: person, at: node.id, named: node.name, as: LobbyPerson(name: sender), isAction: parsed.isAction
+        )
+    }
+
+    /// Hides what the people at a computer say, or shows it again.
+    /// - Returns: The name of the computer.
+    public func setLobbyBlocked(_ isBlocked: Bool, nodeNamed name: String) async throws -> String {
+        // Someone who is blocked may have left since.
+        let blocks = await lobbyMail.blocks
+        if !isBlocked, let block = blocks.first(where: { $0.node.p2pHexString == name.lowercased() || $0.name == name }) {
+            await lobbyMail.setBlocked(false, block.node, name: block.name)
+            return block.name
+        }
+        let node = try await lobbyNode(named: name)
+        await lobbyMail.setBlocked(isBlocked, node.id, name: node.name)
         return node.name
+    }
+
+    /// Whether a trusted peer has this Lobby ID. Only peers tell each other.
+    private func isTrustedInLobby(_ node: Data) -> Bool {
+        trustStore.trustedPeers.contains { $0.lobbyID == node }
     }
 
     /// Takes what others send to this computer alone, until ``stop()``.
@@ -119,8 +173,20 @@ extension P2PManager {
         }
     }
 
+    /// Takes what came while nobody was there to take it. What is known already changes nothing.
+    private func takeWaitingFromLobby() async {
+        for sealed in await lobby.sealed { await take(sealed) }
+    }
+
     private func take(_ sealed: LobbySealed) async {
         switch sealed.kind {
+        case .message:
+            if !config.lobbyMessagesFromAnyone, !isTrustedInLobby(sealed.author) {
+                // Who gets a message from here may answer it.
+                guard await lobbyMail.messages.contains(where: { $0.isOwn && $0.correspondent.node == sealed.author })
+                else { return }
+            }
+            await lobbyMail.receive(sealed)
         case .linkRequest:
             let now = ContinuousClock.now
             if let last = lobbyRequestTimes[sealed.author], now - last < Self.lobbyRequestInterval { return }
@@ -165,12 +231,40 @@ extension P2PManager {
         let (lobby, link) = (lobby, UUID())
         // Before the first `await`, so that whoever ends the session finds the link.
         activeSessions[key]?.lobbyLink = link
-        session.linkFanout.setLobbyHandler { await lobby.receive($0, from: link) }
+        session.linkFanout.setLobbyHandler { [weak self] message in
+            switch message {
+            case .lobby(let message): await lobby.receive(message, from: link)
+            case .lobbyID(let keys, let signature): await self?.takeLobbyID(keys, signature, from: key)
+            default: break
+            }
+        }
         await lobby.connect(link) { message in
             try await upstream.sendControl(P2PControlMessage.lobby(message).encoded())
         }
+        do {
+            let keys = identity.lobbyKeys
+            let signature = try keys.sign(Self.lobbyOwnership(by: identity.peerID, for: key))
+            try await upstream.sendControl(P2PControlMessage.lobbyID(keys: keys.publicKeys, signature: signature).encoded())
+        } catch {
+            logger.info("Could not tell a peer the Lobby ID: \(error.localizedDescription)")
+        }
         // The session ended in the meantime, maybe before the Lobby had the link.
         if activeSessions[key]?.lobbyLink != link { await lobby.disconnect(link) }
+    }
+
+    /// What a node signs with its Lobby keys to tell a trusted peer that they are its own. The label can't
+    /// be the start of a record, whose first byte is its kind.
+    private static func lobbyOwnership(by peerID: String, for recipient: String) -> Data {
+        Data("aftertalk.lobby-owner.v1:\(peerID):\(recipient)".utf8)
+    }
+
+    /// Remembers which Lobby ID a trusted peer has, so that the user sees who it is there.
+    private func takeLobbyID(_ keys: Data, _ signature: Data, from peerID: String) {
+        let own = identity.lobbyKeys
+        guard let author = own.author(of: keys), own.isValid(
+            signature, for: Self.lobbyOwnership(by: peerID, for: identity.peerID), publicKeys: keys
+        ) else { return }
+        if trustStore.setLobbyID(author, of: peerID) { notifCont.yield(.snapshotChanged) }
     }
 }
 

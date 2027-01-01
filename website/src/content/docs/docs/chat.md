@@ -123,6 +123,19 @@ Expect to meet people you don’t know. Everyone in the Lobby can see your name,
 
 To share files and printers with someone, select their computer, click **Ask to Link…**, then **Ask**. Only they see your request, in **Settings → Peers → Requests**, and your computers are linked once they approve it. This works even if neither of you is listed in the Directory.
 
+### Write to one person
+
+Double-click someone in the list, or select them and click **Message…**. Only that person can read what you write, and they don’t have to be your peer. Others can tell that you wrote to someone, but not to whom. If their computer is off, the message waits for up to seven days.
+
+![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/light/chat-message.png)
+![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/dark/chat-message.png)
+
+*A conversation with someone who isn’t a peer*
+
+You can only write to people who use AfterTalk. Those on vintage Macs see just the room.
+
+To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
+
 ### Vintage Macs in the Lobby
 
 While Peer Sharing is on, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat lists everyone under the computer they’re at. In GlobalTalk Chat, Ben at Anna’s computer appears as “Anna/Ben”. Only Macs on the same network as your computer see your Lobby, not those behind a router.
@@ -134,6 +147,16 @@ aft p2p run --lobby-name Ada
 ```
 
 Type `/link Anna` to ask the computer Anna to link with yours.
+
+To write to one person, type their computer’s name after `/msg`. `/block` and `/unblock` hide and show what comes from a computer. Put names with spaces in quotes:
+
+```text
+/msg Anna Are you there?
+/msg "Ben's Mac" Hello
+/block Noisy
+```
+
+Add `--no-lobby-messages-from-anyone` to let only your peers, and people you wrote to first, write to you directly.
 
 ### Turn off the Lobby
 

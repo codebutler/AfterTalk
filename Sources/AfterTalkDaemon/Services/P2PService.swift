@@ -138,6 +138,7 @@ final class P2PService: ManagedService {
             }
             settings.turnServer = turnServer
             if let lobby = config["lobby"]?.boolValue { settings.lobbyEnabled = lobby }
+            if let anyone = config["lobby_messages_from_anyone"]?.boolValue { settings.lobbyMessagesFromAnyone = anyone }
             if let autoBridge = config["auto_lan_bridge"]?.boolValue { settings.autoLANBridge.enabled = autoBridge }
             if let interfaces = config["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue) {
                 settings.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(interfaces)

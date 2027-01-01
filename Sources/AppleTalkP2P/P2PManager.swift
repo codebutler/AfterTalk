@@ -136,6 +136,8 @@ public actor P2PManager {
     /// The chat room that trusted peers share (section 11). On while the node runs, unless the settings
     /// turn it off.
     public nonisolated let lobby: LobbyService
+    /// Messages between two people in the Lobby.
+    public nonisolated let lobbyMail: LobbyMail
     /// The Lobby for the people at this computer and on its networks. See ``openLobbyRoom(on:)``.
     public internal(set) var lobbyRoom: LobbyRoom?
     /// Takes what others in the Lobby send to this node alone.
@@ -204,6 +206,7 @@ public actor P2PManager {
         self.config = config
         self.signaling = signaling ?? NostrRelayPool(relayURLs: config.relays)
         self.lobby = Self.makeLobby(identity: identity, trustStore: trustStore, nodeName: config.displayName)
+        self.lobbyMail = LobbyMail(lobby, storage: Self.lobbyStorage(trustStore, file: "lobby-messages.json"))
         self.inMemoryPeerNetwork = inMemoryPeerNetwork
         self.enableSTUN = enableSTUN
         self.localInterfacesProvider = localInterfacesProvider ?? { P2PAutoLANBridgeBuilder.defaultLocalInterfaces() }

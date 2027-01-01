@@ -172,6 +172,8 @@ public struct TrustedPeerRecord: Identifiable, Codable, Equatable, Sendable {
     public var lastSeenAt: Date?
     /// See ``PendingTrustRequest/answerToken``.
     public var answerToken: String?
+    /// The peer's ID in the chat Lobby, once it told us (`docs/P2P_PROTOCOL.md` §11.1).
+    public var lobbyID: Data?
 
     public var fingerprint: String { NodeIdentity.fingerprint(forPeerID: peerID) }
 
@@ -483,6 +485,17 @@ public final class TrustStore: @unchecked Sendable {
             persistLocked()
         }
         return token
+    }
+
+    /// - Returns: Whether that is new.
+    func setLobbyID(_ id: Data, of peerID: String) -> Bool {
+        change {
+            guard let index = state.trustedPeers.firstIndex(where: { $0.peerID == peerID }),
+                  state.trustedPeers[index].lobbyID != id else { return false }
+            state.trustedPeers[index].lobbyID = id
+            persistLocked()
+            return true
+        }
     }
 
     /// Whether an invite with this token was made here and is not used yet.
