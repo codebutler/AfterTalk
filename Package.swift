@@ -19,7 +19,7 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/apple/swift-log", from: "1.5.0"),
     .package(url: "https://github.com/apple/swift-nio", from: "2.106.1"),
     .package(url: "https://github.com/apple/swift-nio-ssl", from: "2.39.1"),
-    .package(url: "https://github.com/apple/swift-crypto", from: "4.0.0"),
+    .package(url: "https://github.com/apple/swift-crypto", from: "5.4.0"),
     .package(url: "https://github.com/scinfu/SwiftSoup", from: "2.7.5"),
     .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
     // Upstream 0.0.3+ imports FoundationEssentials where it exists (no ICU on WASI).
