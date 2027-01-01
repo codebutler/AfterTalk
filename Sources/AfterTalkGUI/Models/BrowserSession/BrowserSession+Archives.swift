@@ -27,14 +27,13 @@ extension BrowserSession {
 
         let client = self.client
         let volumeID = self.volumeID
-        let sourceDirID = directoryID(for: item)
-        let targetDirID = currentDirectoryID
+        // Unpacked next to the archive, which can be inside an expanded List View folder.
+        let folderID = directoryID(for: item)
         let writeToServer = !isReadOnly && toLocalDirectory == nil
-        let existingNames = Set(allItems.map { $0.name.lowercased() })
 
-        startTransfer("Decoding Archive...", fileName: item.name, totalBytes: item.dataForkLength) { [weak self] onStatus in
+        startTransfer("Decoding Archive...", fileName: item.name, totalBytes: item.dataForkLength, refreshWhenCancelled: writeToServer) { [weak self] onStatus in
             let rawData = try await Self.readCompleteFork(
-                client: client, volumeID: volumeID, directoryID: sourceDirID,
+                client: client, volumeID: volumeID, directoryID: folderID,
                 item: item, resourceFork: false, onBytes: { done in
                     onStatus(item.name, done, item.dataForkLength)
                 }
@@ -49,12 +48,12 @@ extension BrowserSession {
             }
 
             if writeToServer {
-                var used = existingNames
+                var used = try await Self.remoteNames(client: client, volumeID: volumeID, directoryID: folderID)
                 let destName = Self.uniqueRemoteName(base: decoded.filename, usedLowercased: &used)
                 let totalOut = Int64(decoded.dataFork.count + decoded.resourceFork.count)
                 var doneOut: Int64 = 0
                 try await Self.uploadClassicMacFile(
-                    client: client, volumeID: volumeID, directoryID: targetDirID,
+                    client: client, volumeID: volumeID, directoryID: folderID,
                     file: decoded, remoteName: destName,
                     totalBytes: totalOut, doneBytes: &doneOut, onStatus: onStatus
                 )
@@ -88,14 +87,13 @@ extension BrowserSession {
 
         let client = self.client
         let volumeID = self.volumeID
-        let sourceDirID = directoryID(for: item)
-        let targetDirID = currentDirectoryID
+        // Unpacked next to the archive, which can be inside an expanded List View folder.
+        let folderID = directoryID(for: item)
         let writeToServer = !isReadOnly && toLocalDirectory == nil
-        let existingNames = Set(allItems.map { $0.name.lowercased() })
 
-        startTransfer("Extracting StuffIt Archive...", fileName: item.name, totalBytes: item.dataForkLength) { [weak self] onStatus in
+        startTransfer("Extracting StuffIt Archive...", fileName: item.name, totalBytes: item.dataForkLength, refreshWhenCancelled: writeToServer) { [weak self] onStatus in
             let rawData = try await Self.readCompleteFork(
-                client: client, volumeID: volumeID, directoryID: sourceDirID,
+                client: client, volumeID: volumeID, directoryID: folderID,
                 item: item, resourceFork: false, onBytes: { done in
                     onStatus(item.name, done, item.dataForkLength)
                 }
@@ -124,10 +122,10 @@ extension BrowserSession {
             var doneExtract: Int64 = 0
 
             if writeToServer {
-                var usedRoot = existingNames
+                var usedRoot = try await Self.remoteNames(client: client, volumeID: volumeID, directoryID: folderID)
                 let folderName = Self.uniqueRemoteName(base: baseFolderName, usedLowercased: &usedRoot)
                 let rootFolderID = try await client.createDirectory(
-                    volumeID: volumeID, directoryID: targetDirID, name: folderName
+                    volumeID: volumeID, directoryID: folderID, name: folderName
                 )
                 var dirIDMap: [[String]: UInt32] = [[]: rootFolderID]
                 var dirRecordMap: [[String]: (parentID: UInt32, name: String)] = [:]
@@ -461,14 +459,13 @@ extension BrowserSession {
 
         let client = self.client
         let volumeID = self.volumeID
-        let sourceDirID = directoryID(for: item)
-        let targetDirID = currentDirectoryID
+        // Unpacked next to the archive, which can be inside an expanded List View folder.
+        let folderID = directoryID(for: item)
         let writeToServer = !isReadOnly && toLocalDirectory == nil
-        let existingNames = Set(allItems.map { $0.name.lowercased() })
 
-        startTransfer("Unpacking Mac .zip...", fileName: item.name, totalBytes: item.dataForkLength) { [weak self] onStatus in
+        startTransfer("Unpacking Mac .zip...", fileName: item.name, totalBytes: item.dataForkLength, refreshWhenCancelled: writeToServer) { [weak self] onStatus in
             let rawData = try await Self.readCompleteFork(
-                client: client, volumeID: volumeID, directoryID: sourceDirID,
+                client: client, volumeID: volumeID, directoryID: folderID,
                 item: item, resourceFork: false, onBytes: { done in
                     onStatus(item.name, done, item.dataForkLength)
                 }
@@ -485,13 +482,13 @@ extension BrowserSession {
             var doneExtract: Int64 = 0
 
             if writeToServer {
-                var usedRoot = existingNames
+                var usedRoot = try await Self.remoteNames(client: client, volumeID: volumeID, directoryID: folderID)
                 try await Self.uploadMacZipArchive(
                     archive,
                     multiRootWrapperFolderName: fallbackFolderName,
                     client: client,
                     volumeID: volumeID,
-                    directoryID: targetDirID,
+                    directoryID: folderID,
                     usedRootNames: &usedRoot,
                     totalBytes: max(1, totalExtractBytes),
                     doneBytes: &doneExtract,
@@ -883,14 +880,13 @@ extension BrowserSession {
 
         let client = self.client
         let volumeID = self.volumeID
-        let sourceDirID = directoryID(for: item)
-        let targetDirID = currentDirectoryID
+        // Unpacked next to the archive, which can be inside an expanded List View folder.
+        let folderID = directoryID(for: item)
         let writeToServer = !isReadOnly && toLocalDirectory == nil
-        let existingNames = Set(allItems.map { $0.name.lowercased() })
 
-        startTransfer("Downloading Archive...", fileName: item.name, totalBytes: combinedRemoteLen, refreshWhenCancelled: true) { [weak self] onStatus in
+        startTransfer("Downloading Archive...", fileName: item.name, totalBytes: combinedRemoteLen, refreshWhenCancelled: writeToServer) { [weak self] onStatus in
             let dataFork = try await Self.readCompleteFork(
-                client: client, volumeID: volumeID, directoryID: sourceDirID,
+                client: client, volumeID: volumeID, directoryID: folderID,
                 item: item, resourceFork: false, onBytes: { done in
                     onStatus(item.name, done, combinedRemoteLen)
                 }
@@ -901,7 +897,7 @@ extension BrowserSession {
             if item.resourceForkLength > 0 {
                 let dataCount = Int64(dataFork.count)
                 rsrcFork = try await Self.readCompleteFork(
-                    client: client, volumeID: volumeID, directoryID: sourceDirID,
+                    client: client, volumeID: volumeID, directoryID: folderID,
                     item: item, resourceFork: true, onBytes: { done in
                         onStatus(item.name, dataCount + done, combinedRemoteLen)
                     }
@@ -937,8 +933,10 @@ extension BrowserSession {
                     unpacked,
                     client: client,
                     volumeID: volumeID,
-                    directoryID: targetDirID,
-                    existingLowercasedNames: existingNames,
+                    directoryID: folderID,
+                    existingLowercasedNames: try await Self.remoteNames(
+                        client: client, volumeID: volumeID, directoryID: folderID
+                    ),
                     wrapMultipleRoots: true,
                     onProgress: onStatus
                 )

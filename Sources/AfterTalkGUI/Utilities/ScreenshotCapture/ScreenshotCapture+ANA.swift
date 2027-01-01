@@ -157,8 +157,9 @@ extension ScreenshotCapture {
         await waitFrames(200)
 
         // 5a. Send Message dialog over Chooser
-        ana.messageBodyDraft = "Please save your work before 3:00 PM."
-        ana.showSendMessageModal = true
+        if let first = ana.machines.first {
+            ana.openMessageDialog(for: first, draft: "Please save your work before 3:00 PM.")
+        }
         await waitFrames(350)
         await snap("ana-send-message.png", in: outputDir, focusedOnly: true)
         ana.showSendMessageModal = false

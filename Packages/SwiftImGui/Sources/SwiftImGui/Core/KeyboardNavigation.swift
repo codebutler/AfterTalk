@@ -114,11 +114,17 @@ public final class KeyboardNavState {
     /// this frame, allowing the enclosing dialog's default button to confirm smoothly.
     public private(set) var singleLineInputSubmittedWithoutHandler: Bool = false
 
-    /// Set of ImGui IDs rendered as radio buttons during the previous & current frames,
-    /// used to auto-select sibling radio buttons when navigating with arrow keys.
-    private var previousFrameRadioIDs: Set<ImGuiID> = []
-    private var currentFrameRadioIDs: Set<ImGuiID> = []
-    private var previousFrameNavID: ImGuiID = 0
+    /// The radio buttons drawn in one frame, and the control that had the keyboard focus.
+    private struct RadioFrame {
+        var number: Int32
+        var focusedID: ImGuiID
+        var radioIDs: Set<ImGuiID> = []
+    }
+
+    /// The current and the previous frame with radio buttons of each ImGui context, used to select a
+    /// radio button when an arrow key moves to it. Desktop windows have a context each, with its own
+    /// focus and frame count.
+    private var radioFrames: [OpaquePointer: (current: RadioFrame, previous: RadioFrame?)] = [:]
 
     /// Per-list type-ahead matchers keyed by the list's ImGui ID.
     private var listMatchers: [ImGuiID: TypeAheadMatcher] = [:]
@@ -129,13 +135,6 @@ public final class KeyboardNavState {
     public func beginFrame() {
         enterConsumedThisFrame = false
         singleLineInputSubmittedWithoutHandler = false
-        previousFrameRadioIDs = currentFrameRadioIDs
-        currentFrameRadioIDs.removeAll(keepingCapacity: true)
-        if ImGui.GetCurrentContext() != nil {
-            previousFrameNavID = CImGui_GetNavId()
-        } else {
-            previousFrameNavID = 0
-        }
     }
 
     /// Marks `Return`/`Enter` as already handled by a widget this frame.
@@ -150,13 +149,22 @@ public final class KeyboardNavState {
 
     /// Records a radio button's ImGui ID for arrow-key group selection detection.
     public func registerRadioButton(id: ImGuiID) {
-        currentFrameRadioIDs.insert(id)
+        guard let context = ImGui.GetCurrentContext() else { return }
+        let number = ImGui.GetFrameCount()
+        let last = radioFrames[context]
+        if last?.current.number != number {
+            radioFrames[context] = (RadioFrame(number: number, focusedID: CImGui_GetNavId()), last?.current)
+        }
+        radioFrames[context]?.current.radioIDs.insert(id)
     }
 
     /// Returns `true` if keyboard navigation just arrived on `id` via an arrow key from another radio button.
     public func shouldAutoSelectRadioOnArrowMove(id: ImGuiID) -> Bool {
-        guard CImGui_WasLastItemNavJustMovedByArrow() else { return false }
-        return previousFrameRadioIDs.contains(previousFrameNavID) && previousFrameNavID != id
+        guard CImGui_WasLastItemNavJustMovedByArrow(),
+              let context = ImGui.GetCurrentContext(), let previous = radioFrames[context]?.previous else {
+            return false
+        }
+        return previous.radioIDs.contains(previous.focusedID) && previous.focusedID != id
     }
 
     /// Returns `true` if a `.isDefault(true)` push button should fire automatically in response

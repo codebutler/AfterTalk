@@ -59,6 +59,8 @@ extension BrowserSession {
                 try await loadDirectory()
             } catch {
                 operationError = error.localizedDescription
+                // Items before the one that failed are gone.
+                try? await loadDirectory()
             }
             isOperationRunning = false
         }
@@ -91,7 +93,13 @@ extension BrowserSession {
 
     func renameItem(_ item: AFPFileInfo, to newName: String, completion: (@MainActor (Bool) -> Void)? = nil) {
         let trimmed = newName.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed != item.name, !isOperationRunning, !refuseIfReadOnly() else {
+        guard !trimmed.isEmpty, trimmed != item.name, !refuseIfReadOnly() else {
+            completion?(false)
+            return
+        }
+        guard !isOperationRunning else {
+            let message = "\"\(item.name)\" was not renamed, because another change to this volume is still running. Try again when it has finished."
+            onError?(message)
             completion?(false)
             return
         }

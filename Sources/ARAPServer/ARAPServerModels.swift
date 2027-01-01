@@ -371,6 +371,8 @@ public enum ARAPServerError: Error, LocalizedError, Equatable, Sendable {
     /// All TCP session slots are in use.
     case tooManySessions
     case invalidNetwork(UInt16)
+    /// The router that dial-in should join has this network already, on `port`.
+    case networkInUse(UInt16, port: String)
     case invalidPPPSubnet(String)
     case invalidPPPIPAddress(field: String, value: String)
     case invalidPPPPoolRange(start: String, end: String)
@@ -385,6 +387,8 @@ public enum ARAPServerError: Error, LocalizedError, Equatable, Sendable {
             return "Too many dial-in sessions are open."
         case .invalidNetwork(let net):
             return "Invalid ARAP AppleTalk network number \(net). Expected 1...65279."
+        case .networkInUse(let net, let port):
+            return "Callers reach only each other, because the router already has AppleTalk network \(net), on port \(port). Choose another network number for Dial-In."
         case .invalidPPPSubnet(let raw):
             return "Invalid PPP subnet CIDR '\(raw)'. Expected e.g. '192.168.200.0/24'."
         case .invalidPPPIPAddress(let field, let value):
@@ -412,6 +416,8 @@ public struct ARAPServerSnapshot: Equatable, Sendable {
     public let pppSecondaryDNS: IPv4Address?
     public let clients: [ARAPClientSnapshot]
     public let totalSessionsServed: UInt64
+    /// Why ARAP callers reach only each other although AfterTalk's router runs, for the user.
+    public let routerProblem: String?
 
     public static let stopped = ARAPServerSnapshot(
         isRunning: false,
@@ -446,7 +452,8 @@ public struct ARAPServerSnapshot: Equatable, Sendable {
         pppPrimaryDNS: IPv4Address? = nil,
         pppSecondaryDNS: IPv4Address? = nil,
         clients: [ARAPClientSnapshot],
-        totalSessionsServed: UInt64
+        totalSessionsServed: UInt64,
+        routerProblem: String? = nil
     ) {
         self.isRunning = isRunning
         self.startedAt = startedAt
@@ -463,6 +470,7 @@ public struct ARAPServerSnapshot: Equatable, Sendable {
         self.pppSecondaryDNS = pppSecondaryDNS
         self.clients = clients
         self.totalSessionsServed = totalSessionsServed
+        self.routerProblem = routerProblem
     }
 }
 

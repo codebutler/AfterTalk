@@ -592,7 +592,7 @@ final class SetupWizardState {
         arap.autoStart = draft.enableARAPServer
         arap.persistConfig()
         if draft.enableARAPServer {
-            arap.start(attachedRouter: appState.routerService.activeRouter)
+            arap.start()
         } else if arap.isRunning || arap.isStarting {
             arap.stop(persistStop: true)
         }

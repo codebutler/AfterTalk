@@ -31,8 +31,8 @@ extension SettingsScreen {
         } else {
             title = "Dial-In Server is off."
             subtitle = "Accepts Classic Mac ARAP & PPP dial-in sessions over serial, modem, or TCP."
-            control = .stopped(canStart: arap.canStart) { [self] in
-                arap.start(attachedRouter: appState.routerService.activeRouter)
+            control = .stopped(canStart: arap.canStart) {
+                arap.start()
             }
         }
 
@@ -348,7 +348,7 @@ extension SettingsScreen {
             }
         }
 
-        renderPaneError(arap.errorMessage)
+        renderPaneError(arap.errorMessage.isEmpty ? arap.snapshot.routerProblem ?? "" : arap.errorMessage)
 
         renderBottomSoftwareLinks(
             prefix: "Classic Mac software:",

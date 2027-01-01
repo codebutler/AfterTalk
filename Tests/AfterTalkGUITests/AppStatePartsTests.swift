@@ -277,6 +277,92 @@ struct AppStatePartsTests {
 
     // MARK: - Chooser
 
+    @Test("A saved server that is on the network is listed once, whatever the network", arguments: [
+        ("ethertalk", "eth0", 0, "eth0"),
+        ("ltoudp", LToUDPConstants.defaultMulticastGroup, LToUDPConstants.defaultPort, LToUDPConstants.interfaceString()),
+        ("tashtalk", "/dev/ttyUSB0", 0, TashTalkConstants.interfaceString(device: "/dev/ttyUSB0")),
+        ("aurp", "192.0.2.1", 387, AURPConstants.interfaceString(peerHost: "192.0.2.1")),
+    ] as [(String, String, UInt16, String)])
+    func savedServerListedOnce(transport: String, savedInterface: String, port: UInt16, interface: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let saved = SavedServerStore(fileURL: folder.appendingPathComponent("servers.json"))
+        saved.seedDemo([SavedServer(
+            name: "Quadra", transportType: transport, host: "1.2.128", port: port, interface: savedInterface,
+            isGuest: true, username: "", lastVolume: ""
+        )])
+        let discovery = ServerDiscovery()
+        let chooser = ChooserServers(discovery: discovery, saved: saved)
+        #expect(chooser.rows.count == 2)
+        discovery.nbp.afpServers = [.init(
+            object: "Quadra", type: "AFPServer", zone: "*", network: 1, node: 2, socket: 128, interface: interface
+        )]
+        #expect(chooser.rows.count == 2)
+        #expect(chooser.rows.last?.liveDisplayName == "Quadra")
+        #expect(chooser.savedServer(for: discovery.nbp.afpServers[0]) != nil)
+
+        // Found over TCP/IP too, it can still be reached over AppleTalk, at the address it has now.
+        discovery.nbp.afpServers = [.init(
+            object: "Quadra", type: "AFPServer", zone: "*", network: 1, node: 9, socket: 128, interface: interface
+        )]
+        discovery.slp.servers = [SLPAFPServer(
+            id: "slp", serviceName: "Quadra", host: "10.0.0.2", port: 548, url: "afp://10.0.0.2", slpVersion: .v2,
+            supportedUAMs: [], supportedAFPVersions: [], hasCompatibleUAM: true
+        )]
+        #expect(chooser.rows.count == 3)
+        guard case .discovered(let server)? = chooser.rows.last else { Issue.record("no AppleTalk row"); return }
+        #expect(server.node == 9)
+        saved.seedDemo([])
+        #expect(chooser.rows.count == 2, "TCP/IP alone is enough for a server that is not saved")
+    }
+
+    @Test("A typed port is used although the server could not use the port before")
+    func typedPortAfterFailure() {
+        let mcp = MCPBridgeService()
+        mcp.enableLocalHTTP = true
+        mcp.httpPort = "8749"
+        mcp.boundHTTPPort = 0
+        #expect(mcp.needsTypedHTTPPort)
+        mcp.boundHTTPPort = 8748
+        #expect(mcp.needsTypedHTTPPort)
+        mcp.boundHTTPPort = 8749
+        #expect(!mcp.needsTypedHTTPPort)
+    }
+
+    @Test("An IPv6 address gets brackets in a URL")
+    func lanAddress() {
+        #expect(RemoteHostController.lanAddress(host: "Host.local", port: 9443) == "host.local:9443")
+        #expect(RemoteHostController.lanAddress(host: "192.0.2.1", port: 9443) == "192.0.2.1:9443")
+        #expect(RemoteHostController.lanAddress(host: "FD00::1", port: 9443) == "[fd00::1]:9443")
+        #expect(RemoteHostController.lanAddress(host: "[fd00::1]", port: 9443) == "[fd00::1]:9443")
+    }
+
+    #if os(Linux)
+    @Test("Autostart names a program that is still there after a restart")
+    func autostartProgram() {
+        func program(_ argument: String, _ executable: String, _ environment: [String: String] = [:]) -> String {
+            PlatformBridge.autostartProgram(startedAs: argument, executable: executable, environment: environment)
+        }
+        #expect(program("AfterTalkGUI", "/usr/bin/AfterTalkGUI") == "AfterTalkGUI")
+        #expect(program("/opt/aftertalk/AfterTalkGUI", "/opt/aftertalk/AfterTalkGUI") == "/opt/aftertalk/AfterTalkGUI")
+        #expect(program("./AfterTalkGUI", "/home/me/AfterTalkGUI") == "/home/me/AfterTalkGUI")
+        let image = ["APPIMAGE": "/home/me/AfterTalk.AppImage", "APPDIR": "/tmp/.mount_a"]
+        #expect(program("/tmp/.mount_a/usr/bin/AfterTalkGUI", "/tmp/.mount_a/usr/bin/AfterTalkGUI", image)
+            == "/home/me/AfterTalk.AppImage")
+        #expect(program("/usr/bin/AfterTalkGUI", "/usr/bin/AfterTalkGUI", image) == "/usr/bin/AfterTalkGUI",
+                "started from another program's AppImage")
+    }
+    #endif
+
+    @Test("A file in use is not reported as a full disk")
+    func fileErrors() {
+        for code in [-5006, -5010] {
+            #expect(PlatinumForm.friendlyError("AFP error \(code): x").contains("in use"))
+        }
+        #expect(PlatinumForm.friendlyError("AFP error -5008: Disk full").contains("free space"))
+    }
+
     @Test("The Chooser keeps its selection when the list changes, and lists each server once")
     func chooserSelection() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

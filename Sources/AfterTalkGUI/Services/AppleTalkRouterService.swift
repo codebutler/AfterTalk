@@ -327,6 +327,9 @@ final class AppleTalkRouterService {
     /// Invoked before a user-configured router opens local ports so P2P's auto-managed
     /// `.softSeed` bridge yields any shared interfaces (e.g. TashTalk USB serial) cleanly.
     var onRouterWillStart: (() async -> Void)?
+    /// Awaited before a stopped router closes its ports, so that Dial-In can leave it with its callers.
+    /// `activeRouter` no longer names it by then.
+    var onRouterWillStop: (() async -> Void)?
     var onRouterStateChanged: ((AppleTalkRouter?) -> Void)?
 
     /// Currently running `AppleTalkRouter` instance (for hot-plugging ARAP dial-in ports).
@@ -646,7 +649,10 @@ final class AppleTalkRouterService {
             runner.start { [self] run in
                 await onRouterWillStart?()
                 try run.checkWanted()
-                run.onStop { await instance.stop() }
+                run.onStop { [weak self] in
+                    await self?.onRouterWillStop?()
+                    await instance.stop()
+                }
                 try await instance.start()
                 let initial = await instance.snapshot()
                 try run.checkWanted()

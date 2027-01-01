@@ -472,12 +472,12 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
         }
     }
 
+    /// Closes the port. Connected callers keep their node numbers, because the port can be opened again
+    /// on another router while they are connected; each session signs itself off when its call ends.
     public func close() async {
         isOpen = false
         onPacket = nil
         exportRoutesAndZones = nil
-        clientsBySessionID.removeAll()
-        sessionIDByNode.removeAll()
     }
 
     // MARK: - ARAPSessionRouterBridge Conformance
