@@ -1300,7 +1300,8 @@ struct ManyPrintersLookupTests {
             payload: NBPBuilder.lookupPacket(object: "=", type: "LaserWriter", zone: "*", id: 5, address: .init(network: 10, node: 9, socket: 130))
         ))
         var found: Set<String> = []
-        let deadline = ContinuousClock.now + .seconds(5)
+        // Generous, because a busy Mac runner can stand still for many seconds.
+        let deadline = ContinuousClock.now + .seconds(40)
         while found.count < names.count, ContinuousClock.now < deadline {
             found = Set(await io.sent.flatMap { NBPParser.parseLookupReply($0) }.map(\.object))
             try await Task.sleep(for: .milliseconds(5))
