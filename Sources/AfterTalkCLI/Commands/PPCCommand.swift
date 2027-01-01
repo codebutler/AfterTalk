@@ -483,6 +483,7 @@ private func executeAppleScriptCLI(
         switch AppleScriptParser.checkSyntax(source) {
         case .success(let program):
             printLine("Syntax OK (\(program.statements.count) statement(s)).")
+            if let note = program.uncheckedNote { printLine("\(note).") }
             return
         case .failure(let err):
             throw err
