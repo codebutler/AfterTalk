@@ -38,7 +38,8 @@ enum ClassicChatInstallGuide {
 
         Call `talk_discover` with `nbp_type: "="` and `group_by_machine: true`, `ana_discover` and \
         `timbuktu_discover`. If they find nothing, pick a network with `talk_list_interfaces` and pass it as \
-        `transport`. Pass the same `transport` to every later call. What the Mac offers decides step 3:
+        `transport`. Pass the same `transport` to every later call. `service_start` takes it inside `config`; without \
+        it, a service runs on Ethernet and LocalTalk over UDP, but not on a TashTalk adapter. What the Mac offers decides step 3:
 
         | The Mac shows | Use |
         | --- | --- |
@@ -69,7 +70,9 @@ enum ClassicChatInstallGuide {
 
         Check it with `afp_stat` and \
         `target: {"kind": "archive", "source": {"kind": "local", "path": "<path>/AfterTalkChat.bin"}}`: the type is \
-        `APPL`, the creator is `ATch`, and the resource fork isn't empty.
+        `APPL`, the creator is `ATch`, and the resource fork isn't empty. With only the disk image, check the \
+        program on it with `target: {"kind": "disk_image", "source": {"kind": "local", "path": \
+        "<path>/AfterTalkChat.dsk"}, "path": "/AfterTalkChat"}`. This target also works as the source in B.
 
         ## 3. Copy it to the Mac and open it
 
@@ -87,8 +90,9 @@ enum ClassicChatInstallGuide {
 
         ### B. File Sharing
 
-        1. `afp_connect` with `transport.host` set to the name of the Mac, and `credentials` with the user's name \
-        and password there. A guest usually can't write.
+        1. `afp_connect` with `transport.host` set to the address of the Mac's `AFPServer` from `talk_discover`, such \
+        as `65280.42.251` (a name doesn't work here), and `credentials` with the user's name and password on the Mac. \
+        A guest usually can't write.
         2. `afp_volumes` with `action: "list"`, and choose the hard disk.
         3. Copy the program. The source must be an `archive` target, or the Mac gets a file that it can't open:
 
@@ -112,7 +116,7 @@ enum ClassicChatInstallGuide {
         ```json
         service_start {"kind": "afp_server",
           "config": {"server_name": "AfterTalk Chat Disk", "enable_tcp": false,
-            "volumes": [{"image_path": "<path>/AfterTalkChat.dsk"}]}}
+            "transport": <the same transport>, "volumes": [{"image_path": "<path>/AfterTalkChat.dsk"}]}}
         ```
 
         The disk is read-only, and guests may open it. It is shared only while this server runs. Then ask the user \
@@ -134,7 +138,7 @@ enum ClassicChatInstallGuide {
         computer, which also stays open only while this server runs:
 
         ```json
-        service_start {"kind": "chat", "config": {"room": "Lounge"}}
+        service_start {"kind": "chat", "config": {"room": "Lounge", "transport": <the same transport>}}
         ```
 
         On the Mac, the user selects the room, types a name and clicks Join. With Network Assistant you can do it: \

@@ -144,10 +144,12 @@ def follow_guide(mcp: MCP, room: Server, lab: Lab, program: Path, wire: Dict[str
     linking = {**wire, "credentials": owner}
 
     # With File Sharing
-    mcp.call("talk_discover", wire, nbp_type="=", group_by_machine=True)
+    found = json.loads(mcp.call("talk_discover", wire, nbp_type="=", group_by_machine=True))
+    address = next(entity["address"] for entity in found["nbp_entities"]
+                   if entity["type"] == "AFPServer" and entity["object"] == ASSISTANT_HOST)
     packed = {"kind": "archive", "source": {"kind": "local", "path": str(program)}}
     original = json.loads(mcp.call("afp_stat", target=packed))
-    there = {"transport": {**wire["transport"], "host": ASSISTANT_HOST}, "credentials": owner}
+    there = {"transport": {**wire["transport"], "host": address}, "credentials": owner}
     session = json.loads(mcp.call("afp_connect", there))["session_id"]
     mcp.call("afp_volumes", session_id=session, action="list")
     copy = {"kind": "afp", "session_id": session, "volume": HARD_DISK, "path": f"/{FILE}"}
@@ -162,6 +164,9 @@ def follow_guide(mcp: MCP, room: Server, lab: Lab, program: Path, wire: Dict[str
 
     # From a shared disk, which a person opens in the Chooser
     disk = {"image_path": str(program.with_suffix(".dsk"))}
+    on_disk = {"kind": "disk_image", "source": {"kind": "local", "path": disk["image_path"]}, "path": f"/{FILE}"}
+    if json.loads(mcp.call("afp_stat", target=on_disk))["creator"] != original["creator"]:
+        raise LiveMacError("The disk image does not have the program")
     mcp.call("service_start", kind="afp_server", config={
         **wire, "server_name": "AfterTalk Chat Disk", "enable_tcp": False, "volumes": [disk]})
     lab.mount(mcp, FILE)
