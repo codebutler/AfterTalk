@@ -1205,7 +1205,7 @@ private final class ExecutionContext {
                 return .list(AppleScriptList(Array(arr[lo...hi])))
             case .string(let str):
                 let c = cls.lowercased()
-                if c == "character" || c == "characters" || c == "text" {
+                if c == "text" {
                     let chars = Array(str)
                     let sIdx = try resolveAppleScriptIndex(startRaw, count: chars.count, at: loc)
                     let eIdx = try resolveAppleScriptIndex(endRaw, count: chars.count, at: loc)
@@ -1215,7 +1215,7 @@ private final class ExecutionContext {
                 }
                 let parts: [String]
                 switch c {
-                case "item", "items": parts = str.map { String($0) }
+                case "item", "items", "character", "characters": parts = str.map { String($0) }
                 case "word", "words": parts = str.split(whereSeparator: \.isWhitespace).map(String.init)
                 case "paragraph", "paragraphs", "line", "lines": parts = Self.paragraphs(of: str).map(String.init)
                 default: return nil
@@ -1695,6 +1695,18 @@ private final class ExecutionContext {
             )
         }
 
+        // Check the whole command first, because evaluating an argument can already send events.
+        let keywords = try parameters.map { param in
+            guard let keyword = target.resolver.resolveParameterKeyword(label: param.label, on: resolved) else {
+                throw AppleScriptError.runtimeError(
+                    message: "Unknown parameter '\(param.label)' for command '\(verb)'.",
+                    number: -1701,
+                    location: loc
+                )
+            }
+            return keyword
+        }
+
         var aeParams: [AERecordField] = []
         if let directExpr {
             // Keep object specifiers unresolved when passed as a command's direct object
@@ -1706,14 +1718,7 @@ private final class ExecutionContext {
             ))
         }
 
-        for param in parameters {
-            guard let kw = target.resolver.resolveParameterKeyword(label: param.label, on: resolved) else {
-                throw AppleScriptError.runtimeError(
-                    message: "Unknown parameter '\(param.label)' for command '\(verb)'.",
-                    number: -1701,
-                    location: loc
-                )
-            }
+        for (param, kw) in zip(parameters, keywords) {
             if param.label == "new", case .identifier(let className, let classLocation) = param.value {
                 // The name after `make new` is always a class, even if a variable or property has the same name.
                 guard let classCode = target.resolver.resolveClassCode(named: className) else {

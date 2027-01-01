@@ -131,7 +131,9 @@ bool CImGui_IsCancelKeyPressed(void);
 void CImGui_PushItemFlagNoTabStop(void);
 void CImGui_PopItemFlagNoTabStop(void);
 void CImGui_InjectKeyPress(ImGuiKey key, bool shift, bool superMod);
-void CImGui_ClearKeyEvents(void);
+// Lets go of every key that is held in the current context. Needed when its window loses the keyboard:
+// the releases then go to another window.
+void CImGui_ReleaseHeldKeys(void);
 #ifdef __cplusplus
 }
 #endif

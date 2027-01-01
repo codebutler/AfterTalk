@@ -17,123 +17,6 @@ import Utilities
 
 // MARK: - Chooser-Hosted Timbuktu Modals (Auth & FlashNote)
 
-@MainActor
-struct TimbuktuActionModals: Screen {
-    let appState: AppState
-
-    private var tb: TimbuktuService { appState.timbuktuService }
-
-    @UIBuilder var body: Void {
-        renderAuthModal()
-        renderFlashNoteModal()
-    }
-
-    @UIBuilder private func renderAuthModal() -> Void {
-        OpenPopupTrigger("Connect to Timbuktu Host###timbuktu_auth_modal", trigger: tb.$showAuthModal)
-        PopupModal("Connect to Timbuktu Host###timbuktu_auth_modal") { [self] in
-            let startX = UI.cursorPos.x
-            let modalW: Float = 368
-            let fieldColX = startX + 74
-            let entry = tb.hosts.first(where: { $0.id == tb.authHostID })
-            let name = entry?.endpoint.name ?? "Timbuktu Host"
-
-            Image(textureID: SystemIconTextures.shared.monitor32, size: ImVec2(32, 32))
-            SameLine(spacing: 12)
-            Group {
-                Text("Connect to \"\(name)\"")
-                Caption("Select Guest or Registered User credentials:")
-            }
-            Spacing()
-
-            let guestBinding = Binding<Int32>(
-                get: { tb.authUseGuest ? 0 : 1 },
-                set: { tb.authUseGuest = ($0 == 0) }
-            )
-            RadioButtonInt("Guest", value: guestBinding, buttonValue: 0)
-            SameLine(spacing: 16)
-            RadioButtonInt("Registered User", value: guestBinding, buttonValue: 1)
-
-            Spacing()
-            BeginDisabled(tb.authUseGuest) { [self] in
-                Text("Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: fieldColX)
-                SetNextItemWidth(modalW - 74)
-                InputText("##tb_auth_user", text: tb.$authUsernameDraft)
-
-                Text("Password:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: fieldColX)
-                SetNextItemWidth(modalW - 74)
-                InputText(
-                    "##tb_auth_pass",
-                    text: tb.$authPasswordDraft,
-                    flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue)
-                )
-            }
-
-            if !tb.authErrorText.isEmpty {
-                Spacing()
-                Caption(tb.authErrorText)
-            }
-
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Cancel", minWidth: 84) { [self] in
-                        tb.showAuthModal = false
-                        CloseCurrentPopup.now()
-                    },
-                    DialogButton("Connect", minWidth: 84, isDefault: true) { [self] in
-                        tb.submitAuthModal()
-                        CloseCurrentPopup.now()
-                    },
-                ],
-                width: modalW
-            )
-        }
-    }
-
-    @UIBuilder private func renderFlashNoteModal() -> Void {
-        OpenPopupTrigger("Send FlashNote###timbuktu_flashnote_modal", trigger: tb.$showFlashNoteModal)
-        PopupModal("Send FlashNote###timbuktu_flashnote_modal") { [self] in
-            let modalW: Float = 380
-            let entry = tb.hosts.first(where: { $0.id == tb.flashNoteHostID })
-            let name = entry?.endpoint.name ?? "Timbuktu Host"
-
-            Text("Send a FlashNote to \"\(name)\":")
-            Spacing()
-            if UI.isWindowAppearing {
-                SetKeyboardFocusHere()
-            }
-            SetNextItemWidth(modalW)
-            InputTextWithHint("##tb_fn_body", hint: "Message text...", text: tb.$flashNoteDraft)
-
-            if !tb.flashNoteErrorText.isEmpty {
-                Spacing()
-                ErrorText(tb.flashNoteErrorText)
-            }
-
-            let canSend = !tb.flashNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Cancel", minWidth: 84) { [self] in
-                        tb.showFlashNoteModal = false
-                        CloseCurrentPopup.now()
-                    },
-                    DialogButton("Send", minWidth: 84, enabled: canSend, isDefault: true) { [self] in
-                        if let entry {
-                            tb.sendFlashNote(to: entry, message: tb.flashNoteDraft)
-                        }
-                        tb.flashNoteDraft = ""
-                        tb.flashNoteErrorText = ""
-                        tb.showFlashNoteModal = false
-                        CloseCurrentPopup.now()
-                    },
-                ],
-                width: modalW
-            )
-        }
-    }
-}
-
 // MARK: - Dedicated Platinum Timbuktu Remote Screen Window
 
 @MainActor
@@ -283,7 +166,7 @@ struct TimbuktuRemoteScreenView: Screen {
                             window.showFlashNoteModal = false
                             CloseCurrentPopup.now()
                         },
-                        DialogButton("Send", minWidth: 84, isDefault: true) { [self] in
+                        DialogButton("Send", minWidth: 84, enabled: entry != nil, isDefault: true) { [self] in
                             if let entry {
                                 window.connectionErrorText = ""
                                 tb.sendFlashNote(to: entry, message: window.flashNoteDraft, window: window)

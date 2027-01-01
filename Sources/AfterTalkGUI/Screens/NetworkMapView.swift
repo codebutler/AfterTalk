@@ -82,14 +82,11 @@ struct NetworkMapView: Screen {
         renderNodeContextMenu(snapshot: snapshot, layout: layout)
 
         // #359 ANA Copy Items modal triggered when dropping onto an ANA-only Mac node
-        let dropANATarget = mapState.dropANACopyTargetMachineID.flatMap { tid in
-            state.anaService.machines.first(where: { $0.id == tid })
-        }
         ANACopyItemsModal(
             appState: state,
             popupID: "Copy Items###network_map_drop_ana_copy",
             trigger: mapState.$showDropANACopyModal,
-            targetMachine: dropANATarget
+            targetMachine: mapState.dropANACopyTarget
         )
     }
 

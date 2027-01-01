@@ -65,10 +65,38 @@ enum ANACopyDestinationChoice: Int32, CaseIterable {
 
 extension ANAService {
 
+    // MARK: - Dialogs of the main window
+
+    func openMessageDialog(for machine: ANALabMachine, draft: String = "") {
+        dialogMachine = machine
+        messageBodyDraft = draft
+        showSendMessageModal = true
+    }
+
+    func openLockDialog(for machine: ANALabMachine) {
+        dialogMachine = machine
+        lockMessageDraft = machine.curtainMessage.isEmpty
+            ? "Eyes on the front of the room."
+            : machine.curtainMessage
+        showLockModal = true
+    }
+
+    func openLaunchDialog(for machine: ANALabMachine) {
+        dialogMachine = machine
+        launchAppDraft = "SimpleText"
+        showLaunchAppModal = true
+    }
+
+    func confirmPowerAction(_ action: ANAPowerAction, for machine: ANALabMachine) {
+        dialogMachine = machine
+        pendingPowerAction = action
+        showPowerConfirmModal = true
+    }
+
     /// Open the Copy Items modal pre-targeted at `machine`.
     func openCopyItemsModal(for machine: ANALabMachine, initialPath: String? = nil) {
         selectedMachineID = machine.id
-        copyItemsTargetMachineID = machine.id
+        dialogMachine = machine
         if let initialPath {
             copyItemsSourcePathDraft = initialPath
         }
@@ -79,7 +107,7 @@ extension ANAService {
     /// Open the Quit Applications confirmation modal pre-targeted at `machine`.
     func openQuitAppsModal(for machine: ANALabMachine) {
         selectedMachineID = machine.id
-        quitAppsTargetMachineID = machine.id
+        dialogMachine = machine
         showQuitAppsModal = true
     }
 

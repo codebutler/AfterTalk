@@ -135,6 +135,11 @@ final class ARAPSharingService {
     /// Ports of AfterTalk's own services, reachable at the PPP gateway besides the standard ones.
     var hostPortsProvider: (() -> [UInt16])?
 
+    /// AfterTalk's own AppleTalk router while it runs, which connects callers with the network.
+    var routerProvider: (() -> AppleTalkRouter?)?
+    /// The latest move to another router. The next one waits for this.
+    private var routerMove: Task<Void, Never>?
+
     /// Non-UI advanced options wired to `ARAPServerConfiguration.build` for MCP parity.
     var physicalModemInit: String = ARAPServerConfiguration.Defaults.physicalModemInit
     var banner: String = ARAPServerConfiguration.Defaults.banner
@@ -291,7 +296,7 @@ final class ARAPSharingService {
 
     /// Starts the server. The server itself is started by `serve`, which each platform has its own
     /// version of in `Backends/ARAP+Native.swift` and `WASI/Backends/ARAP+WASI.swift`.
-    func start(attachedRouter: AppleTalkRouter? = nil, allowEphemeralPort: Bool = false) {
+    func start(allowEphemeralPort: Bool = false) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
         let configuration: ARAPServerConfiguration
@@ -309,7 +314,7 @@ final class ARAPSharingService {
         isStarting = true
         statusMessage = startingStatus(configuration)
         runner.start { [self] run in
-            try await serve(run, configuration: configuration, router: attachedRouter)
+            try await serve(run, configuration: configuration, router: routerProvider?())
         } ended: { [self] error in
             showStopped()
             guard let error else {
@@ -333,6 +338,19 @@ final class ARAPSharingService {
             appendLog(event: "Stopped", clientLabel: logLabel, detail: "Dial-In Server stopped.")
         }
         runner.stop()
+    }
+
+    /// Connects callers with AfterTalk's own router if it runs, else with each other only. Call it when
+    /// that router has started, and before it closes its ports.
+    @discardableResult
+    func followRouter() -> Task<Void, Never> {
+        let task = Task { [weak self, previous = routerMove] in
+            await previous?.value
+            guard let self else { return }
+            await moveServer(to: routerProvider?())
+        }
+        routerMove = task
+        return task
     }
 
     /// The settings to start with. Throws a message for the user when one is missing or wrong.

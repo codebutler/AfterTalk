@@ -323,6 +323,7 @@ final class FSKitMountService {
     }
     @State var statusMessage: String = FSKitMountService.idleStatusMessage
     @State var errorMessage: String = ""
+    @State var helperErrorMessage: String? = nil
 
     private var nextReqID: UInt32 = 1
     private var activeReqID: UInt32? = nil

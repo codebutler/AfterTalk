@@ -192,6 +192,17 @@ final class RemoteFolderBrowserState {
     }
 }
 
+private extension DaemonRemoteManagementConfig {
+    /// The part that the settings pane shows as switches and fields, without the lists.
+    var settings: DaemonRemoteManagementConfig {
+        var copy = self
+        copy.authorizedAdmins = []
+        copy.allowedBrowseRoots = []
+        copy.pendingInvites = []
+        return copy
+    }
+}
+
 /// Host-side service backing `Settings -> Remote Management`.
 ///
 /// Manages remote management configuration (P2P admin access, MCP tunneling,
@@ -237,6 +248,7 @@ final class RemoteManagementService {
     /// The most recent change to `daemon.json`. Changes are saved in the order they were made.
     private(set) var lastSave: Task<Void, Never>?
     private var isGeneratingKey = false
+    private var refreshTask: Task<Void, Never>?
 
     init(configURL: URL = DaemonConfigStore.defaultConfigURL()) {
         self.configURL = configURL
@@ -360,13 +372,35 @@ final class RemoteManagementService {
         }
     }
 
+    /// Shows what the daemon, its admin page and `aft daemon` have changed in the file.
+    func refresh() async {
+        guard pendingSaves == 0, let latest = try? await DaemonConfigStore.loadLatest(from: configURL),
+              // A change made while the file was read is newer than what was read.
+              pendingSaves == 0 else { return }
+        showSaved(latest.config.remoteManagement, revision: latest.revision)
+    }
+
+    /// Refreshes every two seconds until `isShown` says that nobody can see it any more. The settings
+    /// pane calls this each time it is drawn.
+    func refreshRepeatedly(while isShown: @escaping @MainActor () -> Bool) {
+        guard refreshTask == nil else { return }
+        refreshTask = Task { [weak self] in
+            while isShown(), let self {
+                await self.refresh()
+                try? await Task.sleep(for: .seconds(2))
+            }
+            self?.refreshTask = nil
+        }
+    }
+
     private func showSaved(_ config: DaemonRemoteManagementConfig, revision: UInt64) {
         guard revision > shownRevision else { return }
         shownRevision = revision
         // Rows can have moved, so the selection follows the key and the folder, not the row.
         let admin = selected(in: authorizedAdmins, at: selectedAdminIndex)?.peerID
         let root = selected(in: allowedBrowseRoots, at: selectedRootIndex)
-        if pendingSaves == 1 {
+        // The switches also stay as they are while they show a change that could not be saved.
+        if pendingSaves <= 1, buildConfig().settings == knownSwitches.settings {
             let port = lanPort
             applyConfig(config)
             // Keep the text of a port that is being typed.
