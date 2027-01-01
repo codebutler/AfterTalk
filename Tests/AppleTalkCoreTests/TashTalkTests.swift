@@ -552,13 +552,24 @@ struct TashTalkTests {
     func sharedAdapter() async throws {
         let master = posix_openpt(O_RDWR | O_NOCTTY)
         try #require(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
-        defer { close(master) }
+        // Takes what the nodes send, as an adapter does. Opening alone sends 1,024 bytes, more than a
+        // pseudo-terminal of macOS holds, and the port waits until all of them are taken.
+        _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+        let adapter = DispatchSource.makeReadSource(fileDescriptor: master, queue: DispatchQueue(label: "tests.tashtalk.adapter"))
+        adapter.setEventHandler {
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            while read(master, &bytes, bytes.count) > 0 {}
+        }
+        adapter.setCancelHandler { close(master) }
+        adapter.resume()
+        defer { adapter.cancel() }
         let path = String(cString: try #require(ptsname(master)))
         func service() -> TashTalkService {
             TashTalkService(devicePath: path, preferredNode: 33, probeCount: 2, probeInterval: .milliseconds(20))
         }
         func payload(from service: TashTalkService) async throws -> Data {
             while true {
+                try Task.checkCancellation()
                 // Each node also asks for a router.
                 if let datagram = try await service.readDDP(), datagram.protocolType == 99 { return datagram.payload }
             }
