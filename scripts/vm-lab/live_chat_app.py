@@ -144,6 +144,7 @@ def main() -> int:
                     macs[name].click(600, 400)
                 time.sleep(2)
                 say(macs["Grace"], "Alan, are you there?", room, "Grace: Alan, are you there?")
+                time.sleep(2)  # Without sound, the alert sound flashes the whole menu bar
                 looks: Dict[str, set] = {name: set() for name in away}
                 for pause in (0.2, 0.33, 0.47, 0.1, 0.6, 0.27, 0.4, 0.15):  # Not in step with the blinking
                     for name in away:
