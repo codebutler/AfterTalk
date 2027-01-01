@@ -114,7 +114,7 @@ struct RedirectAndUploadTests {
     func slowUpload() async throws {
         let size = 12 << 20
         let origin = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .serverChannelOption(.socketOption(.so_rcvbuf), value: 256 << 10)
+            .serverChannelOption(.socketOption(.so_rcvbuf), value: .init(256 << 10))
             .childChannelOption(.autoRead, value: false)
             .childChannelOption(.maxMessagesPerRead, value: 1)
             .childChannelOption(.recvAllocator, value: FixedSizeRecvByteBufferAllocator(capacity: 256 << 10))
