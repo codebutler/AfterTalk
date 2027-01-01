@@ -460,6 +460,9 @@ final class AFPServerSharedState: @unchecked Sendable {
     /// AFP mutations so `FPCatSearch` / `FPCatSearchExt` detects stale `CatPosition` cursors
     /// across sessions and returns `kFPCatalogChanged` (`-5037`; *AFP Version 2.1* pp. 23, 28).
     private var catalogGenerations: [UInt16: UInt64] = [:]
+    /// Counts the changes to what is in files. They change the sizes a search looks at, but not the
+    /// listing of a folder.
+    private var contentGenerations: [UInt16: UInt64] = [:]
     /// AFP 3.1+ session tokens (`FPGetSessionToken` `0x40` / `FPDisconnectOldSession` `0x41`):
     /// maps opaque 16-byte server token -> owning session + user identity.
     private var sessionTokens: [Data: SessionTokenRecord] = [:]
@@ -473,6 +476,7 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var disconnectSessionHandler: (@Sendable (UInt32) async -> Void)?
     let byteRangeLocks = AFPByteRangeLockTable()
     let loginThrottle = LoginThrottle()
+    let catalogs = AFPCatalogCache()
 
     init(
         users: [AFPServerUser]? = nil,
@@ -656,7 +660,8 @@ final class AFPServerSharedState: @unchecked Sendable {
             }
             let removed = liveVolumes.remove(at: idx)
             desktops.removeValue(forKey: volumeID)
-            catalogGenerations.removeValue(forKey: volumeID)
+            // Counted on, not reset: the next volume with this ID is not the one a kept catalog is from.
+            catalogGenerations[volumeID, default: 0] &+= 1
             return removed
         }
     }
@@ -738,6 +743,16 @@ final class AFPServerSharedState: @unchecked Sendable {
         lock.withLock {
             catalogGenerations[volumeID, default: 0] &+= 1
         }
+    }
+
+    /// The generation for `FPCatSearch`: it counts changes to files as well as to folders.
+    func searchGeneration(for volumeID: UInt16) -> UInt64 {
+        lock.withLock { (catalogGenerations[volumeID] ?? 0) &+ (contentGenerations[volumeID] ?? 0) }
+    }
+
+    /// Called after a fork of a file was written to, got another length or was closed.
+    func noteContentChange(volumeID: UInt16) {
+        lock.withLock { contentGenerations[volumeID, default: 0] &+= 1 }
     }
 
     /// Record an AFP 3.1+ session token issued by `FPGetSessionToken` (`0x40`).

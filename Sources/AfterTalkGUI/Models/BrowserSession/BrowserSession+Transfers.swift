@@ -198,6 +198,7 @@ extension BrowserSession {
         } catch {
             throw BrowserTransferError.metadataNotSaved(item.name)
         }
+        tempURL.markAsDownloaded()
         try installDownload(from: tempURL, to: localURL)
 
         // Off macOS the metadata lives in an AppleDouble companion that has to follow the file. A

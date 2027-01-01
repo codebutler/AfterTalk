@@ -977,14 +977,7 @@ final class BackupService {
     }
 
     private static func sanitizeFolderSlug(_ raw: String) -> String {
-        var out = ""
-        for ch in raw {
-            if ch == "/" || ch == "\\" || ch == ":" || ch == "\0" {
-                out.append("-")
-            } else {
-                out.append(ch)
-            }
-        }
+        let out = raw.replacingScalars { $0 == "/" || $0 == "\\" || $0 == ":" || $0 == "\0" ? "-" : $0 }
         let trimmed = trimASCII(out)
         return trimmed.isEmpty ? "Vintage-Mac" : trimmed
     }

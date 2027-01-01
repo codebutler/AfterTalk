@@ -44,7 +44,12 @@ private actor QuirkMockRouterPort: RouterPort {
         return localAddress
     }
 
+    /// What to do before the port takes another address, such as waiting.
+    private var beforeAddress: (@Sendable () async -> Void)?
+    func setBeforeAddress(_ action: @escaping @Sendable () async -> Void) { beforeAddress = action }
+
     func updateAddress(network: UInt16, node: UInt8) async throws {
+        await beforeAddress?()
         localAddress = AppleTalkAddress(network: network, node: node, socket: 0)
     }
 
@@ -238,6 +243,45 @@ struct RouterQuirkGuardTests {
         #expect(forwarded.destination.socket == NBPConstants.nisSocket)
         #expect((forwarded.payload[0] >> 4) == 0x02) // NBP LkUp (Inside AppleTalk Ch. 7 p. 7-17)
 
+        await router.stop()
+    }
+
+    @Test("The networks behind a cable are known as soon as the cable is, before the port has its address")
+    func routesBeforeAddress() async throws {
+        func config(_ id: String, _ mode: RouterSeedMode, _ range: ClosedRange<UInt16>) -> RouterPortConfig {
+            RouterPortConfig(
+                id: id, kind: .etherTalk, interface: id, seedMode: mode,
+                networkRange: AppleTalkNetworkRange(start: range.lowerBound, end: range.upperBound), zones: ["Lab"]
+            )
+        }
+        let cable = QuirkMockRouterPort(config: config("cable", .softSeed, 20...29))
+        let router = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [cable.config], softSeedProbeTimeout: .seconds(30)), ports: [cable]
+        )
+        try await router.start()
+        let (asked, ask) = AsyncStream.makeStream(of: Void.self)
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        await cable.setBeforeAddress {
+            ask.finish()
+            for await _ in released {}
+        }
+        // Router 200.1 on cable 200-205 knows network 20 one hop away.
+        let payload = try #require(RTMPBuilder.dataPackets(
+            routerNet: 200, routerNode: 1, portRange: AppleTalkNetworkRange(start: 200, end: 205), isExtended: true,
+            tuples: [RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: 20, end: 20), distance: 0, isExtended: true)]
+        ).first)
+        await cable.inject(DDPDatagram(
+            source: AppleTalkAddress(network: 200, node: 1, socket: RTMPConstants.socket),
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
+            protocolType: RTMPConstants.dataProtocolType, payload: payload
+        ))
+        for await _ in asked {}
+        await #expect(throws: RouterConfigError.overlappingRanges("dial-in", "cable")) {
+            try await router.attachPort(
+                QuirkMockRouterPort(config: config("dial-in", .seed, 20...20)), onlyIfFree: true
+            )
+        }
+        release.finish()
         await router.stop()
     }
 

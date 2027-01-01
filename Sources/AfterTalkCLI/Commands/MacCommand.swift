@@ -1051,9 +1051,7 @@ enum MacCommandHelpers {
 
     static func sanitizePathComponent(_ raw: String) -> String {
         let cleaned = raw
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: "\\", with: "-")
-            .replacingOccurrences(of: "\0", with: "")
+            .replacingScalars { $0 == "/" || $0 == "\\" ? "-" : $0 == "\0" ? nil : $0 }
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
             return "Untitled"

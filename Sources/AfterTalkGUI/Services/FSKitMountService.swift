@@ -858,8 +858,7 @@ final class FSKitMountService {
 
     private nonisolated static func sanitizedMountDirectoryName(_ raw: String) -> String {
         let filtered = raw
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "\0", with: "")
+            .replacingScalars { $0 == "/" ? "_" : $0 == "\0" ? nil : $0 }
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if filtered.isEmpty || filtered == "." || filtered == ".." {
             return "AFPVolume"
