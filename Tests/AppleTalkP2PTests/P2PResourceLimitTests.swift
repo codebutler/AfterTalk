@@ -4,6 +4,7 @@
 @testable import AppleTalkP2P
 @testable import AppleTalkCore
 import AppleTalkRouter
+import AFPServer
 import Foundation
 import HybridCrypto
 import Testing
@@ -146,20 +147,23 @@ struct P2PResourceLimitTests {
     func departedNetworks() {
         let start = ContinuousClock.now
         func range(_ network: Int) -> AppleTalkNetworkRange { AppleTalkNetworkRange(start: UInt16(network), end: UInt16(network)) }
+        func alias(_ network: Int) -> [NetworkRangeAlias] {
+            [NetworkRangeAlias(remoteRange: range(1), localAliasRange: range(network))]
+        }
         var departed = DepartedNetworks()
-        departed.reserve([range(7)], ofPeer: "friend", isGuest: false, now: start)
+        departed.reserve(alias(7), ofPeer: "friend", isGuest: false, now: start)
         #expect(departed.ranges(excludingPeer: "other", now: start + .seconds(599)) == [range(7)])
         #expect(departed.ranges(excludingPeer: "friend", now: start).isEmpty)
         #expect(departed.ranges(excludingPeer: "other", now: start + .seconds(600)).isEmpty)
 
         for i in 0...DepartedNetworks.maxGuests {
-            departed.reserve([range(1000 + i)], ofPeer: "g\(i)", isGuest: true, now: start + .milliseconds(i))
+            departed.reserve(alias(1000 + i), ofPeer: "g\(i)", isGuest: true, now: start + .milliseconds(i))
         }
         let kept = Set(departed.ranges(excludingPeer: "other", now: start + .seconds(1)))
         #expect(kept.count == DepartedNetworks.maxGuests + 1)
         #expect(kept.contains(range(7)) && !kept.contains(range(1000)))
-        departed.release(peerID: "friend")
-        #expect(!departed.ranges(excludingPeer: "other", now: start).contains(range(7)))
+        #expect(departed.aliases(ofPeer: "friend", now: start + .seconds(599)) == alias(7))
+        #expect(departed.aliases(ofPeer: "friend", now: start + .seconds(600)).isEmpty)
     }
 
     @Test("Nobody gets the networks of a peer whose link has ended, until it is back")
@@ -188,6 +192,52 @@ struct P2PResourceLimitTests {
 
         _ = await attach("friend", 50000, guest: false)
         #expect(await service.resolveOrigin(for: friendsAddress)?.peerID == "friend")
+        await service.close()
+    }
+
+    @Test("The networks of a peer stay its own while it is offered new links, until it is back")
+    func peerThatIsOfferedLinks() async throws {
+        let table = PeerOriginTable()
+        let service = P2PAppleTalkService(virtualNetwork: 30000)
+        await service.setPeerRangesCallback { peer, ranges, _ in table.setServiceRanges(ranges, for: peer) }
+        func attach(_ id: String, _ network: UInt16) async -> InMemoryPeerChannelLink {
+            let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "me", peerB: id)
+            await service.attachPeer(
+                peerID: id, displayName: id, isPublicGuest: false, remoteVirtualNetwork: network,
+                policy: PortForwardingPolicy(), link: near
+            )
+            table.setOrigin(.p2pTrusted(peerID: id, displayName: id), for: id)
+            return far
+        }
+        func detach(_ id: String) async {
+            table.remove(peerID: id)
+            await service.detachPeer(peerID: id)
+        }
+        func sendNetworks(_ starts: [UInt16], over link: InMemoryPeerChannelLink) async throws {
+            try await link.sendControl(P2PControlMessage.routesSync(routes: starts.map {
+                P2PRouteAdvertisement(networkStart: $0, networkEnd: $0 + 5, distance: 1, zones: ["Z"])
+            }).encoded())
+        }
+        let mac = AppleTalkAddress(network: 40000, node: 5, socket: 130)
+        try await sendNetworks([100], over: await attach("aa", 50001))
+        #expect(await poll { table.connectedPeer(at: mac) == "aa" })
+
+        // The link fails, and the peer stays offline for two more offers.
+        for _ in 0..<2 {
+            await detach("aa")
+            _ = await attach("aa", 50001)
+            #expect(table.resolve(mac).peerID == "aa")
+            #expect(table.connectedPeer(at: mac) == nil)
+        }
+        try await sendNetworks([100], over: await attach("bb", 50002))
+        #expect(await poll { table.connectedPeer(at: AppleTalkAddress(network: 40006, node: 5, socket: 130)) == "bb" })
+        #expect(table.resolve(mac).peerID == "aa")
+
+        // It is back, with one network more. The old one has its number again.
+        await detach("aa")
+        try await sendNetworks([20, 100], over: await attach("aa", 50001))
+        #expect(await poll { table.connectedPeer(at: mac) == "aa" })
+        #expect(table.connectedPeer(at: AppleTalkAddress(network: 40012, node: 5, socket: 130)) == "aa")
         await service.close()
     }
 

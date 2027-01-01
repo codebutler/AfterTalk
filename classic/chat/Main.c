@@ -175,7 +175,7 @@ static void MouseDown(const EventRecord *event) {
         ClickInPalette(event);
         return;
     }
-    ClosePalette();
+    ClosePaletteByClick();
     switch (part) {
     case inMenuBar:
         UpdateMenus();

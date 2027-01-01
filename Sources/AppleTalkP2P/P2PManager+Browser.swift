@@ -330,6 +330,22 @@ extension P2PManager {
         broadcastChannelAvailable: Bool,
         webrtcAvailable: Bool
     ) async {
+        // One after the other. An update that had to wait could otherwise bring back a peer that a newer one removed.
+        await taking(.browserUpdate) {
+            await applyUpdate(
+                peers: peers, directoryPeers: directoryPeers, relayStatuses: relayStatuses,
+                broadcastChannelAvailable: broadcastChannelAvailable, webrtcAvailable: webrtcAvailable
+            )
+        }
+    }
+
+    private func applyUpdate(
+        peers: [WASIBrowserPeerInfo],
+        directoryPeers: [DirectoryPeerCard],
+        relayStatuses: [SignalingRelayStatus],
+        broadcastChannelAvailable: Bool,
+        webrtcAvailable: Bool
+    ) async {
         self.broadcastChannelReady = broadcastChannelAvailable
         self.webrtcReady = webrtcAvailable
         if !relayStatuses.isEmpty {
@@ -778,6 +794,10 @@ extension P2PManager {
     /// `AppleTalkRouter`) and standalone (`P2PAppleTalkService`) modes so there are NEVER
     /// duplicate DDP packets delivered to `WASIVirtualEnvironment.node`.
     func syncSessionBridging(for key: String) async {
+        await taking(.routerPort(peerID: key)) { await bridgeOrServe(peerID: key) }
+    }
+
+    private func bridgeOrServe(peerID key: String) async {
         await reattachIfTrustChanged(peerID: key)
         guard var session = activeSessions[key] else { return }
         updateOrigin(of: session)

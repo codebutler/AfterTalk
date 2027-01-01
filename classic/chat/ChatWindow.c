@@ -818,7 +818,8 @@ void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
         Look face = 1 << (button > 2 ? 2 : button);
         StyleChatWindow(window, face, LookNow(chat) & face ? 0 : face);
     } else if (PtInRect(where, &layout.palette)) {
-        ToggleChatPalette(window);
+        // The click itself has closed an open one.
+        if (!WasPaletteFor(window)) ToggleChatPalette(window);
     }
 }
 

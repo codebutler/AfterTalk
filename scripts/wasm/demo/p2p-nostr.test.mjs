@@ -284,6 +284,42 @@ async function until(condition) {
   while (!condition() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
 }
 
+test('a subscription that a relay ends is opened again, with growing pauses', async () => {
+  const opened = [];
+  let finish;
+  const done = new Promise((resolve) => { finish = resolve; });
+  class ClosingWebSocket {
+    constructor() {
+      this.readyState = 1;
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(raw) {
+      const [type, subId] = JSON.parse(raw);
+      if (type !== 'REQ') return;
+      opened.push(subId);
+      if (opened.length === 4) finish();
+      // Twice: the second must not lead to another subscription.
+      for (let i = 0; i < 2; i++) {
+        queueMicrotask(() => this.onmessage?.({ data: `\n ${JSON.stringify(['CLOSED', subId, 'error: too many'], null, 10)}` }));
+      }
+    }
+    close() {}
+  }
+  const pool = new NostrRelayPool({
+    relays: ['wss://relay.test'], WebSocketImpl: ClosingWebSocket, resubscribePauseMs: 20,
+  });
+  const start = performance.now();
+  pool.subscribe('a-topic');
+  pool.start();
+  // The pool's own timers don't keep the test alive.
+  const timer = setTimeout(() => {}, 30_000);
+  await done;
+  clearTimeout(timer);
+  assert.deepEqual(opened, Array(4).fill('aft-a-topic'));
+  assert.ok(performance.now() - start >= 130);
+  pool.stop();
+});
+
 test('BrowserP2PBridge discovers Directory, exchanges Trust Inbox, negotiates WebRTC DataChannel, and bridges raw DDP', async () => {
   const { MockNostrWebSocket } = createMockNostrRelayFactory();
   const MockRTC = createMockRTCClass();
