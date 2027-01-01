@@ -54,20 +54,12 @@ public struct DecodedPNGImage: Sendable, Equatable {
 /// Shared across `Utilities`, `AppleNetworkAssistant`, `PPCToolbox`, `TimbuktuProtocol`,
 /// `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP` with zero C or ImageIO dependencies.
 public enum MacPNGDecoder {
-    /// Standard 8-byte PNG signature (`ISO/IEC 15948 §5.2`).
-    private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-
     /// Default maximum permitted width or height in pixels (`4096`, matching ``MacPICTDecoder/maxDimension``).
     public static let defaultMaxDimension: Int = 4096
 
     /// Returns `true` when `data` begins with the 8-byte PNG signature (`\x89PNG\r\n\x1A\n`).
     public static func looksLikePNG(_ data: Data) -> Bool {
-        guard data.count >= 8 else { return false }
-        let base = data.startIndex
-        for i in 0..<8 {
-            if data[base + i] != pngSignature[i] { return false }
-        }
-        return true
+        data.starts(with: PNGWriter.signature)
     }
 
     /// Decodes a PNG byte buffer into a straight-alpha RGBA8888 ``DecodedPNGImage``.
@@ -82,10 +74,8 @@ public enum MacPNGDecoder {
         guard bytes.count >= 33 else {
             throw MacPNGDecodeError.invalidPNG("File too small (\(bytes.count) bytes)")
         }
-        for i in 0..<8 {
-            if bytes[i] != pngSignature[i] {
-                throw MacPNGDecodeError.invalidPNG("Missing PNG signature")
-            }
+        guard bytes.starts(with: PNGWriter.signature) else {
+            throw MacPNGDecodeError.invalidPNG("Missing PNG signature")
         }
 
         var pos = 8

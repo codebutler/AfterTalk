@@ -18,6 +18,7 @@ public import FoundationEssentials
 public import Foundation
 import Dispatch
 #endif
+import Utilities
 
 #if canImport(Darwin)
 import Darwin
@@ -265,7 +266,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     #endif
 
     public init(path: String, configuration: SerialPortConfiguration = .tashTalk) {
-        self.path = TashTalkConstants.trimWhitespace(path)
+        self.path = path.trimmingWhitespace()
         self.configuration = configuration
         self.ioQueue = DispatchQueue(label: "com.codebutler.aftertalk.serial.\(self.path)", qos: .userInteractive)
         self.txQueue = DispatchQueue(label: "com.codebutler.aftertalk.serial.tx.\(self.path)", qos: .userInitiated)

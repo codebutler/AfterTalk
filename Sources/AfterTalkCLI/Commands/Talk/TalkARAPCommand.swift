@@ -241,21 +241,8 @@ struct DialInCLIOptions: ParsableArguments {
             }
         )
 
-        // Install graceful SIGINT / SIGTERM handler
-        signal(SIGINT, SIG_IGN)
-        signal(SIGTERM, SIG_IGN)
-        let (stopStream, stopContinuation) = AsyncStream.makeStream(of: Void.self)
-        let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-        let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-        sigInt.setEventHandler { stopContinuation.yield(()) }
-        sigTerm.setEventHandler { stopContinuation.yield(()) }
-        sigInt.resume()
-        sigTerm.resume()
-        defer {
-            sigInt.cancel()
-            sigTerm.cancel()
-            stopContinuation.finish()
-        }
+        // Created before the start, so that a signal during it also leads to a clean shutdown.
+        let shutdown = ShutdownSignal(endsOnSecondSignal: false)
 
         try await server.start()
         let initial = await server.snapshot()
@@ -308,9 +295,7 @@ struct DialInCLIOptions: ParsableArguments {
         }
 
         await CLIServerTelemetry.withHeartbeat {
-            for await _ in stopStream {
-                break
-            }
+            await shutdown.wait()
         }
 
         monitorTask.cancel()

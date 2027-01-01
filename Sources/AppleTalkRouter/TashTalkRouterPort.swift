@@ -10,6 +10,7 @@ import Foundation
 #endif
 import Logging
 public import AppleTalkCore
+import Utilities
 
 /// Non-extended Phase 1 LocalTalk router port communicating directly with a
 /// TashTalk USB serial adapter (1 Mbps, 8N1, RTS/CTS) or an injected
@@ -99,7 +100,7 @@ public actor TashTalkRouterPort: RouterPort {
         // leaves probing to us.
         let device = TashTalkConstants.isAutoSpec(config.interface)
             ? nil
-            : TashTalkConstants.parseSpec(config.interface) ?? TashTalkConstants.trimWhitespace(config.interface)
+            : TashTalkConstants.parseSpec(config.interface) ?? config.interface.trimmingWhitespace()
         try await link.open(device: device) { [weak self] frame in
             await self?.handleLLAPFrame(frame, onPacket: onPacket)
         }

@@ -58,7 +58,7 @@ public enum AFPBackupScheduleInterval: String, Codable, CaseIterable, Sendable, 
 
     /// Parse a user-supplied CLI/MCP schedule string (case-insensitive).
     public static func parse(_ raw: String) -> AFPBackupScheduleInterval? {
-        let trimmed = raw.afpTrimmedASCII().lowercased()
+        let trimmed = raw.trimmingASCIIWhitespace().lowercased()
         switch trimmed {
         case "manual", "none", "off": return .manual
         case "hourly", "hour", "1h": return .hourly
@@ -879,21 +879,6 @@ public enum AFPBackupError: Error, LocalizedError, Sendable {
 // MARK: - Pure Swift WASI-Safe Helpers
 
 extension String {
-    /// Pure-Swift ASCII whitespace trimmer (avoids NSString bridging on WASI).
-    func afpTrimmedASCII() -> String {
-        let isSpace: (Character) -> Bool = { ch in
-            ch == " " || ch == "\t" || ch == "\n" || ch == "\r"
-        }
-        var start = startIndex
-        while start < endIndex, isSpace(self[start]) {
-            start = index(after: start)
-        }
-        var end = endIndex
-        while end > start, isSpace(self[index(before: end)]) {
-            end = index(before: end)
-        }
-        return String(self[start..<end])
-    }
 }
 
 extension Data {

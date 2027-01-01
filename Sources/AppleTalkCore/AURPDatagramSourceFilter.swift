@@ -9,6 +9,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import Utilities
 
 /// Accepts only the datagrams of one AURP link's peer, by the sender's address and port.
 ///
@@ -44,7 +45,7 @@ public struct AURPDatagramSourceFilter: Sendable {
     /// Creates the filter for a link configured with `peerHost` (a dotted quad, a host name, or a
     /// wildcard per ``AURPConstants/isWildcardPeer(_:)``).
     public init(peerHost: String) {
-        let peerHost = AURPConstants.trimWhitespace(peerHost)
+        let peerHost = peerHost.trimmingWhitespace()
         self.peerHost = peerHost.lowercased()
         if AURPConstants.isWildcardPeer(peerHost) {
             mode = .passive
