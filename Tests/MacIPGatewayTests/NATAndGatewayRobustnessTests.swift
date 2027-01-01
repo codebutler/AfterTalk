@@ -756,7 +756,7 @@ struct NATAndGatewayRobustnessTests {
         let answer = try #require(await io.sentPayloads(to: 20, type: MacIPConstants.ddpProtocolIP).first)
         #expect(IPv4Packet.parse(answer, validateChecksum: true)?.payload == Data([1, 2, 3]))
         let snapshot = await gateway.snapshot()
-        #expect(snapshot.interface == "page")
+        #expect(snapshot.networks.map(\.interface) == ["page"])
         #expect(snapshot.activeTCPConnections == 3)
 
         await gateway.stop()

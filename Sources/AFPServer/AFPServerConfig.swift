@@ -17,16 +17,16 @@ public struct AFPServerConfig: Sendable {
     /// Server name (visible in Chooser)
     public var serverName: String
 
-    /// Network interface for EtherTalk / LToUDP
+    /// Network interface, for a server without `AppleTalkNetworks`
     public var interface: String
 
-    /// Local node address
+    /// Local node address, for a server without `AppleTalkNetworks`
     public var localNode: UInt8
 
-    /// Network number
+    /// Network number, for a server without `AppleTalkNetworks`
     public var network: UInt16
 
-    /// Whether to serve over AppleTalk (EtherTalk / LToUDP / injected IO)
+    /// Whether to serve over AppleTalk
     public var enableAppleTalk: Bool
 
     /// Whether to serve over AFP-over-TCP (DSI, default port 548)

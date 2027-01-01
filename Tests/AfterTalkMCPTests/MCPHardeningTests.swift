@@ -817,8 +817,9 @@ struct ServiceConfigValueTests {
         func refused(_ parse: () throws -> Any, _ label: String) {
             #expect(throws: AfterTalkMCPError.self, "\(label)") { _ = try parse() }
         }
-        refused({ try MCPServiceConfigParser.parseAFPServer(["local_node": .int(300)], requireVolumes: false) }, "node")
-        refused({ try MCPServiceConfigParser.parseAFPServer(["network": .int(-1)], requireVolumes: false) }, "network")
+        refused({ try MCPServiceConfigParser.parseAFPServer(
+            ["transport": .object(["type": .string("ethertalk"), "local_node": .int(300)])], requireVolumes: false
+        ) }, "node")
         refused({ try MCPServiceConfigParser.parseTimeServer(["socket": .int(256)]) }, "time socket")
         refused({ try MCPServiceConfigParser.parseTimeServer(["stratum": .int(999)]) }, "stratum")
         refused({ try MCPServiceConfigParser.parseMacIP(["socket": .int(1000)]) }, "MacIP socket")

@@ -30,7 +30,9 @@ struct NetworkMapCollectorTests {
     func ownServices() {
         app.printSharingService.isRunning = true
         app.printSharingService.printerName = "Office"
-        app.printSharingService.boundAddress = "100.7.200"
+        app.printSharingService.networks = [
+            AppleTalkServedNetwork(interface: "eth0", address: AppleTalkAddress(network: 100, node: 7, socket: 0)),
+        ]
         app.discovery.nbp.allEntries = [
             entity("Office", "LaserWriter", network: 100, node: 7),
             entity("Office", "LaserWriter", network: 100, node: 8),

@@ -913,7 +913,7 @@ struct MacIPEndToEndTests {
         let stopped = MacIPGatewaySnapshot.stopped
         #expect(stopped.isRunning == false)
         #expect(stopped.leases.isEmpty)
-        #expect(stopped.boundAddress == nil)
+        #expect(stopped.networks.isEmpty)
         #expect(stopped.activeTCPConnections == 0)
         #expect(stopped.activeUDPFlows == 0)
 
@@ -936,8 +936,7 @@ struct MacIPEndToEndTests {
         let active = MacIPGatewaySnapshot(
             isRunning: true,
             gatewayName: "AfterTalk MacIP",
-            interface: "vmenet0",
-            boundAddress: AppleTalkAddress(network: 65280, node: 1, socket: 72),
+            networks: [AppleTalkServedNetwork(interface: "vmenet0", address: AppleTalkAddress(network: 65280, node: 1, socket: 72))],
             subnet: .defaultMacIP,
             gatewayIP: IPv4Subnet.defaultMacIP.defaultGateway,
             dnsServer: IPv4Address(1, 1, 1, 1),

@@ -18,7 +18,6 @@ final class MacIPGatewayService {
         key: "AfterTalkGUI.MacIPGatewayConfig.v1",
         fields: [
             .value("gatewayName", \.gatewayName),
-            .value("selectedInterface", \.selectedInterface),
             .value("subnetCIDR", \.subnetCIDR),
             .value("dnsServer", \.dnsServer),
             .value("autoStart", \.autoStart),
@@ -28,7 +27,6 @@ final class MacIPGatewayService {
     private let runner = ServiceRunner()
 
     @State var gatewayName: String = MacIPGatewayConfiguration.Defaults.gatewayName
-    @State var selectedInterface: String = ""
     @State var subnetCIDR: String = MacIPGatewayConfiguration.Defaults.subnetCIDR
     @State var dnsServer: String = ""
     @State var autoStart: Bool = false
@@ -51,8 +49,9 @@ final class MacIPGatewayService {
     @State var isStarting: Bool = false
     @State var statusMessage: String = "MacIP Gateway is off."
     @State var errorMessage: String = ""
-    @State var boundInterface: String = ""
-    @State var boundAddress: String = ""
+    @State var networks: [AppleTalkServedNetwork] = []
+    /// Why the gateway does not run on some networks.
+    @State var networkWarning: String = ""
     @State var gatewayIPDisplay: String = "192.168.199.1"
 
     @State var leases: [MacIPLease] = []
@@ -83,8 +82,8 @@ final class MacIPGatewayService {
         IPv4Address(dnsServer)
     }
 
-    /// The gateway while it runs.
-    private(set) var gateway: MacIPGateway?
+    /// The state of the running gateways.
+    private(set) var liveSnapshot: (@Sendable () async -> MacIPGatewaySnapshot)?
 
     var activeConnections: Int {
         activeTCPConnections + activeUDPFlows
@@ -93,15 +92,13 @@ final class MacIPGatewayService {
     /// Read-only live snapshot of the MacIP Gateway (or `.stopped` when inactive).
     var snapshot: MacIPGatewaySnapshot {
         guard isRunning else { return .stopped }
-        let parsedAddr = try? PlatinumForm.parseAppleTalkAddress(boundAddress)
         let subnet = parsedSubnet ?? .defaultMacIP
         let gwIP = IPv4Address(gatewayIPDisplay) ?? subnet.defaultGateway
         let dns = parsedDNS ?? IPv4Address(1, 1, 1, 1)
         return MacIPGatewaySnapshot(
             isRunning: true,
             gatewayName: gatewayName,
-            interface: boundInterface.isEmpty ? selectedInterface : boundInterface,
-            boundAddress: parsedAddr,
+            networks: networks,
             subnet: subnet,
             gatewayIP: gwIP,
             dnsServer: dns,
@@ -161,27 +158,22 @@ final class MacIPGatewayService {
     }
 
     func showStarted(
-        _ gateway: MacIPGateway,
-        address: AppleTalkAddress,
         gatewayIP: IPv4Address,
-        interface: String,
-        status: String
+        snapshot: @escaping @Sendable () async -> MacIPGatewaySnapshot
     ) {
-        self.gateway = gateway
+        liveSnapshot = snapshot
         isStarting = false
         isRunning = true
-        boundInterface = interface
-        boundAddress = "\(address.network).\(address.node).\(address.socket)"
         gatewayIPDisplay = gatewayIP.description
-        statusMessage = status
+        statusMessage = "MacIP Gateway is on."
     }
 
     private func showStopped() {
-        gateway = nil
+        liveSnapshot = nil
         isStarting = false
         isRunning = false
-        boundInterface = ""
-        boundAddress = ""
+        networks = []
+        networkWarning = ""
         leases = []
         activeTCPConnections = 0
         activeUDPFlows = 0
@@ -192,6 +184,9 @@ final class MacIPGatewayService {
     }
 
     func applySnapshot(_ snap: MacIPGatewaySnapshot) {
+        networks = snap.networks
+        networkWarning = NetworkInterfaceDisplay.problems(of: networks)
+        statusMessage = NetworkInterfaceDisplay.status(of: networks)
         leases = snap.leases
         activeTCPConnections = snap.activeTCPConnections
         activeUDPFlows = snap.activeUDPFlows
@@ -202,19 +197,21 @@ final class MacIPGatewayService {
     }
 
     /// Seed deterministic demo leases and counters for visual QA screenshots.
-    func seedDemo(interface: String) {
+    func seedDemo(interfaces: [String]) {
         let now = Date()
         gatewayName = "AfterTalk MacIP"
-        selectedInterface = interface
         subnetCIDR = "192.168.199.0/24"
         dnsServer = "1.1.1.1"
         isStarting = false
         isRunning = true
-        boundInterface = interface
-        boundAddress = "65280.1.72"
+        networks = interfaces.enumerated().map { index, interface in
+            AppleTalkServedNetwork(
+                interface: interface, address: AppleTalkAddress(network: 65280, node: UInt8(index + 1), socket: 72)
+            )
+        }
         gatewayIPDisplay = "192.168.199.1"
         errorMessage = ""
-        statusMessage = "Active on \(NetworkInterfaceDisplay.shortLabel(for: interface)), 65280.1.72"
+        statusMessage = NetworkInterfaceDisplay.status(of: networks)
         leases = [
             MacIPLease(
                 ipAddress: IPv4Address(192, 168, 199, 10),
@@ -264,8 +261,8 @@ final class MacIPGatewayService {
     func clearDemo() {
         isRunning = false
         isStarting = false
-        boundInterface = ""
-        boundAddress = ""
+        networks = []
+        networkWarning = ""
         leases = []
         activeTCPConnections = 0
         activeUDPFlows = 0

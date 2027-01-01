@@ -38,7 +38,7 @@ AfterTalk implements the Apple II Workstation Card and Apple IIgs ROM 01/03 disk
 2. Place your ProDOS 8 or GS/OS startup files in an `A2FILES` subfolder (or choose a custom **Volume Folder**). Without either, the boot folder itself is shared read-only. The volume is named `A2BOOT`; if you change that, ProDOS 8 needs a letter followed by up to 14 letters, digits or periods.
 
    To start ProDOS 8, each user needs a startup settings file at `USERS/<name>/SETUP/ATINIT`, where the folder for guests is literally named `<ANY USER>`. The file names the program to start, such as `/A2BOOT/BASIC.SYSTEM`.
-3. Open **Settings → NetBoot → Apple IIgs / IIe**, select **Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)**, pick your **Boot Folder** and AppleTalk **Interface**, and click **Rescan** to verify the Stage 0–2 boot files.
+3. Open **Settings → NetBoot → Apple IIgs / IIe**, select **Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)**, pick your **Boot Folder**, and click **Rescan** to verify the Stage 0–2 boot files.
 4. Keep **Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)** checked. With **Allow Guest** checked and **Username** / **Password** left blank, the startup volume advertises strictly Guest (`No User Authent`) with no built-in fallback user. To require authenticated login instead, uncheck **Allow Guest** and enter a custom non-default **Username** and **Password** (up to 8 ASCII characters, stored in Keychain / encrypted vault). Click **Start**, and in the Apple IIgs Control Panel → **Slots** set **Slot 1** (or **Slot 2**) to **AppleTalk**, **Slot 7** to **AppleTalk**, and **StartUp** to **AppleTalk**.
 
 > **Live-verified on Apple IIgs ROM 03:** Diskless `a2boot` Stage 0–2 (`ProDOS16 Boot Blocks` + `ProDOS16 Image`) through *File Server Log On V1.5*, AFP 2.0 Guest login, `ATINIT` startup, `BASIC.SYSTEM` boot, `CAT` listing, and bidirectional ProDOS file reads/writes have been verified live end-to-end in headless GSport over LToUDP (`239.192.76.84:1954`).
@@ -65,10 +65,10 @@ To inspect discovered PowerPC `.nbi` bundles and Apple II `a2boot` files before 
 aft netboot list --images-dir ~/NetBoot
 ```
 
-To run standalone Apple IIgs / Apple IIe diskless NetBoot over TashTalk or LToUDP (without binding privileged UDP ports `67`/`69`):
+To start only Apple IIgs and Apple IIe computers, on every network or through a TashTalk adapter (this does not need the privileged UDP ports `67` and `69`):
 
 ```bash
-aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp
+aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot
 aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface tashtalk:/dev/cu.usbserial-FT1234
 ```
 
