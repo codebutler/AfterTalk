@@ -384,8 +384,12 @@ public enum QuickLookClassifier {
     }
 
     /// Inspect an archive or disk image payload into a Quick Look summary card and optional parsed `HFSVolume`.
+    ///
+    /// - Parameter resourceFork: The file's resource fork. A Disk Copy 6 (NDIF) image has its chunk map
+    ///   there and cannot be read without it (docs/reverse-engineering/08-archives-media.md, section 3.2).
     public static func inspectArchiveSummary(
         data: Data,
+        resourceFork: Data? = nil,
         filename: String,
         formatHint: ClassicMacArchiveFormat? = nil,
         maxEntries: Int = 50
@@ -393,9 +397,9 @@ public enum QuickLookClassifier {
         let detected = formatHint ?? ClassicMacArchiveFormat.detect(data: data, filename: filename)
         let ext = lowercaseExtension(of: filename)
 
-        // 1. Disk images (HFS / Disk Copy 4.2 / APM / ISO / Toast / HDA)
+        // 1. Disk images (HFS / Disk Copy 4.2 and 6 / APM / ISO / Toast / HDA)
         if detected == .diskImage || extraDiskImageExtensions.contains(ext) {
-            if let volume = try? HFSVolume.parse(data) {
+            if let volume = try? HFSVolume.parse(dataFork: data, resourceFork: resourceFork) {
                 let rootItems = volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID).filter { item in
                     !item.finderInfo.finderFlags.contains(.isInvisible)
                         && item.name != "Desktop DB"
@@ -513,7 +517,7 @@ public enum QuickLookClassifier {
         // 4. BinHex 4.0
         if detected == .binHex || BinHex4.isBinHex(data) {
             if let decoded = try? BinHex4.decode(data) {
-                let innerVol = try? HFSVolume.parse(decoded.dataFork)
+                let innerVol = try? HFSVolume.parse(dataFork: decoded.dataFork, resourceFork: decoded.resourceFork)
                 let totalSize = Int64(decoded.dataFork.count + decoded.resourceFork.count)
                 let tc = formattedTypeCreator(type: decoded.fileType, creator: decoded.creator)
                 let entry = QuickLookArchiveEntrySummary(
@@ -547,7 +551,7 @@ public enum QuickLookClassifier {
                 case .v3: "MacBinary III"
                 case nil: "MacBinary Archive"
                 }
-                let innerVol = try? HFSVolume.parse(decoded.dataFork)
+                let innerVol = try? HFSVolume.parse(dataFork: decoded.dataFork, resourceFork: decoded.resourceFork)
                 let totalSize = Int64(decoded.dataFork.count + decoded.resourceFork.count)
                 let tc = formattedTypeCreator(type: decoded.fileType, creator: decoded.creator)
                 let entry = QuickLookArchiveEntrySummary(

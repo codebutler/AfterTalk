@@ -254,6 +254,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
     // MARK: - Mounts
 
     func listMounts() async -> Value {
+        // `mount_volume` and `unmount_volume` do not go through the app's own mount service.
+        await appState?.fskitService.scanMounts()
         let guiMounts = await MainActor.run { [weak appState] () -> Value? in
             guard let appState else { return nil }
             let fs = appState.fskitService

@@ -70,14 +70,14 @@ final class AppleTalkPingService {
         }
 
         guard let intervalSec = Double(intervalText.trimmingCharacters(in: .whitespacesAndNewlines)),
-              intervalSec >= 0.05 else {
-            errorMessage = "Interval must be at least 0.05 seconds."
+              (0.05...Self.longestWait).contains(intervalSec) else {
+            errorMessage = "Interval must be between 0.05 and \(Int(Self.longestWait)) seconds."
             return
         }
 
         guard let timeoutSec = Double(timeoutText.trimmingCharacters(in: .whitespacesAndNewlines)),
-              timeoutSec >= 0.1 else {
-            errorMessage = "Timeout must be at least 0.1 seconds."
+              (0.1...Self.longestWait).contains(timeoutSec) else {
+            errorMessage = "Timeout must be between 0.1 and \(Int(Self.longestWait)) seconds."
             return
         }
 
@@ -248,6 +248,9 @@ final class AppleTalkPingService {
         ]
         statusMessage = "Done — 4/4 replies received."
     }
+
+    /// The longest interval and timeout, in seconds.
+    private static let longestWait = 3600.0
 
     private static func duration(fromSeconds seconds: Double) -> Duration {
         let clamped = max(0, seconds)

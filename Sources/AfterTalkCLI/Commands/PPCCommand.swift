@@ -251,7 +251,7 @@ struct PPCCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Direct object ('----') as MacRoman 'TEXT'")
         var directText: String?
 
-        @Option(name: .long, help: "Direct object ('----') as 32-bit signed integer ('long')")
+        @Option(name: .long, parsing: .unconditional, help: "Direct object ('----') as 32-bit signed integer ('long')")
         var directInt: Int32?
 
         @Option(name: .long, help: "Direct object ('----') as 4-character type code ('type')")
@@ -733,6 +733,8 @@ extension PPCCommand {
                         } else if let png = content.pngImage {
                             try png.write(to: url)
                             printLine("Saved PNG image (\(png.count) bytes) -> \(outPath)")
+                        } else {
+                            throw CLIError.nothingToSave(clipboard: content)
                         }
                     } else if let text = content.text {
                         printText(text)

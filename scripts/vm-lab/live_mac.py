@@ -407,6 +407,18 @@ class Mac:
         run(["ip", "link", "set", tap, *(["master", self.network.bridge] if connected else ["nomaster"])])
         log(f"{self.id}: network cable {'connected' if connected else 'unplugged'}")
 
+    def log_traffic(self, seconds: float = 6) -> None:
+        """Say how many frames go each way. A Mac that waits for a lost answer still sends; a frozen one does not."""
+        folder = Path("/sys/class/net", self.dir.joinpath("tap").read_text().strip(), "statistics")
+
+        def count() -> Tuple[int, int]:  # What the Mac sends is what its tap receives
+            return int(folder.joinpath("rx_packets").read_text()), int(folder.joinpath("tx_packets").read_text())
+
+        before = count()
+        time.sleep(seconds)
+        after = count()
+        log(f"{self.id}: {after[0] - before[0]} frames from and {after[1] - before[1]} to this Mac in {seconds:.0f}s")
+
     # Input
 
     def _x(self, argv: Sequence[str], check: bool = True) -> subprocess.CompletedProcess:
