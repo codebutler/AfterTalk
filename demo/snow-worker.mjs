@@ -298,5 +298,9 @@ async function boot({
 
   const { default: emulator } = await import(engineUrl);
   // emulator(module) runs Snow's blocking Emscripten loop; do not await.
-  emulator(module);
+  emulator(module).catch((err) => {
+    // Tell the page, so the window shows an error instead of a frozen screen.
+    self.postMessage({ type: 'error', message: `The emulator crashed: ${err?.message || err}` });
+    throw err;
+  });
 }
