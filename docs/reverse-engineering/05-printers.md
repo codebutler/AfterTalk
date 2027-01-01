@@ -253,7 +253,17 @@ The network carries no raster bands. The client sends a file with QuickDraw pict
 
 An earlier version of this section described the data fork as the 12 record types of `strm 128` (`Indx`, `Shpe`, `Text`, ...), concluded from the drivers' code alone. None of them is in the recorded files.
 
-Recorded between two emulated Macs with System 7.5.5: `StyleWriter II` 1.2 (creator `IJR2`) printing to `Printer Share` 1.1.1. Three files of two pages each: shapes, text and a gray image. A Color StyleWriter 2500 driver was seen to start its file with the same version number, but no whole file from a color driver has been read yet.
+Recorded between two emulated Macs with System 7.5.5: `StyleWriter II` 1.2 (creator `IJR2`) printing to `Printer Share` 1.1.1. Three files of two pages each: shapes, text and a gray image.
+
+**Color drivers** make the same file. Recorded from `Color SW 1500` 2.2.1 (to `aft print serve`), `Color SW 2500` 2.3 and `Color SW Pro` 1.5.2 (each to a second Mac with the same driver). What differs from the `StyleWriter II`:
+
+| Driver | NBP type | `PREC 124` | Creator in `PREC 126` | `iPrVersion` | `rPage` |
+|---|---|---|---|---:|---|
+| `Color SW 1500` | `StyleWriter1200` | `Color StyleWriter 1500` | `chle` | 15 | 760 × 584 |
+| `Color SW 2500` | `ColorStyleWriter2400` | `Color StyleWriter 2500` | `auro` | 15 | 760 × 584 |
+| `Color SW Pro` | `ColorStyleWriterPro` | `Color StyleWriter Pro` | `CRKt` | 12 | 752 × 576 |
+
+`Color SW 1500` and `2500` first ask for `vers` 1 of the sharing Mac's driver, and stop if it isn't their own version: "The print drivers on your Macintosh and the Macintosh directly connected to the printer do not match." `aft print serve` answers 2.2.1, so a 2.3 driver refuses it.
 
 **Order of requests:** `0x00` open, `0x06` `'qd  '`, `0x08` if the document has text, `0x0A`, `0x0E` with fork 0, `0x0E` with fork 1, `0x0C`, `0x02`.
 
