@@ -441,10 +441,12 @@ public enum DaemonServiceSnapshots {
             "networks": encodeNetworks(s.networks),
             "message_count": .int(s.messageCount),
             "last_message_id": .int(Int(s.lines.last?.id ?? 0)),
+            "typing": .array(s.typing.map { .string($0) }),
             "users": .array(s.users.map { user in
                 .object([
                     "nickname": .string(user.nickname),
                     "is_online": .bool(user.presence == .online),
+                    "is_idle": .bool(user.isIdle),
                     "last_active": .string(user.lastActive.ISO8601Format()),
                 ])
             }),
@@ -693,6 +695,7 @@ public enum DaemonServiceSnapshots {
                         .object([
                             "name": .string(person.name),
                             "computer": person.computer.map { .string($0) } ?? .null,
+                            "is_idle": .bool(node.idle.contains(person)),
                         ])
                     }),
                 ])

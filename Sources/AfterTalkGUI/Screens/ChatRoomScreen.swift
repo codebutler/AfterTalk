@@ -126,7 +126,7 @@ struct ChatRoomScreen: Screen {
 
     @UIBuilder private func transcript(size: ImVec2) -> Void {
         ListWell("##chat_lines", size: size) { [self] in
-            let _ = window.updateTranscript()
+            let _ = window.updateTranscript(isAtEnd: UI.isScrolledToEnd)
             SelectableText(
                 "##chat_text", .styled(window.transcript.text), width: UI.contentRegionAvail.x,
                 state: window.transcriptState
@@ -154,6 +154,13 @@ struct ChatRoomScreen: Screen {
             if let person = window.correspondent(at: i) { service.openConversation(with: person) }
         }
         .rowContextMenu { [self] i in
+            if let nickname = window.people.indices.contains(i) ? window.people[i].nickname : nil {
+                MenuItem("Mention in Message", enabled: window.phase == .joined) { [self] in
+                    window.emojiInput.insert("@\(nickname) ")
+                    window.focusesField = true
+                }
+                if window.computer(at: i) != nil { Separator() }
+            }
             if let computer = window.computer(at: i) {
                 let person = window.correspondent(at: i), isBlocked = service.isBlocked(computer.id)
                 MenuItem("Message...", enabled: person != nil) { [self] in
@@ -198,6 +205,7 @@ struct ChatRoomScreen: Screen {
         )
         .onAlways { [self] in window.emojiInput.edit($0) }
         .onSubmit { [self] in send() }
+        let _ = service.noteTyping(in: window)
         SameLine(spacing: 8)
         EmojiButton(id: "##chat_emoji", input: window.emojiInput) { [self] in window.focusesField = true }
     }
