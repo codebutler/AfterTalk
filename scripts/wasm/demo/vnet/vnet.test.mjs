@@ -525,7 +525,7 @@ test('MacIP raw IPv4 forwarding routes between DDP type 22 host, 10.0.2.1 servic
 });
 
 /** A connection from 10.0.2.1:80 with its sent segments, and a guest that answers as `reply` says. */
-function guestConnection({ winsize = 32768 } = {}) {
+function guestConnection({ winsize = 32768, mss = 1460 } = {}) {
   const sent = [];
   const conn = new VirtualTCPConnection({
     id: 1, tuple: 't', localIp: GW_IP, localPort: 80, remoteIp: GUEST_IP, remotePort: 5000,
@@ -535,7 +535,7 @@ function guestConnection({ winsize = 32768 } = {}) {
   const reply = (fields, data) => conn.process(
     { seq: 101, ackn: conn.sndUna, winsize: 32768, ack: true, ...fields }, data,
   );
-  conn.accept({ seq: 100, winsize });
+  conn.accept({ seq: 100, winsize, options: { mss } });
   reply({ ackn: conn.sndNxt, winsize });
   sent.length = 0;
   return { conn, sent, reply };
@@ -548,7 +548,7 @@ test('TCP keeps a connection open while the peer acknowledges with a closed wind
   conn.onClose = () => { closed = true; };
   const data = new Uint8Array(3000).fill(7);
   conn.write(data);
-  const received = [sent.pop().tcpData.byteLength];
+  const received = sent.splice(0).map((p) => p.tcpData.byteLength);
   reply({ ackn: conn.sndNxt, winsize: 0 });
 
   // Ten minutes of probes: one byte each, always refused and always acknowledged.
@@ -570,6 +570,35 @@ test('TCP keeps a connection open while the peer acknowledges with a closed wind
     reply({ ackn: p.tcp.seq + p.tcpData.byteLength, winsize: 700 });
   }
   assert.equal(received.reduce((a, b) => a + b, 0), data.byteLength);
+  conn.abort();
+});
+
+test('TCP keeps two segments on their way, no longer than the peer allows, and repeats both', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { conn, sent, reply } = guestConnection({ mss: 1000 });
+  conn.write(new Uint8Array(4500).map((_, i) => i));
+  assert.deepEqual(sent.map((p) => p.tcpData.byteLength), [1000, 1000]);
+
+  // The first one got lost, so the peer has thrown the second away.
+  sent.length = 0;
+  t.mock.timers.tick(600);
+  assert.deepEqual(sent.map((p) => p.tcpData.byteLength), [1000, 1000]);
+  const received = [];
+  while (sent.length > 0) {
+    const p = sent.shift();
+    received.push(...p.tcpData);
+    // Half of a segment can be acknowledged too.
+    if (received.length === 1000) reply({ ackn: p.tcp.seq + 500 });
+    // As RFC 1122 §4.2.3.2 asks: an answer to every second full segment.
+    if (sent.length === 0) reply({ ackn: p.tcp.seq + p.tcpData.byteLength });
+  }
+  assert.deepEqual(received, Array.from({ length: 4500 }, (_, i) => i & 0xff));
+  assert.equal(conn.inFlightBytes, 0);
+
+  // A window with room for one and a half: the second would be a small one.
+  reply({ ackn: conn.sndNxt, winsize: 1500 });
+  conn.write(new Uint8Array(3000));
+  assert.deepEqual(sent.map((p) => p.tcpData.byteLength), [1000]);
   conn.abort();
 });
 

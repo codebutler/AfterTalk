@@ -654,7 +654,7 @@ test('a file is stored once, and every program sees what was written', async () 
 
     // A program sees what a file holds that another one still has open.
     const log = `${volume}/log`;
-    const shared = await run(`{ echo one; cat ${log}; echo two; } > ${log}; echo three >> ${log}; cat ${log}`);
+    const shared = await run(`{ echo one; cat ${log} >&2; echo two; } 2>seen > ${log}; echo three >> ${log}; cat seen ${log}`);
     assert.equal(shared.stderr, '');
     assert.equal(shared.stdout, 'one\none\ntwo\nthree\n');
 
@@ -968,6 +968,95 @@ test('redirected errors, variables and long output reach their programs', async 
     assert.equal(await output('env | grep -c BAR'), '0\n');
 
     assert.equal(await output('seq 1 100000 > n; X=$(cat n); echo ${#X}'), '588894\n');
+  } finally {
+    shell.dispose();
+  }
+});
+
+/** What `line` prints, in a shell of its own. */
+async function outputOf(line, limitMs = 10_000) {
+  const { shell, run } = await startShell();
+  let timer;
+  try {
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`It never ends: ${line}`)), limitMs);
+    });
+    const { stdout, stderr } = await Promise.race([run(line), late]);
+    return stdout + stderr;
+  } finally {
+    clearTimeout(timer);
+    shell.dispose();
+  }
+}
+
+test('programs in a group, loop or function use its redirections', async () => {
+  const cases = [
+    ['echo old > f; (seq 2) > f; cat f', '1\n2\n'],
+    ['echo old > f; (seq 2) >> f; cat f', 'old\n1\n2\n'],
+    ['{ seq 2; echo x; seq 1; } > f; cat f', '1\n2\nx\n1\n'],
+    ['for i in 1 2; do seq $i; done > f; cat f', '1\n1\n2\n'],
+    ['g() { seq 2; }; g > f; cat f', '1\n2\n'],
+    ['if true; then seq 9 | head -n 2; fi > f; cat f', '1\n2\n'],
+    ['{ ls /nope; } 2>/dev/null; echo end', 'end\n'],
+    ['{ seq 1; ls /nope; } > f 2>&1; cat f', '1\nls: /nope: No such file or directory\n'],
+    ['exec 3> f; seq 2 >&3; (seq 1 >&3); echo x >&3; exec 3>&-; cat f', '1\n2\n1\nx\n'],
+    ['exec 3> f; echo g > g; cat < g; cat f', 'g\n'],
+    ['{ { seq 2 >&3; echo in; } | wc -l; } 3>&1', '1\n2\n1\n'],
+    ['{ cat; } <<X\nhere\nX', 'here\n'],
+    // What one program or `read` leaves is for the next.
+    ['seq 3 > f; while read x; do echo "got $x"; cat; done < f', 'got 1\n2\n3\n'],
+    ['seq 3 | { read x; echo "got $x"; cat; }', 'got 1\n2\n3\n'],
+    ['seq 3 > f; { read x; y=$(cat); echo "[$y]"; } < f', '[2\n3]\n'],
+    ['seq 4 > f; { read a; (read b); read c; echo $c; } < f', '3\n'],
+  ];
+  assert.deepEqual(await Promise.all(cases.map(([line]) => outputOf(line))), cases.map(([, output]) => output));
+});
+
+test('a pipeline ends when its last stage stops reading', async () => {
+  const cases = [
+    ['while :; do echo x; done | head -n 1', 'x\n'],
+    ['yes | while read x; do echo $x; break; done', 'y\n'],
+    ['yes | { read x; echo $x; }', 'y\n'],
+    ['yes | head -n 1', 'y\n'],
+    // A stage that writes nothing more does its work.
+    ['{ sleep 1; seq 1 > f; } | true; cat f', '1\n'],
+  ];
+  assert.deepEqual(await Promise.all(cases.map(([line]) => outputOf(line))), cases.map(([, output]) => output));
+});
+
+test('a program waits while the pipe that it writes to is full', async () => {
+  const { shell, run } = await startShell();
+  try {
+    const before = process.memoryUsage().rss;
+    await run('yes | { sleep 2; read x; }');
+    assert.ok(process.memoryUsage().rss - before < 100e6);
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('/dev/stdout and /dev/stderr are the streams of the command', async () => {
+  const cases = [
+    ['seq 2 > /dev/stdout', '1\n2\n'],
+    ['seq 2 > /dev/stderr', '1\n2\n'],
+    ['echo a > /dev/stdout', 'a\n'],
+    ['seq 1 | tee /dev/stderr', '1\n1\n'],
+    ['seq 2 | cat /dev/stdin', '1\n2\n'],
+    ['{ seq 2 > /dev/stdout; } > f; cat f', '1\n2\n'],
+    ['seq 1 > /dev/nope', "sh: can't create /dev/nope: Permission denied\n"],
+  ];
+  assert.deepEqual(await Promise.all(cases.map(([line]) => outputOf(line))), cases.map(([, output]) => output));
+});
+
+test('Ctrl-C leaves background commands alone', async () => {
+  const { shell, run } = await startShell();
+  try {
+    await run('(sleep 1; seq 1 > done) &');
+    const foreground = run('cat');
+    await new Promise((r) => setTimeout(r, 300));
+    shell.handleInput('\x03');
+    await foreground;
+    assert.equal((await run("sleep 2; cat done")).stdout, '1\n');
   } finally {
     shell.dispose();
   }

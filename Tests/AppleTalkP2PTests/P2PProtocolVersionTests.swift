@@ -301,35 +301,11 @@ struct P2PProtocolVersionTests {
         #expect(try JSONDecoder().decode(PairwiseSignal.self, from: Data(json.utf8)).version == 99)
     }
 
-    @Test("A manual pairing code of another version, or an unreadable one, is refused")
-    func pairingCode() throws {
-        // base64url without padding, as `encodeSignalCode` in `p2p-bridge.mjs` writes it.
-        func code(_ version: String) throws -> P2PManualPairingCode {
-            let json = #"{"peerId":"aa","sdp":"v=0 ???>>>"\#(version)}"#
-            let body = Data(json.utf8).base64EncodedString()
-                .replacing("+", with: "-").replacing("/", with: "_").replacing("=", with: "")
-            return try #require(P2PManualPairingCode("aftertalk-offer:" + body))
+    @Test("An offer or answer code of the web demo's tests is not taken for a peer code")
+    func testPairingCode() {
+        for code in ["aftertalk-offer:e30", "aftertalk-answer:e30"] {
+            #expect(throws: P2PIdentityError.self) { try NodeIdentity.parsePeerReference(code) }
         }
-        let current = #","version":\#(P2PProtocol.version)"#
-        try code(current + #","message":"AQID""#).checkVersion()
-        for incomplete in ["", #","message":"""#, #","message":"%""#] {
-            #expect(throws: P2PIdentityError.self) { try code(current + incomplete).checkVersion() }
-        }
-        func problem(_ version: String) throws -> P2PVersionProblem? {
-            do {
-                try code(version).checkVersion()
-            } catch P2PIdentityError.incompatibleVersion(let problem) {
-                return problem
-            }
-            return nil
-        }
-        #expect(try problem("") == .peerIsOutdated)
-        #expect(try problem(#","version":\#(P2PProtocol.version + 1)"#) == .thisSideIsOutdated)
-        for unreadable in ["aftertalk-offer:", "aftertalk-answer:e30", "aftertalk-offer:%%%"] {
-            let code = try #require(P2PManualPairingCode(unreadable))
-            #expect(throws: P2PIdentityError.self) { try code.checkVersion() }
-        }
-        #expect(P2PManualPairingCode("aft1qqqq") == nil)
     }
 
     @Test("An error about a damaged invite link does not repeat its one-time token")

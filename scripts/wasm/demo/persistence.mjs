@@ -61,6 +61,14 @@ function storedRecord(path, node) {
   return record;
 }
 
+/** A file that changes this soon after it was stored is still being written. */
+const STILL_WRITTEN_MS = 1000;
+
+const recordSize = (record) => (record.data?.byteLength ?? 0)
+  + Object.values(record.xattrs ?? {}).reduce((sum, value) => sum + (value?.byteLength ?? value?.length ?? 0), 0);
+
+const isStorageFull = (err) => err?.name === 'QuotaExceededError';
+
 /**
  * In-memory persistence backend implementing the exact same async contract as
  * `createIndexedDBBackend`, used for `?ephemeral=1` mode and Node unit tests.
@@ -284,6 +292,8 @@ export class DemoPersistenceStore {
    * @param {number} [opts.debounceMs=250]
    * @param {number} [opts.retryMs=5000] Wait before changes that could not be saved are tried again
    * @param {(err: unknown) => void} [opts.onError]
+   * @param {(paths: string[]) => void} [opts.onUnsaved] Called with the files that could not be saved each time
+   *   that is found out, and with an empty list once everything is saved
    */
   constructor(opts) {
     this.profile = opts.profileConfig;
@@ -292,6 +302,7 @@ export class DemoPersistenceStore {
     this.debounceMs = typeof opts.debounceMs === 'number' ? opts.debounceMs : 250;
     this.retryMs = typeof opts.retryMs === 'number' ? opts.retryMs : 5000;
     this.onError = opts.onError || ((err) => console.warn('[AfterTalk Persistence]', err));
+    this.onUnsaved = opts.onUnsaved || (() => {});
 
     this._storage = this.ephemeral
       ? null
@@ -308,6 +319,12 @@ export class DemoPersistenceStore {
 
     this._dirtyPuts = new Map();
     this._dirtyDeletes = new Set();
+    // New path to old paths of renamed files. An old one is deleted only together with storing the new one.
+    this._renamedFrom = new Map();
+    this._hasUnsaved = false;
+    // When each file was stored, and the files that were still being written then: what is stored of those is cut off.
+    this._storedAt = new Map();
+    this._cutOff = new Set();
     this._flushTimer = null;
     this._flushPromise = null;
     this._beforeFlush = null;
@@ -324,6 +341,11 @@ export class DemoPersistenceStore {
 
   get backendKind() {
     return this._backend.kind;
+  }
+
+  /** Whether nothing will be kept although the visitor did not ask for that (`?ephemeral=1`). */
+  get isUnexpectedlyTemporary() {
+    return !this.ephemeral && this._backend.kind === 'memory';
   }
 
   async open() {
@@ -372,11 +394,11 @@ export class DemoPersistenceStore {
   /**
    * Records a VFS mutation emitted by `wasi-shim.js` and schedules a debounced
    * IndexedDB commit.
-   * @param {{ op: 'put'|'delete', path: string, node?: { type: string, data?: Uint8Array, mtime?: bigint|string|number, xattrs?: Map<string, Uint8Array>|Record<string, Uint8Array> } }} event
+   * @param {{ op: 'put'|'delete', path: string, from?: string, node?: { type: string, data?: Uint8Array, mtime?: bigint|string|number, xattrs?: Map<string, Uint8Array>|Record<string, Uint8Array> } }} event
    */
   recordVfsMutation(event) {
     if (this._resetting || !event || !shouldPersistPath(event.path)) return;
-    const { op, path, node } = event;
+    const { op, path, node, from } = event;
     if (op === 'delete') {
       this._dirtyPuts.delete(path);
       this._dirtyDeletes.add(path);
@@ -384,6 +406,12 @@ export class DemoPersistenceStore {
       this._dirtyDeletes.delete(path);
       // Only the node: a file is written in small pieces, and copying all of it for each one would block the page.
       this._dirtyPuts.set(path, node);
+      if (performance.now() - (this._storedAt.get(path) ?? -Infinity) < STILL_WRITTEN_MS) this._cutOff.add(path);
+      if (from) {
+        this._renamedFrom.set(path, new Set([
+          ...(this._renamedFrom.get(path) ?? []), from, ...(this._renamedFrom.get(from) ?? []),
+        ]));
+      }
     } else {
       return;
     }
@@ -437,24 +465,26 @@ export class DemoPersistenceStore {
 
       // What changes while this is stored has started the timer again, so a long copy isn't stored without a pause.
       if (!this._resetting && (this._dirtyPuts.size > 0 || this._dirtyDeletes.size > 0)) {
-        const nodes = Array.from(this._dirtyPuts);
-        const puts = nodes.map(([path, node]) => storedRecord(path, node));
-        const deletes = Array.from(this._dirtyDeletes.values());
+        const nodes = new Map(this._dirtyPuts);
+        const deletes = new Set(this._dirtyDeletes);
         this._dirtyPuts.clear();
         this._dirtyDeletes.clear();
-        try {
-          await this._backend.applyVfsBatch(puts, deletes);
-          this.stats.flushes++;
-          this.stats.putsCommitted += puts.length;
-          this.stats.deletesCommitted += deletes.length;
-        } catch (err) {
-          this.onError(err);
-          // A failed transaction saves nothing, so all of it is still to do, except what has changed again.
+        const error = await this._commit(nodes, deletes);
+        if (error) {
+          this.onError(error);
+          // Still to do, except what has changed again.
           const changed = (path) => this._dirtyPuts.has(path) || this._dirtyDeletes.has(path);
           for (const [path, node] of nodes) if (!changed(path)) this._dirtyPuts.set(path, node);
           for (const path of deletes) if (!changed(path)) this._dirtyDeletes.add(path);
           this._scheduleFlush(this.retryMs);
+          this._hasUnsaved = true;
+          this.onUnsaved(Array.from(nodes.keys()));
           return false;
+        }
+        if (this._dirtyPuts.size === 0) this._renamedFrom.clear();
+        if (this._hasUnsaved) {
+          this._hasUnsaved = false;
+          this.onUnsaved([]);
         }
       }
       return true;
@@ -465,6 +495,65 @@ export class DemoPersistenceStore {
       return await this._flushPromise;
     } finally {
       this._flushPromise = null;
+    }
+  }
+
+  /**
+   * Stores changes, and removes each from `nodes` or `deletes` once it is stored. When the storage is full, one
+   * big file must not keep the others from being saved, so then as many as possible are stored, smallest first.
+   * @returns {Promise<unknown>} The error when something could not be stored
+   */
+  async _commit(nodes, deletes) {
+    const apply = async (units, otherDeletes = []) => {
+      const puts = units.map((unit) => unit.record);
+      const gone = [...otherDeletes, ...units.flatMap((unit) => unit.deletes)];
+      await this._backend.applyVfsBatch(puts, gone);
+      for (const { path, type } of puts) {
+        nodes.delete(path);
+        this._cutOff.delete(path);
+        if (type === 'file') this._storedAt.set(path, performance.now());
+      }
+      for (const path of gone) {
+        deletes.delete(path);
+        this._cutOff.delete(path);
+        this._storedAt.delete(path);
+      }
+      this.stats.flushes++;
+      this.stats.putsCommitted += puts.length;
+      this.stats.deletesCommitted += gone.length;
+    };
+
+    const freeDeletes = new Set(deletes);
+    const units = Array.from(nodes, ([path, node]) => {
+      const oldPaths = Array.from(this._renamedFrom.get(path) ?? []).filter((old) => freeDeletes.delete(old));
+      return { record: storedRecord(path, node), deletes: oldPaths };
+    });
+    try {
+      await apply(units, freeDeletes);
+      return null;
+    } catch (err) {
+      if (!isStorageFull(err)) return err;
+    }
+
+    units.sort((a, b) => recordSize(a.record) - recordSize(b.record));
+    const applyWhatFits = async (some) => {
+      try {
+        await apply(some);
+      } catch (err) {
+        if (!isStorageFull(err) || some.length === 1) throw err;
+        const half = some.length >> 1;
+        await applyWhatFits(some.slice(0, half));
+        await applyWhatFits(some.slice(half));
+      }
+    };
+    try {
+      // The first part of a big file must not take the room that others need, and is of no use.
+      const cutOff = Array.from(nodes.keys()).filter((path) => this._cutOff.has(path));
+      if (freeDeletes.size + cutOff.length > 0) await apply([], [...freeDeletes, ...cutOff]);
+      if (units.length > 0) await applyWhatFits(units);
+      return null;
+    } catch (err) {
+      return err;
     }
   }
 

@@ -67,11 +67,6 @@ extension P2PManager {
         note: String = "",
         permissions: PeerPermissions = .defaultTrusted
     ) async throws -> PendingTrustRequest {
-        #if os(WASI)
-        if let request = try acceptManualSignal(p2pTrimASCII(peerReference), note: note, permissions: permissions) {
-            return request
-        }
-        #endif
         let parsed = try NodeIdentity.parsePeerReference(peerReference)
         guard parsed.peerID != identity.peerID else {
             throw P2PIdentityError.invalidPeerCode("Cannot add your own peer code.")

@@ -433,33 +433,6 @@ extension P2PManager {
         }
     }
 
-    /// Accepts a WebRTC offer or answer that the user copied from another browser by hand.
-    /// - Returns: nil if `reference` is not one.
-    /// - Throws: if it is one but cannot be read or has another protocol version. The browser reads
-    ///   the code later and cannot report back to this call.
-    func acceptManualSignal(
-        _ reference: String, note: String, permissions: PeerPermissions
-    ) throws -> PendingTrustRequest? {
-        guard let pairingCode = P2PManualPairingCode(reference) else { return nil }
-        // A code that the user enters counts as Connect.
-        let peerID = try pairingCode.checkVersion()
-        disconnectedPeers.remove(peerID)
-        Self.browserHooks?.onAcceptSignal(reference)
-        // It goes away when the peer connects (``activateBrowserSession(for:)``).
-        let request = trustStore.recordOutgoingRequest(
-            peerID: peerID,
-            displayName: "WebRTC Peer",
-            zoneName: config.zoneName,
-            note: note,
-            permissions: permissions,
-            isForVisit: true
-        )
-        // The code carries the keys, and the user carries the code.
-        trustStore.markRequestSent(peerID: request.peerID)
-        notifCont.yield(.snapshotChanged)
-        return request
-    }
-
     func signalTrustRequest(_ request: PendingTrustRequest) async throws {
         var action = [
             "action": "send_trust_request",

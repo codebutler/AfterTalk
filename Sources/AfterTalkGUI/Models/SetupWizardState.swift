@@ -455,7 +455,8 @@ final class SetupWizardState {
             && (shownVolume != nil || !sharing.volumes.contains { $0.path == trimmedSharePath })
         // With file sharing off, going through the assistant again adds no folder to share.
         if !trimmedSharePath.isEmpty && isNewShare && (!isRerun || draft.enableFileSharing) {
-            if draft.enableFileSharing {
+            // A folder that was picked in the browser has an address (`fsa://`) instead of a path, and is there.
+            if draft.enableFileSharing && !trimmedSharePath.hasPrefix("fsa://") {
                 try? FileManager.default.createDirectory(
                     at: URL(fileURLWithPath: trimmedSharePath, isDirectory: true),
                     withIntermediateDirectories: true
