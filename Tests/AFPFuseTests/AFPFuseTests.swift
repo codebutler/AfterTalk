@@ -1071,10 +1071,12 @@ struct MountedVolumeTests {
         await rig.tearDown()
     }
 
+    #if os(Linux)
     @Test("A server's name can't change the options of fusermount")
     func mountOptions() {
         #expect(FuseMountSession.sanitizeMountOption("Mac\\,allow_other x") == "Mac__allow_other_x")
     }
+    #endif
 
     @Test("fsync asks the server to write its buffers to disk")
     func fsync() async throws {
