@@ -367,6 +367,14 @@ public actor MCPApprovalStore {
             persist()
         }
         entry.continuation.resume(returning: isApproved)
+        if isApproved {
+            // A client can send a second request before the first is answered. Trust is given to the client,
+            // so the alert for the second would ask the same thing again.
+            for (otherID, other) in pending where other.info.clientID == entry.info.clientID {
+                pending.removeValue(forKey: otherID)
+                other.continuation.resume(returning: true)
+            }
+        }
         emitChange()
     }
 

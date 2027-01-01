@@ -160,16 +160,28 @@ struct GUIActions {
         case "mcp_agent_instructions", "agent_instructions": app.openMCPAgentInstructions()
         case "remote_control", "network_assistant", "ana": app.openRemoteControlWindow()
         default:
-            let name = name.lowercased()
-            if let browser = app.browserSessions.first(where: {
-                $0.id.uuidString.lowercased() == name || $0.volumeName.lowercased() == name
-            }) {
+            if let browser = browser(named: name) {
                 SetWindowFocus.now("###browser_\(browser.id)")
+            } else if name.caseInsensitiveCompare(GUIStateTree(app: app).focusedWindow) != .orderedSame {
+                throw unknownWindow(name)
             }
         }
     }
 
-    /// Close the named window, or the front window when there is no name or an unknown one.
+    /// The open Finder window with this ID, as in `browsers` or `focused` of the state tree, or of this volume.
+    private func browser(named name: String) -> BrowserSession? {
+        let name = name.lowercased()
+        let id = name.hasPrefix("browser:") ? String(name.dropFirst("browser:".count)) : name
+        return app.browserSessions.first {
+            $0.isOpen && ($0.id.uuidString.lowercased() == id || $0.volumeName.lowercased() == name)
+        }
+    }
+
+    private func unknownWindow(_ name: String) -> AfterTalkMCPError {
+        .invalidArgument("No open window is named '\(name)'. gui_get_state lists the windows.")
+    }
+
+    /// Close the named window, or the front window when there is no name.
     private func closeWindow() throws -> Value {
         let target = param("window", "window_id", "name")?.stringValue?.lowercased()
         if let target, let window = try chatWindow(target) {
@@ -177,14 +189,19 @@ struct GUIActions {
             return reply()
         }
         switch target {
-        case "main", "main_window", "aftertalk", "toolbar", "chooser",
+        case nil, GUIStateTree(app: app).focusedWindow.lowercased():
+            app.closeCurrentWindow()
+        case "main", "main_window", "aftertalk", "toolbar", "chooser", "network_map", "map",
              "remote_control", "network_assistant", "ana":
             app.discovery.stop()
             app.showMainWindow = false
         case "customize_toolbar": app.showCustomizeToolbar = false
         case "setup_wizard", "setup_assistant": app.setupWizard.skip(appState: app)
         case "about", "about_aftertalk": app.showAbout = false
-        case "settings": app.showSettings = false
+        case "update", "software_update", "check_for_updates": app.showUpdateDialog = false
+        case "settings", "router_settings", "peers", "p2p", "p2p_settings", "peers_settings", "chat_settings",
+             "backups", "backups_settings":
+            app.showSettings = false
         case "mcp_activity": app.showMCPActivity = false
         case "mcp_agent_instructions", "agent_instructions": app.closeMCPAgentInstructions()
         case "appleshare_activity": app.showAppleShareActivity = false
@@ -194,18 +211,39 @@ struct GUIActions {
             app.showLaserWriterUtility = false
             app.laserWriterUtility.stop()
         case "mounted_volumes": app.showMountedVolumes = false
-        case "appletalk_tools", "packet_monitor": app.showAppleTalkTools = false
+        case "appletalk_tools", "network_inspector", "packet_monitor":
+            app.showAppleTalkTools = false
+            app.pingService.stop()
+            app.networkInspector.stopAll()
+            app.packetMonitor.stop()
         case "appletalk_router", "router", "router_activity": app.showRouterActivity = false
-        case "program_linking": app.showProgramLinking = false
-        case "script_editor", "applescript": app.showScriptEditor = false
-        case "peers", "p2p", "p2p_activity", "peers_activity": app.showP2PActivity = false
+        case "program_linking", "ppc":
+            app.showProgramLinking = false
+            app.ppcService.stop()
+        case "script_editor", "applescript":
+            app.showScriptEditor = false
+            app.scriptEditorService.stop()
+        case "helper_monitor":
+            app.showHelperMonitor = false
+            app.helperMonitor.disconnect()
+        case "p2p_activity", "peers_activity": app.showP2PActivity = false
         case "retro_proxy_log", "proxy_activity": app.showRetroProxyLog = false
         case "time_activity": app.showTimeActivity = false
         case "chat_activity": app.showChatActivity = false
         case "chat_room": app.chatRoomService.windows.first { $0.room == nil }?.isOpen = false
         case "netboot_activity": app.showNetBootActivity = false
         case "arap_activity": app.showARAPActivity = false
-        default: app.closeCurrentWindow()
+        case "network_map_inspector": app.closeNetworkMapInspector()
+        case let name?:
+            if let browser = browser(named: name) {
+                app.requestClose([browser])
+            } else if let image = app.diskImageSessions.first(where: {
+                $0.isOpen && [$0.id.uuidString.lowercased(), "disk_image:\($0.id.uuidString.lowercased())"].contains(name)
+            }) {
+                image.isOpen = false
+            } else {
+                throw unknownWindow(name)
+            }
         }
         return reply()
     }

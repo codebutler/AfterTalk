@@ -107,11 +107,12 @@ public enum PPCClipboardCodec {
     /// `'core'`/`'getd'` into a host-normalized ``MacClipboardContent``.
     ///
     /// Handles `'TEXT'` (MacRoman + CR → UTF-8 + LF), `'utxt'` (UTF-16 BE → UTF-8 + LF),
-    /// `'utf8'` (UTF-8 + CR → LF), `'PICT'` (QuickDraw PICT → PNG), and `'reco'`/`'list'`
+    /// `'utf8'` (UTF-8 + CR → LF), `'PICT'` (QuickDraw PICT → PNG, or the JPEG file that it holds), and `'reco'`/`'list'`
     /// containers carrying multiple clipboard flavors.
     public static func decodeDescriptor(_ descriptor: AEDesc) -> MacClipboardContent {
         var text: String?
         var pngImage: Data?
+        var jpegImage: Data?
         var imageWidth: Int?
         var imageHeight: Int?
         var rawFlavors: [MacScrapFlavor] = []
@@ -141,11 +142,13 @@ public enum PPCClipboardCodec {
 
             case .raw(let type, let data):
                 rawFlavors.append(MacScrapFlavor(type: type.rawValue, data: data))
-                if type == AEConstants.typePICT, pngImage == nil,
-                   let converted = MacClipboardCodec.classicPICTToHostPNG(data) {
-                    pngImage = converted.png
-                    imageWidth = converted.width
-                    imageHeight = converted.height
+                if type == AEConstants.typePICT {
+                    guard pngImage == nil, jpegImage == nil else { return }
+                    if let converted = MacClipboardCodec.classicPICTToHostPNG(data) {
+                        (pngImage, imageWidth, imageHeight) = converted
+                    } else if let converted = MacClipboardCodec.classicPICTToHostJPEG(data) {
+                        (jpegImage, imageWidth, imageHeight) = converted
+                    }
                 } else if type == AEConstants.typeChar, text == nil {
                     text = MacClipboardCodec.classicTextToHostUTF8(data)
                 }
@@ -175,6 +178,7 @@ public enum PPCClipboardCodec {
         return MacClipboardContent(
             text: text,
             pngImage: pngImage,
+            jpegImage: jpegImage,
             imageWidth: imageWidth,
             imageHeight: imageHeight,
             rawFlavors: rawFlavors
@@ -278,6 +282,7 @@ extension PPCAppleEventSender {
             if hasText || hasPICT {
                 var mergedText: String?
                 var mergedPNG: Data?
+                var mergedJPEG: Data?
                 var mergedWidth: Int?
                 var mergedHeight: Int?
                 var mergedFlavors: [MacScrapFlavor] = []
@@ -303,6 +308,7 @@ extension PPCAppleEventSender {
                     )?.directObject {
                         let decoded = PPCClipboardCodec.decodeDescriptor(pictReply)
                         mergedPNG = decoded.pngImage
+                        mergedJPEG = decoded.jpegImage
                         mergedWidth = decoded.imageWidth
                         mergedHeight = decoded.imageHeight
                         mergedFlavors.append(contentsOf: decoded.rawFlavors)
@@ -311,6 +317,7 @@ extension PPCAppleEventSender {
                 return MacClipboardContent(
                     text: mergedText,
                     pngImage: mergedPNG,
+                    jpegImage: mergedJPEG,
                     imageWidth: mergedWidth,
                     imageHeight: mergedHeight,
                     rawFlavors: mergedFlavors

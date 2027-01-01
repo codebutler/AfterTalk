@@ -59,6 +59,9 @@ static const int kFatalSignals[] = {
     SIGSEGV,
     SIGABRT,
     SIGILL,
+    /* Swift's traps (a failed precondition, an index out of range) are `brk #1` on arm64, which Linux reports as
+       SIGTRAP. On x86_64 they are `ud2`, a SIGILL. */
+    SIGTRAP,
     SIGBUS,
     SIGFPE
 };
@@ -203,6 +206,7 @@ static const char *signal_name_for_number(int sig) {
         case SIGSEGV: return "SIGSEGV";
         case SIGABRT: return "SIGABRT";
         case SIGILL:  return "SIGILL";
+        case SIGTRAP: return "SIGTRAP";
         case SIGBUS:  return "SIGBUS";
         case SIGFPE:  return "SIGFPE";
         default:      return "UNKNOWN";

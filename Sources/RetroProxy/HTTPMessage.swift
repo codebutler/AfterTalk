@@ -197,9 +197,64 @@ public struct HTTPRequest: Sendable, Equatable {
         }
 
         let headString = lines.joined(separator: "\r\n") + "\r\n\r\n"
-        var result = Data(headString.utf8)
+        var result = Data(HTTPHeaderText.bytes(of: headString))
         result.append(body)
         return result
+    }
+}
+
+// MARK: - Header Text
+
+/// Header bytes as text and back, without changing any.
+///
+/// Header fields may have bytes that are no valid UTF-8 (RFC 9110 §5.5), such as a name in Latin-1 or Shift_JIS from
+/// an old browser or server. Each such byte becomes a private character, U+F780 to U+F7FF, and the same byte again
+/// when the header is sent on.
+enum HTTPHeaderText {
+    private static let firstPrivate: UInt32 = 0xF700
+    private static let privateRange: ClosedRange<UInt32> = 0xF780...0xF7FF
+
+    static func text(of bytes: some Collection<UInt8>) -> String {
+        let bytes = Array(bytes)
+        guard bytes.contains(where: { $0 > 0x7F }) else { return String(decoding: bytes, as: UTF8.self) }
+        var text = String.UnicodeScalarView()
+        func keep(_ raw: ArraySlice<UInt8>) {
+            text.append(contentsOf: raw.compactMap { Unicode.Scalar(firstPrivate + UInt32($0)) })
+        }
+        var parser = Unicode.UTF8.ForwardParser()
+        var input = bytes.makeIterator()
+        var position = 0
+        while true {
+            switch parser.parseScalar(from: &input) {
+            case .valid(let encoded):
+                let scalar = Unicode.UTF8.decode(encoded)
+                // The private characters themselves, so that they don't turn into single bytes
+                if privateRange.contains(scalar.value) {
+                    keep(bytes[position..<(position + encoded.count)])
+                } else {
+                    text.append(scalar)
+                }
+                position += encoded.count
+            case .error(let length):
+                keep(bytes[position..<(position + length)])
+                position += length
+            case .emptyInput:
+                return String(text)
+            }
+        }
+    }
+
+    static func bytes(of text: some StringProtocol) -> [UInt8] {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(text.utf8.count)
+        for scalar in text.unicodeScalars {
+            if privateRange.contains(scalar.value) {
+                bytes.append(UInt8(scalar.value - firstPrivate))
+            } else {
+                bytes.append(contentsOf: UTF8.encode(scalar)!)
+            }
+        }
+        return bytes
     }
 }
 
@@ -209,7 +264,7 @@ public struct HTTPRequest: Sendable, Equatable {
 public struct HTTPResponse: Sendable, Equatable {
     /// HTTP version string (e.g. `"HTTP/1.0"` or `"HTTP/1.1"`).
     public var version: String
-    /// Three-digit HTTP status code (RFC 9110 §15, range `100...599`).
+    /// Three-digit HTTP status code (RFC 9110 §15). Some sites use numbers above 599, which the standard doesn't define.
     public var statusCode: Int
     /// Optional human-readable reason phrase (RFC 9112 §4).
     public var reasonPhrase: String
@@ -331,7 +386,7 @@ public struct HTTPResponse: Sendable, Equatable {
         lines.append("Connection: close")
 
         let headString = lines.joined(separator: "\r\n") + "\r\n\r\n"
-        var out = Data(headString.utf8)
+        var out = Data(HTTPHeaderText.bytes(of: headString))
         // RFC 9110 §9.3.2 & §15.4.5: HEAD, 1xx, 204, and 304 carry zero body bytes on the wire.
         if !omitBody && !isNoBodyStatus && statusCode != 304 {
             out.append(body)
@@ -518,19 +573,22 @@ public enum HTTPWireParser {
 
     /// Splits a header block into individual lines, normalizing `CRLF` to `LF`.
     fileprivate static func splitHeaderLines(_ head: Data) -> [String] {
-        let str = String(decoding: head, as: UTF8.self)
-        return str
+        HTTPHeaderText.text(of: head)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map(String.init)
     }
 
     /// Parses RFC 9112 §5 header field-lines, unfolding legacy obs-fold continuations (RFC 1945 §4.2).
-    fileprivate static func parseHeaders(_ lines: [String]) throws -> [(String, String)] {
+    /// - Parameter skipsInvalid: Leave out lines that are no header, as browsers do. Some old CGI scripts print them.
+    fileprivate static func parseHeaders(_ lines: [String], skipsInvalid: Bool = false) throws -> [(String, String)] {
         var result: [(String, String)] = []
         result.reserveCapacity(lines.count)
+        var skipped = false
         for line in lines {
             if line.isEmpty { continue }
+            if skipped, line.hasPrefix(" ") || line.hasPrefix("\t") { continue }
+            skipped = false
             // Legacy obs-fold continuation line starting with SP or HTAB.
             if (line.hasPrefix(" ") || line.hasPrefix("\t")), !result.isEmpty {
                 let last = result.removeLast()
@@ -538,11 +596,13 @@ public enum HTTPWireParser {
                 continue
             }
             guard let colon = line.firstIndex(of: ":") else {
+                if skipsInvalid { skipped = true; continue }
                 throw HTTPParseError.invalidHeader(line)
             }
             let name = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
             let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
             guard !name.isEmpty else {
+                if skipsInvalid { skipped = true; continue }
                 throw HTTPParseError.invalidHeader(line)
             }
             result.append((name, value))
@@ -799,7 +859,7 @@ public struct IncrementalHTTPResponseParser: Sendable {
                 }
                 let afterVersion = statusLine[statusLine.index(after: sp1)...].drop(while: { $0 == " " })
                 let codeEnd = afterVersion.firstIndex(of: " ") ?? afterVersion.endIndex
-                guard let parsedCode = Int(afterVersion[..<codeEnd]), parsedCode >= 100, parsedCode <= 599 else {
+                guard let parsedCode = Int(afterVersion[..<codeEnd]), (100...999).contains(parsedCode) else {
                     throw HTTPParseError.invalidStatusLine(statusLine)
                 }
                 let parsedReason: String
@@ -809,7 +869,7 @@ public struct IncrementalHTTPResponseParser: Sendable {
                     parsedReason = HTTPResponse.defaultReasonPhrase(for: parsedCode)
                 }
 
-                let parsedHeaders = try HTTPWireParser.parseHeaders(Array(lines.dropFirst()))
+                let parsedHeaders = try HTTPWireParser.parseHeaders(Array(lines.dropFirst()), skipsInvalid: true)
 
                 // RFC 9110 §15.2: 1xx informational responses (e.g. 100 Continue, 103 Early Hints)
                 // precede the final response (except 101 Switching Protocols, which ends HTTP framing).

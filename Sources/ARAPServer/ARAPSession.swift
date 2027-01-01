@@ -81,8 +81,6 @@ public struct ARAPAuthPolicy: Equatable, Codable, Sendable {
 public struct ARAPSessionConfiguration: Equatable, Sendable {
     /// Server name advertised in `STARTINFOFROMSERVER` (`0x0006` `+58..+91`).
     public var serverName: String
-    /// Optional login greeting banner (reserved for optional `0x0012 SERVER_MESSAGE`).
-    public var banner: String
     /// Authentication policy (guest and/or registered DES accounts).
     public var authPolicy: ARAPAuthPolicy
     /// AT modem state machine mode (`nullModemEmulator`, `physicalModemAnswer`, or `directRawMNP4`).
@@ -98,7 +96,6 @@ public struct ARAPSessionConfiguration: Equatable, Sendable {
 
     public init(
         serverName: String = ARAPConstants.defaultServerName,
-        banner: String = "",
         authPolicy: ARAPAuthPolicy = ARAPAuthPolicy(allowGuest: true, users: []),
         modemMode: ATModemMode = .nullModemEmulator,
         baudRate: UInt32 = ARAPConstants.defaultBaudRate,
@@ -107,7 +104,6 @@ public struct ARAPSessionConfiguration: Equatable, Sendable {
         mnpParameters: MNP4LinkParameters = .arapDefault
     ) {
         self.serverName = serverName
-        self.banner = banner
         self.authPolicy = authPolicy
         self.modemMode = modemMode
         self.baudRate = baudRate

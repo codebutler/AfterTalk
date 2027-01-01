@@ -169,8 +169,15 @@ public struct PPCAppleScriptDefaultTarget: Sendable {
     public let host: String?
     /// Default AppleTalk zone (`"*"` when omitted).
     public let zone: String
-    /// Default Program Linking authentication (Guest or Users & Groups).
+    /// The user name and password for ``host`` and ``credentialHosts``. Every other machine that a script names gets
+    /// Guest: whoever wrote the script must not choose where a password goes. Credentials in an `eppc://` address of
+    /// the script itself are used for that address.
     public let auth: PPCAuth
+    /// Other names of ``host``, or the machines that ``auth`` is for when there is none.
+    public let credentialHosts: [(machine: String, zone: String)]
+    /// Without a ``host``, use ``auth`` for every machine that the script names. Only for a person who gave the
+    /// credentials for this very script.
+    public let usesAuthForNamedMachines: Bool
     /// Reply timeout per Apple Event.
     public let replyTimeout: Duration
 
@@ -178,12 +185,40 @@ public struct PPCAppleScriptDefaultTarget: Sendable {
         host: String? = nil,
         zone: String = "*",
         auth: PPCAuth = .guest,
+        credentialHosts: [(machine: String, zone: String)] = [],
+        usesAuthForNamedMachines: Bool = false,
         replyTimeout: Duration = .seconds(30)
     ) {
         self.host = host
         self.zone = zone.isEmpty ? "*" : zone
         self.auth = auth
+        self.credentialHosts = credentialHosts
+        self.usesAuthForNamedMachines = usesAuthForNamedMachines
         self.replyTimeout = replyTimeout
+    }
+
+    /// The credentials for `machine`, which a script named or which is ``host``.
+    func auth(for machine: String?, zone: String) -> PPCAuth {
+        guard let machine, !machine.isEmpty else { return auth }
+        if host?.isEmpty ?? true, usesAuthForNamedMachines { return auth }
+        let hosts = credentialHosts + (host.map { [(machine: $0, zone: self.zone)] } ?? [])
+        return hosts.contains { Self.isSameMachine(machine, zone, $0.machine, $0.zone) } ? auth : .guest
+    }
+
+    /// Whether two ways to name a machine mean the same one: the same host and port of an `eppc://` address, the
+    /// same AppleTalk address, or the same name in the same zone. Names don't depend on case (*Inside AppleTalk,
+    /// 2nd Ed.*, Ch. 7, "Entity Names").
+    private static func isSameMachine(_ first: String, _ firstZone: String, _ second: String, _ secondZone: String) -> Bool {
+        let isEPPC = [first, second].map { $0.lowercased().hasPrefix("eppc://") }
+        guard isEPPC[0] == isEPPC[1] else { return false }
+        if isEPPC[0] {
+            guard let a = try? EPPCURL.parse(first), let b = try? EPPCURL.parse(second) else { return false }
+            return a.host.lowercased() == b.host.lowercased() && a.port == b.port
+        }
+        if let a = try? AddressParser.parseAddress(first), let b = try? AddressParser.parseAddress(second) {
+            return a == b
+        }
+        return first.lowercased() == second.lowercased() && firstZone.lowercased() == secondZone.lowercased()
     }
 }
 
@@ -338,11 +373,13 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
                 if let user = parsed.username, !user.isEmpty {
                     return .registeredUser(username: user, password: parsed.password ?? "")
                 }
-                return target.auth
+                return target.auth ?? defaultTarget.auth(for: target.application, zone: target.zone)
             }()
+            // An IPv6 address needs its brackets (RFC 3986, section 3.2.2).
+            let host = parsed.host.contains(":") ? "[\(parsed.host)]" : parsed.host
             return AppleScriptTargetSpec(
                 application: app,
-                machine: "eppc://\(parsed.host):\(parsed.port)",
+                machine: "eppc://\(host):\(parsed.port)",
                 zone: target.zone,
                 auth: auth
             )
@@ -354,7 +391,7 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             application: target.application,
             machine: machine,
             zone: zone,
-            auth: target.auth ?? defaultTarget.auth
+            auth: target.auth ?? defaultTarget.auth(for: machine, zone: zone)
         )
     }
 
@@ -375,9 +412,11 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
         let effectiveApp = parsed.applicationName ?? key.application
         let effectiveAuth: PPCAuth = {
             if let user = parsed.username, !user.isEmpty {
+                // The address of the default host may hold the name alone.
+                if parsed.password == nil, case .registeredUser(user, _)? = key.auth { return key.auth ?? .guest }
                 return .registeredUser(username: user, password: parsed.password ?? "")
             }
-            return key.auth ?? defaultTarget.auth
+            return key.auth ?? .guest
         }()
 
         let host = parsed.host
@@ -468,7 +507,7 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             let session = try await PPCClient.connect(
                 to: destAddr,
                 port: targetPort,
-                auth: key.auth ?? defaultTarget.auth,
+                auth: key.auth ?? .guest,
                 over: io,
                 localSocket: sessionLocalSocket
             )

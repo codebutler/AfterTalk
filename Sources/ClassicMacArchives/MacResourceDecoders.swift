@@ -120,7 +120,8 @@ public extension MacRGBColor {
 /// - *Inside Macintosh: Macintosh Toolbox Essentials*, Ch. 4 "Window Manager" (pp. 4-10, 4-120)
 /// - Universal Interfaces 3.4.2 `RIncludes/Dialogs.r` & `RIncludes/MacWindows.r`
 public enum MacWindowTemplateHelpers {
-    /// Human-readable name for a Classic Mac WDEF window definition `procID`.
+    /// Human-readable name for a Classic Mac WDEF window definition `procID`. The numbers from 1024 are those of the
+    /// Appearance Manager (Universal Interfaces 3.4.2 `MacWindows.h`).
     public static func procIDName(_ procID: Int16) -> String {
         switch procID {
         case 0: return "documentProc (0)"
@@ -132,13 +133,37 @@ public enum MacWindowTemplateHelpers {
         case 8: return "zoomDocProc (8 — Zoomable Document)"
         case 12: return "zoomNoGrow (12 — Zoomable, No Grow)"
         case 16: return "rDocProc (16 — Rounded Corners)"
-        case 1024: return "kWindowDocumentDefProcResID (1024 — Appearance)"
+        case 1024: return "kWindowDocumentProc (1024)"
         case 1025: return "kWindowGrowDocumentProc (1025)"
-        case 1040: return "kWindowModalDialogProc (1040 — Appearance Modal)"
-        case 1041: return "kWindowMovableModalDialogProc (1041)"
-        case 1042: return "kWindowAlertProc (1042 — Appearance Alert)"
-        case 1043: return "kWindowMovableAlertProc (1043)"
+        case 1026: return "kWindowVertZoomDocumentProc (1026)"
+        case 1027: return "kWindowVertZoomGrowDocumentProc (1027)"
+        case 1028: return "kWindowHorizZoomDocumentProc (1028)"
+        case 1029: return "kWindowHorizZoomGrowDocumentProc (1029)"
+        case 1030: return "kWindowFullZoomDocumentProc (1030)"
+        case 1031: return "kWindowFullZoomGrowDocumentProc (1031)"
+        case 1040: return "kWindowPlainDialogProc (1040 — Plain Box)"
+        case 1041: return "kWindowShadowDialogProc (1041 — Shadowed Box)"
+        case 1042: return "kWindowModalDialogProc (1042 — Modal Dialog)"
+        case 1043: return "kWindowMovableModalDialogProc (1043)"
+        case 1044: return "kWindowAlertProc (1044 — Alert)"
+        case 1045: return "kWindowMovableAlertProc (1045)"
+        case 1046: return "kWindowMovableModalGrowProc (1046)"
         case 1057: return "kWindowFloatProc (1057 — Floating Utility)"
+        case 1059: return "kWindowFloatGrowProc (1059 — Floating Utility)"
+        case 1061: return "kWindowFloatVertZoomProc (1061 — Floating Utility)"
+        case 1063: return "kWindowFloatVertZoomGrowProc (1063 — Floating Utility)"
+        case 1065: return "kWindowFloatHorizZoomProc (1065 — Floating Utility)"
+        case 1067: return "kWindowFloatHorizZoomGrowProc (1067 — Floating Utility)"
+        case 1069: return "kWindowFloatFullZoomProc (1069 — Floating Utility)"
+        case 1071: return "kWindowFloatFullZoomGrowProc (1071 — Floating Utility)"
+        case 1073: return "kWindowFloatSideProc (1073 — Floating, Side Title)"
+        case 1075: return "kWindowFloatSideGrowProc (1075 — Floating, Side Title)"
+        case 1077: return "kWindowFloatSideVertZoomProc (1077 — Floating, Side Title)"
+        case 1079: return "kWindowFloatSideVertZoomGrowProc (1079 — Floating, Side Title)"
+        case 1081: return "kWindowFloatSideHorizZoomProc (1081 — Floating, Side Title)"
+        case 1083: return "kWindowFloatSideHorizZoomGrowProc (1083 — Floating, Side Title)"
+        case 1085: return "kWindowFloatSideFullZoomProc (1085 — Floating, Side Title)"
+        case 1087: return "kWindowFloatSideFullZoomGrowProc (1087 — Floating, Side Title)"
         default: return "WDEF \(procID >> 4) var \(procID & 0x0F) (\(procID))"
         }
     }
@@ -146,14 +171,14 @@ public enum MacWindowTemplateHelpers {
     /// Returns `true` when the `procID` represents a window with a title bar.
     public static func hasTitleBar(_ procID: Int16) -> Bool {
         switch procID {
-        case 1, 2, 3, 1040, 1042: return false
+        case 1, 2, 3, 1040, 1041, 1042, 1044: return false
         default: return true
         }
     }
 
     /// Returns `true` when the `procID` uses the Classic Mac double-line modal dialog frame.
     public static func isModalDoubleBorder(_ procID: Int16) -> Bool {
-        procID == 1 || procID == 1040 || procID == 1042
+        procID == 1 || procID == 1042 || procID == 1044
     }
 
     /// Human-readable label for a System 7+ dialog/window auto-positioning word.

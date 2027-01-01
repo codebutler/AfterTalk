@@ -55,7 +55,7 @@ public enum VintagePrinterEncoder {
     /// A form feed that already ends the text is that one: a second would eject an empty sheet. Blank lines
     /// after it are left out, because they would only move the next job down the page. So are blank lines
     /// at the end of a text without one: after a full page they would begin an empty sheet.
-    private static func appendTextAndFormFeed(_ text: String, to out: inout Data) {
+    static func appendTextAndFormFeed(_ text: String, to out: inout Data) {
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")

@@ -229,16 +229,19 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
     /// An ID that is the same for every run with the same source and destination.
     ///
     /// One-shot runs and jobs without a configured ID use it, so a later run recognizes the
-    /// snapshots of an earlier one.
+    /// snapshots of an earlier one. Users may see different files, so each has its own.
+    ///
+    /// - Parameter username: Empty for guests.
     public static func stableID(
         transport: AFPBackupTransportConfig,
+        username: String,
         volumeName: String,
         remoteSubpath: String,
         destinationPath: String
     ) -> String {
         let source = [
             transport.transportType.lowercased(), transport.host.lowercased(), String(transport.port),
-            transport.interface ?? "", volumeName, remoteSubpath, destinationPath,
+            transport.interface ?? "", username, volumeName, remoteSubpath, destinationPath,
         ].joined(separator: "\u{0}")
         #if os(WASI)
         // No crypto library there. The ID only has to be the same each time.
@@ -738,6 +741,54 @@ public enum AFPBackupHealthEvaluator {
             lastError: lastError,
             snapshotCount: sorted.count,
             activeProgress: activeProgress
+        )
+    }
+
+    /// Whether the backups in a folder are up to date, when no job is known: judged by the source that was backed up
+    /// last.
+    ///
+    /// - Parameters:
+    ///   - snapshots: All snapshots in the folder.
+    ///   - host: Together with `port`, `volume` and `folder`: only backups of this server, port, volume and folder
+    ///     count. `nil` for any.
+    public static func evaluateFolder(
+        name: String,
+        destinationPath: String,
+        snapshots: [AFPBackupSnapshotManifest],
+        host: String? = nil,
+        port: UInt16? = nil,
+        volume: String? = nil,
+        folder: String? = nil,
+        interval: AFPBackupScheduleInterval,
+        overdueAfterSeconds: Double?,
+        now: Date = Date()
+    ) -> AFPBackupJobStatus {
+        let folder = folder.map(AFPBackupEngine.normalizeRemoteSubpath)
+        let wanted = snapshots.filter { snapshot in
+            if let host, snapshot.source?.host != host.lowercased() { return false }
+            if let port, snapshot.source?.port != port { return false }
+            if let volume, snapshot.volumeName != volume { return false }
+            if let folder, AFPBackupEngine.normalizeRemoteSubpath(snapshot.remoteSubpath) != folder { return false }
+            return true
+        }
+        let newest = wanted.filter(\.status.countsAsSuccess).max { $0.completedAt < $1.completedAt }
+            ?? wanted.max { $0.completedAt < $1.completedAt }
+        let job = AFPBackupJobConfig(
+            name: name,
+            transport: AFPBackupTransportConfig(
+                transportType: newest?.source?.transport ?? "tcp", host: newest?.source?.host ?? host ?? "",
+                port: newest?.source?.port ?? port ?? 548
+            ),
+            volumeName: newest?.source?.volume ?? volume ?? "",
+            remoteSubpath: newest?.source?.folder ?? folder ?? "/",
+            destinationPath: destinationPath,
+            interval: interval,
+            overdueAfterSeconds: overdueAfterSeconds,
+            createdAt: now
+        )
+        return evaluate(
+            job: job, snapshots: wanted.filter { $0.source == newest?.source }, isRunning: false, activeProgress: nil,
+            lastError: nil, now: now
         )
     }
 

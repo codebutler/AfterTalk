@@ -263,6 +263,7 @@ aft talk ping --interface vmenet0 65280.226.254
 aft talk info --interface en0 "Quadra 800"
 aft talk info --interface en0 "Quadra 800" --deep --user alex --password-stdin
 aft talk info --tcp 192.168.1.50 --json
+aft talk info Mac9                       # a plain name means AppleTalk, a name with a dot or port TCP/IP
 ```
 Flags: `--zone <zone>`, `--tcp`, `--port <port>` (default `548`), `--ping-count <n>` (default `3`, `0` to skip), `--timeout <sec>` (default `2.5`), `--deep`, `-u, --user <name>`, `--password-stdin`, and `--json`.
 
@@ -728,6 +729,8 @@ aft ppc eval --host eppc://192.168.1.50:3031 --user eric --password-stdin --pret
   'tell application "Finder" to return {version:version, startup:name of startup disk}'
 
 # Syntax-check or run an .applescript file (or '-' for stdin; supports --pretty / --no-pretty)
+# --user and --password-stdin are for the Mac in --host; other Macs that a script names get a guest
+# connection. Without --host they are for every Mac that the script names.
 aft ppc eval --check-only 'tell application "Finder" to empty trash'
 aft ppc run --interface vmenet0 --host "Power Mac G4" --user eric --password-stdin --pretty script.applescript
 ```
@@ -867,6 +870,7 @@ Real-hardware AFP & AppleTalk quirk guards built into `aft afp serve` and `aft r
 - **Legacy free-space caps (`--legacy-volume-cap <none|2gb|4gb>`):** Caps both 32-bit and 64-bit `FPGetVolParms` / `FPOpenVol` space fields to 2 GiB − 1 (System 7) or 4 GiB − 4 KiB (System 7.5–Mac OS 9 / AppleShare 3.7.4), alongside automatic AppleShare 3.7.4 ASP single-packet `<= 578B` `FPGetSrvrInfo` framing and `volumeIconOffset >= 0x2A` `ICN#` safety.
 - **Per-transport UAM policies (`--uam-policy <uniform|all|strict-tcp|modern-tcp>`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest / Cleartext / 2-Way Randnum on LocalTalk and EtherTalk while enforcing `DHX2` on TCP/IP. The default, `uniform`, offers every method on AppleTalk and every method except Cleartext on TCP/IP; `all` or `--tcp-uams` offers Cleartext there too.
 - **Guest access:** Guests may open shares but not change them. `--guest-write` lets them write; `--no-guest` turns guests away.
+- **Names that start with a period:** Hidden host files (`.git`, `.env`) are not shared. A file that a Mac calls `.Notes` is saved on the host as `:2eNotes` (Finder shows `/2eNotes`) and keeps its name for Macs.
 - **Resource forks on Linux:** Kept with FinderInfo (Type, Creator, icon position) in AppleDouble `._name` files beside each file. Bare `._name` resource forks written by earlier versions are read as they are and converted when next opened for writing.
 - **What survives a restart:** File and folder IDs (so aliases on client Macs keep working), locked and other AFP attributes, backup dates, creation dates (on Linux, which cannot store them itself), ProDOS info, Finder comments and the Desktop database are saved per shared folder in `~/Library/Application Support/AfterTalk/Shared Folders` on macOS and `$XDG_DATA_HOME/aftertalk/shared-folders` (default `~/.local/share/aftertalk/shared-folders`) on Linux, readable only by you. The desktop app, `aft afp serve`, `aft p2p` and the daemon share it. Changes are written within a few seconds, for very large folders within half a minute; after a crash an ID is never given to another file. They are kept in memory only, with a warning in the log, when another process already serves the same folder. When that directory lies inside the shared folder (for example when you share your whole home folder), Macs do not see it and cannot rename or move the folders around it. An item replaced by another program while the server was stopped gets a new ID and keeps its comment.
 - **Long filename & script safety (`--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`):** Deterministically CNID-mangles host filenames on AFP 2.x that are longer than 31 bytes or have characters the Mac encoding lacks, and preserves the full >31-char host filename across Finder `FPMoveAndRename` drag-moves; supports Shift-JIS trail-byte-safe folding/truncation and optional automatic Type/Creator restoration without overwriting existing FinderInfo.
@@ -946,6 +950,7 @@ aft mac encode SimpleText --output SimpleText.zip --format maczip
 # Decode MacBinary / BinHex or extract a StuffIt / Mac .zip archive preserving forks & FinderInfo
 aft mac decode ClassicApp.sit --output-dir ./extracted
 aft mac decode ClassicApp.zip --output-dir ./extracted
+aft mac decode Games.dsk --output-dir ./extracted
 # Peel all nested layers recursively (e.g., .img inside .sit inside .bin inside .hqx)
 aft mac decode ClassicApp.img.sit.bin.hqx --recursive --max-depth 4 --output-dir ./extracted
 
@@ -1354,7 +1359,7 @@ Policy is re-evaluated fresh on launch and before every 24-hour heartbeat tick. 
 Release builds ship with AfterTalk's public Sentry ingest DSN (`codebutler/aftertalk`, overridable via `AfterTalkSentryDSN` in `Info.plist` or `AFTERTALK_SENTRY_DSN`) to capture fatal crashes and stack traces across macOS (`AfterTalk.app`, `AfterTalkFS.appex`, `AfterTalkHelper`, and `aft`) and Linux (`AfterTalk` desktop app and `aft` CLI):
 
 - **macOS:** Uses `sentry-cocoa` (`Sentry-WithoutUIKitOrAppKit`, Mac App Store & App Sandbox compatible, with view hierarchy, screenshot, session replay, swizzling, breadcrumb, and network tracing disabled).
-- **Linux:** Installs an async-signal-safe POSIX fatal signal handler (`SIGSEGV`, `SIGABRT`, `SIGILL`, `SIGBUS`, `SIGFPE`) that writes a crash record under `$XDG_CACHE_HOME/aftertalk/crashes/` (or `~/.cache/aftertalk/crashes/`), preserves default exit/core behavior, and uploads it as a standard Sentry Envelope on the next launch off the main thread.
+- **Linux:** Installs an async-signal-safe POSIX fatal signal handler (`SIGSEGV`, `SIGABRT`, `SIGILL`, `SIGTRAP`, `SIGBUS`, `SIGFPE`) that writes a crash record under `$XDG_CACHE_HOME/aftertalk/crashes/` (or `~/.cache/aftertalk/crashes/`), preserves default exit/core behavior, and uploads it as a standard Sentry Envelope on the next launch off the main thread.
 - **What is collected:** OS version, app version/build, CPU architecture, crash signal/exception type, and anonymized stack trace frames (library, symbol, offset, filename without user path).
 - **What is stripped / never collected (`sendDefaultPii = false`):** All reports pass through the shared `CrashReportSanitizer` before leaving the machine, removing user home directory prefixes (`/Users/<name>/` and `/home/<name>/` → `~/`), IPv4/IPv6 addresses, AppleTalk `net.node.socket` addresses and NBP `Object:Type@Zone` names, AFP/AFT/EPPC/PAP URLs and credentials, Tailscale (`*.ts.net`) and mDNS (`*.local`) hostnames, peer IDs, device hostnames, environment variables, local stack variables, breadcrumbs, and command-line arguments.
 - **No-op by default & opt-out controls:** Crash reporting is a complete no-op (zero network calls) when no DSN is configured (`AfterTalkSentryDSN` Info.plist key or `AFTERTALK_SENTRY_DSN` environment variable), in `DEBUG` builds, in CI or screenshot capture runs (`CI`, `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_SCREENSHOT_MODE`), when unchecked in **Settings → Application → General** (**Send anonymous crash reports**), or when `DO_NOT_TRACK=1`, `AFTERTALK_NO_TELEMETRY=1`, or `AFTERTALK_NO_CRASH_REPORTS=1` is set.

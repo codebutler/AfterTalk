@@ -142,6 +142,17 @@ final class FileSharingService {
         }
     }
 
+    /// Keeps the password that a user changed from a Mac, where the next start finds it.
+    func saveChangedPassword(_ password: [UInt8], of username: String) throws {
+        guard username == authUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+              let text = MacRomanCodec.decode(Data(password)),
+              !persistsSettings || GUIKeychain.saveServiceSecret(text, for: .appleShare) else {
+            throw AFPVolumeError(.miscErr, "The new password could not be saved.")
+        }
+        authPassword = text
+        storedPassword = text
+    }
+
     func persistConfig() {
         guard persistsSettings else { return }
         persistPassword()
@@ -885,9 +896,13 @@ final class FileSharingService {
         let users = AFPServerConfig.makeUsers(
             username: trimmedUser.isEmpty ? nil : trimmedUser,
             password: authPassword,
-            additional: additionalUsers,
-            canChangePassword: allowChangePassword
-        )
+            additional: additionalUsers
+        ).map { user in
+            var user = user
+            // Only the password of the account in Settings is kept.
+            user.canChangePassword = allowChangePassword && user.username == trimmedUser
+            return user
+        }
         if !allowGuest && users.isEmpty {
             errorMessage = "Disabling guest access requires a username."
             return

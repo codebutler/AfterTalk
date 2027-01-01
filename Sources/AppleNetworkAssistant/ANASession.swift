@@ -617,7 +617,10 @@ public actor ANASession {
 
         screenStreamContinuation?.finish()
         screenStreamContinuation = nil
-        activeShareScreenSession = nil
+        if let share = activeShareScreenSession {
+            activeShareScreenSession = nil
+            Task { await share.handleSessionDisconnected() }
+        }
         fileTransferAckWaiter?.resume(returning: nil)
         fileTransferAckWaiter = nil
         fileTransferAckQueue.removeAll()

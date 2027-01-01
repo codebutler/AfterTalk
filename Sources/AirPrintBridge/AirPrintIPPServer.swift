@@ -29,6 +29,7 @@ import NIOCore
 import NIOHTTP1
 import NIOPosix
 import PAPProtocol
+import Synchronization
 
 // MARK: - Live Printer Status Probe Model
 
@@ -93,8 +94,11 @@ public struct AirPrintSubmittedJob: Sendable {
 }
 
 /// Callback invoked by ``AirPrintIPPServer`` to deliver a submitted IPP job to the target AppleTalk printer.
-/// Returns the forwarded wire byte count and a concise completion detail string.
-public typealias AirPrintJobDeliverer = @Sendable (AirPrintSubmittedJob) async throws -> (forwardedBytes: Int, detail: String)
+/// Returns the forwarded wire byte count, the number of pages of all copies (`nil` if it isn't known), and a concise
+/// completion detail string.
+public typealias AirPrintJobDeliverer = @Sendable (AirPrintSubmittedJob) async throws -> (
+    forwardedBytes: Int, pages: Int?, detail: String
+)
 
 /// Optional callback invoked to query live AppleTalk status for a bridged printer.
 public typealias AirPrintStatusProber = @Sendable (AirPrintBridgedPrinterConfig) async -> AirPrintLivePrinterStatus
@@ -148,7 +152,10 @@ struct IPPTrackedJob: Sendable {
     var createdUpTime: Int32
     var processingUpTime: Int32?
     var completedUpTime: Int32?
-    var impressionsCompleted: Int32
+    /// When the job ended, to sort jobs that ended in the same second.
+    var endedAt: ContinuousClock.Instant?
+    /// Pages printed, `nil` when that isn't known.
+    var impressionsCompleted: Int32?
     var forwardedBytes: Int
     var detail: String
     var createdAt: Date
@@ -162,6 +169,7 @@ struct IPPTrackedJob: Sendable {
         state = newState
         stateReason = newState.defaultReason
         completedUpTime = upTime
+        endedAt = .now
         documentData = Data()
         holdTimeoutTask?.cancel()
         holdTimeoutTask = nil
@@ -237,6 +245,10 @@ public actor AirPrintIPPServer {
     /// Seconds a held job may wait for its next Send-Document (RFC 8011 §5.4.31
     /// `multiple-operation-time-out`).
     private let multipleOperationTimeout: Int32
+    /// Requests that are arriving or being handled.
+    fileprivate nonisolated let uploads = AirPrintUploads()
+    /// A document that takes longer than this no longer keeps its job from timing out.
+    private static let longestUpload = Duration.seconds(3600)
     /// Total document bytes held for unfinished jobs.
     private let maxQueuedDocumentBytes: Int
     /// Timestamp of the most recent printer state transition (for `printer-state-change-date-time`).
@@ -1181,6 +1193,14 @@ public actor AirPrintIPPServer {
             default: return !job.state.isTerminal // "not-completed"
             }
         }.sorted { $0.jobID < $1.jobID }
+        // RFC 8011 §4.2.6.2: completed jobs go from the newest to the oldest by the time of their completion, so that
+        // a limit returns the latest.
+        if which == "completed" {
+            matched.sort { first, second in
+                guard let firstEnd = first.endedAt, let secondEnd = second.endedAt else { return first.jobID > second.jobID }
+                return firstEnd > secondEnd
+            }
+        }
 
         if let limit, matched.count > limit {
             matched = Array(matched.prefix(limit))
@@ -1377,7 +1397,7 @@ public actor AirPrintIPPServer {
             do {
                 let result = try await deliver(submitted)
                 guard !Task.isCancelled else { return }
-                await self.markJobCompleted(jobID: jobID, forwardedBytes: result.forwardedBytes, detail: result.detail)
+                await self.markJobCompleted(jobID: jobID, result: result)
             } catch is CancellationError {
                 // Already transitioned to `.canceled` by Cancel-Job / stop().
             } catch {
@@ -1401,14 +1421,16 @@ public actor AirPrintIPPServer {
         }
     }
 
-    private func markJobCompleted(jobID: Int32, forwardedBytes: Int, detail: String) async {
+    private func markJobCompleted(
+        jobID: Int32, result: (forwardedBytes: Int, pages: Int?, detail: String)
+    ) async {
         guard var job = jobs[jobID], !job.state.isTerminal else { return }
         let printerSlug = job.printerSlug
         job.deliveryTask = nil
         job.finish(.completed, upTime: currentUpTimeSeconds())
-        job.impressionsCompleted = 1
-        job.forwardedBytes = forwardedBytes
-        job.detail = detail
+        job.impressionsCompleted = result.pages.map { Int32(clamping: $0) }
+        job.forwardedBytes = result.forwardedBytes
+        job.detail = result.detail
         jobs[jobID] = job
         if activeJobByPrinter[printerSlug] == jobID {
             activeJobByPrinter.removeValue(forKey: printerSlug)
@@ -1528,7 +1550,13 @@ public actor AirPrintIPPServer {
     /// Abort a job that is still waiting for documents
     /// (`multiple-operation-time-out-action = abort-job`).
     private func abortHeldJob(jobID: Int32) async {
-        guard !Task.isCancelled, jobs[jobID]?.state == .pendingHeld else { return }
+        guard !Task.isCancelled, let job = jobs[jobID], job.state == .pendingHeld else { return }
+        // The time-out limits the wait for the next operation, not the transfer of one that has begun. Which job a
+        // request belongs to is known only once it has arrived, so any request from the job's client counts.
+        if let began = uploads.start(of: job.remoteAddress), ContinuousClock.now - began < Self.longestUpload {
+            restartHoldTimeout(jobID: jobID)
+            return
+        }
         await markJobAborted(jobID: jobID, errorDescription: "Timed out waiting for the document")
     }
 
@@ -1577,7 +1605,9 @@ public actor AirPrintIPPServer {
                 IPPAttribute(name: "job-name", value: .nameWithoutLanguage(job.jobName)),
                 IPPAttribute(name: "job-originating-user-name", value: .nameWithoutLanguage(job.requestingUser)),
                 IPPAttribute(name: "job-k-octets", value: .integer(kOctets)),
-                IPPAttribute(name: "job-impressions-completed", value: .integer(job.impressionsCompleted)),
+                IPPAttribute(
+                    name: "job-impressions-completed", value: job.impressionsCompleted.map { .integer($0) } ?? .unknown
+                ),
                 IPPAttribute(name: "time-at-creation", value: .integer(job.createdUpTime)),
                 // RFC 8011 §4.3.14.6–§4.3.14.7: `time-at-processing` and `time-at-completed`
                 // MUST be present with out-of-band `no-value` (0x13) until the job enters those states.
@@ -1790,6 +1820,36 @@ public actor AirPrintIPPServer {
     }
 }
 
+// MARK: - Requests in Transfer
+
+/// Knows from which clients a request is arriving at the moment.
+private final class AirPrintUploads: Sendable {
+    /// When each client's current requests began.
+    private let starts = Mutex<[String: [UInt64: ContinuousClock.Instant]]>([:])
+    private let nextID = Mutex<UInt64>(0)
+
+    func begin(from address: String) -> UInt64 {
+        let id = nextID.withLock { id in
+            id += 1
+            return id
+        }
+        starts.withLock { $0[address, default: [:]][id] = .now }
+        return id
+    }
+
+    func end(_ id: UInt64, from address: String) {
+        starts.withLock { starts in
+            starts[address]?[id] = nil
+            if starts[address]?.isEmpty == true { starts[address] = nil }
+        }
+    }
+
+    /// When the latest of the client's current requests began, `nil` if there is none.
+    func start(of address: String) -> ContinuousClock.Instant? {
+        starts.withLock { $0[address]?.values.max() }
+    }
+}
+
 // MARK: - SwiftNIO HTTP/1.1 Channel Handler
 
 /// Per-connection SwiftNIO `NIOHTTP1` channel handler collecting HTTP request heads & bodies
@@ -1813,6 +1873,8 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
     private var reservedBytes = 0
     /// Requests handed to the server whose response is not written yet.
     private var requestsInFlight = 0
+    /// The request that is arriving, in the server's `uploads`.
+    private var upload: UInt64?
     private var idleTimer: Scheduled<Void>?
     /// Address of the client, for the connection limit.
     private var peer = ""
@@ -1827,7 +1889,7 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
     }
 
     func channelActive(context: ChannelHandlerContext) {
-        peer = context.remoteAddress?.ipAddress ?? ""
+        peer = context.remoteAddress?.ipAddress ?? "unknown"
         guard budget.openConnection(from: peer) else {
             context.close(promise: nil)
             return
@@ -1841,6 +1903,7 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
         idleTimer?.cancel()
         idleTimer = nil
         releaseBody()
+        endUpload()
         if holdsConnectionSlot {
             holdsConnectionSlot = false
             budget.closeConnection(from: peer)
@@ -1853,6 +1916,12 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
         bodyBuffer.removeAll(keepingCapacity: false)
         budget.release(reservedBytes)
         reservedBytes = 0
+    }
+
+    /// Note that the request which was arriving is over.
+    private func endUpload() {
+        if let upload { server.uploads.end(upload, from: peer) }
+        upload = nil
     }
 
     /// (Re)start the timer that closes a silent connection (RFC 9112 §9.8).
@@ -1876,6 +1945,8 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
         case .head(let head):
             currentHead = head
             releaseBody()
+            endUpload()
+            if head.method == .POST { upload = server.uploads.begin(from: peer) }
             bodyExceededLimit = false
 
             // RFC 9110 §10.1.1 / RFC 8010 §4: iOS AirPrint and macOS CUPS send `Expect: 100-continue`
@@ -1911,11 +1982,12 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
             let httpVersion = head.version
             let hostHeader = head.headers.first(name: "Host")
             let contentType = head.headers.first(name: "Content-Type")
-            let remoteAddr = context.channel.remoteAddress?.ipAddress ?? "unknown"
+            let remoteAddr = peer
             let channel = context.channel
             let srv = self.server
 
             if tooLarge {
+                endUpload()
                 let errResp = IPPMessage.response(
                     version: .v2_0,
                     status: .clientErrorRequestEntityTooLarge,
@@ -1934,6 +2006,9 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
             }
 
             requestsInFlight += 1
+            // The job waits for its document until the request was handled.
+            let upload = self.upload
+            self.upload = nil
             Task {
                 let result = await srv.handleHTTPRequest(
                     method: head.method,
@@ -1943,6 +2018,7 @@ private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecke
                     remoteAddress: remoteAddr,
                     body: body
                 )
+                if let upload { srv.uploads.end(upload, from: remoteAddr) }
                 Self.writeResponse(
                     on: channel,
                     version: httpVersion,

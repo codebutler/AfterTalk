@@ -186,7 +186,7 @@ public struct HFSImageBuilder {
         let name = MacRomanCodec.encodeWithReplacement(volumeName).prefix(27)
         block[36] = UInt8(name.count)
         block.replaceSubrange(37..<(37 + name.count), with: name)
-        block.put32(ClassicMacDate.macTimestamp(from: backupDate), at: 66) // drVolBkUp
+        block.put32(ClassicMacDate.macTimestamp(from: backupDate), at: 64) // drVolBkUp
         block.put32(systemFolderID, at: 92) // drFndrInfo[0]
         // Extents overflow file: size and first extent.
         block.put32(UInt32(2 * Self.blockSize), at: 130)

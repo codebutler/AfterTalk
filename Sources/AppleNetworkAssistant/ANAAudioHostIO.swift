@@ -37,6 +37,25 @@ public enum ANAAudioHostError: Error, Sendable, Equatable, CustomStringConvertib
     }
 }
 
+#if os(Linux)
+/// PipeWire's programs for raw samples on a pipe.
+enum ANAPipeWire {
+    /// The command that runs `pw-record` or `pw-play` with raw samples on its standard output or input.
+    ///
+    /// Up to PipeWire 1.0, `-` always means raw samples. Later versions expect or write an AU file there and have
+    /// `--raw` for samples (`man pw-cat`), which the older ones refuse as unknown. So a shell asks the program for its
+    /// options and then becomes the program, which keeps its process ID.
+    static func command(program: String, sampleRate: String) -> (path: String, args: [String]) {
+        let script = """
+        if "$0" --help </dev/null 2>&1 | grep -q -e --raw; then exec "$0" --raw "$@"; else exec "$0" "$@"; fi
+        """
+        return ("/bin/sh", [
+            "-c", script, program, "--format", "s16", "--rate", sampleRate, "--channels", "1", "-",
+        ])
+    }
+}
+#endif
+
 // MARK: - Host Audio Capture (Microphone -> Mono Float PCM Stream)
 
 /// Captures live mono floating-point audio (`-1.0...1.0`) from the host's default microphone
@@ -212,7 +231,7 @@ public final class ANAAudioCapture: @unchecked Sendable {
     private func startLinuxLocked() throws {
         let rateStr = "\(Int(sampleRateHz.rounded()))"
         let candidates: [(path: String, args: [String])] = [
-            ("/usr/bin/pw-record", ["--format", "s16", "--rate", rateStr, "--channels", "1", "-"]),
+            ("/usr/bin/pw-record", []),
             ("/usr/bin/parec", ["--format=s16le", "--rate=\(rateStr)", "--channels=1"]),
             ("/usr/bin/arecord", ["-q", "-f", "S16_LE", "-r", rateStr, "-c", "1", "-t", "raw", "-"]),
         ]
@@ -221,8 +240,10 @@ public final class ANAAudioCapture: @unchecked Sendable {
         }
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: tool.path)
-        proc.arguments = tool.args
+        let command = tool.path.hasPrefix("/usr/bin/pw-")
+            ? ANAPipeWire.command(program: tool.path, sampleRate: rateStr) : tool
+        proc.executableURL = URL(fileURLWithPath: command.path)
+        proc.arguments = command.args
         let pipe = Pipe()
         proc.standardOutput = pipe
         proc.standardError = FileHandle.nullDevice
@@ -497,7 +518,7 @@ public final class ANAAudioPlayer: @unchecked Sendable {
     private func startLinuxLocked() throws {
         let rateStr = "\(Int(sampleRateHz.rounded()))"
         let candidates: [(path: String, args: [String])] = [
-            ("/usr/bin/pw-play", ["--format", "s16", "--rate", rateStr, "--channels", "1", "-"]),
+            ("/usr/bin/pw-play", []),
             ("/usr/bin/paplay", ["--raw", "--format=s16le", "--rate=\(rateStr)", "--channels=1"]),
             ("/usr/bin/aplay", ["-q", "-f", "S16_LE", "-r", rateStr, "-c", "1", "-t", "raw", "-"]),
         ]
@@ -510,8 +531,10 @@ public final class ANAAudioPlayer: @unchecked Sendable {
         _ = signal(SIGPIPE, SIG_IGN)
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: tool.path)
-        proc.arguments = tool.args
+        let command = tool.path.hasPrefix("/usr/bin/pw-")
+            ? ANAPipeWire.command(program: tool.path, sampleRate: rateStr) : tool
+        proc.executableURL = URL(fileURLWithPath: command.path)
+        proc.arguments = command.args
         let pipe = Pipe()
         proc.standardInput = pipe
         proc.standardOutput = FileHandle.nullDevice
