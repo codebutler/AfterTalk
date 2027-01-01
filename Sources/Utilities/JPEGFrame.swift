@@ -1,4 +1,8 @@
+#if os(WASI)
+public import FoundationEssentials
+#else
 public import Foundation
+#endif
 
 /// Reads the size of a JPEG image from its frame header, without decoding it (ITU-T T.81, Annex B).
 public enum JPEGFrame {
