@@ -198,7 +198,7 @@ jobs:
           swift build --build-tests --disable-index-store
 
       - name: Save this build for later runs
-        if: github.ref == 'refs/heads/main'
+        if: true  # TRIAL
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -311,7 +311,7 @@ jobs:
           test -x DerivedData/Build/Products/Debug/AfterTalk.app/Contents/MacOS/AfterTalkHelper
 
       - name: Save this build for later runs
-        if: github.ref == 'refs/heads/main'
+        if: true  # TRIAL
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -362,7 +362,7 @@ jobs:
           swift build --build-tests --disable-index-store
 
       - name: Save this build for later runs
-        if: github.ref == 'refs/heads/main'
+        if: true  # TRIAL
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -470,7 +470,7 @@ jobs:
           python3 .github/scripts/annotate-swift-test.py --title "SwiftImGuiTests (Linux)" -- swift test --disable-index-store --filter "SwiftImGuiTests|AfterTalkGUITests"
 
       - name: Save this build for later runs
-        if: github.ref == 'refs/heads/main'
+        if: true  # TRIAL
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -562,7 +562,7 @@ jobs:
         run: python3 .github/scripts/annotate-swift-test.py --title "WebAssembly Embed (build + proofs)" -- scripts/build-wasm.sh
 
       - name: Save this build for later runs
-        if: github.ref == 'refs/heads/main'
+        if: true  # TRIAL
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-wasm
