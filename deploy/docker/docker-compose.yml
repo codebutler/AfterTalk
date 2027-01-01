@@ -15,7 +15,10 @@ services:
       AFTERTALK_DAEMON_CONFIG: /etc/aftertalk/daemon.json
     volumes:
       - aftertalk_config:/etc/aftertalk
+      # Trusted peers, the identity for peers, and the file IDs of shared folders.
+      - aftertalk_state:/var/lib/aftertalk
       - ./shares:/srv/shares
 
 volumes:
   aftertalk_config:
+  aftertalk_state:

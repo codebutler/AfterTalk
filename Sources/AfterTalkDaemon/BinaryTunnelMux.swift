@@ -286,7 +286,9 @@ public actor BinaryTunnelChannel {
     private let onClosed: @Sendable (UInt32) async -> Void
 
     private var sendWindowRemaining: Int
-    private var creditWaiters: [CheckedContinuation<Void, any Error>] = []
+    /// The ``send(_:)`` that waits for credit. There is only one, because sends take turns (``inTurn(_:)``).
+    private var creditWaiter: (id: UInt64, cont: CheckedContinuation<Void, any Error>)?
+    private var nextCreditWaiterID: UInt64 = 0
     private var closed = false
     private var remoteEOF = false
     private var remoteError: String?
@@ -399,14 +401,12 @@ public actor BinaryTunnelChannel {
             }
             // Wait cooperatively if the peer's receive credit window is exhausted.
             while sendWindowRemaining <= 0 && !closed {
-                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
-                    if closed {
-                        cont.resume(throwing: DaemonError.operationFailed(remoteError ?? "Channel closed waiting for credit."))
-                    } else if sendWindowRemaining > 0 {
-                        cont.resume()
-                    } else {
-                        creditWaiters.append(cont)
-                    }
+                do {
+                    try await waitForCredit()
+                } catch let cancelled as CancellationError {
+                    // Half a message is out, so nothing that follows would make sense to the peer.
+                    if offset > data.startIndex { await sendError("A message was cancelled halfway.") }
+                    throw cancelled
                 }
             }
             guard !closed else {
@@ -420,6 +420,34 @@ public actor BinaryTunnelChannel {
             try await sendFrame(BinaryTunnelFrame(channelID: channelID, opcode: .data, payload: slice).encode())
             offset = nextOffset
         }
+    }
+
+    /// Waits until the peer grants credit.
+    ///
+    /// - Throws: An error if the channel closes, `CancellationError` if the task is cancelled. A peer that
+    ///   no longer reads grants nothing, so a cancelled sender would otherwise never end.
+    private func waitForCredit() async throws {
+        nextCreditWaiterID += 1
+        let id = nextCreditWaiterID
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                } else if closed || sendWindowRemaining > 0 {
+                    cont.resume()
+                } else {
+                    creditWaiter = (id, cont)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelCreditWait(id) }
+        }
+    }
+
+    private func cancelCreditWait(_ id: UInt64) {
+        guard creditWaiter?.id == id else { return }
+        creditWaiter?.cont.resume(throwing: CancellationError())
+        creditWaiter = nil
     }
 
     /// Sends an explicit `.eof` half-close marker indicating no more outgoing data, after all data sent before.
@@ -473,9 +501,8 @@ public actor BinaryTunnelChannel {
     func grantSendCredits(_ bytes: UInt32) {
         // Capped so that repeated grants from a faulty peer cannot overflow the counter.
         sendWindowRemaining = min(sendWindowRemaining + Int(bytes), Int(Int32.max))
-        let waiters = creditWaiters
-        creditWaiters.removeAll()
-        for w in waiters { w.resume() }
+        creditWaiter?.cont.resume()
+        creditWaiter = nil
     }
 
     func handleRemoteEOF() async {
@@ -492,10 +519,8 @@ public actor BinaryTunnelChannel {
         guard !closed else { return }
         closed = true
         if let error { remoteError = error }
-        let waiters = creditWaiters
-        creditWaiters.removeAll()
-        let err = DaemonError.operationFailed(error ?? "Binary tunnel channel \(channelID) closed.")
-        for w in waiters { w.resume(throwing: err) }
+        creditWaiter?.cont.resume(throwing: DaemonError.operationFailed(error ?? "Binary tunnel channel \(channelID) closed."))
+        creditWaiter = nil
         await inbox.finish()
         await onClosed(channelID)
     }

@@ -508,6 +508,7 @@ final class WebSocketAdminFrameTransport: AdminFrameTransport, @unchecked Sendab
     private let maskOutboundFrames: Bool
     private let budget: AdminInboundBudget?
     private let ownedGroup: MultiThreadedEventLoopGroup?
+    private let closing = OneTimeTask()
 
     init(
         channel: any Channel,
@@ -542,9 +543,11 @@ final class WebSocketAdminFrameTransport: AdminFrameTransport, @unchecked Sendab
     func sessionAuthenticated() { budget?.sessionAuthenticated() }
 
     func close() async {
-        try? await channel.close().get()
-        if let ownedGroup {
-            try? await ownedGroup.shutdownGracefully()
+        await closing.run { [channel, ownedGroup] in
+            try? await channel.close().get()
+            if let ownedGroup {
+                try? await ownedGroup.shutdownGracefully()
+            }
         }
     }
 }
