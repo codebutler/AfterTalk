@@ -321,7 +321,12 @@ struct P2PLobbyTests {
         try await LobbyMail(cleo).send("Hi Anna", to: person, at: annaKeys.author, named: "Anna", as: person)
         #expect(await eventually { await anna.sealed.count == 1 })
         let first = LobbyMail(anna, storage: storage)
-        for sealed in await anna.sealed { await first.receive(sealed) }
+        // The settings can have the same message read again while it arrives.
+        let sealed = try #require(await anna.sealed.first)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<50 { group.addTask { await first.receive(sealed) } }
+        }
+        #expect(await first.messages.count == 1)
         await anna.stop()
         await cleo.stop()
 
@@ -335,6 +340,25 @@ struct P2PLobbyTests {
         try await second.send("Hi Cleo", to: person, at: cleoKeys.author, named: "Cleo", as: person)
         #expect(await second.messages.map(\.text) == ["Hi Anna", "Hi Cleo"])
         await later.stop()
+    }
+
+    @Test("A conversation that is over for a week counts no more, also without a new message")
+    func expiredCorrespondent() async throws {
+        func message(daysAgo: Double, _ node: UInt8) -> LobbyMessageToOne {
+            let time = Int64((Date().timeIntervalSince1970 - daysAgo * 86_400) * 1_000)
+            return LobbyMessageToOne(
+                id: LobbyStamp(time: time, run: LobbyRun(author: Data([node]), number: 1), number: 1),
+                correspondent: LobbyAddress(node: Data([node])), name: "Ada", node: "Studio", guest: nil, isOwn: false,
+                text: "Hi", isAction: false
+            )
+        }
+        let file = try JSONEncoder().encode(LobbyMail.Saved(messages: [message(daysAgo: 7 - 1 / 86_400, 1), message(daysAgo: 1, 2)]))
+        let mail = LobbyMail(
+            LobbyService(keys: try NodeIdentity().lobbyKeys, nodeName: "Anna"),
+            storage: LobbyStorage(load: { file }, replace: { _ = try $0(file) })
+        )
+        await mail.load()
+        #expect(await eventually { await mail.correspondents.map(\.id) == [Data([2])] })
     }
 
     @Test("Two blocked computers with one name are told apart by their IDs")

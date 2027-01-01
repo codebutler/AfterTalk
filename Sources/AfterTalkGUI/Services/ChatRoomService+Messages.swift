@@ -99,7 +99,10 @@ extension ChatRoomService {
     /// Who the user has a conversation with, by computer. Many strangers can't make the list too long.
     var knownCorrespondents: [ChatCorrespondent] {
         var latest: [LobbyAddress: (index: Int, person: ChatCorrespondent, isWanted: Bool)] = [:]
-        for (index, message) in messages.enumerated() where message.guest == nil && !isBlocked(message.correspondent.node) {
+        let now = Date()
+        for (index, message) in messages.enumerated()
+            where message.guest == nil && !isBlocked(message.correspondent.node)
+            && now.timeIntervalSince(message.date) <= LobbyMail.retention {
             let address = message.correspondent
             let isWanted = message.isOwn || latest[address]?.isWanted ?? isPeer(address.node)
             latest[address] = (index, ChatCorrespondent(message), isWanted)

@@ -110,7 +110,7 @@ public actor LobbyMail {
 
         /// Messages stay as long as the lines of the Lobby.
         mutating func trim(now: Date) {
-            messages.removeAll { now.timeIntervalSince($0.date) > 7 * 86_400 }
+            messages.removeAll { now.timeIntervalSince($0.date) > LobbyMail.retention }
             messages.sort { $0.id < $1.id }
             messages.removeFirst(max(0, messages.count - 2_000))
             // A key has a few kilobytes, and strangers can write from any number of nodes.
@@ -120,7 +120,7 @@ public actor LobbyMail {
                 strangers += 1
             }
             keys = keys.filter { needed.contains($0.key) }
-            hidden = hidden.filter { now.timeIntervalSince1970 - Double($0.time) / 1_000 <= 7 * 86_400 }
+            hidden = hidden.filter { now.timeIntervalSince1970 - Double($0.time) / 1_000 <= LobbyMail.retention }
             // More than the Lobby keeps, so what is left out here is gone there too.
             if hidden.count > 5_000 { hidden = Set(hidden.sorted().suffix(4_000)) }
         }
@@ -168,12 +168,18 @@ public actor LobbyMail {
 
     // MARK: - Messages
 
+    /// How long messages are kept.
+    public static let retention: TimeInterval = 7 * 86_400
+
     /// By time.
-    public var messages: [LobbyMessageToOne] { saved.messages }
+    public var messages: [LobbyMessageToOne] {
+        let now = Date()
+        return saved.messages.filter { now.timeIntervalSince($0.date) <= Self.retention }
+    }
 
     /// Who uses AfterTalk at the nodes with which the user has a conversation, as of its last message.
     public var correspondents: [LobbyNode] {
-        let latest = Dictionary(saved.messages.filter { $0.guest == nil && $0.correspondent.guest == nil }.map { ($0.correspondent.node, $0) }) { $1 }
+        let latest = Dictionary(messages.filter { $0.guest == nil && $0.correspondent.guest == nil }.map { ($0.correspondent.node, $0) }) { $1 }
         return latest.values.map {
             LobbyNode(id: $0.correspondent.node, name: $0.node, isSelf: false, people: [LobbyPerson(name: $0.name)])
         }.sorted { $0.id.lexicographicallyPrecedes($1.id) }
@@ -221,14 +227,13 @@ public actor LobbyMail {
     private func add(_ message: LobbyMessageToOne) async {
         // Can be there already, when another call took the same one meanwhile.
         let node = message.correspondent.node, keys = await lobby.publicKeys(of: node)
+        // No `await` from here until it is in the list.
         guard !saved.messages.contains(where: { $0.id == message.id }) else { return }
-        if let keys {
-            saved.keys[node] = keys
-            await lobby.remember(keys: [keys])
-        }
+        if let keys { saved.keys[node] = keys }
         saved.messages.append(message)
         saved.trim(now: Date())
         tell(.message(message))
+        if let keys { await lobby.remember(keys: [keys]) }
         await save()
     }
 
