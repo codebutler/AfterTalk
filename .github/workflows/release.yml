@@ -613,9 +613,39 @@ jobs:
           path: dist/wasm/AfterTalkEmbed-*.wasm
           if-no-files-found: error
 
+  classic-mac:
+    name: Programs for classic Macs
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Build and pack AfterTalk Chat
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          # The same compiler as in .github/workflows/classic-mac.yml
+          docker run --rm -v "$PWD/classic:/src" -w /src \
+            ghcr.io/autc04/retro68@sha256:a7e05b23e227259da6f7eed99d54b39b4595fffe26a29ba91916350ca6d2dba3 bash -c '
+              cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/m68k-apple-macos/cmake/retro68.toolchain.cmake &&
+              cmake --build build'
+          mkdir -p dist/classic
+          zip -j "dist/classic/AfterTalkChat-${VERSION}.zip" LICENSE classic/NOTICES.txt \
+            classic/build/AfterTalkChat.bin classic/build/AfterTalkChat.dsk classic/build/AfterTalkChatStrip.bin
+
+      - name: Upload the programs for classic Macs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-classic-mac
+          path: dist/classic/AfterTalkChat-*.zip
+          if-no-files-found: error
+
   github-release:
     name: Publish GitHub Release
-    needs: [prepare, macos-dmg, linux-packages, wasm-embed]
+    needs: [prepare, macos-dmg, linux-packages, wasm-embed, classic-mac]
     if: ${{ needs.prepare.outputs.dry_run != 'true' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -636,7 +666,7 @@ jobs:
           set -euo pipefail
           cd release-assets
           shopt -s nullglob
-          files=(AfterTalk-*.dmg AfterTalk-*.tar.gz aftertalk_*.deb aftertalk-cli_*.deb AfterTalk-*.AppImage AfterTalk-*.AppImage.zsync AfterTalkEmbed-*.wasm)
+          files=(AfterTalk-*.dmg AfterTalk-*.tar.gz aftertalk_*.deb aftertalk-cli_*.deb AfterTalk-*.AppImage AfterTalk-*.AppImage.zsync AfterTalkEmbed-*.wasm AfterTalkChat-*.zip)
           if [ "${#files[@]}" -eq 0 ]; then
             echo "::error::No release assets found to publish."
             exit 1
@@ -695,6 +725,7 @@ jobs:
             release-assets/AfterTalk-*.AppImage
             release-assets/AfterTalk-*.AppImage.zsync
             release-assets/AfterTalkEmbed-*.wasm
+            release-assets/AfterTalkChat-*.zip
             release-assets/SHA256SUMS.txt
             release-assets/latest.json
             release-assets/appcast.xml

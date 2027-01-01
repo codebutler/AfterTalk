@@ -4,6 +4,7 @@
 [Test Matrix](test-matrix/) ·
 [Reverse Engineering Index](reverse-engineering/INDEX.md) ·
 [VM Lab Setup](testing/VM_LAB_SETUP.md) ·
+[Classic Mac apps](testing/CLASSIC_MAC_APPS.md) ·
 [Agent Rules](../AGENTS.md)
 
 Complete technical, CLI, packaging, protocol, and repository reference for connecting modern systems to vintage Macs running Classic Mac OS (System 7, 8, or 9) via AFP, AppleTalk, PAP, ANA/ARD, PPC Toolbox, MacIP, ARAP, NetBoot, TimeLord/SNTP, and Retro Proxy.
@@ -62,7 +63,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **ARAP & PPP Dial-In / Serial Server (`Sources/ARAPServer`, `aft talk arap` / `aft talk dialin`)** - Unified AppleTalk Remote Access Protocol (ARAP 1.0/2.0 over Apple `OTLib$AR2` `SOH ESC STX` + CRC-16-IBM & DES mutual auth) and Point-to-Point Protocol (PPP RFC 1662 async HDLC framing with 16-bit CCITT FCS, RFC 1661 LCP, RFC 1334 PAP, RFC 1994 CHAP-MD5, RFC 1332/1877 IPCP IPv4/DNS assignment wired directly into `MacIPGateway`'s `UserspaceNATEngine`) with automatic protocol detection (`Auto`, `ARAP`, or `PPP`), regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP)
 - **MacIP Gateway (`Sources/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
 - **Retro HTTP Proxy & TLS Bridge (`Sources/RetroProxy`, `aft proxy`)** - HTTP/1.0–1.1 proxy with `passthrough`, `retro` (HTML/CSS rewriting and WebP/AVIF/PNG to JPEG/GIF image transcoding), and `wayback` modes for Internet Explorer 4/5 & Netscape, plus a plaintext-to-TLS/STARTTLS bridge (`irc`, `imaps`, `pop3s`, `smtps`, `smtp-starttls`, `nntps`)
-- **Chat Rooms (`Sources/AfterTalkChat`, `aft chat`)** - A chat room on this computer that Macs with System 7 to Mac OS 9 join with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat) over AppleTalk (`ATP`, NBP `GlobalTalk Chat ATP 2`), and a client for such rooms
+- **Chat Rooms (`Sources/AfterTalkChat`, `aft chat`)** - A chat room on this computer that Macs with System 6 to Mac OS 9 join over AppleTalk, with our own [AfterTalk Chat](../classic/README.md) (`ATP`, NBP `AfterTalk Room`) or with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat) (`ATP`, NBP `GlobalTalk Chat ATP 2`), and a client for such rooms
 - **Network Time Server (`Sources/TimeServer`, `aft time`)** - AppleTalk **TimeLord** (`ATP` socket `204`, NBP `TimeLord`) for System 6–8.1 / Apple IIgs and local RFC 4330 **SNTP/NTP** responder (`UDP 123`) for Mac OS 8.5–9
 - **Classic Mac & Apple II NetBoot Server (`Sources/NetBootServer`, `aft netboot`)** - Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) with a read-only RFC 1350 + RFC 2347/2348/2349 TFTP server (`Mac OS ROM`), safe ProxyDHCP Apple BSDP responder (`AAPLBSDPC`, `yiaddr = 0.0.0.0` so your LAN DHCP server is never disrupted), optional strictly-filtered NetBoot 1.0 BOOTP (`macnc`, off by default), and integrated `AFPServer` over TCP/DSI serving shared read-only system `.img` and per-client writable shadow `.img` files — plus **Apple IIgs (ROM 01/03) & Apple IIe Workstation Card diskless `a2boot`** over AppleTalk NBP/ATP + paired AFP 1.1/2.0 (`ProDOS Info` + `HasConfigInfo`, verified live on Apple IIgs ROM 03 in headless GSport over LToUDP)
 - **Live AppleTalk Packet Inspector (`aft talk sniff`, `AppleTalk Tools → Packet Monitor`)** - Real-time protocol dissector (AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, ADSP) with filtering and side-by-side hex/ASCII dump across EtherTalk, LToUDP, TashTalk, and AURP
@@ -113,6 +114,7 @@ Tagged releases (`v*`) publish prebuilt, checksummed artifacts on the [GitHub Re
 | **Desktop Debian / Ubuntu / Raspberry Pi OS** (`amd64`, `arm64`) | `aftertalk_<version>_<amd64\|arm64>.deb` | Installs `aft`, the AfterTalk desktop app (OpenGL 3.3 Core + automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), resources, desktop entry, icons, statically linked Swift runtime (glibc 2.36+ floor), `fuse3` & SDL3 dependencies, and rootless EtherTalk for members of the `aftertalk` group. |
 | **Linux Tarball / Arch** (`x86_64`, `aarch64`) | `AfterTalk-<version>-linux-<arch>.tar.gz` | Prebuilt statically linked Swift runtime binaries, resources, desktop entry, and hicolor icons; consumed directly by `packaging/arch/PKGBUILD-bin` (`aftertalk-bin`). |
 | **WebAssembly** | `AfterTalkEmbed-<version>.wasm` | Optimized (`wasm-opt -Oz`) WASI station reactor module verified against all station proofs. |
+| **Classic Macs** | `AfterTalkChat-<version>.zip` | AfterTalk Chat for System 6 to Mac OS 9, as MacBinary and as a floppy disk image, and its Control Strip module. |
 | **Checksums** | `SHA256SUMS.txt` | Verify with `sha256sum -c SHA256SUMS.txt --ignore-missing` (or `shasum -a 256 -c`). |
 
 **Local packaging & release signing secrets:**
@@ -615,7 +617,7 @@ In AfterTalk, configure TimeLord and SNTP in **Settings → Time Server**.
 
 ### Chat Rooms (`aft chat`)
 
-Open a chat room that Macs with System 7 to Mac OS 9 join with the free program [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases) 1.2 by Karl Baron. Without `--interface` or `--transport`, the room is open on every Ethernet network and on LocalTalk over UDP, also on those you connect later, and people on all of them talk in the same room. It appears in the **Join** dialog, in the zone of each network. You can take part from the command line too, also in rooms that a Mac hosts:
+Open a chat room that Macs with System 7 to Mac OS 9 join with the free program [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases) 1.2 by Karl Baron, or Macs with System 6 to Mac OS 9 with our own [AfterTalk Chat](../classic/README.md). Both programs can be in the same room. Without `--interface` or `--transport`, the room is open on every Ethernet network and on LocalTalk over UDP, also on those you connect later, and people on all of them talk in the same room. It appears in the programs' lists of rooms, in the zone of each network. You can take part from the command line too, also in rooms that a Mac hosts:
 
 ```bash
 # Open a room, and write in it as Ada (one message per line, /me waves for an action)
@@ -632,7 +634,7 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 
 - A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
-- Everyone who can reach your AppleTalk network can join and read along: GlobalTalk Chat has no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
+- Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
 - In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**.
 - As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and, for one network only, `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
 

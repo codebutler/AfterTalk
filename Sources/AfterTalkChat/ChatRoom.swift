@@ -22,7 +22,8 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
         case presence(ChatPresence)
     }
 
-    /// Starts at 1 and goes up by one from line to line.
+    /// Starts at 1 and goes up from line to line. A number is left out for each message to one person
+    /// (``ChatRoom/whisper(_:in:now:date:)``).
     public let id: UInt32
     public let date: Date
     public let event: Event
@@ -165,9 +166,13 @@ public struct ChatRoom: Sendable {
 
     /// The lines after the one with this number.
     public func lines(after id: UInt32) -> ArraySlice<ChatLine> {
-        guard let first = lines.first?.id, id >= first else { return lines[...] }
-        return lines.dropFirst(Int(id - first) + 1)
+        var start = lines.endIndex
+        while start > lines.startIndex, lines[start - 1].id > id { start -= 1 }
+        return lines[start...]
     }
+
+    /// The number of the newest line or message to one person, or 0.
+    var lastNumber: UInt32 { nextLine - 1 }
 
     /// The session, if `node` may use it.
     public func session(_ id: UInt32, from node: ChatNode?) -> ChatSession? {
@@ -285,6 +290,20 @@ public struct ChatRoom: Sendable {
         guard !clean.isEmpty else { throw .emptyMessage }
         guard clean.unicodeScalars.count <= GlobalTalkChat.maxTextLength else { throw .messageTooLong }
         return clean
+    }
+
+    /// Checks a message to one person like ``post(_:isAction:in:now:date:)``, and gives it the next number.
+    /// It is no line of the room, so that nobody else ever gets to see it.
+    mutating func whisper(
+        _ text: String, in session: UInt32, now: ContinuousClock.Instant, date: Date
+    ) throws(Problem) -> (number: UInt32, text: String) {
+        guard let session = sessionsByID[session] else { throw .session }
+        let line: String
+        do { line = try Self.message(text) } catch { throw .text(error) }
+        try spend(session.node, now: now)
+        usersByID[session.user]?.lastActive = date
+        defer { nextLine += 1 }
+        return (nextLine, line)
     }
 
     // MARK: - Private
