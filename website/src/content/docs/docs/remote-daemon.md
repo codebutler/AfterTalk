@@ -15,7 +15,7 @@ AfterTalk’s remote control plane rides directly over the same encrypted, NAT-t
 - **Two binary wire planes (zero base64 overhead):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed RPCs (`DaemonRequest` / `DaemonResponse` / `DaemonEvent`) for status, service start/stop/reload, remote folder browsing, and configuration edits.
   - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 channelID][u8 opcode][payload]`) carrying MCP JSON-RPC, streaming file uploads/downloads with incremental SHA-256 verification, AFP, AppleTalk DDP, Timbuktu Pro, Program Linking (`eppc://`), Apple Network Assistant UDP, and batched live Packet Monitor frames.
-- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only browsing. A `read_only` key can browse AFP volumes and call read-only MCP tools; it cannot open raw AFP (`mount-proxy`), AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and it can download files only from folders listed in `allowed_browse_roots`. Revoking a key also ends its open sessions, within about five seconds.
+- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only access to the folders in `allowed_browse_roots`. A `read_only` key cannot connect to other computers through the daemon: it opens no AFP, AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and its MCP tools are limited to the daemon itself. It can list and download files only from folders listed in `allowed_browse_roots`. Revoking a key also ends its open sessions, within about five seconds.
 - **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) with an auto-generated persistent self-signed X.509 P-384 certificate and SHA-256 fingerprint pinning.
 
 ---
@@ -170,7 +170,7 @@ aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749
 
 `--remote` takes the daemon's Peer ID, which proves its identity, and `--remote-endpoint` its address. Put an IPv6 address in brackets, as in `[fe80::1]:8749`.
 
-Standard MCP JSON-RPC 2.0 frames stream directly through an encrypted remote tunnel; the daemon enforces `allow_mcp_tunneling` and automatically locks `read_only` keys to read-only MCP tools.
+Standard MCP JSON-RPC 2.0 frames stream directly through an encrypted remote tunnel; the daemon enforces `allow_mcp_tunneling` and automatically locks `read_only` keys to read-only MCP tools that do not connect to other computers.
 
 ---
 

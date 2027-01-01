@@ -9,6 +9,7 @@
 
 public import Foundation
 public import AppleTalkCore
+public import Utilities
 
 // MARK: - Forwarding Serial Byte Stream
 
@@ -77,6 +78,8 @@ public actor DialInAutoSession {
     private var detector = DialInProtocolDetector()
     private var phase: ARAPSessionPhase = .awaitingCarrier
     private var connectSpeed: UInt32?
+    /// Failed logins of this caller over all its sessions.
+    private let loginThrottle: LoginThrottle
     private let connectedAt: Date = Date()
 
     private var forwardStream: ForwardingSerialByteStream?
@@ -93,6 +96,7 @@ public actor DialInAutoSession {
         pppConfig: PPPSessionConfiguration,
         routerBridge: (any ARAPSessionRouterBridge)?,
         pppBridge: (any PPPNetworkBridge)?,
+        loginThrottle: LoginThrottle = LoginThrottle(),
         onUpdate: (@Sendable (ARAPClientSnapshot) -> Void)? = nil,
         onEnded: (@Sendable (String) -> Void)? = nil
     ) {
@@ -102,6 +106,7 @@ public actor DialInAutoSession {
         self.pppConfig = pppConfig
         self.routerBridge = routerBridge
         self.pppBridge = pppBridge
+        self.loginThrottle = loginThrottle
         self.onUpdate = onUpdate
         self.onEnded = onEnded
         self.modem = ATModemResponder(
@@ -268,6 +273,7 @@ public actor DialInAutoSession {
                 configuration: directARAP,
                 routerBridge: routerBridge,
                 initialConnectSpeed: connectSpeed,
+                loginThrottle: loginThrottle,
                 onUpdate: onUpdate,
                 onEnded: { [weak self] endedID in
                     Task { await self?.handleChildEnded(endedID) }
@@ -285,6 +291,7 @@ public actor DialInAutoSession {
                 configuration: directPPP,
                 networkBridge: pppBridge,
                 initialConnectSpeed: connectSpeed,
+                loginThrottle: loginThrottle,
                 onUpdate: onUpdate,
                 onEnded: { [weak self] endedID in
                     Task { await self?.handleChildEnded(endedID) }

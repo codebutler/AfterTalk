@@ -78,6 +78,9 @@ public protocol SignalingTransport: Sendable {
     func subscribe(topicTag: String, since: Int64?) async
     func unsubscribe(topicTag: String) async
     func publish(topicTag: String, content: String, ephemeral: Bool) async throws
+    /// Publishes an event that relays store, and returns whether a relay said that it took it
+    /// (NIP-01, `["OK", <event id>, true, ...]`).
+    func publishConfirmed(topicTag: String, content: String) async throws -> Bool
     /// Publishes an event that relays store in place of the one published before with the same
     /// topic and secret (NIP-01, addressable events).
     func publishReplacing(topicTag: String, content: String, nostrSecret: Data) async throws
@@ -90,6 +93,11 @@ public protocol SignalingTransport: Sendable {
 public extension SignalingTransport {
     /// Default for transports without relays.
     func setRelays(_: [String]) async {}
+    /// Default for transports without relays' answers.
+    func publishConfirmed(topicTag: String, content: String) async throws -> Bool {
+        try await publish(topicTag: topicTag, content: content, ephemeral: false)
+        return await connectedRelayCount() > 0
+    }
     /// Default fallback for custom or test transports that do not track individual relays.
     func relayStatuses() async -> [SignalingRelayStatus] { [] }
 }
@@ -294,6 +302,13 @@ public enum NostrEventBuilder {
     }
 
     /// Parse an incoming NIP-01 `["EVENT", subId, { ... }]` message into a `SignalingEvent`.
+    /// A relay's answer to a published event: `["OK", <event id>, <true|false>, <message>]` (NIP-01).
+    static func parseOKFrame(_ text: String) -> (id: String, accepted: Bool)? {
+        guard let frame = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any], frame.count >= 3,
+              frame[0] as? String == "OK", let id = frame[1] as? String, let accepted = frame[2] as? Bool else { return nil }
+        return (id, accepted)
+    }
+
     public static func parseEventFrame(_ text: String) -> SignalingEvent? {
         guard let data = text.data(using: .utf8),
               let arr = try? JSONSerialization.jsonObject(with: data) as? [Any],
@@ -498,6 +513,9 @@ public actor NostrRelayPool: SignalingTransport {
     private var subscriptions: [String: Int64?] = [:]
     private var seenEventIDs: Set<String> = []
     private var seenOrder: [String] = []
+    /// Events that wait for a relay's `OK`, and the relays that have not answered yet.
+    private var confirmations: [String: (relays: Set<String>, answer: CheckedContinuation<Bool, Never>)] = [:]
+    private static let confirmationTimeout: Duration = .seconds(5)
     private var maintainTask: Task<Void, Never>?
     private var isRunning = false
 
@@ -560,6 +578,7 @@ public actor NostrRelayPool: SignalingTransport {
         isRunning = false
         maintainTask?.cancel()
         maintainTask = nil
+        for id in Array(confirmations.keys) { confirm(id, false) }
         let active = Array(channels.values)
         channels.removeAll()
         for url in relayURLs {
@@ -624,13 +643,41 @@ public actor NostrRelayPool: SignalingTransport {
         ))
     }
 
-    /// Sends an event to every connected relay.
-    private func send(_ event: (id: String, frame: String)?) throws {
+    public func publishConfirmed(topicTag: String, content: String) async throws -> Bool {
+        let event = NostrEventBuilder.makeSignedEventFrame(
+            secretKey32: ephemeralNostrSecret, kind: 30078, topicTag: topicTag, content: content
+        )
+        let relays = try send(event)
+        guard let id = event?.id, !relays.isEmpty else { return false }
+        return await withCheckedContinuation { answer in
+            confirmations[id] = (relays, answer)
+            Task {
+                try? await Task.sleep(for: Self.confirmationTimeout)
+                self.confirm(id, false)
+            }
+        }
+    }
+
+    private func confirm(_ id: String, _ accepted: Bool) {
+        confirmations.removeValue(forKey: id)?.answer.resume(returning: accepted)
+    }
+
+    /// The event fails once no relay is left that could still take it.
+    private func refuse(_ id: String, by relay: String) {
+        confirmations[id]?.relays.remove(relay)
+        if confirmations[id]?.relays.isEmpty == true { confirm(id, false) }
+    }
+
+    /// Sends an event to every connected relay and returns their addresses.
+    @discardableResult
+    private func send(_ event: (id: String, frame: String)?) throws -> Set<String> {
         guard let built = event else { throw P2PIdentityError.signatureFailed }
         recordSeen(built.id)
+        var relays: Set<String> = []
         for (url, ch) in channels {
             guard ch.isActive else { continue }
             sendText(built.frame, on: ch)
+            relays.insert(url)
             if let prev = relayStatusMap[url] {
                 relayStatusMap[url] = SignalingRelayStatus(
                     url: url,
@@ -642,6 +689,7 @@ public actor NostrRelayPool: SignalingTransport {
                 )
             }
         }
+        return relays
     }
 
     public func connectedRelayCount() async -> Int {
@@ -701,7 +749,10 @@ public actor NostrRelayPool: SignalingTransport {
         )
         let useTLS = (scheme == "wss")
         let port = url.port ?? (useTLS ? 443 : 80)
-        let path = url.path.isEmpty ? "/" : url.path
+        // The request target as it was written, with its query (RFC 6455 §3 and §4.1, RFC 3986 §2.1).
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: true)
+        let encodedPath = components?.percentEncodedPath ?? ""
+        let path = (encodedPath.isEmpty ? "/" : encodedPath) + (components?.percentEncodedQuery.map { "?\($0)" } ?? "")
 
         let wsPromise = group.next().makePromise(of: (any Channel).self)
         // Kept so that a connection whose WebSocket upgrade fails or stalls is closed, not leaked.
@@ -824,6 +875,7 @@ public actor NostrRelayPool: SignalingTransport {
     private func handleRelayClosed(_ url: String, channel: any Channel) {
         // The news of an old connection's end can arrive after its replacement was opened.
         if let current = channels[url], current !== channel { return }
+        for id in Array(confirmations.keys) { refuse(id, by: url) }
         guard relayURLs.contains(url) else { return }
         channels.removeValue(forKey: url)
         let prev = relayStatusMap[url]
@@ -842,6 +894,10 @@ public actor NostrRelayPool: SignalingTransport {
             sigLogger.warning("Nostr relay response: \(text.prefix(240))")
         } else if text.hasPrefix("[\"OK\"") {
             sigLogger.debug("Nostr relay OK: \(text.prefix(180))")
+        }
+        if !confirmations.isEmpty, let answer = NostrEventBuilder.parseOKFrame(text) {
+            if answer.accepted { confirm(answer.id, true) } else { refuse(answer.id, by: relayURL) }
+            return
         }
         guard let ev = NostrEventBuilder.parseEventFrame(text) else { return }
         if let prev = relayStatusMap[relayURL] {

@@ -98,6 +98,8 @@ extension P2PManager {
     /// Time a failed link gets to recover by itself, or to be closed by the peer's `bye`.
     static let linkFailureGrace: Duration = .seconds(10)
     static let maxHandledSignalsPerPeer = 1024
+    /// Most peers whose handled signals are remembered at once, not counting trusted ones and guests.
+    static let maxSignalSenders = 4096
 
     // MARK: - Lifecycle
 

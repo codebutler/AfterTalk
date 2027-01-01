@@ -799,7 +799,7 @@ struct ARAPWireAndSessionTests {
         await router.stop()
     }
 
-    @Test("Wrong DES password (-5822), unknown user (-5821), and disallowed Guest (-5826) return authentic error codes and close via AR2 LD")
+    @Test("Wrong DES password (-5822), unknown user (the same), and disallowed Guest (-5826) return authentic error codes and close via AR2 LD")
     func authRejectionCases() async throws {
         // Case 1: Wrong password -> -5822 (0xE942)
         do {
@@ -876,7 +876,7 @@ struct ARAPWireAndSessionTests {
             await clientEnd.close()
         }
 
-        // Case 3: Unknown user -> -5821 (0xE943)
+        // Case 3: Unknown user -> the same answer as a wrong password
         do {
             let (serverEnd, clientEnd) = VirtualSerialEndpoint.makePair(label: "unknown-user")
             let session = ARAPSession(
@@ -906,7 +906,7 @@ struct ARAPWireAndSessionTests {
                 Issue.record("Expected authResult")
                 return
             }
-            #expect(res.resultCode == .userNotFound) // -5821
+            #expect(res.resultCode == .invalidCredentials)
             #expect(res.retryAction == .failDisconnect)
             _ = try await client.waitForLinkDisconnect()
             await session.waitForCompletion()

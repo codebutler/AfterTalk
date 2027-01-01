@@ -46,13 +46,14 @@ struct LocalTalkStation: Sendable {
     mutating func setRouter(_ newRouter: AppleTalkRouterInfo?, lifetime: Duration?) {
         router = newRouter
         routerExpiresAt = newRouter == nil ? nil : lifetime.map { ContinuousClock.now + $0 }
-        if let newRouter { adoptNetwork(newRouter.networkRange.start) }
+        if let newRouter, address?.network == 0 { adoptNetwork(newRouter.networkRange.start) }
     }
 
     /// A node on a non-extended network starts with network number 0 and takes the number from a router
-    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-7, Ch. 5 pp. 5-12–5-13).
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-7, Ch. 5 pp. 5-12–5-13). It sets the number again at every
+    /// RTMP Data or Response packet (Ch. 5 p. 5-18), so it follows when the router gives the link another.
     private mutating func adoptNetwork(_ number: UInt16) {
-        guard number != 0, let current = address, current.network == 0 else { return }
+        guard number != 0, let current = address, current.network != number else { return }
         address = AppleTalkAddress(network: number, node: current.node, socket: current.socket)
     }
 

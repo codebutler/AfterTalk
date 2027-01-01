@@ -374,13 +374,9 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
 
         // 1. Lightweight health check endpoint
         if head.method == .GET && pathOnly == "/healthz" {
-            let cfg = await dispatcher.currentConfig()
-            var payload: [String: Any] = [
-                "ok": true,
-                "host_name": cfg.hostName,
-                "host_id": cfg.hostID,
-                "platform": DaemonHostCapabilities.currentHost(hostName: cfg.hostName, hostID: cfg.hostID).platform,
-            ]
+            // Anyone on the network can ask, so this says nothing about the computer. The fingerprint is
+            // that of the certificate the client was just shown.
+            var payload: [String: Any] = ["ok": true]
             if let tlsSHA256Fingerprint {
                 payload["tls_sha256_fingerprint"] = tlsSHA256Fingerprint
             }
@@ -506,6 +502,7 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
 /// so Plane 1 CBOR (`0x01`) and Plane 2 Binary Tunnel (`0x02`) run unchanged over
 /// LAN `ws://` / `wss://`.
 final class WebSocketAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
+    var remoteAddress: String? { channel.remoteAddress?.adminClientAddress }
     private let channel: any Channel
     let incomingFrames: AsyncStream<Data>
     private let maskOutboundFrames: Bool

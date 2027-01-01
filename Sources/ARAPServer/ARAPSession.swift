@@ -27,6 +27,7 @@ public import Foundation
 import Logging
 public import AppleTalkCore
 public import MacIPGateway
+public import Utilities
 
 private let sessionLogger = Logger(label: "com.codebutler.aftertalk.arap.session")
 
@@ -320,7 +321,11 @@ public actor ARAPSession {
     private var zoneListSent = false
     private var assignment: ARAPNodeAssignment?
     private var connectSpeed: UInt32?
-    private let connectedAt = Date()
+    /// When the call began to count: once the user is in. Until then, when this session was made, which on a
+    /// serial port may be hours before anyone calls.
+    private var connectedAt = Date()
+    /// Failed logins of this caller over all its sessions.
+    private let loginThrottle: LoginThrottle
 
     private var rxPackets: UInt64 = 0
     private var txPackets: UInt64 = 0
@@ -340,6 +345,7 @@ public actor ARAPSession {
         configuration: ARAPSessionConfiguration = ARAPSessionConfiguration(),
         routerBridge: (any ARAPSessionRouterBridge)? = nil,
         initialConnectSpeed: UInt32? = nil,
+        loginThrottle: LoginThrottle = LoginThrottle(),
         onUpdate: (@Sendable (ARAPClientSnapshot) -> Void)? = nil,
         onEnded: (@Sendable (String) -> Void)? = nil
     ) {
@@ -348,6 +354,7 @@ public actor ARAPSession {
         self.configuration = configuration
         self.routerBridge = routerBridge
         self.connectSpeed = initialConnectSpeed
+        self.loginThrottle = loginThrottle
         self.onUpdate = onUpdate
         self.onEnded = onEnded
         self.modem = ATModemResponder(
@@ -870,25 +877,20 @@ public actor ARAPSession {
         }
 
         // Registered user DES (byte << 1) mutual challenge-response authentication.
-        guard let account = configuration.authPolicy.account(forUsername: msg.username) else {
-            // OTLib_ARAP.pef FUN_1000c170: -5821 (0xE943) unknown user / fatal auth failure.
-            await enqueueInternal(
-                .authResult(ARAPAuthResultMessage(
-                    resultCode: .userNotFound,
-                    retryAction: .failDisconnect
-                )),
-                onAck: .disconnectAfterAck
-            )
-            return
-        }
-
+        //
+        // Mac OS answers an unknown name with -5821 (0xE943, OTLib_ARAP.pef FUN_1000c170) and a wrong
+        // password with -5822. Here both get -5822, after the same work, so that a caller cannot find out
+        // which names exist. One that failed too often gets it whatever it sends.
+        let account = configuration.authPolicy.account(forUsername: msg.username)
         do {
-            let valid = try ARAPAuthCrypto.verifyResponse(
+            let matches = try ARAPAuthCrypto.verifyResponse(
                 msg.encryptedServerRand,
                 forChallenge: serverChallenge,
-                password: account.password
+                password: account?.password ?? ""
             )
-            guard valid else {
+            let isLockedOut = loginThrottle.isLockedOut(stream.callerKey)
+            guard let account, matches, !isLockedOut else {
+                loginThrottle.failed(stream.callerKey)
                 // OTLib_ARAP.pef FUN_10008ec8: -5822 (0xE942) bad password.
                 await enqueueInternal(
                     .authResult(ARAPAuthResultMessage(
@@ -1018,6 +1020,7 @@ public actor ARAPSession {
     private func activateSessionAfterZoneListAck() async {
         guard !isStopped, let assignment else { return }
         phase = .active
+        connectedAt = Date()
         sessionLogger.info("ARAP session \(id) active as \(userDisplayForLog) at \(assignment.clientAddress.network).\(assignment.clientAddress.node) (zone '\(assignment.defaultZone)')")
         notifyUpdate()
 
@@ -1177,5 +1180,15 @@ public actor ARAPSession {
             let hex = String(byte, radix: 16)
             return hex.count == 1 ? "0\(hex)" : hex
         }.joined(separator: " ")
+    }
+}
+
+extension SerialByteStream {
+    /// Who is calling, for ``LoginThrottle``: the IP address without its port, or the serial line.
+    var callerKey: String {
+        guard deviceDescription.hasPrefix("tcp://"), let port = deviceDescription.lastIndex(of: ":") else {
+            return deviceDescription
+        }
+        return String(deviceDescription[..<port])
     }
 }

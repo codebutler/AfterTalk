@@ -55,6 +55,9 @@ public actor P2PManager {
     var directoryCards: [String: DirectoryPeerCard] = [:]
     var versionTracker = P2PVersionTracker()
     var versionNoticeLimiter = P2PVersionNoticeLimiter()
+    /// When an approval or revocation that no relay took may be sent again, by peer.
+    var noticeRetries: [String: ContinuousClock.Instant] = [:]
+    var noticeRetryDelay: Duration = .seconds(30)
     weak var attachedAFPServer: AFPServerCore?
     /// This computer's AppleTalk node on the links to peers (``startAppleTalkNode()``).
     var appleTalkNode: AppleTalkSocketHost?
