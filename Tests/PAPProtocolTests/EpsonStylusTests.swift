@@ -90,7 +90,7 @@ struct EpsonStylusTests {
         #expect(ClassicPrinterType.from(nbpType: "EPSONLQ2") == .epsonStylus)
         #expect(ClassicPrinterType.from(cliToken: "epson") == .epsonStylus)
         #expect(ClassicPrinterType.allSupportedNBPTypes.contains("EPSONLQ2"))
-        #expect(PrinterDrivers.supportedTypes == [.laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus])
+        #expect(PrinterDrivers.supportedTypes == [.laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter6500])
         #expect(try PrintServerServiceConfiguration.parsePrinterTypes(["all"]).contains(.epsonStylus) == false)
         #expect(throws: PrintServerConfigError.printerCannotBeHosted(.epsonStylus)) {
             try PrintServerServiceConfiguration.build(printerTypeTokens: ["epson"])
@@ -162,7 +162,7 @@ struct EpsonStylusTests {
     }
 
     @Test("A PNG file prints with its shades, on every printer that prints dots",
-          arguments: [ClassicPrinterType.imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus])
+          arguments: [ClassicPrinterType.imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter6500])
     func grayPicture(_ type: ClassicPrinterType) throws {
         // One inch of light gray, a quarter of the dots. Without dithering the page would be blank.
         let gray = RasterPage(width: 72, height: 72, dpiX: 72, dpiY: 72,

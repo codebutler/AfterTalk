@@ -141,11 +141,14 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     /// EPSON Stylus inkjet printer with a LocalTalk card or behind a print server (`"EPSONLQ2"` NBP type), which
     /// takes ESC/P 2 over PAP. AfterTalk prints to it, but doesn't pretend to be one (``canBeHosted``).
     case epsonStylus = "epson"
+    /// Apple Color StyleWriter 6500, a renamed HP DeskJet with its own LocalTalk port (`"ColorStyleWriter6000"` NBP
+    /// type), which takes PCL 3 over PAP. AfterTalk prints to it, but doesn't pretend to be one (``canBeHosted``).
+    case colorStyleWriter6500 = "csw6500"
 
     /// Whether AfterTalk can also pretend to be such a printer. It can't read ESC/P 2, and what EPSON's Mac driver
     /// asks the printer before it prints is unknown.
     public var canBeHosted: Bool {
-        self != .epsonStylus
+        self != .epsonStylus && self != .colorStyleWriter6500
     }
 
     /// The printers that AfterTalk can pretend to be (``canBeHosted``).
@@ -174,6 +177,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .deskWriter: return "DeskWriter"
         case .styleWriter: return "ColorStyleWriter2400"
         case .epsonStylus: return "EPSONLQ2"
+        case .colorStyleWriter6500: return "ColorStyleWriter6000"
         }
     }
 
@@ -208,13 +212,14 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         "StyleWriter1200",
         "ColorStyleWriterPro",
         "EPSONLQ2",
+        "ColorStyleWriter6000",
     ]
 
     /// AppleTalk transport layer spoken by this printer family (PAP vs. ADSP GrayShare).
     public var transport: ClassicPrinterTransport {
         switch self {
         case .styleWriter: return .adspGrayShare
-        case .laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus: return .pap
+        case .laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter6500: return .pap
         }
     }
 
@@ -227,6 +232,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .deskWriter: return "DeskWriter"
         case .styleWriter: return "Color StyleWriter"
         case .epsonStylus: return "EPSON Stylus"
+        case .colorStyleWriter6500: return "Color StyleWriter 6500"
         }
     }
 
@@ -239,6 +245,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .deskWriter: return "AfterTalk DeskWriter"
         case .styleWriter: return "AfterTalk StyleWriter"
         case .epsonStylus: return "AfterTalk EPSON Stylus"
+        case .colorStyleWriter6500: return "AfterTalk StyleWriter 6500"
         }
     }
 
@@ -254,6 +261,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .deskWriter: return 248 // 0xF8
         case .styleWriter: return 247 // 0xF7 (ADSP Connection Listener for GrayShare)
         case .epsonStylus: return 246 // 0xF6, unused (``canBeHosted``)
+        case .colorStyleWriter6500: return 245 // 0xF5, unused (``canBeHosted``)
         }
     }
 
@@ -279,6 +287,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .imageWriterLQ: return "status: idle"
         case .deskWriter: return "status:idle\r"
         case .styleWriter, .epsonStylus: return "status: idle"
+        case .colorStyleWriter6500: return "status:idle;"
         }
     }
 
@@ -295,6 +304,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .imageWriterLQ: return "status: busy"
         case .deskWriter: return "status:busy\r"
         case .styleWriter, .epsonStylus: return "status: busy"
+        case .colorStyleWriter6500: return "status:busy;"
         }
     }
 
@@ -309,8 +319,8 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         switch self {
         case .imageWriterII, .imageWriterLQ:
             return ImageWriterStatusBitmask.idleColor
-        case .deskWriter:
-            return Data("status:idle\r".utf8)
+        case .deskWriter, .colorStyleWriter6500:
+            return Data(defaultIdleStatus.utf8)
         case .laserWriter:
             return Data("status: idle".utf8)
         case .styleWriter, .epsonStylus:
@@ -329,8 +339,8 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         switch self {
         case .imageWriterII, .imageWriterLQ:
             return ImageWriterStatusBitmask.busyColor
-        case .deskWriter:
-            return Data("status:busy\r".utf8)
+        case .deskWriter, .colorStyleWriter6500:
+            return Data(defaultBusyStatus.utf8)
         case .laserWriter:
             return Data("status: busy; source: AppleTalk".utf8)
         case .styleWriter, .epsonStylus:
@@ -344,7 +354,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .laserWriter: return "ps"
         case .imageWriterII: return "iw2"
         case .imageWriterLQ: return "iwlq"
-        case .deskWriter: return "pcl"
+        case .deskWriter, .colorStyleWriter6500: return "pcl"
         case .styleWriter: return "swraw"
         case .epsonStylus: return "escp2"
         }
@@ -394,6 +404,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     ///   `colorstylewriter2500`, `colorstylewriter1500`, `colorstylewriterpro`, `grayshare`,
     ///   `sw`, `sw1200`, `csw2400`, `cswpro`
     /// - `epson`, `epsonstylus`, `epsonlq2`, `escp2`
+    /// - `csw6500`, `colorstylewriter6500`, `colorstylewriter6000`
     public static func from(cliToken raw: String) -> ClassicPrinterType? {
         let normalized = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -417,6 +428,8 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
             return .styleWriter
         case "epson", "epsonstylus", "epsonlq2", "escp2":
             return .epsonStylus
+        case "csw6500", "colorstylewriter6500", "colorstylewriter6000":
+            return .colorStyleWriter6500
         default:
             return nil
         }
@@ -444,6 +457,8 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
             return .styleWriter
         case "epsonlq2":
             return .epsonStylus
+        case "colorstylewriter6000":
+            return .colorStyleWriter6500
         default:
             return nil
         }
@@ -456,6 +471,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         guard !trimmed.isEmpty else { return defaultPrinterName }
         // Strip a known trailing printer family suffix so a single base name produces clean peer names.
         let suffixes = [
+            " Color StyleWriter 6500",
             " LaserWriter",
             " ImageWriter II",
             " ImageWriter LQ",

@@ -222,6 +222,20 @@ struct AirPrintJobRendererTests {
         #expect(end.contains(top + 24))
     }
 
+    /// A Letter page loses half an inch, 150 dots at 300 dpi. A label of 6 inches keeps its size.
+    @Test("A page fits the sheet of a Color StyleWriter 6500", arguments: [(3300, 3150), (1800, 1800)])
+    func colorStyleWriter6500SheetHeight(_ rows: Int, _ expected: Int) throws {
+        var page = RasterPage(width: 80, height: rows, dpiX: 300, dpiY: 300)
+        for x in 0..<80 { page.setPixel(x: x, y: rows - 1, color: .pureBlack) }
+        let job = [UInt8](try AirPrintJobRenderer.render(
+            documentData: AppleURFCodec.encode([page], colorSpace: .sRGB), declaredMimeType: "image/urf",
+            title: "Footer", targetPrinterType: .colorStyleWriter6500, colorMode: false
+        ).wireData)
+        // `ESC * b 2 M` chooses the compression, and then every row is one `ESC * b n W`: there is only one plane.
+        let sent = job.indices.count { job[$0...].starts(with: Array("\u{1B}*b".utf8)) } - 1
+        #expect(sent == expected)
+    }
+
     @Test("Renders URF and PWG-Raster jobs into valid PostScript, ImageWriter II/LQ, and DeskWriter PCL3")
     func renderRasterToAllClassicPrinters() throws {
         var page = RasterPage(width: 64, height: 32, dpiX: 150, dpiY: 150)

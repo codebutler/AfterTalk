@@ -947,7 +947,7 @@ struct ClassicPrintersTests {
                 try await gsClient.commitJob(jobToken: spoolToken, cancel: false)
                 await gsClient.close()
 
-            case .epsonStylus:
+            case .epsonStylus, .colorStyleWriter6500:
                 Issue.record("AfterTalk can't pretend to be an EPSON Stylus")
             }
         }

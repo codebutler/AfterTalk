@@ -312,12 +312,12 @@ extension PrintSharingService {
                         initialDetail = "DeskWriter PCL3 job produced no printable pages."
                         conversionError = initialDetail
                     }
-                case .epsonStylus:
+                case .epsonStylus, .colorStyleWriter6500:
                     // AfterTalk never pretends to be one (``ClassicPrinterType/canBeHosted``), so no job arrives.
                     payloadKind = "error"
                     payloadData = Data()
                     initialFormat = "Error"
-                    initialDetail = "EPSON Stylus jobs can't be converted to PDF."
+                    initialDetail = "\(job.printerType.displayName) jobs can't be converted to PDF."
                     conversionError = initialDetail
                 case .styleWriter:
                     let decoded = StyleWriterDecoder().decode(job.data)
