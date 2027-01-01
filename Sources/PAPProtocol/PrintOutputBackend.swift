@@ -711,7 +711,11 @@ public enum PrintOutputBackend {
 
         #if !os(WASI)
         if imageExts.contains(ext) || rawData.starts(with: Data(RasterPageEncoder.pngSignature)) {
-            if let page = loadRasterImage(from: rawData, maxWidth: maxImageWidth(for: printerType)) {
+            let area = printerType.printableArea
+            if let image = loadRasterImage(from: rawData, maxWidth: area.width) {
+                // One pixel per point, as on a Mac's screen, or smaller where the page can't hold that.
+                let page = image.sized(maxWidth: area.width, maxHeight: area.height, dpi: area.dpi)
+                    .dithered(color: colorMode)
                 switch printerType {
                 case .imageWriterII:
                     return VintagePrinterEncoder.encodeImageForImageWriterII(page, colorMode: colorMode, pitch: .extended72)
@@ -722,7 +726,7 @@ public enum PrintOutputBackend {
                         page,
                         colorMode: colorMode ? .cmy : .monochrome,
                         compression: .tiffPackBits,
-                        dpi: 150
+                        dpi: area.dpi
                     )
                 case .epsonStylus:
                     return ESCP2Encoder.encodeImage(page, color: colorMode)
@@ -748,15 +752,6 @@ public enum PrintOutputBackend {
             return ESCP2Encoder.encodeText(text)
         case .laserWriter:
             return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
-        }
-    }
-
-    /// The widest picture that fits on the page, in the printer's dots.
-    private static func maxImageWidth(for printerType: ClassicPrinterType) -> Int {
-        switch printerType {
-        case .imageWriterLQ: return 1440
-        case .epsonStylus: return ESCP2Encoder.printableWidth
-        case .laserWriter, .imageWriterII, .deskWriter, .styleWriter: return 576
         }
     }
 
@@ -1138,7 +1133,7 @@ public enum PrintOutputBackend {
         return outputs
     }
 
-    /// Decode a local raster image file (PNG/JPEG/BMP/TIFF via ImageIO on macOS, or PPM P6 cross-platform)
+    /// Decode a local raster image file (PNG and PPM P6 everywhere, JPEG/BMP/TIFF via ImageIO on macOS)
     /// into a ``RasterPage`` scaled to fit `maxWidth`.
     private static func loadRasterImage(from data: Data, maxWidth: Int) -> RasterPage? {
         // Cross-platform PPM P6 ("P6\nW H\n255\n<RGB>") decoder (works on both macOS and Linux)
@@ -1178,7 +1173,10 @@ public enum PrintOutputBackend {
         }
         return ok ? page : nil
         #else
-        return nil
+        // The decoder's usual limit, 4,096 pixels a side, is less than the picture of a 5K screen.
+        return (try? MacPNGDecoder.decode(data, maxDimension: 8_192)).map {
+            RasterPage(onPaper: $0, dpi: 72).reduced(maxWidth: maxWidth, dpi: 72)
+        }
         #endif
     }
 

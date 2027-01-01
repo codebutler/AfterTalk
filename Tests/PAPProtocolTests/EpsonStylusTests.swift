@@ -146,4 +146,37 @@ struct EpsonStylusTests {
         #expect([UInt8](ESCP2Encoder.encodeImage(page, color: true)) == start + skip + black + yellow + end)
         #expect([UInt8](ESCP2Encoder.encodeImage(page, color: false)) == start + skip + band([0x80, 0]) + end)
     }
+
+    @Test("A picture is printed at its own size, or smaller when it doesn't fit")
+    func sizes() {
+        let area = ClassicPrinterType.epsonStylus.printableArea
+        // An inch of a 300 dpi page, and a whole Letter page that loses its margins.
+        let inch = RasterPage(width: 300, height: 300, dpiX: 300, dpiY: 300).sized(maxWidth: area.width, dpi: area.dpi)
+        #expect((inch.width, inch.height) == (360, 360) && inch.dpiX == 360)
+        let letter = RasterPage(width: 2550, height: 3300, dpiX: 300, dpiY: 300).sized(maxWidth: area.width, dpi: area.dpi)
+        #expect((letter.width, letter.height) == (2880, 3727))
+        // A tall photo must not run onto a second sheet.
+        let tall = RasterPage(width: 90, height: 1600, dpiX: 72, dpiY: 72)
+            .sized(maxWidth: area.width, maxHeight: area.height, dpi: area.dpi)
+        #expect((tall.width, tall.height) == (203, 3600))
+    }
+
+    @Test("A PNG file prints with its shades, on every printer that prints dots",
+          arguments: [ClassicPrinterType.imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus])
+    func grayPicture(_ type: ClassicPrinterType) throws {
+        // One inch of light gray, a quarter of the dots. Without dithering the page would be blank.
+        let gray = RasterPage(width: 72, height: 72, dpiX: 72, dpiY: 72,
+                              background: RasterColor(r: 191, g: 191, b: 191))
+        let dots = gray.sized(maxWidth: 10_000, dpi: type.printableArea.dpi).dithered(color: false)
+        #expect(dots.width == type.printableArea.dpi)
+        let black = stride(from: 0, to: dots.rgba.count, by: 4).count { dots.rgba[$0] == 0 }
+        #expect(abs(Double(black) / Double(dots.width * dots.height) - 0.25) < 0.02)
+
+        let file = FileManager.default.temporaryDirectory.appending(path: "gray-\(UUID().uuidString).png")
+        try RasterPageEncoder.encodePNG(gray).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let job = try PrintOutputBackend.prepareJob(from: file, for: type)
+        #expect(job.contains { $0 == 0x1B })
+        #expect(job.count > 600)
+    }
 }
