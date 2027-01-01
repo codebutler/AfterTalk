@@ -59,7 +59,8 @@ public struct LobbyRecord: Sendable, Hashable, Codable {
     public enum Kind: UInt8, Sendable {
         /// Part of the conversation. All nodes keep it and pass it on.
         case line = 1
-        /// Who is at the author's node now. Only the newest one of a run counts. Its number is 0.
+        /// Who is at the author's node now. Only the newest one of a run counts. Its number counts the presences of
+        /// the run, so that a clock that was set back changes nothing.
         case presence = 2
     }
 
@@ -89,7 +90,7 @@ public struct LobbyRecord: Sendable, Hashable, Codable {
               let kind = Kind(rawValue: bytes[0]) else { return nil }
         func integer(_ range: Range<Int>) -> UInt64 { bytes[range].reduce(0) { $0 << 8 | UInt64($1) } }
         let number = UInt32(integer(41..<45))
-        guard let time = Int64(exactly: integer(45..<53)), (number == 0) == (kind == .presence) else { return nil }
+        guard let time = Int64(exactly: integer(45..<53)), number > 0 else { return nil }
         self.content = content
         self.signature = signature
         self.kind = kind

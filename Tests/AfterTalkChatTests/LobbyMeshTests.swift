@@ -207,6 +207,44 @@ struct LobbyMeshTests {
         #expect(meshes[0].records.count == 1)
     }
 
+    @Test("Setting a slow clock right loses no line that is young enough")
+    func clockIsSetWithOldLines() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var mesh = Mesh(keys: SimulatedKeys(1), run: 1, now: now)
+        try mesh.post(Data("old".utf8), now: now)
+        // Six days and 23 hours later. The clock is three hours slow until then.
+        let later = now + 7 * 86_400 - 3_600
+        func greet(session: UInt64, at clock: Date) {
+            let time = Int64(later.timeIntervalSince1970 * 1_000)
+            _ = mesh.receive(.hello(version: 1, session: session, answering: nil, time: time), from: 0, now: clock)
+        }
+        _ = mesh.tick(now: later - 10_800)
+        mesh.open(0, now: later - 10_800)
+        greet(session: 5, at: later - 10_800)
+        #expect(mesh.clockProblem == .seconds(10_800))
+        _ = mesh.tick(now: later)
+        #expect(mesh.records.count == 1)
+        greet(session: 6, at: later)
+        #expect(mesh.clockProblem == nil)
+        _ = mesh.tick(now: later + 1)
+        #expect(mesh.records.count == 1)
+        _ = mesh.tick(now: later + 3_601)
+        for minutes in 1...11 { _ = mesh.tick(now: later + 3_601 + Double(minutes) * 60) }
+        #expect(mesh.records.isEmpty)
+    }
+
+    @Test("Someone who leaves after setting the clock back is gone for the others")
+    func signOffAfterCorrection() throws {
+        var nodes = TwoNodes()
+        // Ahead by a little more than the author's own limit for a clock, and less than the other's.
+        try nodes.meshes[0].setPresence(Data("Ada".utf8), now: nodes.now + 590)
+        nodes.link()
+        #expect(nodes.meshes[1].presences.map(\.body) == [Data("Ada".utf8)])
+        try nodes.meshes[0].setPresence(nil, now: nodes.now)
+        nodes.exchange()
+        #expect(nodes.meshes[1].presences.map(\.body) == [Data()])
+    }
+
     @Test("Someone whose clock was ahead is seen after it was corrected")
     func presenceAfterCorrection() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -228,9 +266,17 @@ struct LobbyMeshTests {
         nodes.link()
         try nodes.post("old", at: 0)
         nodes.exchange()
-        // Only the second node's clock runs ahead for a moment.
+        // Only the second node's clock runs ahead for a moment. With a peer it compares the clocks first.
+        _ = nodes.meshes[1].tick(now: nodes.now + 8 * 86_400)
+        #expect(nodes.texts(1) == ["old"])
+        _ = nodes.meshes[1].tick(now: nodes.now)
+        nodes.meshes[1].close(0)
+        for _ in 0..<11 { nodes.wait(60) }
         _ = nodes.meshes[1].tick(now: nodes.now + 8 * 86_400)
         #expect(nodes.texts(1).isEmpty)
+        _ = nodes.meshes[1].tick(now: nodes.now)
+        nodes.meshes[0].close(0)
+        nodes.link()
         for _ in 0..<30 { nodes.wait(60) }
         #expect(nodes.texts(0) == ["old"])
         #expect(nodes.texts(1).isEmpty)
