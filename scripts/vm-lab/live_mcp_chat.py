@@ -24,7 +24,7 @@ from typing import Any, Dict, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from live_chat_probe import ROOM, ROOT, application  # noqa: E402
+from live_chat_probe import PROBE, ROOM, ROOT, application  # noqa: E402
 from live_mac import LiveMacError, Mac, Network, Server, log, print_screenshots  # noqa: E402
 from live_tests import ASSISTANT_HOST, MAC_OS_81, boot_to_desktop  # noqa: E402
 
@@ -96,7 +96,8 @@ class MCP:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--aft", type=Path, required=True)
-    parser.add_argument("--probe", type=Path, required=True)
+    parser.add_argument("--probe", type=Path, default=PROBE)
+    parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
     args = parser.parse_args()
     aft = args.aft.resolve()
     shots, work = ROOT / "shots" / "mcp", ROOT / "work" / "mcp"
@@ -127,7 +128,8 @@ def main() -> int:
             room.stop()
             for path in (work / "mcp.log", work / "room.log"):
                 print(f"--- {path.name}\n" + "\n".join(path.read_text(errors="replace").splitlines()[-25:]) if path.exists() else "")
-            print_screenshots(sorted(shots.glob("*.png")))
+            if args.print_screenshots:
+                print_screenshots(sorted(shots.glob("*.png")))
 
 
 def drive(mcp: MCP, room: Server, mac: Mac, blob: bytes, work: Path, wire: Dict[str, Any]) -> None:

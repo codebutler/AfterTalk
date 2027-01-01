@@ -4,7 +4,7 @@
 Each Mac starts the test program by itself. The programs write numbered messages, check that all messages
 of the others arrive once, and report to the room every minute, so the server's log has the result.
 
-    sudo python3 scripts/vm-lab/live_chat_probe.py --aft aft-bin/aft --probe ChatProbe.bin --minutes 65
+    sudo python3 scripts/vm-lab/live_chat_probe.py --aft aft-bin/aft --minutes 65
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from live_mac import HFSDisk, Mac, Network, Server, log, macbinary, macbinary_fo
 from live_snow import SnowMac  # noqa: E402
 
 ROOT = Path("/var/cache/aft-live")
+PROBE = Path(__file__).resolve().parents[2] / "classic" / "build" / "ChatProbe.bin"
 ROOM = "Test Room"
 PEOPLE = {"Ada": "system-6.0.8", "Grace": "system-7.5.5", "Alan": "mac-os-8.1", "Edsger": "mac-os-9.0.4"}
 REPORT = re.compile(r"R (\w+) (up=.*)")
@@ -94,12 +95,13 @@ def drop_packets(network: Network, percent: int) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--aft", type=Path, required=True)
-    parser.add_argument("--probe", type=Path, required=True, help="the test program as MacBinary")
+    parser.add_argument("--probe", type=Path, default=PROBE, help="the test program as MacBinary")
     parser.add_argument("--minutes", type=int, default=10)
     parser.add_argument("--interval", type=int, default=5, help="seconds between two messages of each Mac")
     parser.add_argument("--loss", type=int, default=0, help="percentage of packets to lose")
     parser.add_argument("--unplug", type=int, default=0, help="seconds to unplug each Mac's network cable for, half way")
     parser.add_argument("--without-multifinder", action="store_true", help="on System 6, run the program alone")
+    parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
     parser.add_argument("people", nargs="*", help=f"default: {' '.join(PEOPLE)}")
     args = parser.parse_args()
     names = args.people or list(PEOPLE)
@@ -209,7 +211,8 @@ def main() -> int:
     for problem in problems(room, names, args.minutes, not (args.loss or args.unplug)):
         print(f"PROBLEM {problem}")
         ok = False
-    print_screenshots(sorted(shots.glob("*.png")))
+    if args.print_screenshots:
+        print_screenshots(sorted(shots.glob("*.png")))
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 
