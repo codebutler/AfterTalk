@@ -22,17 +22,18 @@ private func eventually(_ condition: () async -> Bool) async -> Bool {
 
 /// A port of this computer that is in use until ``free()``.
 private struct UsedPort {
-    private let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
     private let listener: any Channel
-    var number: Int { listener.localAddress!.port! }
+    let number: Int
 
-    init() async throws {
-        listener = try await ServerBootstrap(group: group).bind(host: "127.0.0.1", port: 0).get()
+    init(number: Int = 0) async throws {
+        listener = try await ServerBootstrap(group: .singletonMultiThreadedEventLoopGroup)
+            .bind(host: "127.0.0.1", port: number).get()
+        // A closed listener has no address.
+        self.number = listener.localAddress!.port!
     }
 
     func free() async {
         try? await listener.close().get()
-        try? await group.shutdownGracefully()
     }
 }
 
@@ -141,6 +142,53 @@ struct ServiceDependencyTests {
         _ = try await supervisor.stopService(serviceID: "calls")
         await #expect(throws: DaemonError.self) { _ = try await supervisor.restartService(serviceID: "calls") }
         #expect(await Self.state(of: "calls", in: supervisor) == .stopped)
+        await supervisor.shutdown()
+    }
+
+    @Test("A printer that did not restart is repeated only if it ran with the settings of the file", arguments: [true, false])
+    func printerRestart(isAsInFile: Bool) async throws {
+        let free = try await UsedPort()
+        await free.free()
+        // The file leaves out the choice between AppleTalk and LPR, which a restart fills in.
+        let settings: [String: DaemonValue] = [
+            "lpr": .object(["enabled": .bool(true), "port": .int(free.number), "bind_host": .string("127.0.0.1")]),
+            "enable_pap": .bool(false),
+        ]
+        var config = DaemonConfig(hostName: "Test")
+        config.services = [DaemonServiceConfig(
+            id: "printer", kind: .printServer, config: isAsInFile ? settings : ["enable_lpr": .bool(true)].merging(settings) { $1 }
+        )]
+        var options = DaemonSupervisorOptions()
+        options.firstRetryDelay = .milliseconds(50)
+        let supervisor = DaemonSupervisor(config: config, options: options)
+        _ = try await supervisor.startService(kind: "print_server", config: settings, serviceID: "printer")
+
+        // Another program takes the port in the moment between the stop and the start.
+        var thief: UsedPort?
+        for _ in 0..<50 where thief == nil {
+            let waiting = Task {
+                while !Task.isCancelled {
+                    if let port = try? await UsedPort(number: free.number) { return Optional(port) }
+                }
+                return nil
+            }
+            do {
+                _ = try await supervisor.restartService(serviceID: "printer")
+                waiting.cancel()
+                await waiting.value?.free()
+            } catch {
+                thief = await waiting.value
+            }
+        }
+        let taken = try #require(thief)
+        #expect(await Self.state(of: "printer", in: supervisor) == .failed)
+        await taken.free()
+        if isAsInFile {
+            #expect(await eventually { await Self.state(of: "printer", in: supervisor) == .running })
+        } else {
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(await Self.state(of: "printer", in: supervisor) == .failed)
+        }
         await supervisor.shutdown()
     }
 
