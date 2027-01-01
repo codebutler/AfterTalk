@@ -272,12 +272,19 @@ struct PeerServicesTests {
 
         try await act("update_volume", ["name": .string("Friends"), "new_name": .string("Family")])
         #expect(try await pair.volumes(at: server).isEmpty)
-        #expect(levels() == ["Family": .hidden])
+        // The service starts again with the folder's old name, so that name keeps its level too.
+        #expect(levels() == ["Friends": .hidden, "Family": .hidden])
+        await #expect(throws: DaemonError.self) {
+            try await act("update_volume", ["name": .string("Mine"), "new_name": .string("Friends")])
+        }
         try await act("update_volume", ["name": .string("Family"), "read_only": .bool(true)])
-        #expect(levels() == ["Family": .hidden])
+        #expect(levels() == ["Friends": .hidden, "Family": .hidden])
 
         try await act("remove_volume", ["name": .string("Family")])
-        #expect(levels() == [:])
+        #expect(levels() == ["Friends": .hidden])
+        _ = try await pair.supervisor.restartService(serviceID: "afp_server")
+        #expect(await pair.daemonPeers.attachedAFPServer?.activeVolumes().contains { $0.name == "Friends" } == true)
+        #expect(levels() == ["Friends": .hidden])
         await pair.stop()
     }
 

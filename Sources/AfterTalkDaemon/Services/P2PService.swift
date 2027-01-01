@@ -46,6 +46,9 @@ actor DaemonPeers {
     /// Their IDs in the order of their start. An ID stays here until ``forget(_:)``, so that peers don't get
     /// another server when one of them only restarts.
     private var places: [String] = []
+    /// The volumes that each file server had when it was started, by name. Renaming and removing a volume last only
+    /// until the service starts again, so these names come back. That is also true for a stopped service.
+    private var startVolumes: [String: [String: UInt16]] = [:]
 
     /// The one that was added last.
     var offered: AFPServerCore? { places.last { servers[$0] != nil }.flatMap { servers[$0] } }
@@ -59,6 +62,9 @@ actor DaemonPeers {
     /// Lets peers open the volumes of `server` that are meant for them, while the peers' service runs.
     func offer(_ server: AFPServerCore, of serviceID: String) async {
         servers[serviceID] = server
+        startVolumes[serviceID] = Dictionary(
+            await server.activeVolumes().map { ($0.name, $0.volumeID) }, uniquingKeysWith: { first, _ in first }
+        )
         if !places.contains(serviceID) { places.append(serviceID) }
         await attachServer()
     }
@@ -75,11 +81,17 @@ actor DaemonPeers {
         return FileManager.default.fileExists(atPath: saved.path) ? TrustStore(storageURL: saved) : nil
     }
 
-    /// Whether a volume other than `volumeID` of `server` is named `name`, on any server.
+    /// Whether a volume other than `volumeID` of `server` is named `name`, on any server, or will be when its
+    /// service starts again.
     func isVolumeName(_ name: String, usedBesides volumeID: UInt16?, of server: AFPServerCore) async -> Bool {
         for other in servers.values {
             for volume in await other.activeVolumes() where !(other === server && volume.volumeID == volumeID) {
                 if volume.name.caseInsensitiveCompare(name) == .orderedSame { return true }
+            }
+        }
+        for (serviceID, volumes) in startVolumes {
+            for (startName, id) in volumes where !(servers[serviceID] === server && id == volumeID) {
+                if startName.caseInsensitiveCompare(name) == .orderedSame { return true }
             }
         }
         return false
@@ -92,8 +104,10 @@ actor DaemonPeers {
         trustStore?.copyShareOverrides(from: oldName, to: newName)
     }
 
-    /// Forgets what was set for single peers on the volume `name`, unless a server still has one of that name.
+    /// Forgets what was set for single peers on the volume `name`, unless a server still has one of that name
+    /// or will have it when its service starts again: that volume must not come back without its limits.
     func dropPeerAccess(to name: String) async {
+        guard !startVolumes.values.contains(where: { $0[name] != nil }) else { return }
         for server in servers.values where await server.activeVolumes().contains(where: { $0.name == name }) { return }
         trustStore?.removeShareOverrides(shareName: name)
     }

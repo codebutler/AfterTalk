@@ -201,7 +201,7 @@ final class AFPServerService: WarningService {
         let newName = params["new_name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
         let renamed = newName.flatMap { $0.isEmpty || $0 == current.name ? nil : $0 }
         if let renamed, await peers.isVolumeName(renamed, usedBesides: current.volumeID, of: server) {
-            throw DaemonError.invalidArgument("Another shared folder is already named '\(renamed)'.")
+            throw DaemonError.invalidArgument("The name '\(renamed)' belongs to another shared folder.")
         }
         let readOnly = params["read_only"]?.boolValue
         var access = current.access

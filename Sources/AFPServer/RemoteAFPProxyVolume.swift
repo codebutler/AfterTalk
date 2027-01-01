@@ -529,16 +529,18 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// can still be re-resolved from root (`2`) by walking their recorded path components, and an ID
     /// that the client already knows for another folder is replaced by one of our own (`localDirID(for:)`).
     private var localDirPath: [UInt32: [String]] = [2: []]
-    /// Counts the folders in `localDirPath`, which stay there when the server is done with them. A hostile server
-    /// could list new ones for ever.
+    /// What is left for `localDirPath` and `localToUpstreamDirID`. A hostile server could list new folders for
+    /// ever, so a full table starts again (`forgetFolders()`).
     private var knownDirectories: AFPTreeLimit
+    private let directoryLimit: AFPTreeLimit
     private var localToUpstreamDirID: [UInt32: UInt32] = [2: 2]
     /// The reverse of `localToUpstreamDirID`, for this connection.
     private var upstreamToLocalDirID: [UInt32: UInt32] = [2: 2]
     /// The next directory ID of our own. Servers count up from 16 (*Inside AppleTalk, 2nd Ed.*, Ch. 13,
     /// p. 13-14: IDs 1 to 16 are reserved), so these stay clear of theirs. Classic Mac OS keeps
     /// directory IDs in a signed long, so they stay positive.
-    private var nextOwnDirID: UInt32 = 0x3000_0000
+    private var nextOwnDirID = RemoteAFPProxyVolume.firstOwnDirID
+    private static let firstOwnDirID: UInt32 = 0x3000_0000
     /// The real names of listed items that AFP 2.x clients get under a `#ID` name
     /// (``AFPLongNameMangler``), by the item's ID and with its folder's ID.
     private var realNames: [UInt32: (directoryID: UInt32, name: String)] = [:]
@@ -558,7 +560,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     ///   - legacyVolumeSizeCap: Optional 2 GB / 4 GB legacy free-space cap for System 7 / Mac OS 8–9.
     ///   - macEncoding: Classic Mac script encoding for downstream AFP 1.1–2.x sessions.
     ///   - unicodeNormalization: Unicode canonical normalization policy.
-    ///   - directoryLimit: How many folders of the server are remembered.
+    ///   - directoryLimit: How many folders of the server are remembered at once.
     ///   - clientFactory: Optional factory for injecting a custom ``AFPClient`` (defaults to `AFPClient(host:port:)`).
     public init(
         config: RemoteAFPProxyConfig,
@@ -580,6 +582,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         self.macEncoding = macEncoding
         self.unicodeNormalization = unicodeNormalization
         knownDirectories = directoryLimit
+        self.directoryLimit = directoryLimit
         self.clientFactory = clientFactory ?? { cfg in
             AFPClient(host: cfg.host, port: cfg.port)
         }
@@ -815,12 +818,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         } else {
             localID = upstreamID
         }
-        if let path, localDirPath[localID] == nil {
-            try knownDirectories.count(items: 1)
-            try knownDirectories.count(path: name, names: path.count)
-        }
-        try remember(localID, for: upstreamID)
-        if let path { localDirPath[localID] = path }
+        try remember(localID, for: upstreamID, path: path)
         return localID
     }
 
@@ -836,13 +834,42 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         return localID
     }
 
-    /// Notes for this connection that the client knows `upstreamID` as `localID`.
-    private func remember(_ localID: UInt32, for upstreamID: UInt32) throws {
-        guard localToUpstreamDirID.count < AFPTreeLimit.maximumItems || localToUpstreamDirID[localID] != nil else {
-            throw AFPTreeLimit.Exceeded()
+    /// How many items are remembered now.
+    var rememberedItems: Int { max(localDirPath.count, localToUpstreamDirID.count) }
+
+    /// Notes for this connection that the client knows `upstreamID` as `localID`, and the folder's `path` for the
+    /// connections after it.
+    ///
+    /// - Throws: ``AFPTreeLimit/Exceeded`` only when IDs of our own fill the whole table. They can't be forgotten.
+    private func remember(_ localID: UInt32, for upstreamID: UInt32, path: [String]? = nil) throws {
+        if localDirPath[localID] == nil, path != nil || localToUpstreamDirID[localID] == nil {
+            do {
+                try knownDirectories.count(path)
+            } catch {
+                forgetFolders()
+                // Counted again from the start, with what was kept.
+                knownDirectories = directoryLimit
+                for id in Set(localDirPath.keys).union(localToUpstreamDirID.keys) where id != 2 {
+                    try knownDirectories.count(localDirPath[id])
+                }
+                try knownDirectories.count(path)
+            }
         }
         localToUpstreamDirID[localID] = upstreamID
         upstreamToLocalDirID[upstreamID] = localID
+        if let path { localDirPath[localID] = path }
+    }
+
+    /// Forgets the folders that have the same ID here and on the server. Their IDs go on working while the server
+    /// keeps its numbers, and listing a folder remembers what is in it again. IDs of our own mean nothing to the
+    /// server, so they stay.
+    private func forgetFolders() {
+        func isKept(_ localID: UInt32) -> Bool {
+            localID == 2 || localID >= Self.firstOwnDirID || localToUpstreamDirID[localID].map { $0 != localID } == true
+        }
+        localDirPath = localDirPath.filter { isKept($0.key) }
+        localToUpstreamDirID = localToUpstreamDirID.filter { isKept($0.key) }
+        upstreamToLocalDirID = upstreamToLocalDirID.filter { isKept($0.value) }
     }
 
     /// `item` as the client sees it, with our IDs for the item and its parent.
@@ -1551,3 +1578,11 @@ public actor RemoteAFPForkHandle: ForkHandle {
     }
 }
 #endif // !os(WASI)
+
+private extension AFPTreeLimit {
+    /// Counts one folder and the path that is kept for it.
+    mutating func count(_ path: [String]?) throws {
+        try count(items: 1)
+        if let path { try count(path: path.last ?? "", names: path.count) }
+    }
+}

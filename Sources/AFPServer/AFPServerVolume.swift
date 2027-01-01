@@ -2239,7 +2239,14 @@ actor LocalForkHandle: ForkHandle {
             count = min(count, Int(clamping: layout.forkLength - UInt64(offset)))
             base = layout.forkOffset
         }
-        try handle.seek(toOffset: base + UInt64(offset))
+        do {
+            try handle.seek(toOffset: base + UInt64(offset))
+        } catch {
+            // Linux refuses offsets past the largest file of the file system (ext4: 16 TB) with EINVAL. For
+            // the client that is a read past the end of the fork: kFPEOFErr, Inside AppleTalk p. 13-124.
+            guard try handle.seekToEnd() <= base + UInt64(offset) else { throw error }
+            return Data()
+        }
         return try handle.read(upToCount: count) ?? Data()
     }
 

@@ -139,7 +139,8 @@ struct HostileOffsetAndSizeTests {
         let upstream = try await AFPServerCore(
             config: AFPServerConfig.build(
                 serverName: "NAS", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
-                enableBonjour: false, enableSLP: false, supportedVersions: versions, allowGuest: true
+                enableBonjour: false, enableSLP: false, supportedVersions: versions, allowGuest: true,
+                volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
             ),
             volumes: [volume]
         )
@@ -237,18 +238,37 @@ struct HostileOffsetAndSizeTests {
         }
     }
 
-    @Test("A bridged volume remembers a limited number of folders")
+    @Test("A bridged volume remembers a limited number of folders and goes on working")
     func rememberedFolders() async throws {
         try await bridging(
             EndlessVolume(), versions: ["AFP3.2", "AFP3.1", "AFPX03"], directoryLimit: AFPTreeLimit(items: 120)
         ) { proxy in
-            for _ in 0..<2 {
-                let count = try await proxy.enumerate(directoryID: 2, path: "").count
-                #expect(count == 50)
+            for _ in 0..<10 {
+                let items = try await proxy.enumerate(directoryID: 2, path: "")
+                #expect(items.count == 50)
+                let inner = try await proxy.enumerate(directoryID: try #require(items.last).nodeID, path: "")
+                #expect(inner.count == 50)
+                // The root is there from the start.
+                #expect(await proxy.rememberedItems <= 121)
             }
-            for _ in 0..<2 {
-                await #expect(throws: AFPTreeLimit.Exceeded.self) { _ = try await proxy.enumerate(directoryID: 2, path: "") }
+        }
+    }
+
+    @Test("Folders can be made and deleted on a bridged volume for ever")
+    func newFolders() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let volume = LocalFilesystemVolume(name: "Share", volumeID: 1, rootPath: root)
+        try await bridging(volume, versions: ["AFP3.2"], directoryLimit: AFPTreeLimit(items: 2)) { proxy in
+            for number in 0..<7 {
+                let id = try await proxy.createDirectory(directoryID: 2, name: "Folder \(number)")
+                try await proxy.createFile(directoryID: id, name: "File")
+                #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Folder \(number)/File").path))
+                try await proxy.delete(directoryID: id, path: "File")
+                if number.isMultiple(of: 2) { try await proxy.delete(directoryID: id, path: "") }
             }
+            let left = try await proxy.enumerate(directoryID: 2, path: "").map(\.name).sorted()
+            #expect(left == ["Folder 1", "Folder 3", "Folder 5"])
         }
     }
 
@@ -264,6 +284,7 @@ struct HostileOffsetAndSizeTests {
             for _ in 0..<5 {
                 let count = try await proxy.enumerate(directoryID: 2, path: "").count
                 #expect(count == 3)
+                #expect(await proxy.rememberedItems == 4)
             }
         }
     }
