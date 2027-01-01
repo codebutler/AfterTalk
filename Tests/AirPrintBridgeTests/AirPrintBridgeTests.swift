@@ -206,20 +206,20 @@ struct AirPrintRasterCodecTests {
 
 @Suite("AirPrint Rendering Pipeline")
 struct AirPrintJobRendererTests {
-    @Test("The last line of a Letter page lands on the same sheet of an EPSON Stylus")
-    func stylusSheetHeight() throws {
-        // A narrow strip of a 300 dpi page, 11 inches high, with ink at the very end.
-        var page = RasterPage(width: 80, height: 3300, dpiX: 300, dpiY: 300)
-        for x in 0..<80 { page.setPixel(x: x, y: 3299, color: .pureBlack) }
+    /// A Letter page loses 9 points above and 40 below, 245 dots at 360 dpi. A label of 6 inches keeps its size.
+    @Test("The last line of a page lands on the same sheet of an EPSON Stylus", arguments: [(3300, 3600...3715), (1800, 2160...2160)])
+    func stylusSheetHeight(_ rows: Int, _ end: ClosedRange<Int>) throws {
+        // A narrow strip of a 300 dpi page, with ink at the very end.
+        var page = RasterPage(width: 80, height: rows, dpiX: 300, dpiY: 300)
+        for x in 0..<80 { page.setPixel(x: x, y: rows - 1, color: .pureBlack) }
         let job = [UInt8](try AirPrintJobRenderer.render(
             documentData: AppleURFCodec.encode([page], colorSpace: .sRGB), declaredMimeType: "image/urf",
             title: "Footer", targetPrinterType: .epsonStylus, colorMode: false
         ).wireData)
-        // `ESC ( v 2 0 nL nH` moves the paper, here only down to the band that has the footer.
+        // `ESC ( v 2 0 nL nH` moves the paper, here only down to the band of 24 lines that has the footer.
         let move = try #require(job.indices.first { job[$0...].starts(with: [0x1B, 0x28, 0x76, 2, 0]) })
         let top = Int(job[move + 5]) + Int(job[move + 6]) << 8
-        // 11 inches without 9 points above and 40 below, at 360 dpi.
-        #expect((3600...3715).contains(top + 24))
+        #expect(end.contains(top + 24))
     }
 
     @Test("Renders URF and PWG-Raster jobs into valid PostScript, ImageWriter II/LQ, and DeskWriter PCL3")

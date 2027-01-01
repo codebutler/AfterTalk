@@ -328,9 +328,11 @@ public enum AirPrintJobRenderer {
         func height(of page: RasterPage) -> Int {
             if isPicture { return area.height }
             guard targetPrinterType == .epsonStylus else { return .max }
-            let rows = page.height * area.dpi / page.dpiY - area.dpi * (9 + 40) / 72
+            // A page shorter than Letter paper, such as a label, goes on a Letter sheet and keeps its size.
+            let sheet = max(11 * area.dpi, page.height * area.dpi / page.dpiY)
+            let rows = sheet - area.dpi * (9 + 40) / 72
             // Whole bands, so that the last one doesn't reach past the edge either.
-            return max(1, rows / ESCP2Encoder.bandHeight) * ESCP2Encoder.bandHeight
+            return rows / ESCP2Encoder.bandHeight * ESCP2Encoder.bandHeight
         }
 
         // Convert each page before decoding the next, so only one full-size page is in memory.
