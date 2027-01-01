@@ -1444,7 +1444,7 @@ export async function startAfterTalkHost({
         exports.aftertalk_yorefs_mount_complete(reqId >>> 0, succeeded ? 1 : 0, ptr, len);
       });
     },
-    openMountedVolume({ host = '', volume = '', user = '', password = '', mountPoint = '' } = {}) {
+    openMountedVolume({ host = '', volume = '', user = '', password = '', volumePassword = '', mountPoint = '' } = {}) {
       if (typeof exports?.wasi_gui_open_mounted_volume !== 'function') return false;
       const effectiveVolume = String(
         volume || (mountPoint ? String(mountPoint).split('/').filter(Boolean).pop() : '') || '',
@@ -1453,20 +1453,25 @@ export async function startAfterTalkHost({
       const volBytes = encoder.encode(effectiveVolume);
       const userBytes = encoder.encode(String(user || ''));
       const passBytes = encoder.encode(String(password || ''));
+      const volumePassBytes = encoder.encode(String(volumePassword || ''));
       return withWasmBytes(hostBytes, (hPtr, hLen) =>
         withWasmBytes(volBytes, (vPtr, vLen) =>
           withWasmBytes(userBytes, (uPtr, uLen) =>
             withWasmBytes(passBytes, (pPtr, pLen) =>
-              exports.wasi_gui_open_mounted_volume(
-                hPtr,
-                hLen,
-                vPtr,
-                vLen,
-                uPtr,
-                uLen,
-                pPtr,
-                pLen,
-              ) !== 0,
+              withWasmBytes(volumePassBytes, (vpPtr, vpLen) =>
+                exports.wasi_gui_open_mounted_volume(
+                  hPtr,
+                  hLen,
+                  vPtr,
+                  vLen,
+                  uPtr,
+                  uLen,
+                  pPtr,
+                  pLen,
+                  vpPtr,
+                  vpLen,
+                ) !== 0,
+              ),
             ),
           ),
         ),
