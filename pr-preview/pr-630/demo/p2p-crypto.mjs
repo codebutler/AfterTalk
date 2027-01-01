@@ -172,10 +172,12 @@ export function isAcceptableTime(timestamp, { maxAge = SIGNAL_MAX_AGE_SECONDS, n
   return age >= -SIGNAL_MAX_AGE_SECONDS && age <= maxAge;
 }
 
-const isProtocolVersion = (value) => Number.isSafeInteger(value) && value > 0;
+/** The highest version number of a message that is read, `P2PProtocol.maxVersion` in Swift. */
+const MAX_PROTOCOL_VERSION = 65535;
+const isProtocolVersion = (value) => Number.isSafeInteger(value) && value > 0 && value <= MAX_PROTOCOL_VERSION;
 
 /** The first `count` characters. Never splits a surrogate pair, which other JSON readers refuse. */
-const clip = (text, count) => Array.from(String(text ?? '')).slice(0, count).join('');
+export const clip = (text, count) => Array.from(String(text ?? '')).slice(0, count).join('');
 const stringOr = (value, fallback = '') => (typeof value === 'string' ? value : fallback);
 
 const encodePayload = (fields) => utf8(JSON.stringify(fields));
@@ -230,11 +232,13 @@ export function openDirectoryCard(content, { minPowDifficulty = 0, nowSeconds = 
   return {
     card: {
       version: fields.version,
-      displayName: stringOr(fields.displayName),
-      zoneName: stringOr(fields.zoneName),
-      note: stringOr(fields.note),
-      accessMode: stringOr(fields.accessMode, 'approval'),
-      services: Array.isArray(fields.services) ? fields.services.filter((name) => typeof name === 'string') : [],
+      // The limits of `P2PTextLimit` in Swift: hundreds of cards are kept.
+      displayName: clip(stringOr(fields.displayName), 48),
+      zoneName: clip(stringOr(fields.zoneName), 32),
+      note: clip(stringOr(fields.note), 96),
+      accessMode: clip(stringOr(fields.accessMode, 'approval'), 32),
+      services: (Array.isArray(fields.services) ? fields.services : []).slice(0, 32)
+        .filter((name) => typeof name === 'string').map((name) => clip(name, 32)),
       timestamp: fields.timestamp,
     },
     sender: verified.senderKeys,
