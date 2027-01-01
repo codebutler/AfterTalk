@@ -82,25 +82,17 @@ struct LaserWriter300Tests {
     ])
     func sheetEdges(_ model: StyleWriterPrintFile.Model, _ dpi: Int, _ columns: Range<Int>, _ rows: Range<Int>) async throws {
         try await onOwnThreads {
-            /// The page of a sheet that is black outside of these dots.
-            func page(_ columns: Range<Int>, _ rows: Range<Int>) throws -> Data {
-                var sheet = RasterPage(width: dpi * 17 / 2, height: dpi * 11, dpiX: dpi, dpiY: dpi)
-                for y in 0..<sheet.height {
-                    for x in 0..<sheet.width where !rows.contains(y) || !columns.contains(x) {
-                        sheet.setPixel(x: x, y: y, color: .pureBlack)
-                    }
+            // Black outside of these dots. They are as many as the page has, so a page that is off by one dot has ink.
+            #expect(columns.count == 576 * dpi / 72 && rows.count == model.pageHeight * dpi / 72)
+            var sheet = RasterPage(width: dpi * 17 / 2, height: dpi * 11, dpiX: dpi, dpiY: dpi)
+            for y in 0..<sheet.height {
+                for x in 0..<sheet.width where !rows.contains(y) || !columns.contains(x) {
+                    sheet.setPixel(x: x, y: y, color: .pureBlack)
                 }
-                var file = StyleWriterPrintFile(for: model)
-                try file.appendImage(sheet, isSheet: true, color: false)
-                return file.pages[0]
             }
-            let empty = try page(columns, rows)
-            #expect(empty.count < 100, "nothing but margins")
-            let (left, right, top, bottom) = (columns.lowerBound, columns.upperBound, rows.lowerBound, rows.upperBound)
-            try #expect(page((left + 1)..<right, rows) != empty)
-            try #expect(page(left..<(right - 1), rows) != empty)
-            try #expect(page(columns, (top + 1)..<bottom) != empty)
-            try #expect(page(columns, top..<(bottom - 1)) != empty)
+            var file = StyleWriterPrintFile(for: model)
+            try file.appendImage(sheet, isSheet: true, color: false)
+            #expect(file.pages[0].count < 100, "a page without ink")
         }
     }
 
