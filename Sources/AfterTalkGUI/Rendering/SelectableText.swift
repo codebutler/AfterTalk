@@ -213,30 +213,7 @@ struct SelectableText: Screen {
                     )
                     continue
                 }
-                let rawR = style.color.r
-                let rawG = style.color.g
-                let rawB = style.color.b
-                let fg: ImU32
-                if dark {
-                    if rawR < 40 && rawG < 40 && rawB < 40 {
-                        // Classic Mac 'styl' default black ink -> light ink on Dark Platinum paper
-                        fg = IM_COL32(0xEC, 0xEC, 0xF2, 255)
-                    } else {
-                        // Lift dark chromatic/gray inks designed for white paper so they stay legible on #1B1B1F
-                        let luma = 0.299 * Float(rawR) + 0.587 * Float(rawG) + 0.114 * Float(rawB)
-                        if luma < 125.0 {
-                            let t = min(0.68, (125.0 - luma) / 155.0)
-                            let r = UInt8(min(255, Int((Float(rawR) + (242.0 - Float(rawR)) * t).rounded())))
-                            let g = UInt8(min(255, Int((Float(rawG) + (242.0 - Float(rawG)) * t).rounded())))
-                            let b = UInt8(min(255, Int((Float(rawB) + (248.0 - Float(rawB)) * t).rounded())))
-                            fg = IM_COL32(r, g, b, 255)
-                        } else {
-                            fg = IM_COL32(rawR, rawG, rawB, 255)
-                        }
-                    }
-                } else {
-                    fg = IM_COL32(rawR, rawG, rawB, 255)
-                }
+                let fg = Self.ink(style.color, dark: dark)
                 let face = style.face
 
                 if face.contains(.shadow) {
@@ -265,32 +242,31 @@ struct SelectableText: Screen {
                         outlineInteriorCol, piece.text, nil, 0, nil
                     )
                 } else {
-                    dl.pointee.AddText(
-                        piece.font, piece.fontSize,
-                        ImVec2(drawX, drawY),
-                        fg, piece.text, nil, 0, nil
-                    )
-                    // Faux-bold pass when the active font isn't already heavy Charcoal
-                    if face.contains(.bold) && piece.font != AppFonts.charcoal {
-                        dl.pointee.AddText(
-                            piece.font, piece.fontSize,
-                            ImVec2(drawX + 0.85, drawY),
-                            fg, piece.text, nil, 0, nil
-                        )
-                    }
-                }
-
-                if face.contains(.underline) && !piece.text.allSatisfy({ $0 == " " }) {
-                    let ulY = drawY + piece.fontSize - 1.0
-                    dl.pointee.AddLine(
-                        ImVec2(drawX, ulY),
-                        ImVec2(drawX + piece.width, ulY),
-                        fg,
-                        face.contains(.bold) ? 1.5 : 1.0
+                    var look = TextLook()
+                    // Charcoal is heavy already.
+                    if face.contains(.bold) && piece.font != AppFonts.charcoal { look.insert(.bold) }
+                    if face.contains(.italic) && piece.font != AppFonts.serifItalic { look.insert(.italic) }
+                    if face.contains(.underline) { look.insert(.underline) }
+                    look.draw(
+                        piece.text, font: piece.font, size: piece.fontSize, at: ImVec2(drawX, drawY), color: fg,
+                        width: piece.width, on: dl
                     )
                 }
             }
         }
+    }
+
+    /// A color that was chosen for white paper, as it is drawn.
+    static func ink(_ color: MacRGBColor, dark: Bool) -> ImU32 {
+        guard dark else { return IM_COL32(color.r, color.g, color.b, 255) }
+        // Black becomes light on dark Platinum paper.
+        if color.r < 40 && color.g < 40 && color.b < 40 { return IM_COL32(0xEC, 0xEC, 0xF2, 255) }
+        // Others get lighter, so that they can be read on #1B1B1F.
+        let luma = 0.299 * Float(color.r) + 0.587 * Float(color.g) + 0.114 * Float(color.b)
+        guard luma < 125 else { return IM_COL32(color.r, color.g, color.b, 255) }
+        let t = min(0.68, (125 - luma) / 155)
+        func lifted(_ part: UInt8, to light: Float) -> UInt8 { UInt8(min(255, (Float(part) + (light - Float(part)) * t).rounded())) }
+        return IM_COL32(lifted(color.r, to: 242), lifted(color.g, to: 242), lifted(color.b, to: 248), 255)
     }
 
     // MARK: - Layout
@@ -379,13 +355,9 @@ struct SelectableText: Screen {
     }
 
     private func resolveFont(for style: MacStyleRecord) -> UnsafeMutablePointer<ImFont>? {
-        if style.face.contains(.italic) {
-            if style.fontCategory == .serif, let serifItalic = AppFonts.serifItalic {
-                return serifItalic
-            }
-            if let italic = AppFonts.italic {
-                return italic
-            }
+        // The others lean while they are drawn.
+        if style.face.contains(.italic), style.fontCategory == .serif, let serifItalic = AppFonts.serifItalic {
+            return serifItalic
         }
         switch style.fontCategory {
         case .system:

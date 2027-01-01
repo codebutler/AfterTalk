@@ -41,6 +41,18 @@ func withUTF8InputBuffer<R>(
 /// bytes, the current string is copied in, ImGui edits in-place, and the result is written
 /// back to the binding.
 public struct InputText: UIComponent {
+    /// A stretch of the text and how it looks.
+    public struct Run {
+        let text: String
+        let look: TextLook
+        let color: ImU32?
+
+        /// - Parameter color: `nil` for the usual color of text.
+        public init(_ text: String, look: TextLook = [], color: ImU32? = nil) {
+            (self.text, self.look, self.color) = (text, look, color)
+        }
+    }
+
     private let label: String
     private let text: Binding<String>
     private var bufferSize: Int
@@ -48,6 +60,7 @@ public struct InputText: UIComponent {
     private var onChange: ((String) -> Void)?
     private var onSubmit: (() -> Void)?
     private var callback: ((InputTextCallbackData) -> Int32)?
+    private var runs: ((String) -> [Run])?
 
     /// Creates a single-line text input.
     /// - Parameters:
@@ -160,11 +173,43 @@ public struct InputText: UIComponent {
         return copy
     }
 
+    /// Shows the text with styles. Gives the whole text in stretches, or nothing if all of it is plain.
+    public func styled(_ runs: @escaping (String) -> [Run]) -> InputText {
+        var copy = self; copy.runs = runs; return copy
+    }
+
+    /// Dear ImGui draws a field in one color, so it leaves the text out, and this puts it in the same place.
+    private func draw(_ runs: [Run], color: ImU32) {
+        guard let drawList = ImGui.GetWindowDrawList(), let font = ImGui.GetFont() else { return }
+        let size = ImGui.GetFontSize(), padding = ImGui.GetStyle().pointee.FramePadding
+        let from = ImGui.GetItemRectMin(), to = ImGui.GetItemRectMax()
+        var x = from.x + padding.x - CImGui_InputTextScrollX(ImGui.GetItemID())
+        drawList.pointee.PushClipRect(ImVec2(from.x + 3, from.y), ImVec2(to.x - 3, to.y), true)
+        for run in runs {
+            let width = ImGui.CalcTextSize(run.text).x
+            run.look.draw(
+                run.text, font: font, size: size, at: ImVec2(x, from.y + padding.y), color: run.color ?? color, width: width,
+                on: drawList
+            )
+            x += width
+        }
+        drawList.pointee.PopClipRect()
+    }
+
     public func render() {
         let currentValue = text.value
         let padY = ImGui.GetStyle().pointee.FramePadding.y
         ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(5.0, padY))
         defer { ImGui.PopStyleVar(1) }
+        let isStyled = runs.map { !$0(currentValue).isEmpty } ?? false
+        let color = ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1)
+        if isStyled { ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Text.rawValue), 0 as ImU32) }
+        defer {
+            if isStyled {
+                ImGui.PopStyleColor(1)
+                if let runs = runs?(text.value) { draw(runs.isEmpty ? [Run(text.value)] : runs, color: color) }
+            }
+        }
         let result: (Bool, String?) = withUTF8InputBuffer(currentValue, bufferSize: bufferSize) { buffer, safeSize in
             let changed: Bool
             if let callback = callback {

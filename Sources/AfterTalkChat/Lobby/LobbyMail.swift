@@ -41,8 +41,18 @@ public struct LobbyMessageToOne: Sendable, Hashable, Codable, Identifiable {
     public let isOwn: Bool
     public let text: String
     public let isAction: Bool
+    private let look: ChatStyles?
 
+    public var styles: ChatStyles { look ?? .plain }
     public var date: Date { Date(timeIntervalSince1970: Double(id.time) / 1_000) }
+
+    public init(
+        id: LobbyStamp, correspondent: LobbyAddress, name: String, node: String, guest: LobbyPerson?, isOwn: Bool,
+        text: String, styles: ChatStyles = .plain, isAction: Bool
+    ) {
+        (self.id, self.correspondent, self.name, self.node) = (id, correspondent, name, node)
+        (self.guest, self.isOwn, self.text, look, self.isAction) = (guest, isOwn, text, styles.ifAny, isAction)
+    }
 }
 
 /// What is sealed for the recipient, as JSON.
@@ -53,6 +63,8 @@ private struct LobbyMailContent: Codable {
     let from: LobbyPerson
     let to: LobbyPerson
     let text: String
+    /// Left out if all is plain.
+    let styles: ChatStyles?
 }
 
 /// The messages between two people in the Lobby, and whom the user has blocked
@@ -253,18 +265,22 @@ public actor LobbyMail {
     ///   - sender: Who writes, at this computer or behind it.
     @discardableResult
     public func send(
-        _ text: String, to recipient: LobbyPerson, at node: Data, named nodeName: String, as sender: LobbyPerson, isAction: Bool = false
+        _ written: String, styles: ChatStyles = .plain, to recipient: LobbyPerson, at node: Data, named nodeName: String,
+        as sender: LobbyPerson, isAction: Bool = false
     ) async throws -> LobbyMessageToOne {
-        guard let text = LobbyText.visible(text) else { throw LobbyService.Problem.noText }
+        guard let text = LobbyText.visible(written) else { throw LobbyService.Problem.noText }
         guard LobbyText.fits(text, limit: GlobalTalkChat.maxTextLength) else { throw LobbyService.Problem.tooLong }
         guard let sender = LobbyText.clean(sender) else { throw LobbyService.Problem.noName }
+        let styles = styles.moved(from: written, to: text)
         let content = LobbyMailContent(
-            kind: isAction ? "do" : "say", node: await lobby.nodeName, from: sender, to: recipient, text: text
+            kind: isAction ? "do" : "say", node: await lobby.nodeName, from: sender, to: recipient, text: text,
+            styles: styles.ifAny
         )
         let stamp = try await lobby.post(.message, JSONEncoder().encode(content), toNode: node)
         let message = LobbyMessageToOne(
             id: stamp, correspondent: LobbyAddress(node: node, person: recipient), name: recipient.name,
-            node: nodeName, guest: sender.computer == nil ? nil : sender, isOwn: true, text: text, isAction: isAction
+            node: nodeName, guest: sender.computer == nil ? nil : sender, isOwn: true, text: text,
+            styles: styles, isAction: isAction
         )
         await add(message)
         // Nobody else has what the user wrote, and it can't be read from the Lobby again.
@@ -283,7 +299,8 @@ public actor LobbyMail {
               let text = LobbyText.clean(content.text, limit: GlobalTalkChat.maxTextLength) else { return }
         await add(LobbyMessageToOne(
             id: sealed.id, correspondent: LobbyAddress(node: sealed.author, person: from), name: from.name, node: node,
-            guest: to.computer == nil ? nil : to, isOwn: false, text: text, isAction: isAction
+            guest: to.computer == nil ? nil : to, isOwn: false, text: text,
+            styles: content.styles?.moved(from: content.text, to: text) ?? .plain, isAction: isAction
         ))
     }
 
