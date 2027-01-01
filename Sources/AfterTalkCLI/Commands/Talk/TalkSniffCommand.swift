@@ -43,6 +43,15 @@ extension TalkCommand {
                     throw ValidationError("Unknown protocol(s) in --filter: \(invalid.joined(separator: ", ")). Valid values: \(valid)")
                 }
             }
+            let transport = try parent.resolveTransport()
+            do {
+                try AppleTalkDatagramOpener.validatePromiscuousCapture(
+                    transport: transport,
+                    mode: parent.root.globalOptions.mode
+                )
+            } catch {
+                throw ValidationError(error.localizedDescription)
+            }
         }
 
         func run() async throws {
@@ -56,6 +65,10 @@ extension TalkCommand {
             }
 
             let transport = try parent.resolveTransport()
+            try AppleTalkDatagramOpener.validatePromiscuousCapture(
+                transport: transport,
+                mode: parent.root.globalOptions.mode
+            )
             let timeFormatter = DateFormatter()
             timeFormatter.dateFormat = "HH:mm:ss.SSS"
 
@@ -78,8 +91,7 @@ extension TalkCommand {
                 } else {
                     let modeDesc: String
                     switch transport {
-                    case .etherTalk:
-                        modeDesc = parent.root.globalOptions.mode == .xpc ? "DDP via Helper" : "AppleTalk DDP"
+                    case .etherTalk: modeDesc = "AppleTalk DDP"
                     case .ltoUDP: modeDesc = "LocalTalk over UDP DDP"
                     case .aurp: modeDesc = "AURP tunnel DDP"
                     case .tashTalk: modeDesc = "TashTalk LocalTalk DDP"
