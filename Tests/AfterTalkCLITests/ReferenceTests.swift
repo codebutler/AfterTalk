@@ -8,8 +8,8 @@
 import Foundation
 import Testing
 
-/// Describing all commands takes a debug build 16 seconds of processor time, and more on a busy machine.
-@Suite("aft: help and documentation", .timeLimit(.minutes(3)))
+// Finishes in seconds alone, but each `aft` can wait a while for its turn on a busy machine.
+@Suite("aft: help and documentation", .timeLimit(.minutes(5)))
 struct ReferenceTests {
     let computer: AftComputer
 
