@@ -41,7 +41,7 @@ extension PrintCommand {
             @Flag(name: .long, help: "Auto-discover and share all Classic AppleTalk printers found via NBP")
             var all: Bool = false
 
-            @Option(name: .long, help: "Printer type hint or discovery filter: laserwriter, imagewriter, lq, deskwriter")
+            @Option(name: .long, help: "Printer type hint or discovery filter: laserwriter, imagewriter, lq, deskwriter, epson")
             var type: [String] = []
 
             @Option(name: .long, help: "Custom AirPrint display name (used when sharing a single --printer)")
@@ -193,7 +193,7 @@ extension PrintCommand {
             @Option(name: .long, help: "NBP discovery timeout in seconds (default: 3.0)")
             var timeout: Double = 3.0
 
-            @Option(name: .long, help: "Filter by printer type: laserwriter, imagewriter, lq, deskwriter")
+            @Option(name: .long, help: "Filter by printer type: laserwriter, imagewriter, lq, deskwriter, epson")
             var type: [String] = []
 
             @Option(name: .long, help: "Port used when formatting preview IPP/admin URLs (default: 8631)")
