@@ -57,6 +57,7 @@ extension StandaloneMCPBackend {
                 "output_width": .int(capture.outputWidth),
                 "output_height": .int(capture.outputHeight),
                 "bit_depth": .int(Int(capture.bitDepth)),
+                "complete": .bool(capture.isComplete),
                 "frames_applied": .int(capture.framesApplied),
                 "tiles_updated": .int(capture.tilesUpdated),
                 "cursor_x": cursorX,
@@ -207,6 +208,7 @@ extension StandaloneMCPBackend {
                         requestRefresh: true
                     )
                     capturedPNG = shot.pngData
+                    details["screenshot_complete"] = .bool(shot.isComplete)
                     details["screenshot_width"] = .int(shot.width)
                     details["screenshot_height"] = .int(shot.height)
                     details["screenshot_output_width"] = .int(shot.outputWidth)

@@ -792,6 +792,22 @@ public enum ANALinuxCaptureParser {
         let focused: Bool?
         let disabled: Bool?
         let scale: Double?
+        let activeWorkspace: HyprWorkspace?
+        let specialWorkspace: HyprWorkspace?
+    }
+
+    private struct HyprWorkspace: Decodable {
+        let id: Int
+    }
+
+    /// A number since Hyprland 0.42, and `true` or `false` before.
+    private struct HyprFullscreen: Decodable {
+        let isOn: Bool
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            isOn = if let flag = try? value.decode(Bool.self) { flag } else { try value.decode(Int.self) != 0 }
+        }
     }
 
     private struct HyprClient: Decodable {
@@ -804,6 +820,10 @@ public enum ANALinuxCaptureParser {
         let initialClass: String?
         let title: String?
         let monitor: Int?
+        let floating: Bool?
+        let pinned: Bool?
+        let fullscreen: HyprFullscreen?
+        let workspace: HyprWorkspace?
     }
 
     /// Parse `hyprctl monitors -j` JSON into `ANAHostDisplay` records.
@@ -969,24 +989,86 @@ public enum ANALinuxCaptureParser {
         return reduction * (target.window == nil ? target.display?.scale ?? 1 : 1)
     }
 
-    /// The part of a window that is on the X11 desktop, or `nil` if none is. X11 can't capture outside it.
-    static func visiblePart(
-        of target: ANAResolvedCaptureTarget, displays: [ANAHostDisplay]
-    ) -> ANAResolvedCaptureTarget? {
-        let desktopWidth = displays.map { $0.x + $0.width }.max() ?? 0
-        let desktopHeight = displays.map { $0.y + $0.height }.max() ?? 0
-        guard let window = target.window, desktopWidth > 0, desktopHeight > 0 else { return target }
-        let left = max(0, window.x), top = max(0, window.y)
-        let width = min(desktopWidth, window.x + target.width) - left
-        let height = min(desktopHeight, window.y + target.height) - top
-        guard width > 0, height > 0 else { return nil }
-        let visible = ANAHostWindow(
-            id: window.id, windowID: window.windowID, title: window.title, appName: window.appName,
-            x: left, y: top, width: width, height: height, displayIndex: window.displayIndex
-        )
-        return ANAResolvedCaptureTarget(
-            display: target.display, window: visible, width: width, height: height, label: target.label
-        )
+    /// Where a window of a Wayland desktop is.
+    enum WindowPlace: Equatable {
+        /// It is on the screen and no other window is in front of it.
+        case visible(ANAHostWindow)
+        /// Another window covers a part of it, or its workspace isn't shown.
+        case hidden
+        case closed
+    }
+
+    /// A window with what decides whether it covers another one. The lists have them from the back to the front.
+    private struct StackedWindow {
+        let window: ANAHostWindow
+        /// 0 for tiled windows, 1 for floating ones and 2 for what is in front of those.
+        let layer: Int
+
+        func overlaps(_ other: ANAHostWindow) -> Bool {
+            window.x < other.x + other.width && other.x < window.x + window.width
+                && window.y < other.y + other.height && other.y < window.y + window.height
+        }
+    }
+
+    /// - Parameter visible: All windows that are on the screen, from the back to the front.
+    private static func place(of id: String, visible: [StackedWindow], exists: Bool) -> WindowPlace {
+        guard let index = visible.firstIndex(where: { $0.window.id == id }) else { return exists ? .hidden : .closed }
+        let target = visible[index]
+        let isCovered = visible.enumerated().contains { other in
+            guard other.offset != index, other.element.overlaps(target.window) else { return false }
+            // Tiled windows don't overlap, so one that does is not what it seems. Better no picture than a wrong one.
+            return other.element.layer > target.layer
+                || other.element.layer == target.layer && (target.layer == 0 || other.offset > index)
+        }
+        return isCovered ? .hidden : .visible(target.window)
+    }
+
+    /// Finds a window in `swaymsg -t get_tree`. Sway doesn't list menus and notifications there.
+    static func placeOfSwayWindow(id: String, tree: Data) -> WindowPlace? {
+        guard let root = try? JSONDecoder().decode(SwayNode.self, from: tree) else { return nil }
+        var visible: [StackedWindow] = []
+        var exists = false
+        func collect(_ node: SwayNode, isFloating: Bool) {
+            let tiled = node.nodes ?? [], floating = node.floating_nodes ?? []
+            if tiled.isEmpty, floating.isEmpty, node.type == "con" || node.type == "floating_con",
+               let nodeID = node.id, let rect = node.rect {
+                if String(nodeID) == id { exists = true }
+                guard node.visible ?? false else { return }
+                visible.append(StackedWindow(
+                    window: ANAHostWindow(
+                        id: String(nodeID), title: node.name ?? "", appName: node.app_id ?? "",
+                        x: rect.x, y: rect.y, width: rect.width, height: rect.height
+                    ),
+                    layer: isFloating ? 1 : 0
+                ))
+            }
+            for child in tiled { collect(child, isFloating: isFloating) }
+            for child in floating { collect(child, isFloating: true) }
+        }
+        collect(root, isFloating: false)
+        return place(of: id, visible: visible, exists: exists)
+    }
+
+    /// Finds a window in `hyprctl clients -j`. Hyprland doesn't list menus and notifications there.
+    static func placeOfHyprlandWindow(id: String, clients: Data, monitors: Data) -> WindowPlace? {
+        guard let clients = try? JSONDecoder().decode([HyprClient].self, from: clients),
+              let monitors = try? JSONDecoder().decode([HyprMonitor].self, from: monitors) else { return nil }
+        let shownWorkspaces = Set(monitors.flatMap { [$0.activeWorkspace?.id, $0.specialWorkspace?.id] }.compactMap { $0 })
+        let visible = clients.compactMap { client -> StackedWindow? in
+            guard client.mapped != false, client.hidden != true,
+                  let workspace = client.workspace?.id, client.pinned == true || shownWorkspaces.contains(workspace),
+                  let at = client.at, at.count >= 2, let size = client.size, size.count >= 2 else { return nil }
+            // Special workspaces, which have negative numbers, are in front of the others.
+            let isInFront = client.fullscreen?.isOn == true || workspace < 0 || client.pinned == true
+            return StackedWindow(
+                window: ANAHostWindow(
+                    id: client.address, title: client.title ?? "", appName: client.class ?? "",
+                    x: at[0], y: at[1], width: size[0], height: size[1]
+                ),
+                layer: isInFront ? 2 : client.floating == true ? 1 : 0
+            )
+        }
+        return place(of: id, visible: visible, exists: clients.contains { $0.address == id })
     }
 
     // MARK: X11 (`xrandr --query` & `wmctrl -lGx` / `wmctrl -lG`)

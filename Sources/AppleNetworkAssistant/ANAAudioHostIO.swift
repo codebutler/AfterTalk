@@ -70,6 +70,10 @@ public final class ANAAudioCapture: @unchecked Sendable {
     private let lock = NSLock()
     private var isRunning = false
     private var continuation: AsyncStream<[Float]>.Continuation?
+    private var storedFailure: ANAAudioHostError?
+
+    /// Why the stream ended although nobody called ``stop()``, for example because the recording program quit.
+    public var failure: ANAAudioHostError? { lock.withLock { storedFailure } }
 
     #if os(macOS)
     private var queue: AudioQueueRef?
@@ -101,6 +105,7 @@ public final class ANAAudioCapture: @unchecked Sendable {
             capturedCont = cont
         }
         self.continuation = capturedCont
+        storedFailure = nil
 
         #if os(macOS)
         try startMacOSLocked()
@@ -235,13 +240,20 @@ public final class ANAAudioCapture: @unchecked Sendable {
             ("/usr/bin/parec", ["--format=s16le", "--rate=\(rateStr)", "--channels=1"]),
             ("/usr/bin/arecord", ["-q", "-f", "S16_LE", "-r", rateStr, "-c", "1", "-t", "raw", "-"]),
         ]
-        guard let tool = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+        let tools = candidates.filter { FileManager.default.isExecutableFile(atPath: $0.path) }
+        guard !tools.isEmpty else {
             throw ANAAudioHostError.noAudioDevice("No Linux capture tool found (pw-record, parec, or arecord).")
         }
+        try startLinuxLocked(tools: tools, sampleRate: rateStr)
+    }
 
+    /// Records with the first of `tools` that starts. The others are for when it ends without any sound, as `pw-record`
+    /// does on a computer that has it but doesn't run PipeWire.
+    private func startLinuxLocked(tools: [(path: String, args: [String])], sampleRate: String) throws {
+        let tool = tools[0], others = Array(tools.dropFirst())
         let proc = Process()
         let command = tool.path.hasPrefix("/usr/bin/pw-")
-            ? ANAPipeWire.command(program: tool.path, sampleRate: rateStr) : tool
+            ? ANAPipeWire.command(program: tool.path, sampleRate: sampleRate) : tool
         proc.executableURL = URL(fileURLWithPath: command.path)
         proc.arguments = command.args
         let pipe = Pipe()
@@ -250,6 +262,7 @@ public final class ANAAudioCapture: @unchecked Sendable {
         do {
             try proc.run()
         } catch {
+            guard others.isEmpty else { return try startLinuxLocked(tools: others, sampleRate: sampleRate) }
             throw ANAAudioHostError.deviceFailed("Failed to launch \(tool.path): \(error)")
         }
         self.process = proc
@@ -258,9 +271,11 @@ public final class ANAAudioCapture: @unchecked Sendable {
         let targetBytes = chunkSampleCount * 2
         ioQueue.async { [weak self] in
             var pending = Data()
-            while let self, self.lock.withLock({ self.isRunning }) {
+            var hasSound = false
+            while let self, self.lock.withLock({ self.isRunning && self.process === proc }) {
                 let chunk = readHandle.availableData
                 if chunk.isEmpty { break }
+                hasSound = true
                 pending.append(chunk)
                 while pending.count >= targetBytes {
                     let slice = pending.prefix(targetBytes)
@@ -276,7 +291,26 @@ public final class ANAAudioCapture: @unchecked Sendable {
                 }
             }
             try? readHandle.close()
+            self?.recorderEnded(proc, name: tool.path, others: hasSound ? [] : others, sampleRate: sampleRate)
         }
+    }
+
+    /// Tries the next program, or ends the stream and says why, unless ``stop()`` ended the recording.
+    private func recorderEnded(
+        _ ended: Process, name: String, others: [(path: String, args: [String])], sampleRate: String
+    ) {
+        let finished: AsyncStream<[Float]>.Continuation? = lock.withLock {
+            guard isRunning, process === ended else { return nil }
+            if !others.isEmpty, (try? startLinuxLocked(tools: others, sampleRate: sampleRate)) != nil { return nil }
+            isRunning = false
+            process = nil
+            storedFailure = .deviceFailed("\((name as NSString).lastPathComponent) stopped recording. Check that a microphone is connected and sound works")
+            defer { continuation = nil }
+            return continuation
+        }
+        // It can have closed its output and still run.
+        if ended.isRunning { ended.terminate() }
+        finished?.finish()
     }
     #endif
 }

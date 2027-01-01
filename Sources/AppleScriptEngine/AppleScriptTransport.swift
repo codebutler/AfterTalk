@@ -306,7 +306,7 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
         let key = normalizedTarget(target)
         guard let rawMachine = key.machine, !rawMachine.isEmpty else {
             throw AppleScriptError.transportError(
-                message: "No target host specified for application '\(key.application)'. Add `of machine \"<host>\"` or select a Target Host."
+                message: "No target host specified for application '\(EPPCURL.redactingPassword(in: key.application))'. Add `of machine \"<host>\"` or select a Target Host."
             )
         }
 
@@ -320,6 +320,8 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
                     throwOnReplyError: false,
                     replyTimeout: defaultTarget.replyTimeout
                 )
+            } catch let error as AEDescCodecError where error.isUnencodableText {
+                throw error // Nothing was sent, so the session is as good as before.
             } catch {
                 // Errors in a reply are not thrown here, so this session has failed: a timeout closes it, and the
                 // application may have quit. Forget it, so that the script's next event opens a new one.
@@ -338,6 +340,8 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
                 throwOnReplyError: false,
                 replyTimeout: defaultTarget.replyTimeout
             )
+        } catch let error as AEDescCodecError where error.isUnencodableText {
+            throw error
         } catch {
             // As above.
             if let failed = adspSessions[key], failed.session === session {
