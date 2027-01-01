@@ -17,6 +17,7 @@ public import Foundation
 import Foundation
 #endif
 import Logging
+import AppleTalkCore
 
 #if !os(WASI)
 public import Utilities
