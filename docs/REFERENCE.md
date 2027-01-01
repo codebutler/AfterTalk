@@ -652,7 +652,7 @@ aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
 - AfterTalk Chat on a classic Mac shows emoji and the letters of most European languages, and picks emoji from a palette or by name (`:tada:`). Macs with GlobalTalk Chat and the chat windows of the desktop app get the names.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
-- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**.
+- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off.
 - As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and, for one network only, `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
 
 ### AppleTalk Printing (`aft print`)

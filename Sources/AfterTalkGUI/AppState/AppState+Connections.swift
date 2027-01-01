@@ -5,9 +5,11 @@
 
 import Foundation
 import SwiftImGui
+import AfterTalkChat
 import AfterTalkClient
 import AFPProtocol
 import AppleTalkCore
+import AppleTalkP2P
 import ClassicMacArchives
 import PAPProtocol
 import Shared
@@ -448,6 +450,9 @@ extension AppState: LoginHost {
         arapService.stop(persistStop: false)
         retroProxyService.stopAll(persistStop: false)
         routerService.stop(persistStop: false)
+        #if !os(WASI)
+        let lobby = p2pService.manager?.lobby
+        #endif
         p2pService.stop(persistStop: false)
         fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
@@ -456,6 +461,12 @@ extension AppState: LoginHost {
         pingService.stop()
         packetMonitor.stop()
         disconnectServers()
+        // After the servers, so that copies are cancelled first. It saves what was said since the last time, which nobody
+        // else may have, and has its own time to do it. The task of `p2pService.stop` needs the main actor, which doesn't
+        // come back to it any more. The browser has no Lobby.
+        #if !os(WASI)
+        if let lobby { PlatformBridge.drainShutdownCleanup(waitingUpTo: .milliseconds(1500)) { await lobby.stop() } }
+        #endif
     }
 
     /// The part of ``disconnectAll()`` for the servers whose volumes are open here.

@@ -13,7 +13,7 @@ struct ChatRoomScreen: Screen {
     let window: ChatWindow
     let appState: AppState
 
-    private static let peopleWidth: Float = 150
+    private var peopleWidth: Float { window.isLobby ? 210 : 150 }
     private static let buttonWidth: Float = 84
     private static let nicknameDialog = "Join Chat Room"
 
@@ -28,12 +28,20 @@ struct ChatRoomScreen: Screen {
                minSize: ImVec2(420, 240)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .chatRoom(window) }
 
+            if window.isLobby {
+                PlatinumBanner(
+                    id: "lobby_note", icon: .texture(SystemIconTextures.shared.peers16),
+                    headline: LobbyRoom.noteHeadline, detail: LobbyRoom.noteDetail
+                )
+                Spacing()
+            }
+
             ContentRegion { [self] avail in
                 let gap = UI.itemSpacing.y
                 let height = max(80, avail.y - UI.frameHeight - gap * 2)
-                transcript(size: ImVec2(avail.x - Self.peopleWidth - 8, height))
+                transcript(size: ImVec2(avail.x - peopleWidth - 8, height))
                 SameLine(spacing: 8)
-                people(size: ImVec2(Self.peopleWidth, height))
+                people(size: ImVec2(peopleWidth, height))
                 Spacing()
                 messageRow(width: avail.x)
             }
@@ -58,9 +66,16 @@ struct ChatRoomScreen: Screen {
 
     @UIBuilder private func people(size: ImVec2) -> Void {
         PlainList("##chat_people", count: window.people.count, selection: window.$selectedPerson, size: size) { [self] i in
-            Text(TextFit.line(window.people[i], font: AppFonts.genevaList, maxWidth: size.x - 16))
+            let row = window.people[i]
+            let icons = SystemIconTextures.shared
+            let indent: Float = row.kind == .member ? 18 : 0
+            let iconWidth: Float = window.isLobby ? 22 : 0
+            if indent > 0 { SetCursorPosX(UI.cursorPos.x + indent) }
+            if iconWidth > 0 { PlainListIcon(row.kind == .computer ? icons.monitor16 : icons.peer16) }
+            Text(TextFit.line(row.name, font: AppFonts.genevaList, maxWidth: size.x - 16 - indent - iconWidth))
+                .tooltip(row.detail)
         }
-        .typeAheadLabels { [self] i in window.people[i] }
+        .typeAheadLabels { [self] i in window.people[i].name }
     }
 
     @UIBuilder private func messageRow(width: Float) -> Void {
@@ -105,13 +120,13 @@ struct ChatRoomScreen: Screen {
                    sizeCondition: .always,
                    onDismiss: { [self] in window.isOpen = false }) { [self] in
             let nickname = window.nicknameDraft
-            let isUsable = ChatRoomService.isUsable(nickname: nickname)
+            let isUsable = ChatRoomService.isUsable(nickname: nickname, in: window)
             let join = { [self] in
-                guard ChatRoomService.isUsable(nickname: window.nicknameDraft) else { return }
+                guard ChatRoomService.isUsable(nickname: window.nicknameDraft, in: window) else { return }
                 CloseCurrentPopup.now()
                 service.join(window, as: window.nicknameDraft)
             }
-            TextWrapped("Your name in \"\(window.title)\" and other chat rooms:")
+            TextWrapped("Your name in \(window.isLobby ? "the Lobby" : "\"\(window.title)\"") and other chat rooms:")
             if UI.isWindowAppearing { SetKeyboardFocusHere() }
             SetNextItemWidth(-1)
             InputText("##chat_nickname", text: window.$nicknameDraft)

@@ -14,9 +14,10 @@ private let logger = Logger(label: "com.codebutler.aftertalk.lobby")
 public actor LobbyRoom {
     /// The name of the room, the same everywhere.
     public static let name = "Lobby"
-    /// What everyone has to know before they write something.
-    public static let note =
-        "This room reaches people beyond your friends. They can see you, and read what you write."
+    /// What everyone has to know before they write something, in two sentences.
+    public static let noteHeadline = "This room reaches people beyond your friends."
+    public static let noteDetail = "They can see you, and read what you write."
+    public static let note = "\(noteHeadline) \(noteDetail)"
     /// How much of the history Macs get. The rest of a room's lines is for who comes and goes.
     private static let history = 400
 
