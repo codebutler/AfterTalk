@@ -1,0 +1,132 @@
+// ChatRoomService+Messages.swift
+// AfterTalkGUI
+//
+// Conversations with one person in the Lobby, and the computers that the user has blocked.
+
+import AfterTalkChat
+import Foundation
+
+/// Someone who uses AfterTalk at another computer in the Lobby.
+struct ChatCorrespondent: Equatable {
+    let address: LobbyAddress
+    let name: String
+    /// The name of their computer.
+    let node: String
+
+    init(node: LobbyNode, person: LobbyPerson) {
+        (address, name, self.node) = (LobbyAddress(node: node.id, person: person), person.name, node.name)
+    }
+
+    init(_ message: LobbyMessageToOne) {
+        (address, name, node) = (message.correspondent, message.name, message.node)
+    }
+
+    var title: String { EmojiNames.spellOut(name == node ? name : "\(name), \(node)") }
+}
+
+extension ChatRoomService {
+    /// Strangers can open this many windows before the user answers one of them.
+    static let maxStrangerWindows = 5
+
+    /// Shows the messages that this computer gets, from now on. Call it before the Lobby is opened, so that
+    /// nothing is missed.
+    func follow(_ mail: LobbyMail) async {
+        guard self.mail !== mail else { return }
+        mailWatch?.cancel()
+        self.mail = mail
+        let updates = await mail.updates()
+        await mail.load()
+        let (messages, blocks) = (await mail.messages, await mail.blocks)
+        // Another one can have come meanwhile.
+        guard self.mail === mail else { return }
+        (self.messages, self.blocks) = (messages, blocks)
+        mailWatch = Task { [weak self] in
+            for await update in updates {
+                let (messages, blocks) = (await mail.messages, await mail.blocks)
+                guard let self, !Task.isCancelled else { return }
+                (self.messages, self.blocks) = (messages, blocks)
+                if case .message(let message) = update { show(message) }
+            }
+        }
+    }
+
+    /// Opens the conversation with someone in the Lobby, or brings its window to the front.
+    func openConversation(with person: ChatCorrespondent) {
+        if let window = conversation(with: person.address) { return focus(window) }
+        let window = ChatWindow(title: person.title, place: .person(person))
+        windows.append(window)
+        join(window)
+        focus(window)
+    }
+
+    private func conversation(with address: LobbyAddress) -> ChatWindow? {
+        windows.first { $0.isOpen && $0.correspondent?.address == address }
+    }
+
+    func showConversation(in window: ChatWindow) {
+        guard let address = window.correspondent?.address else { return }
+        let lines = messages.filter { $0.guest == nil && $0.correspondent == address }.enumerated().map { index, message in
+            ChatLine(
+                id: UInt32(index + 1), date: message.date, event: message.isAction ? .action : .message,
+                user: message.isOwn ? 1 : 2, nickname: message.isOwn ? window.nickname : message.name, text: message.text
+            )
+        }
+        window.show(lines, people: [])
+    }
+
+    private func show(_ message: LobbyMessageToOne) {
+        guard message.guest == nil else { return }
+        if let window = conversation(with: message.correspondent) {
+            showConversation(in: window)
+        } else {
+            guard !message.isOwn else { return }
+            let person = ChatCorrespondent(message)
+            guard mayOpenWindow(for: message.correspondent) else {
+                windows.first(where: \.isLobby)?.notice = "\(person.title) wrote to you. Double-click the name to read it."
+                return
+            }
+            let window = ChatWindow(title: person.title, place: .person(person), opensBehind: true)
+            window.nickname = nickname
+            window.phase = .joined
+            windows.append(window)
+            showConversation(in: window)
+        }
+        if !message.isOwn {
+            PlatformBridge.postBackgroundNotification(title: message.name, body: message.text)
+        }
+    }
+
+    /// Whether the user wrote to someone.
+    private func hasAnswered(_ address: LobbyAddress) -> Bool {
+        messages.contains { $0.isOwn && $0.correspondent == address }
+    }
+
+    /// Nobody can fill the screen with windows by writing from many computers.
+    private func mayOpenWindow(for address: LobbyAddress) -> Bool {
+        if isPeer(address.node) || hasAnswered(address) { return true }
+        return windows.count { window in
+            guard window.isOpen, let other = window.correspondent?.address else { return false }
+            return !isPeer(other.node) && !hasAnswered(other)
+        } < Self.maxStrangerWindows
+    }
+
+    /// Sends a message to the person of a conversation.
+    func send(_ text: String, to person: ChatCorrespondent, as nickname: String) async throws {
+        guard let mail else { throw LobbyService.Problem.isOff }
+        let parsed = ChatText.parse(text)
+        try await mail.send(
+            parsed.text, to: LobbyPerson(name: person.name), at: person.address.node, named: person.node,
+            as: LobbyPerson(name: nickname), isAction: parsed.isAction
+        )
+    }
+
+    // MARK: - Blocking
+
+    func isBlocked(_ computer: Data) -> Bool { blocks.contains { $0.node == computer } }
+
+    /// Hides what comes from a computer, or shows it again.
+    func setBlocked(_ isBlocked: Bool, _ computer: Data, name: String) {
+        guard let mail else { return }
+        Task { await mail.setBlocked(isBlocked, computer, name: name) }
+    }
+}

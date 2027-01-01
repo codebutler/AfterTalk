@@ -587,6 +587,8 @@
         "chat-emoji": "chat-emoji",
         "chat-lobby": "chat-lobby",
         "chat-lobby-link": "chat-lobby-link",
+        "chat-message": "chat-message",
+        "chat-blocked": "chat-blocked",
         "chat-nickname": "chat-nickname",
         "chat-activity": "activity-chat",
         "settings-chat": "settings-chat",
@@ -674,6 +676,7 @@
       "chat-emoji.png": "chat-emoji",
       "chat-lobby.png": "chat-lobby",
       "chat-lobby-link.png": "chat-lobby-link",
+      "chat-message.png": "chat-message",
       "chat-room.png": "chat-room",
       "choose-icon.png": "network-map-icon-picker",
       "chooser-chat.png": "chooser-chat",
@@ -2506,6 +2509,22 @@
       "title": "Chat Lobby (Ask to Link)",
       "sources": [
         "Sources/AfterTalkGUI/Screens/ChatRoomScreen.swift"
+      ]
+    },
+    "chat-message": {
+      "slug": "chat-message",
+      "category": "Service Activity Monitors",
+      "title": "Chat with One Person",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ChatRoomScreen.swift"
+      ]
+    },
+    "chat-blocked": {
+      "slug": "chat-blocked",
+      "category": "Service Activity Monitors",
+      "title": "Blocked Computers",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsChatTab.swift"
       ]
     },
     "chat-nickname": {

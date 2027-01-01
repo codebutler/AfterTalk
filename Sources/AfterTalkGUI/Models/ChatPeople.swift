@@ -30,6 +30,9 @@ struct ChatPersonRow: Equatable {
     var detail = ""
     /// The AfterTalk computer that this row is or belongs to, if it is another one in the Lobby.
     var computer: Computer?
+    /// Who gets a message for this row: the one who uses AfterTalk there. Nobody can write to people at Macs
+    /// behind it, whose program has no messages to one person.
+    var correspondent: ChatCorrespondent?
 
     /// One row for each name, for a room without a tree.
     static func list(_ names: [String]) -> [ChatPersonRow] { names.map { ChatPersonRow(kind: .person, name: $0) } }
@@ -41,14 +44,18 @@ struct ChatPersonRow: Equatable {
         return (nodes.filter(\.isSelf) + nodes.filter { !$0.isSelf }).flatMap { node -> [ChatPersonRow] in
             let computer = node.isSelf ? nil : ChatPersonRow.Computer(id: node.id, name: node.name)
             let place = node.isSelf ? "this computer" : shown(node.name)
+            if node.isBlocked {
+                return [ChatPersonRow(kind: .computer, name: "\(place), blocked", detail: "You don't see what people on \(place) write.", computer: computer)]
+            }
+            let user = node.isSelf ? nil : node.people.first { $0.computer == nil }.map { ChatCorrespondent(node: node, person: $0) }
             let title = node.isSelf ? "This computer" : shown(node.name)
-            return [ChatPersonRow(kind: .computer, name: title, detail: "\(title) runs AfterTalk. \(PlatinumForm.plural(node.people.count, "person", "people")) here.", computer: computer)]
+            return [ChatPersonRow(kind: .computer, name: title, detail: "\(title) runs AfterTalk. \(PlatinumForm.plural(node.people.count, "person", "people")) here.", computer: computer, correspondent: user)]
                 + (node.people.filter { $0.computer == nil } + node.people.filter { $0.computer != nil }).map { person in
                     let (name, mac) = (shown(person.name), person.computer.map(shown))
                     return ChatPersonRow(
                         kind: .member, name: [name, mac].compactMap(\.self).joined(separator: ", "),
                         detail: "\(name) uses \(mac.map { "a \($0) behind \(place)" } ?? "AfterTalk on \(place)").",
-                        computer: computer
+                        computer: computer, correspondent: person.computer == nil ? user : nil
                     )
                 }
         }

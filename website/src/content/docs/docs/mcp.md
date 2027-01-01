@@ -5,7 +5,7 @@ description: Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any
 
 AI assistants such as Claude can use AfterTalk to work with your vintage Macs. Ask one to find a file on your Power Mac, unpack an old StuffIt archive, print a document, write an AppleScript or work out why a server doesn’t show up, and it does that through AfterTalk. You approve each assistant before it can do anything, and **Read-Only Mode** keeps it from changing anything.
 
-AfterTalk does this with the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), so it works with any assistant that supports it. It offers 67 tools in 6 profiles, 16 resources and 7 prompts, listed [below](#available-tools-profiles--resources).
+AfterTalk does this with the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), so it works with any assistant that supports it. It offers 69 tools in 6 profiles, 16 resources and 7 prompts, listed [below](#available-tools-profiles--resources).
 
 > **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
 
@@ -163,7 +163,7 @@ Requests without the right token get `401 Unauthorized`. AfterTalk creates the t
 
 Pass `--profile <all|core|services|p2p|mounts|remote|gui>` to restrict which tool groups are exposed (defaults to `all`). Adding `--read-only` disables all mutating operations across every profile. Both flags run a standalone server even while the desktop app is open; for the app’s own server, use **Settings → MCP**.
 
-### Tool profiles (67 native tools)
+### Tool profiles (69 native tools)
 
 | Profile | Tools | Capabilities |
 | --- | --- | --- |

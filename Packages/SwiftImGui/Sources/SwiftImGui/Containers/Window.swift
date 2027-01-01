@@ -79,6 +79,7 @@ public struct Window: UIComponent {
     var onZoom: (() -> Void)?
     let content: () -> Void
 
+    /// - Parameter takesFocus: `false` for a window that opens by itself while the user may be typing elsewhere.
     @discardableResult
     public init(
         _ name: String,
@@ -94,12 +95,13 @@ public struct Window: UIComponent {
         contentSize: ImVec2? = nil,
         isPalette: Bool = false,
         isModal: Bool = false,
+        takesFocus: Bool = true,
         onZoom: (() -> Void)? = nil,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.name = name
         self.open = open
-        self.flags = style.flags
+        self.flags = style.flags | (takesFocus ? 0 : ImGuiWindowFlags(ImGuiWindowFlags_NoFocusOnAppearing.rawValue))
         if case .dialog = style {
             styleOverrides = [Self.padding(DialogButtonBar.dialogWindowPadding)]
         }

@@ -51,6 +51,17 @@ final class ChatRoomService {
     /// Asks a computer in the Lobby, by its Lobby ID, to become a trusted peer. The name is of who asks.
     var requestLink: (Data, String) async throws -> Void = { _, _ in throw LobbyService.Problem.isOff }
 
+    /// Whether a computer in the Lobby is a trusted peer.
+    var isPeer: (Data) -> Bool = { _ in false }
+
+    /// The messages to one person, once Peer Sharing has run.
+    var mail: LobbyMail?
+    var mailWatch: Task<Void, Never>?
+    @State var messages: [LobbyMessageToOne] = []
+    @State var blocks: [LobbyMail.Block] = []
+    @State var showsBlocks: Bool = false
+    @State var selectedBlock: Int32 = -1
+
     init() {
         Self.settings.load(into: self)
     }
@@ -233,13 +244,18 @@ final class ChatRoomService {
             return
         }
         let nickname = nickname
-        window.phase = .joining
         window.nickname = nickname
+        if window.correspondent != nil {
+            window.phase = .joined
+            return showConversation(in: window)
+        }
+        window.phase = .joining
         window.status = "Joining as \(nickname)..."
         let room: DiscoveredServer
         switch window.place {
         case .own: return joinOwnRoom(window, as: nickname)
         case .lobby: return joinLobby(window, as: nickname)
+        case .person: return
         case .network(let found): room = found
         }
 
@@ -342,6 +358,8 @@ final class ChatRoomService {
     func send(from window: ChatWindow) {
         let text = window.draft
         guard window.canSend else { return }
+        // A conversation that someone else began did not ask for it yet.
+        if window.correspondent != nil, !Self.isUsable(nickname: window.nickname) { return join(window) }
         window.draft = ""
         // A new field: the old one may hold the text and write it back, if Return also made it active.
         window.fieldVersion += 1
@@ -349,7 +367,9 @@ final class ChatRoomService {
         window.unsent += 1
         Task {
             do {
-                if let chat = window.chat {
+                if let person = window.correspondent {
+                    try await send(text, to: person, as: window.nickname)
+                } else if let chat = window.chat {
                     try await chat.send(text)
                 } else {
                     guard let server else { throw ChatServerError.notRunning }
@@ -473,7 +493,38 @@ final class ChatRoomService {
         focus(window)
     }
 
+    /// Opens a conversation that someone at a computer in the Lobby began.
+    func openDemoConversation() {
+        let person = ChatCorrespondent(
+            node: LobbyNode(id: Data([2]), name: "Studio", isSelf: false, people: []), person: LobbyPerson(name: "Radia")
+        )
+        let window = ChatWindow(title: person.title, place: .person(person))
+        window.nickname = "Ada"
+        window.phase = .joined
+        let now = Date()
+        func line(_ id: UInt32, _ name: String, _ text: String, isAction: Bool = false) -> ChatLine {
+            ChatLine(id: id, date: now - Double(9 - id) * 60, event: isAction ? .action : .message, user: 1, nickname: name, text: text)
+        }
+        window.show([
+            line(1, "Radia", "Hello Ada! Alan says you have a working ImageWriter."),
+            line(2, "Ada", "I do, and it is as loud as ever."),
+            line(3, "Radia", "Could I print a page on it?"),
+            line(4, "Ada", "Sure. Ask me to link, then you find it in your Chooser."),
+            line(5, "Radia", "looks for the button", isAction: true),
+        ], people: [])
+        windows = [window]
+        focus(window)
+    }
+
+    /// Opens the list of blocked computers with one in it.
+    func openDemoBlocks() {
+        blocks = [LobbyMail.Block(node: Data([9]), name: "Noisy Den", isActive: true, date: Date())]
+        selectedBlock = 0
+        showsBlocks = true
+    }
+
     func clearDemo() {
+        blocks = []
         windows = []
         showStopped()
         roomName = ChatServerConfiguration.defaultRoomName()
@@ -529,6 +580,8 @@ final class ChatWindow: Identifiable {
         case own
         /// The room shared with peers.
         case lobby
+        /// A conversation with one person in the Lobby.
+        case person(ChatCorrespondent)
         /// A room that was found on the network.
         case network(DiscoveredServer)
     }
@@ -575,22 +628,33 @@ final class ChatWindow: Identifiable {
     /// Opens the dialog for the nickname at the next frame.
     @State var asksNickname: Bool = false
 
-    init(title: String, place: Place, usesHelper: Bool = false) {
+    /// Whether it opened by itself, while the user may be typing elsewhere.
+    let opensBehind: Bool
+
+    init(title: String, place: Place, usesHelper: Bool = false, opensBehind: Bool = false) {
         self.title = title
         self.place = place
         self.usesHelper = usesHelper
+        self.opensBehind = opensBehind
+        focusesField = !opensBehind
     }
 
     var isOwn: Bool { if case .own = place { true } else { false } }
     var isLobby: Bool { if case .lobby = place { true } else { false } }
+    var correspondent: ChatCorrespondent? { if case .person(let person) = place { person } else { nil } }
     /// Where the room was found.
     var room: DiscoveredServer? { if case .network(let room) = place { room } else { nil } }
 
     var windowID: String { "###chat_room_\(id.uuidString)" }
     var windowTitle: String { "Chat — \(title)" }
 
-    /// The AfterTalk computer of someone in the list, if it can be asked to link.
+    /// The AfterTalk computer of someone in the list, if it is another one in the Lobby.
     func computer(at row: Int) -> ChatPersonRow.Computer? { people.indices.contains(row) ? people[row].computer : nil }
+
+    /// Who in the list gets a message that the user writes.
+    func correspondent(at row: Int) -> ChatCorrespondent? {
+        people.indices.contains(row) ? people[row].correspondent : nil
+    }
 
     func askAboutLink(to computer: ChatPersonRow.Computer) {
         linkTarget = computer

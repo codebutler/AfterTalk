@@ -642,7 +642,8 @@ public final class NativeWindowManager {
 
         // Show newly created window only AFTER its layout size has settled (zero resize flash!).
         if !managed.handle.isVisible {
-            let shouldFocus = !spec.isPalette || windows.count == 1
+            let staysBehind = spec.isPalette || spec.flags & ImGuiWindowFlags(ImGuiWindowFlags_NoFocusOnAppearing.rawValue) != 0
+            let shouldFocus = !staysBehind || windows.count == 1
             host.showWindow(managed.handle, focus: shouldFocus)
             if shouldFocus {
                 lastFocusedWindowKey = key

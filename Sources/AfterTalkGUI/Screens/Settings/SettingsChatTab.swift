@@ -30,6 +30,30 @@ extension SettingsScreen {
         )
     }
 
+    @UIBuilder private var blockedComputers: Void {
+        let name = "Blocked Computers###chat_blocked"
+        OpenPopupTrigger(name, trigger: chat.$showsBlocks)
+        PopupModal(name) { [self] in
+            let blocks = chat.blocks, width: Float = 320
+            TextWrapped("You don't see what people at these computers write in the Lobby.")
+            Spacing()
+            PlainList(
+                "##chat_blocked_list", count: blocks.count, selection: chat.$selectedBlock, size: ImVec2(width, 130),
+                emptyText: "No blocked computers"
+            ) { i in
+                PlainListIcon(SystemIconTextures.shared.monitor16)
+                Text(TextFit.line(EmojiNames.spellOut(blocks[i].name), font: AppFonts.genevaList, maxWidth: width - 40))
+            }
+            let index = Int(chat.selectedBlock)
+            ListButtonBar(id: "chat_blocked", width: width, remove: .init("Unblock", enabled: blocks.indices.contains(index)) { [self] in
+                chat.setBlocked(false, blocks[index].node, name: blocks[index].name)
+            })
+            DialogButtonBar(trailing: [
+                DialogButton("Done", minWidth: 82, isDefault: true) { CloseCurrentPopup.now() },
+            ])
+        }
+    }
+
     @UIBuilder func renderChatBody(width: Float) -> Void {
         let innerWidth: Float = width - 20
         let fieldX = PlatinumForm.labelColumnX(labels: ["Room Name:", "Nickname:"], startX: 0, gap: 10)
@@ -79,6 +103,13 @@ extension SettingsScreen {
                     + "Macs on your network find it too.",
                 wrapped: true
             )
+            Checkbox("Accept messages from people who are not my peers", value: Binding(
+                get: { appState.p2pService.lobbyMessagesFromAnyone },
+                set: { appState.p2pService.lobbyMessagesFromAnyone = $0; appState.p2pService.applySettingsChanges() }
+            ))
+            .tooltip("When this is off, only your peers and people you wrote to first can write to you alone.")
+            Button("Blocked Computers...") { [self] in chat.showsBlocks = true }
+            blockedComputers
         }
         #endif
 

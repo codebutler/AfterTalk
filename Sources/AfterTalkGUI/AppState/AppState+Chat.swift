@@ -46,6 +46,9 @@ extension AppState {
         )
     }
 
+    /// Whether a computer in the Lobby is a trusted peer, as peers tell each other.
+    func isLobbyPeer(_ id: Data) -> Bool { p2pService.snapshot.trustedPeers.contains { $0.lobbyID == id } }
+
     /// Asks a computer in the Lobby to become a trusted peer.
     /// - Parameter name: Who asks.
     func requestLobbyLink(_ id: Data, from name: String) async throws {

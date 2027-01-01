@@ -184,6 +184,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             p2p.turnRelayOnly = newTURNServer.relayOnly
             if let autoBridge = requestedAutoBridge { p2p.autoLANBridgeEnabled = autoBridge }
             if let lobby = params["lobby"]?.boolValue { p2p.lobbyEnabled = lobby }
+            if let anyone = params["lobby_messages_from_anyone"]?.boolValue { p2p.lobbyMessagesFromAnyone = anyone }
             if let vis = requestedVisibility, let idx = PeerVisibility.allCases.firstIndex(of: vis) {
                 p2p.visibilityIndex = Int32(idx)
             }
@@ -207,6 +208,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             cfg.turnServer = newTURNServer
             if let autoBridge = requestedAutoBridge { cfg.autoLANBridge.enabled = autoBridge }
             if let lobby = params["lobby"]?.boolValue { cfg.lobbyEnabled = lobby }
+            if let anyone = params["lobby_messages_from_anyone"]?.boolValue { cfg.lobbyMessagesFromAnyone = anyone }
             if let bridgeIfaces = requestedAutoBridgeIfaces {
                 cfg.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(bridgeIfaces)
             }

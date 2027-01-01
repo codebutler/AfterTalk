@@ -13,7 +13,7 @@ struct ChatRoomScreen: Screen {
     let window: ChatWindow
     let appState: AppState
 
-    private var peopleWidth: Float { window.isLobby ? 210 : 150 }
+    private var peopleWidth: Float { window.correspondent != nil ? 0 : window.isLobby ? 210 : 150 }
     private static let buttonWidth: Float = 84
     private static let nicknameDialog = "Join Chat Room"
 
@@ -25,7 +25,8 @@ struct ChatRoomScreen: Screen {
                open: window.$isOpen,
                size: ImVec2(580, 380),
                sizeCondition: .firstUseEver,
-               minSize: ImVec2(420, 240)) { [self] in
+               minSize: ImVec2(420, 240),
+               takesFocus: !window.opensBehind) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .chatRoom(window) }
 
             if window.isLobby {
@@ -34,19 +35,23 @@ struct ChatRoomScreen: Screen {
                     headline: LobbyRoom.noteHeadline, detail: LobbyRoom.noteDetail
                 )
                 Spacing()
+            } else if let person = window.correspondent {
+                personBanner(person)
             }
 
             ContentRegion { [self] avail in
                 let gap = UI.itemSpacing.y
                 let height = max(80, avail.y - UI.frameHeight - gap * 2)
-                transcript(size: ImVec2(avail.x - peopleWidth - 8, height))
-                SameLine(spacing: 8)
-                Group { [self] in
-                    if window.isLobby {
-                        people(size: ImVec2(peopleWidth, height - UI.frameHeight - gap))
-                        linkButton
-                    } else {
-                        people(size: ImVec2(peopleWidth, height))
+                transcript(size: ImVec2(avail.x - (peopleWidth > 0 ? peopleWidth + 8 : 0), height))
+                if peopleWidth > 0 {
+                    SameLine(spacing: 8)
+                    Group { [self] in
+                        if window.isLobby {
+                            people(size: ImVec2(peopleWidth, height - UI.frameHeight - gap))
+                            personButtons
+                        } else {
+                            people(size: ImVec2(peopleWidth, height))
+                        }
                     }
                 }
                 Spacing()
@@ -58,11 +63,44 @@ struct ChatRoomScreen: Screen {
         }
     }
 
-    @UIBuilder private var linkButton: Void {
-        let computer = window.computer(at: Int(window.selectedPerson))
+    /// Who the other one is, and what the user can do about it. A peer needs none of that.
+    @UIBuilder private func personBanner(_ person: ChatCorrespondent) -> Void {
+        let id = person.address.node
+        if service.isBlocked(id) {
+            PlatinumBanner(
+                id: "chat_blocked", icon: .caution, headline: "You blocked \(person.node).",
+                detail: "You don't see what people there write.",
+                actions: [PlatinumBannerAction("Unblock") { [self] in service.setBlocked(false, id, name: person.node) }]
+            )
+            Spacing()
+        } else if !service.isPeer(id) {
+            PlatinumBanner(
+                id: "chat_stranger", icon: .texture(SystemIconTextures.shared.peer16),
+                headline: "\(person.node) is not one of your peers.",
+                detail: "Only the two of you can read this.",
+                actions: [
+                    PlatinumBannerAction("Ask to Link...") { [self] in window.askAboutLink(to: .init(id: id, name: person.node)) },
+                    PlatinumBannerAction(
+                        "Block", tooltip: "Hides everything that comes from \(person.node). Its user is not told."
+                    ) { [self] in service.setBlocked(true, id, name: person.node) },
+                ]
+            )
+            Spacing()
+        }
+    }
+
+    @UIBuilder private var personButtons: Void {
+        let row = Int(window.selectedPerson)
+        let computer = window.computer(at: row), person = window.correspondent(at: row)
         ListButtonBar(id: "chat_people", width: peopleWidth, others: [
             ListButtonBar.Item(
-                "Ask to Link...", enabled: computer != nil,
+                "Message...", enabled: person != nil,
+                tooltip: "Writes to the selected person alone. They need AfterTalk."
+            ) { [self] in
+                if let person { service.openConversation(with: person) }
+            },
+            ListButtonBar.Item(
+                "Ask to Link...", enabled: computer.map { !service.isPeer($0.id) } ?? false,
                 tooltip: "Asks the selected computer to become a trusted peer, to share files and printers."
             ) { [self] in
                 if let computer { window.askAboutLink(to: computer) }
@@ -112,9 +150,22 @@ struct ChatRoomScreen: Screen {
                 .tooltip(row.detail)
         }
         .typeAheadLabels { [self] i in window.people[i].name }
+        .onDoubleClick { [self] i in
+            if let person = window.correspondent(at: i) { service.openConversation(with: person) }
+        }
         .rowContextMenu { [self] i in
             if let computer = window.computer(at: i) {
-                MenuItem("Ask to Link...") { [self] in window.askAboutLink(to: computer) }
+                let person = window.correspondent(at: i), isBlocked = service.isBlocked(computer.id)
+                MenuItem("Message...", enabled: person != nil) { [self] in
+                    if let person { service.openConversation(with: person) }
+                }
+                MenuItem("Ask to Link...", enabled: !isBlocked && !service.isPeer(computer.id)) { [self] in
+                    window.askAboutLink(to: computer)
+                }
+                Separator()
+                MenuItem("\(isBlocked ? "Unblock" : "Block") \(EmojiNames.spellOut(computer.name))") { [self] in
+                    service.setBlocked(!isBlocked, computer.id, name: computer.name)
+                }
             }
         }
     }
@@ -170,7 +221,7 @@ struct ChatRoomScreen: Screen {
                 CloseCurrentPopup.now()
                 service.join(window, as: window.nicknameDraft)
             }
-            TextWrapped("Your name in \(window.isLobby ? "the Lobby" : "\"\(window.title)\"") and other chat rooms:")
+            TextWrapped("Your name in \(window.isLobby || window.correspondent != nil ? "the Lobby" : "\"\(window.title)\"") and other chat rooms:")
             if UI.isWindowAppearing { SetKeyboardFocusHere() }
             SetNextItemWidth(-1)
             InputText("##chat_nickname", text: window.$nicknameDraft)

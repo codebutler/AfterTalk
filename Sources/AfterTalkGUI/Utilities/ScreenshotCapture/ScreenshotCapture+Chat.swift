@@ -51,6 +51,10 @@ extension ScreenshotCapture {
             NativeWindowManager.shared.dismissAllModals()
             await waitFrames(150)
 
+            chat.openDemoConversation()
+            await waitFrames(350)
+            await snap("chat-message.png", in: folder, focusedOnly: true)
+
             chat.openDemoWindow(asksNickname: true)
             await waitFrames(350)
             await snap("chat-nickname.png", in: folder)
@@ -69,6 +73,11 @@ extension ScreenshotCapture {
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(350)
             await snap("settings-chat.png", in: folder, focusedOnly: true)
+            chat.openDemoBlocks()
+            await waitFrames(350)
+            await snap("chat-blocked.png", in: folder)
+            NativeWindowManager.shared.dismissAllModals()
+            await waitFrames(150)
             appState.showSettings = false
 
             appState.setMainWindowCompact(false, persist: false)
