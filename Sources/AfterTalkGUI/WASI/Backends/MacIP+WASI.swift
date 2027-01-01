@@ -29,7 +29,7 @@ extension MacIPGatewayService {
         let config: MacIPGatewayConfiguration
         do {
             config = try MacIPGatewayConfiguration.build(
-                gatewayName: gatewayName,
+                gatewayName: computerName(),
                 zone: zone,
                 subnetCIDR: effectiveCIDR,
                 gatewayIP: gatewayIPOverride.isEmpty ? nil : gatewayIPOverride,
@@ -48,6 +48,7 @@ extension MacIPGatewayService {
         }
 
         errorMessage = ""
+        gatewayName = config.gatewayName
         persistConfig()
         run(
             gatewayIP: config.gatewayIP,

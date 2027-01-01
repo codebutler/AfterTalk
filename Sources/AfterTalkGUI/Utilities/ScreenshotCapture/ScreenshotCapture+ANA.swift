@@ -72,7 +72,7 @@ extension ScreenshotCapture {
         ppc.manualEPPCHosts = []
 
         // 1. Chooser with AppleShare selected + single zone (shows AppleShare, Printers, Remote Control TV icon)
-        appState.links.browseScope = .automatic
+        appState.links.offInterfaces = []
         appState.selectedChooserService = .appleShare
         appState.discovery.nbp.seedDemo(
             entries: [

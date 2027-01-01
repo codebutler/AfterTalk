@@ -5,6 +5,7 @@
 // host capability descriptors, and runtime status models shared across CLI,
 // native desktop GUI, Browser Admin GUI (WASI), and MCP.
 
+import AppleTalkCore
 public import Foundation
 
 // MARK: - Errors
@@ -332,6 +333,7 @@ public struct DaemonServiceConfig: Codable, Equatable, Hashable, Identifiable, S
     public var id: String
     public var kind: DaemonServiceKind
     public var enabled: Bool
+    /// Whether the daemon tries again, with a growing delay, when the service could not start.
     public var autoRestart: Bool
     public var config: [String: DaemonValue]
 
@@ -475,14 +477,7 @@ public struct DaemonConfig: Codable, Equatable, Sendable {
     }
 
     public static func defaultHostName() -> String {
-        #if !os(WASI)
-        let raw = ProcessInfo.processInfo.hostName
-            .replacingOccurrences(of: ".local", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? "AfterTalk Host" : raw
-        #else
-        return "AfterTalk Host"
-        #endif
+        ComputerName.system
     }
 
     /// Returns this configuration as it may be shown to a remote client: no literal service

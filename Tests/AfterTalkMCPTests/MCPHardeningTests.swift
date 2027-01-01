@@ -461,6 +461,53 @@ struct MCPHardeningTests {
 
     // MARK: - Local files
 
+    @Test("A remote client cannot use the daemon's own files, whatever folders it may browse", arguments: [AdminRole.readOnly, .admin], [true, false])
+    func daemonFilesAreOutOfReach(role: AdminRole, hasRoots: Bool) async throws {
+        let folder = try makeTempDir("daemon-files")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let configURL = folder.appendingPathComponent("daemon.json")
+        let identityURL = folder.appendingPathComponent("elsewhere.json")
+        let own = ["daemon.json", "daemon-identity.json", "credentials.key", "credentials.enc", "elsewhere.json"]
+        for name in own + ["notes.txt"] {
+            try Data("text".utf8).write(to: folder.appendingPathComponent(name))
+        }
+        try FileManager.default.createSymbolicLink(
+            at: folder.appendingPathComponent("link.txt"), withDestinationURL: folder.appendingPathComponent("credentials.key")
+        )
+        var config = DaemonConfig(hostName: "Test")
+        if hasRoots { config.remoteManagement.allowedBrowseRoots = [folder.path] }
+        let backend = StandaloneMCPBackend(configuration: DaemonMCPTunnelFactory.configuration(
+            for: role, config: config, configURL: configURL, identityURL: identityURL
+        ))
+        for name in own + ["link.txt"] {
+            let path = folder.appendingPathComponent(name).path
+            await #expect(throws: AfterTalkMCPError.self, "\(name)") {
+                _ = try await backend.readFile(
+                    target: .local(path: path), fork: "data", encoding: "utf8", offset: nil, length: nil
+                )
+            }
+        }
+        // The other files are there for clients whose folders include this one. Without configured
+        // folders that is nobody: an admin gets the home folder, and this one is elsewhere.
+        let notes = FileTarget.local(path: folder.appendingPathComponent("notes.txt").path)
+        guard hasRoots else {
+            await #expect(throws: AfterTalkMCPError.self) {
+                _ = try await backend.readFile(target: notes, fork: "data", encoding: "utf8", offset: nil, length: nil)
+            }
+            return
+        }
+        _ = try await backend.readFile(target: notes, fork: "data", encoding: "utf8", offset: nil, length: nil)
+        let listing = try RemoteHostPathBrowser.browse(
+            path: folder.path, config: config, configURL: configURL, identityURL: identityURL
+        )
+        #expect(listing.entries.map(\.name) == ["notes.txt"])
+
+        // A folder chooser opens the first folder that it may show.
+        config.remoteManagement.allowedBrowseRoots = [configURL.path, folder.path]
+        let first = try RemoteHostPathBrowser.browse(path: nil, config: config, configURL: configURL, identityURL: identityURL)
+        #expect(first.entries.map(\.name) == ["notes.txt"])
+    }
+
     @Test("allowedLocalRoots confines local paths, including through symbolic links")
     func localPathRoots() async throws {
         let base = try makeTempDir()

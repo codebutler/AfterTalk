@@ -71,7 +71,7 @@ struct DialInCLIOptions: ParsableArguments {
     @Option(name: .long, help: "Virtual AppleTalk network number for ARAP dial-in clients (default: 500)")
     var network: UInt16 = ARAPServerConfiguration.Defaults.network
 
-    @Option(name: .long, help: "Server display name advertised during login / CHAP challenge (default: AfterTalk ARAP)")
+    @Option(name: .long, help: "Server display name advertised during login / CHAP challenge (default: the computer's name)")
     var serverName: String = ARAPServerConfiguration.Defaults.serverName
 
     @Option(name: .long, help: "Optional greeting banner sent to ARAP dial-in clients during authentication")
