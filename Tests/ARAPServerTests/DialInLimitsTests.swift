@@ -475,6 +475,71 @@ struct DialInLimitsTests {
         await port.close()
     }
 
+    @Test("A running server moves its port between routers, and callers keep their node numbers")
+    func movesBetweenRouters() async throws {
+        func hasPort(_ router: AppleTalkRouter) async -> Bool {
+            await router.snapshot().ports.contains { $0.id == "arap:601" }
+        }
+        let server = ARAPServer(configuration: ARAPServerConfiguration(tcpPort: 0, network: 601))
+        try await server.start()
+        let node = try #require(await server.routerPort.registerSession(sessionID: "s", preferredNode: 40) { _ in })
+            .clientAddress.node
+
+        let shared = AppleTalkRouter(config: AppleTalkRouterConfig(ports: []), ports: [])
+        try await shared.start()
+        await server.attachRouter(shared)
+        #expect(await hasPort(shared))
+        await server.attachRouter(shared)
+        #expect(await server.snapshot().isRunning)
+
+        await server.attachRouter(nil)
+        #expect(await !hasPort(shared))
+        let again = try #require(await server.routerPort.registerSession(sessionID: "t", preferredNode: node) { _ in })
+        #expect(again.clientAddress.node != node, "the first caller still has it")
+
+        await server.attachRouter(shared)
+        #expect(await hasPort(shared))
+        await server.stop()
+        #expect(await !hasPort(shared))
+        await shared.stop()
+    }
+
+    @Test("A router whose cable has the dial-in network number is not joined", arguments: [false, true])
+    func routerWithSameNetwork(runsFirst: Bool) async throws {
+        let cable = ARAPRouterPort(id: "cable", network: 602, zone: "LAN")
+        let other = AppleTalkRouter(config: AppleTalkRouterConfig(ports: [cable.config]), ports: [cable])
+        try await other.start()
+        let free = AppleTalkRouter(config: AppleTalkRouterConfig(ports: []), ports: [])
+        try await free.start()
+
+        let server = ARAPServer(
+            configuration: ARAPServerConfiguration(tcpPort: 0, network: 602), router: runsFirst ? other : nil
+        )
+        try await server.start()
+        let node = try #require(await server.routerPort.registerSession(sessionID: "s", preferredNode: 40) { _ in })
+            .clientAddress.node
+        if !runsFirst { await server.attachRouter(other) }
+        #expect(await server.snapshot().isRunning)
+        #expect(await server.snapshot().routerProblem?.contains("port cable") == true)
+        #expect(await other.snapshot().ports.map(\.id) == ["cable"])
+        let again = try #require(await server.routerPort.registerSession(sessionID: "t", preferredNode: node) { _ in })
+        #expect(again.clientAddress.node != node, "the first caller still has it")
+
+        await server.attachRouter(free)
+        #expect(await server.snapshot().routerProblem == nil)
+        #expect(await free.snapshot().ports.contains { $0.id == "arap:602" && $0.isSeeded })
+
+        // A second server with the same number does not push the first one out.
+        let second = ARAPServer(configuration: ARAPServerConfiguration(tcpPort: 0, network: 602), router: free)
+        try await second.start()
+        #expect(await second.snapshot().routerProblem != nil)
+        await second.stop()
+        #expect(await free.snapshot().ports.contains { $0.id == "arap:602" && $0.isSeeded })
+        await server.stop()
+        await free.stop()
+        await other.stop()
+    }
+
     #if !os(WASI)
     // MARK: - Sockets
 

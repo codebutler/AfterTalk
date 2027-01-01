@@ -220,6 +220,7 @@ final class MacNativeWindowHost: NativeWindowHost {
     private var appActiveState: Bool = true
     private var activeObserver: NSObjectProtocol?
     private var resignObserver: NSObjectProtocol?
+    private var resignKeyObserver: NSObjectProtocol?
     /// Synchronous single-frame render hook invoked on every drag step during native live resize
     /// so window contents never stretch or lag behind the window frame.
     var onLiveResizeRender: (() -> Void)?
@@ -262,6 +263,15 @@ final class MacNativeWindowHost: NativeWindowHost {
                 self?.appActiveState = false
             }
         }
+        // AppKit sends a key's release to the window that is key by then. Without this, Command stays
+        // held in a window that Cmd+I or Cmd+Tab took the focus from.
+        resignKeyObserver = nc.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] note in
+            guard let window = note.object as? NSWindow else { return }
+            let windowPtr = UnsafeRawPointer(Unmanaged.passUnretained(window).toOpaque())
+            MainActor.assumeIsolated {
+                self?.releaseHeldKeys(windowPtr: windowPtr)
+            }
+        }
 
         ImGui_ImplOSX_Bridge_SetPreHandleEventCallback { eventPtr, viewPtr in
             guard let eventPtr, let viewPtr else { return false }
@@ -277,8 +287,10 @@ final class MacNativeWindowHost: NativeWindowHost {
         let nc = NotificationCenter.default
         if let activeObserver { nc.removeObserver(activeObserver) }
         if let resignObserver { nc.removeObserver(resignObserver) }
+        if let resignKeyObserver { nc.removeObserver(resignKeyObserver) }
         activeObserver = nil
         resignObserver = nil
+        resignKeyObserver = nil
         ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(nil)
         if Self.activeHost === self {
             Self.activeHost = nil
@@ -287,6 +299,14 @@ final class MacNativeWindowHost: NativeWindowHost {
 
     func handle(forKey key: String) -> MacNativeWindowHandle? {
         handlesByKey[key]
+    }
+
+    private func releaseHeldKeys(windowPtr: UnsafeRawPointer) {
+        guard let handle = handlesByWindowPtr[windowPtr] else { return }
+        let previous = ImGui.GetCurrentContext()
+        ImGui.SetCurrentContext(handle.imguiContext)
+        CImGui_ReleaseHeldKeys()
+        ImGui.SetCurrentContext(previous)
     }
 
     func windowKey(forNativeWindowPtr ptr: UnsafeRawPointer) -> String? {

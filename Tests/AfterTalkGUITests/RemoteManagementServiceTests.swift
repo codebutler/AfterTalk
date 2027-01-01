@@ -130,4 +130,38 @@ struct RemoteManagementServiceTests {
             #expect(folder.lastPathComponent.hasSuffix("-12345678"))
         }
     }
+
+    @Test("What another program changes shows up without a restart, and typed settings stay")
+    func refreshes() async throws {
+        var config = DaemonConfig()
+        config.remoteManagement.authorizedAdmins = [admin("alice"), admin("bob")]
+        let url = try makeConfigURL(config)
+        let service = RemoteManagementService(configURL: url)
+        service.selectedAdminIndex = 1
+        service.lanPort = "9"
+        let carol = admin("carol")
+        try await DaemonConfigStore.update(at: url) {
+            $0.remoteManagement.authorizedAdmins.insert(carol, at: 0)
+        }
+        await service.refresh()
+        #expect(service.authorizedAdmins.map(\.label) == ["carol", "alice", "bob"])
+        #expect(service.selectedAdminIndex == 2)
+        #expect(service.lanPort == "9")
+    }
+
+    @Test("A switch that is clicked while the file is read keeps its new position")
+    func clickDuringRefresh() async throws {
+        let url = try makeConfigURL()
+        let service = RemoteManagementService(configURL: url)
+        let wanted = !service.allowMCPTunneling
+        let refresh = Task { await service.refresh() }
+        await Task.yield()
+        service.allowMCPTunneling = wanted
+        service.persistConfig()
+        await refresh.value
+        #expect(service.allowMCPTunneling == wanted)
+        await service.lastSave?.value
+        #expect(service.allowMCPTunneling == wanted)
+        #expect(try DaemonConfigStore.load(from: url).remoteManagement.allowMCPTunneling == wanted)
+    }
 }

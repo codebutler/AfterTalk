@@ -31,6 +31,21 @@ struct ListRow {
     let depth: Int
 }
 
+extension [ListRow] {
+    /// Names of the expanded folders that the item is listed in, outermost first. Empty for an item
+    /// of the window's own folder.
+    func folderNames(enclosing nodeID: UInt32) -> [String] {
+        guard var row = first(where: { $0.item.nodeID == nodeID }) else { return [] }
+        var names: [String] = []
+        while row.depth > 0, let folder = first(where: { $0.item.nodeID == row.parentDirectoryID }),
+              folder.depth < row.depth {
+            names.append(folder.item.name)
+            row = folder
+        }
+        return names.reversed()
+    }
+}
+
 enum BrowserTransferError: LocalizedError {
     case invalidRemoteName(String)
     case pathEscape(String)
@@ -511,7 +526,7 @@ final class BrowserSession: Identifiable {
         )
         newSession.currentDirectoryID = item.nodeID
         newSession.parentDirectoryID = directoryID(for: item)
-        newSession.pathComponents = pathComponents + [item.name]
+        newSession.pathComponents = pathComponents(of: item)
         newSession.onError = onError
         appState.browserSessions.append(newSession)
         newSession.refresh()
@@ -546,6 +561,11 @@ final class BrowserSession: Identifiable {
         parentSession.refresh()
     }
 
+    /// Path of a folder in this window, which can be inside expanded List View folders.
+    private func pathComponents(of folder: AFPFileInfo) -> [String] {
+        pathComponents + (viewMode == .list ? listRows.folderNames(enclosing: folder.nodeID) : []) + [folder.name]
+    }
+
     func navigateInto(_ item: AFPFileInfo) {
         guard item.isDirectory else { return }
 
@@ -554,9 +574,9 @@ final class BrowserSession: Identifiable {
             pathComponents: pathComponents
         ))
 
-        parentDirectoryID = currentDirectoryID
+        parentDirectoryID = directoryID(for: item)
+        pathComponents = pathComponents(of: item)
         currentDirectoryID = item.nodeID
-        pathComponents.append(item.name)
         selectedNodeIDs.removeAll()
         expandedFolders.removeAll()
         expandedChildren.removeAll()
