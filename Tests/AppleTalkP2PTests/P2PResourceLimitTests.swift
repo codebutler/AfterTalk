@@ -142,6 +142,26 @@ struct P2PResourceLimitTests {
         #expect(kept.map(\.zones.count).reduce(0, +) == P2PNetworkOwnership.maxZonesPerPeer)
     }
 
+    @Test("The networks of a peer that is gone are kept for it for a while, and only so many guests are remembered")
+    func departedNetworks() {
+        let start = ContinuousClock.now
+        func range(_ network: Int) -> AppleTalkNetworkRange { AppleTalkNetworkRange(start: UInt16(network), end: UInt16(network)) }
+        var departed = DepartedNetworks()
+        departed.reserve([range(7)], ofPeer: "friend", isGuest: false, now: start)
+        #expect(departed.ranges(excludingPeer: "other", now: start + .seconds(599)) == [range(7)])
+        #expect(departed.ranges(excludingPeer: "friend", now: start).isEmpty)
+        #expect(departed.ranges(excludingPeer: "other", now: start + .seconds(600)).isEmpty)
+
+        for i in 0...DepartedNetworks.maxGuests {
+            departed.reserve([range(1000 + i)], ofPeer: "g\(i)", isGuest: true, now: start + .milliseconds(i))
+        }
+        let kept = Set(departed.ranges(excludingPeer: "other", now: start + .seconds(1)))
+        #expect(kept.count == DepartedNetworks.maxGuests + 1)
+        #expect(kept.contains(range(7)) && !kept.contains(range(1000)))
+        departed.release(peerID: "friend")
+        #expect(!departed.ranges(excludingPeer: "other", now: start).contains(range(7)))
+    }
+
     @Test("Nobody gets the networks of a peer whose link has ended, until it is back")
     func departedPeer() async throws {
         let service = P2PAppleTalkService(virtualNetwork: 40000)
@@ -198,7 +218,7 @@ struct P2PResourceLimitTests {
             try await far.sendDDP(wire)
         }
         let first = try await service.readDDP()
-        #expect(first?.destination.socket == 200)
+        #expect(first?.destinationSocket == 200)
         await service.close()
     }
 

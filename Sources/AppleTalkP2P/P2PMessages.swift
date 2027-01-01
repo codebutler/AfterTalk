@@ -366,6 +366,7 @@ public struct PairwiseSignal: Codable, Equatable, Sendable {
                   label: P2PMessageLabel.signal, recipientID: recipient.keys.publicKeys.id, senderKeys: sender
               ),
               let signal = try? JSONDecoder().decode(Self.self, from: verified.payload),
+              P2PProtocol.isReadable(version: signal.version),
               P2PClock.isAcceptable(signal.timestamp, now: now) else { return nil }
         return (signal, Data(SHA256.hash(data: verified.signedBytes)))
     }

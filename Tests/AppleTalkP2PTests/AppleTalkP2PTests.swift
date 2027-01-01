@@ -315,10 +315,10 @@ struct NetworkNumberRemapperTests {
             for range in remote {
                 let width = range.end - range.start
                 let kept = previous.first { $0.remoteRange == range }?.localAliasRange
-                let free = (NetworkNumberRemapper.aliasPoolStart...(NetworkNumberRemapper.aliasPoolEnd - width)).lazy
-                    .map { Range(start: $0, end: $0 + width) }
-                guard let local = [kept, range].compactMap({ $0 }).first(where: { !overlaps($0, claimed) })
-                    ?? free.first(where: { !overlaps($0, claimed) }) else { continue }
+                var candidates: [Range] = kept.map { [$0, range] } ?? [range]
+                // The first 200 numbers of the pool are more than these ranges can fill.
+                for start in UInt16(40000)...40200 { candidates.append(Range(start: start, end: start + width)) }
+                guard let local = candidates.first(where: { !overlaps($0, claimed) }) else { continue }
                 result.append(NetworkRangeAlias(remoteRange: range, localAliasRange: local))
                 claimed.append(local)
             }
@@ -345,37 +345,20 @@ struct NetworkNumberRemapperTests {
     @Test("Many peers with many networks each do not make assigning numbers slow")
     func allocationIsFast() {
         // Every other number is taken, so that no two ranges can be joined.
-        let held = (0..<8192).map { AppleTalkNetworkRange(start: UInt16(40000 + $0 * 2), end: UInt16(40000 + $0 * 2)) }
+        func single(_ network: Int) -> AppleTalkNetworkRange {
+            AppleTalkNetworkRange(start: UInt16(network), end: UInt16(network))
+        }
+        let held = stride(from: 40000, to: 56384, by: 2).map(single)
         let low = AppleTalkNetworkRange(start: 1, end: 9999)
         let remapper = NetworkNumberRemapper()
         let took = ContinuousClock().measure {
             for i in 0..<5 {
-                let remote = (1...512).map { AppleTalkNetworkRange(start: UInt16($0 + i * 512), end: UInt16($0 + i * 512)) }
+                let remote = (i * 512 + 1...i * 512 + 512).map(single)
                 #expect(remapper.updateMappings(remoteRanges: remote, occupiedRanges: held + [low]).count == 512)
             }
         }
         // About 0.3 s in a debug build; going through all ranges each time takes minutes.
         #expect(took < .seconds(20))
-    }
-
-    @Test("The networks of a peer that is gone are kept for it for a while, and only so many guests are remembered")
-    func departedNetworks() {
-        let start = ContinuousClock.now
-        func range(_ network: Int) -> AppleTalkNetworkRange { AppleTalkNetworkRange(start: UInt16(network), end: UInt16(network)) }
-        var departed = DepartedNetworks()
-        departed.reserve([range(7)], ofPeer: "friend", isGuest: false, now: start)
-        #expect(departed.ranges(excludingPeer: "other", now: start + .seconds(599)) == [range(7)])
-        #expect(departed.ranges(excludingPeer: "friend", now: start).isEmpty)
-        #expect(departed.ranges(excludingPeer: "other", now: start + .seconds(600)).isEmpty)
-
-        for i in 0...DepartedNetworks.maxGuests {
-            departed.reserve([range(1000 + i)], ofPeer: "g\(i)", isGuest: true, now: start + .milliseconds(i))
-        }
-        let kept = Set(departed.ranges(excludingPeer: "other", now: start + .seconds(1)))
-        #expect(kept.count == DepartedNetworks.maxGuests + 1)
-        #expect(kept.contains(range(7)) && !kept.contains(range(1000)))
-        departed.release(peerID: "friend")
-        #expect(!departed.ranges(excludingPeer: "other", now: start).contains(range(7)))
     }
 
     @Test("Non-colliding range stays identity; colliding range allocates alias & rewrites DDP + NBP + checksum")
