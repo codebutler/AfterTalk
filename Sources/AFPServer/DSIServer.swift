@@ -291,10 +291,14 @@ public actor DSIServer: AFPServerTransport {
                     let peer = channel.remoteAddress?.ipAddress ?? ""
                     guard limiter.admit(peer) else { throw DSIServerError.tooManyConnections }
                     channel.closeFuture.whenComplete { _ in limiter.left(peer) }
-                    // A connection that never opens a session does not stay.
-                    channel.eventLoop.scheduleTask(in: Self.openSessionDeadline) {
+                    // A connection that never opens a session does not stay. The scheduled task
+                    // captures the channel, so cancel it when the channel closes early (below);
+                    // otherwise the channel, with its receive allocator and any unsent writes, would
+                    // be held until the timer fires up to a minute after the connection has gone.
+                    let openSessionDeadlineTask = channel.eventLoop.scheduleTask(in: Self.openSessionDeadline) {
                         (try? channel.pipeline.syncOperations.handler(type: DSIConnectionHandler.self))?.closeIfNoSession()
                     }
+                    channel.closeFuture.whenComplete { _ in openSessionDeadlineTask.cancel() }
                     try channel.pipeline.syncOperations.addHandler(DSIConnectionHandler(server: server, channel: channel))
                 }
             }
