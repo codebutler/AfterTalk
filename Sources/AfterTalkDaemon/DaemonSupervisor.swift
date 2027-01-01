@@ -7,6 +7,7 @@
 #if !os(WASI)
 
 public import Foundation
+import AFPServer
 import AFPSession
 import Logging
 public import AppleTalkCore
@@ -309,8 +310,7 @@ public actor DaemonSupervisor {
         }
 
         for (id, old) in oldConfigByID where newEnabledByID[id]?.kind != old.kind {
-            // One that is only disabled can come back with its volumes.
-            await peers.forget(id, isRemoved: newConfig.services.first { $0.id == id }?.kind != old.kind)
+            await peers.forget(id, keeping: sharedVolumes(ofConfigured: id, kind: old.kind))
         }
 
         // The stops above are part of this reload, so these services start again below.
@@ -668,8 +668,18 @@ public actor DaemonSupervisor {
         message: String? = nil
     ) async throws -> DaemonValue {
         let answer = try await endService(serviceID: serviceID, graceSeconds: graceSeconds, message: message)
-        await peers.forget(serviceID, isRemoved: !config.services.contains { $0.id == serviceID })
+        await peers.forget(serviceID, keeping: config.services.contains { $0.id == serviceID } ? nil : [])
         return answer
+    }
+
+    /// The volumes that a file server has in the settings, also while it is disabled. `nil` if they can't be read:
+    /// then nothing is known about what was removed.
+    private func sharedVolumes(ofConfigured serviceID: String, kind: DaemonServiceKind) -> [AFPSharedVolumeConfig]? {
+        guard let stored = config.services.first(where: { $0.id == serviceID && $0.kind == kind }) else { return [] }
+        guard kind == .afpServer else { return [] }
+        return try? DaemonServiceConfigParser.parseAFPServer(
+            stored.config, requireVolumes: false, secrets: .owner(credentialStore: credentialStore)
+        ).volumes
     }
 
     /// Stops a service, also when it starts again right after. Peers then keep the file server they see.

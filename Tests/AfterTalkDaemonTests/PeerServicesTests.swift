@@ -298,6 +298,11 @@ struct PeerServicesTests {
         #expect(await pair.supervisor.peers.takesName(AFPSharedVolumeConfig(name: "Friends", path: "/other")))
         _ = try await pair.supervisor.stopService(serviceID: "afp_server")
         #expect(await !pair.supervisor.peers.takesName(AFPSharedVolumeConfig(name: "Friends", path: "/other")))
+        // Its level stays for the same folder, but ends when another one takes the name.
+        await pair.supervisor.peers.claimName(for: AFPSharedVolumeConfig(name: "Friends", path: folder))
+        #expect(levels() == ["Friends": .hidden])
+        await pair.supervisor.peers.claimName(for: AFPSharedVolumeConfig(name: "Friends", path: "/other"))
+        #expect(levels() == [:])
         await pair.stop()
     }
 

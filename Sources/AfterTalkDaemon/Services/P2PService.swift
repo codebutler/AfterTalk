@@ -49,6 +49,9 @@ actor DaemonPeers {
     /// The volumes that each file server had when it was started, by name. Renaming and removing a volume last only
     /// until the service starts again, so these names come back. That is also true for a stopped service.
     private var startVolumes: [String: [String: StartVolume]] = [:]
+    /// Volumes that don't come back, by name and with their source. What was set for single peers stays under their
+    /// names, in case the owner puts them back into the settings, but no other volume gets it (``claimName(for:)``).
+    private var retiredVolumes: [String: String] = [:]
 
     private struct StartVolume {
         let volumeID: UInt16
@@ -78,6 +81,7 @@ actor DaemonPeers {
             },
             uniquingKeysWith: { first, _ in first }
         )
+        for name in startVolumes[serviceID, default: [:]].keys { retiredVolumes[name] = nil }
         if !places.contains(serviceID) { places.append(serviceID) }
         await attachServer()
     }
@@ -119,6 +123,14 @@ actor DaemonPeers {
         }
     }
 
+    /// Call it before `volume` is added to a running server: if its name was that of another volume, which is gone,
+    /// that one's peers must not have the access to this one.
+    func claimName(for volume: AFPSharedVolumeConfig) async {
+        guard let source = retiredVolumes[volume.name], source != Self.source(of: volume) else { return }
+        retiredVolumes[volume.name] = nil
+        await dropPeerAccess(to: volume.name)
+    }
+
     private static func source(of volume: AFPSharedVolumeConfig) -> String {
         if let remote = volume.remoteAFPConfig { return "\(remote.host):\(remote.port)/\(remote.remoteVolume)" }
         return URL(fileURLWithPath: volume.path).standardizedFileURL.path
@@ -141,11 +153,18 @@ actor DaemonPeers {
 
     /// Ends the place of a service that was stopped for good: its next start counts as a new one.
     ///
-    /// - Parameter isRemoved: It is not in the settings any more, so its volumes don't come back either.
-    func forget(_ serviceID: String, isRemoved: Bool) {
-        if isRemoved, servers[serviceID] == nil { startVolumes[serviceID] = nil }
+    /// - Parameter volumes: Those that it still has in the settings, and that can come back; `nil` for all.
+    func forget(_ serviceID: String, keeping volumes: [AFPSharedVolumeConfig]?) {
         // It may have been started again already.
-        if servers[serviceID] == nil { places.removeAll { $0 == serviceID } }
+        guard servers[serviceID] == nil else { return }
+        places.removeAll { $0 == serviceID }
+        guard let volumes, let known = startVolumes[serviceID] else { return }
+        let kept = known.filter { name, volume in
+            // A disk image without a name in the settings gets one when it is opened.
+            volumes.contains { ($0.name.isEmpty || $0.name == name) && Self.source(of: $0) == volume.source }
+        }
+        startVolumes[serviceID] = kept.isEmpty ? nil : kept
+        for (name, volume) in known where kept[name] == nil { retiredVolumes[name] = volume.source }
     }
 
     private func attachServer() async {
