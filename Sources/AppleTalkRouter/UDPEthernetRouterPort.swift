@@ -262,6 +262,11 @@ public actor UDPEthernetRouterPort: RouterPort {
         try await innerPort.sendDDP(datagram, target: target)
     }
 
+    public func repeatDDP(_ datagram: DDPDatagram, to station: AppleTalkAddress) async throws -> Bool {
+        guard isOpen, let innerPort else { throw AppleTalkIOError.deviceNotOpen }
+        return try await innerPort.repeatDDP(datagram, to: station)
+    }
+
     /// Closes the underlying `RawFrameSource` / `UDPEthernetDevice` (sending `AFTL2BYE` to any
     /// attached `l2_hub.py` switch), cancels AARP waiters, and releases all socket descriptors.
     public func close() async {

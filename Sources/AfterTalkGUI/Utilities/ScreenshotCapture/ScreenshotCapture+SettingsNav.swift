@@ -373,6 +373,7 @@ extension ScreenshotCapture {
         appState.showNetBootActivity = false
 
         appState.p2pService.selectedActivityTab = 0
+        appState.p2pService.selectedPeerID = appState.p2pService.snapshot.trustedPeers.first?.peerID
         appState.showP2PActivity = true
         SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
         await waitFrames(300)

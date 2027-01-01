@@ -26,6 +26,7 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
     case noNickname
     case notRunning
     case emptyMessage
+    case messageTooLong
 
     public var errorDescription: String? {
         switch self {
@@ -36,6 +37,8 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
         case .noNickname: "Set a nickname to write in the room from this computer."
         case .notRunning: "The chat room is not open."
         case .emptyMessage: "The message is empty."
+        case .messageTooLong:
+            "The message is too long. A message has up to \(GlobalTalkChat.maxTextLength) characters."
         }
     }
 }
@@ -470,9 +473,7 @@ public actor ChatServer {
         guard ownSession == nil else { return try await post(text) }
         let nickname = try ChatServerConfiguration.checked(nickname: nickname)
         guard startedAt != nil else { throw ChatServerError.notRunning }
-        guard !ChatRoom.clean(ChatText.parse(text).text, limit: GlobalTalkChat.maxTextLength).isEmpty else {
-            throw ChatServerError.emptyMessage
-        }
+        _ = try ChatRoom.message(ChatText.parse(text).text)
         // In one step, so that a window that enters the room meanwhile can't get in between.
         let (session, ended) = try logInHost(as: nickname)
         let result = Result { try write(text, in: session) }
@@ -486,8 +487,8 @@ public actor ChatServer {
         let (text, isAction) = ChatText.parse(text)
         do {
             try room.post(text, isAction: isAction, in: session, now: now(), date: clock())
-        } catch .empty {
-            throw ChatServerError.emptyMessage
+        } catch .text(let error) {
+            throw error
         } catch {
             throw ChatServerError.notRunning
         }
@@ -577,7 +578,7 @@ public actor ChatServer {
             case .nickname: await reply(ChatReply.error(.nickname), to: request)
             // No answer: the client asks again after a few seconds, and by then it may.
             case .tooFast: abandon(request)
-            case .full, .session, .empty: await reply(ChatReply.error(.parameters), to: request)
+            case .full, .session, .text: await reply(ChatReply.error(.parameters), to: request)
             }
         }
     }

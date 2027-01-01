@@ -225,6 +225,47 @@ struct AURPPeerSessionTests {
         #expect((a.sent + b.sent).allSatisfy { $0.encode().count <= 200 })
     }
 
+    @Test("The rest of a repeated zone list does not mix with the list after a rename")
+    func renameAfterPartialList() {
+        let now = ContinuousClock.now
+        let old = (0..<90).map { "Long zone name number \($0)" }
+        var a = Peer(1, to: 2, networks: 100...100, now: now), b = Peer(2, to: 1, networks: 200...200, now: now)
+        b.exports.zones[200] = old
+        exchange(&a, &b, aToB: a.absorb(a.session.start(now: now)), bToA: b.absorb(b.session.start(now: now)), now: now)
+        #expect(Set(a.session.zones[200] ?? []) == Set(old))
+
+        // One packet of a second copy arrives, the others are lost.
+        let list = b.sent.first { packet in
+            guard case .routing(_, .ziRsp(let isExtended, _, _)) = packet.body else { return false }
+            return isExtended
+        }
+        #expect(list != nil)
+        _ = list.map { a.receive($0, now: now) }
+        b.exports.zones[200]?[3] = "Renamed"
+        let event = AURPEventTuple(eventCode: .netZoneChange, route: b.exports.routes[0])
+        exchange(&a, &b, bToA: b.absorb(b.session.push([event], now: now)), now: now)
+        #expect(Set(a.session.zones[200] ?? []) == Set(b.exports.zones[200] ?? []))
+    }
+
+    @Test("A passive link goes by the name that its peer calls it")
+    func passiveDomainIdentifier() throws {
+        let now = ContinuousClock.now
+        var session = AURPPeerSession(
+            configuration: .init(initiates: false, awaitsPeer: true), localDI: .ipv4(127, 0, 0, 1), peerDI: .null, now: now
+        )
+        let header = AURPHeader(connectionID: 5, sequenceNumber: 0, commandCode: .openReq)
+        let open = AURPPacket.routing(
+            destinationDI: .ipv4(192, 168, 1, 5), sourceDI: .ipv4(192, 168, 1, 9), connectionID: 5, sequenceNumber: 0,
+            flags: [], command: .openReq(version: 1, options: [])
+        )
+        session.adoptPeerIdentifier(from: open)
+        let answer = try #require(session.receive(
+            header: header, command: .openReq(version: 1, options: []), now: now
+        ).packets.first)
+        #expect(answer.domainHeader.sourceDI == .ipv4(192, 168, 1, 5))
+        #expect(answer.domainHeader.destinationDI == .ipv4(192, 168, 1, 9))
+    }
+
     // MARK: - UDP link
 
     /// A plain UDP socket on loopback.

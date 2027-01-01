@@ -101,6 +101,13 @@ public actor DaemonSupervisor {
         var restartCount = 0
         /// The settings for a restart.
         let config: [String: DaemonValue]
+        /// What it was first started with, to tell whether that is what the file says. A restart keeps it.
+        var request: Request
+
+        struct Request: Equatable {
+            let kind: String
+            let config: [String: DaemonValue]
+        }
 
         var kind: DaemonServiceKind { type(of: service).kind }
     }
@@ -486,7 +493,9 @@ public actor DaemonSupervisor {
             ), parts: &parts)
             stoppedServiceIDs.remove(sid)
             services[sid] = RunningService(
-                service: service, parts: parts, config: cfg.merging(service.restartSettings) { $1 }
+                service: service, parts: parts, config: cfg.merging(service.restartSettings) { $1 },
+                // `lpr` has other defaults than `print_server`. Every other name of a kind means the same.
+                request: .init(kind: lowerKind == "lpr" ? lowerKind : type.kind.rawValue, config: cfg)
             )
             failedServices[sid] = nil
         } catch {
@@ -600,15 +609,16 @@ public actor DaemonSupervisor {
             // It is stopped now. Without this entry it would be gone from the list.
             failedServices[serviceID] = (kind: entry.kind, error: error.localizedDescription)
             stoppedServiceIDs.remove(serviceID)
-            if let stored = config.services.first(where: { $0.id == serviceID }), stored.enabled, stored.kind == entry.kind,
+            if let stored = config.services.first(where: { $0.id == serviceID }), stored.enabled,
                // Not if it was started with other settings than those in the file.
-               stored.config.merging(entry.service.restartSettings, uniquingKeysWith: { $1 }) == rawConfig {
+               entry.request == .init(kind: stored.kind.rawValue, config: stored.config) {
                 startRetries(of: stored, after: error)
             }
             throw error
         }
         if var restarted = services[serviceID] {
             restarted.restartCount = nextRestartCount
+            restarted.request = entry.request
             services[serviceID] = restarted
         }
         return status

@@ -36,7 +36,13 @@ private enum LibDataChannelGlobalInit {
         let level: rtcLogLevel = ProcessInfo.processInfo.environment["AFTERTALK_WEBRTC_DEBUG"] == "1"
             ? RTC_LOG_DEBUG
             : RTC_LOG_ERROR
-        rtcInitLogger(level, nil)
+        // Without a callback the library writes to standard output, which belongs to the program's own
+        // answers, such as the messages of `aft mcp`.
+        rtcInitLogger(level) { level, message in
+            guard let message else { return }
+            let text = unsafe String(cString: message)
+            webrtcLogger.log(level: level.rawValue <= RTC_LOG_ERROR.rawValue ? .error : .debug, "\(text)")
+        }
         return true
     }()
 

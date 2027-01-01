@@ -253,7 +253,11 @@ public enum SLPNetworkInterfaceHelper {
         return result
     }
 
-    /// Return all active, non-loopback, non-link-local (`169.254.x.x`) IPv4 interface address/netmask pairs.
+    /// Whether `address` is self-assigned (`169.254.x.x`, RFC 3927 §2.1). Only computers on the same cable
+    /// can reach it, but without a DHCP server it is the only address there is.
+    static func isLinkLocal(_ address: String) -> Bool { address.hasPrefix("169.254.") }
+
+    /// Return all active, non-loopback IPv4 interface address/netmask pairs, self-assigned ones last.
     public static func localIPv4Subnets() -> [SLPIPv4Subnet] {
         var addrs: UnsafeMutablePointer<ifaddrs>?
         guard unsafe getifaddrs(&addrs) == 0, let first = unsafe addrs else { return [] }
@@ -275,7 +279,7 @@ public enum SLPNetworkInterfaceHelper {
                 continue
             }
             let ip = decodeCStringBuffer(buf)
-            guard !ip.hasPrefix("169.254."), seen.insert(ip).inserted else { continue }
+            guard seen.insert(ip).inserted else { continue }
 
             let maskVal: UInt32
             if let nm = unsafe current.pointee.ifa_netmask, unsafe nm.pointee.sa_family == sa_family_t(AF_INET) {
@@ -291,10 +295,11 @@ public enum SLPNetworkInterfaceHelper {
                 netmask: maskVal
             ))
         }
-        return results
+        // Callers that need one address take the first.
+        return results.filter { !isLinkLocal($0.address) } + results.filter { isLinkLocal($0.address) }
     }
 
-    /// Return all active, non-loopback, non-link-local (`169.254.x.x`) IPv4 addresses on this host.
+    /// Return all active, non-loopback IPv4 addresses on this host, self-assigned ones last.
     public static func localIPv4Addresses() -> [String] {
         localIPv4Subnets().map(\.address)
     }
@@ -770,7 +775,8 @@ public actor SLPServiceAgent {
     }
 
     /// Advertises a service once for each address of this computer. The addresses are looked up for every
-    /// request, because they change with the network. Without any, the service is at 127.0.0.1.
+    /// request, because they change with the network. Without any, the service is at 127.0.0.1, which
+    /// only this computer is told (``selectRegistrationsForPeer(peerHost:registrations:localSubnets:fallbackLocalAddresses:)``).
     public func registerOnEveryAddress(_ service: @escaping @Sendable (String) -> SLPServiceRegistration) async {
         perAddress.append(service)
         await syncActiveMulticastGroups()
@@ -944,13 +950,25 @@ public actor SLPServiceAgent {
     /// peer-subnet local registrations (plus any non-local third-party registrations) are returned,
     /// and `preferredLocalAddresses` is narrowed to the peer's subnet so `SAAdvert` also advertises a
     /// reachable SA URL (RFC 2608 §8.6).
+    ///
+    /// `127.0.0.1` is only for this computer, and a self-assigned `169.254.x.x` address only for it and
+    /// for peers with such an address (RFC 3927 §2.7: they are not routed).
     public static func selectRegistrationsForPeer(
         peerHost: String,
         registrations: [SLPServiceRegistration],
         localSubnets: [SLPIPv4Subnet],
         fallbackLocalAddresses: Set<String>
     ) -> (registrations: [SLPServiceRegistration], localAddresses: Set<String>) {
-        let sorted = registrations.sorted { $0.id < $1.id }
+        let isThisComputer = peerHost.hasPrefix("127.") || localSubnets.contains { $0.address == peerHost }
+        func canReach(_ host: String) -> Bool {
+            if isThisComputer { return true }
+            if host.hasPrefix("127.") || host == "localhost" { return false }
+            return !SLPNetworkInterfaceHelper.isLinkLocal(host) || SLPNetworkInterfaceHelper.isLinkLocal(peerHost)
+        }
+        let sorted = registrations.sorted { $0.id < $1.id }.filter { registration in
+            SLPServiceURL.parse(registration.url)?.host.map { canReach($0.lowercased()) } ?? true
+        }
+        let fallbackLocalAddresses = fallbackLocalAddresses.filter(canReach)
         guard let peerVal = SLPNetworkInterfaceHelper.parseIPv4HostOrder(peerHost) else {
             return (sorted, fallbackLocalAddresses)
         }

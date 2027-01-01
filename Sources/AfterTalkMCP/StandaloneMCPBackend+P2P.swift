@@ -321,6 +321,19 @@ extension StandaloneMCPBackend {
             try await mgr.connectPublicGuest(peerID: resolved)
             return .object(["action": .string("connect_public"), "peer_id": .string(resolved), "ok": .bool(true)])
 
+        case "connect":
+            let resolved = try resolvePeerQuery(peerID, among: snap.trustedPeers.map(\.peerID))
+            guard snap.isRunning else {
+                throw AfterTalkMCPError.invalidArgument("Peer Sharing is not running. Start it with p2p_configure.")
+            }
+            await mgr.connectPeer(peerID: resolved)
+            return .object(["action": .string("connect"), "peer_id": .string(resolved), "ok": .bool(true)])
+
+        case "disconnect":
+            let resolved = try resolvePeerQuery(peerID, among: snap.trustedPeers.map(\.peerID) + snap.activeGuestPeerIDs)
+            await mgr.disconnectPeer(peerID: resolved)
+            return .object(["action": .string("disconnect"), "peer_id": .string(resolved), "ok": .bool(true)])
+
         case "approve":
             let resolved = try resolvePeerQuery(peerID, among: snap.incomingRequests.map(\.peerID))
             var perms = PeerPermissions()

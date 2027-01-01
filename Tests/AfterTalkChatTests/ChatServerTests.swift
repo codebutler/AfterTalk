@@ -193,6 +193,11 @@ struct ChatServerTests {
         try await room.server.post("/me opens the door")
         #expect(await room.server.snapshot().lines.map(\.summary) == ["Host joined", "* Host opens the door"])
         await #expect(throws: ChatServerError.emptyMessage) { try await room.server.post(" ") }
+        let longest = String(repeating: "x", count: GlobalTalkChat.maxTextLength)
+        await #expect(throws: ChatServerError.messageTooLong) { try await room.server.post(longest + "x") }
+        #expect(await room.server.snapshot().lines.count == 2)
+        try await room.server.post(longest + " ")
+        #expect(await room.server.snapshot().lines.last?.text == longest)
         #expect(try await room.ask(.login(ChatLogin(nickname: "HOST"))) == ChatReply.error(.nickname))
         await room.server.stop()
         await #expect(throws: ChatServerError.notRunning) { try await room.server.post("Hello?") }
@@ -298,6 +303,8 @@ struct ChatClientTests {
         #expect(places.map(\.interface) == ["a", "b"])
         let ada = try await visit(ethers[0], node: 2, as: "Ada", room: places[0].address)
         let ben = try await visit(ethers[1], node: 2, as: "Ben", room: places[1].address)
+        let tooLong = String(repeating: "x", count: GlobalTalkChat.maxTextLength + 1)
+        await #expect(throws: ChatServerError.messageTooLong) { try await ada.client.send(tooLong) }
         try await ada.client.send("Hello")
         for try await line in ben.lines where line.event == .message {
             #expect(line.nickname == "Ada" && line.text == "Hello")

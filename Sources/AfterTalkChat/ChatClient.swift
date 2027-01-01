@@ -82,8 +82,7 @@ public actor ChatClient {
     /// a line.
     public func send(_ text: String) async throws {
         let (text, isAction) = ChatText.parse(text)
-        let clean = ChatRoom.clean(text, limit: GlobalTalkChat.maxTextLength)
-        guard !clean.isEmpty else { throw ChatServerError.emptyMessage }
+        let clean = try ChatRoom.message(text)
         guard let session else { throw ChatErrorCode.session }
         // Exactly once, so that a lost answer does not make the message appear twice (Ch. 9 pp. 9-6 to 9-8).
         try ChatReply.check(try await request(
