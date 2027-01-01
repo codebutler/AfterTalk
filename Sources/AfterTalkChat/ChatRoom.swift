@@ -85,6 +85,9 @@ public struct ChatSession: Sendable, Equatable, Identifiable {
     public let node: ChatNode?
     public let login: ChatLogin
     var lastSeen: ContinuousClock.Instant
+    /// Whether the client has used its number. Only then is the user in the room: the number went to the
+    /// address that the login came from, so a login with a false sender address never gets this far.
+    var isConfirmed: Bool
 }
 
 /// The people and the history of one room.
@@ -101,6 +104,10 @@ public struct ChatRoom: Sendable {
         /// How many users fit in one reply, with the ones who left and are still in the history.
         public var users = GlobalTalkChat.maxUsers
         public var sessionsPerNode = 4
+        /// How many clients may be between their login and their next request, and how long each has for it.
+        /// A new one takes the place of the oldest. GlobalTalk Chat sends its next request at once.
+        public var newcomers = 16
+        public var newcomerTimeout: Duration = .seconds(15)
         /// How long a silent client stays.
         public var sessionTimeout: Duration = .seconds(90)
         /// How many messages and logins one Mac may send at once, and how long until it may send one more.
@@ -116,7 +123,8 @@ public struct ChatRoom: Sendable {
         case nickname
         /// Not logged in, or not from this Mac.
         case session
-        case empty
+        /// Empty or too long.
+        case text(ChatServerError)
         case tooFast
         case full
     }
@@ -141,15 +149,18 @@ public struct ChatRoom: Sendable {
 
     // MARK: - Looking
 
-    /// Everyone the room knows, by nickname.
+    /// Everyone who is in the room or in its history, by nickname.
     public var users: [ChatUser] {
-        usersByID.values.sorted { ($0.nickname.lowercased(), $0.id) < ($1.nickname.lowercased(), $1.id) }
+        let inHistory = Set(lines.map(\.user))
+        return usersByID.values.filter { $0.presence == .online || inHistory.contains($0.id) }.sorted { ($0.nickname.lowercased(), $0.id) < ($1.nickname.lowercased(), $1.id) }
     }
 
-    public var sessions: [ChatSession] { Array(sessionsByID.values) }
+    public var sessions: [ChatSession] { sessionsByID.values.filter(\.isConfirmed) }
+    /// The sessions over one of the server's networks, also those of newcomers.
+    func sessions(onLink link: Int) -> [ChatSession] { sessionsByID.values.filter { $0.node?.link == link } }
     public func user(_ id: UInt32) -> ChatUser? { usersByID[id] }
     public func sessions(of user: UInt32) -> [ChatSession] {
-        sessionsByID.values.filter { $0.user == user }.sorted { $0.id < $1.id }
+        sessionsByID.values.filter { $0.user == user && $0.isConfirmed }.sorted { $0.id < $1.id }
     }
 
     /// The lines after the one with this number.
@@ -166,7 +177,8 @@ public struct ChatRoom: Sendable {
 
     // MARK: - Coming and going
 
-    /// Lets someone in.
+    /// Lets someone in. Whoever comes over the network is only seen after ``keepAlive(_:now:date:)``, the
+    /// first use of the session.
     ///
     /// - Returns: The new session, and the ones that had to end for it. A Mac that has too many loses the
     ///   one that was silent for longest: after a crash its old sessions are still there. The person at this
@@ -186,46 +198,65 @@ public struct ChatRoom: Sendable {
 
         var ended: [UInt32] = []
         if let node {
-            let here = sessionsByID.values.filter { $0.node == node }.sorted { $0.lastSeen < $1.lastSeen }
+            // Newcomers first, so that logins that only claim to come from a Mac don't end its session.
+            let here = sessionsByID.values.filter { $0.node == node }
+                .sorted { ($0.isConfirmed ? 1 : 0, $0.lastSeen) < ($1.isConfirmed ? 1 : 0, $1.lastSeen) }
             for old in here.dropLast(max(0, limits.sessionsPerNode - 1)) {
                 end(old.id, as: .offline, date: date)
                 ended.append(old.id)
             }
         } else if let known {
-            for other in sessions(of: known.id) where other.node != nil {
+            for other in sessionsByID.values where other.user == known.id && other.node != nil {
                 end(other.id, as: .offline, date: date)
                 ended.append(other.id)
             }
         }
 
+        if node != nil {
+            let newcomers = sessionsByID.values.filter { !$0.isConfirmed }.sorted { $0.lastSeen < $1.lastSeen }
+            for old in newcomers.dropLast(max(0, limits.newcomers - 1)) {
+                end(old.id, as: .offline, date: date)
+                ended.append(old.id)
+            }
+        }
+
         let id: UInt32
-        if let known {
+        // Not `known`: the user may just have been forgotten with its session.
+        if let known, usersByID[known.id] != nil {
             id = known.id
-            usersByID[id]?.nickname = nickname
+            if node == nil || known.presence != .online { usersByID[id]?.nickname = nickname }
         } else {
-            try makeRoomForUser()
+            ended += try makeRoomForUser()
             id = freeUserNumber()
             usersByID[id] = ChatUser(id: id, nickname: nickname, presence: .offline, lastActive: date)
         }
         var number = UInt32.random(in: 1...UInt32.max)
         while sessionsByID[number] != nil { number = .random(in: 1...UInt32.max) }
-        let session = ChatSession(id: number, user: id, node: node, login: login, lastSeen: now)
+        let session = ChatSession(
+            id: number, user: id, node: node, login: login, lastSeen: now, isConfirmed: node == nil
+        )
         sessionsByID[number] = session
         usersByID[id]?.lastActive = date
-        setPresence(.online, of: id, date: date)
+        if session.isConfirmed { setPresence(.online, of: id, date: date) }
         return (session, ended)
     }
 
     public mutating func logOut(_ session: UInt32, date: Date) { end(session, as: .offline, date: date) }
 
-    /// Notes that a client is still there.
-    public mutating func keepAlive(_ session: UInt32, now: ContinuousClock.Instant = .now) {
-        sessionsByID[session]?.lastSeen = now
+    /// Notes that a client is still there. The first time, its user comes in.
+    public mutating func keepAlive(_ id: UInt32, now: ContinuousClock.Instant = .now, date: Date) {
+        guard let session = sessionsByID[id] else { return }
+        sessionsByID[id]?.lastSeen = now
+        guard !session.isConfirmed else { return }
+        sessionsByID[id]?.isConfirmed = true
+        setPresence(.online, of: session.user, date: date)
     }
 
     /// Ends the sessions that were silent for too long. Returns them.
     public mutating func endSilentSessions(now: ContinuousClock.Instant = .now, date: Date) -> [UInt32] {
-        let silent = sessionsByID.values.filter { $0.node != nil && now - $0.lastSeen >= limits.sessionTimeout }
+        let silent = sessionsByID.values.filter { 
+            $0.node != nil && now - $0.lastSeen >= ($0.isConfirmed ? limits.sessionTimeout : limits.newcomerTimeout)
+        }
         for session in silent { end(session.id, as: .timedOut, date: date) }
         let full = limits.interval * limits.burst
         allowances = allowances.filter { now - $0.value.updated < full }
@@ -240,11 +271,20 @@ public struct ChatRoom: Sendable {
         _ text: String, isAction: Bool = false, in session: UInt32, now: ContinuousClock.Instant = .now, date: Date
     ) throws(Problem) {
         guard let session = sessionsByID[session] else { throw .session }
-        let text = Self.clean(text, limit: GlobalTalkChat.maxTextLength)
-        guard !text.isEmpty else { throw .empty }
+        let line: String
+        do { line = try Self.message(text) } catch { throw .text(error) }
         try spend(session.node, now: now)
         usersByID[session.user]?.lastActive = date
-        add(isAction ? .action : .message, user: session.user, text: text, date: date)
+        add(isAction ? .action : .message, user: session.user, text: line, date: date)
+    }
+
+    /// A message as it is sent. One that is too long is refused, not cut, so that nobody thinks that all of it
+    /// was sent.
+    static func message(_ text: String) throws(ChatServerError) -> String {
+        let clean = clean(text, limit: .max)
+        guard !clean.isEmpty else { throw .emptyMessage }
+        guard clean.unicodeScalars.count <= GlobalTalkChat.maxTextLength else { throw .messageTooLong }
+        return clean
     }
 
     // MARK: - Private
@@ -283,12 +323,18 @@ public struct ChatRoom: Sendable {
 
     private mutating func end(_ id: UInt32, as presence: ChatPresence, date: Date) {
         guard let session = sessionsByID.removeValue(forKey: id) else { return }
-        guard !sessionsByID.values.contains(where: { $0.user == session.user }) else { return }
-        setPresence(presence, of: session.user, date: date)
+        let others = sessionsByID.values.filter { $0.user == session.user }
+        if !others.contains(where: \.isConfirmed) {
+            setPresence(presence, of: session.user, date: date)
+        }
+        // Someone who never came in leaves nothing behind.
+        if !session.isConfirmed, others.isEmpty, !lines.contains(where: { $0.user == session.user }) {
+            usersByID[session.user] = nil
+        }
     }
 
     private mutating func setPresence(_ presence: ChatPresence, of user: UInt32, date: Date) {
-        guard usersByID[user]?.presence != presence else { return }
+        guard let old = usersByID[user]?.presence, old != presence, old == .online || presence == .online else { return }
         usersByID[user]?.presence = presence
         add(.presence(presence), user: user, date: date)
     }
@@ -301,12 +347,16 @@ public struct ChatRoom: Sendable {
         if lines.count > limits.lines { lines.removeFirst(lines.count - limits.lines) }
     }
 
-    /// Forgets the user who has been gone for longest if there are too many.
-    private mutating func makeRoomForUser() throws(Problem) {
-        guard usersByID.count >= limits.users else { return }
+    /// Forgets the user who has been gone for longest if there are too many. Returns the sessions that ended,
+    /// which only a user who has not come in yet can have.
+    private mutating func makeRoomForUser() throws(Problem) -> [UInt32] {
+        guard usersByID.count >= limits.users else { return [] }
         guard let gone = usersByID.values.filter({ $0.presence != .online }).min(by: { $0.lastActive < $1.lastActive })
         else { throw .full }
         usersByID[gone.id] = nil
+        let ended = sessionsByID.values.filter { $0.user == gone.id }.map(\.id)
+        for id in ended { sessionsByID[id] = nil }
+        return ended
     }
 
     private mutating func freeUserNumber() -> UInt32 {

@@ -12,31 +12,9 @@ import SwiftImGui
 extension AppState {
     // MARK: - The room of this computer
 
-    /// The interfaces to choose from for the chat room.
-    var chatRoomInterfaces: [String] {
-        links.interfaces.filter { !$0.isEmpty && $0 != "(none)" }
-            + (mountLabels.supportsLToUDP ? [LToUDPConstants.interfaceString()] : [])
-            + (links.tashTalkInterface.map { [$0] } ?? [])
-            + aurpInterfaces
-    }
+    var canStartChatRoom: Bool { chatRoomService.problem == nil }
 
-    /// The interface that the chat room uses, or would use if it was started now.
-    var chatRoomInterface: String {
-        let interfaces = chatRoomInterfaces
-        for candidate in [chatRoomService.selectedInterface, links.defaultInterface] where interfaces.contains(candidate) {
-            return candidate
-        }
-        return interfaces.first ?? ""
-    }
-
-    var canStartChatRoom: Bool { !chatRoomInterface.isEmpty && chatRoomService.problem == nil }
-
-    func startChatRoom() {
-        chatRoomService.selectedInterface = chatRoomInterface
-        chatRoomService.start(
-            availableInterfaces: chatRoomInterfaces, useXPC: { self.shouldUseHelper(forInterface: $0) }
-        )
-    }
+    func startChatRoom() { chatRoomService.start(on: serviceNetworks) }
 
     func openChatActivityWindow() {
         showChatActivity = true
@@ -52,11 +30,13 @@ extension AppState {
     /// The rooms on the network, and the one of this computer.
     var chatRooms: [DiscoveredServer] {
         let found = discovery.nbp.chatRooms
-        guard let own = chatRoomService.snapshot, let address = own.boundAddress,
+        // A lookup on a network does not always find the names of this computer.
+        guard let own = chatRoomService.snapshot, let place = own.places.first,
               !found.contains(where: chatRoomService.isOwn) else { return found }
         let room = DiscoveredServer(
             object: own.roomName, type: GlobalTalkChat.nbpType, zone: own.zone,
-            network: address.network, node: address.node, socket: address.socket, interface: chatRoomService.interface
+            network: place.address.network, node: place.address.node, socket: place.address.socket,
+            interface: place.interface
         )
         return [room] + found
     }

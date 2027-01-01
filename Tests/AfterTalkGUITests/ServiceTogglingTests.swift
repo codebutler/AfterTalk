@@ -278,9 +278,9 @@ struct ServiceTogglingTests {
             )
         case .chat:
             let chat = ChatRoomService()
-            let interface = "ltoudp://239.192.76.84:\(try FreePort.udp())"
+            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
             return ToggledService(
-                start: { chat.start(availableInterfaces: [interface]) }, stop: { chat.stop() },
+                start: { chat.start(on: networks) }, stop: { chat.stop() },
                 isStarting: { chat.isStarting }, isRunning: { chat.isRunning },
                 status: { chat.statusLine }, error: { chat.errorMessage }
             )

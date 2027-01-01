@@ -360,3 +360,29 @@ test('routedLinkMode carries raw DDP and JSON ctrl over BroadcastChannel without
   p2pA.stop();
   p2pB.stop();
 });
+
+test('Disconnect holds for another tab and for a link made by hand, until the user connects again', async () => {
+  const MockBC = createMockBroadcastChannelClass();
+  const [a, b] = ['a', 'b'].map((digit) => new BrowserP2PBridge({
+    peerId: digit.repeat(64), displayName: `Tab ${digit}`, BroadcastChannelImpl: MockBC, routedLinkMode: true,
+  }));
+  const counts = () => [a, b].map((bridge) => bridge.snapshot().peers.length);
+  a.start();
+  b.start();
+  assert.deepEqual(counts(), [1, 1]);
+  await a.handleAction({ action: 'disconnect_peer', peerID: b.peerId, stay: 'false' });
+  assert.deepEqual(counts(), [0, 0]);
+  for (const bridge of [a, b]) bridge._broadcastHello(false);
+  assert.deepEqual(counts(), [0, 0], 'the heartbeat does not bring it back');
+  await a.handleAction({ action: 'connect_trusted', peerID: b.peerId });
+  assert.deepEqual(counts(), [1, 1]);
+
+  let closed = 0;
+  a._removePeer(b.peerId);
+  a._ensurePeer({ peerId: b.peerId, transport: 'webrtc-manual', close: () => { closed += 1; } });
+  await a.handleAction({ action: 'disconnect_peer', peerID: b.peerId, stay: 'true' });
+  assert.equal(closed, 1);
+  assert.equal(a.snapshot().peers.length, 0);
+  a.stop();
+  b.stop();
+});

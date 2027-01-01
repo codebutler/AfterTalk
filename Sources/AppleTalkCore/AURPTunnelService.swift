@@ -761,7 +761,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         )
         let packet = AURPPacket.appleTalkDDP(
             destinationDI: session?.peerDI ?? peerDI,
-            sourceDI: localDI,
+            sourceDI: session?.localDI ?? localDI,
             ddpBytes: ddpBytes
         )
         try await sendWire(packet.encode())
@@ -1124,7 +1124,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             )
             let packet = AURPPacket.appleTalkDDP(
                 destinationDI: session?.peerDI ?? peerDI,
-                sourceDI: localDI,
+                sourceDI: session?.localDI ?? localDI,
                 ddpBytes: ddp
             )
             try await sendWire(packet.encode())

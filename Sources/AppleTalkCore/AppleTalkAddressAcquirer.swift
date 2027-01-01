@@ -146,7 +146,9 @@ public enum AppleTalkAddressAcquirer {
             if let frame = try await frameIO.readFrame(until: deadline) {
                 if let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
                    let message = AARPHelper.parse(parsed.payload) {
-                    if message.sourceMac == localMac {
+                    // Our own probe, sent back to us. Answers and requests with this hardware address
+                    // come from another program on this computer, which has the address already.
+                    if message.sourceMac == localMac, message.function == 3 {
                         continue
                     }
                     if message.targetProto == protocolAddress || message.sourceProto == protocolAddress {

@@ -145,7 +145,10 @@ public struct AURPPeerSession: Sendable {
     }
 
     public let configuration: Configuration
-    public let localDI: AURPDomainIdentifier
+    /// How this router names itself to the peer. A passive link takes the name by which the peer called it:
+    /// before that it cannot know which of its addresses the peer uses.
+    public private(set) var localDI: AURPDomainIdentifier
+    private let initialLocalDI: AURPDomainIdentifier
     public private(set) var peerDI: AURPDomainIdentifier
 
     private var phase: ReceiverPhase = .idle
@@ -201,6 +204,7 @@ public struct AURPPeerSession: Sendable {
     ) {
         self.configuration = configuration
         self.localDI = localDI
+        self.initialLocalDI = localDI
         self.peerDI = peerDI
         self.receiverLastHeard = now
         self.pendingOpenSince = now
@@ -422,6 +426,7 @@ public struct AURPPeerSession: Sendable {
         guard peerDI == .null, packet.domainHeader.sourceDI != .null else { return }
         if configuration.awaitsPeer && !Self.isValidOpenRequest(packet) { return }
         peerDI = packet.domainHeader.sourceDI
+        if configuration.awaitsPeer, packet.domainHeader.destinationDI != .null { localDI = packet.domainHeader.destinationDI }
     }
 
     /// `true` for an `Open-Req` with a non-zero connection ID and sequence number 0
@@ -714,6 +719,8 @@ public struct AURPPeerSession: Sendable {
                 changed = true
             case .netZoneChange:
                 staleZones.insert(route.rangeStart)
+                // Names collected before the change must not mix with the new list.
+                partialZones.removeValue(forKey: route.rangeStart)
                 zonesInvalidated = true
             }
         }
@@ -755,6 +762,9 @@ public struct AURPPeerSession: Sendable {
 
     private mutating func storeExtendedZones(_ tuples: [AURPZoneTuple], declaredCount: Int) {
         guard let network = tuples.first?.network, declaredCount > 0 else { return }
+        // A list can come twice (after the RI-Rsp and after our ZI-Req). When a packet of the second copy
+        // is lost, the rest of it must not wait here and mix with the list of a later zone change.
+        guard zones[network] == nil || staleZones.contains(network) else { return }
         var partial = partialZones[network] ?? (expected: declaredCount, zones: [])
         if partial.expected != declaredCount {
             // The list changed while we were collecting it: start again.
@@ -1038,6 +1048,7 @@ public struct AURPPeerSession: Sendable {
         nextOpenAt = nil
         lastOpenSentAt = nil
         peerDI = .null
+        localDI = initialLocalDI
         out.events.append(.peerReleased)
     }
 

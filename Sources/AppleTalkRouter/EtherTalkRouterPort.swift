@@ -41,7 +41,7 @@ public actor EtherTalkRouterPort: RouterPort {
     /// Phase 1 AARP Address Mapping Table (keyed by 8-bit Phase 1 node ID on this cable).
     private var phase1MacTable: [UInt8: MacAddress] = [:]
     /// Datagrams waiting for their next hop's hardware address, oldest first.
-    private var unresolvedDatagrams: [AppleTalkAddress: [Data]] = [:]
+    private var unresolvedDatagrams: [AppleTalkAddress: [(ddp: Data, isRepeat: Bool)]] = [:]
     private static let maxUnresolvedPerHop = 32
     private static let maxUnresolvedHops = 256
     private var aarpWaiters: [AppleTalkAddress: [CheckedContinuation<(mac: MacAddress, isPhase1: Bool)?, Never>]] = [:]
@@ -195,14 +195,7 @@ public actor EtherTalkRouterPort: RouterPort {
             throw AppleTalkIOError.deviceNotOpen
         }
 
-        let ddpBytes = DDPHelper.buildLongHeader(
-            destination: datagram.destination,
-            source: datagram.source,
-            protocolType: datagram.protocolType,
-            payload: datagram.payload,
-            hopCount: datagram.hopCount,
-            checksum: datagram.checksum
-        )
+        let ddpBytes = Self.bytes(of: datagram)
 
         switch target {
         case .phase1Broadcast:
@@ -306,21 +299,50 @@ public actor EtherTalkRouterPort: RouterPort {
         }
     }
 
+    /// The stations of this port that are programs on this computer have its hardware address, and take
+    /// a datagram for it from the cable themselves. If AARP has to find out first, that is decided then.
+    public func repeatDDP(_ datagram: DDPDatagram, to station: AppleTalkAddress) async throws -> Bool {
+        guard isOpen, let sourceMac else { throw AppleTalkIOError.deviceNotOpen }
+        let key = AppleTalkAddress(network: station.network, node: station.node, socket: 0)
+        var known = macTable.address(of: key)
+        if known == nil, phase1TransitionEnabled, station.network == address.network {
+            known = phase1MacTable[station.node]
+        }
+        if known == sourceMac { return false }
+        if known == nil {
+            holdUntilResolved(Self.bytes(of: datagram), for: key, isRepeat: true)
+        } else {
+            try await sendDDP(datagram, target: .unicast(station))
+        }
+        return true
+    }
+
+    private static func bytes(of datagram: DDPDatagram) -> Data {
+        DDPHelper.buildLongHeader(
+            destination: datagram.destination,
+            source: datagram.source,
+            protocolType: datagram.protocolType,
+            payload: datagram.payload,
+            hopCount: datagram.hopCount,
+            checksum: datagram.checksum
+        )
+    }
+
     /// Hold a datagram until AARP resolves its next hop, starting the resolution if needed.
     ///
     /// The router handles one packet at a time per ingress port, so waiting here for a station
     /// that does not answer would stall every other destination.
-    private func holdUntilResolved(_ ddpBytes: Data, for key: AppleTalkAddress) {
+    private func holdUntilResolved(_ ddpBytes: Data, for key: AppleTalkAddress, isRepeat: Bool = false) {
         if var waiting = unresolvedDatagrams[key] {
             if waiting.count >= Self.maxUnresolvedPerHop {
                 waiting.removeFirst()
             }
-            waiting.append(ddpBytes)
+            waiting.append((ddpBytes, isRepeat))
             unresolvedDatagrams[key] = waiting
             return
         }
         guard unresolvedDatagrams.count < Self.maxUnresolvedHops else { return }
-        unresolvedDatagrams[key] = [ddpBytes]
+        unresolvedDatagrams[key] = [(ddpBytes, isRepeat)]
         Task { [weak self] in
             await self?.resolveAndSendHeld(for: key)
         }
@@ -330,7 +352,9 @@ public actor EtherTalkRouterPort: RouterPort {
         let resolved = await resolveMac(for: key)
         let waiting = unresolvedDatagrams.removeValue(forKey: key) ?? []
         guard isOpen, let device, let sourceMac else { return }
-        for ddpBytes in waiting {
+        for (ddpBytes, isRepeat) in waiting {
+            // See `repeatDDP(_:to:)`.
+            if isRepeat, resolved?.mac == sourceMac { continue }
             let frame: Data
             if let resolved, resolved.isPhase1 {
                 frame = EtherTalkFramer.buildPhase1AppleTalkFrame(
@@ -432,10 +456,9 @@ public actor EtherTalkRouterPort: RouterPort {
               let sourceMac else {
             return
         }
-        // Ignore our own transmitted frames echoed back by BPF/switch
-        if parsed.source == sourceMac {
-            return
-        }
+        // A frame with this computer's hardware address comes from another program on it, such as
+        // AfterTalk's file server: the device leaves out what it sent itself (`SentFrames`).
+
         // The device is promiscuous, so it also shows us unicast frames between other stations.
         // They never pass through a router (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-6-4-8): routing
         // them would put every such datagram on the cable twice.
@@ -524,8 +547,9 @@ public actor EtherTalkRouterPort: RouterPort {
         let srcNode = aarp.sourceProto[3]
 
         // Check collision while probing
+        // (a probe with our hardware address is our own, sent back to us).
         if let probing = probingProto, aarp.sourceProto == probing || aarp.targetProto == probing {
-            if aarp.function == 2 || aarp.function == 3 {
+            if aarp.function == 2 || (aarp.function == 3 && aarp.sourceMac != sourceMac) {
                 probeCollision = true
             }
         }
@@ -585,7 +609,7 @@ public actor EtherTalkRouterPort: RouterPort {
         // Check collision while probing our tentative node ID on Phase 1
         if let probingNode = probingPhase1Node,
            (srcNode == probingNode || dstNode == probingNode),
-           (aarp.function == 2 || aarp.function == 3) {
+           aarp.function == 2 || (aarp.function == 3 && aarp.sourceMac != sourceMac) {
             probeCollision = true
         }
 
