@@ -96,6 +96,20 @@ extension ChatRoomService {
         }
     }
 
+    /// Who the user has a conversation with, by computer. Many strangers can't make the list too long.
+    var knownCorrespondents: [ChatCorrespondent] {
+        var latest: [LobbyAddress: (index: Int, person: ChatCorrespondent, isWanted: Bool)] = [:]
+        for (index, message) in messages.enumerated() where message.guest == nil && !isBlocked(message.correspondent.node) {
+            let address = message.correspondent
+            let isWanted = message.isOwn || latest[address]?.isWanted ?? isPeer(address.node)
+            latest[address] = (index, ChatCorrespondent(message), isWanted)
+        }
+        return latest.values
+            .sorted { $0.isWanted == $1.isWanted ? $0.index > $1.index : $0.isWanted }
+            .prefix(50).map(\.person)
+            .sorted { ($0.node.lowercased(), $0.name) < ($1.node.lowercased(), $1.name) }
+    }
+
     /// Whether the user wrote to someone.
     private func hasAnswered(_ address: LobbyAddress) -> Bool {
         messages.contains { $0.isOwn && $0.correspondent == address }

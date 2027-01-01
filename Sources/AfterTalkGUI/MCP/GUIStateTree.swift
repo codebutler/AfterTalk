@@ -105,7 +105,7 @@ struct GUIStateTree {
                 "is_lobby": .bool(window.isLobby),
                 "is_private": .bool(window.correspondent != nil),
                 "joined": .bool(window.phase == .joined),
-                "people": .array(window.people.filter { $0.kind != .computer }.map { .string($0.name) }),
+                "people": .array(window.people.filter { $0.kind != .computer && $0.computer?.isHere != false }.map { .string($0.name) }),
                 "lines": .int(window.lines.count),
             ])
         }

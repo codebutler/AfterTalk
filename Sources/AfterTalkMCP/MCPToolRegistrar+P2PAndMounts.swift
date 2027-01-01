@@ -82,7 +82,7 @@ extension MCPToolRegistrar {
                 required: ["text"]
             ),
             annotations: [.nonDestructive, .openWorld]
-        ), mutating: true) { args, _ in
+        ), mutating: true, unrecorded: ["text", "computer"]) { args, _ in
             MCPValueCodec.result(try await backend.p2pLobby(action: "send_message", params: args))
         }
 

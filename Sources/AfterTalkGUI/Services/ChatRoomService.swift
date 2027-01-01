@@ -327,7 +327,7 @@ final class ChatRoomService {
                         if let now {
                             window.chat = room
                             window.phase = .joined
-                            window.show(now.lines, people: ChatPersonRow.tree(nodes))
+                            window.show(now.lines, people: ChatPersonRow.tree(nodes, known: knownCorrespondents))
                         }
                     } else {
                         try run.checkWanted()
@@ -487,7 +487,8 @@ final class ChatRoomService {
         let window = ChatWindow(title: LobbyRoom.name, place: .lobby)
         window.nickname = "Ada"
         window.phase = .joined
-        window.show(room.lines, people: ChatPersonRow.tree(nodes))
+        let away = ChatCorrespondent(node: node(3, "Attic", []), person: LobbyPerson(name: "Barbara"))
+        window.show(room.lines, people: ChatPersonRow.tree(nodes, known: [away]))
         window.selectedPerson = Int32(window.people.firstIndex { $0.computer?.name == "Basement" } ?? -1)
         windows = [window]
         focus(window)

@@ -83,6 +83,8 @@ public actor LobbyMail {
     struct Saved: Codable, Equatable {
         var messages: [LobbyMessageToOne] = []
         var blocks: [Block] = []
+        /// What blocked ones sent to the user alone. The Lobby still has it after the block has ended.
+        var hidden: Set<LobbyStamp> = []
 
         /// Adds what another program saved.
         func merging(_ other: Saved) -> Saved {
@@ -90,6 +92,7 @@ public actor LobbyMail {
             let known = Set(messages.map(\.id))
             all.messages += other.messages.filter { !known.contains($0.id) }
             for block in other.blocks { all.set(block) }
+            all.hidden.formUnion(other.hidden)
             all.trim(now: Date())
             return all
         }
@@ -107,6 +110,9 @@ public actor LobbyMail {
             messages.removeAll { now.timeIntervalSince($0.date) > 7 * 86_400 }
             messages.sort { $0.id < $1.id }
             messages.removeFirst(max(0, messages.count - 2_000))
+            hidden = hidden.filter { now.timeIntervalSince1970 - Double($0.time) / 1_000 <= 7 * 86_400 }
+            // More than the Lobby keeps, so what is left out here is gone there too.
+            if hidden.count > 5_000 { hidden = Set(hidden.sorted().suffix(4_000)) }
         }
     }
 
@@ -163,7 +169,8 @@ public actor LobbyMail {
     public func send(
         _ text: String, to recipient: LobbyPerson, at node: Data, named nodeName: String, as sender: LobbyPerson, isAction: Bool = false
     ) async throws -> LobbyMessageToOne {
-        guard let text = LobbyText.clean(text, limit: GlobalTalkChat.maxTextLength) else { throw LobbyService.Problem.noText }
+        guard let text = LobbyText.visible(text) else { throw LobbyService.Problem.noText }
+        guard LobbyText.fits(text, limit: GlobalTalkChat.maxTextLength) else { throw LobbyService.Problem.tooLong }
         guard let sender = LobbyText.clean(sender) else { throw LobbyService.Problem.noName }
         let content = LobbyMailContent(
             kind: isAction ? "do" : "say", node: await lobby.nodeName, from: sender, to: recipient, text: text
@@ -179,7 +186,7 @@ public actor LobbyMail {
 
     /// Takes a message that arrived.
     public func receive(_ sealed: LobbySealed) async {
-        guard sealed.kind == .message, !isBlocked(sealed.author),
+        guard sealed.kind == .message, await admits(sealed),
               !saved.messages.contains(where: { $0.id == sealed.id }),
               let content = try? JSONDecoder().decode(LobbyMailContent.self, from: sealed.payload),
               let isAction = ["say": false, "do": true][content.kind],
@@ -208,9 +215,24 @@ public actor LobbyMail {
 
     public func isBlocked(_ node: Data) -> Bool { blockedNodes.contains(node) }
 
+    /// Whether the user may see something that was sent to this computer alone. What comes from a blocked
+    /// one stays hidden, also after the block has ended.
+    public func admits(_ sealed: LobbySealed) async -> Bool {
+        if saved.hidden.contains(sealed.id) { return false }
+        guard isBlocked(sealed.author) else { return true }
+        saved.hidden.insert(sealed.id)
+        saved.trim(now: Date())
+        await save()
+        return false
+    }
+
     /// Hides what the people at a computer say, in the room and to one person, and drops their link
     /// requests. They are not told.
     public func setBlocked(_ isBlocked: Bool, _ node: Data, name: String) async {
+        if !isBlocked, self.isBlocked(node) {
+            // Some of it may still be on its way here.
+            saved.hidden.formUnion(await lobby.sealed.filter { $0.author == node }.map(\.id))
+        }
         saved.set(Block(node: node, name: name, isActive: isBlocked, date: Date()))
         await lobby.setBlocked(blockedNodes)
         tell(.blocked)

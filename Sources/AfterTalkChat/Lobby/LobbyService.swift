@@ -299,12 +299,12 @@ public actor LobbyService {
         mesh?.records.compactMap { blocked.contains($0.stamp.run.author) ? nil : LobbyLine($0, own: keys.author) } ?? []
     }
 
-    /// What is here that only this node can read.
+    /// What is here that only this node can read, also from blocked nodes: ``LobbyMail`` keeps it from the user.
     public var sealed: [LobbySealed] { mesh?.records.compactMap(opened) ?? [] }
 
     private func opened(_ record: LobbyRecord) -> LobbySealed? {
         let author = record.stamp.run.author
-        return author == keys.author || blocked.contains(author) ? nil : LobbySealed(record, keys: keys)
+        return author == keys.author ? nil : LobbySealed(record, keys: keys)
     }
 
     /// Hides what the people at these computers say from now on.
@@ -356,9 +356,8 @@ public actor LobbyService {
 
     private func take(_ news: LobbyMesh<UUID>.News) {
         for record in news.lines {
-            if blocked.contains(record.stamp.run.author) { continue }
             if let line = LobbyLine(record, own: keys.author) {
-                tell(.line(line))
+                if !blocked.contains(record.stamp.run.author) { tell(.line(line)) }
             } else if let sealed = opened(record) {
                 tell(.sealed(sealed))
             }

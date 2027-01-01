@@ -781,6 +781,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "TestSupport",
             "AfterTalkMCP",
+            "AfterTalkChat",
             "AFPProtocol",
             "AFPServer",
             "AFPSession",

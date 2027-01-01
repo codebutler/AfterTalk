@@ -22,6 +22,8 @@ struct ChatPersonRow: Equatable {
         /// The Lobby ID.
         let id: Data
         let name: String
+        /// Only who is here can be asked to link.
+        var isHere = true
     }
 
     let kind: Kind
@@ -39,8 +41,20 @@ struct ChatPersonRow: Equatable {
 
     /// The people in the Lobby under their AfterTalk computers, this one first. A computer with one person has
     /// a row of its own too: "Radia, Studio" would look like someone at a Mac called Studio.
-    static func tree(_ nodes: [LobbyNode]) -> [ChatPersonRow] {
+    ///
+    /// - Parameter known: Who the user has a conversation with. Those who are not here come last.
+    static func tree(_ nodes: [LobbyNode], known: [ChatCorrespondent] = []) -> [ChatPersonRow] {
         let shown = EmojiPictures.readable
+        let present = Set(nodes.filter { node in node.isBlocked || node.people.contains { $0.computer == nil } }.map(\.id))
+        let away = known.filter { !present.contains($0.address.node) }.flatMap { person -> [ChatPersonRow] in
+            let computer = ChatPersonRow.Computer(id: person.address.node, name: person.node, isHere: false)
+            let (name, place) = (shown(person.name), shown(person.node))
+            let detail = "\(name) is not in the Lobby now. A message waits up to seven days."
+            return [
+                ChatPersonRow(kind: .computer, name: "\(place), away", detail: detail, computer: computer, correspondent: person),
+                ChatPersonRow(kind: .member, name: name, detail: detail, computer: computer, correspondent: person),
+            ]
+        }
         return (nodes.filter(\.isSelf) + nodes.filter { !$0.isSelf }).flatMap { node -> [ChatPersonRow] in
             let computer = node.isSelf ? nil : ChatPersonRow.Computer(id: node.id, name: node.name)
             let place = node.isSelf ? "this computer" : shown(node.name)
@@ -58,6 +72,6 @@ struct ChatPersonRow: Equatable {
                         computer: computer, correspondent: person.computer == nil ? user : nil
                     )
                 }
-        }
+        } + away
     }
 }

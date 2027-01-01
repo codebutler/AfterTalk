@@ -1223,6 +1223,7 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
     private var ddpPumpTask: Task<Void, Never>?
     private var ctrlPumpTask: Task<Void, Never>?
     private var lobbyHandler: (@Sendable (P2PControlMessage) async -> Void)?
+    private var earlyLobbyID: P2PControlMessage?
 
     public init(upstream: any PeerChannelLink) {
         self.upstream = upstream
@@ -1304,9 +1305,14 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
     }
 
     /// Takes the messages of the Lobby from now on, one after the other. Without a handler they are
-    /// dropped: a node that has the Lobby turned off doesn't answer.
-    func setLobbyHandler(_ handler: (@Sendable (P2PControlMessage) async -> Void)?) {
-        lock.withLock { lobbyHandler = handler }
+    /// dropped, because the exchange starts again later.
+    /// - Returns: The peer's Lobby ID if it came before. The peer tells it only once.
+    func setLobbyHandler(_ handler: @escaping @Sendable (P2PControlMessage) async -> Void) -> P2PControlMessage? {
+        lock.withLock {
+            lobbyHandler = handler
+            defer { earlyLobbyID = nil }
+            return earlyLobbyID
+        }
     }
 
     private func broadcastControl(_ data: Data) async {
@@ -1314,7 +1320,12 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
         switch message {
         case .lobby, .lobbyID:
             // Waiting here leaves later messages with the link, which limits how many it keeps.
-            if let message { await lock.withLock { lobbyHandler }?(message) }
+            guard let message else { return }
+            let handler = lock.withLock {
+                if lobbyHandler == nil, case .lobbyID = message { earlyLobbyID = message }
+                return lobbyHandler
+            }
+            await handler?(message)
             return
         default: break
         }

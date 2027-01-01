@@ -176,6 +176,13 @@ struct LobbyWindowTests {
         try await poll("The window opens again, with what was said before") {
             b.chat.windows.count == 2 && b.chat.windows[1].lines.map(\.text) == ["Only for you", "reads", "And now?"]
         }
+
+        // The conversation can still be opened after the other one has left.
+        try b.window.isOpen = false
+        b.chat.removeClosedWindows()
+        try await poll("The list keeps Radia") {
+            try a.window.people.map(\.name) == ["This computer", "Ada", "Studio, away", "Radia"]
+        }
         await a.stop()
         await b.stop()
     }
@@ -226,6 +233,14 @@ struct LobbyWindowTests {
         #expect(rows.map(\.kind) == [.computer, .member, .computer, .member, .member, .computer, .member, .computer, .member])
         #expect(rows.map(\.correspondent?.name) == [nil, nil, "Alan", "Alan", nil, nil, nil, "Radia", "Radia"])
         #expect(rows[4].detail == "Joan uses a Quadra 650 behind Basement.")
+
+        let alan = node(1, "Basement", [.init(name: "Alan")]), radia = node(3, "Studio", [])
+        let known = [
+            ChatCorrespondent(node: alan, person: .init(name: "Alan")), ChatCorrespondent(node: radia, person: .init(name: "Radia")),
+        ]
+        let later = ChatPersonRow.tree([alan], known: known)
+        #expect(later.map(\.name) == ["Basement", "Alan", "Studio, away", "Radia"])
+        #expect(later[3].correspondent == known[1] && later[3].computer?.isHere == false)
     }
 
     @Test("The Chooser lists the Lobby first, unless it is turned off")

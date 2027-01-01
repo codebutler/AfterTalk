@@ -100,7 +100,7 @@ struct ChatRoomScreen: Screen {
                 if let person { service.openConversation(with: person) }
             },
             ListButtonBar.Item(
-                "Ask to Link...", enabled: computer.map { !service.isPeer($0.id) } ?? false,
+                "Ask to Link...", enabled: computer.map { $0.isHere && !service.isPeer($0.id) } ?? false,
                 tooltip: "Asks the selected computer to become a trusted peer, to share files and printers."
             ) { [self] in
                 if let computer { window.askAboutLink(to: computer) }
@@ -159,7 +159,7 @@ struct ChatRoomScreen: Screen {
                 MenuItem("Message...", enabled: person != nil) { [self] in
                     if let person { service.openConversation(with: person) }
                 }
-                MenuItem("Ask to Link...", enabled: !isBlocked && !service.isPeer(computer.id)) { [self] in
+                MenuItem("Ask to Link...", enabled: computer.isHere && !isBlocked && !service.isPeer(computer.id)) { [self] in
                     window.askAboutLink(to: computer)
                 }
                 Separator()

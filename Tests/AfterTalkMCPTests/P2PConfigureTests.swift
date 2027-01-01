@@ -1,6 +1,7 @@
 // P2PConfigureTests.swift
 // The order in which `p2p_configure` applies the settings of one call.
 
+import AfterTalkChat
 import Foundation
 import MCP
 import Testing
@@ -29,6 +30,30 @@ struct P2PConfigureTests {
         await #expect(throws: AfterTalkMCPError.self) { try await backend.p2pConfigure(params: ["enabled": false]) }
         #expect(await node.snapshot().isRunning)
         await backend.shutdown()
+        await supervisor.shutdown()
+    }
+
+    @Test("A recipient that is no text is refused, so that the message does not go to everybody")
+    func wrongRecipient() async throws {
+        let node = P2PManager(
+            identity: try NodeIdentity(), trustStore: TrustStore(storageURL: nil),
+            config: P2PNodeConfig(displayName: "N", visibility: .unlisted, powDifficulty: 0),
+            signaling: await InMemorySignalingHub().makeClient(), enableSTUN: false
+        )
+        let supervisor = DaemonSupervisor(config: DaemonConfig(), p2pManager: node)
+        _ = try await supervisor.startService(kind: "p2p", config: [:], serviceID: "p2p")
+        for computer in [Value.int(42), .null, .array(["Anna"])] {
+            await #expect(throws: DaemonError.self, "\(computer)") {
+                _ = try await StandaloneMCPBackend.performInLobby(
+                    "send_message", ["text": "Psst", "computer": computer], of: node, nickname: "Ada"
+                )
+            }
+        }
+        #expect(await node.lobby.lines.isEmpty)
+        _ = try await StandaloneMCPBackend.performInLobby("send_message", ["text": "Hello"], of: node, nickname: "Ada")
+        // The room hands it to the Lobby.
+        for _ in 0..<1_000 where await node.lobby.lines.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(await node.lobby.lines.map(\.text) == ["Hello"])
         await supervisor.shutdown()
     }
 

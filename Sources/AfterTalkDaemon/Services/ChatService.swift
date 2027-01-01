@@ -78,6 +78,10 @@ public enum ChatRoomActions {
         }
         let visitor = params["nickname"]?.stringValue ?? visitor
         let computer = params["computer"]?.stringValue
+        // Otherwise a message that is meant for one person would go to everybody.
+        if params["computer"] != nil, computer == nil {
+            throw DaemonError.invalidArgument("'computer' must be a text. Leave it out to write to the whole room.")
+        }
         do {
             switch name {
             case "list_messages" where params["private"]?.boolValue == true:

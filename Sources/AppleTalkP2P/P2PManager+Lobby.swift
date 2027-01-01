@@ -114,11 +114,18 @@ extension P2PManager {
 
     private func lobbyNode(named name: String) async throws -> LobbyNode {
         let others = await lobby.nodes.filter { !$0.isSelf }
-        let found = others.filter { $0.id.p2pHexString == name.lowercased() }
-        let matches = found.isEmpty ? others.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame } : found
-        guard let node = matches.first else { throw LobbyAddressError.notFound(name) }
-        guard matches.count == 1 else { throw LobbyAddressError.ambiguous(name, matches.map(\.id.p2pHexString)) }
+        guard let node = try Self.only(name, in: others, id: \.id, name: \.name) else { throw LobbyAddressError.notFound(name) }
         return node
+    }
+
+    /// The one computer with this Lobby ID (in hexadecimal) or name.
+    private static func only<Computer>(
+        _ name: String, in computers: [Computer], id: (Computer) -> Data, name nameOf: (Computer) -> String
+    ) throws -> Computer? {
+        if let found = computers.first(where: { id($0).p2pHexString == name.lowercased() }) { return found }
+        let matches = computers.filter { nameOf($0).caseInsensitiveCompare(name) == .orderedSame }
+        guard matches.count <= 1 else { throw LobbyAddressError.ambiguous(name, matches.map { id($0).p2pHexString }) }
+        return matches.first
     }
 
     // MARK: - Messages to one person
@@ -146,8 +153,7 @@ extension P2PManager {
     /// - Returns: The name of the computer.
     public func setLobbyBlocked(_ isBlocked: Bool, nodeNamed name: String) async throws -> String {
         // Someone who is blocked may have left since.
-        let blocks = await lobbyMail.blocks
-        if !isBlocked, let block = blocks.first(where: { $0.node.p2pHexString == name.lowercased() || $0.name == name }) {
+        if !isBlocked, let block = try Self.only(name, in: await lobbyMail.blocks, id: \.node, name: \.name) {
             await lobbyMail.setBlocked(false, block.node, name: block.name)
             return block.name
         }
@@ -179,6 +185,7 @@ extension P2PManager {
     }
 
     private func take(_ sealed: LobbySealed) async {
+        guard await lobbyMail.admits(sealed) else { return }
         switch sealed.kind {
         case .message:
             if !config.lobbyMessagesFromAnyone, !isTrustedInLobby(sealed.author) {
@@ -231,13 +238,14 @@ extension P2PManager {
         let (lobby, link) = (lobby, UUID())
         // Before the first `await`, so that whoever ends the session finds the link.
         activeSessions[key]?.lobbyLink = link
-        session.linkFanout.setLobbyHandler { [weak self] message in
+        let early = session.linkFanout.setLobbyHandler { [weak self] message in
             switch message {
             case .lobby(let message): await lobby.receive(message, from: link)
             case .lobbyID(let keys, let signature): await self?.takeLobbyID(keys, signature, from: key)
             default: break
             }
         }
+        if case .lobbyID(let keys, let signature) = early { takeLobbyID(keys, signature, from: key) }
         await lobby.connect(link) { message in
             try await upstream.sendControl(P2PControlMessage.lobby(message).encoded())
         }

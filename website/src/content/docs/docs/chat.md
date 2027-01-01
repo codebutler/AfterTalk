@@ -127,6 +127,8 @@ To share files and printers with someone, select their computer, click **Ask to 
 
 Double-click someone in the list, or select them and click **Message…**. Only that person can read what you write, and they don’t have to be your peer. Others can tell that you wrote to someone, but not to whom. If their computer is off, the message waits for up to seven days.
 
+People you have written with stay in the list for seven days, marked “away” when they aren’t in the Lobby. Double-click them to read the conversation again.
+
 ![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/light/chat-message.png)
 ![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/dark/chat-message.png)
 
@@ -134,7 +136,7 @@ Double-click someone in the list, or select them and click **Message…**. Only 
 
 You can only write to people who use AfterTalk. Those on vintage Macs see just the room.
 
-To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
+To hide everything from a computer, click **Block** in the conversation, or right-click the computer in the list. Its user isn’t told. To unblock it, open **Settings → Chat** and click **Blocked Computers…**. Private messages and link requests it sent in the meantime stay hidden. To hear only from your peers, turn off **Accept messages from people who are not my peers** there; people you wrote to first can still answer.
 
 ### Vintage Macs in the Lobby
 

@@ -748,6 +748,24 @@ struct AfterTalkMCPTests {
         await server.stop()
     }
 
+    @Test("The list of recent calls shows neither a message to one person nor who got it")
+    func privateMessageIsNotRecorded() async throws {
+        let store = MCPApprovalStore(storageURL: nil, autoApproveAll: true)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: MockGUIMCPBackend(), approvalStore: store)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "Calls", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        _ = try await client.callTool(
+            name: "p2p_lobby_send", arguments: ["text": .string("Psst"), "computer": .string("Anna"), "nickname": .string("Ada")]
+        )
+        let entry = try #require(await store.snapshot().recentActivity.first)
+        #expect((entry.operation, entry.detail) == ("p2p_lobby_send", "nickname=Ada"))
+        eventTask.cancel()
+        await client.disconnect()
+        await server.stop()
+    }
+
     @Test("Every call that depends on the desktop app reaches it")
     func appDependentCalls() async throws {
         let app = MockGUIMCPBackend()
