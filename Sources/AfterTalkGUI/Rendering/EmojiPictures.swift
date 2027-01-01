@@ -7,42 +7,37 @@
 import AfterTalkChat
 import CImGui
 import Foundation
-import Utilities
 
-/// The pictures in `Emoji.pictures`, which `classic/chat/glyphs/make_glyphs.py` makes and describes. Each is a PNG of
-/// its own and is only read when a text first has it.
+/// The pictures in `Emoji.pictures`, which `classic/chat/glyphs/make_glyphs.py` makes and describes: the same few dots
+/// and colors that AfterTalk Chat shows on a Mac.
 struct EmojiPictureFile: Sendable {
-    private let data: Data
-    private let places: [UInt32: Range<Int>]
+    /// The dots of one picture.
+    private static let size = Int(CImGui_PictureSize * CImGui_PictureSize)
+    private static let colorCount = 256
+
+    private let bytes: [UInt8]
+    /// Where the dots of each code point begin.
+    private let places: [UInt32: Int]
 
     init?(_ data: Data) {
-        func number(at offset: Int) -> Int {
-            data.dropFirst(offset).prefix(4).reduce(0) { $0 << 8 | Int($1) }
-        }
-        let count = number(at: 0)
-        let start = 4 + 8 * count
-        guard count > 0, data.count >= start else { return nil }
-        var places: [UInt32: Range<Int>] = [:]
-        var begin = start
-        for i in 0..<count {
-            let end = start + number(at: 8 + 8 * i)
-            guard end >= begin, end <= data.count else { return nil }
-            places[UInt32(number(at: 4 + 8 * i))] = begin..<end
-            begin = end
-        }
-        self.data = data
-        self.places = places
+        let bytes = [UInt8](data)
+        func number(at offset: Int) -> UInt32 { bytes[offset..<(offset + 4)].reduce(0) { $0 << 8 | UInt32($1) } }
+        let codes = 4 + 4 * Self.colorCount
+        guard bytes.count > codes else { return nil }
+        // From the length, as the number in the file can be too large to calculate with, in a browser with 32 bits.
+        let count = (bytes.count - codes) / (4 + Self.size), dots = codes + 4 * count
+        guard count > 0, bytes.count == dots + Self.size * count, number(at: 0) == count else { return nil }
+        self.bytes = bytes
+        places = Dictionary((0..<count).map { (number(at: codes + 4 * $0), dots + Self.size * $0) }) { first, _ in first }
     }
 
     func has(_ scalar: UInt32) -> Bool { places[scalar] != nil }
 
     /// Rows of pixels, each red, green, blue and alpha.
     func pixels(of scalar: UInt32) -> [UInt8]? {
-        guard let place = places[scalar],
-              let image = try? MacPNGDecoder.decode(Data(data.dropFirst(place.lowerBound).prefix(place.count))),
-              image.width == Int(CImGui_PictureSize), image.height == image.width
-        else { return nil }
-        return image.rgba
+        places[scalar].map { place in
+            bytes[place..<(place + Self.size)].flatMap { bytes[(4 + 4 * Int($0))..<(8 + 4 * Int($0))] }
+        }
     }
 }
 

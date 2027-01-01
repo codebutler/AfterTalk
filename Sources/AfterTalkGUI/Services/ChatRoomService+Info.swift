@@ -24,7 +24,6 @@ final class ChatInfo: Identifiable {
     /// The AfterTalk computer that the person uses, or to which their Mac is connected. `nil` for this one, and in rooms
     /// that are not shared with other AfterTalk computers.
     let computer: ChatPersonRow.Computer?
-    let correspondent: ChatCorrespondent?
     /// The model of a vintage Mac.
     let mac: String?
     /// Labels and values that stay the same while the window is open.
@@ -40,6 +39,8 @@ final class ChatInfo: Identifiable {
     }
 
     @State var isOpen: Bool = true
+    /// Who gets a message. At a computer, someone may join AfterTalk's chat while the window is open.
+    @State var correspondent: ChatCorrespondent?
     @State var asksLink: Bool = false
     @State var linkRequest: LinkRequest = .none
     /// The selections in the IDs.
@@ -103,7 +104,7 @@ extension ChatRoomService {
             old.isOpen && old.name == info.name && old.isComputer == info.isComputer
                 && old.computer?.id == info.computer?.id && old.facts == info.facts
         }
-        if same == nil { infos.append(info) }
+        if let same { same.correspondent = info.correspondent } else { infos.append(info) }
         SetWindowFocus.now((same ?? info).windowID)
     }
 

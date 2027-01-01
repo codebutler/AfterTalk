@@ -10,6 +10,7 @@
 public import Foundation
 import Dispatch
 import Logging
+import Utilities
 import NIOCore
 import NIOPosix
 #if canImport(Darwin)
@@ -306,12 +307,16 @@ public actor SNTPServer {
         let refID = configuration.referenceID
         let clockFn = clock
 
+        let pending = ConnectionLimiter(limit: 256)
         let handler = SNTPDatagramHandler(
             stratum: stratum,
             referenceID: refID,
             clock: clockFn
         ) { [weak self] remote, version, ok, reason, timestamp in
+            // The answer is sent already. With too many requests, some are missing in the statistics.
+            guard pending.acquire() else { return }
             Task { [weak self] in
+                defer { pending.release() }
                 await self?.recordPacketOutcome(
                     remote: remote,
                     version: version,

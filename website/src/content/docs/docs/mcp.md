@@ -247,7 +247,8 @@ Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) t
       "args": [
         "mcp",
         "--remote", "aft1...",
-        "--remote-endpoint", "192.168.1.50:8749",
+        "--remote-endpoint", "wss://192.168.1.50:8749/ws",
+        "--tls-fingerprint", "AA:BB:CC:...",
         "--identity-path", "~/.config/aftertalk/client-id.json"
       ]
     }

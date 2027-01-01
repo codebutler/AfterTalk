@@ -90,6 +90,8 @@ public actor AppleTalkRouter {
     /// What each exterior port's peer offers now, by port and first network number, whether or not
     /// the routing table uses it. See ``restoreExteriorRoutes()``.
     private var exteriorReports: [String: [UInt16: ExteriorReport]] = [:]
+    /// What each exterior port's peer may still ask this router for.
+    private var answerAllowances: [String: AnswerAllowance] = [:]
     /// The last range each port was refused, so that a repeated one is logged once.
     private var refusedRanges: [String: AppleTalkNetworkRange] = [:]
 
@@ -486,6 +488,7 @@ public actor AppleTalkRouter {
             zit.removeNetwork(range)
         }
         exteriorReports.removeValue(forKey: portID)
+        answerAllowances.removeValue(forKey: portID)
         if !removed.isEmpty { restoreExteriorRoutes() }
 
         let removedActive = activePorts.removeValue(forKey: portID)
@@ -1071,16 +1074,31 @@ public actor AppleTalkRouter {
     private func isBlocked(_ packet: IncomingRouterPacket, ingress: ActivePort) -> Bool {
         let datagram = packet.datagram
         // A tunnel's sender, or the address that gets the answers to its name lookup, cannot be on a cable
-        // here.
+        // here, nor behind another port: the answers would go to somebody else.
         let isForged = ingress.port.config.kind.isExterior && (
-            isOnCableHere(datagram.source.network)
-                || Self.nbpRequestorNetwork(in: datagram).map { $0 == 0 || isOnCableHere($0) } == true
+            isOnCableHere(datagram.source.network) || isElsewhere(datagram.source.network, than: ingress)
+                || Self.nbpRequestorNetwork(in: datagram).map {
+                    $0 == 0 || isOnCableHere($0) || isElsewhere($0, than: ingress)
+                } == true
         )
         guard let rule = isForged ? .forgedSender : firewall.violation(in: datagram) else { return false }
         firewallDrops += 1
         recordDrop(on: packet.portID)
         firewallLog.record(rule, origin: packet.portID, datagram: datagram)
         return true
+    }
+
+    /// Whether `network` is somewhere else than behind the tunnel at `ingress`. A network without a route can be there:
+    /// its peer may not have told its routes yet, or never does because this side only listens. P2P ports only let the
+    /// numbers through that they gave to their peer's networks.
+    private func isElsewhere(_ network: UInt16, than ingress: ActivePort) -> Bool {
+        let portID = ingress.port.id
+        guard ingress.port.config.kind == .aurp, let route = routingTable.lookup(network: network),
+              route.portID != portID else { return false }
+        // The table has only the best of several routes.
+        return exteriorReports[portID]?.values.contains {
+            $0.route.rangeStart <= network && network <= $0.route.rangeEnd
+        } != true
     }
 
     /// Whether a station of the cable at `ingress` sent `datagram` itself. Each router on the way counts a hop
@@ -1349,7 +1367,7 @@ public actor AppleTalkRouter {
             guard addressedPort.isSeeded, let range = addressedPort.networkRange else { return }
             // An outside peer only learns about networks that are open to it.
             let visible = networksVisible(toPort: packet.portID)
-            guard visible?.contains(range.start) != false else { return }
+            guard visible?.contains(range.start) != false, takeRequest(from: packet.portID) else { return }
             let routerSrc = AppleTalkAddress(network: addressedPort.address.network, node: addressedPort.address.node, socket: RTMPConstants.socket)
             let replyAsPhase1 = !ingress.port.isExtended || packet.isPhase1Frame
 
@@ -1597,6 +1615,10 @@ public actor AppleTalkRouter {
         guard let ingress = activePorts[packet.portID] else { return }
         let addressedPort = activePorts[effectivePortID] ?? ingress
 
+        guard takeRequest(from: packet.portID) else {
+            recordDrop(on: packet.portID)
+            return
+        }
         let usePhase1Semantics = !ingress.port.isExtended || packet.isPhase1Frame
         // The zones to answer from: an outside peer only learns about networks that are open to it.
         let visibleZones = networksVisible(toPort: packet.portID).map { zit.restricted(to: $0) } ?? zit
@@ -1776,7 +1798,9 @@ public actor AppleTalkRouter {
             guard let queriedNets = ZIPParser.parseQuery(ddp.payload) else { return }
             // Only routers send ZIP Queries. One on LocalTalk gets all zones of a network as well
             // (*Inside AppleTalk, 2nd Ed.*, Ch. 8 pp. 8-11–8-12); only Phase 1 knows just one.
-            let pairs = visibleZones.answerZIPQuery(for: queriedNets, singleZoneOnly: packet.isPhase1Frame)
+            let pairs = visibleZones.answerZIPQuery(
+                for: queriedNets, singleZoneOnly: packet.isPhase1Frame, maxBytes: bytesLeft(forAnswersTo: packet.portID)
+            )
             guard !pairs.isEmpty else { return }
             let packets = ZIPBuilder.replyPackets(
                 networkZones: pairs,
@@ -1967,6 +1991,10 @@ public actor AppleTalkRouter {
         fromPhase1Frame: Bool
     ) async {
         guard let ingress = activePorts[ingressPortID] else { return }
+        guard takeRequest(from: ingressPortID) else {
+            recordDrop(on: ingressPortID)
+            return
+        }
 
         // Resolve target zone: "*" or "" maps to ingress port's zone (Inside AppleTalk Ch. 8 p. 8-19)
         var targetZone = tuple.zone
@@ -2000,6 +2028,7 @@ public actor AppleTalkRouter {
 
         let requestorAddr = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
         let matchingNetworks = zit.networks(inZone: targetZone)
+        var forwardedByPort: [String: Int] = [:]
 
         for range in matchingNetworks {
             guard let route = routingTable.lookup(network: range.start),
@@ -2020,6 +2049,13 @@ public actor AppleTalkRouter {
             ) {
                 continue
             }
+
+            // A peer can put thousands of its networks in one zone. Each would get a packet for every lookup.
+            if route.distance > 0 {
+                guard forwardedByPort[route.portID, default: 0] < Self.maxForwardedLookups else { continue }
+                forwardedByPort[route.portID, default: 0] += 1
+            }
+            guard takeBytes(rawPayload.count, forAnswersTo: ingressPortID) else { break }
 
             if route.distance == 0 {
                 // Directly connected target network -> convert BrRq directly to LkUp on egress port
@@ -2195,6 +2231,15 @@ public actor AppleTalkRouter {
             return sourceLink.map { .directLink($0) } ?? .unicast(destination)
         }()
 
+        if activePorts[preferredPort]?.port.config.kind.isExterior == true {
+            // Only back to the peer that asked: traffic never goes from one exterior port to another.
+            guard takeBytes(reply.payload.count, forAnswersTo: preferredPort) else {
+                recordDrop(on: preferredPort)
+                return
+            }
+            await transmit(reply, outPort: preferredPort, target: directTarget)
+            return
+        }
         if let ingress = activePorts[preferredPort],
            let range = ingress.networkRange,
            (range.contains(destination.network) || destination.network == 0 || (0xFF00...0xFFFE).contains(destination.network)) {
@@ -2207,6 +2252,65 @@ public actor AppleTalkRouter {
         } else {
             await transmit(reply, outPort: preferredPort, target: directTarget)
         }
+    }
+
+    // MARK: - Limits for Exterior Peers
+
+    /// Networks behind one port that a lookup in one zone is forwarded to.
+    static let maxForwardedLookups = 256
+
+    /// What a peer outside may make this router do, refilled with time. A small request can have a large answer,
+    /// and the router serves all its ports one after another.
+    struct AnswerAllowance {
+        static let requestBurst = 100.0, requestRate = 25.0
+        /// As for the zone lists of the AURP session itself.
+        static let byteBurst = 524_288.0, byteRate = 65_536.0
+        /// Counted for each packet besides its contents: headers and the work to send it.
+        static let packetBytes = 64.0
+
+        private var requests = requestBurst
+        private var bytes = byteBurst
+        private var refilled = ContinuousClock.now
+
+        var bytesLeft: Int { Int(max(0, bytes)) }
+
+        mutating func refill(now: ContinuousClock.Instant) {
+            let elapsed = max(0, (now - refilled) / .seconds(1))
+            refilled = now
+            requests = min(Self.requestBurst, requests + elapsed * Self.requestRate)
+            bytes = min(Self.byteBurst, bytes + elapsed * Self.byteRate)
+        }
+
+        mutating func takeRequest() -> Bool {
+            guard requests >= 1 else { return false }
+            requests -= 1
+            return true
+        }
+
+        mutating func takeBytes(_ count: Int) -> Bool {
+            guard bytes > 0 else { return false }
+            bytes -= Double(count) + Self.packetBytes
+            return true
+        }
+    }
+
+    /// Calls `body` with the refilled allowance of an exterior port, or returns `unlimited` for a local one.
+    private func withAllowance<T>(of portID: String, unlimited: T, _ body: (inout AnswerAllowance) -> T) -> T {
+        guard activePorts[portID]?.port.config.kind.isExterior == true else { return unlimited }
+        answerAllowances[portID, default: AnswerAllowance()].refill(now: .now)
+        return body(&answerAllowances[portID, default: AnswerAllowance()])
+    }
+
+    private func takeRequest(from portID: String) -> Bool {
+        withAllowance(of: portID, unlimited: true) { $0.takeRequest() }
+    }
+
+    private func takeBytes(_ count: Int, forAnswersTo portID: String) -> Bool {
+        withAllowance(of: portID, unlimited: true) { $0.takeBytes(count) }
+    }
+
+    private func bytesLeft(forAnswersTo portID: String) -> Int {
+        withAllowance(of: portID, unlimited: .max) { $0.bytesLeft }
     }
 
     // MARK: - Exterior Routing Integration (AURP & P2P)

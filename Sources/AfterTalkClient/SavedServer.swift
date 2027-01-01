@@ -17,6 +17,8 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
     public let host: String              // TCP host or AppleTalk address string
     public let port: UInt16              // TCP port
     public let interface: String?        // EtherTalk interface name
+    /// UDP port of this computer for an AURP tunnel, if it isn't the usual one. The peer is `interface` and `port`.
+    public var aurpLocalPort: UInt16?
 
     public var isGuest: Bool
     public var username: String
@@ -64,6 +66,7 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
         host: String,
         port: UInt16,
         interface: String?,
+        aurpLocalPort: UInt16? = nil,
         isGuest: Bool,
         username: String,
         password: String,
@@ -76,6 +79,7 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
         self.host = host
         self.port = port
         self.interface = interface
+        self.aurpLocalPort = aurpLocalPort
         self.isGuest = isGuest
         self.username = username
         self.password = password
@@ -85,7 +89,7 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, transportType, host, port, interface
+        case name, transportType, host, port, interface, aurpLocalPort
         case isGuest, username, lastVolume, lastConnected
         // `password` and `volumePassword` are left out on purpose: they are never written here.
     }

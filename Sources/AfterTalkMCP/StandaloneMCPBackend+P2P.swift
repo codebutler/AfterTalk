@@ -15,9 +15,10 @@ extension StandaloneMCPBackend {
 
     // MARK: - P2P Trusted Peers (`p2p_*`)
 
-    /// The node of the daemon's `p2p` service if that runs, otherwise this backend's own.
+    /// The node of the daemon's `p2p` service if that runs or that of the desktop app, otherwise this backend's own.
     func ensureP2PManager() async throws -> P2PManager {
         if let running = await daemonSupervisor.peerManager { return running }
+        if let ofApp = await appPeerManager?() { return ofApp }
         if let existing = p2pManager { return existing }
         let identity = try NodeIdentity.loadOrCreate()
         let store = TrustStore()

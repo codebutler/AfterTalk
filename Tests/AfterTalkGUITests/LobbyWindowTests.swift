@@ -345,6 +345,17 @@ struct LobbyWindowTests {
         chat.askToLink(from: radia)
         try await poll("It was asked") { chat.status(of: radia) == "Not a trusted peer, waiting for the person there to agree" }
         #expect(asked == ["Ada true"])
+
+        // Someone joins AfterTalk's chat there while the window is open, which then offers to write to them.
+        var row = try #require(window.people.first { $0.kind == .computer && $0.computer?.name == "Studio" })
+        let correspondent = try #require(row.correspondent)
+        row.correspondent = nil
+        chat.showInfo(about: row, in: window)
+        let studio = try #require(chat.infos.last)
+        #expect(studio.isComputer && studio.correspondent == nil)
+        row.correspondent = correspondent
+        chat.showInfo(about: row, in: window)
+        #expect(chat.infos.last === studio && studio.correspondent == correspondent)
     }
 
     @Test("The Chooser lists the Lobby first, unless it is turned off")
