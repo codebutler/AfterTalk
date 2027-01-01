@@ -70,7 +70,7 @@ extension TalkCommand {
         }
 
         private var timeoutDuration: Duration {
-            let ms = max(250, Int((timeout * 1000.0).rounded()))
+            let ms = wholeMilliseconds(seconds: timeout, atLeast: 0.25)
             return .milliseconds(ms)
         }
 
@@ -116,7 +116,7 @@ extension TalkCommand {
                         includeBonjour: includeBonjour
                     )
                 } else {
-                    let lookupMs = max(250, Int((query.timeoutSeconds * 1000.0).rounded()))
+                    let lookupMs = wholeMilliseconds(seconds: query.timeoutSeconds, atLeast: 0.25)
                     let (_, inspection) = try await AppleTalkZoneDiscovery.inspectNetwork(
                         interface: interfaceLabel,
                         io: io,
@@ -365,8 +365,8 @@ extension TalkCommand {
 
         private static func formatSLPServer(_ server: SLPDiscoveredServer) -> String {
             let addr = server.port == SLPConstants.defaultAFPPort
-                ? "afp://\(server.host)"
-                : "afp://\(server.host):\(server.port)"
+                ? "afp://\(server.host.sanitizedForDisplay())"
+                : "afp://\(server.host.sanitizedForDisplay()):\(server.port)"
             let ver = server.slpVersion == .v1 ? "SLPv1" : "SLPv2"
             return "\(server.name.sanitizedForDisplay())  \(addr)  [\(ver)]"
         }
@@ -375,9 +375,10 @@ extension TalkCommand {
             let displayName = (server.probe?.preferredDisplayName ?? server.serviceName).sanitizedForDisplay()
             let addr: String
             if let host = server.host, !host.isEmpty {
+                let host = host.sanitizedForDisplay()
                 addr = server.port == 548 ? "afp://\(host)" : "afp://\(host):\(server.port)"
             } else {
-                addr = "\(server.serviceName).\(server.domain)"
+                addr = "\(server.serviceName).\(server.domain)".sanitizedForDisplay()
             }
             if let probe = server.probe, !probe.machineType.isEmpty {
                 return "\(displayName)  \(addr)  [Bonjour · \(probe.machineType.sanitizedForDisplay())]"
@@ -522,7 +523,7 @@ extension TalkCommand {
             var activeRouter = discovery.router
             var activeZones = discovery.zones
             var lastSeen: [String: (entity: NBPZoneEntity, seenAt: Date)] = [:]
-            let lookupMs = max(250, Int((query.timeoutSeconds * 1000.0).rounded()))
+            let lookupMs = wholeMilliseconds(seconds: query.timeoutSeconds, atLeast: 0.25)
             let retryMs = max(250, min(1000, lookupMs / 2))
             let expiryWindow = max(12.0, query.timeoutSeconds * 3.0)
 

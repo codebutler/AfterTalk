@@ -828,7 +828,8 @@ aft afp unpack ~/Downloads/Marathon.img.sit.hqx --output-dir ./unpacked
 AFTERTALK_PASSWORD="<password>" aft afp unpack ~/Downloads/Marathon.img.sit.hqx "/Games" \
   --host 192.168.1.100 --user <username> --volume "Macintosh HD"
 
-# Configurable guards: --max-depth (default 4), --max-size-mb (default 256), --max-files (default 4096),
+# Configurable guards: --max-depth (default 4), --max-size-mb (default 256 in total and 128 for one file; a value
+# applies to both), --max-files (default 4096),
 # --no-disk-images, --no-zip, --strict-depth, --no-wrap
 ```
 
@@ -979,7 +980,8 @@ aft mac encode SimpleText --output SimpleText.zip --format maczip
 aft mac decode ClassicApp.sit --output-dir ./extracted
 aft mac decode ClassicApp.zip --output-dir ./extracted
 aft mac decode Games.dsk --output-dir ./extracted
-# Peel all nested layers recursively (e.g., .img inside .sit inside .bin inside .hqx)
+# Peel all nested layers recursively (e.g., .img inside .sit inside .bin inside .hqx). --max-size-mb allows more than
+# 128 MiB for one file. The command fails if a part of the archive could not be unpacked.
 aft mac decode ClassicApp.img.sit.bin.hqx --recursive --max-depth 4 --output-dir ./extracted
 
 # Browse and extract files from Classic HFS disk images (.dsk/.img/.smi)
@@ -1029,7 +1031,7 @@ aft mac hypercard Home.stak --scripts
 - **Roles:** `read_only` sessions get no AFP, DDP, Timbuktu, Program Linking or ANA tunnels, and see and download files only below configured `allowed_browse_roots`. Their tunnelled MCP session has no tools that connect to other computers. Tools of a tunnelled MCP session follow the same folders for local files; without configured folders an `admin` session gets the home folder of the daemon's user. The daemon's own configuration, keys and passwords are never listed, read or changed this way, whatever the role. Revoking a key ends its open sessions. Turning Remote Management off (`remote_management.enabled`) ends all of them, and the `--listen` port then accepts none.
 - **AFP service options:** `guest_write` (default `false`, server-wide or per volume), `allow_cleartext_password` (default `false`, on a bridged AFP volume), `p2p_audience` (per volume: `local_only`, `trusted_ro`, `trusted_rw` or `public_ro`; default `local_only`), which peers may open it while the `p2p` service runs. Printers of `print_server` are open to peers with the Printing permission; `"transport": {"type": "p2p"}` offers them on the links to peers instead of a local AppleTalk network, for a computer without access to one. LPR (`enable_lpr`, off by default) is separate and takes jobs from the local TCP/IP network. A configured user without a password is an error.
 - **Services that cannot start:** With `auto_restart` (default `true`), the daemon tries again after 5 s, doubling the delay up to 5 minutes, unless the settings are wrong. A dial-in service with a `router_service_id` joins that router whenever it runs and follows it through restarts; an unknown ID is an error.
-- **Direct LAN HTTPS/WSS Connections (`--listen`):** Serves `/ws` (identical CBOR + binary tunnel frames), `/healthz`, and optional static Browser Admin GUI assets (`/admin/`) over TLS with persistent pure-Swift RFC 5280 self-signed X.509 v3 ECDSA P-384 certificates (`--tls-mode auto|custom|proxy`) and SHA-256 fingerprint pinning.
+- **Direct LAN HTTPS/WSS Connections (`--listen`):** Serves `/ws` (identical CBOR + binary tunnel frames), `/healthz`, and optional static Browser Admin GUI assets (`/admin/`) over TLS with persistent pure-Swift RFC 5280 self-signed X.509 v3 ECDSA P-384 certificates (`--tls-mode auto|custom|proxy`) and SHA-256 fingerprint pinning. Every `aft daemon remote` command, and `aft mcp --remote-endpoint`, takes either this listener's address (`wss://host:port/ws` with `--tls-fingerprint`) or plain `host:port` for a daemon started with `--admin-port`. Without an endpoint they connect through the peer relays.
 
 ```bash
 # Initialize daemon.json and 0600 encrypted vault, store a secret, add a service, and run
@@ -1045,11 +1047,11 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 # Remote CLI operations, MCP tunneling, and local AFP mount forwarding
 # (asks for the single-use key, or reads it from AFTERTALK_ADMIN_KEY: other users see a command's arguments)
-aft daemon remote pair --endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
+aft daemon remote pair --endpoint wss://192.168.1.50:8749/ws --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
 aft daemon remote ws-status wss://192.168.1.50:8749/ws --peer aft1... --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
-aft daemon remote upload ./MacOS9.iso /srv/vintage/MacOS9.iso --peer aft1... --endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
+aft daemon remote upload ./MacOS9.iso /srv/vintage/MacOS9.iso --peer aft1... --endpoint wss://192.168.1.50:8749/ws --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
 aft daemon remote mount-proxy --peer aft1... --endpoint wss://192.168.1.50:8749/ws --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json --volume "Vintage"
-aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749 --identity-path ~/.config/aftertalk/client-id.json
+aft mcp --remote aft1... --remote-endpoint wss://192.168.1.50:8749/ws --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
 ```
 
 In the desktop app, use **Switch Host → Add → Direct LAN Connection** with the daemon's `wss://` URL and a single-use Admin Key. Check the certificate fingerprint against the daemon before trusting it. The app saves the paired identity and certificate pin. Connecting to that saved host verifies access again. Desktop service controls still operate locally. Use the browser admin page or `aft daemon remote` to manage the daemon. The admin page lists the services of `daemon.json` and starts, stops and restarts them until the daemon restarts; settings are changed on the host.
