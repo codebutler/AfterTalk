@@ -1,0 +1,42 @@
+// PNGWriterTests.swift
+// UtilitiesTests
+
+import Foundation
+import Testing
+import Utilities
+
+@Suite struct PNGWriterTests {
+    /// The expected file was made with Python's zlib module, so it does not depend on this code.
+    @Test func wholeFile() {
+        let file = PNGWriter.png(width: 1, height: 2, rgba: [1, 2, 3, 4, 5, 6, 7, 8], pixelsPerMeter: (x: 2_835, y: 5_669))
+        #expect([UInt8](file) == [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+            0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02,
+            0x08, 0x06, 0x00, 0x00, 0x00, 0x99, 0x81, 0xB6, 0x27, 0x00, 0x00, 0x00,
+            0x09, 0x70, 0x48, 0x59, 0x73, 0x00, 0x00, 0x0B, 0x13, 0x00, 0x00, 0x16,
+            0x25, 0x01, 0x9D, 0x78, 0x3D, 0x4E, 0x00, 0x00, 0x00, 0x15, 0x49, 0x44,
+            0x41, 0x54, 0x78, 0x01, 0x01, 0x0A, 0x00, 0xF5, 0xFF, 0x00, 0x01, 0x02,
+            0x03, 0x04, 0x00, 0x05, 0x06, 0x07, 0x08, 0x00, 0x8C, 0x00, 0x25, 0x79,
+            0x7D, 0x6B, 0xF1, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+            0x42, 0x60, 0x82,
+        ])
+    }
+
+    /// The rows of this picture need three stored blocks, because one holds at most 65,535 bytes.
+    @Test func readsBackALargePicture() throws {
+        let (width, height) = (210, 200)
+        let pixels = (0..<width * height * 4).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 9) }
+        let picture = try MacPNGDecoder.decode(PNGWriter.png(width: width, height: height, rgba: pixels))
+        #expect(picture.width == width)
+        #expect(picture.height == height)
+        #expect([UInt8](picture.rgba) == pixels)
+    }
+
+    @Test func usesTheGivenCompressor() {
+        let file = PNGWriter.png(width: 1, height: 1, rgba: [1, 2, 3, 4]) { rows in
+            #expect(rows == [0, 1, 2, 3, 4])
+            return Data("packed".utf8)
+        }
+        #expect(file.range(of: Data("IDATpacked".utf8)) != nil)
+    }
+}

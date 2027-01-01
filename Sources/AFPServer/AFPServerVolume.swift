@@ -1227,7 +1227,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectExists
         }
 
-        try removeOrphanSidecar(join(dirPath, hostLeaf))
+        try removeSidecar(join(dirPath, hostLeaf))
         // `FileManager.createFile` does not say why it failed.
         let descriptor = unsafe open(fullPath.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
         guard descriptor >= 0 else { throw AFPVolumeError(hostErrno: errno, "Failed to create file") }
@@ -1249,7 +1249,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectExists
         }
 
-        try removeOrphanSidecar(join(dirPath, hostLeaf))
+        try removeSidecar(join(dirPath, hostLeaf))
         do {
             try FileManager.default.createDirectory(at: fullPath, withIntermediateDirectories: false)
         } catch {
@@ -1334,14 +1334,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         // Remove the AppleDouble sidecar alongside a deleted file or folder.
-        if let sidecarURL = try? sidecar(relativePath),
-           FileManager.default.fileExists(atPath: sidecarURL.path) {
-            let sidecarSize = UInt64(max(0, (try? FileManager.default.attributesOfItem(atPath: sidecarURL.path)[.size] as? Int64) ?? 0))
-            try? FileManager.default.removeItem(at: sidecarURL)
-            if sidecarSize > 0 {
-                quotaTracker.recordShrink(sidecarSize)
-            }
-        }
+        try? removeSidecar(relativePath)
 
         // The IDs, attributes and comments go with the object.
         let gone = isDirectory ? forgetSubtree(relativePath) : forgetFile(relativePath)
@@ -1460,10 +1453,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         await desktop.forget(nodeIDs: replaced)
     }
 
-    /// Remove the AppleDouble file of an object that a host program deleted. A new object of that name
-    /// must not get the old one's resource fork, Type and Creator. A host folder that happens to have
+    /// Remove the AppleDouble file of an object that is gone, also when a host program deleted it. Another object that
+    /// gets the name must not get the old one's resource fork, Type and Creator. A host folder that happens to have
     /// that name is none of ours, and of a symbolic link only the link itself goes.
-    private func removeOrphanSidecar(_ relativePath: String) throws {
+    private func removeSidecar(_ relativePath: String) throws {
         let url = try sidecar(relativePath)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let type = attributes[.type] as? FileAttributeType, type != .typeDirectory else { return }
@@ -1488,15 +1481,16 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         } catch {
             throw AFPVolumeError(hostError: error, "Failed to move")
         }
-        guard manager.fileExists(atPath: sourceFork.path) else { return }
         do {
-            // A sidecar already at the new name belongs to no file (the name was free).
+            // A sidecar already at the new name belongs to no file (the name was free), and must not become this one's.
             // With only the case changed, it can be the source itself.
             if let there = AFPHostIdentity(path: destinationFork.path),
                there != AFPHostIdentity(path: sourceFork.path) {
-                try manager.removeItem(at: destinationFork)
+                try removeSidecar(newRelative)
             }
-            try manager.moveItem(at: sourceFork, to: destinationFork)
+            if manager.fileExists(atPath: sourceFork.path) {
+                try manager.moveItem(at: sourceFork, to: destinationFork)
+            }
         } catch {
             try? manager.moveItem(at: destination, to: source)
             throw AFPVolumeError(hostError: error, "Failed to move the resource fork")
@@ -1707,6 +1701,18 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         var isDirectory: ObjCBool = false
         if unsafe FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDirectory), isDirectory.boolValue {
             throw AFPVolumeError(.objectTypeErr, "Cannot open a fork of a directory")
+        }
+
+        // Only regular files have forks. A FIFO, device node, or socket placed in a share would
+        // otherwise block the opening thread indefinitely in `open(2)` (a FIFO blocks until a writer
+        // appears), which would stall this session. `stat` follows symlinks, matching the path that
+        // will be opened, and reads inode metadata without opening the object.
+        var statBuf = stat()
+        guard unsafe stat(fullPath.path, &statBuf) == 0 else {
+            throw AFPVolumeError.objectNotFound
+        }
+        guard (statBuf.st_mode & S_IFMT) == S_IFREG else {
+            throw AFPVolumeError(.objectTypeErr, "Not a regular file")
         }
 
         let readOnly = isReadOnly || (accessMode & 0x0002) == 0  // No write access

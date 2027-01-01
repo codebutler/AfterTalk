@@ -58,7 +58,7 @@ public enum AFPBackupScheduleInterval: String, Codable, CaseIterable, Sendable, 
 
     /// Parse a user-supplied CLI/MCP schedule string (case-insensitive).
     public static func parse(_ raw: String) -> AFPBackupScheduleInterval? {
-        let trimmed = raw.afpTrimmedASCII().lowercased()
+        let trimmed = raw.trimmingASCIIWhitespace().lowercased()
         switch trimmed {
         case "manual", "none", "off": return .manual
         case "hourly", "hour", "1h": return .hourly
@@ -160,6 +160,9 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
     /// When the server, volume or folder of this target was last changed, for the overdue warning.
     /// ``AFPBackupManager/upsertJob(_:credentials:)`` sets it.
     public var sourceChangedAt: Date?
+    /// The ``destinationPath`` of the last successful run. ``AFPBackupManager`` sets it. When that folder is missing
+    /// later, its disk is probably not connected.
+    public var lastUsedDestination: String?
 
     /// The folder of the server that this target backs up.
     var source: AFPBackupSource {
@@ -239,15 +242,20 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
         remoteSubpath: String,
         destinationPath: String
     ) -> String {
-        let source = [
+        "auto-" + hash(of: [
             transport.transportType.lowercased(), transport.host.lowercased(), String(transport.port),
             transport.interface ?? "", username, volumeName, remoteSubpath, destinationPath,
-        ].joined(separator: "\u{0}")
+        ])
+    }
+
+    /// A short name for a list of texts that is the same each time.
+    static func hash(of parts: [String]) -> String {
+        let source = parts.joined(separator: "\u{0}")
         #if os(WASI)
         // No crypto library there. The ID only has to be the same each time.
-        return "auto-" + Data(source.utf8).afpLowercaseHexString()
+        return Data(source.utf8).afpLowercaseHexString()
         #else
-        return "auto-" + Data(SHA256.hash(data: Data(source.utf8)).prefix(16)).afpLowercaseHexString()
+        return Data(SHA256.hash(data: Data(source.utf8)).prefix(16)).afpLowercaseHexString()
         #endif
     }
 }
@@ -879,21 +887,6 @@ public enum AFPBackupError: Error, LocalizedError, Sendable {
 // MARK: - Pure Swift WASI-Safe Helpers
 
 extension String {
-    /// Pure-Swift ASCII whitespace trimmer (avoids NSString bridging on WASI).
-    func afpTrimmedASCII() -> String {
-        let isSpace: (Character) -> Bool = { ch in
-            ch == " " || ch == "\t" || ch == "\n" || ch == "\r"
-        }
-        var start = startIndex
-        while start < endIndex, isSpace(self[start]) {
-            start = index(after: start)
-        }
-        var end = endIndex
-        while end > start, isSpace(self[index(before: end)]) {
-            end = index(before: end)
-        }
-        return String(self[start..<end])
-    }
 }
 
 extension Data {
