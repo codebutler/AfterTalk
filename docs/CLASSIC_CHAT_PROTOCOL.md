@@ -32,7 +32,7 @@ GlobalTalk Chat, which speak another protocol and find a room by another type of
 | 6 | Leave | XO | session (4) | nothing |
 
 An event: number (4), time (4, seconds since 1904, local), kind (1: 1 message, 2 action, 3 came, 4 left,
-5 connection lost, 6 note), flags (1, bit 0 = mine, bit 1 = only for me), from (4), to (4), nickname (`pstr`),
+5 connection lost, 6 note), flags (1, bit 0 = mine), from (4), to (4), nickname (`pstr`),
 text (`text`).
 
 An entry of the people list: person (4), 0 for a computer; level (1); flags (1, bit 0 = me, bit 1 = can
@@ -83,7 +83,8 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 - The Mac has glyphs for what MacRoman has, for about 1,500 more characters (Central European, Turkish, Greek, Cyrillic,
   Vietnamese, symbols) and for 1,368 emoji. It shows `?` for others, such as Chinese.
 - It leaves out what only changes an emoji, such as the color of a hand, and shows a family as its people. A flag is
-  `:flag_ca:`, and an emoji without a picture has its name, such as `:fingerprint:`.
+  `:flag_ca:`, and an emoji without a picture has its name, such as `:fingerprint:`. A line shows up to 20 such names,
+  and `?` for the rest, because hundreds of them keep a slow Mac busy for more than a minute.
 - Macs with GlobalTalk Chat take MacRoman only. The room sends them the names of emoji, such as `:tada:`.
 
 ## 7. The Lobby

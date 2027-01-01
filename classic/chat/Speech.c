@@ -35,7 +35,7 @@ Boolean CanSpeak(void) {
     static char known;            // 1 for no, 2 for yes
     long answer;
     if (known == 0) {
-        known = Gestalt(gestaltSpeechAttr, &answer) == noErr && (answer & 1) != 0
+        known = Ask(gestaltSpeechAttr, &answer) && (answer & 1) != 0
             && CountVoices(&gVoiceCount) == noErr && gVoiceCount > 0 ? 2 : 1;
     }
     return known == 2;
