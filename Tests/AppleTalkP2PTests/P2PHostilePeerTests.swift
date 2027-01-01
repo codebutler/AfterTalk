@@ -676,9 +676,11 @@ struct P2PLinkAndGuestTests {
         await node.start()
         await node.admitTestGuest(try NodeIdentity())
         #expect(await node.publicGuests.count == 1)
+        #expect(node.peerOriginTable.acceptsGuests)
 
         await node.updateConfig { $0.privacyPolicy = .codesAndInvitesOnly }
         #expect(await node.publicGuests.isEmpty)
+        #expect(!node.peerOriginTable.acceptsGuests)
         await node.stop()
     }
 
