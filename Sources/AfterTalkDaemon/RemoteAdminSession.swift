@@ -13,6 +13,7 @@ import HybridCrypto
 import Logging
 import Utilities
 public import AppleTalkP2P
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
 
@@ -51,6 +52,47 @@ extension SocketAddress {
         // An IPv4 address on an IPv6 socket (`::ffff:a.b.c.d`, §2.5.5.2) and `::1` are not in such a network.
         guard network.contains(where: { $0 != 0 }) else { return ipAddress }
         return Data(network).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Shares the places for admin sessions among the keys, so that nobody can take them all.
+enum AdminSessionLimit {
+    /// Whether the key `peerID` may open one more session.
+    ///
+    /// One key gets a quarter of the places. Keys that are not for administrators get three quarters
+    /// together, which leaves the rest to administrators.
+    ///
+    /// - Parameters:
+    ///   - role: For a client that pairs, the role that its invite gives.
+    ///   - open: The key and role of every open session.
+    static func admits(
+        peerID: String, role: AdminRole, open: [(peerID: String, role: AdminRole)], maximum: Int
+    ) -> Bool {
+        open.count < maximum
+            && open.count(where: { $0.peerID == peerID }) < maximum / 4
+            && (role == .admin || open.count(where: { $0.role != .admin }) < maximum * 3 / 4)
+    }
+}
+
+/// The places for admin sessions that are taken. A place is taken while a pairing is written to
+/// `daemon.json`, which is outside the dispatcher, so it has a lock.
+final class AdminSessionPlaces: Sendable {
+    private let taken = NIOLockedValueBox<[UUID: (peerID: String, role: AdminRole)]>([:])
+    private let maximum: Int
+
+    init(maximum: Int) { self.maximum = maximum }
+
+    /// Returns false when ``AdminSessionLimit`` does not admit one more session.
+    func take(_ id: UUID, peerID: String, role: AdminRole) -> Bool {
+        taken.withLockedValue { taken in
+            guard AdminSessionLimit.admits(peerID: peerID, role: role, open: Array(taken.values), maximum: maximum) else { return false }
+            taken[id] = (peerID, role)
+            return true
+        }
+    }
+
+    func release(_ id: UUID) {
+        taken.withLockedValue { _ = $0.removeValue(forKey: id) }
     }
 }
 
@@ -206,6 +248,8 @@ public actor RemoteAdminDispatcher {
     private var configRevision: UInt64 = 0
     /// Authenticated sessions, so that revoking a key can end them.
     private var sessions: [UUID: LiveSession] = [:]
+    /// One for each of ``sessions``, and for each client that has paired and whose session is not registered yet.
+    private let places = AdminSessionPlaces(maximum: maximumSessions)
     private var pendingHandshakes: [PendingHandshake] = []
     private var revocationWatchdog: Task<Void, Never>?
     private let revocationCheckInterval: Duration
@@ -270,6 +314,7 @@ public actor RemoteAdminDispatcher {
     private static let maximumPendingHandshakesPerAddress = 8
     /// Most authenticated sessions at once.
     private static let maximumSessions = 64
+    static let tooManySessions = "Too many admin sessions are open on this daemon."
 
     /// Makes a place for a connection that has not authenticated yet. When all are taken, the oldest
     /// connection of the address that holds the most is closed: a client that means to sign in needs a
@@ -305,14 +350,18 @@ public actor RemoteAdminDispatcher {
 
     /// Records an authenticated session. Returns `nil` when too many are open.
     ///
-    /// - Parameter close: Closes the connection and with it every tunnel inside it.
+    /// - Parameters:
+    ///   - place: The place that ``handlePairing(clientID:clientLabel:pairingProof:transcriptHash:)`` took for
+    ///     a client that paired in this handshake. Its invite is used up, so it is not refused here.
+    ///   - close: Closes the connection and with it every tunnel inside it.
     func registerSession(
         peerID: String,
         role: AdminRole,
+        place: UUID?,
         close: @escaping @Sendable () async -> Void
     ) -> UUID? {
-        guard sessions.count < Self.maximumSessions else { return nil }
-        let id = UUID()
+        let id = place ?? UUID()
+        guard place != nil || places.take(id, peerID: peerID, role: role) else { return nil }
         sessions[id] = LiveSession(peerID: peerID, role: role, close: close)
         startRevocationWatchdog()
         Task { await recordVisit(of: peerID) }
@@ -338,6 +387,7 @@ public actor RemoteAdminDispatcher {
 
     func unregisterSession(_ id: UUID) {
         sessions.removeValue(forKey: id)
+        places.release(id)
     }
 
     /// Whether the session may still act with the role that it authenticated with.
@@ -346,10 +396,10 @@ public actor RemoteAdminDispatcher {
         return currentRole(of: session.peerID) == session.role
     }
 
-    /// Whether `proof` shows that an unknown client has an invite that is open, so that it could pair.
-    func holdsInvite(_ proof: Data, clientID: Data, daemonID: Data, sdp: String) async -> Bool {
+    /// The role of the open invite that `proof` shows the client to have, or nil if there is none.
+    func roleOfInvite(_ proof: Data, clientID: Data, daemonID: Data, sdp: String) async -> AdminRole? {
         await syncRemoteManagementFromDisk()
-        return AdminPairingAuthority.isOfferProof(
+        return AdminPairingAuthority.roleOfInvite(
             proof, clientID: clientID, daemonID: daemonID, sdp: sdp, in: configSnapshot
         )
     }
@@ -359,6 +409,7 @@ public actor RemoteAdminDispatcher {
     private func endUnauthorizedSessions() {
         for (id, session) in sessions where !isSessionAuthorized(id) {
             sessions.removeValue(forKey: id)
+            places.release(id)
             logger.notice("Closing admin session of \(session.peerID.prefix(12)): its key was revoked, its role changed, or Remote Management was switched off.")
             Task {
                 // Lets the reply to a client that revoked its own key go out first. The session
@@ -453,20 +504,34 @@ public actor RemoteAdminDispatcher {
 
     /// Verifies and burns a single-use invite and stores the client that proved to have it.
     ///
+    /// Keeps the invite and refuses when there is no place for the client's session.
+    ///
     /// - Parameter transcriptHash: Transcript hash of the handshake that carried the proof.
+    /// - Returns: The place taken is for ``registerSession(peerID:role:place:close:)``.
     func handlePairing(
         clientID: Data, clientLabel: String, pairingProof: Data, transcriptHash: Data
-    ) async throws -> AdminPairingResult {
+    ) async throws -> (result: AdminPairingResult, place: UUID) {
         let identity = daemonIdentity
-        var result = try await editConfig { config in
-            try AdminPairingAuthority.verifyAndConsumePairing(
+        let place = UUID()
+        var hasPaired = false
+        defer { if !hasPaired { places.release(place) } }
+        var result = try await editConfig { [places] config in
+            var changed = config
+            let result = try AdminPairingAuthority.verifyAndConsumePairing(
                 clientID: clientID, clientLabel: clientLabel, pairingProof: pairingProof,
-                transcriptHash: transcriptHash, daemonIdentity: identity, config: &config
+                transcriptHash: transcriptHash, daemonIdentity: identity, config: &changed
             )
+            // Only now, so that nobody without an invite can hold a place.
+            guard places.take(place, peerID: clientID.p2pHexString, role: result.role) else {
+                throw DaemonError.unauthorized(Self.tooManySessions)
+            }
+            config = changed
+            return result
         }
+        hasPaired = true
         result.hostName = configSnapshot.hostName
         result.hostID = configSnapshot.hostID
-        return result
+        return (result, place)
     }
 
     /// Authorizes a peer ID against `configSnapshot.remoteManagement.authorizedAdmins`.
@@ -763,6 +828,9 @@ public actor RemoteAdminClient {
         let reqID = nextRequestID
         nextRequestID += 1
         let frame = try AdminWireFraming.encodeControl(.request(id: reqID, request: request))
+        guard frame.count <= AdminWireFraming.maximumRequestByteCount else {
+            throw DaemonError.invalidArgument("The request is too large (\(frame.count) bytes).")
+        }
 
         let deadline = Task {
             try await Task.sleep(for: timeout)
@@ -857,7 +925,7 @@ public actor LocalAdminControlServer {
             .childChannelInitializer { channel in
                 tracker.add(channel)
                 let (stream, cont) = AsyncStream.makeStream(of: Data.self)
-                let budget = AdminInboundBudget()
+                let budget = AdminInboundBudget { tracker.authenticated(channel) }
                 let handler = LengthPrefixedFrameHandler(continuation: cont, budget: budget)
                 return channel.pipeline.addHandler(handler).map {
                     let transport = NIOAdminFrameTransport(channel: channel, incomingFrames: stream, budget: budget)
@@ -967,9 +1035,10 @@ public actor LocalAdminControlServer {
         guard let sessionID = await dispatcher.registerSession(
             peerID: client.peerID,
             role: role,
+            place: client.place,
             close: { await transport.close() }
         ) else {
-            let rejection = AdminHandshakeAck.rejected("Too many admin sessions are open on this daemon.")
+            let rejection = AdminHandshakeAck.rejected(RemoteAdminDispatcher.tooManySessions)
             if let frame = try? CBORCodableEncoder().encode(rejection) {
                 try? await sender.send(frame)
             }
@@ -1023,6 +1092,7 @@ public actor LocalAdminControlServer {
                 guard let kind = AdminWireFraming.peekKind(frame) else { continue }
                 switch kind {
                 case .cborControl:
+                    guard frame.count <= AdminWireFraming.maximumRequestByteCount else { break receiving }
                     guard let envelope = try? AdminWireFraming.decodeControl(frame),
                           case .request(let id, let request) = envelope else { continue }
                     if unfinished >= maximumConcurrentRequests {

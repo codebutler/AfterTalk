@@ -27,6 +27,25 @@ struct CommandSafetyTests {
         #expect((status["status_file"] as? String)?.hasSuffix("no \"such\" file") == true)
     }
 
+    @Test("An admin key can come from standard input or the environment", arguments: [
+        ["daemon", "remote", "pair"], ["daemon", "remote", "pair", "-"],
+        ["daemon", "remote", "ws-status", "ws://127.0.0.1:9/ws", "--pair", "-"],
+    ])
+    func adminKeyInput(arguments: [String]) async throws {
+        defer { computer.remove() }
+        let arguments = arguments + ["--identity-path", "client.json"]
+        // Each says what is wrong with the key that it got.
+        let none = try await computer.aft(arguments)
+        #expect(none.errorOutput.contains("No admin key was given"), "\(none)")
+        let typed = try await computer.aft(arguments, input: "not-a-key\n")
+        let set = try await computer.aft(arguments, environment: ["AFTERTALK_ADMIN_KEY": "not-a-key"])
+        for result in [typed, set] {
+            #expect(result.exitCode != 0 && !result.errorOutput.contains("No admin key was given"), "\(result)")
+        }
+        let mcp = try await computer.aft(["mcp", "--pair", "-", "--identity-path", "client.json"], input: "not-a-key\n")
+        #expect(mcp.errorOutput.contains("AFTERTALK_ADMIN_KEY"), "\(mcp)")
+    }
+
     @Test("Peer commands act only on a peer that was clearly named")
     func peerNames() async throws {
         defer { computer.remove() }

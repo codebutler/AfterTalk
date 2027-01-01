@@ -299,7 +299,7 @@ struct ProxyCommand: AsyncParsableCommand {
     private static func printLogEntry(_ entry: RetroProxyLogEntry) {
         let tag = entry.kind == .httpProxy ? "http" : "tls "
         let bytesPart = entry.bytesTransferred > 0 ? " (\(entry.bytesTransferred) B)" : ""
-        print("[\(tag)] \(entry.clientAddress) \(entry.summary) -> \(entry.status)\(bytesPart)")
+        printLine("[\(tag)] \(entry.clientAddress) \(entry.summary) -> \(entry.status)\(bytesPart)")
         fflush(nil)
     }
 

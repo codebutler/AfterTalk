@@ -120,6 +120,23 @@ struct AFTCommand: AsyncParsableCommand {
     /// that runs for days seems to do nothing.
     static func main() async {
         setvbuf(stdout, nil, _IOLBF, 0)
-        await main(nil)
+        do {
+            var command = try parseAsRoot()
+            if var asyncCommand = command as? any AsyncParsableCommand {
+                try await asyncCommand.run()
+            } else {
+                try command.run()
+            }
+        } catch {
+            exitShowing(error)
+        }
+    }
+
+    /// Like `exit(withError:)`, but safe on a terminal: an error can quote text from another computer.
+    private static func exitShowing(_ error: any Error) -> Never {
+        let code = exitCode(for: error), message = fullMessage(for: error)
+        guard !code.isSuccess, !message.isEmpty, isatty(STDERR_FILENO) != 0 else { exit(withError: error) }
+        FileHandle.standardError.write(Data((terminalText(message) + "\n").utf8))
+        exit(withError: code)
     }
 }

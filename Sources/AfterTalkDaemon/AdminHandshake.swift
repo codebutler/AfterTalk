@@ -360,6 +360,8 @@ enum AdminServerHandshake {
     struct AuthenticatedClient: Sendable {
         let peerID: String
         let role: AdminRole
+        /// The place for its session, if it used an invite in this handshake.
+        let place: UUID?
         let ack: AdminHandshakeAck
         let sender: AdminRecordSender
         var opener: RecordOpener
@@ -423,7 +425,8 @@ enum AdminServerHandshake {
                 requiredClientID: requiredClientID
             )
             return AuthenticatedClient(
-                peerID: client.peerID, role: ack.role, ack: ack.frame, sender: encrypted, opener: opener
+                peerID: client.peerID, role: ack.role, place: ack.place,
+                ack: ack.frame, sender: encrypted, opener: opener
             )
         } catch {
             if let rejection = try? CBORCodableEncoder().encode(AdminHandshakeAck.rejected(error.localizedDescription)) {
@@ -441,7 +444,7 @@ enum AdminServerHandshake {
     private static func admit(
         _ proof: AdminHandshakeProof, transcriptHash: Data, dispatcher: RemoteAdminDispatcher,
         daemonIdentity: NodeIdentity, requiredClientID: String?
-    ) async throws -> (client: NodePublicKeys, ack: (role: AdminRole, frame: AdminHandshakeAck)) {
+    ) async throws -> (client: NodePublicKeys, ack: (role: AdminRole, place: UUID?, frame: AdminHandshakeAck)) {
         guard let client = NodePublicKeys(bundle: proof.clientKeys),
               HybridSignature.verify(
                   proof.signature,
@@ -457,11 +460,11 @@ enum AdminServerHandshake {
         }
 
         if let pairingProof = proof.pairingProof {
-            let result = try await dispatcher.handlePairing(
+            let (result, place) = try await dispatcher.handlePairing(
                 clientID: client.id, clientLabel: proof.clientLabel, pairingProof: pairingProof,
                 transcriptHash: transcriptHash
             )
-            return (client, (result.role, .accepted(
+            return (client, (result.role, place, .accepted(
                 hostName: result.hostName, hostID: result.hostID, daemonPeerID: result.daemonPeerID,
                 role: result.role, pairingResult: result
             )))
@@ -470,7 +473,7 @@ enum AdminServerHandshake {
             throw DaemonError.unauthorized("This client is not authorized on the daemon.")
         }
         let config = await dispatcher.currentConfig()
-        return (client, (role, .accepted(
+        return (client, (role, nil, .accepted(
             hostName: config.hostName, hostID: config.hostID, daemonPeerID: daemonIdentity.peerCode,
             role: role, pairingResult: nil
         )))
@@ -495,8 +498,12 @@ final class AdminInboundBudget: @unchecked Sendable {
     /// Bytes that arrived before the peer authenticated; nil afterwards.
     private var unauthenticatedBytes: Int? = 0
 
-    init(limit: Int = handshakeLimit) {
+    private let onAuthenticated: @Sendable () -> Void
+
+    /// - Parameter onAuthenticated: Called once the peer has authenticated.
+    init(limit: Int = handshakeLimit, onAuthenticated: @escaping @Sendable () -> Void = {}) {
         self.limit = limit
+        self.onAuthenticated = onAuthenticated
     }
 
     /// Largest amount of data that may be queued now.
@@ -532,6 +539,7 @@ final class AdminInboundBudget: @unchecked Sendable {
             limit = Self.sessionLimit
             unauthenticatedBytes = nil
         }
+        onAuthenticated()
     }
 }
 

@@ -278,8 +278,9 @@ public enum AdminPairingAuthority {
 
         // 3. Record (or upgrade) the client in `authorizedAdmins`.
         let canonicalPeerCode = NodeIdentity.peerCode(for: clientID)
-        let label = !clientLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? clientLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ownLabel = displayLabel(clientLabel)
+        let label = !ownLabel.isEmpty
+            ? ownLabel
             : (!consumedInvite.label.isEmpty ? consumedInvite.label : "Admin Client")
 
         let authorized: AuthorizedAdminKey
@@ -311,6 +312,12 @@ public enum AdminPairingAuthority {
             role: authorized.role,
             authorizedKey: authorized
         )
+    }
+
+    /// The label that a client chose for itself, fit for the list of keys: one short line without control
+    /// characters, which could hide its row or make it look like another.
+    private static func displayLabel(_ text: String) -> String {
+        String(text.trimmingCharacters(in: .whitespacesAndNewlines).sanitizedForDisplay().unicodeScalars.prefix(64))
     }
 
     /// Looks up the authorized ``AdminRole`` of a client by its peer code or peer ID.
@@ -345,17 +352,18 @@ public enum AdminPairingAuthority {
         return pairingProof(secretHash: secretHash, clientID: clientID, daemonID: daemonID, transcriptHash: offerHash)
     }
 
-    /// Whether `proof` is the ``offerProof(secretHash:clientID:daemonID:sdp:)`` of an invite that is open.
-    static func isOfferProof(
+    /// The role of the open invite whose ``offerProof(secretHash:clientID:daemonID:sdp:)`` is `proof`.
+    static func roleOfInvite(
         _ proof: Data, clientID: Data, daemonID: Data, sdp: String, in config: DaemonConfig, now: Date = Date()
-    ) -> Bool {
-        config.remoteManagement.enabled && config.remoteManagement.pendingInvites.contains { invite in
+    ) -> AdminRole? {
+        guard config.remoteManagement.enabled else { return nil }
+        return config.remoteManagement.pendingInvites.first { invite in
             guard !invite.isExpired(at: now),
                   let secretHash = Data(p2pHexString: invite.secretHashHex), secretHash.count == 32 else { return false }
             return constantTimeEqual(
                 offerProof(secretHash: secretHash, clientID: clientID, daemonID: daemonID, sdp: sdp), proof
             )
-        }
+        }?.role
     }
 
     public static func sha256Hex(_ data: Data) -> String {

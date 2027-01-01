@@ -31,6 +31,10 @@ public enum AdminWireFraming {
     /// Current remote control protocol version negotiated in ``DaemonRequest/hello``.
     public static let protocolVersion: Int = 1
 
+    /// Largest control frame that the daemon takes from a client. Requests are small; files and other
+    /// bulk data go through tunnels.
+    public static let maximumRequestByteCount = 1024 * 1024
+
     /// Wraps a ``RemoteControlEnvelope`` in a `0x01`-prefixed deterministic CBOR frame.
     public static func encodeControl(_ envelope: RemoteControlEnvelope) throws -> Data {
         let cbor = try CBORCodableEncoder().encode(envelope)

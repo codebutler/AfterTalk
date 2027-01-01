@@ -131,7 +131,7 @@ public actor LANWebSocketServer {
                     },
                     upgradePipelineHandler: { ch, _ in
                         let (frameStream, frameCont) = AsyncStream.makeStream(of: Data.self)
-                        let budget = AdminInboundBudget()
+                        let budget = AdminInboundBudget { tracker.authenticated(ch) }
                         let wsHandler = LANWebSocketInboundHandler(continuation: frameCont, budget: budget)
                         return ch.pipeline.addHandlers([UnauthenticatedByteLimit(budget: budget)], position: .first).flatMap {
                             ch.pipeline.addHandler(wsHandler)

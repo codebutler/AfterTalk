@@ -44,7 +44,8 @@ extension StandaloneMCPBackend {
                 fromLocalPath: try resolveLocalPath(path),
                 overrideType: request.localPaths.count == 1 ? request.fileType : nil,
                 overrideCreator: request.localPaths.count == 1 ? request.creator : nil,
-                unwrapArchives: request.unwrapArchives
+                unwrapArchives: request.unwrapArchives,
+                mayRead: { (try? resolveLocalPath($0)) != nil }
             )
             items.append(loaded)
         }

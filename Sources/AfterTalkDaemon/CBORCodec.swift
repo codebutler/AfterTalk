@@ -28,6 +28,7 @@ public enum CBORError: Error, LocalizedError, Sendable, Equatable {
     case typeMismatch(expected: String, actual: String)
     case integerOverflow
     case nestingDepthExceeded
+    case tooManyItems
     case encodingUnsupported(String)
 
     public var errorDescription: String? {
@@ -48,6 +49,8 @@ public enum CBORError: Error, LocalizedError, Sendable, Equatable {
             return "CBOR integer overflows target Swift integer width."
         case .nestingDepthExceeded:
             return "CBOR nesting depth exceeded safety limit (64)."
+        case .tooManyItems:
+            return "CBOR message has too many data items (more than \(CBORWire.maxItemCount))."
         case .encodingUnsupported(let detail):
             return "CBOR encoding unsupported: \(detail)"
         }
@@ -190,6 +193,10 @@ public enum CBORWire {
     /// Safety limit preventing stack exhaustion on malicious deeply nested CBOR inputs.
     public static let maxNestingDepth = 64
 
+    /// Most data items in one message. An item of one byte takes up about 50 bytes in memory. The largest
+    /// real messages, directory listings, have some ten thousand.
+    public static let maxItemCount = 250_000
+
     /// Encodes a ``CBORValue`` into deterministic RFC 8949 §4.2.1 binary wire bytes.
     public static func encode(_ value: CBORValue) -> Data {
         var out = Data()
@@ -293,14 +300,19 @@ public enum CBORWire {
     public static func decode(_ data: Data) throws -> CBORValue {
         let bytes = Array(data)
         var offset = 0
-        let item = try decodeItem(bytes: bytes, offset: &offset, depth: 0)
+        var itemsLeft = maxItemCount
+        let item = try decodeItem(bytes: bytes, offset: &offset, itemsLeft: &itemsLeft, depth: 0)
         if offset != bytes.count {
             throw CBORError.trailingBytes(bytes.count - offset)
         }
         return item
     }
 
-    private static func decodeItem(bytes: [UInt8], offset: inout Int, depth: Int) throws -> CBORValue {
+    private static func decodeItem(
+        bytes: [UInt8], offset: inout Int, itemsLeft: inout Int, depth: Int
+    ) throws -> CBORValue {
+        guard itemsLeft > 0 else { throw CBORError.tooManyItems }
+        itemsLeft -= 1
         guard depth <= maxNestingDepth else {
             throw CBORError.nestingDepthExceeded
         }
@@ -373,7 +385,7 @@ public enum CBORWire {
             var items: [CBORValue] = []
             items.reserveCapacity(min(count, 1024))
             for _ in 0..<count {
-                items.append(try decodeItem(bytes: bytes, offset: &offset, depth: depth + 1))
+                items.append(try decodeItem(bytes: bytes, offset: &offset, itemsLeft: &itemsLeft, depth: depth + 1))
             }
             return .array(items)
         case 5:
@@ -384,13 +396,13 @@ public enum CBORWire {
             var pairs: [(CBORValue, CBORValue)] = []
             pairs.reserveCapacity(min(count, 1024))
             for _ in 0..<count {
-                let k = try decodeItem(bytes: bytes, offset: &offset, depth: depth + 1)
-                let v = try decodeItem(bytes: bytes, offset: &offset, depth: depth + 1)
+                let k = try decodeItem(bytes: bytes, offset: &offset, itemsLeft: &itemsLeft, depth: depth + 1)
+                let v = try decodeItem(bytes: bytes, offset: &offset, itemsLeft: &itemsLeft, depth: depth + 1)
                 pairs.append((k, v))
             }
             return .map(pairs)
         case 6:
-            let inner = try decodeItem(bytes: bytes, offset: &offset, depth: depth + 1)
+            let inner = try decodeItem(bytes: bytes, offset: &offset, itemsLeft: &itemsLeft, depth: depth + 1)
             return .tagged(argument, CBORValue.Box(inner))
         default:
             throw CBORError.invalidAdditionalInfo(additionalInfo)

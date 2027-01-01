@@ -568,11 +568,11 @@ struct RemoteAdminHandshakeTests {
         var config = DaemonConfig(hostName: "Pi")
         let (key, invite, _) = try AdminPairingAuthority.generateInvite(daemonIdentity: daemon, hostName: "Pi")
         func isAccepted(_ secret: Data, client signer: Data = client, sdp: String = "v=0", now: Date = Date()) -> Bool {
-            AdminPairingAuthority.isOfferProof(
+            AdminPairingAuthority.roleOfInvite(
                 AdminPairingAuthority.offerProof(
                     secretHash: Data(SHA256.hash(data: secret)), clientID: signer, daemonID: daemonID, sdp: sdp
                 ), clientID: client, daemonID: daemonID, sdp: "v=0", in: config, now: now
-            )
+            ) == invite.role
         }
         #expect(!isAccepted(key.oneTimeSecret))
         config.remoteManagement.pendingInvites = [invite]
@@ -851,7 +851,7 @@ struct RemoteAdminAssetTests {
         await server.stop()
     }
 
-    @Test("Connections over the limit are closed")
+    @Test("Connections over the limit take the place of the oldest")
     func connectionLimit() {
         let tracker = AdminConnectionTracker()
         let closed = NIOLockedValueBox<[Int]>([])
@@ -860,12 +860,10 @@ struct RemoteAdminAssetTests {
             channel.closeFuture.whenComplete { _ in closed.withLockedValue { $0.append(number) } }
             return channel
         }
-        for channel in channels {
-            tracker.add(channel)
-            channel.embeddedEventLoop.run()
-        }
-        #expect(closed.withLockedValue { $0 } == [AdminConnectionTracker.maximumConnections])
-        for channel in channels.dropLast() { _ = try? channel.finish() }
+        for channel in channels { tracker.add(channel) }
+        for channel in channels { channel.embeddedEventLoop.run() }
+        #expect(closed.withLockedValue { $0 } == [0])
+        for channel in channels.dropFirst() { _ = try? channel.finish() }
     }
 }
 

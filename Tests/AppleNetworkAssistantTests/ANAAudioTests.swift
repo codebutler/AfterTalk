@@ -234,6 +234,21 @@ struct ANAAudioTests {
         #expect(ANAAudioCodec.computeRMSLevel(resampled) > 0.3)
     }
 
+    @Test("A WAV file with an impossible sample rate or length is refused")
+    func wavLimits() throws {
+        var wav = ANAWAVCodec.encodeMono16BitPCM(samples: [Float](repeating: 0, count: 5_000), sampleRateHz: 22_050)
+        func setRate(_ rate: UInt32) { wav.replaceSubrange(24..<28, with: withUnsafeBytes(of: rate.littleEndian, Array.init)) }
+        for rate: UInt32 in [0, 1, 999, 384_001, .max] {
+            setRate(rate)
+            #expect(throws: ANAWAVError.self) { try ANAWAVCodec.decode(wav) }
+        }
+        setRate(1_000)
+        #expect(try ANAWAVCodec.decode(wav).monoSamples.count == 5_000)
+        // Over an hour at the lowest rate.
+        wav = ANAWAVCodec.encodeMono16BitPCM(samples: [Float](repeating: 0, count: 3_700_000), sampleRateHz: 1_000)
+        #expect(throws: ANAWAVError.self) { try ANAWAVCodec.decode(wav) }
+    }
+
     @Test("End-to-end Audio Announce and Two-Way Talk over AppleTalk DDP 0x27")
     func testEndToEndAudioDDPLoopback() async throws {
         let lan = VirtualEthernet()
