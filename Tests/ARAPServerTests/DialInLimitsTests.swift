@@ -560,9 +560,12 @@ struct DialInLimitsTests {
         // Far more than the socket buffers of both ends hold. 251 does not divide any buffer
         // size, so a lost or repeated part breaks the pattern.
         let total = 64 * 1_048_576
-        var pattern = ByteBuffer()
-        pattern.writeBytes((0..<total).lazy.map { UInt8($0 % 251) })
-        let bytes = pattern
+        // Built and compared in large pieces: one byte at a time takes half a minute on GitHub's Macs,
+        // and for all that time the other tests have one thread less.
+        let pattern = Data((0..<(251 * 4_096)).map { UInt8($0 % 251) })
+        var pieces = ByteBuffer()
+        while pieces.readableBytes < total { pieces.writeBytes(pattern.prefix(total - pieces.readableBytes)) }
+        let bytes = pieces
         let isSent = Flag()
         let sending = Task {
             try await caller.writeAndFlush(bytes).get()
@@ -576,8 +579,14 @@ struct DialInLimitsTests {
         var received = 0
         var isIntact = true
         for await chunk in await stream.incomingBytes() {
-            let start = received
-            isIntact = isIntact && chunk.enumerated().allSatisfy { $0.element == UInt8((start + $0.offset) % 251) }
+            let chunk = Data(chunk)
+            var checked = 0
+            while checked < chunk.count {
+                let phase = (received + checked) % 251
+                let length = min(chunk.count - checked, pattern.count - phase)
+                isIntact = isIntact && chunk[checked..<(checked + length)] == pattern[phase..<(phase + length)]
+                checked += length
+            }
             received += chunk.count
             if received >= total { break }
         }
