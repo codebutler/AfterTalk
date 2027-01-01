@@ -124,7 +124,6 @@ struct GUIServiceStatusTests {
             service.roomName = "Lounge"
             service.start(on: try setup.networks())
             try await wait(for: service.isRunning, or: service.errorMessage)
-            service.nickname = "Ada"
             service.openOwnRoom()
             try await wait(for: service.windows.first?.phase == .joined && service.snapshot?.users.count == 1, or: "")
         case .netBoot:
@@ -302,6 +301,12 @@ struct GUIServiceStatusTests {
             _ = try await setup.backend.standalone.startService(
                 kind: daemonKind, config: daemonSettings(for: kind, setup), serviceID: "it"
             )
+            if kind == .chat {
+                // Nobody sits at a daemon, so let someone come into its room.
+                _ = try await setup.backend.standalone.serviceAction(
+                    serviceID: "it", action: "send_message", params: ["text": .string("Hello")]
+                )
+            }
 
             let envelope: Set = ["service_id", "gui_service_id", "kind", "managed_by", "is_running"]
             let app = fields(try await setup.backend.serviceStatus(serviceID: kind.rawValue))
@@ -365,22 +370,18 @@ struct GUIServiceStatusTests {
         }
     }
 
-    @Test("A chat message needs the nickname from Settings, but no open window")
+    @Test("A chat message has the name of the computer and needs no open window")
     func chatWithoutWindow() async throws {
         try await keepingSettings {
             let setup = try Setup()
             let service = setup.app.chatRoomService
-            service.nickname = ""
+            setup.app.computerName.choose("Workshop", save: false)
             service.start(on: try setup.networks())
             try await wait(for: service.isRunning, or: service.errorMessage)
             let hello: [String: Value] = ["text": .string("Hello")]
-            await #expect(throws: (any Error).self) {
-                try await setup.backend.serviceAction(serviceID: "gui:chat", action: "send_message", params: hello)
-            }
-            service.nickname = "Ada"
             _ = try await setup.backend.serviceAction(serviceID: "gui:chat", action: "send_message", params: hello)
             let lines = await service.server?.snapshot().lines.map(\.summary)
-            #expect(lines == ["Ada joined", "Ada: Hello", "Ada left"])
+            #expect(lines == ["Workshop joined", "Workshop: Hello", "Workshop left"])
             service.stop()
             await setup.remove()
         }

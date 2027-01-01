@@ -46,7 +46,6 @@ final class P2PService {
         key: "AfterTalkGUI.P2PPreferences.v1",
         fields: [
             .value("enabled", \.isEnabled),
-            .value("displayName", \.displayName),
             .value("zoneName", \.zoneName),
             .value("note", \.note),
             .value("visibility", get: { $0.visibility }, set: {
@@ -69,7 +68,8 @@ final class P2PService {
 
     // Persisted preferences
     @State var isEnabled: Bool = false
-    @State var displayName: String = P2PNodeConfig.defaultLocalHostName
+    /// The name of this computer, which its peers see. Strangers too, in the Lobby and the directory.
+    var computerName: () -> String = { ComputerName.system }
     @State var zoneName: String = "AfterTalk"
     @State var note: String = ""
     @State var visibilityIndex: Int32 = 1 // 0 = Unlisted, 1 = Discoverable, 2 = Public
@@ -268,15 +268,10 @@ final class P2PService {
             password: turnAddress?.password ?? turnPassword,
             relayOnly: turnRelayOnly
         )
-        #if os(WASI)
-        let fallbackDisplayName = identity?.defaultBrowserDisplayName ?? "AfterTalk Mac"
-        #else
-        let fallbackDisplayName = "AfterTalk Mac"
-        #endif
         let resolvedZone = zoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AfterTalk" : zoneName
         let configuredIfaces = localInterfacesProvider?() ?? []
         return P2PNodeConfig(
-            displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackDisplayName : displayName,
+            displayName: computerName(),
             zoneName: resolvedZone,
             note: note,
             visibility: visibility,
@@ -374,7 +369,7 @@ final class P2PService {
             PeerAppleTalkNode.host = try await mgr.startAppleTalkNode()
             runsAppleTalkNode = true
         } catch {
-            appendLog(category: "Service", target: displayName, message: "Shares of peers cannot be reached: \(error)")
+            appendLog(category: "Service", target: computerName(), message: "Shares of peers cannot be reached: \(error)")
         }
         #endif
     }
@@ -432,7 +427,7 @@ final class P2PService {
         isStarting = true
         persistPreferences()
         errorMessage = ""
-        appendLog(category: "Service", target: displayName, message: "Starting Peer Sharing (\(visibility.displayLabel))...")
+        appendLog(category: "Service", target: computerName(), message: "Starting Peer Sharing (\(visibility.displayLabel))...")
 
         guard let mgr = manager else {
             isStarting = false
@@ -493,7 +488,7 @@ final class P2PService {
         previousRelayStates.removeAll()
         previousAutoBridgeState = nil
         autoBridgeRouterSnapshot = nil
-        appendLog(category: "Service", target: snapshot.fingerprint.isEmpty ? displayName : snapshot.fingerprint, message: "Peer Sharing stopped.")
+        appendLog(category: "Service", target: snapshot.fingerprint.isEmpty ? computerName() : snapshot.fingerprint, message: "Peer Sharing stopped.")
         appleTalkNodeWillStop()
         closeLobbyRoom()
         guard let mgr = manager else { return }
@@ -680,6 +675,21 @@ final class P2PService {
 
     func applySettingsChanges() {
         persistPreferences()
+        updateManager()
+    }
+
+    /// Tells the peers that this computer has another name.
+    func updateName() {
+        guard let manager, !demoMode else { return }
+        // Only the name: an agent can have set up more than this service knows of.
+        let name = computerName()
+        Task { [weak self] in
+            await manager.updateConfig { $0.displayName = name }
+            self?.snapshot = await manager.snapshot()
+        }
+    }
+
+    private func updateManager() {
         guard let mgr = manager, !demoMode else { return }
         let cfg = buildNodeConfig()
         Task { @MainActor [weak self] in
@@ -1252,7 +1262,7 @@ final class P2PService {
         isEnabled = true
         statusFeedback = ""
         peerCodeCopied = false
-        displayName = "Eric's Mac"
+        computerName = { "Eric's Mac" }
         zoneName = "Eric's Lab"
         visibilityIndex = 1 // Discoverable
 

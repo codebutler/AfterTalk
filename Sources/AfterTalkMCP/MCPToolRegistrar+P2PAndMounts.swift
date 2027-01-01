@@ -34,12 +34,11 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_configure",
-            description: "Enable/disable host P2P Trusted Peers and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy (who may ask to connect: 'directory_and_codes', 'codes_only' for people with your peer code or an invite, which also keeps this computer out of the Directory, 'paused' for nobody), display name, AppleTalk zone, Nostr relays, TURN relay, or automatic safe soft-seed local LAN bridging.",
+            description: "Enable/disable host P2P Trusted Peers and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy (who may ask to connect: 'directory_and_codes', 'codes_only' for people with your peer code or an invite, which also keeps this computer out of the Directory, 'paused' for nobody), AppleTalk zone, Nostr relays, TURN relay, or automatic safe soft-seed local LAN bridging. Peers, and strangers in the Lobby and the directory, see the name of this computer.",
             inputSchema: objSchema(properties: [
                 "enabled": ["type": "boolean"],
                 "visibility": ["type": "string", "enum": .array(PeerVisibility.allCases.map { .string($0.rawValue) })],
                 "privacy_policy": ["type": "string", "enum": .array(RequestPrivacyPolicy.allCases.map { .string($0.rawValue) })],
-                "display_name": ["type": "string"],
                 "zone": ["type": "string"],
                 "note": ["type": "string"],
                 "relays": ["type": "array", "items": ["type": "string"]],
@@ -73,7 +72,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_lobby_send",
-            description: "Write a message in the chat Lobby. Everyone in it can read it, also people beyond the trusted peers. With `computer` it goes only to the person who uses AfterTalk there, and nobody else can read it. It can't be taken back. Only send what the user asked for.",
+            description: "Write a message in the chat Lobby, under the name of this computer. Everyone in it can read it, also people beyond the trusted peers. With `computer` it goes only to the person who uses AfterTalk there, and nobody else can read it. It can't be taken back. Only send what the user asked for.",
             inputSchema: objSchema(
                 properties: [
                     "text": ["type": "string", "description": "At most 500 characters. '/me waves' tells what someone does."],
@@ -88,7 +87,6 @@ extension MCPToolRegistrar {
                         ], required: ["text"]),
                     ],
                     "computer": ["type": "string", "description": "For a message to one person: the name of their computer in the Lobby, or its id from `p2p_status` where several have the name."],
-                    "nickname": ["type": "string", "description": "The name to write under. The desktop app uses the nickname of its settings if this is left out."],
                 ],
                 required: []
             ),
@@ -103,7 +101,6 @@ extension MCPToolRegistrar {
             inputSchema: objSchema(
                 properties: [
                     "computer": ["type": "string", "description": "The name of the computer in the Lobby, or its id from `p2p_status` where several have the name."],
-                    "nickname": ["type": "string", "description": "Who asks, shown with the request."],
                 ],
                 required: ["computer"]
             ),

@@ -33,7 +33,7 @@ struct AddAdminKeyDialog: Screen {
             // Auto-generate a fresh single-use pairing key immediately when opened.
             let _ = {
                 if rm.generatedAdminKey.isEmpty && rm.errorMessage.isEmpty {
-                    rm.generateAdminKey(hostName: appState.resolvedNetworkMapHubName())
+                    rm.generateAdminKey(hostName: appState.computerName.name)
                 }
             }()
 
