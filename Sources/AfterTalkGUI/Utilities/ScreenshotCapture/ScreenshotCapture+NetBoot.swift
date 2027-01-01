@@ -43,6 +43,8 @@ extension ScreenshotCapture {
         let savedA2VolDir = nb.apple2AFPVolumeDirectory
         let savedA2VolName = nb.apple2AFPVolumeName
         let savedA2Guest = nb.apple2AFPAllowGuest
+        let savedA2User = nb.apple2AFPUsername
+        let savedA2Pass = nb.apple2AFPPassword
         let savedA2Files = nb.apple2BootFiles
 
         let fm = FileManager.default
@@ -65,10 +67,24 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("netboot.png", in: themeDir, focusedOnly: true)
 
-            // 2. Settings -> NetBoot -> Apple IIgs / IIe tab (Active a2boot ATP + AFP 1.1/2.0)
+            // 2. Settings -> NetBoot -> Apple IIgs / IIe tab (Active a2boot ATP + AFP 1.1/2.0, Guest enabled)
             nb.selectedModeTab = 1
             await waitFrames(300)
             await snap("netboot-apple2.png", in: themeDir, focusedOnly: true)
+
+            // 2b. Settings -> NetBoot -> Apple IIgs / IIe tab (Stopped, Allow Guest unchecked showing required credentials & inline validation)
+            nb.isRunning = false
+            nb.apple2AFPAllowGuest = false
+            nb.apple2AFPUsername = ""
+            nb.apple2AFPPassword = ""
+            await waitFrames(300)
+            await snap("netboot-apple2-auth-validation.png", in: themeDir, focusedOnly: true)
+
+            // 2c. Settings -> NetBoot -> Apple IIgs / IIe tab (Stopped, Allow Guest unchecked with custom non-default credentials entered)
+            nb.apple2AFPUsername = "iigsuser"
+            nb.apple2AFPPassword = "secret12"
+            await waitFrames(300)
+            await snap("netboot-apple2-auth.png", in: themeDir, focusedOnly: true)
 
             // 3. Settings -> NetBoot -> PowerPC Macs tab with optional filtered NetBoot 1.0 BOOTP expanded
             nb.seedDemo(withNetBoot1: true, withApple2: true)
@@ -139,6 +155,8 @@ extension ScreenshotCapture {
         nb.apple2AFPVolumeDirectory = savedA2VolDir
         nb.apple2AFPVolumeName = savedA2VolName
         nb.apple2AFPAllowGuest = savedA2Guest
+        nb.apple2AFPUsername = savedA2User
+        nb.apple2AFPPassword = savedA2Pass
         nb.apple2BootFiles = savedA2Files
         appState.showSettings = false
         await waitFrames(150)
