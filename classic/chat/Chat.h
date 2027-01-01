@@ -95,6 +95,9 @@ Boolean SendText(Connection *connection, long to, Boolean isAction, const unsign
 // To be called from the event loop: none of our code runs at interrupt time.
 void RunConnections(void);
 Boolean HasConnections(void);
+// Says so if a room was closed before it took the last message. An alert stops everything else, so this is
+// not done while the connections are at work.
+void TellLostMessage(void);
 ConstStringPtr RoomName(const Connection *connection);
 short CountPeople(const Connection *connection);
 Boolean GetPerson(const Connection *connection, short index, Person *person);

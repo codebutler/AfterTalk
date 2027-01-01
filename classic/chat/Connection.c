@@ -77,6 +77,7 @@ struct Connection {
 };
 
 static Connection *gFirst;
+static Boolean gLostMessage;
 
 // MARK: - Packets, byte by byte: a 68000 cannot read a word at an odd address
 
@@ -238,7 +239,7 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
 
 static void Leave(Connection *connection) {
     connection->state = kLeaving;
-    if (connection->queued > 0) Tell("\pYour last message may not have been sent. The room did not answer.", "\p");
+    if (connection->queued > 0) gLostMessage = true;
     if (connection->isLookingUp && connection->lookup.ioResult == kCallRunning) ATLookupKill(&connection->lookup);
     Kill(&connection->poll);
     Kill(&connection->post);
@@ -277,6 +278,13 @@ static void RunLeaving(Connection *connection) {
 }
 
 Boolean HasConnections(void) { return gFirst != NULL; }
+
+void TellLostMessage(void) {
+    if (!gLostMessage) return;
+    gLostMessage = false;
+    Tell("\pYour last message may not have been sent. The room did not answer.", "\p");
+}
+
 ConstStringPtr RoomName(const Connection *connection) { return connection->room; }
 short CountPeople(const Connection *connection) { return connection->peopleCount; }
 

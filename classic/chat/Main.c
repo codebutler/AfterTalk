@@ -266,6 +266,7 @@ static void ShutDown(void) {
         RunConnections();
         SystemTask();
     }
+    TellLostMessage();
 }
 
 int main(void) {
@@ -289,6 +290,7 @@ int main(void) {
         }
         RunRoomList();
         RunConnections();
+        if (!gQuit && !gInBackground) TellLostMessage();
     }
     ShutDown();
     return 0;
