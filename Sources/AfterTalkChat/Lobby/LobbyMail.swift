@@ -85,6 +85,8 @@ public actor LobbyMail {
         var blocks: [Block] = []
         /// What blocked ones sent to the user alone. The Lobby still has it after the block has ended.
         var hidden: Set<LobbyStamp> = []
+        /// The public keys of the nodes that the user wrote to.
+        var keys: [Data: Data] = [:]
 
         /// Adds what another program saved.
         func merging(_ other: Saved) -> Saved {
@@ -93,6 +95,7 @@ public actor LobbyMail {
             all.messages += other.messages.filter { !known.contains($0.id) }
             for block in other.blocks { all.set(block) }
             all.hidden.formUnion(other.hidden)
+            all.keys.merge(other.keys) { own, _ in own }
             all.trim(now: Date())
             return all
         }
@@ -110,6 +113,8 @@ public actor LobbyMail {
             messages.removeAll { now.timeIntervalSince($0.date) > 7 * 86_400 }
             messages.sort { $0.id < $1.id }
             messages.removeFirst(max(0, messages.count - 2_000))
+            let recipients = Set(messages.filter(\.isOwn).map(\.correspondent.node))
+            keys = keys.filter { recipients.contains($0.key) }
             hidden = hidden.filter { now.timeIntervalSince1970 - Double($0.time) / 1_000 <= 7 * 86_400 }
             // More than the Lobby keeps, so what is left out here is gone there too.
             if hidden.count > 5_000 { hidden = Set(hidden.sorted().suffix(4_000)) }
@@ -135,6 +140,7 @@ public actor LobbyMail {
                 saved = saved.merging(old)
             }
             await lobby.setBlocked(blockedNodes)
+            await lobby.remember(keys: Array(saved.keys.values))
         }
         loading = task
         await task.value
@@ -180,7 +186,9 @@ public actor LobbyMail {
             id: stamp, correspondent: LobbyAddress(node: node, person: recipient), name: recipient.name,
             node: nodeName, guest: sender.computer == nil ? nil : sender, isOwn: true, text: text, isAction: isAction
         )
-        await add(message)
+        let keys = await lobby.publicKeys(of: node)
+        if let keys { await lobby.remember(keys: [keys]) }
+        await add(message, keys: keys)
         return message
     }
 
@@ -199,8 +207,9 @@ public actor LobbyMail {
         ))
     }
 
-    private func add(_ message: LobbyMessageToOne) async {
+    private func add(_ message: LobbyMessageToOne, keys: Data? = nil) async {
         saved.messages.append(message)
+        if let keys { saved.keys[message.correspondent.node] = keys }
         saved.trim(now: Date())
         tell(.message(message))
         await save()

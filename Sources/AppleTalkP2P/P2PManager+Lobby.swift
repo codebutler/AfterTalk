@@ -89,7 +89,7 @@ extension P2PManager {
     /// - Parameter person: Who asks, for the one who gets the request.
     public func requestLink(toLobbyNode id: Data, from person: String? = nil) async throws {
         guard isRunning else { throw LobbyService.Problem.isOff }
-        guard await lobby.nodes.contains(where: { $0.id == id && !$0.isSelf }) else { throw LobbyService.Problem.hasLeft }
+        guard await lobby.canReach(id) else { throw LobbyService.Problem.hasLeft }
         // Asked again with the same token, so that it doesn't matter which request is approved.
         let token = lobbyRequests[id].flatMap { trustStore.hasInvite($0) ? $0 : nil } ?? trustStore.createOneTimeInvite(expiresIn: Self.lobbyAnswerTime, isOfLobby: true).token
         lobbyRequests[id] = token

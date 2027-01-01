@@ -259,6 +259,47 @@ struct P2PLobbyTests {
         await cleo.stop()
     }
 
+    @Test("Someone who has left can still be written to and asked to link after a restart")
+    func awayAfterRestart() async throws {
+        let folder = try makeTempDir("lobby-away")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (identity, cleoKeys) = (try NodeIdentity(), try NodeIdentity().lobbyKeys)
+        func anna() -> P2PManager {
+            P2PManager(identity: identity, trustStore: TrustStore(storageURL: folder.appendingPathComponent("peers.json")),
+                       config: P2PNodeConfig(displayName: "Anna", visibility: .unlisted, powDifficulty: 0),
+                       signaling: InMemorySignalingClient(hub: InMemorySignalingHub()), enableSTUN: false)
+        }
+        let (first, cleo) = (anna(), LobbyService(keys: cleoKeys, nodeName: "Cleo"))
+        func link(_ node: LobbyService) async {
+            let id = UUID()
+            await node.connect(id) { await cleo.receive($0, from: id) }
+            await cleo.connect(id) { await node.receive($0, from: id) }
+        }
+        await first.start()
+        await cleo.start()
+        // Cleo says nothing, so nothing in the history is Cleo's.
+        await cleo.setPeople([person])
+        await link(first.lobby)
+        #expect(await eventually { await first.lobby.nodes.count == 1 })
+        try await first.sendLobbyMessage("Hello", toNodeNamed: "Cleo", as: "Anna")
+        await first.stop()
+
+        let second = anna()
+        await second.start()
+        #expect(await second.lobby.nodes.isEmpty)
+        #expect(await second.lobbyMail.messages.map(\.text) == ["Hello"])
+        try await second.lobbyMail.send("Still there?", to: person, at: cleoKeys.author, named: "Cleo", as: person)
+        try await second.requestLink(toLobbyNode: cleoKeys.author)
+        await #expect(throws: LobbyService.Problem.hasLeft) { try await second.requestLink(toLobbyNode: Data([1])) }
+        await link(second.lobby)
+        let mail = LobbyMail(cleo)
+        #expect(await eventually { await cleo.sealed.count == 3 })
+        for sealed in await cleo.sealed { await mail.receive(sealed) }
+        #expect(await mail.messages.map(\.text) == ["Hello", "Still there?"])
+        await second.stop()
+        await cleo.stop()
+    }
+
     @Test("Two blocked computers with one name are told apart by their IDs")
     func ambiguousBlock() async throws {
         let (nodes, _) = try await strangers()

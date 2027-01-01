@@ -40,6 +40,8 @@ public actor LobbyService {
     private var mesh: LobbyMesh<UUID>?
     /// Lobby IDs of computers whose people are not shown here. Their lines are still passed on.
     private var blocked: Set<Data> = []
+    /// Keys of nodes that the user wrote to. The mesh only keeps those of authors whose lines it has.
+    private var rememberedKeys: [Data: Data] = [:]
     /// What ``start()`` and ``stop()`` last asked for.
     private var isWanted = false
     /// The name under which the others see this node.
@@ -307,6 +309,17 @@ public actor LobbyService {
         return author == keys.author ? nil : LobbySealed(record, keys: keys)
     }
 
+    /// The keys with which something is sealed for a node. `nil` if it is not known any more.
+    func publicKeys(of node: Data) -> Data? { mesh?.publicKeys(of: node) ?? rememberedKeys[node] }
+
+    /// Whether something can be sent to a node alone. It arrives when that node is back within a week.
+    public func canReach(_ node: Data) -> Bool { node != keys.author && publicKeys(of: node) != nil }
+
+    /// Lets the user write to these nodes again after a restart, also while they are away.
+    func remember(keys bundles: [Data]) {
+        for bundle in bundles { if let node = keys.author(of: bundle) { rememberedKeys[node] = bundle } }
+    }
+
     /// Hides what the people at these computers say from now on.
     public func setBlocked(_ blocked: Set<Data>) {
         guard blocked != self.blocked else { return }
@@ -334,7 +347,7 @@ public actor LobbyService {
     /// - Returns: Its place in the order.
     @discardableResult
     public func post(_ kind: LobbySealed.Kind, _ payload: Data, toNode author: Data) throws -> LobbyStamp {
-        guard let recipient = mesh?.publicKeys(of: author), author != keys.author else {
+        guard mesh != nil, let recipient = publicKeys(of: author), author != keys.author else {
             throw mesh == nil ? Problem.isOff : Problem.hasLeft
         }
         let body = try LobbySealed.body(kind, payload, from: keys, to: recipient)

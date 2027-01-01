@@ -127,7 +127,7 @@ To share files and printers with someone, select their computer, click **Ask to 
 
 Double-click someone in the list, or select them and click **Message…**. Only that person can read what you write, and they don’t have to be your peer. Others can tell that you wrote to someone, but not to whom. If their computer is off, the message waits for up to seven days.
 
-People you have written with stay in the list for seven days, marked “away” when they aren’t in the Lobby. Double-click them to read the conversation again.
+People you have written with stay in the list for seven days, marked “away” when they aren’t in the Lobby. Double-click them to read the conversation again or write more.
 
 ![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/light/chat-message.png)
 ![A conversation in AfterTalk with someone who is not a peer](/AfterTalk/gui/dark/chat-message.png)
