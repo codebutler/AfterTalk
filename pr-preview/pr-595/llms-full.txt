@@ -1479,7 +1479,7 @@ AfterTalk’s remote control plane rides directly over the same encrypted, NAT-t
 - **Two binary wire planes (zero base64 overhead):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed RPCs (`DaemonRequest` / `DaemonResponse` / `DaemonEvent`) for status, service start/stop/reload, remote folder browsing, and configuration edits.
   - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 channelID][u8 opcode][payload]`) carrying MCP JSON-RPC, streaming file uploads/downloads with incremental SHA-256 verification, AFP, AppleTalk DDP, Timbuktu Pro, Program Linking (`eppc://`), Apple Network Assistant UDP, and batched live Packet Monitor frames.
-- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only access to the folders in `allowed_browse_roots`. A `read_only` key cannot connect to other computers through the daemon: it opens no AFP, AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and its MCP tools are limited to the daemon itself. It can list and download files only from folders listed in `allowed_browse_roots`. Revoking a key also ends its open sessions, within about five seconds.
+- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only access to the folders in `allowed_browse_roots`. A `read_only` key cannot connect to other computers through the daemon: it opens no AFP, AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and its MCP tools are limited to the daemon itself. It can list and download files only from folders listed in `allowed_browse_roots`. Without such a list, an `admin` key gets the home folder of the daemon's user. Revoking a key also ends its open sessions, within about five seconds.
 - **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) with an auto-generated persistent self-signed X.509 P-384 certificate and SHA-256 fingerprint pinning.
 
 ***
@@ -1530,7 +1530,9 @@ aft daemon config add-service afp_server --config-json '{
 }'
 ```
 
-Reference templates for Linux (`systemd`), macOS (`launchd`), Docker (`Dockerfile` & `docker-compose.yml`), and Debian `.deb` appliance builds live in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy).
+**When a service cannot start:** If it waits for something, such as a network adapter that is not plugged in yet, the daemon tries again after 5 seconds and then less often, up to every 5 minutes. Set `"auto_restart": false` on the service to turn this off. Wrong settings are not tried again. A dial-in service with a `router_service_id` uses that router's networks whenever the router runs, also after you restart it.
+
+Reference templates for Linux (`systemd`), macOS (`launchd`), Docker (`Dockerfile` & `docker-compose.yml`), and Debian `.deb` appliance builds live in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy). The Docker setup keeps the identity, settings and passwords on the volume `aftertalk_state`, so a new container is the same computer to its peers.
 
 ### 3. Generate a single-use pairing key
 
