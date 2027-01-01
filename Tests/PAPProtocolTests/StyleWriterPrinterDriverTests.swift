@@ -115,6 +115,14 @@ import Utilities
         #expect(page.range(of: Data([3]) + Data("end".utf8)) != nil)
     }
 
+    @Test("A space that doesn't fit doesn't indent the next line")
+    func wrappedSpaces() throws {
+        var file = StyleWriterPrintFile()
+        try file.appendText(String(repeating: "x", count: 90) + "  end")
+        let page = try #require(file.pages.first)
+        #expect(page.range(of: Data([3]) + Data("end".utf8)) != nil)
+    }
+
     @Test("The resource fork names the document and its owner")
     func resources() {
         let fork = StyleWriterPrintFile.resourceFork(title: "Caf\u{E9} menu", user: "Ada", pages: 3)

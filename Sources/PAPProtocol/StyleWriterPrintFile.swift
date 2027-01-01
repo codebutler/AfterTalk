@@ -148,7 +148,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
 
     /// Adds pages of text in Monaco 9, which the sharing Mac draws with its own font.
     ///
-    /// Lines wrap at the right edge. A form feed starts a new page.
+    /// Lines wrap at the right edge, without the spaces there. A form feed starts a new page.
     ///
     /// Throws if the file gets more than ``maxPages`` pages.
     public mutating func appendText(_ text: String) throws {
@@ -202,7 +202,10 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
                 line.append(contentsOf: [UInt8](repeating: 0x20, count: width))
             default:
                 for byte in MacRomanCodec.encode(String(character)).map(Array.init) ?? [0x3F] where byte >= 0x20 {
-                    if line.count >= columns { try newLine() }
+                    if line.count >= columns {
+                        if byte == 0x20 { continue } // Spaces that hang over the edge don't indent the next line
+                        try newLine()
+                    }
                     line.append(byte)
                 }
             }

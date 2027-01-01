@@ -884,6 +884,21 @@ def watch():
             host.screenshot("time")
             host.key("Return")
             for n in range(28):
+                if n == 11 and sys.argv[3] in ("gray", "color"):
+                    host.key("Return")  # Adjust Memory Size
+                    time.sleep(8)
+                    host.screenshot("adjusted")
+                    host.click(400, 400)
+                    host.type("PrintM")
+                    time.sleep(1)
+                    host.key("alt+o")
+                    time.sleep(6)
+                    host.click(267, 169)
+                    time.sleep(1)
+                    host.click(401, 253)
+                    time.sleep(3)
+                    host.screenshot("time2")
+                    host.key("Return")
                 time.sleep(6)
                 host.screenshot(f"w{n:02}")
             spool("t1")
