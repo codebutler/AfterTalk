@@ -232,11 +232,15 @@ struct P2PNetworkOwnershipTests {
         let second = await ports[1].activeAliases().map(\.localAliasRange)
         #expect(Set(first + second) == [range(40000, 40000), range(40001, 40001)])
 
-        // A closed port gives its range back, and a repeated advertisement keeps the alias.
+        // The range of a closed port is kept for its peer, and a repeated advertisement keeps the alias.
         await ports[0].close()
-        #expect(registry.updateMappings(
-            of: NetworkNumberRemapper(), portID: "new", remoteRanges: [range(100, 100)], occupiedRanges: [range(100, 100)]
-        ).map(\.localAliasRange) == first)
+        func claim(portID: String) -> [AppleTalkNetworkRange] {
+            registry.updateMappings(
+                of: NetworkNumberRemapper(), portID: portID, remoteRanges: [range(100, 100)], occupiedRanges: [range(100, 100)]
+            ).map(\.localAliasRange)
+        }
+        #expect(claim(portID: "new") == [range(40002, 40002)])
+        #expect(claim(portID: ports[0].id) == first)
         try await remotes[1].sendControl(advert)
         try await remotes[1].sendControl(JSONEncoder().encode(P2PControlMessage.keepalive))
         #expect(await ports[1].activeAliases().map(\.localAliasRange) == second)
