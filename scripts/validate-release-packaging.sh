@@ -144,6 +144,20 @@ mkdir -p "$MOCK_CLI_BIN"
 printf '#!/bin/sh\necho aft\n' > "${MOCK_CLI_BIN}/aft"
 chmod 755 "${MOCK_CLI_BIN}/aft"
 
+# GitHub renames files with a '~' in the name, so a pre-release has it only inside the package.
+prerelease_stage="${WORK_DIR}/linux-stage-prerelease"
+prerelease_log="$("${ROOT_DIR}/scripts/package-linux.sh" --version "v1.2.3-beta.1" --arch x86_64 \
+  --bin-dir "$MOCK_BIN" --skip-build --stage-only --stage-dir "$prerelease_stage" \
+  --out-dir "${WORK_DIR}/linux-out-prerelease")"
+if ! grep -Fxq "Version: 1.2.3~beta.1" "${prerelease_stage}/deb/DEBIAN/control"; then
+  echo "FAIL: A pre-release .deb must sort before the final version" >&2
+  exit 1
+fi
+if grep -Eq '[^ ]*~[^ ]*\.deb' <<<"$prerelease_log"; then
+  echo "FAIL: A .deb file name must not contain '~'" >&2
+  exit 1
+fi
+
 TEST_VER="1.2.3"
 for arch_pair in "x86_64:amd64" "aarch64:arm64"; do
   arch="${arch_pair%%:*}"

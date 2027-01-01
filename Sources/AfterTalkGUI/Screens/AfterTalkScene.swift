@@ -127,6 +127,13 @@ struct AfterTalkScene: Scene {
         if state.showTimeActivity {
             TimeActivityScreen(appState: state).render()
         }
+        if state.showChatActivity {
+            ChatActivityScreen(appState: state).render()
+        }
+        for window in state.chatRoomService.windows where window.isOpen {
+            ChatRoomScreen(window: window, appState: state).render()
+        }
+        state.chatRoomService.removeClosedWindows()
         if state.showNetBootActivity {
             NetBootActivityScreen(appState: state).render()
         }

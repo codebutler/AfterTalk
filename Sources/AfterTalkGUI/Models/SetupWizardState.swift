@@ -269,6 +269,8 @@ final class SetupWizardState {
 
         let time = appState.timeServerService
         draft.enableTimeServer = time.isRunning || time.isStarting || time.autoStart
+        let chat = appState.chatRoomService
+        draft.enableChatRoom = chat.isRunning || chat.isStarting || chat.autoStart
         let macIP = appState.macIPGatewayService
         draft.enableMacIPGateway = macIP.isRunning || macIP.isStarting || macIP.autoStart
         let arap = appState.arapService
@@ -617,6 +619,13 @@ final class SetupWizardState {
             )
         } else if timeSrv.isRunning || timeSrv.isStarting {
             timeSrv.stop(persistStop: true)
+        }
+
+        let chat = appState.chatRoomService
+        if draft.enableChatRoom {
+            appState.startChatRoom()
+        } else {
+            chat.stop()
         }
 
         let macip = appState.macIPGatewayService

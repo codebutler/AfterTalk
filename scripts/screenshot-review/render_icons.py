@@ -440,6 +440,8 @@ def build_plates(repo_root: Path) -> list[PlateSpec]:
                 sprite("monitor_16.png", "16x16, Monitor Rows 16px"),
                 sprite("time_32.png", "32x32, TimeLord / SNTP Service"),
                 sprite("time_16.png", "16x16, Time Service 16px"),
+                sprite("chat_32.png", "32x32, Chat Room Service"),
+                sprite("chat_16.png", "16x16, Chat Room 16px"),
                 sprite("mcp_32.png", "32x32, MCP Server Service"),
                 sprite("mcp_16.png", "16x16, MCP Service 16px"),
                 sprite("proxy_32.png", "32x32, Retro HTTP/TLS Proxy"),

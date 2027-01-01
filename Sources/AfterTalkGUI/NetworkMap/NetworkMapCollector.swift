@@ -3,6 +3,7 @@
 //
 // Turns the state of AfterTalk's running services into the input the Network Map is built from.
 
+import AfterTalkChat
 import ARAPServer
 import AfterTalkClient
 import AppleNetworkAssistant
@@ -139,6 +140,10 @@ struct NetworkMapCollector {
         if app.timeServerService.isRunning {
             names.append("Time")
             capabilities.append(.time)
+        }
+        if app.chatRoomService.isRunning {
+            names.append("Chat")
+            capabilities.append(.chat)
         }
         if app.routerService.isRunning || router.isRunning {
             names.append("Router")
@@ -682,7 +687,7 @@ struct NetworkMapCollector {
                 service = .pap
                 hosted.printerID = hosted.printerID ?? entity.id
             } else {
-                service = ["timelord": .time, "ppctoolbox": .ppc, "ipgateway": .macIP][type]
+                service = ["timelord": .time, "ppctoolbox": .ppc, "ipgateway": .macIP, GlobalTalkChat.nbpType.lowercased(): .chat][type]
             }
             if let service, !hosted.services.contains(service) { hosted.services.append(service) }
             return true

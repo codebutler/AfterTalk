@@ -76,6 +76,8 @@ struct GUIStateTree {
         case .p2pActivity: return "p2p_activity"
         case .retroProxyLog: return "retro_proxy_log"
         case .timeActivity: return "time_activity"
+        case .chatActivity: return "chat_activity"
+        case .chatRoom(let window): return "chat_room:\(window.id.uuidString)"
         case .netBootActivity: return "netboot_activity"
         case .arapActivity: return "arap_activity"
         case .mcpActivity: return "mcp_activity"
@@ -87,6 +89,21 @@ struct GUIStateTree {
         case .about: return "about"
         case .updateDialog: return "update"
         case nil: return "none"
+        }
+    }
+
+    /// The open chat windows. What people write is not in here: `list_messages` of the service gives the
+    /// messages of this computer's room.
+    private var chatWindows: [Value] {
+        app.chatRoomService.windows.map { window in
+            .object([
+                "window_id": .string("chat_room:\(window.id.uuidString)"),
+                "room": .string(window.title),
+                "is_own": .bool(window.room == nil),
+                "joined": .bool(window.phase == .joined),
+                "people": .array(window.people.map { .string($0) }),
+                "lines": .int(window.lines.count),
+            ])
         }
     }
 
@@ -116,6 +133,8 @@ struct GUIStateTree {
             "p2p_activity": .bool(app.showP2PActivity),
             "retro_proxy_log": .bool(app.showRetroProxyLog),
             "time_activity": .bool(app.showTimeActivity),
+            "chat_activity": .bool(app.showChatActivity),
+            "chat_rooms": .array(chatWindows),
             "netboot_activity": .bool(app.showNetBootActivity),
             "arap_activity": .bool(app.showARAPActivity),
             "mcp_activity": .bool(app.showMCPActivity),
@@ -235,6 +254,7 @@ struct GUIStateTree {
                 case .appleShare: return "AppleShare"
                 case .printers: return "Printers"
                 case .remoteControl: return "Remote Control"
+                case .chat: return "Chat"
                 }
             }()),
             "is_discovering": .bool(app.discovery.nbp.isBrowsing || app.isDiscoveringRemoteControl),
@@ -242,6 +262,7 @@ struct GUIStateTree {
             "bonjour_servers": .int(app.discovery.bonjourServers.count),
             "slp_servers": .int(app.discovery.slpServers.count),
             "printers": .int(app.chooserPrinters.printers.count),
+            "chat_rooms": .int(app.chatRooms.count),
             "remote_control_hosts": .int(app.remoteControlHosts.count),
             "network_assistant_machines": .int(app.anaService.machines.count),
             "timbuktu_hosts": .int(app.timbuktuService.hosts.count),
@@ -301,6 +322,7 @@ struct GUIStateTree {
             "router": .bool(app.routerService.isRunning),
             "macip": .bool(app.macIPGatewayService.isRunning),
             "time_server": .bool(app.timeServerService.isRunning),
+            "chat": .bool(app.chatRoomService.isRunning),
             "netboot": .bool(app.netBootService.isRunning),
             "retro_proxy": .bool(app.retroProxyService.isAnyRunning),
             "arap": .bool(app.arapService.isRunning),

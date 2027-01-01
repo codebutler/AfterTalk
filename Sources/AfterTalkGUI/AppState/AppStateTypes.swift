@@ -17,6 +17,7 @@ enum ChooserServiceKind: Int32, CaseIterable {
     case appleShare = 0
     case printers = 1
     case remoteControl = 2
+    case chat = 3
 }
 
 /// Global network access mode for AppleTalk and AFP connections (configured in AppleTalk Control Panel).
@@ -302,6 +303,8 @@ enum FocusedWindowKind {
     case p2pActivity
     case retroProxyLog
     case timeActivity
+    case chatActivity
+    case chatRoom(ChatWindow)
     case netBootActivity
     case arapActivity
     case mcpActivity
@@ -346,6 +349,7 @@ enum AfterTalkWindowID {
     static let p2pActivity = "###p2p_activity"
     static let retroProxyLog = "###retro_proxy_log"
     static let timeActivity = "###time_activity"
+    static let chatActivity = "###chat_activity"
     static let netBootActivity = "###netboot_activity"
     static let arapActivity = "###arap_activity"
     static let mcpActivity = "###mcp_activity"

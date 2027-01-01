@@ -104,6 +104,14 @@ func aftertalk_admin_browse_path(
     _ pathLen: Int32
 ) -> Int32
 
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_admin_service_action")
+func aftertalk_admin_service_action(
+    _ idPtr: UnsafeRawPointer?,
+    _ idLen: Int32,
+    _ actionPtr: UnsafeRawPointer?,
+    _ actionLen: Int32
+) -> Int32
+
 @_extern(wasm, module: "aftertalk_gui", name: "aftertalk_admin_disconnect")
 func aftertalk_admin_disconnect()
 
@@ -278,6 +286,18 @@ enum WASIAssetRegistry {
             aftertalk_admin_browse_path(buf.baseAddress, Int32(buf.count))
         }
         return handled != 0
+    }
+
+    /// Asks the page to start, stop or restart a service of the remote daemon.
+    static func requestAdminServiceAction(serviceID: String, action: String) -> Bool {
+        let idBytes = Array(serviceID.utf8), actionBytes = Array(action.utf8)
+        return idBytes.withUnsafeBytes { idBuf in
+            actionBytes.withUnsafeBytes { actionBuf in
+                aftertalk_admin_service_action(
+                    idBuf.baseAddress, Int32(idBuf.count), actionBuf.baseAddress, Int32(actionBuf.count)
+                )
+            }
+        } != 0
     }
 
     static func notifyAdminDisconnect() {
@@ -745,6 +765,16 @@ private struct WASILiveAdminServicePayload: Decodable {
     var kind: String
     var state: String
     var serverName: String?
+    var error: String?
+
+    /// `nil` for a kind of service that this version does not know.
+    var summary: DaemonServiceSummary? {
+        guard let kind = DaemonServiceKind(rawValue: kind) else { return nil }
+        return DaemonServiceSummary(
+            id: id, kind: kind, state: DaemonServiceState(rawValue: state) ?? .running, lastError: error,
+            details: serverName.map { ["server_name": .string($0)] } ?? [:]
+        )
+    }
 }
 
 private struct WASILiveAdminSessionPayload: Decodable {
@@ -806,30 +836,12 @@ func wasi_gui_admin_apply_live_session(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: 
             supportsP2P: payload.supportsP2P ?? true,
             supportsLANFallback: payload.supportsLANFallback ?? true
         )
-        let summaries: [DaemonServiceSummary] = (payload.services ?? []).compactMap { svc in
-            guard let kind = DaemonServiceKind(rawValue: svc.kind) else { return nil }
-            let st = DaemonServiceState(rawValue: svc.state) ?? .running
-            return DaemonServiceSummary(id: svc.id, kind: kind, state: st)
-        }
         state.remoteHost.attachSession(
             savedHost: saved,
             connectionState: .connected,
             capabilities: caps,
-            remoteServices: summaries
+            remoteServices: (payload.services ?? []).compactMap(\.summary)
         )
-        // Hydrate live remote daemon service indicators into Settings tabs
-        let afpRunning = summaries.contains { $0.kind == .afpServer && $0.state == .running }
-        state.fileSharingService.isRunning = afpRunning
-        if let afpName = (payload.services ?? []).first(where: { $0.kind == "afp_server" })?.serverName, !afpName.isEmpty {
-            state.fileSharingService.serverName = afpName
-        } else {
-            state.fileSharingService.serverName = payload.hostName
-        }
-        state.remoteManagementService.isRunning = true
-        state.remoteManagementService.allowP2P = caps.supportsP2P
-        state.remoteManagementService.allowMCPTunneling = caps.supportsMCPTunnel
-        state.remoteManagementService.lanFallbackEnabled = caps.supportsLANFallback
-
         state.remoteHost.keyDraft = ""
         state.remoteHost.lanURLDraft = ""
         state.remoteHost.errorMessage = ""
@@ -896,16 +908,52 @@ func wasi_gui_admin_apply_directory_listing(_ jsonPtr: UnsafeRawPointer?, _ json
     return 1
 }
 
-/// Opens Settings on the specified pane index (`0` = AppleShare / File Sharing,
-/// `14` = Remote Management) in Browser Admin mode.
-@_expose(wasm, "wasi_gui_admin_open_settings")
-@_cdecl("wasi_gui_admin_open_settings")
-func wasi_gui_admin_open_settings(_ paneIndex: Int32) {
+private struct WASIRemoteServicesPayload: Decodable {
+    var services: [WASILiveAdminServicePayload]
+    /// The report follows a start, stop or restart from this page.
+    var endsAction: Bool
+    var error: String?
+}
+
+/// Takes the services of the remote daemon as it reports them now.
+@_expose(wasm, "wasi_gui_admin_update_services")
+@_cdecl("wasi_gui_admin_update_services")
+func wasi_gui_admin_update_services(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) -> Int32 {
+    guard let jsonPtr, jsonLen > 0,
+          let payload = try? JSONDecoder().decode(
+            WASIRemoteServicesPayload.self, from: Data(bytes: jsonPtr, count: Int(jsonLen))
+          ) else { return 0 }
     MainActor.assumeIsolated {
-        guard let state = wasiAppState else { return }
-        state.selectedSettingsTab = paneIndex
-        state.showSettings = true
-        SetWindowFocus.now(AfterTalkWindowID.settings)
+        wasiAppState?.remoteHost.updateServices(
+            payload.services.compactMap(\.summary), endsAction: payload.endsAction, error: payload.error ?? ""
+        )
+    }
+    return 1
+}
+
+/// Presses a button of the service list (used by headless end-to-end tests).
+/// - Parameter action: `start`, `stop` or `restart`.
+@_expose(wasm, "wasi_gui_admin_service_action")
+@_cdecl("wasi_gui_admin_service_action")
+func wasi_gui_admin_service_action(
+    _ idPtr: UnsafeRawPointer?, _ idLen: Int32, _ actionPtr: UnsafeRawPointer?, _ actionLen: Int32
+) -> Int32 {
+    let id = wasiUTF8String(idPtr, idLen)
+    guard let action = RemoteServiceAction(rawValue: wasiUTF8String(actionPtr, actionLen)) else { return 0 }
+    return MainActor.assumeIsolated {
+        guard let host = wasiAppState?.remoteHost else { return 0 }
+        host.selectedServiceID = id
+        host.perform(action, onService: id)
+        return host.pendingServiceID == id ? 1 : 0
+    }
+}
+
+/// Shows that the connection to the remote daemon ended by itself.
+@_expose(wasm, "wasi_gui_admin_connection_lost")
+@_cdecl("wasi_gui_admin_connection_lost")
+func wasi_gui_admin_connection_lost() {
+    MainActor.assumeIsolated {
+        wasiAppState?.remoteHost.connectionLost()
     }
 }
 
@@ -920,16 +968,13 @@ func wasi_gui_admin_open_folder_browser() {
     }
 }
 
-/// Displays a live daemon/transport error inside the Platinum `Connect to Remote Host` dialog.
+/// Shows why the remote host could not be reached.
 @_expose(wasm, "wasi_gui_admin_set_error")
 @_cdecl("wasi_gui_admin_set_error")
 func wasi_gui_admin_set_error(_ ptr: UnsafeRawPointer?, _ len: Int32) {
     let msg = wasiUTF8String(ptr, len)
     MainActor.assumeIsolated {
-        guard let state = wasiAppState else { return }
-        state.remoteHost.errorMessage = msg
-        state.remoteHost.showSwitcher = true
-        SetWindowFocus.now(AfterTalkWindowID.hostSwitcher)
+        wasiAppState?.remoteHost.connectionFailed(msg)
     }
 }
 
@@ -1031,6 +1076,8 @@ func wasi_gui_init(
                 appState.showRouterActivity = false
                 appState.showRetroProxyLog = false
                 appState.showTimeActivity = false
+                appState.showChatActivity = false
+                for window in appState.chatRoomService.windows { window.isOpen = false }
                 appState.showNetBootActivity = false
                 appState.showARAPActivity = false
                 appState.showMCPActivity = false
@@ -1412,6 +1459,45 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
     case AfterTalkWindowID.printers:
         appState.showPrinters = false
         return true
+    case AfterTalkWindowID.laserWriterUtility:
+        appState.showLaserWriterUtility = false
+        return true
+    case AfterTalkWindowID.networkMapInspector:
+        appState.closeNetworkMapInspector()
+        return true
+    case AfterTalkWindowID.networkMapPrintDrop:
+        appState.cancelPendingNetworkMapPrint()
+        return true
+    case AfterTalkWindowID.networkMapVolumePicker:
+        appState.networkMapState.pendingVolumePicker = nil
+        return true
+    case AfterTalkWindowID.networkMapDiskImageDrop:
+        appState.networkMapState.pendingDiskImageDrop = nil
+        return true
+    case AfterTalkWindowID.networkMapArchiveDrop:
+        appState.networkMapState.pendingArchiveDrop = nil
+        return true
+    case AfterTalkWindowID.cleartextPassword:
+        appState.login.answerCleartextPasswordPrompt(false)
+        return true
+    case AfterTalkWindowID.closeDuringTransfer:
+        appState.answerCloseDuringTransferPrompt(false)
+        return true
+    case AfterTalkWindowID.hostSwitcher:
+        appState.remoteHost.showSwitcher = false
+        return true
+    case AfterTalkWindowID.addRemoteHost:
+        appState.remoteHost.showAddHost = false
+        return true
+    case AfterTalkWindowID.remoteFolderBrowser:
+        appState.remoteHost.folderBrowser.isOpen = false
+        return true
+    case AfterTalkWindowID.addAdminKey:
+        appState.remoteManagementService.showAddAdminKeyModal = false
+        return true
+    case AfterTalkWindowID.trustCertificate:
+        appState.remoteHost.cancelTrustPrompt()
+        return true
     case AfterTalkWindowID.mountedVolumes:
         appState.showMountedVolumes = false
         return true
@@ -1444,6 +1530,9 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
         return true
     case AfterTalkWindowID.timeActivity:
         appState.showTimeActivity = false
+        return true
+    case AfterTalkWindowID.chatActivity:
+        appState.showChatActivity = false
         return true
     case AfterTalkWindowID.netBootActivity:
         appState.showNetBootActivity = false
@@ -1528,6 +1617,11 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
     } else if idSuffix.hasPrefix("###ana_screen_") {
         if let win = appState.anaService.remoteWindows.first(where: { $0.windowID == idSuffix }) {
             appState.anaService.disconnectRemoteWindow(win)
+            return true
+        }
+    } else if idSuffix.hasPrefix("###chat_room_") {
+        if let window = appState.chatRoomService.windows.first(where: { $0.windowID == idSuffix }) {
+            window.isOpen = false
             return true
         }
     } else if idSuffix.hasPrefix("###ana_chat_") {

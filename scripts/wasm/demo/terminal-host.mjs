@@ -10,7 +10,7 @@
 // - Strict keyboard event isolation so focused Terminal keystrokes never leak to ImGui or emulators
 
 import { FitAddon, Terminal, init } from './vendor/ghostty/ghostty.mjs';
-import { BusyBoxShell } from './busybox-shell.mjs';
+import { BusyBoxShell, shellQuote } from './busybox-shell.mjs';
 
 const MONO_FONT_STACK = '"Monaco", "Menlo", "SF Mono", "JetBrains Mono", "Consolas", "Liberation Mono", monospace';
 const TERMINAL_FONT_SIZE = 12;
@@ -277,6 +277,10 @@ export async function createGhosttyTerminalHost({
   return {
     term,
     shell,
+    /** Whether the shell has ended, so that this Terminal can't run anything more. */
+    get hasExited() {
+      return shell.hasExited;
+    },
     focus() {
       term.focus();
     },
@@ -290,8 +294,7 @@ export async function createGhosttyTerminalHost({
       return shell.runInteractiveCommand(line);
     },
     async openAtPath(absPath) {
-      const quoted = `"${String(absPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-      await shell.runInteractiveCommand(`cd ${quoted} && ls -la`);
+      await shell.runInteractiveCommand(`cd ${shellQuote(String(absPath))} && ls -la`);
       term.focus();
     },
     getScreenText,

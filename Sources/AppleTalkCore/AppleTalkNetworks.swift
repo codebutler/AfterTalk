@@ -1,0 +1,569 @@
+// AppleTalkNetworks.swift
+// AppleTalkCore
+//
+// Runs servers on every network that this computer is on, also on one that is plugged in later.
+//
+// - Inside AppleTalk, Second Edition (1990), Chapter 4: Datagram Delivery Protocol (nodes and sockets)
+// - Inside AppleTalk, Second Edition (1990), Chapter 7: Name Binding Protocol (names, p. 7-5)
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import Logging
+import Utilities
+
+private let logger = Logger(label: "com.codebutler.aftertalk.networks")
+
+/// The networks that this computer is on, for all servers of a program.
+///
+/// A server says how to start and stop itself on one network, with ``AppleTalkNetworkService``. This class
+/// does the rest: it opens one node on each network, which the servers share, starts every server on it,
+/// stops them when the network goes away, and tries again when something fails. A network that does not
+/// work never holds up another one.
+///
+/// Two interfaces can lead to one network, such as Wi-Fi and Ethernet. Macs would then list each server
+/// twice. So the later of the two does not answer name lookups as long as the earlier one is there.
+///
+/// The networks are open only while there is a server.
+public actor AppleTalkNetworks {
+    /// A network, as shown to people.
+    public struct Status: Sendable, Equatable {
+        public enum State: Sendable, Equatable {
+            case opening
+            case open(AppleTalkAddress)
+            /// Why it can't be used now. It is tried again.
+            case failed(String)
+        }
+
+        public let interface: String
+        public var state: State
+        /// The interface through which Macs on this network find the servers already.
+        public var sameNetworkAs: String?
+
+        public init(interface: String, state: State, sameNetworkAs: String? = nil) {
+            self.interface = interface
+            self.state = state
+            self.sameNetworkAs = sameNetworkAs
+        }
+    }
+
+    /// How a server joins a network. The result is given back to `stop`.
+    fileprivate struct Joining: Sendable {
+        let start: @Sendable (AppleTalkNetwork) async throws -> any Sendable
+        let stop: @Sendable (any Sendable) async -> Void
+        let changed: @Sendable (AppleTalkNetworkEvent<any Sendable>) async -> Void
+    }
+
+    /// One interface, from when it is found until it is gone. A task of its own opens the network and
+    /// starts and stops the servers on it, one step after the other.
+    ///
+    /// `Sendable` without a check, because only ``AppleTalkNetworks`` has it and touches it on its actor.
+    private final class Member: @unchecked Sendable {
+        let interface: String
+        /// The system's number of the interface. A new one means that it was taken away and came back.
+        let systemNumber: UInt32
+        let order: Int
+        let mark: NBPName
+        var isWanted = true
+        var state = Status.State.opening
+        var network: AppleTalkNetwork?
+        /// The interface whose servers the Macs here find too.
+        var hiddenBehind: Int?
+        /// Comparisons that did not find the earlier network any more.
+        var misses = 0
+        /// What runs here, with how to stop it.
+        var servers: [Int: (server: any Sendable, joining: Joining)] = [:]
+        var problems: [Int: (error: any Error, retryAt: Int)] = [:]
+        /// The step that is going on now, which a stop cancels.
+        var cancelStep: (service: Int?, cancel: () -> Void)?
+        var task: Task<Void, Never>?
+        /// How often the interfaces were looked for so far, as seen by this member.
+        var rounds = 0
+        let wakeUps: AsyncStream<Void>
+        let wakeUp: AsyncStream<Void>.Continuation
+
+        init(interface: String, systemNumber: UInt32, order: Int, mark: NBPName) {
+            self.interface = interface
+            self.systemNumber = systemNumber
+            self.order = order
+            self.mark = mark
+            (wakeUps, wakeUp) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        }
+
+        func nextWakeUp() async { _ = await wakeUps.first { _ in true } }
+
+        /// Whether `service` runs here or is about to.
+        func isBusy(with service: Int) -> Bool { servers[service] != nil || cancelStep?.service == service }
+
+        /// Whether nothing more is to be done now for `service`.
+        func isSettled(_ service: Int) -> Bool {
+            if servers[service] != nil || problems[service] != nil { return true }
+            if case .failed = state { return true }
+            return !isWanted
+        }
+    }
+
+    private let find: @Sendable () async -> [String]
+    private let make: @Sendable (_ interface: String) async throws -> AppleTalkNetwork
+    private let systemNumber: @Sendable (_ interface: String) -> UInt32
+    private let sleep: @Sendable (Duration) async throws -> Void
+    /// No other program has names of this type.
+    private let markType = "AfterTalk \(String(UInt64.random(in: .min ... .max), radix: 36))"
+
+    private var members: [Member] = []
+    /// Members that are gone but still stop their servers. An interface is opened again only after that.
+    private var leaving: [Member] = []
+    private var nextOrder = 0
+    private var services: [Int: Joining] = [:]
+    private var nextService = 0
+    private var watching: Task<Void, Never>?
+    private var comparing: Task<Void, Never>?
+    private var compareAgain = false
+    private var finds = (started: 0, applied: 0)
+    private var waiters: [(isDone: (isolated AppleTalkNetworks) -> Bool, continuation: CheckedContinuation<Void, Never>)] = []
+
+    /// How often to look for interfaces, and for servers that could not start.
+    static let watchInterval = Duration.seconds(5)
+    /// Rounds of ``watchInterval`` between two comparisons of the networks.
+    private static let compareEvery = 6
+
+    /// - Parameters:
+    ///   - find: The interfaces to use now, the preferred one first. Asked again every few seconds.
+    ///   - make: Makes the connection to an interface, without opening it.
+    public init(
+        find: @escaping @Sendable () async -> [String],
+        make: @escaping @Sendable (_ interface: String) async throws -> AppleTalkNetwork
+    ) {
+        self.init(find: find, make: make, systemNumber: Self.systemNumber, sleep: { try await Task.sleep(for: $0) })
+    }
+
+    /// Lets tests control the time.
+    init(
+        find: @escaping @Sendable () async -> [String],
+        make: @escaping @Sendable (_ interface: String) async throws -> AppleTalkNetwork,
+        systemNumber: @escaping @Sendable (_ interface: String) -> UInt32 = { _ in 0 },
+        sleep: @escaping @Sendable (Duration) async throws -> Void
+    ) {
+        self.find = find
+        self.make = make
+        self.systemNumber = systemNumber
+        self.sleep = sleep
+    }
+
+    @Sendable private static func systemNumber(of interface: String) -> UInt32 {
+        #if os(WASI)
+        0
+        #else
+        PlatformFactory.interfaceIndex(interface)
+        #endif
+    }
+
+    /// The networks, the one that was found first comes first. Empty while there is no server.
+    public var statuses: [Status] {
+        members.map { member in
+            var state = member.state
+            if case .open = state, let address = member.network?.address { state = .open(address) }
+            let first = members.first { $0.order == member.hiddenBehind }
+            return Status(interface: member.interface, state: state, sameNetworkAs: first?.interface)
+        }
+    }
+
+    // MARK: - Services
+
+    fileprivate func add(_ joining: Joining) async -> Int {
+        let id = nextService
+        nextService += 1
+        services[id] = joining
+        if watching == nil {
+            watching = Task { [weak self, sleep] in
+                var round = 0
+                while !Task.isCancelled {
+                    do { try await sleep(Self.watchInterval) } catch { return }
+                    round += 1
+                    await self?.refresh()
+                    if round % Self.compareEvery == 0 { await self?.startComparing() }
+                }
+            }
+        }
+        await refresh()
+        return id
+    }
+
+    /// Returns when every network of now has started the server, or could not.
+    fileprivate func waitUntilSettled(_ service: Int) async {
+        let waitedFor = members
+        await wait { networks in
+            networks.services[service] == nil || waitedFor.allSatisfy { $0.isSettled(service) }
+        }
+    }
+
+    fileprivate func remove(_ service: Int) async {
+        guard services.removeValue(forKey: service) != nil else { return }
+        let involved = members + leaving
+        for member in involved {
+            if let step = member.cancelStep, step.service == service { step.cancel() }
+            member.wakeUp.yield()
+        }
+        if services.isEmpty {
+            watching?.cancel()
+            watching = nil
+            members.forEach(close)
+            for member in involved { await member.task?.value }
+        }
+        await wait { _ in !involved.contains { $0.isBusy(with: service) } }
+        for member in involved { member.problems[service] = nil }
+        settled()
+    }
+
+    fileprivate func servers(of service: Int) -> [(interface: String, server: any Sendable)] {
+        members.compactMap { member in member.servers[service].map { (member.interface, $0.server) } }
+    }
+
+    fileprivate func problems(of service: Int) -> [(interface: String, error: any Error)] {
+        members.compactMap { member in member.problems[service].map { (member.interface, $0.error) } }
+    }
+
+    private func wait(until isDone: @escaping (isolated AppleTalkNetworks) -> Bool) async {
+        guard !isDone(self) else { return }
+        await withCheckedContinuation { waiters.append((isDone, $0)) }
+    }
+
+    /// Call after each change that something may wait for.
+    private func settled() {
+        waiters.removeAll { waiter in
+            guard waiter.isDone(self) else { return false }
+            waiter.continuation.resume()
+            return true
+        }
+    }
+
+    // MARK: - Finding interfaces
+
+    /// Looks for interfaces that came or went. This also happens by itself every few seconds. Call it
+    /// when the user has just changed which networks to use.
+    public func refresh() async {
+        guard !services.isEmpty else { return }
+        finds.started += 1
+        let number = finds.started
+        let found = await find()
+        // Of answers that overtake each other, the one asked for last counts.
+        guard number > finds.applied, !services.isEmpty else { return }
+        finds.applied = number
+
+        for member in members {
+            if !found.contains(member.interface) || systemNumber(member.interface) != member.systemNumber {
+                logger.info("\(member.interface) is gone")
+                close(member)
+            }
+        }
+        for interface in found where !members.contains(where: { $0.interface == interface }) {
+            let member = Member(
+                interface: interface, systemNumber: systemNumber(interface), order: nextOrder,
+                mark: NBPName(object: String(nextOrder), type: markType)
+            )
+            nextOrder += 1
+            members.append(member)
+            let previous = leaving.last { $0.interface == interface }?.task
+            member.task = Task {
+                await previous?.value
+                await self.run(member)
+            }
+        }
+        for member in members {
+            member.rounds += 1
+            member.wakeUp.yield()
+        }
+        settled()
+    }
+
+    /// Ends the member's task, which stops the servers and leaves the network.
+    private func close(_ member: Member) {
+        guard member.isWanted else { return }
+        member.isWanted = false
+        members.removeAll { $0 === member }
+        member.cancelStep?.cancel()
+        member.wakeUp.yield()
+        leaving.append(member)
+        startComparing()
+        settled()
+    }
+
+    // MARK: - One network
+
+    private func run(_ member: Member) async {
+        var failures = 0
+        while member.isWanted {
+            do {
+                let network = try await open(member)
+                failures = 0
+                await serve(on: network, member: member)
+                member.network = nil
+                member.state = .opening
+                await network.stop()
+                startComparing()
+            } catch {
+                guard member.isWanted else { break }
+                if failures == 0 { logger.warning("\(member.interface) can't be used: \(error)") }
+                failures += 1
+                member.state = .failed(Self.describe(error))
+                settled()
+                // Wait longer each time, up to a minute.
+                let retryAt = member.rounds + min(1 << min(failures - 1, 4), 12)
+                while member.isWanted, member.rounds < retryAt { await member.nextWakeUp() }
+            }
+        }
+        leaving.removeAll { $0 === member }
+        settled()
+    }
+
+    private static func describe(_ error: any Error) -> String {
+        #if os(WASI)
+        return "\(error)"
+        #else
+        return (error as? any LocalizedError)?.errorDescription ?? "\(error)"
+        #endif
+    }
+
+    private func open(_ member: Member) async throws -> AppleTalkNetwork {
+        let network = try await make(member.interface)
+        member.hiddenBehind = nil
+        member.misses = 0
+        let mark = member.mark
+        let start = Task { try await network.start(mark: mark) }
+        member.cancelStep = (nil, { start.cancel() })
+        defer { member.cancelStep = nil }
+        try await start.value
+        guard member.isWanted else {
+            await network.stop()
+            throw CancellationError()
+        }
+        // Servers start on it only now. Of networks that open at the same time, the second one to get here
+        // answers no lookups until it is known that the first is another network.
+        network.isHidden = members.contains { $0 !== member && $0.network != nil }
+        member.network = network
+        if let address = network.address { member.state = .open(address) }
+        logger.info("AppleTalk is on at \(member.interface)")
+        startComparing()
+        return network
+    }
+
+    /// Starts and stops servers until the network is gone, and has stopped them all when it returns.
+    private func serve(on network: AppleTalkNetwork, member: Member) async {
+        while member.isWanted, !network.isClosed {
+            if let ended = member.servers.keys.sorted().first(where: { services[$0] == nil }) {
+                await leave(ended, member: member)
+            } else if let next = services.keys.sorted().first(where: { isDue($0, on: member) }) {
+                await join(next, network: network, member: member)
+            } else {
+                await member.nextWakeUp()
+            }
+        }
+        for service in member.servers.keys.sorted().reversed() { await leave(service, member: member) }
+        member.problems = [:]
+    }
+
+    private func isDue(_ service: Int, on member: Member) -> Bool {
+        member.servers[service] == nil && (member.problems[service]?.retryAt ?? 0) <= member.rounds
+    }
+
+    private func join(_ service: Int, network: AppleTalkNetwork, member: Member) async {
+        guard let joining = services[service] else { return }
+        let start = Task { try await joining.start(network) }
+        member.cancelStep = (service, { start.cancel() })
+        switch await start.result {
+        case .success(let server):
+            member.servers[service] = (server, joining)
+            if member.problems.removeValue(forKey: service) != nil { startComparing() }
+            member.cancelStep = nil
+            settled()
+            await joining.changed(.started(interface: member.interface, server: server))
+        case .failure(let error):
+            member.cancelStep = nil
+            let isNew = member.problems[service] == nil
+            // A server that was stopped meanwhile has no problem.
+            if services[service] != nil, member.isWanted, !network.isClosed {
+                member.problems[service] = (error, member.rounds + 2)
+                if isNew {
+                    startComparing()
+                    await joining.changed(.failed(interface: member.interface, error: error))
+                }
+            }
+            settled()
+        }
+    }
+
+    private func leave(_ service: Int, member: Member) async {
+        guard let (server, joining) = member.servers[service] else { return }
+        await joining.stop(server)
+        member.servers[service] = nil
+        settled()
+        await joining.changed(.stopped(interface: member.interface))
+    }
+
+    // MARK: - Networks that lead to the same place
+
+    /// Compares the networks soon, once at a time.
+    private func startComparing() {
+        compareAgain = true
+        guard comparing == nil else { return }
+        comparing = Task {
+            while self.compareAgain {
+                self.compareAgain = false
+                await self.compare()
+            }
+            self.comparing = nil
+        }
+    }
+
+    /// Finds out which networks are the same, and lets only the first of them answer name lookups.
+    func compare() async {
+        // One on which a server can't start comes later, so that it does not hide where the server runs.
+        let open = members.filter { $0.network != nil }
+            .sorted { ($0.problems.count, $0.order) < ($1.problems.count, $1.order) }
+        var inReach: [Int: Set<String>] = [:]
+        if open.count > 1 {
+            await withTaskGroup(of: (Int, Set<String>).self) { group in
+                for member in open where member.hiddenBehind == nil {
+                    guard let network = member.network else { continue }
+                    let order = member.order
+                    group.addTask { (order, await network.networksInReach()) }
+                }
+                for await (order, found) in group { inReach[order] = found }
+            }
+        }
+        // Some may have gone meanwhile, and the next comparison sees the new ones.
+        let still = open.filter { member in members.contains { $0 === member } && member.network != nil }
+        for (index, member) in still.enumerated() {
+            let first = still[..<index].first { earlier in
+                earlier.hiddenBehind == nil && (
+                    inReach[earlier.order]?.contains(member.mark.object) == true
+                        || inReach[member.order]?.contains(earlier.mark.object) == true
+                )
+            }
+            if let first {
+                if member.hiddenBehind == nil {
+                    logger.info("\(member.interface) leads to the same network as \(first.interface)")
+                }
+                member.hiddenBehind = first.order
+                member.misses = 0
+            } else if let behind = member.hiddenBehind, still[..<index].contains(where: { $0.order == behind }),
+                      member.misses == 0 {
+                // One comparison can fail because packets were lost.
+                member.misses = 1
+            } else {
+                member.hiddenBehind = nil
+                member.misses = 0
+            }
+            member.network?.isHidden = member.hiddenBehind != nil
+        }
+        settled()
+    }
+}
+
+/// What happened to a server on one network.
+public enum AppleTalkNetworkEvent<Server: Sendable>: Sendable {
+    case started(interface: String, server: Server)
+    case stopped(interface: String)
+    /// It is tried again, without another event if that fails too.
+    case failed(interface: String, error: any Error)
+}
+
+/// A server that runs on all ``AppleTalkNetworks``.
+///
+/// `Server` is what runs on one network. It can be a server object for each network, or just the name of
+/// the interface, if one object serves all networks.
+public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendable {
+    private enum Phase {
+        case new, starting, running(Int), stopped
+    }
+
+    private let networks: AppleTalkNetworks
+    private let joining: AppleTalkNetworks.Joining
+    private let lock = PlatformLock()
+    private var phase = Phase.new
+
+    /// - Parameters:
+    ///   - start: Starts the server on a network. After an error there must be nothing left to stop.
+    ///   - stop: Stops what `start` returned. Also called when the network is gone already.
+    ///   - onEvent: Told about each change.
+    public init(
+        on networks: AppleTalkNetworks,
+        start: @escaping @Sendable (AppleTalkNetwork) async throws -> Server,
+        stop: @escaping @Sendable (Server) async -> Void,
+        onEvent: @escaping @Sendable (AppleTalkNetworkEvent<Server>) async -> Void = { _ in }
+    ) {
+        self.networks = networks
+        joining = AppleTalkNetworks.Joining(
+            start: { try await start($0) },
+            stop: { if let server = $0 as? Server { await stop(server) } },
+            changed: { event in
+                switch event {
+                case .started(let interface, let server):
+                    if let server = server as? Server { await onEvent(.started(interface: interface, server: server)) }
+                case .stopped(let interface): await onEvent(.stopped(interface: interface))
+                case .failed(let interface, let error): await onEvent(.failed(interface: interface, error: error))
+                }
+            }
+        )
+    }
+
+    /// Starts the server on all networks, and on those that come later. Returns when each network of now
+    /// has started it, or could not: see ``problems``.
+    ///
+    /// It is no error if there is no network yet.
+    /// - Throws: `CancellationError` if ``stop()`` was called.
+    public func start() async throws {
+        let isNew = lock.withLock {
+            guard case .new = phase else { return false }
+            phase = .starting
+            return true
+        }
+        guard isNew else { throw CancellationError() }
+        let id = await networks.add(joining)
+        let isWanted = lock.withLock {
+            guard case .starting = phase else { return false }
+            phase = .running(id)
+            return true
+        }
+        guard isWanted else {
+            await networks.remove(id)
+            throw CancellationError()
+        }
+        await networks.waitUntilSettled(id)
+        guard self.id != nil else { throw CancellationError() }
+    }
+
+    /// Stops the server on all networks. It can't be started again.
+    public func stop() async {
+        let id: Int? = lock.withLock {
+            defer { phase = .stopped }
+            if case .running(let id) = phase { return id }
+            return nil
+        }
+        if let id { await networks.remove(id) }
+    }
+
+    private var id: Int? {
+        if case .running(let id) = lock.withLock({ phase }) { id } else { nil }
+    }
+
+    /// The servers that run now, that of the first network first.
+    public var servers: [(interface: String, server: Server)] {
+        get async {
+            guard let id else { return [] }
+            return await networks.servers(of: id).compactMap { entry in
+                (entry.server as? Server).map { (entry.interface, $0) }
+            }
+        }
+    }
+
+    /// The open networks on which the server could not start.
+    public var problems: [(interface: String, error: any Error)] {
+        get async {
+            guard let id else { return [] }
+            return await networks.problems(of: id)
+        }
+    }
+}

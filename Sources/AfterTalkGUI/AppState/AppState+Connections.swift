@@ -440,6 +440,8 @@ extension AppState: LoginHost {
         printSharingService.stopAllPrintServices(persistStop: false)
         macIPGatewayService.stop(persistStop: false)
         timeServerService.stop(persistStop: false)
+        chatRoomService.stop(persistStop: false)
+        chatRoomService.leaveAllRooms()
         netBootService.stop(persistStop: false)
         arapService.stop(persistStop: false)
         retroProxyService.stopAll(persistStop: false)

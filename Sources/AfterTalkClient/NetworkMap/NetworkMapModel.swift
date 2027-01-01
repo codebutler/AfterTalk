@@ -190,6 +190,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
     case ppc
     case macIP
     case time
+    case chat
     case router
     case p2p
     case workstation
@@ -206,6 +207,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
         case .ppc: return "PPC"
         case .macIP: return "MacIP"
         case .time: return "Time"
+        case .chat: return "Chat"
         case .router: return "Router"
         case .p2p: return "P2P"
         case .workstation: return "Mac"
@@ -224,6 +226,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
         case .ppc: return "Program Linking (PPC)"
         case .macIP: return "MacIP IPv4 Gateway"
         case .time: return "TimeLord Time Server"
+        case .chat: return "Chat Room"
         case .router: return "AppleTalk Router"
         case .p2p: return "P2P Peering"
         case .workstation: return "Classic Mac Workstation"
@@ -242,10 +245,11 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
         case .ppc: return 5
         case .macIP: return 6
         case .time: return 7
-        case .router: return 8
-        case .p2p: return 9
-        case .workstation: return 10
-        case .other: return 11
+        case .chat: return 8
+        case .router: return 9
+        case .p2p: return 10
+        case .workstation: return 11
+        case .other: return 12
         }
     }
 }
@@ -338,6 +342,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
     public let afpServerID: String?
     public let afpTransportKind: String?
     public let printerID: String?
+    public let chatRoomID: String?
     public let remoteControlHostID: String?
     public let p2pPeerID: String?
     public let routerPortID: String?
@@ -384,6 +389,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         afpServerID: String? = nil,
         afpTransportKind: String? = nil,
         printerID: String? = nil,
+        chatRoomID: String? = nil,
         remoteControlHostID: String? = nil,
         p2pPeerID: String? = nil,
         routerPortID: String? = nil,
@@ -429,6 +435,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         self.afpServerID = afpServerID
         self.afpTransportKind = afpTransportKind
         self.printerID = printerID
+        self.chatRoomID = chatRoomID
         self.remoteControlHostID = remoteControlHostID
         self.p2pPeerID = p2pPeerID
         self.routerPortID = routerPortID
@@ -519,7 +526,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         let ordered = services.sorted { $0.sortRank < $1.sortRank }
         for svc in ordered {
             switch svc {
-            case .afp, .pap, .game, .ppc, .macIP, .time, .router, .p2p:
+            case .afp, .pap, .game, .ppc, .macIP, .time, .chat, .router, .p2p:
                 if !result.contains(svc) {
                     result.append(svc)
                 }

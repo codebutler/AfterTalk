@@ -270,6 +270,46 @@ function formatSubHelp(cmd, S) {
   }
 }
 
+/**
+ * Reads the data fork of a file in parts, because one answer holds at most 512 KB.
+ * With `encoding` 'auto' the server's choice for the first part holds for the whole file.
+ */
+async function readRemoteFile(invoke, sid, volume, path, encoding) {
+  const contents = [];
+  let offset = 0;
+  for (;;) {
+    const res = parseMCPResult(
+      await invoke('afp_read_file', {
+        session_id: sid,
+        volume,
+        path,
+        encoding,
+        offset,
+        length: 512 * 1024,
+      }),
+      'afp_read_file',
+    );
+    contents.push(String(res.content ?? ''));
+    encoding = res.encoding || encoding;
+    const count = Number(res.bytes_returned || 0);
+    const total = Number(res.total_bytes || 0);
+    offset += count;
+    if (offset >= total) return { encoding, contents };
+    if (count === 0) throw new Error(`Only ${offset} of ${total} bytes of '${path}' could be read.`);
+  }
+}
+
+function joinBase64(parts) {
+  const chunks = parts.map(base64ToBytes);
+  const out = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.byteLength;
+  }
+  return out;
+}
+
 async function withEphemeralAFPSession(callMCPTool, { server, volume, creds, readOnly }, fn) {
   const invoke = (tool, args) => callMCPTool(tool, args, { clientName: 'aft-cli' });
   const connectArgs = {
@@ -562,13 +602,10 @@ export async function runAftCommand(args, ctx) {
           callMCP,
           { server: host, volume, creds, readOnly: true },
           async (invoke, _connected, sid) => {
-            const res = parseMCPResult(
-              await invoke('afp_read_file', { session_id: sid, volume, path: remotePath, encoding: 'auto' }),
-              'afp_read_file',
-            );
-            const text = res.encoding === 'base64'
-              ? textDecoder.decode(base64ToBytes(res.content || ''))
-              : String(res.content ?? '');
+            const { encoding, contents } = await readRemoteFile(invoke, sid, volume, remotePath, 'auto');
+            const text = encoding === 'base64'
+              ? textDecoder.decode(joinBase64(contents))
+              : contents.join('');
             return {
               exitCode: 0,
               stdout: text.endsWith('\n') || text === '' ? text : `${text}\n`,
@@ -588,33 +625,8 @@ export async function runAftCommand(args, ctx) {
           callMCP,
           { server: host, volume, creds, readOnly: true },
           async (invoke, _connected, sid) => {
-            const chunks = [];
-            let offset = 0;
-            let total = null;
-            while (true) {
-              const res = parseMCPResult(
-                await invoke('afp_read_file', {
-                  session_id: sid,
-                  volume,
-                  path: remotePath,
-                  encoding: 'base64',
-                  offset,
-                  length: 512 * 1024,
-                }),
-                'afp_read_file',
-              );
-              const part = base64ToBytes(res.content || '');
-              chunks.push(part);
-              offset += part.byteLength;
-              if (typeof res.total_bytes === 'number') total = res.total_bytes;
-              if (part.byteLength === 0 || total === null || offset >= total) break;
-            }
-            const bytes = new Uint8Array(offset);
-            let pos = 0;
-            for (const c of chunks) {
-              bytes.set(c, pos);
-              pos += c.byteLength;
-            }
+            const { contents } = await readRemoteFile(invoke, sid, volume, remotePath, 'base64');
+            const bytes = joinBase64(contents);
             let targetPath = localArg
               ? normalizePath(localArg, ctx.cwd, ctx.yorefs.home)
               : joinPath(ctx.cwd, basename(remotePath));

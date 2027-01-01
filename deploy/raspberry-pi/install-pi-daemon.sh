@@ -105,7 +105,9 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now aftertalk-daemon.service
+systemctl enable aftertalk-daemon.service
+# Not `enable --now`: that leaves a daemon from an earlier run going with its old options.
+systemctl restart aftertalk-daemon.service
 
 echo ""
 echo "================================================================"
