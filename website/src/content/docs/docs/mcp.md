@@ -11,7 +11,7 @@ AfterTalk does this with the [Model Context Protocol (MCP)](https://modelcontext
 
 ## Connect through the desktop app
 
-1. Open **Settings → MCP**, choose whether to enable **Read-Only Mode**, and click **Start** if the server is off.
+1. Open **Settings → MCP**, choose whether to enable **Read-only mode**, and click **Start** if the server is off.
 2. Configure your assistant using one of the setups below — or click **Agent Instructions…** in **Settings → MCP** to copy pre-filled snippets with your exact `aft` executable path.
 3. Restart or reload your assistant. The first time it connects, select it in AfterTalk’s **Clients** list and click **Approve**.
 4. Click **Activity…** to audit every tool call, or select a client and click **Revoke** to withdraw access and end its open sessions.
