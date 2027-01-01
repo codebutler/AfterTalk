@@ -407,17 +407,36 @@ class Mac:
         run(["ip", "link", "set", tap, *(["master", self.network.bridge] if connected else ["nomaster"])])
         log(f"{self.id}: network cable {'connected' if connected else 'unplugged'}")
 
-    def log_traffic(self, seconds: float = 6) -> None:
-        """Say how many frames go each way. A Mac that waits for a lost answer still sends; a frozen one does not."""
+    def log_activity(self, seconds: float = 40) -> None:
+        """Say what the Mac still does, to tell one that waits for an answer from one that is frozen.
+
+        A Mac with a server tells it every 30 seconds that it is still there (Inside AppleTalk, chapter 11, "Session
+        Maintenance"), so a working one sends something in this time. The emulator's threads show where a frozen one
+        stands.
+        """
         folder = Path("/sys/class/net", self.dir.joinpath("tap").read_text().strip(), "statistics")
 
-        def count() -> Tuple[int, int]:  # What the Mac sends is what its tap receives
+        def frames() -> Tuple[int, int]:  # What the Mac sends is what its tap receives
             return int(folder.joinpath("rx_packets").read_text()), int(folder.joinpath("tx_packets").read_text())
 
-        before = count()
+        def threads() -> Dict[Path, Tuple[str, int]]:
+            """Each thread's state and the processor time it has used, in hundredths of a second."""
+            found = {}
+            for process in self._processes:
+                for task in Path("/proc", str(process.pid), "task").glob("*"):
+                    # The name before the last ")" may hold spaces (proc_pid_stat(5)).
+                    fields = task.joinpath("stat").read_text().rpartition(")")[2].split()
+                    found[task] = (fields[0], int(fields[11]) + int(fields[12]))
+            return found
+
+        before, threads_before = frames(), threads()
         time.sleep(seconds)
-        after = count()
+        after = frames()
         log(f"{self.id}: {after[0] - before[0]} frames from and {after[1] - before[1]} to this Mac in {seconds:.0f}s")
+        for task, (state, used) in threads().items():
+            name, waits_in = (task.joinpath(file).read_text().strip() for file in ("comm", "wchan"))
+            busy = used - threads_before.get(task, (state, 0))[1]
+            log(f"{self.id}: thread {name} {state}, {busy / seconds:.0f}% busy, waits in {waits_in}")
 
     # Input
 
