@@ -288,7 +288,8 @@ extension ChatServer {
             return RoomEvent(
                 number: line.id, time: macTime(line.date), kind: kind, isMine: isMine,
                 mentionsMe: !isMine && isMentioned(nickname, in: line.text), from: line.user,
-                nickname: line.nickname, text: line.text, styles: line.styles
+                nickname: room.isShared ? LobbyRoom.shortName(line.nickname, here: computerNickname) : line.nickname,
+                text: line.text, styles: line.styles
             )
         }
         if let client {
@@ -339,9 +340,18 @@ extension ChatServer {
         }
     }
 
-    /// The list of people as `session` gets it: each computer, and after it the people who are there.
+    /// The list of people as `session` gets it: each computer, and after it the people who are there. Who uses
+    /// AfterTalk at a computer has its name and no entry beside it.
     private func people(for session: UInt32?) -> [RoomPerson] {
-        computers(for: session).flatMap { computer in [RoomPerson(id: 0, name: computer.name)] + computer.people }
+        computers(for: session).flatMap { computer in
+            var heading = RoomPerson(id: 0, name: computer.name), people = computer.people
+            if let user = people.firstIndex(where: { LobbyPerson(name: $0.name, computer: $0.machine.isEmpty ? nil : $0.machine).isUser(of: computer.name) }) {
+                heading = people.remove(at: user)
+                // It keeps the nickname, which mentions need. That is the computer's name, cut to fit.
+                heading.level = 0
+            }
+            return [heading] + people
+        }
     }
 
     /// The computers that share the room, this one first, and the people at each, by nickname. Every Mac with

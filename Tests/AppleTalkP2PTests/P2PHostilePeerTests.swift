@@ -632,11 +632,13 @@ struct P2PLinkAndGuestTests {
 
     private func manager(
         _ identity: NodeIdentity, store: TrustStore = TrustStore(storageURL: nil), signaling: any SignalingTransport,
-        visibility: PeerVisibility = .unlisted
+        visibility: PeerVisibility = .unlisted, privacyPolicy: RequestPrivacyPolicy = .directoryAndCodes
     ) -> P2PManager {
         P2PManager(
             identity: identity, trustStore: store,
-            config: P2PNodeConfig(displayName: "T", zoneName: "Z", visibility: visibility, powDifficulty: 0),
+            config: P2PNodeConfig(
+                displayName: "T", zoneName: "Z", visibility: visibility, privacyPolicy: privacyPolicy, powDifficulty: 0
+            ),
             signaling: signaling, enableSTUN: false
         )
     }
@@ -670,6 +672,41 @@ struct P2PLinkAndGuestTests {
             $0.visibility = .discoverable
         }
         #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 2)
+        await node.stop()
+    }
+
+    @Test("Codes and invites only keeps the node out of the Directory, whose card shows the peer ID")
+    func codesAndInvitesOnlyIsUnlisted() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(
+            try NodeIdentity(), signaling: signaling, visibility: .discoverable, privacyPolicy: .codesAndInvitesOnly
+        )
+        await node.start()
+        await node.periodicMaintenance(publishPresence: true)
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).isEmpty)
+
+        await node.updateConfig { $0.privacyPolicy = .directoryAndCodes }
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 1)
+
+        await node.updateConfig(announce: true) { $0.privacyPolicy = .codesAndInvitesOnly }
+        await node.setVisibility(.publicOpen)
+        await node.periodicMaintenance(publishPresence: true)
+        #expect(signaling.contents(TrysteroTopics.directoryTopicHash).count == 1)
+        await node.stop()
+    }
+
+    @Test("Codes and invites only ends guest access in Public mode")
+    func codesAndInvitesOnlyEndsGuests() async throws {
+        let signaling = RecordingSignaling(await InMemorySignalingHub().makeClient())
+        let node = manager(try NodeIdentity(), signaling: signaling, visibility: .publicOpen)
+        await node.start()
+        await node.admitTestGuest(try NodeIdentity())
+        #expect(await node.publicGuests.count == 1)
+        #expect(node.peerOriginTable.acceptsGuests)
+
+        await node.updateConfig { $0.privacyPolicy = .codesAndInvitesOnly }
+        #expect(await node.publicGuests.isEmpty)
+        #expect(!node.peerOriginTable.acceptsGuests)
         await node.stop()
     }
 
@@ -865,7 +902,8 @@ struct P2PLinkAndGuestTests {
         let bobNode = manager(bob, signaling: await hub.makeClient())
         await bobNode.start()
         #expect(await poll { await bobNode.snapshot().incomingRequests.first?.peerID == alice.peerID })
-        #expect(aliceStore.outgoingRequests.first?.sentAt != nil)
+        // The request can reach Bob before Alice hears that the relay took it.
+        #expect(await poll { aliceStore.outgoingRequests.first?.sentAt != nil })
         // A bare ID is accepted only from the Directory.
         await #expect(throws: P2PIdentityError.self) { try await aliceNode.sendTrustRequest(peerReference: identity(133).peerID) }
         await aliceNode.stop()
@@ -946,14 +984,15 @@ struct P2PLinkAndGuestTests {
         let hub = InMemorySignalingHub()
         let host = try identity(109), friend = try identity(110)
         let node = manager(host, store: trust, signaling: await hub.makeClient())
+        trust.rememberKeys(friend.keys.publicKeys)
+        _ = trust.recordOutgoingRequest(peerID: friend.peerID, displayName: "F")
+        // Else the node sends it as it starts, which writes the file too, now or after `before` below.
+        trust.markRequestSent(peerID: friend.peerID)
+        #expect(trust.outgoingRequests.first?.sentAt != nil)
         await node.start()
         let sender = await hub.makeClient()
         await sender.start()
-        trust.rememberKeys(friend.keys.publicKeys)
-        _ = trust.recordOutgoingRequest(peerID: friend.peerID, displayName: "F")
 
-        await node.sendWaitingRequests()
-        #expect(trust.outgoingRequests.first?.sentAt != nil)
         let before = try Data(contentsOf: file), last = try identity(10).peerID
         for number in UInt8(1)...10 {
             for kind in [TrustInboxKind.trustAccepted, .trustRevoked] {

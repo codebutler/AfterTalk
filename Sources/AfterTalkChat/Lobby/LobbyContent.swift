@@ -22,6 +22,12 @@ public struct LobbyPerson: Sendable, Hashable, Codable {
         self.name = name
         self.computer = computer
     }
+
+    /// Whether this is who uses AfterTalk at the computer `node`, and has its name. So there is no need to
+    /// show the name twice.
+    public func isUser(of node: String) -> Bool {
+        computer == nil && name == ChatServerConfiguration.nickname(forComputer: node)
+    }
 }
 
 /// A node with people in the Lobby.

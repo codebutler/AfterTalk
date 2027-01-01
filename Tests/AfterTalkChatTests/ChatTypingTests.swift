@@ -189,9 +189,18 @@ struct ChatTypingTests {
         ("Ada", "Ada", 0), ("Ada", "@Den/Ada is here", 1), ("Ada", "@Attic/Ada", 0), ("Ada L.", "(@ada l.)", 1),
         ("Éva 🎉", "@éva 🎉 hi", 1), ("", "@ @", 0), ("Ada", "@", 0), ("Ada", "@@Ada", 1),
         ("Studio", "@Studio/Grace", 0), ("Ada", "@Ada/@Ben", 1), ("Den", "@Den/Den", 1), ("Den", "@Den/Ben", 0),
+        ("Den", "@Den/AfterTalk", 1), ("Ada", "@Den/AfterTalk", 0),
     ])
     func calledByName(nickname: String, text: String, count: Int) {
         #expect(ChatMention.ranges(of: nickname, at: "Den", in: text).count == count)
+    }
+
+    @Test("A computer with a long name is called as GlobalTalk Chat shows it")
+    func calledByShortenedName() {
+        let computer = "The computer in the big attic"
+        let shown = LobbyRoom.guest(LobbyPerson(name: computer), at: computer, Data()).nickname
+        #expect(!shown.hasPrefix(computer), "It is cut")
+        #expect(ChatMention.ranges(of: computer, at: computer, in: "Hello @\(shown)!").count == 1)
     }
 
     @Test("The room tells a Mac when its person is called")

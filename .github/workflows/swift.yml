@@ -305,7 +305,7 @@ jobs:
     if: github.event_name != 'pull_request' || needs.changes.outputs.swift_core == 'true'
     runs-on: ubuntu-24.04
     container: swift:6.4.4-noble
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -340,13 +340,14 @@ jobs:
           path: .build
           key: ${{ steps.spm-cache.outputs.cache-primary-key }}
 
+      # Most tests wait for answers and timeouts, so three targets at a time fit on four cores.
       - name: Run tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (Linux)" -- swift test --skip-build
+        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (Linux)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --skip-build
 
       - name: Run strict cooperative-pool network tests
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (Linux)" -- swift test --skip-build --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
+        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (Linux)" -- python3 .github/scripts/run-tests-by-target.py --only AfterTalkMCPTests AppleNetworkAssistantTests MacIPGatewayTests PAPProtocolTests AppleTalkP2PTests -- swift test --skip-build
 
   build-linux-gui-wayland:
     name: Linux GUI & Headless Wayland (Sway)

@@ -11,6 +11,7 @@
 // - RFC 1179: Line Printer Daemon Protocol (LPR/LPD, TCP port 515)
 
 import AppleTalkCore
+import Utilities
 #if !os(WASI)
 public import Foundation
 #else
@@ -103,17 +104,17 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
         idleStatus: String? = nil,
         busyStatus: String? = nil
     ) {
-        let trimmedName = Self.trimWhitespace(printerName)
+        let trimmedName = printerName.trimmingWhitespace()
         self.printerName = trimmedName.isEmpty ? Defaults.printerName : trimmedName
         self.alwaysAddsType = alwaysAddsType
         self.printerTypes = Self.deduplicated(printerTypes)
-        let trimmedZone = Self.trimWhitespace(zone)
+        let trimmedZone = zone.trimmingWhitespace()
         self.zone = trimmedZone.isEmpty ? Defaults.zone : trimmedZone
         self.maxConcurrentJobs = max(1, maxConcurrentJobs)
         self.greenBarPaper = greenBarPaper
         self.enableLPR = enableLPR || lprOnly
         self.lprOnly = lprOnly
-        let trimmedHost = Self.trimWhitespace(lprBindHost)
+        let trimmedHost = lprBindHost.trimmingWhitespace()
         self.lprBindHost = trimmedHost.isEmpty ? Defaults.lprBindHost : trimmedHost
         self.lprPort = lprPort
         self.printerProfile = printerProfile
@@ -128,7 +129,7 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
     public static func parsePrinterTypes(_ rawTokens: [String]) throws -> [ClassicPrinterType] {
         let expanded = rawTokens
             .flatMap { $0.split(separator: ",").map(String.init) }
-            .map { Self.trimWhitespace($0) }
+            .map { $0.trimmingWhitespace() }
             .filter { !$0.isEmpty }
 
         guard !expanded.isEmpty else {
@@ -235,14 +236,5 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
             seen.append(t)
         }
         return seen
-    }
-
-    private static func trimWhitespace(_ value: String) -> String {
-        let scalars = value.unicodeScalars
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-        return String(String.UnicodeScalarView(scalars))
     }
 }

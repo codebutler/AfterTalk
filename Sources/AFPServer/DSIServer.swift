@@ -51,15 +51,6 @@ public enum DSINetworkAddressHelper {
     public static func localIPv4Addresses() -> [String] {
         SLPNetworkInterfaceHelper.localIPv4Addresses()
     }
-
-    /// Parse a dotted-quad IPv4 string into its 4 raw octets.
-    public static func parseIPv4Octets(_ ip: String) -> [UInt8]? {
-        let parts = ip.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return nil }
-        let bytes = parts.compactMap { UInt8($0) }
-        return bytes.count == 4 ? bytes : nil
-    }
 }
 
 // MARK: - Optional Bonjour Advertiser (macOS)

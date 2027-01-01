@@ -1,7 +1,7 @@
 // MCPPromptRegistrar.swift
 // AfterTalkMCP
 //
-// Registers all 7 reusable Classic Macintosh workflow MCP Prompts.
+// Registers all 8 reusable Classic Macintosh workflow MCP Prompts.
 
 #if !os(WASI)
 import Foundation
@@ -102,6 +102,24 @@ public enum MCPPromptRegistrar {
                 5. If Program Linking is available, optionally launch the app (or restart after installing extensions/control panels) via `ppc_send_event`, and reveal the folder in AfterTalk via `gui_dispatch` if attached.
                 """)],
                 description: "End-to-end Classic Mac software installation"
+            )
+        }
+
+        await server.addPrompt(Prompt(
+            name: ClassicChatInstallGuide.promptName,
+            title: "Install AfterTalk Chat on a Classic Mac",
+            description: "Get AfterTalk Chat, AfterTalk's chat program for System 6 to Mac OS 9, copy it to a classic Mac with Network Assistant, File Sharing or a shared disk, open it and join a room.",
+            arguments: [
+                Prompt.Argument(name: "target", description: "Name or AppleTalk address of the Mac. Without it, the assistant looks for Macs on the network."),
+                Prompt.Argument(name: "program_path", description: "Local path to AfterTalkChat.bin or AfterTalkChat.dsk. Without it, the assistant downloads or builds the program."),
+                Prompt.Argument(name: "name", description: "Name to join a chat room with"),
+            ]
+        )) { args, _ in
+            GetPrompt.Result(
+                messages: [.user(.text(ClassicChatInstallGuide.prompt(
+                    target: args["target"], programPath: args["program_path"], name: args["name"]
+                )))],
+                description: "Installation of AfterTalk Chat on a classic Mac"
             )
         }
 

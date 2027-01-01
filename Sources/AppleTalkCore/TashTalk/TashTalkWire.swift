@@ -31,6 +31,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import Utilities
 
 // MARK: - Constants & URI Spec Parsing
 
@@ -119,7 +120,7 @@ public enum TashTalkConstants {
 
     /// Canonical interface string for a TashTalk serial device path.
     public static func interfaceString(device: String) -> String {
-        let trimmed = trimWhitespace(device)
+        let trimmed = device.trimmingWhitespace()
         if hasCaseInsensitivePrefix(trimmed, interfacePrefix) {
             return trimmed
         }
@@ -130,7 +131,7 @@ public enum TashTalkConstants {
     /// or a raw device path (`"/dev/cu.usbserial-..."`, `"/dev/ttyUSB0"`) into
     /// the underlying serial device path.
     public static func parseSpec(_ spec: String) -> String? {
-        let trimmed = trimWhitespace(spec)
+        let trimmed = spec.trimmingWhitespace()
         guard !trimmed.isEmpty else { return nil }
 
         if hasCaseInsensitivePrefix(trimmed, interfacePrefix) {
@@ -153,7 +154,7 @@ public enum TashTalkConstants {
     /// Returns `true` when `spec` asks for the only USB serial port
     /// (`"auto"`, `"tashtalk://auto"`, `"tashtalk:auto"`, or empty).
     public static func isAutoSpec(_ spec: String) -> Bool {
-        let trimmed = trimWhitespace(spec)
+        let trimmed = spec.trimmingWhitespace()
         if trimmed.isEmpty { return true }
         let parsed = parseSpec(trimmed) ?? trimmed
         return parsed.lowercased() == autoDeviceToken
@@ -161,7 +162,7 @@ public enum TashTalkConstants {
 
     /// Returns true if a string looks like a TashTalk URI or POSIX USB serial device path.
     public static func isTashTalkInterface(_ spec: String) -> Bool {
-        let trimmed = trimWhitespace(spec)
+        let trimmed = spec.trimmingWhitespace()
         if hasCaseInsensitivePrefix(trimmed, interfacePrefix) || hasCaseInsensitivePrefix(trimmed, "tashtalk:") {
             return true
         }
@@ -170,7 +171,7 @@ public enum TashTalkConstants {
 
     /// Returns true if a path matches common macOS/Linux USB serial device paths.
     public static func isSerialDevicePath(_ path: String) -> Bool {
-        let trimmed = trimWhitespace(path)
+        let trimmed = path.trimmingWhitespace()
         guard trimmed.hasPrefix("/dev/") else { return false }
         let name = String(trimmed.dropFirst("/dev/".count))
         return name.hasPrefix("cu.usbserial")
@@ -191,17 +192,6 @@ public enum TashTalkConstants {
             if !tail.isEmpty { return tail }
         }
         return path
-    }
-
-    public static func trimWhitespace(_ s: String) -> String {
-        var slice = s[...]
-        while let first = slice.first, first.isWhitespace {
-            slice = slice.dropFirst()
-        }
-        while let last = slice.last, last.isWhitespace {
-            slice = slice.dropLast()
-        }
-        return String(slice)
     }
 
     static func hasCaseInsensitivePrefix(_ s: String, _ prefix: String) -> Bool {

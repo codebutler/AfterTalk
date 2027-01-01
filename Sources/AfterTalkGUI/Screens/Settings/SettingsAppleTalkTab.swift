@@ -85,7 +85,7 @@ extension SettingsScreen {
             )
         )
         Caption(
-            "Other computers see this name for everything you share. A service that is on takes a new name the next time it starts.",
+            "Other computers see this name for everything you share and in chat rooms. So do strangers, if you use the Lobby or are listed in the directory of peers, so leave out your own name if they should not know it. A service that is on takes a new name the next time it starts.",
             wrapped: true
         )
         Spacing()

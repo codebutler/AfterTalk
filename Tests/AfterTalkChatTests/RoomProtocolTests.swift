@@ -248,6 +248,15 @@ struct RoomProtocolTests {
         let ada = Mac(room: room, node: 10)
         let info = try await room.roomAnswer(ada.ask(1)).data
         #expect(info.first == 1 && info.suffix(25) == RoomAnswer.text("Everyone can read this."))
+        let request = try #require(ATPHeader(data: RoomHeadcount.request(transactionID: 9)))
+        #expect(request.isRequest && !request.isExactlyOnce && request.userBytes == 0x0101_0000 && request.payload.isEmpty)
+        func answer(_ data: Data, result: UInt32 = 0x0001_0000) -> ATPHeader {
+            ATPHeader(control: 0x90, bitmapOrSeq: 0, transactionID: 9, userBytes: result, payload: data)
+        }
+        #expect(RoomHeadcount.people(in: answer(info)) == 0)
+        #expect(RoomHeadcount.people(in: answer(RoomAnswer.info(people: 300, name: "Lounge", note: "", isLobby: false))) == 300)
+        #expect(RoomHeadcount.people(in: answer(info, result: 0x0101_0000)) == nil, "The room refused")
+        #expect(RoomHeadcount.people(in: answer(Data([2, 0]))) == nil, "Too short")
         let joined = try await room.roomAnswer(ada.ask(2, long(7), RoomAnswer.string("Ada"), RoomAnswer.string("")))
         #expect(joined.data.dropFirst(16) == RoomAnswer.text("Everyone can read this."))
         let session = joined.data.readUInt32(at: 0), me = joined.data.readUInt32(at: 4)
@@ -261,11 +270,10 @@ struct RoomProtocolTests {
         let expected = [
             RoomPerson(id: 0, name: "Studio"),
             RoomPerson(id: me, level: 1, isMe: true, takesDirectMessages: true, name: "Ada", machine: "Macintosh"),
-            RoomPerson(id: 0, name: "Eric"),
+            // Who uses AfterTalk at a computer has its name, so one entry is enough.
+            RoomPerson(id: try #require(users["Eric/Eric"]), name: "Eric"),
             RoomPerson(id: try #require(users["Eric/Bob"]), level: 1, name: "Bob", machine: "Macintosh Plus"),
-            RoomPerson(id: try #require(users["Eric/Eric"]), level: 1, name: "Eric"),
-            RoomPerson(id: 0, name: "Zoe"),
-            RoomPerson(id: try #require(users["Zoe/Zoe"]), level: 1, name: "Zoe"),
+            RoomPerson(id: try #require(users["Zoe/Zoe"]), name: "Zoe"),
         ]
         #expect(list.dropFirst(8) == expected.map(\.encoded).reduce(Data(), +))
         let refused = try await ada.post("Hello?", 1, session, to: try #require(users["Eric/Bob"]))

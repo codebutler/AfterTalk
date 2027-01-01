@@ -67,7 +67,10 @@ export default defineConfig({
         {
           tag: 'script',
           attrs: {
-            src: 'https://cdn.telemetrydeck.com/websdk/telemetrydeck.min.js',
+            // Vendored TelemetryDeck WebSDK, served first-party (see public/vendor/). A third-party
+            // analytics script must not share this origin with the browser admin console, whose
+            // stored keys any same-origin script can read.
+            src: `${siteBase}vendor/telemetrydeck.min.js`,
             'data-app-id': '857FBB68-712A-45A8-8E16-832D1D81ADC8',
             defer: true,
           },

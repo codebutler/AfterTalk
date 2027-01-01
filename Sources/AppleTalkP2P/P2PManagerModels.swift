@@ -6,7 +6,7 @@
 
 import AFPServer
 public import AfterTalkChat
-import AppleTalkCore
+public import AppleTalkCore
 import AppleTalkRouter
 import Foundation
 
@@ -32,18 +32,16 @@ public struct P2PNodeConfig: Equatable, Sendable {
     /// Whether people in the Lobby who are no trusted peers may write to this computer alone.
     public var lobbyMessagesFromAnyone: Bool
 
-    /// Non-blocking local host name suitable for calling from any Swift cooperative context
-    /// without invoking deprecated `Host.current()` Mach/DNS lookups.
-    public static var defaultLocalHostName: String {
-        let raw = ProcessInfo.processInfo.hostName
-        if raw.lowercased().hasSuffix(".local") {
-            return String(raw.dropLast(6))
-        }
-        return raw
+    /// The visibility that strangers get. Under `.codesAndInvitesOnly` it is `.unlisted`: a Directory
+    /// card carries the peer ID, which is all that a peer code holds, so anyone who saw the card could
+    /// ask as if they had the code. Without a card nobody can visit as a Public Guest either
+    /// (`docs/P2P_PROTOCOL.md` §2.4).
+    public var effectiveVisibility: PeerVisibility {
+        privacyPolicy == .codesAndInvitesOnly ? .unlisted : visibility
     }
 
     public init(
-        displayName: String = P2PNodeConfig.defaultLocalHostName,
+        displayName: String = ComputerName.system,
         zoneName: String = "AfterTalk",
         note: String = "",
         visibility: PeerVisibility = .unlisted,

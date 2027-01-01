@@ -482,7 +482,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     }
 
     public func networks(inZone zone: String) -> [AURPRouteTuple] {
-        let normalized = AURPConstants.trimWhitespace(zone)
+        let normalized = zone.trimmingWhitespace()
         if normalized.isEmpty || normalized == "*" {
             return learnedRoutes()
         }

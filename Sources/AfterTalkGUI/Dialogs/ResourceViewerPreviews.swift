@@ -518,10 +518,9 @@ enum ResourceViewerPreviews {
         }
     }
 
-    @UIBuilder static func renderMBAR(_ mbar: MacMBARResource, menus: [MacMENUResource]) -> Void {
-        let byID = Dictionary(menus.map { ($0.menuID, $0) }, uniquingKeysWith: { a, _ in a })
+    @UIBuilder static func renderMBAR(_ mbar: MacMBARResource, menus: [Int16: MacMENUResource]) -> Void {
         let barTitles: [String] = mbar.menuIDs.map { mid in
-            byID[mid]?.title ?? "MENU #\(mid)"
+            menus[mid]?.title ?? "MENU #\(mid)"
         }
 
         // Authentic Classic Mac menu bar strip preview
@@ -555,7 +554,7 @@ enum ResourceViewerPreviews {
             TableHeadersRow()
             ForEachIndex(0..<mbar.menuIDs.count) { i in
                 let mid = mbar.menuIDs[i]
-                let resolved = byID[mid]
+                let resolved = menus[mid]
                 TableNextRow()
                 TableNextColumn(); Text("\(i + 1)")
                 TableNextColumn(); Text("\(mid)")

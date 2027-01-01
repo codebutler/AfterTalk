@@ -161,6 +161,8 @@ struct ServiceStart: Sendable {
     /// ``ManagedService/otherNames``.
     let name: String
     let config: [String: DaemonValue]
+    /// `host_name` in `daemon.json`, or the system's name for this computer.
+    let computerName: String
     let secrets: ServiceSecretSource
     let options: DaemonSupervisorOptions
     let defaults: NetworkDefaults
