@@ -77,7 +77,17 @@ public enum PAPPrinterResolver {
             let registered = try await AppleTalkZoneDiscovery.nbpLookup(
                 io: io, localAddress: localAddress, replySocket: replySocket, router: router,
                 object: "=", type: "=", zone: zone, timeout: .seconds(3), retryInterval: .seconds(1)
-            ).filter { AppleTalkAddress(network: $0.network, node: $0.node, socket: $0.socket) == addr }
+            ).filter { entity in
+                guard entity.node == addr.node, entity.socket == addr.socket else { return false }
+                if entity.network == addr.network { return true }
+                // A zero network addresses this cable. Accept its actual number or a
+                // non-routable startup number, never a remote node with the same ID
+                // (Inside AppleTalk, 2nd ed., pp. 4-7–4-9, and CableMembers.contains).
+                guard addr.network == 0 else { return false }
+                return entity.network == localAddress.network
+                    || router?.networkRange.contains(entity.network) == true
+                    || (0xFF00...0xFFFE).contains(entity.network)
+            }
             // A socket can have several names (*Inside AppleTalk, 2nd Ed.*, Ch. 7 p. 7-4). A printer's comes first.
             // Only the kinds that were asked for count, under any name that such a printer uses.
             guard let match = registered.first(where: { entity in
@@ -87,7 +97,8 @@ public enum PAPPrinterResolver {
             }) else {
                 throw PAPPrinterResolutionError.unknownType(address: name, zone: zone)
             }
-            return ResolvedPAPPrinter(name: match.object, nbpType: match.type, zone: match.zone, address: addr)
+            let resolved = AppleTalkAddress(network: match.network, node: match.node, socket: match.socket)
+            return ResolvedPAPPrinter(name: match.object, nbpType: match.type, zone: match.zone, address: resolved)
         }
 
         let parsed = NBPNameParser.parse(target, defaultType: nbpTypes.first ?? PAPConstants.nbpType)
