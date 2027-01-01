@@ -649,6 +649,16 @@ Graceful teardown notification sent before closing `"ctrl"` and the WebRTC `Peer
 }
 ```
 
+#### `lobby`
+
+One message of the exchange between two nodes that share the Lobby (§11.4), sent only to Trusted Peers. A node without the Lobby ignores it.
+
+```json
+{
+  "lobby": { "_0": { "received": { "_0": 12 } } }
+}
+```
+
 ### 5.2 Startup, Sync & Teardown Semantics
 
 1. **Startup (`P2PRouterPort.open`):**
@@ -1014,7 +1024,7 @@ The daemon ignores offers from unknown keys without the proof of an open invite.
 
 ## 11. The Lobby (Shared Chat Room)
 
-The Lobby is one chat room that all nodes share which are connected through any chain of Trusted Peers. Each node hosts it for its own network, keeps the newest lines and passes them on. No node is in charge, and the room goes on when one stops. Implementation: `Sources/AfterTalkChat/Lobby/`. Not connected to the links between peers yet.
+The Lobby is one chat room that all nodes share which are connected through any chain of Trusted Peers. Each node hosts it for its own network, keeps the newest lines and passes them on. No node is in charge, and the room goes on when one stops. Implementation: `Sources/AfterTalkChat/Lobby/` and `Sources/AppleTalkP2P/P2PManager+Lobby.swift`. Native nodes take part unless they have the Lobby turned off; the browser doesn't yet.
 
 **What is passed on are chat lines, never AppleTalk packets.** The isolation rules of §7.3 stay as they are: a friend of a friend can read and write in the Lobby, and can't reach anything else. Public Guests (§2.4) take no part.
 
@@ -1071,3 +1081,18 @@ Two nodes speak over an ordered, reliable channel. Messages are the JSON encodin
 - **Verification:** the hash of an author's keys must be its Lobby ID, and the signature must be valid. Anything else is dropped.
 
 Nobody can be removed from the Lobby as a whole. A node that doesn't want to show someone's lines still passes them on, so that the others don't miss any.
+
+A node says `hello` on a link as soon as it carries data. If a message can't be sent, it starts the exchange on that link again.
+
+### 11.5 Contents
+
+The body of a record is JSON:
+
+| Record | Body |
+| --- | --- |
+| line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna waves". |
+| presence | `{"node": "Anna's Mac", "people": [{"name": "Anna"}, {"name": "Ben", "computer": "Macintosh SE/30"}]}` |
+
+`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked.
+
+Before showing them, a node removes control and format characters and cuts names to 30 characters and texts to 500. It passes on bodies that it doesn't understand and doesn't show them.

@@ -173,6 +173,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             }
             if let relayOnly = params["relay_only"]?.boolValue { p2p.turnRelayOnly = relayOnly }
             if let autoBridge = requestedAutoBridge { p2p.autoLANBridgeEnabled = autoBridge }
+            if let lobby = params["lobby"]?.boolValue { p2p.lobbyEnabled = lobby }
             if let vis = requestedVisibility, let idx = PeerVisibility.allCases.firstIndex(of: vis) {
                 p2p.visibilityIndex = Int32(idx)
             }
@@ -195,6 +196,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             }
             if let relayOnly = params["relay_only"]?.boolValue { cfg.turnServer.relayOnly = relayOnly }
             if let autoBridge = requestedAutoBridge { cfg.autoLANBridge.enabled = autoBridge }
+            if let lobby = params["lobby"]?.boolValue { cfg.lobbyEnabled = lobby }
             if let bridgeIfaces = requestedAutoBridgeIfaces {
                 cfg.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(bridgeIfaces)
             }

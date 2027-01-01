@@ -11,13 +11,15 @@
 // - `P2PManager+Browser.swift`, `P2PBrowserLink.swift`
 
 import AFPServer
-public import AfterTalkChat
 import AppleTalkCore
 public import AppleTalkRouter
 import Foundation
 import Logging
 #if canImport(Network) && !os(WASI)
 import Network
+#endif
+#if !os(WASI)
+public import AfterTalkChat
 #endif
 
 let p2pLogger = Logger(label: "com.codebutler.aftertalk.p2p.manager")
