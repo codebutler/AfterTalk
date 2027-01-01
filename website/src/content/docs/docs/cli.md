@@ -490,7 +490,7 @@ aft mcp --standalone --profile core --read-only --default-interface eth0
 
 ## `aft update` — Check for updates
 
-Check GitHub Releases against your installed version and print channel-specific upgrade instructions (`macos-dmg`, `mac-app-store`, `debian-apt`, `arch-aur`, `linux-appimage`, `source-build`).
+Check GitHub Releases against your installed version and print channel-specific upgrade instructions (`macos-dmg`, `mac-app-store`, `debian-apt`, `arch-aur`, `linux-appimage`, `docker`, `source-build`).
 
 - **Flags:** `--json`, `--channel <id>`, `--manifest-url <url>`, `--current-version <semver>`.
 

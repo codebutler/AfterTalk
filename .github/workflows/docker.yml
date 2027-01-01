@@ -1,0 +1,44 @@
+name: Docker image
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/docker/**'
+      - 'scripts/package-linux.sh'
+      - 'scripts/test-docker-image.sh'
+      - '.github/workflows/docker.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Builds the image both ways of deploy/docker/Dockerfile but compiles aft only once. Nothing is published
+  # here; that is the docker-image job of release.yml.
+  build:
+    name: Build & test the Docker image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Build from source and test
+        run: |
+          docker build -f deploy/docker/Dockerfile -t aftertalk:source .
+          ./scripts/test-docker-image.sh aftertalk:source
+
+      - name: Build from a release tarball and test
+        run: |
+          mkdir -p dist/bin
+          id="$(docker create aftertalk:source)"
+          docker cp "${id}:/usr/local/bin/aft" dist/bin/aft
+          docker rm "$id" >/dev/null
+          ./scripts/package-linux.sh --version 0.0.1 --cli-only --skip-build --no-deb \
+            --bin-dir "$PWD/dist/bin" --out-dir dist/linux
+          docker build -f deploy/docker/Dockerfile -t aftertalk:release \
+            --build-arg AFT_FROM=release --build-arg VERSION=0.0.1 dist/linux
+          ./scripts/test-docker-image.sh aftertalk:release 0.0.1

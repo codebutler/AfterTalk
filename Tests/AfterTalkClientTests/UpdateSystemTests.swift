@@ -239,6 +239,17 @@ struct UpdateSystemTests {
         #expect(headless.channel == .debianAPT)
         #expect(headless.packageName == "aftertalk-cli")
 
+        // The published Docker image carries the file below /usr/local.
+        let dockerJSON = Data(#"{ "version": "1.2.0", "channel": "docker" }"#.utf8)
+        let dockerProbe = InstallChannelProbe(
+            environment: [:],
+            hostOS: .linux,
+            executablePath: "/usr/local/bin/aft",
+            readFile: { path in path == "/usr/local/share/aftertalk/build-info.json" ? dockerJSON : nil }
+        )
+        #expect(InstallChannelDetector.detect(dockerProbe).channel == .docker)
+        #expect(AfterTalkVersionResolver.resolve(probe: dockerProbe).displayString == "1.2.0")
+
         // 5. Fallback source build
         let srcProbe = InstallChannelProbe(
             environment: [:],
@@ -453,6 +464,16 @@ struct UpdateSystemTests {
         #expect(mas.commands.isEmpty)
         #expect(mas.downloadURL == nil)
         #expect(mas.releaseURL == nil)
+
+        let docker = UpgradeInstructions.make(
+            detection: .init(channel: .docker, reason: "baked"),
+            manifest: manifest,
+            architecture: .arm64
+        )
+        #expect(docker.primaryCommand == "docker compose pull && docker compose up -d")
+        #expect(docker.commands.last == "docker pull ghcr.io/codebutler/aftertalk")
+        #expect(docker.detail.contains("names a version")) // pulling alone never leaves a fixed tag
+        #expect(docker.downloadURL == nil)
 
         let source = UpgradeInstructions.make(
             detection: .init(channel: .sourceBuild, reason: "dev"),
