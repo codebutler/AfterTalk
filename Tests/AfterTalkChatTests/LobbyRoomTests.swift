@@ -139,11 +139,11 @@ struct LobbyRoomTests {
         let hello = try #require(await dana.room.snapshot?.lines.first { $0.text == "Hello" })
         try await dana.room.react("👍", to: hello.id)
         try await dana.room.post("Bye", about: hello.id)
-        #expect(await eventually { await bob.messages.last == "Dana's Mac/Dana: (to Bob: “Hello”) Bye" })
+        #expect(await eventually { await bob.messages.last == "Dana's Mac/AfterTalk: (to Bob: “Hello”) Bye" })
         let there = await eric.room.snapshot?.lines ?? []
         let original = there.first { $0.text == "Hello" }
         #expect(original != nil && there.last?.about?.line == original?.id)
-        #expect(ChatReaction.all(in: there)[original?.id ?? 0]?.map(\.nicknames) == [["Dana's Mac/Dana"]])
+        #expect(ChatReaction.all(in: there)[original?.id ?? 0]?.map(\.nicknames) == [["Dana's Mac/AfterTalk"]])
 
         await zoe.leave()
         #expect(await eventually { await bob.people == ["Bob", "Dana's Mac/AfterTalk"] })
