@@ -145,7 +145,12 @@ static void Say(const Part *parts) {
     if (line == NULL) return;
     for (; parts->style != 0xFF; parts++) {
         short length = 0;
-        if (parts->style == 0xFE) Put(line, '\r', kGeneva, 0, 0);
+        if (parts->style == 0xFE) {
+            Insert(line);
+            line->length = line->runs = 0;
+            Put(line, '\r', kGeneva, 0, 0);
+            LogNumber("said, free", FreeMem());
+        }
         else {
             while (parts->text[length]) length++;
             Decode(line, (const unsigned char *)parts->text, length, parts->style, parts->color);
@@ -280,6 +285,25 @@ static void MeasureMany(void) {
     DisposePtr((Ptr)line);
 }
 
+// Each family alone, so that the log shows the one that ends the program.
+static void TryFamilies(Boolean all) {
+    unsigned char text[20];
+    short i;
+    for (i = 0; i < 20; i++) text[i] = kFirst + i;
+    TextSize(9); TextFace(0); TextMode(srcOr);
+    for (i = 0; all && i < 7; i++) {
+        LogNumber("family", kEmoji + i);
+        TextFont(kEmoji + i);
+        MoveTo(210, 268); DrawText((Ptr)text, 0, 20);
+    }
+    for (i = 0; i < 7; i++) {
+        LogNumber("way", i);
+        TextFont(16200 + i);
+        MoveTo(250, 75 + i * 14); DrawText((Ptr)text, 0, 20);
+    }
+    TextFont(kGeneva);
+}
+
 // MARK: - A character that comes later
 
 // Draws a character, changes its pixels in memory as if it came over the network, and draws it again.
@@ -321,7 +345,7 @@ static const Part kPage[] = {
     {0, 6, "10:44  "}, {bold, 0, "Edsger: "}, {0, 0, "Look at this:"}, {0xFF, 0, 0},
 };
 
-static const Part kBig[] = {
+__attribute__((unused)) static const Part kBig[] = {
     {0xFE, 0, 0}, {0, 0, "And at 16 dots: \xF0\x9F\x98\x80\xF0\x9F\x98\x82\xF0\x9F\x98\x89\xF0\x9F\x98\x8D\xF0\x9F\x98\xAD \xF0\x9F\x8E\x89 \xF0\x9F\x94\xA5 \xF0\x9F\x9A\x80 \xF0\x9F\x8D\x95 \xF0\x9F\x8D\xBA \xF0\x9F\x90\xB6 \xF0\x9F\x92\xBE \xF0\x9F\x8C\x88 \xF0\x9F\x8E\x84 \xF0\x9F\x91\x8D \xF0\x9F\x92\xAF"}, {0xFF, 0, 0},
 };
 
@@ -368,7 +392,9 @@ int main(void) {
     HNoPurge(gTable);
     gEntries = GetHandleSize(gTable) / 5;
     SetRect(&inside, 5, 3, 487, 243);
+    TryFamilies(true);
     gText = TEStyleNew(&inside, &inside);
+    LogNumber("field, free", FreeMem());
     Say(kPage);
     for (line = 0; line < 1; line++) {
         ChatLine *empty = (ChatLine *)NewPtrClear(sizeof(ChatLine));
@@ -378,9 +404,6 @@ int main(void) {
         for (i = 0; i < kPictureLines; i++) { empty->length = empty->runs = 0; Put(empty, '\r', kGeneva, 0, 0); Insert(empty); }
         DisposePtr((Ptr)empty);
     }
-    gSize = 12;
-    Say(kBig);
-    gSize = 9;
     LogNumber("free with text", FreeMem());
     LogNumber("lines", (*gText)->nLines);
     Draw();
@@ -401,6 +424,7 @@ int main(void) {
         Pause(60);
         Measure();
         Draw();
+        TryFamilies(false);
         TryLateCharacter();
         LogNumber("free", FreeMem());
         // The test takes a picture when the log says so.
