@@ -542,6 +542,7 @@ struct DiskImageBrowserScreen: Screen {
                 return
             }
         }
+        guard dy != 0 else { return }
         let curIdx = rows.firstIndex(where: { session.selectedNodeIDs.contains($0.item.nodeID) }) ?? -1
         let nextIdx = dy > 0 ? min(rows.count - 1, curIdx + 1) : max(0, curIdx - 1)
         session.selectedNodeIDs = [rows[nextIdx].item.nodeID]

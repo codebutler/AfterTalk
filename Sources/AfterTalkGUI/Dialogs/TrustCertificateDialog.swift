@@ -71,7 +71,10 @@ struct TrustCertificateDialog: Screen {
                         .wrapped()
                     Spacing()
                     Caption(
-                        "This host uses a self-signed certificate. Compare its SHA-256 fingerprint with the host before trusting it.",
+                        (prompt.isSelfSigned
+                            ? "This host uses a self-signed certificate. "
+                            : "This computer does not trust the issuer of this host's certificate. ")
+                            + "Compare its SHA-256 fingerprint with the host before trusting it.",
                         wrapped: true
                     )
                 }

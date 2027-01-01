@@ -26,12 +26,12 @@ extension ANAAudioController {
         defer { if streamGeneration == generation { devices.stopCapture() } }
 
         _ = try await session.startAudioAnnounce(config: config)
-        // `FUN_000045dc` on the workstation needs a moment to open its `SndChannel` before the
-        // first `0x0033` datagram arrives.
-        try await Task.sleep(for: .milliseconds(40))
-        statusLine = "Announcing live microphone to \(machineName)..."
 
         try await endingAudio(of: session) {
+            // `FUN_000045dc` on the workstation needs a moment to open its `SndChannel` before the
+            // first `0x0033` datagram arrives.
+            try await Task.sleep(for: .milliseconds(40))
+            statusLine = "Announcing live microphone to \(machineName)..."
             try await sendCapturedAudio(microphone, session: session, config: config)
         }
         statusLine = devices.captureError ?? "Announce stopped (\(packetsSent) pkts)."

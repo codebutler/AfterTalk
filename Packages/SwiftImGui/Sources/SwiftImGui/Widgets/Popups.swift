@@ -102,7 +102,12 @@ public struct PopupModal: UIComponent {
         self.onDismiss = onDismiss
         if let size { self.nextSize = (size, sizeCondition.rawValue) }
         if let position { self.nextPos = (position, positionCondition.rawValue, pivot) }
-        if let minSize, let maxSize { self.nextSizeConstraints = (minSize, maxSize) }
+        if minSize != nil || maxSize != nil {
+            self.nextSizeConstraints = (
+                minSize ?? ImVec2(0, 0),
+                maxSize ?? ImVec2(.greatestFiniteMagnitude, .greatestFiniteMagnitude)
+            )
+        }
         self.nextContentSize = contentSize
         self.content = content
     }
@@ -132,6 +137,7 @@ public struct PopupModal: UIComponent {
 
         if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
             if NativeWindowManager.shared.isModalOpen(name: name) {
+                var isDismissed = false
                 let modalOpenBinding: Binding<Bool>? = {
                     if let open {
                         return Binding<Bool>(
@@ -146,9 +152,10 @@ public struct PopupModal: UIComponent {
                     }
                     guard dismissOnEscape else { return nil }
                     return Binding<Bool>(
-                        get: { true },
+                        get: { !isDismissed },
                         set: { newValue in
-                            if !newValue {
+                            if !newValue && !isDismissed {
+                                isDismissed = true
                                 onDismiss?()
                             }
                         }
