@@ -3,6 +3,7 @@
 
 import AfterTalkChat
 import Foundation
+import SwiftImGui
 import Utilities
 
 /// The lines of a chat room as text with styles: the time in gray, the names bold, and what people do or
@@ -13,11 +14,14 @@ struct ChatTranscript: Equatable {
     let text: DecodedMacStyledText
     /// The number of the line in each paragraph. `nil` where nothing was said.
     private(set) var lineOfParagraph: [UInt32?] = []
+    /// By the number of the paragraph that says who sent it.
+    private(set) var pictures: [Int: SelectableTextPicture] = [:]
 
     /// - Parameters:
     ///   - nickname: The one of the user.
     ///   - computer: The name of this computer in the Lobby.
-    init(_ lines: [ChatLine], note: String = "", nickname: String = "", computer: String? = nil, timeZone: TimeZone = .current) {
+    ///   - hasPicture: Whether the picture of a line is still there.
+    init(_ lines: [ChatLine], hasPicture: (UInt32) -> Bool = { _ in false }, note: String = "", nickname: String = "", computer: String? = nil, timeZone: TimeZone = .current) {
         var runs: [MacStyledTextRun] = []
         let calendar = { var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone; return calendar }()
         let reactions = ChatReaction.all(in: lines)
@@ -35,11 +39,19 @@ struct ChatTranscript: Equatable {
                 runs.append(Self.run("\(line.nickname) ", face: .italic))
                 quote(line)
                 runs += words(of: line, face: .italic)
+            case .picture(let size):
+                runs.append(Self.run("\(line.nickname): ", face: .bold))
+                quote(line)
+                if hasPicture(line.id) {
+                    pictures[lineOfParagraph.count] = SelectableTextPicture(id: line.id, size: Self.shownSize(size))
+                } else {
+                    runs.append(Self.run(line.text, color: Self.gray))
+                }
             case .presence:
                 runs.append(Self.run(line.summary, color: Self.gray))
             case .reaction: break
             }
-            let isSaid = line.event == .message || line.event == .action
+            let isSaid = if case .presence = line.event { false } else { true }
             lineOfParagraph.append(isSaid ? line.id : nil)
             guard let shown = reactions[line.id], !shown.isEmpty else { continue }
             runs.append(Self.run("\n            " + shown.map(Self.summary).joined(separator: "   "), color: Self.gray))
@@ -74,6 +86,12 @@ struct ChatTranscript: Equatable {
         }
         if !note.isEmpty { runs.append(Self.run((lines.isEmpty ? "" : "\n") + note, color: Self.gray)) }
         text = DecodedMacStyledText(runs: runs, styleRecords: runs.map(\.style), plainText: runs.map(\.text).joined())
+    }
+
+    /// Large pictures take half of their size, where a screen with twice as many dots shows all of them.
+    private static func shownSize(_ size: ChatPicture.Size) -> ImVec2 {
+        let scale = min(1, 320 / Float(size.width), 240 / Float(size.height))
+        return ImVec2(max(1, (Float(size.width) * scale).rounded()), max(1, (Float(size.height) * scale).rounded()))
     }
 
     /// Who chose an emoji, or how many if they are too many to name.

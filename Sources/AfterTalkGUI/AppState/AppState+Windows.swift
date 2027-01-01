@@ -25,9 +25,16 @@ extension AppState {
         return browserSessions.first { $0.isOpen && "###browser_\($0.id)" == windowKey }
     }
 
+    /// The chat window that a file was dropped on.
+    func chatWindow(forDropOnWindow windowKey: String?) -> ChatWindow? {
+        if let windowKey { return chatRoomService.windows.first { $0.isOpen && $0.windowID == windowKey } }
+        guard case .chatRoom(let window) = _focusedWindow, window.isOpen else { return nil }
+        return window
+    }
+
     /// Files and folders were dropped from the desktop: a place in the Network Map takes them, Settings with its
-    /// AppleShare page shares folders and disk images, and a browser window uploads them. Otherwise disk images
-    /// are opened.
+    /// AppleShare page shares folders and disk images, a chat window sends a picture, and a browser window uploads
+    /// them. Otherwise disk images are opened.
     ///
     /// - Parameter windowKey: The window under the pointer, which alone decides. Only when it is not known, the
     ///   window in front does.
@@ -36,6 +43,9 @@ extension AppState {
         var rest = urls
         if showSettings, selectedSettingsTab == SettingsPane.appleShare.rawValue, isSettingsDropTarget(windowKey) {
             rest.removeAll { fileSharingService.addDroppedURL($0) }
+        } else if let chat = chatWindow(forDropOnWindow: windowKey) {
+            if let url = urls.first { chatRoomService.offerPicture(url, in: chat) }
+            return
         } else if let session = uploadTarget(forDropOnWindow: windowKey) {
             session.uploadURLs(urls, autoDecodeArchives: autoDecodeArchivesOnUpload)
             return

@@ -26,6 +26,7 @@ enum {
     kMaxNames = 20,              // Emoji without a picture in one line. 500 names keep a 68000 busy for more than a minute
     kGuestWindows = 4,           // Direct windows that other people's messages have opened
     kKnownLines = 60,            // At the end of the transcript, which can be answered
+    kPictureLine = 0xCA,         // A space that is the whole line below a picture (MacRoman for U+00A0)
     kSpareMemory = 40 * 1024L,   // A new window must leave this much
 };
 
@@ -132,7 +133,10 @@ static void ScrollTo(Chat *chat, short line) {
     if (line > last) line = last;
     if (line < 0) line = 0;
     distance = (Position(chat) - line) * LineHeight();
-    if (distance != 0) TEScroll(0, distance, chat->transcript);
+    if (distance != 0) {
+        TEScroll(0, distance, chat->transcript);
+        DrawPictures(chat->transcript);
+    }
     SetControlMaximum(chat->bar, last);
     SetControlValue(chat->bar, line);
 }
@@ -240,7 +244,10 @@ static void Destroy(Chat *chat) {
     *link = chat->next;
     SetPort(chat->window);
     StopDrops(chat->window);
-    if (chat->transcript != NULL) TEDispose(chat->transcript);
+    if (chat->transcript != NULL) {
+        RemovePictures(chat->transcript);
+        TEDispose(chat->transcript);
+    }
     if (chat->input != NULL) TEDispose(chat->input);
     if (chat->people != NULL) LDispose(chat->people);
     DisposeWindow(chat->window);  // And its scroll bar
@@ -290,6 +297,12 @@ static Boolean IsFull(TEHandle field) {
     return (*field)->teLength > kTranscriptLimit || (*field)->nLines > kLineLimit || StyleRuns(field) > kRunLimit;
 }
 
+// Whether something else begins after this character. The empty lines below a picture belong to it.
+static Boolean IsNewLine(TEPtr field, short at) {
+    const unsigned char *text = (const unsigned char *)*field->hText;
+    return text[at] == '\r' && (at + 1 >= field->teLength || text[at + 1] != kPictureLine);
+}
+
 // Takes the oldest lines away, so that the next one has room.
 static void CutOldLines(Chat *chat) {
     Boolean hasManyRuns = StyleRuns(chat->transcript) > kRunLimit;
@@ -298,12 +311,13 @@ static void CutOldLines(Chat *chat) {
     if (text->nLines > kLineLimit) cut = text->lineStarts[text->nLines - kLineLimit * 3 / 4];
     if (text->teLength > kTranscriptLimit && cut < text->teLength - kTranscriptKept) cut = text->teLength - kTranscriptKept;
     if (cut == 0) return;
-    while (cut < text->teLength && (*(CharsHandle)text->hText)[cut] != '\r') cut++;
+    while (cut < text->teLength && !IsNewLine(text, cut)) cut++;
     if (cut < text->teLength) cut++;
     selected = text->selStart - cut;
     end = text->selEnd - cut;
     TESetSelect(0, cut, chat->transcript);
     TEDelete(chat->transcript);
+    MovePictures(chat->transcript, cut);
     TESetSelect(selected > 0 ? selected : 0, end > 0 ? end : 0, chat->transcript);
 }
 
@@ -334,6 +348,7 @@ static void EndLine(ChatLine *line) {
     EndGlyphs(&line->glyphs);
     TESetSelect(line->start, line->end, line->chat->transcript);
     ScrollTo(line->chat, line->follows ? 32767 : line->position);
+    DrawPictures(line->chat->transcript);
     SetPort(line->port);
 }
 
@@ -393,7 +408,11 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     short windows = 0;
     ChatLine line;
     Str255 words;
-    Boolean isTalk = event->kind == kEventMessage || event->kind == kEventAction;
+    Boolean isPicture = event->kind == kEventPicture;
+    Boolean isTalk = event->kind == kEventMessage || event->kind == kEventAction || isPicture;
+    Boolean isShown = isPicture && event->width > 0 && event->width <= kMaxPictureWidth && event->height > 0
+        && event->height <= kMaxPictureHeight;
+    short lines = 0, i;
     // What calls the person by name is easy to find.
     Look face = event->flags & kEventMentionsMe ? bold : normal;
 
@@ -410,7 +429,7 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     if (chat == NULL) chat = FindChat(connection, 0);
     if (chat == NULL) return;
     if (event->kind >= kEventCame && event->kind <= kEventLost && !gSettings.showsPresence) return;
-    if (event->kind < kEventMessage || event->kind > kEventReactionBack) return;  // From a later version of the protocol
+    if (event->kind < kEventMessage || event->kind > kEventPicture) return;  // From a later version of the protocol
     if (chat->person != person && !isTalk && (event->flags & kEventIsMine) != 0) return;
 
     BeginLine(chat, &line);
@@ -421,13 +440,15 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     }
     if (event->kind != kEventNote) AddTime(&line, event->time);
     switch (event->kind) {
-    case kEventMessage:
+    case kEventMessage: case kEventPicture:
         AddString(&line, event->name, bold);
         // There is no window for it: too many are open, or memory is short.
         if (person != chat->person) AddString(&line, "\p (only to you)", bold);
         AddString(&line, "\p: ", bold);
         AddQuote(&line, event);
-        AddWords(&line, event->text, event->length, event->styles, face);
+        if (!isPicture) AddWords(&line, event->text, event->length, event->styles, face);
+        else if (!isShown) AddText(&line.glyphs, event->text, event->length, kGrayLook);
+        else lines = PictureLines(chat->transcript, event->height);
         break;
     case kEventAction:
         AddString(&line, event->name, italic);
@@ -452,6 +473,18 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     case kEventNote:
         AddText(&line.glyphs, event->text, event->length, kGrayLook);
         break;
+    }
+    if (lines > 0) {
+        short start;
+        EndGlyphs(&line.glyphs);
+        start = (*chat->transcript)->teLength;
+        for (i = 0; i < lines; i++) AddText(&line.glyphs, "\p\r\302\240" + 1, 3, 0);
+        EndGlyphs(&line.glyphs);
+        // Each of its lines has two characters, and the first of all is the end of the line before. Without memory,
+        // some are not there.
+        if ((*chat->transcript)->teLength == start + 2 * lines) {
+            AddPicture(connection, chat->transcript, event->number, start + 1, event->width, event->height);
+        }
     }
     EndLine(&line);
     if (isTalk && (event->flags & kEventIsMine) == 0) {
@@ -596,6 +629,7 @@ void DrawChatWindow(WindowPtr window) {
     EraseRect(&window->portRect);
     DrawLines(chat);
     TEUpdate(&window->portRect, chat->transcript);
+    DrawPictures(chat->transcript);
     TEUpdate(&window->portRect, chat->input);
     UpdateControls(window, window->visRgn);
     if (chat->people != NULL) LUpdate(window->visRgn, chat->people);
@@ -616,6 +650,7 @@ static void FocusText(Chat *chat, Boolean writes) {
     chat->writes = writes;
     TEDeactivate(writes ? chat->transcript : chat->input);
     TEActivate(writes ? chat->input : chat->transcript);
+    DrawPictures(chat->transcript);
 }
 
 void ActivateChatWindow(WindowPtr window, Boolean active) {
@@ -628,6 +663,7 @@ void ActivateChatWindow(WindowPtr window, Boolean active) {
     } else {
         TEDeactivate(chat->transcript);
         TEDeactivate(chat->input);
+        DrawPictures(chat->transcript);
     }
     // A window in the background shows no scroll bars, as the List Manager does for the people.
     if (active) ShowControl(chat->bar);
@@ -668,7 +704,7 @@ static const KnownLine *LineAt(const Chat *chat, short offset) {
     TEPtr field = *chat->transcript;
     short after = 0, place;
     const KnownLine *line;
-    for (; offset < field->teLength; offset++) if ((*(CharsHandle)field->hText)[offset] == '\r') after++;
+    for (; offset < field->teLength; offset++) if (IsNewLine(field, offset)) after++;
     if (after >= kKnownLines) return NULL;
     place = chat->newestLine - after;
     line = &chat->lines[place < 0 ? place + kKnownLines : place];
@@ -705,6 +741,7 @@ void ForgetLines(Connection *connection) {
         for (i = 0; i < kKnownLines; i++) chat->lines[i].number = 0;
         SetAnswered(chat, NULL);
     }
+    ForgetPictures(connection);
 }
 
 void Answer(WindowPtr window) {
@@ -765,6 +802,9 @@ static Boolean CopySelection(TEHandle field) {
         return false;
     }
     ZeroScrap();
+    // The lines below a picture.
+    while (Munger(text, 0, (Ptr)"\r\302\240", 3, (Ptr)"", 0) >= 0) {}
+    while (Munger(roman, 0, (Ptr)"\r\312", 2, (Ptr)"", 0) >= 0) {}
     HLock(text);
     HLock(roman);
     error = PutScrap(GetHandleSize(roman), 'TEXT', *roman);
@@ -812,6 +852,11 @@ static void Mention(Chat *chat, ConstStringPtr name) {
     NoteTyping(chat);
 }
 
+void ChoosePicture(WindowPtr window) {
+    Chat *chat = ChatOf(window);
+    if (SendPictureFile(chat->connection, chat->person, chat->answered.number)) SetAnswered(chat, NULL);
+}
+
 static void Paste(Chat *chat) {
     Handle words = NewHandle(0);
     long offset;
@@ -819,6 +864,7 @@ static void Paste(Chat *chat) {
     if (words == NULL) return;
     isText = GetScrap(words, kTextFlavor, &offset) > 0;
     if (isText || GetScrap(words, 'TEXT', &offset) > 0) InsertInto(chat, words, isText);
+    else if (SendScrapPicture(chat->connection, chat->person, chat->answered.number)) SetAnswered(chat, NULL);
     DisposeHandle(words);
 }
 
@@ -880,7 +926,7 @@ static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
         if (chat->writes) Offer(menu, choices, kEditChoice + kCutItem, "\pCut", hasSelection);
         Offer(menu, choices, kEditChoice + kCopyItem, "\pCopy", hasSelection);
         if (chat->writes) {
-            scrap = GetScrap(NULL, 'TEXT', &offset) > 0;
+            scrap = GetScrap(NULL, 'TEXT', &offset) > 0 || GetScrap(NULL, 'PICT', &offset) > 0;
             Offer(menu, choices, kEditChoice + kPasteItem, "\pPaste", scrap);
             Offer(menu, choices, kEditChoice + kClearItem, "\pClear", hasSelection);
         }
@@ -939,6 +985,7 @@ void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
         if (chat->writes) FocusText(chat, false);
         else if (!extends && DragSelection(chat->transcript, event)) return;
         TEClick(where, extends, chat->transcript);
+        DrawPictures(chat->transcript);
         // A click that selected nothing
         if (!extends && (*chat->transcript)->selStart == (*chat->transcript)->selEnd) {
             Str255 link;
@@ -1111,7 +1158,10 @@ void EditChatWindow(WindowPtr window, short item) {
     if (item == kPasteItem && !chat->writes) FocusText(chat, true);
     field = chat->writes ? chat->input : chat->transcript;
     switch (item) {
-    case kSelectAllItem: TESetSelect(0, 32767, field); break;
+    case kSelectAllItem:
+        TESetSelect(0, 32767, field);
+        DrawPictures(chat->transcript);
+        break;
     case kCopyItem: CopySelection(field); break;
     case kCutItem:
         if (CopySelection(field) && chat->writes) TEDelete(field);

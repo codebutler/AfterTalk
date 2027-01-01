@@ -10,12 +10,6 @@ import TestSupport
 @testable import AfterTalkChat
 import Utilities
 
-private func long(_ value: UInt32) -> Data {
-    var data = Data()
-    data.appendUInt32BE(value)
-    return data
-}
-
 /// A Mac with AfterTalk Chat in a room.
 private final class Mac {
     let room: ChatServerFixture

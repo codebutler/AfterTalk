@@ -25,6 +25,7 @@
 //     32-bit direct `0RGB`.
 
 public import Foundation
+import Utilities
 
 // MARK: - RGBA Framebuffer Model & Scaling Helpers
 
@@ -211,7 +212,7 @@ public struct ANARGBAImage: Sendable, Equatable {
         var out = [UInt16](repeating: 0, count: count)
         for i in 0..<count {
             let p = i * 4
-            out[i] = ANAMacSystemPalette.packRGB555(r: rgba[p], g: rgba[p + 1], b: rgba[p + 2])
+            out[i] = MacSystemPalette.packRGB555(r: rgba[p], g: rgba[p + 1], b: rgba[p + 2])
         }
         return out
     }
@@ -219,61 +220,7 @@ public struct ANARGBAImage: Sendable, Equatable {
     /// Convert the entire RGBA8888 image into Classic Mac OS 8-bit `clut` ID 8 indexed pixels
     /// with optional Floyd-Steinberg error diffusion for photographic clarity on 256-color displays.
     public func toMacCLUT8(dither: Bool = false) -> [UInt8] {
-        let count = width * height
-        var out = [UInt8](repeating: 0, count: count)
-        if !dither {
-            for i in 0..<count {
-                let p = i * 4
-                out[i] = ANAMacSystemPalette.nearestIndex(r: rgba[p], g: rgba[p + 1], b: rgba[p + 2])
-            }
-            return out
-        }
-
-        // Two-row fixed-point (scaled ×16) Floyd-Steinberg error diffusion.
-        let palette = ANAMacSystemPalette.entries
-        var errR = [Int](repeating: 0, count: width + 2)
-        var errG = [Int](repeating: 0, count: width + 2)
-        var errB = [Int](repeating: 0, count: width + 2)
-        var nextErrR = [Int](repeating: 0, count: width + 2)
-        var nextErrG = [Int](repeating: 0, count: width + 2)
-        var nextErrB = [Int](repeating: 0, count: width + 2)
-
-        for y in 0..<height {
-            for i in 0..<nextErrR.count {
-                nextErrR[i] = 0
-                nextErrG[i] = 0
-                nextErrB[i] = 0
-            }
-            let rowBase = y * width
-            for x in 0..<width {
-                let p = (rowBase + x) * 4
-                let r = max(0, min(255, Int(rgba[p]) + (errR[x + 1] >> 4)))
-                let g = max(0, min(255, Int(rgba[p + 1]) + (errG[x + 1] >> 4)))
-                let b = max(0, min(255, Int(rgba[p + 2]) + (errB[x + 1] >> 4)))
-                let idx = ANAMacSystemPalette.nearestIndex(r: UInt8(r), g: UInt8(g), b: UInt8(b))
-                out[rowBase + x] = idx
-                let chosen = palette[Int(idx)]
-                let dr = r - Int(chosen.r)
-                let dg = g - Int(chosen.g)
-                let db = b - Int(chosen.b)
-                errR[x + 2] += dr * 7
-                errG[x + 2] += dg * 7
-                errB[x + 2] += db * 7
-                nextErrR[x] += dr * 3
-                nextErrG[x] += dg * 3
-                nextErrB[x] += db * 3
-                nextErrR[x + 1] += dr * 5
-                nextErrG[x + 1] += dg * 5
-                nextErrB[x + 1] += db * 5
-                nextErrR[x + 2] += dr
-                nextErrG[x + 2] += dg
-                nextErrB[x + 2] += db
-            }
-            swap(&errR, &nextErrR)
-            swap(&errG, &nextErrG)
-            swap(&errB, &nextErrB)
-        }
-        return out
+        MacSystemPalette.indices(rgba: rgba, width: width, height: height, dither: dither)
     }
 
     /// Convert the entire RGBA8888 image into Classic QuickDraw 32-bit direct pixel format (`0x00, R, G, B`).
@@ -437,7 +384,7 @@ public struct ANATileFrameEncoder: Sendable {
         frameSeq: UInt32,
         ctSeed: UInt32 = 1
     ) -> [ANAScreenPacket] {
-        let palette = ANAMacSystemPalette.entries
+        let palette = MacSystemPalette.entries
         var chunk0 = Data(capacity: 512)
         var chunk1 = Data(capacity: 256)
         for entry in palette { chunk0.append(entry.r) }

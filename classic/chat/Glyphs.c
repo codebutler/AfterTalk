@@ -19,6 +19,7 @@ enum {
     kEmojiFonts = 16100, kLetterFonts = 16120, kLastFont = 16139,
     // The font in a table entry: one for letters, or `kGenevaPage`, or else one for emoji.
     kLetterPage = 0x40, kNoPicture = 0x80, kGenevaPage = 0xFF,
+    kDitherCopy = 64,                // A mode of `CopyBits` that the free headers lack
     kStrip = 32,                     // Emoji in an `EmoC`
     kUnknown = 0xFFFD,
     kDrawHook = 1,                   // `intDrawHook`
@@ -34,7 +35,6 @@ typedef struct {
 static Handle gTable, gNames, gGroups;
 static unsigned short gPlaces[14][223];  // For each glyph of ours its place in `UTab`, from 1. Emoji, then letters
 static unsigned long gRoman[128];    // The characters from 0x80 on
-static PixMapHandle gStrip;
 
 // The system may take a resource away when memory is short. Then it is read again.
 static Ptr Load(Handle *kept, ResType type) {
@@ -644,37 +644,59 @@ void TypeGlyph(TEHandle field, unsigned char key, Look look) {
 
 Boolean DrawsInColor(void) { return gHasColor && (**(**GetMainDevice()).gdPMap).pixelSize >= 4; }
 
-// Copies an emoji's color picture. Returns false if there is none, as memory is short.
-static Boolean CopyEmoji(short index, short left, short top) {
-    Handle dots = GetResource('EmoC', 128 + index / kStrip);
-    Rect from, to;
+Boolean CopyDots(Handle dots, short rowBytes, short depth, const Rect *bounds, const Rect *from, const Rect *to,
+                 Boolean mixes) {
+    static PixMapHandle map;
     RGBColor old, black = {0, 0, 0};
-    if (dots == NULL || *dots == NULL) return false;
-    if (gStrip == NULL) {
-        gStrip = NewPixMap();
-        if (gStrip == NULL) return false;
-        (**gStrip).rowBytes = (short)0x8000 | kStrip * kEmojiDots;
-        SetRect(&(**gStrip).bounds, 0, 0, kStrip * kEmojiDots, kEmojiDots);
-        (**gStrip).pixelType = 0;
-        (**gStrip).pixelSize = (**gStrip).cmpSize = 8;
-        (**gStrip).cmpCount = 1;
-        DisposeHandle((Handle)(**gStrip).pmTable);
-        (**gStrip).pmTable = GetCTable(8);  // The system's colors, for which the pictures were made
+    BitMap bits;
+    long version;
+    short mode = srcCopy;
+    if (depth == 1) {
+        HLock(dots);
+        bits.baseAddr = *dots;
+        bits.rowBytes = rowBytes;
+        bits.bounds = *bounds;
+        CopyBits(&bits, &qd.thePort->portBits, from, to, srcCopy, NULL);
+        HUnlock(dots);
+        return true;
     }
-    SetRect(&from, 0, 0, kEmojiDots, kEmojiDots);
-    OffsetRect(&from, index % kStrip * kEmojiDots, 0);
-    SetRect(&to, left, top, left + kEmojiDots, top + kEmojiDots);
+    if (map == NULL) {
+        map = NewPixMap();
+        if (map == NULL) return false;
+        (**map).pixelType = 0;
+        (**map).pixelSize = (**map).cmpSize = 8;
+        (**map).cmpCount = 1;
+        DisposeHandle((Handle)(**map).pmTable);
+        (**map).pmTable = GetCTable(8);  // The system's colors, for which the pictures were made
+    }
+    if ((**map).pmTable == NULL) return false;
+    // With 16 colors, the others are mixed from dots, where QuickDraw can do that (Imaging With QuickDraw, p. 4-38).
+    if (mixes && (**(**GetMainDevice()).gdPMap).pixelSize < 8 && Ask('qd  ', &version) && (version & 0xFFFF) >= 0x0200) mode = kDitherCopy;
     HLock(dots);
-    HLock((Handle)gStrip);
-    (**gStrip).baseAddr = *dots;
+    HLock((Handle)map);
+    (**map).rowBytes = (short)0x8000 | rowBytes;
+    (**map).bounds = *bounds;
+    (**map).baseAddr = *dots;
     // `CopyBits` colors everything with the color of the port (Imaging With QuickDraw, p. 4-27).
     GetForeColor(&old);
     RGBForeColor(&black);
-    CopyBits((BitMap *)*gStrip, &qd.thePort->portBits, &from, &to, srcCopy, NULL);
+    CopyBits((BitMap *)*map, &qd.thePort->portBits, from, to, mode, NULL);
     RGBForeColor(&old);
-    HUnlock((Handle)gStrip);
+    HUnlock((Handle)map);
     HUnlock(dots);
     return true;
+}
+
+// Copies an emoji's color picture. Returns false if there is none, as memory is short.
+static Boolean CopyEmoji(short index, short left, short top) {
+    Handle dots = GetResource('EmoC', 128 + index / kStrip);
+    Rect strip, from, to;
+    if (dots == NULL || *dots == NULL) return false;
+    SetRect(&strip, 0, 0, kStrip * kEmojiDots, kEmojiDots);
+    SetRect(&from, 0, 0, kEmojiDots, kEmojiDots);
+    OffsetRect(&from, index % kStrip * kEmojiDots, 0);
+    SetRect(&to, left, top, left + kEmojiDots, top + kEmojiDots);
+    return CopyDots(dots, kStrip * kEmojiDots, 8, &strip, &from, &to, false);
 }
 
 // Some characters in the font of the port, from the pen on.

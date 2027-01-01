@@ -36,6 +36,15 @@ To get someone’s attention, type `@` and their name, such as `@Grace`, or righ
 
 To answer one message in particular, right-click it and choose **Reply**. Your message then starts with a short quote, so everyone can tell what it’s about. For a quick thumbs-up, pick an emoji from **React** in the same menu. It appears below the message with your name next to it. Choose the same emoji again to take it back.
 
+To send a picture, click the button with the document next to the text field, or drop a file on the window. You can also copy a picture in another program and paste it. AfterTalk shows it to you first, so you can check that it’s the right one before everyone sees it. Large photos are made smaller, and anything else in the file, such as where the photo was taken, is left out.
+
+![A picture in a chat room in AfterTalk](/AfterTalk/gui/light/chat-picture.png)
+![A picture in a chat room in AfterTalk](/AfterTalk/gui/dark/chat-picture.png)
+
+*A picture in the room*
+
+Pictures work in the rooms you host with AfterTalk, but not in the Lobby yet. On vintage Macs, they appear in AfterTalk Chat. People who use GlobalTalk Chat see only that there is a picture.
+
 While someone is typing, you see it below the messages. Anyone who hasn’t touched their mouse or keyboard for five minutes is marked “idle” in the list. Neither is saved, and people who use GlobalTalk Chat don’t take part in either.
 
 The **Chat Activity** window lists everyone in the room, along with their Mac and its system version.
@@ -68,6 +77,8 @@ You can write in bold, italics, underlined or in color with the **Style** menu o
 
 To reply or react, click a message and choose **Reply** or **React** from the **Chat** menu, or hold down Control while you click it. The title of the window shows who you’re replying to, and Esc cancels the reply.
 
+Pictures from others show up in the conversation, in black and white on a Mac without color. To send one, choose **Send Picture…** from the **Chat** menu and pick a PICT file, or copy a picture in another program and paste it. It goes out right away.
+
 When someone writes while you’re busy in another program, the AfterTalk Chat icon blinks in the menu bar. Newer Macs can do more:
 
 | Feature | What the Mac needs |
@@ -94,7 +105,7 @@ Open a room and chat in it:
 aft chat serve --name "Lounge" --join
 ```
 
-Type a message and press Return to send it. Typing `/me waves` shows up as “Studio waves” if your computer is called Studio. To use another name, add `--computer-name Attic`. Press Control-C to close the room.
+Type a message and press Return to send it. Typing `/me waves` shows up as “Studio waves” if your computer is called Studio. To use another name, add `--computer-name Attic`. To send a picture, type `/picture` and the path of the file, such as `/picture photo.png`. Press Control-C to close the room.
 
 Leave out `--join` to host the room without joining it. The room is open on all your Ethernet networks and LocalTalk over UDP; add `--interface en0` to limit it to one.
 

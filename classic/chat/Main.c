@@ -84,6 +84,7 @@ static void UpdateMenus(void) {
     for (item = kCutItem; item <= kSelectAllItem; item++) SetEnabled(edit, item, front != NULL);
     SetEnabled(chat, kDirectItem, CanOpenDirect(front));
     SetEnabled(chat, kEmojiItem, IsChatWindow(front));
+    SetEnabled(chat, kPictureItem, IsChatWindow(front));
     SetEnabled(chat, kReplyItem, CanAnswer(front));
     SetEnabled(chat, kReactItem, CanAnswer(front));
     for (item = kPlainItem; item <= kColorItem; item++) {
@@ -150,6 +151,7 @@ static void Choose(long choice) {
     case kChatMenu:
         if (item == kDirectItem) OpenDirectWindow(front);
         else if (item == kEmojiItem) ToggleChatPalette(front);
+        else if (item == kPictureItem) ChoosePicture(front);
         else if (item == kReplyItem) Answer(front);
         else if (item == kPresenceItem) gSettings.showsPresence = !gSettings.showsPresence;
         else if (item == kSoundItem) gSettings.playsSound = !gSettings.playsSound;

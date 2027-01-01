@@ -30,6 +30,9 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
     case notAnEmoji
     /// The line that a reply or a reaction is about is gone, or can't have one.
     case noLine
+    /// Not a picture, or not one that can be opened here.
+    case invalidPicture
+    case noPictures
 
     public var errorDescription: String? {
         switch self {
@@ -44,6 +47,8 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
             "The message is too long. A message has up to \(GlobalTalkChat.maxTextLength) characters."
         case .notAnEmoji: "A reaction is one emoji."
         case .noLine: "You can't react to this line. It may be gone from the room."
+        case .invalidPicture: "This is not a picture that AfterTalk can open."
+        case .noPictures: "Pictures can't be sent here."
         }
     }
 }
@@ -138,6 +143,8 @@ public struct ChatServerSnapshot: Sendable, Equatable {
     /// How many messages people wrote since the start.
     public let messageCount: Int
     public let lines: [ChatLine]
+    /// The pictures of the lines, by their numbers. The oldest ones are gone first.
+    public let pictures: [UInt32: ChatPicture]
     /// The nicknames of the others who are writing something to the room now.
     public let typing: [String]
 
@@ -164,6 +171,7 @@ public struct ChatServerSnapshot: Sendable, Equatable {
         sessionCount = room.sessions.count { $0.node != nil }
         self.messageCount = messageCount
         lines = room.lines
+        pictures = room.album.pictures.filter { number, _ in room.lines(after: number - 1).first?.id == number }
         self.typing = typing
     }
 }
@@ -570,6 +578,7 @@ public actor ChatServer {
         switch problem {
         case .text(let error): error
         case .line: .noLine
+        case .picture: .noPictures
         case .nickname, .session, .tooFast, .full: .notRunning
         }
     }
@@ -582,6 +591,24 @@ public actor ChatServer {
         guard startedAt != nil else { throw ChatServerError.notRunning }
         _ = try ChatRoom.message(ChatText.parse(text).text)
         try await visit(as: nickname) { try write(text, styles, about: about, in: $0) }
+    }
+
+    /// Sends a picture as the person at this computer, who comes in only for it if they are not in the room.
+    ///
+    /// - Parameter about: The number of the line that it answers, or 0.
+    public func visit(showing picture: ChatPicture, about: UInt32 = 0) async throws {
+        guard startedAt != nil else { throw ChatServerError.notRunning }
+        guard !room.isShared else { throw ChatServerError.noPictures }
+        func add(in session: UInt32) throws {
+            do throws(ChatRoom.Problem) {
+                try room.post(picture, about: about, in: session, now: now(), date: clock())
+            } catch {
+                throw Self.error(error)
+            }
+        }
+        guard let ownSession else { return try await visit(as: computerNickname, add) }
+        try add(in: ownSession)
+        await publish()
     }
 
     /// Comes in, does one thing and leaves, in one step, so that a window that enters the room meanwhile can't get in
@@ -718,7 +745,7 @@ public actor ChatServer {
             case .nickname: await reply(ChatReply.error(.nickname), to: request)
             // No answer: the client asks again after a few seconds, and by then it may.
             case .tooFast: abandon(request)
-            case .full, .session, .text, .line: await reply(ChatReply.error(.parameters), to: request)
+            case .full, .session, .text, .line, .picture: await reply(ChatReply.error(.parameters), to: request)
             }
         }
     }
@@ -742,13 +769,13 @@ public actor ChatServer {
     private func sendLines(to session: UInt32, after: UInt32, _ request: Question) async {
         func wireLine(_ line: ChatLine) -> ChatWireLine {
             let event: ChatWireLine.Event = switch line.event {
-            case .message: .message
+            case .message, .picture: .message
             case .action: .action
             case .presence(let presence): .presence(presence)
             case .reaction: .action
             }
             let text = switch line.event {
-            case .message, .action: line.fullText
+            case .message, .action, .picture: line.fullText
             case .presence: line.nickname
             case .reaction(let isOn): "\(isOn ? "reacts \(line.text) to" : "takes back \(line.text) from") \(line.about?.summary ?? "")"
             }
@@ -802,7 +829,7 @@ public actor ChatServer {
         for line in room.lines(after: reportedLine) where line.id > reportedLine {
             reportedLine = line.id
             switch line.event {
-            case .message, .action: messageCount += 1
+            case .message, .action, .picture: messageCount += 1
             case .reaction: break
             case .presence: break
             }

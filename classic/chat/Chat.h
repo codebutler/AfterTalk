@@ -11,6 +11,7 @@
 // - PeopleList.c    how the people in it are drawn
 // - Drag.c          text dragged in and out
 // - Glyphs.c        text in UTF-8, and the fonts for it
+// - Pictures.c      pictures in messages
 // - Palette.c       emoji to choose from
 // - Links.c         web addresses in messages
 // - Script.c        commands for AppleScript
@@ -41,7 +42,7 @@ enum {
     kAboutItem = 1,
     kRoomsItem = 1, kCloseItem = 3, kQuitItem = 5,
     kUndoItem = 1, kCutItem = 3, kCopyItem, kPasteItem, kClearItem, kSelectAllItem,
-    kDirectItem = 1, kEmojiItem, kReplyItem, kReactItem, kPresenceItem = 6, kSoundItem, kSpeakItem,
+    kDirectItem = 1, kEmojiItem, kPictureItem, kReplyItem, kReactItem, kPresenceItem = 7, kSoundItem, kSpeakItem,
     kPlainItem = 1, kBoldItem = 3, kItalicItem, kUnderlineItem, kColorItem = 7,
     kDefaultColorItem = 1, kFirstColorItem = 3,
     kAboutAlert = 128, kMessageAlert,
@@ -167,6 +168,10 @@ void DrawFitting(const unsigned char *text, short length, short right);
 short FittingWidth(const unsigned char *text, short length);
 // Whether the screen shows at least 16 colors.
 Boolean DrawsInColor(void);
+// Draws a picture of 8 bits, in the system's colors, or of 1 bit. `bounds` is what `dots` holds, and `from` a part of it.
+// On a screen with fewer colors, others are mixed from several dots with `mixes`.
+Boolean CopyDots(Handle dots, short rowBytes, short depth, const Rect *bounds, const Rect *from, const Rect *to,
+                 Boolean mixes);
 
 // The emoji in the order of the palette: the groups follow each other, and the last is followed by the end.
 short FirstEmoji(short group);
@@ -222,6 +227,7 @@ enum { kPersonIsMe = 1, kPersonTakesDirect = 2, kPersonIsIdle = 4 };
 
 enum {
     kEventMessage = 1, kEventAction, kEventCame, kEventLeft, kEventLost, kEventNote, kEventReaction, kEventReactionBack,
+    kEventPicture,
     kEventIsMine = 1, kEventMentionsMe = 2,
 };
 
@@ -235,6 +241,7 @@ typedef struct {
     const unsigned char *styles; // Or NULL. All of them are there
     unsigned long about;         // The event that a reply or a reaction is about, or 0 if it is not in the room any more
     Str63 quote;                 // Who wrote that and how it begins. Empty for all other events
+    short width, height;         // Of a picture on this screen, or 0
 } ChatEvent;
 
 typedef struct Connection Connection;
@@ -243,11 +250,14 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address);
 // Leaves the room. The connection goes away by itself once the drivers are done with its memory.
 void LeaveRoom(Connection *connection);
 // A reaction is an emoji, and the same one again takes it back.
-typedef enum { kPostMessage, kPostAction, kPostReaction } PostKind;
+typedef enum { kPostMessage, kPostAction, kPostReaction, kPostPicture } PostKind;
 // Sends to one person, or to the room if `to` is 0, with `styles` or NULL. `about` is the event that it answers or reacts
 // to, or 0. Returns false if too much waits to be sent already.
 Boolean SendText(Connection *connection, long to, unsigned long about, PostKind kind, const unsigned char *text,
                  short length, const unsigned char *styles);
+// Sends a picture of 1 or 8 bits, whose rows are whole words, and disposes of `dots` afterwards. Returns false if another
+// one is still on its way.
+Boolean SendDots(Connection *connection, long to, unsigned long about, Handle dots, short width, short height, short depth);
 // The person is writing to somebody, or to the room if `to` is 0, or has stopped. To be called at each change.
 void SayTyping(Connection *connection, long to, Boolean isTyping);
 // Whether somebody is writing something now that will be seen here, only here if `isDirect`.
@@ -284,6 +294,31 @@ void AcceptDrops(WindowPtr window);
 void StopDrops(WindowPtr window);
 // Drags the selected text if the mouse went down on it and moves. Otherwise the click is still to be handled.
 Boolean DragSelection(TEHandle text, const EventRecord *event);
+
+// MARK: - Pictures.c
+
+enum { kMaxPictureWidth = 200, kMaxPictureHeight = 150 };  // In a conversation (docs/CLASSIC_CHAT_PROTOCOL.md)
+
+// How many lines of text a picture takes.
+short PictureLines(TEHandle field, short height);
+// The picture of an event, over lines that begin at `start` of `field`.
+void AddPicture(Connection *connection, TEHandle field, unsigned long number, short start, short width, short height);
+// The first `cut` characters of a transcript are gone.
+void MovePictures(TEHandle field, short cut);
+void RemovePictures(TEHandle field);
+// The room started again and counts from 1. What is there already stays.
+void ForgetPictures(Connection *connection);
+// To be called after everything that draws in a transcript: TextEdit knows nothing of them.
+void DrawPictures(TEHandle field);
+// What the connection should ask for: a picture that can be seen, from `offset` on.
+Boolean WantedPicture(Connection *connection, unsigned long *number, short *depth, long *offset);
+void TakePicture(Connection *connection, unsigned long number, short depth, long offset, long total,
+                 const unsigned char *dots, long length);
+void LosePicture(Connection *connection, unsigned long number);
+// Sends the picture on the clipboard. Returns false if there is none.
+Boolean SendScrapPicture(Connection *connection, long to, unsigned long about);
+// Asks for a file and sends the picture in it. Returns false if the person chose none or it is none.
+Boolean SendPictureFile(Connection *connection, long to, unsigned long about);
 
 // MARK: - PeopleList.c
 
@@ -342,6 +377,7 @@ Look ChatWindowLook(WindowPtr window);
 void StyleChatWindow(WindowPtr window, Look remove, Look add);
 Boolean CanOpenDirect(WindowPtr window);
 void OpenDirectWindow(WindowPtr window);
+void ChoosePicture(WindowPtr window);
 // About the message where the person clicked in the transcript, or else the newest one.
 Boolean CanAnswer(WindowPtr window);
 void Answer(WindowPtr window);

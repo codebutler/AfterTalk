@@ -19,6 +19,8 @@ struct ChatRoomScreen: Screen {
         (emoji: "👍", name: "Thumbs Up"), (emoji: "👎", name: "Thumbs Down"), (emoji: "😂", name: "Laughing"), (emoji: "🎉", name: "Party"),
         (emoji: "😮", name: "Surprised"), (emoji: "😢", name: "Sad"), (emoji: "👀", name: "Looking"), (emoji: "🙏", name: "Thanks"),
     ]
+    private static let pictureButtonSize = ImVec2(28, 22)
+    private static let pictureDialog = "Send Picture"
 
     private var service: ChatRoomService { appState.chatRoomService }
 
@@ -54,6 +56,7 @@ struct ChatRoomScreen: Screen {
                 messageRow(width: avail.x)
             }
 
+            pictureModal
             LinkQuestion(id: window.windowID, computer: window.linkTarget, trigger: window.$asksLink) { [self] in
                 service.askToLink($0, from: window)
             }
@@ -94,6 +97,7 @@ struct ChatRoomScreen: Screen {
                 state: window.transcriptState
             )
             .hangsBelowSecondRun()
+            .pictures(window.transcript.pictures) { [self] in window.texture(of: $0) }
             .menu { [self] in
                 let quote = window.quote(atParagraph: window.transcriptState.menuParagraph)
                 MenuItem("Reply", enabled: quote != nil) { [self] in
@@ -176,7 +180,8 @@ struct ChatRoomScreen: Screen {
     }
 
     @UIBuilder private func field(width: Float) -> Void {
-        SetNextItemWidth(width - Self.buttonWidth - EmojiButton.size.x - StyleButtons.width - 28)
+        let pictureWidth = window.isOwn ? Self.pictureButtonSize.x + 8 : 0
+        SetNextItemWidth(width - Self.buttonWidth - EmojiButton.size.x - StyleButtons.width - 28 - pictureWidth)
         if window.focusesField, window.phase == .joined {
             SetKeyboardFocusHere()
             let _ = { window.focusesField = false }()
@@ -202,11 +207,51 @@ struct ChatRoomScreen: Screen {
         StyleButtons(id: "##chat_style", input: window.styleInput, isEnabled: window.canStyle) { [self] in window.focusesField = true }
         SameLine(spacing: 8)
         EmojiButton(id: "##chat_emoji", input: window.emojiInput) { [self] in window.focusesField = true }
+        if window.isOwn {
+            SameLine(spacing: 8)
+            PlatinumBevelButton(
+                "##chat_picture", icon: SystemIconTextures.shared.document16, iconSize: 16, enabled: window.canSendPictures,
+                size: Self.pictureButtonSize, tooltip: "Send Picture...",
+                action: { [self] in service.choosePicture(for: window) }
+            )
+        }
+        // Text goes in the field by itself.
+        KeyboardShortcut(ImGuiKey(ImGuiKey_V.rawValue), modifiers: .command, allowInTextInput: true) { [self] in
+            guard PlatformBridge.readClipboardText() == nil, let picture = PlatformBridge.readClipboardImagePNG() else { return }
+            service.offerPicture(in: window) { picture }
+        }
     }
 
     private func send() {
         service.send(from: window)
         // Return or a click takes the focus away, but the next message goes in the same field.
         window.focusesField = true
+    }
+
+    @UIBuilder private var pictureModal: Void {
+        OpenPopupTrigger(Self.pictureDialog, trigger: window.$asksPicture)
+        PopupModal(Self.pictureDialog, size: ImVec2(364, 0), sizeCondition: .always,
+                   onDismiss: { [self] in window.closeDraftPicture() }) { [self] in
+            if let picture = window.draftPicture, let texture = window.draftTexture {
+                let scale = min(1, UI.contentRegionAvail.x / Float(picture.size.width), 255 / Float(picture.size.height))
+                let size = ImVec2(max(1, Float(picture.size.width) * scale), max(1, Float(picture.size.height) * scale))
+                SetCursorPosX(UI.cursorPos.x + max(0, (UI.contentRegionAvail.x - size.x) / 2))
+                Image(textureID: texture, size: size)
+                Spacing()
+            }
+            TextWrapped("Everyone in \"\(EmojiPictures.readable(window.title))\" will see this picture.")
+            DialogButtonBar(trailing: [
+                DialogButton("Cancel", minWidth: 82) { [self] in
+                    CloseCurrentPopup.now()
+                    window.closeDraftPicture()
+                },
+                DialogButton("Send", minWidth: 82, enabled: window.canSendPictures, isDefault: true) { [self] in
+                    CloseCurrentPopup.now()
+                    service.sendPicture(from: window)
+                    window.closeDraftPicture()
+                    window.focusesField = true
+                },
+            ])
+        }
     }
 }

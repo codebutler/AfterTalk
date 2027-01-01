@@ -21,7 +21,7 @@ enum RoomProtocol {
 
     /// The first byte of an answer's user bytes.
     enum Result: UInt8, Error {
-        case done, version, session, nickname, tooFast, full, text, person, request, line
+        case done, version, session, nickname, tooFast, full, text, person, request, line, picture
 
         init(_ problem: ChatRoom.Problem) {
             self = switch problem {
@@ -31,6 +31,7 @@ enum RoomProtocol {
             case .line: .line
             case .tooFast: .tooFast
             case .full: .full
+            case .picture: .picture
             }
         }
 
@@ -45,13 +46,17 @@ enum RoomRequest: Equatable {
     case join(nonce: UInt32, nickname: String, machine: String)
     /// `typing` is the ``RoomTyping/mark`` that the Mac got last.
     case poll(session: UInt32, run: UInt32, after: UInt32, people: UInt32, wait: UInt8, isIdle: Bool, typing: UInt32)
-    case post(session: UInt32, number: UInt32, to: UInt32, about: UInt32, kind: PostKind, text: String, styles: ChatStyles)
+    case post(session: UInt32, number: UInt32, to: UInt32, about: UInt32, kind: PostKind, text: String, styles: ChatStyles, picture: UInt32)
     case people(session: UInt32, from: Int)
     case leave(session: UInt32)
     case typing(session: UInt32, to: UInt32, isTyping: Bool)
+    /// The dots of a picture from `offset` on.
+    case getPicture(session: UInt32, event: UInt32, depth: ChatPicture.Depth, offset: Int)
+    /// A piece of a picture that the Mac is about to post, under a number of its own choice.
+    case putPicture(session: UInt32, number: UInt32, size: ChatPicture.Size, depth: ChatPicture.Depth, offset: Int, data: Data)
 
-    /// Bits 0 and 1 of the flags. A reaction is an emoji for the line in `about`, or takes it back.
-    enum PostKind: UInt8 { case message, action, reaction }
+    /// A reaction is an emoji for the line in `about`, or takes it back. A picture has no text. It was sent before.
+    enum PostKind: UInt8 { case message, action, reaction, picture }
 
     /// Whether the user bytes are those of this protocol: operation (1), version (1), zero (2).
     /// GlobalTalk Chat has a constant there that starts with 0x47.
@@ -73,9 +78,10 @@ enum RoomRequest: Equatable {
             let (session, number, to) = (try reader.long(), try reader.long(), try reader.long())
             let about = try reader.long()
             guard let kind = PostKind(rawValue: try reader.byte() & 3) else { throw .request }
-            let text = try reader.text()
+            let text = try reader.text(), styles = try reader.styles(of: text)
             self = .post(
-                session: session, number: number, to: to, about: about, kind: kind, text: text, styles: try reader.styles(of: text)
+                session: session, number: number, to: to, about: about, kind: kind, text: text, styles: styles,
+                picture: kind == .picture ? try reader.long() : 0
             )
         case 5:
             let session = try reader.long()
@@ -83,12 +89,20 @@ enum RoomRequest: Equatable {
             self = .people(session: session, from: Int(try reader.short()))
         case 6: self = .leave(session: try reader.long())
         case 7: self = .typing(session: try reader.long(), to: try reader.long(), isTyping: try reader.byte() & 1 != 0)
+        case 8:
+            let (session, event) = (try reader.long(), try reader.long())
+            self = .getPicture(session: session, event: event, depth: try reader.depth(), offset: Int(try reader.long()))
+        case 9:
+            let (session, number) = (try reader.long(), try reader.long())
+            let size = ChatPicture.Size(width: Int(try reader.short()), height: Int(try reader.short()))
+            let depth = try reader.depth(), offset = Int(try reader.long())
+            self = .putPicture(session: session, number: number, size: size, depth: depth, offset: offset, data: reader.rest)
         default: throw .request
         }
     }
 
     private struct Reader {
-        private var rest: Data
+        private(set) var rest: Data
 
         init(_ data: Data) { rest = data }
 
@@ -103,6 +117,10 @@ enum RoomRequest: Equatable {
         mutating func byte() throws(RoomProtocol.Result) -> UInt8 { UInt8(try number(1)) }
         mutating func short() throws(RoomProtocol.Result) -> UInt16 { UInt16(try number(2)) }
         mutating func long() throws(RoomProtocol.Result) -> UInt32 { try number(4) }
+        mutating func depth() throws(RoomProtocol.Result) -> ChatPicture.Depth {
+            guard let depth = ChatPicture.Depth(rawValue: try byte()) else { throw .request }
+            return depth
+        }
         private mutating func characters(_ bytes: Int) throws(RoomProtocol.Result) -> String {
             guard let text = String(bytes: try take(bytes), encoding: .utf8) else { throw .request }
             return text
@@ -128,8 +146,9 @@ enum RoomRequest: Equatable {
 /// Something that happened in a room, as sent: number (4), time (4), kind (1), flags (1), from (4), to (4),
 /// nickname (length byte first), text (length word first), styles (``RoomAnswer/styled(_:_:)``), what it is about: the
 /// other event's number (4, or 0) and, for a reply or a reaction, who wrote that and how it begins (length byte first).
+/// A picture then has its width (2) and height (2) on the Mac's screen.
 struct RoomEvent: Equatable {
-    enum Kind: UInt8 { case message = 1, action, came, left, lost, note, reaction, reactionBack }
+    enum Kind: UInt8 { case message = 1, action, came, left, lost, note, reaction, reactionBack, picture }
 
     var number: UInt32
     /// Seconds since 1904 by local time, like a Mac's own clock.
@@ -145,6 +164,7 @@ struct RoomEvent: Equatable {
     var text: String
     var styles = ChatStyles.plain
     var about: ChatQuote?
+    var picture: ChatPicture.Size?
 
     var encoded: Data {
         var data = Data()
@@ -158,6 +178,11 @@ struct RoomEvent: Equatable {
         data.append(RoomAnswer.styled(text, styles))
         data.appendUInt32BE(about?.line ?? 0)
         data.append(RoomAnswer.string(about.map { "\($0.nickname): \($0.text)" } ?? ""))
+        if kind == .picture {
+            let size = picture.map(ChatPicture.macSize)
+            data.appendUInt16BE(UInt16(size?.width ?? 0))
+            data.appendUInt16BE(UInt16(size?.height ?? 0))
+        }
         return data
     }
 }
@@ -310,6 +335,13 @@ enum RoomAnswer {
         data.appendUInt16BE(UInt16(clamping: people.count))
         data.appendUInt16BE(UInt16(count))
         return data + body
+    }
+
+    /// The dots from `offset` on, after how many bytes there are in all (4).
+    static func picture(_ dots: ChatPicture.MacDots, from offset: Int, limit: Int) -> Data {
+        var data = Data()
+        data.appendUInt32BE(UInt32(dots.bytes.count))
+        return data + dots.bytes.dropFirst(offset).prefix(limit - 4)
     }
 
     private static func fill(_ entries: some Sequence<Data>, limit: Int, most: Int) -> (data: Data, count: Int) {

@@ -431,7 +431,7 @@ aft time query --sntp 127.0.0.1 --port 123
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft chat serve` | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `--join` (to write in it), `--computer-name <name>`, `--zone <*>`, `-i/--interface <iface>` or `--transport <ethertalk\|ltoudp\|aurp>` (one network only), `--socket <205>` |
+| `aft chat serve` | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `--join` (to write in it; `/picture photo.png` sends a picture), `--computer-name <name>`, `--zone <*>`, `-i/--interface <iface>` or `--transport <ethertalk\|ltoudp\|aurp>` (one network only), `--socket <205>` |
 | `aft chat rooms` | List the chat rooms on the network | `--zone <*>`, `-i/--interface <iface>`, `--transport` |
 | `aft chat join <room>` | Take part in a room, one message per line | `--computer-name <name>`, `--zone <*>`, `-i/--interface <iface>`, `--transport` |
 | `aft chat send <room> <message>` | Send one message and leave | the same as `join` |

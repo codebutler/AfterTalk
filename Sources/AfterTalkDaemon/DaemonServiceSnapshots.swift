@@ -463,6 +463,7 @@ public enum DaemonServiceSnapshots {
         case .action: "action"
         case .reaction(true): "reaction"
         case .reaction(false): "reaction_taken_back"
+        case .picture: "picture"
         case .presence(.online): "joined"
         case .presence: "left"
         }

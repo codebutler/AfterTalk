@@ -1260,7 +1260,7 @@ public actor ANAMockClientAgent {
 
         if !session.useTileProtocol {
             // Classic 8-bit CLUT + legacy rect mode (`0x03 sub=5` + `sub=2`).
-            let clutBytes = Data(ANAMacSystemPalette.entries.flatMap { [$0.r, $0.g, $0.b] })
+            let clutBytes = Data(MacSystemPalette.entries.flatMap { [$0.r, $0.g, $0.b] })
             let c0 = ANAScreenPacket.clutUpdate(
                 sessionID: session.screenSessionID, frameSeq: session.nextTileSeq,
                 chunkIndex: 0, lastChunkIndex: 1, depth: 8, isColor: true, ctSeed: 1,
@@ -1285,7 +1285,7 @@ public actor ANAMockClientAgent {
                     let base = row * w * 4
                     for col in 0..<w {
                         let p = base + col * 4
-                        strip.append(ANAMacSystemPalette.nearestIndex(r: rgba[p], g: rgba[p + 1], b: rgba[p + 2]))
+                        strip.append(MacSystemPalette.nearestIndex(r: rgba[p], g: rgba[p + 1], b: rgba[p + 2]))
                     }
                 }
                 let rectPkt = ANAScreenPacket.legacyRect(
