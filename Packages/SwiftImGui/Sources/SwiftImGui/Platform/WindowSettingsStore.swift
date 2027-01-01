@@ -18,9 +18,16 @@ final class WindowSettingsStore {
 
     init(path: String) {
         self.path = path
-        let parsed = Self.parse((try? String(contentsOfFile: path, encoding: .utf8)) ?? "")
-        order = parsed.map(\.heading)
-        sections = Dictionary(parsed.map { ($0.heading, $0.text) }, uniquingKeysWith: { _, last in last })
+        (order, sections) = ([], [:])
+        readFile()
+    }
+
+    /// Takes over what the file has now, also from another running copy of the app.
+    private func readFile() {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        for (heading, text) in Self.parse(text) where sections.updateValue(text, forKey: heading) == nil {
+            order.append(heading)
+        }
     }
 
     /// Gives a new context, which has shown nothing yet, the settings of all windows.
@@ -52,6 +59,8 @@ final class WindowSettingsStore {
         let now = currentSections(of: context)
         let before = written[context] ?? [:]
         written[context] = now
+        guard now.contains(where: { before[$0.key] != $0.value }) else { return }
+        readFile()
         var hasChanged = false
         for (heading, text) in now where before[heading] != text && sections[heading] != text {
             if sections.updateValue(text, forKey: heading) == nil { order.append(heading) }

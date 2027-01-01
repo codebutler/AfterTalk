@@ -53,4 +53,21 @@ struct WindowSettingsStoreTests {
         #expect(reopened.sections["[Window][Files]"]?.contains("Pos=70,20") == true)
         #expect(reopened.sections["[Window][Map]"]?.contains("Pos=50,20") == true)
     }
+
+    @Test("Two running copies of the app keep each other's settings")
+    func twoCopies() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("windows-\(UUID().uuidString).ini")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let stores = [WindowSettingsStore(path: file.path), WindowSettingsStore(path: file.path)]
+        let contexts = [try makeContext(), try makeContext()]
+        defer { for context in contexts { ImGui.DestroyContext(context) } }
+        for (store, context) in zip(stores, contexts) { store.load(into: context) }
+        move("Map", to: 50, in: contexts[0])
+        stores[0].saveAndForget(contexts[0])
+        move("Files", to: 70, in: contexts[1])
+        stores[1].saveAndForget(contexts[1])
+
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.contains("Pos=50,20") && text.contains("Pos=70,20"))
+    }
 }

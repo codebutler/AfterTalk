@@ -240,6 +240,12 @@ final class ANAAudioController {
         }
     }
 
+    /// Closes the window. The microphone must not go on without it.
+    func close() {
+        stop()
+        isOpen = false
+    }
+
     /// Stop any active audio stream and release host audio devices.
     func stop() {
         streamGeneration &+= 1

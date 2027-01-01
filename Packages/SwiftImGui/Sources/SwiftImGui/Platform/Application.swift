@@ -163,7 +163,7 @@ public final class Application {
         ImGui_ImplMetal_Bridge_SetDevice(Unmanaged.passUnretained(device).toOpaque())
         if !isHeadless {
             ImGui_ImplOSX_Bridge_SetFileDragHoverCallback { active, x, y, cFilenames, count, hasDirectory, winPtr in
-                let names = Self.strings(cFilenames, count: count)
+                let names = Application.strings(cFilenames, count: count)
                 let winAddress = winPtr.map { UInt(bitPattern: $0) } ?? 0
                 DispatchQueue.main.async {
                     if !active {
@@ -189,7 +189,7 @@ public final class Application {
             }
 
             ImGui_ImplOSX_Bridge_SetFileDropWithPositionCallback { cPaths, count, x, y, winPtr in
-                let paths = Self.strings(cPaths, count: count)
+                let paths = Application.strings(cPaths, count: count)
                 guard !paths.isEmpty else { return }
                 let urls = paths.map { URL(fileURLWithPath: $0) }
                 let winAddress = winPtr.map { UInt(bitPattern: $0) } ?? 0

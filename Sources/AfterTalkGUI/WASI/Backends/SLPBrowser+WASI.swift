@@ -131,7 +131,15 @@ extension SLPAFPBrowser {
         let transport = WASIVNetDSIFrameTransport(host: host, port: port)
         do {
             try await transport.connect()
-            defer { Task { await transport.disconnect() } }
+            // A server that never answers must not keep its place in `ServerProbes`. Closing ends the wait.
+            let deadline = Task {
+                try await Task.sleep(for: probeTimeout)
+                await transport.disconnect()
+            }
+            defer {
+                deadline.cancel()
+                Task { await transport.disconnect() }
+            }
             try await transport.send(DSIPacketBuilder.getStatusPacket(requestID: 1))
             let frame = try await transport.recv()
             guard frame.count >= DSIHeader.size else {

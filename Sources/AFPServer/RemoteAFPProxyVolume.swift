@@ -93,7 +93,7 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
     /// Whether both settings open the same volume on the same server.
     public func hasSameVolume(as other: RemoteAFPProxyConfig?) -> Bool {
         guard let other else { return false }
-        return host.caseInsensitiveCompare(other.host) == .orderedSame
+        return host.lowercased() == other.host.lowercased()
             && port == other.port && remoteVolume == other.remoteVolume
     }
 
