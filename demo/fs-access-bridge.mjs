@@ -42,6 +42,14 @@ export function isAppleDoubleName(name) {
 }
 
 /**
+ * Returns `true` if the host hides `name` because it starts with a period. Macs don't see such files. Their
+ * own names that start with one arrive here as `%2e...` (`AFPBrowserFolderName` in `Sources/AFPServer`).
+ */
+export function isHiddenName(name) {
+  return name.startsWith('.');
+}
+
+/**
  * Returns the AppleDouble sidecar filename (`._<name>`) for a base entry name.
  */
 export function sidecarNameFor(name) {
@@ -446,8 +454,8 @@ export class FileSystemAccessBridge {
   }
 
   /**
-   * Enumerates visible directory entries at `relPath`, hiding `._*` AppleDouble
-   * sidecars while attaching their parsed `resourceForkSize` and `finderInfo`.
+   * Enumerates visible directory entries at `relPath`, hiding names that start with a
+   * period, and AppleDouble `._*` sidecars while attaching their parsed `resourceForkSize` and `finderInfo`.
    */
   async listDir(handleId, relPath = '') {
     const record = this._requireRecord(handleId);
@@ -459,13 +467,13 @@ export class FileSystemAccessBridge {
 
     try {
       for await (const [name, handle] of dir.entries()) {
-        if (name === '.' || name === '..') continue;
         if (isAppleDoubleName(name)) {
           if (handle.kind === 'file') {
             sidecars.set(name.slice(2), handle);
           }
           continue;
         }
+        if (isHiddenName(name)) continue;
         visible.push({ name, handle });
       }
     } catch (err) {
@@ -490,7 +498,7 @@ export class FileSystemAccessBridge {
       } else {
         try {
           for await (const [childName] of handle.entries()) {
-            if (childName !== '.' && childName !== '..' && !isAppleDoubleName(childName)) {
+            if (!isHiddenName(childName)) {
               offspringCount++;
             }
           }
@@ -541,7 +549,7 @@ export class FileSystemAccessBridge {
       let offspringCount = 0;
       try {
         for await (const [childName] of record.handle.entries()) {
-          if (childName !== '.' && childName !== '..' && !isAppleDoubleName(childName)) {
+          if (!isHiddenName(childName)) {
             offspringCount++;
           }
         }
@@ -585,7 +593,7 @@ export class FileSystemAccessBridge {
     } else {
       try {
         for await (const [childName] of entry.handle.entries()) {
-          if (childName !== '.' && childName !== '..' && !isAppleDoubleName(childName)) {
+          if (!isHiddenName(childName)) {
             offspringCount++;
           }
         }
@@ -832,7 +840,8 @@ export class FileSystemAccessBridge {
 
   /**
    * Deletes the file or empty directory at `relPath`, along with any sibling
-   * `._<leaf>` AppleDouble sidecar. Rejects non-empty directories with `DIR_NOT_EMPTY`.
+   * `._<leaf>` AppleDouble sidecar. Rejects non-empty directories with `DIR_NOT_EMPTY`,
+   * also when the contents are hidden, except for the macOS Finder's `.DS_Store`.
    */
   async deleteEntry(handleId, relPath) {
     const record = this._requireRecord(handleId, { writable: true });
@@ -843,13 +852,18 @@ export class FileSystemAccessBridge {
     }
 
     if (entry.kind === 'directory') {
-      for await (const [childName] of entry.handle.entries()) {
-        if (childName !== '.' && childName !== '..' && !isAppleDoubleName(childName)) {
+      const leftovers = [];
+      for await (const [childName, child] of entry.handle.entries()) {
+        // A folder with such a name may hold anything.
+        if (child.kind !== 'file' || (childName !== '.DS_Store' && !isAppleDoubleName(childName))) {
           throw new FSAccessError('DIR_NOT_EMPTY', `Directory not empty: ${relPath}`);
         }
+        leftovers.push(childName);
       }
       try {
-        await parent.removeEntry(leaf, { recursive: true });
+        for (const name of leftovers) await entry.handle.removeEntry(name);
+        // Not recursive: something that was put in the folder since must survive.
+        await parent.removeEntry(leaf, { recursive: false });
       } catch (err) {
         throw mapDomError(err);
       }
