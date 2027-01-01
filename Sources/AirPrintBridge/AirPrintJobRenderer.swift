@@ -323,12 +323,21 @@ public enum AirPrintJobRenderer {
         let area = targetPrinterType.printableArea
         // A picture has no paper size, so it must also fit on one page.
         let isPicture = format == .png || format == .jpeg
+        // A sheet loses the edges that the printer can't reach. At the bottom, rows beyond them would move on to the
+        // next sheet: a Stylus needs 9 points above and 40 below (`model_0.xml`, Stylus Color, Gutenprint 5.3.4).
+        func height(of page: RasterPage) -> Int {
+            if isPicture { return area.height }
+            guard targetPrinterType == .epsonStylus else { return .max }
+            let rows = page.height * area.dpi / page.dpiY - area.dpi * (9 + 40) / 72
+            // Whole bands, so that the last one doesn't reach past the edge either.
+            return max(1, rows / ESCP2Encoder.bandHeight) * ESCP2Encoder.bandHeight
+        }
 
         // Convert each page before decoding the next, so only one full-size page is in memory.
         var combined = Data()
         var pageCount = 0
         try forEachPage(documentData: documentData, format: format, dpi: area.dpi) { page in
-            let scaled = page.sized(maxWidth: area.width, maxHeight: isPicture ? area.height : .max, dpi: area.dpi)
+            let scaled = page.sized(maxWidth: area.width, maxHeight: height(of: page), dpi: area.dpi)
             let dithered = scaled.dithered(color: colorMode)
             let encoded: Data
             switch targetPrinterType {

@@ -26,7 +26,7 @@ public enum ESCP2Encoder {
     /// `ESC @` puts all settings back (p. R-4 wants it first and last).
     private static let reset: [UInt8] = [esc, 0x40]
     /// Lines that one `ESC .` holds. The command takes 1, 8 or 24 (p. C-172).
-    private static let bandHeight = 24
+    public static let bandHeight = 24
 
     /// Inks as `ESC r` numbers them (p. C-193).
     private enum Ink: UInt8 {
