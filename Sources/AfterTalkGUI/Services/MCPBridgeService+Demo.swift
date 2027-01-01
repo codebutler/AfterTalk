@@ -14,10 +14,6 @@ extension MCPBridgeService {
         isDemoSeeded = true
         isEnabled = true
         isListening = active
-        enableLocalHTTP = active
-        isHTTPListening = active
-        boundHTTPPort = active ? 8748 : 0
-        httpPort = "8748"
         readOnly = false
         errorMessage = ""
         socketPathCopied = false
@@ -99,8 +95,6 @@ extension MCPBridgeService {
         selectedPendingID = nil
         selectedApprovedID = nil
         isListening = false
-        isHTTPListening = false
-        boundHTTPPort = 0
         loadPersistedConfig()
         updateStatusLine()
     }

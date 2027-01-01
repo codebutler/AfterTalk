@@ -44,7 +44,10 @@ enum {
     kPlainItem = 1, kBoldItem = 3, kItalicItem, kUnderlineItem, kColorItem = 7,
     kDefaultColorItem = 1, kFirstColorItem = 3,
     kAboutAlert = 128, kMessageAlert,
-    kNoticeIcon = 128, kComputerIcon, kPersonIcon,
+    kNoticeIcon = 128,
+    // In the order of glyphs/make_people_icons.py
+    kPeerIcon, kCompactIcon, kAllInOneIcon, kPizzaBoxIcon, kDesktopIcon, kTowerIcon, kPowerBookIcon, kIMacIcon, kIBookIcon,
+    kG4Icon,
     kPeopleList = 128,        // `LDEF`
 };
 
@@ -159,6 +162,10 @@ void TypeGlyph(TEHandle field, unsigned char key, Look look);
 
 // Draws from the pen on, in Geneva, with an ellipsis if there is no room for all of it.
 void DrawFitting(const unsigned char *text, short length, short right);
+// The width of a text in the current style, as `DrawFitting` draws it.
+short FittingWidth(const unsigned char *text, short length);
+// Whether the screen shows at least 16 colors.
+Boolean DrawsInColor(void);
 
 // The emoji in the order of the palette: the groups follow each other, and the last is followed by the end.
 short FirstEmoji(short group);
@@ -270,6 +277,9 @@ Boolean DragSelection(TEHandle text, const EventRecord *event);
 // MARK: - PeopleList.c
 
 enum { kPersonHeight = 17 };  // Of a row: an icon and a dot
+
+// The icon of AfterTalk's Network Map for a Mac model, by its name. A compact Mac stands for all others.
+short IconOfMac(const unsigned char *model);
 
 // Makes the list, which draws its rows from `connection`.
 ListHandle NewPeopleList(WindowPtr window, const Rect *frame, Connection *connection);

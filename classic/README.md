@@ -29,7 +29,7 @@ One program for every system. It looks at the start what the Mac has, and leaves
 
 | Feature | Needs |
 | --- | --- |
-| Rooms, a tree of the people with icons, messages to one person, a blinking icon in the menu bar for new messages | System 6 |
+| Rooms, a list of the people under their computers with an icon of each Mac, messages to one person, a blinking icon in the menu bar for new messages | System 6 |
 | Emoji and the letters of most European languages, in fonts inside the program | System 6. Emoji in color need a color screen |
 | AppleScript commands | AppleScript, from System 7 on |
 | Messages read aloud, with a voice for each person | Speech Manager |
@@ -70,6 +70,8 @@ One file of `libretro`, `atomic.c`, is under the GPL without the exception. The 
 code uses C atomics, so it must not.
 
 `chat/Glyphs.r` holds the emoji and letters. `chat/glyphs/make_glyphs.py` made it and says from what.
+`chat/PeopleIcons.r` holds the icons in the list of people. `chat/glyphs/make_people_icons.py` makes it from the
+desktop app's icons.
 
 `NOTICES.txt` has these notices and goes into the download with the program.
 

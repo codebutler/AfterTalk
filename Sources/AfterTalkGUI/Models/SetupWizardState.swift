@@ -252,8 +252,6 @@ final class SetupWizardState {
         let mcp = appState.mcpService
         draft.enableMCP = mcp.isEnabled
         draft.mcpReadOnly = mcp.readOnly
-        draft.mcpEnableLocalHTTP = mcp.enableLocalHTTP
-        draft.mcpHTTPPort = mcp.httpPort
 
         let time = appState.timeServerService
         draft.enableTimeServer = time.isRunning || time.isStarting || time.autoStart
@@ -339,11 +337,11 @@ final class SetupWizardState {
         return (idx >= 0 && idx < all.count) ? all[idx] : .discoverable
     }
 
-    func mcpCommandPath(appState: AppState) -> String {
+    func mcpCommand(appState: AppState) -> MCPLaunchCommand {
         if let override = mcpCommandPathOverride, !override.isEmpty {
-            return override
+            return MCPLaunchCommand(path: override)
         }
-        return appState.fskitService.resolvedMCPCommandPath(platform: appState.mountUIPlatform)
+        return appState.fskitService.resolvedMCPCommand(platform: appState.mountUIPlatform)
     }
 
     func copyProxyEndpoint() {
@@ -558,10 +556,6 @@ final class SetupWizardState {
         // 6. MCP Server (AI Agents)
         let mcp = appState.mcpService
         mcp.readOnly = draft.mcpReadOnly
-        mcp.enableLocalHTTP = draft.mcpEnableLocalHTTP
-        if !draft.mcpHTTPPort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            mcp.httpPort = draft.mcpHTTPPort
-        }
         mcp.isEnabled = draft.enableMCP
         mcp.persistConfig()
         if draft.enableMCP {
