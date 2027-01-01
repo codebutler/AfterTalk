@@ -349,7 +349,7 @@ public final class TrustStore: @unchecked Sendable {
     private static let maxInboxMarks = 2000
 
     private let lock = NSLock()
-    private let storageURL: URL?
+    let storageURL: URL?
     private var state = PersistedState()
     #if !os(WASI)
     /// Public keys of known peers. Those of trusted and requested peers are also in `state`.
