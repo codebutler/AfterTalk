@@ -108,6 +108,27 @@ struct CommandSafetyTests {
             "--volume", "\(second.path):music",
         ], timeout: .seconds(30))
         #expect(result.exitCode == 64, "\(result)")
+
+        let image = computer.home.appendingPathComponent("disk.dsk")
+        try HFSImageBuilder(volumeName: "Music").build().write(to: image)
+        for volumes in [
+            ["--volume", "\(first.path):music", "--image", image.path],
+            ["--image", image.path, "--image", image.path],
+            ["--volume", "\(first.path):Music", "--proxy-volume", "afp://127.0.0.1/Music"],
+        ] {
+            let result = try await computer.aft(
+                ["afp", "serve", "--tcp-only", "--tcp-port", "0"] + volumes, timeout: .seconds(30)
+            )
+            #expect(result.exitCode == 64, "\(result)")
+            #expect(result.errorOutput.contains("its own name"), "\(result)")
+        }
+        // The names of the folders, when none is given.
+        try FileManager.default.createDirectory(at: second.appendingPathComponent("one"), withIntermediateDirectories: true)
+        let shared = try await computer.aft([
+            "p2p", "run", "--visibility", "private", "--share", first.path, "--share", second.appendingPathComponent("one").path,
+        ], timeout: .seconds(30))
+        #expect(shared.exitCode == 64, "\(shared)")
+        #expect(shared.errorOutput.contains("its own name"), "\(shared)")
     }
 
     /// The resources that belong to a driver or font have negative IDs.

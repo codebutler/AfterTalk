@@ -3,14 +3,17 @@
 //
 // AFP command-line client for Classic Mac OS file servers
 
-public import ArgumentParser
-import Foundation
-#if canImport(Glibc)
-// `stdout` is a variable there. It is only read.
+// `stdout` is a variable, which is only read here. These come before Foundation, which would bring it in
+// without `@preconcurrency`.
+#if canImport(Darwin)
+@preconcurrency import Darwin
+#elseif canImport(Glibc)
 @preconcurrency import Glibc
 #elseif canImport(Musl)
 @preconcurrency import Musl
 #endif
+public import ArgumentParser
+import Foundation
 import Logging
 import AFPSession
 import AfterTalkClient

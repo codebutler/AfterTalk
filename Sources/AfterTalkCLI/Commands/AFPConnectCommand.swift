@@ -741,7 +741,7 @@ struct AFPCommand: AsyncParsableCommand {
 
             for rawImageSpec in image {
                 let (imagePath, explicitName) = AFPVolumeFactory.parseImageSpec(rawImageSpec)
-                let diskVol: DiskImageAFPVolume
+                let diskVol: DiskImageVolume
                 do {
                     diskVol = try AFPVolumeFactory.makeDiskImageVolume(at: imagePath, volumeID: volumeID, name: explicitName)
                 } catch {
