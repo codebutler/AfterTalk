@@ -12,6 +12,21 @@ typealias HFSFourCharCode = Utilities.FourCharCode
 
 @Suite(.serialized) struct HFSTypeCreatorTests {
 
+    /// A named pipe (FIFO) in a shared folder must not be opened for magic-byte sniffing: opening a
+    /// FIFO for reading blocks until a writer appears, which would stall the caller (and the whole
+    /// volume, during automatic Type/Creator restoration). The detector should fall back to the
+    /// extension without opening the file.
+    @Test("FileTypeDetector.detect(path:) does not block on a FIFO", .timeLimit(.minutes(1)))
+    func detectPathDoesNotBlockOnFIFO() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aft-fifo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fifo = dir.appendingPathComponent("pipe.png")
+        #expect(mkfifo(fifo.path, 0o600) == 0)
+        // No writer is ever opened; detect must return promptly via the extension map.
+        #expect(FileTypeDetector.detect(path: fifo.path)?.type == "PNGf")
+    }
+
     @Test("Shared container formats are told apart by what is inside", arguments: [
         ("RIFF....WAVEfmt ", "a.wav", "WAVE"), ("RIFF....AVI LIST", "x", "VfW "), ("RIFF....WEBPVP8 ", "a.webp", nil),
         ("FORM....AIFFCOMM", "x", "AIFF"), ("FORM....ILBMBMHD", "a.iff", nil),

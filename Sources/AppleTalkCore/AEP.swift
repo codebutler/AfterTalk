@@ -17,6 +17,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import Utilities
 
 // MARK: - Constants
 
@@ -469,7 +470,7 @@ public enum AEPPingTarget: Equatable, Sendable {
     ///
     /// Returns `nil` for empty strings or malformed purely-numeric dotted addresses (e.g. `"99999.1"`).
     public static func parse(_ raw: String) -> AEPPingTarget? {
-        let trimmed = trimWhitespace(raw)
+        let trimmed = raw.trimmingWhitespace()
         guard !trimmed.isEmpty else { return nil }
 
         // Check numeric dot-separated formats first: "net.node" or "net.node.socket".
@@ -515,10 +516,10 @@ public enum AEPPingTarget: Equatable, Sendable {
         // Otherwise treat as an NBP name.
         if let atIndex = trimmed.lastIndex(of: "@") {
             let left = String(trimmed[..<atIndex])
-            let zonePart = trimWhitespace(String(trimmed[trimmed.index(after: atIndex)...]))
+            let zonePart = trimmed[trimmed.index(after: atIndex)...].trimmingWhitespace()
             let parts = left.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            let objectPart = parts.count > 0 ? trimWhitespace(String(parts[0])) : ""
-            let typePart = parts.count > 1 ? trimWhitespace(String(parts[1])) : ""
+            let objectPart = parts.count > 0 ? parts[0].trimmingWhitespace() : ""
+            let typePart = parts.count > 1 ? parts[1].trimmingWhitespace() : ""
             let object = objectPart.isEmpty ? "=" : objectPart
             let type = typePart.isEmpty ? "=" : typePart
             let zone = zonePart.isEmpty ? "*" : zonePart
@@ -526,21 +527,13 @@ public enum AEPPingTarget: Equatable, Sendable {
         }
 
         let parts = trimmed.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-        let objectPart = parts.count > 0 ? trimWhitespace(String(parts[0])) : ""
-        let typePart = parts.count > 1 ? trimWhitespace(String(parts[1])) : ""
-        let zonePart = parts.count > 2 ? trimWhitespace(String(parts[2])) : ""
+        let objectPart = parts.count > 0 ? parts[0].trimmingWhitespace() : ""
+        let typePart = parts.count > 1 ? parts[1].trimmingWhitespace() : ""
+        let zonePart = parts.count > 2 ? parts[2].trimmingWhitespace() : ""
         let object = objectPart.isEmpty ? "=" : objectPart
         let type = typePart.isEmpty ? "=" : typePart
         let zone = zonePart.isEmpty ? "*" : zonePart
         return .nbpName(object: object, type: type, zone: zone)
-    }
-
-    private static func trimWhitespace(_ string: String) -> String {
-        guard let first = string.firstIndex(where: { !$0.isWhitespace }),
-              let last = string.lastIndex(where: { !$0.isWhitespace }) else {
-            return ""
-        }
-        return String(string[first...last])
     }
 }
 

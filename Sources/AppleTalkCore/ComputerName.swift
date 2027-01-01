@@ -5,6 +5,7 @@
 #if !os(WASI)
 import Foundation
 #endif
+import Utilities
 #if os(macOS)
 import SystemConfiguration
 #endif
@@ -47,18 +48,14 @@ public enum ComputerName {
 
     /// `name` without spaces around it and cut to ``maxBytes``, or ``fallback`` if nothing is left.
     public static func fitted(_ name: String) -> String {
-        let cut = trimmed(NBPNameMatcher.fitted(trimmed(name), maxBytes: maxBytes))
+        let cut = NBPNameMatcher.fitted(name.trimmingWhitespace(), maxBytes: maxBytes).trimmingWhitespace()
         return cut.isEmpty ? fallback : cut
     }
 
     /// `name` followed by a space and `word`. Cuts the name, not the word, if both don't fit in `maxBytes`.
     public static func adding(_ word: String, to name: String, maxBytes: Int = Self.maxBytes) -> String {
         let room = max(0, maxBytes - word.utf8.count - 1)
-        let cut = trimmed(NBPNameMatcher.fitted(name, maxBytes: room))
+        let cut = NBPNameMatcher.fitted(name, maxBytes: room).trimmingWhitespace()
         return cut.isEmpty ? word : "\(cut) \(word)"
-    }
-
-    private static func trimmed(_ text: String) -> String {
-        String(text.drop(while: \.isWhitespace).reversed().drop(while: \.isWhitespace).reversed())
     }
 }

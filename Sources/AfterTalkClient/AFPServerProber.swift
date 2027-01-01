@@ -21,6 +21,7 @@ public import Foundation
 public import AFPProtocol
 public import AppleTalkCore
 import Shared
+import Utilities
 #if os(macOS)
 import Network
 #endif
@@ -58,10 +59,10 @@ public struct AFPServerProbeResult: Codable, Equatable, Sendable {
     /// Preferred display name: AFP 3.x UTF-8 server name when non-empty, otherwise MacRoman `serverName`.
     public var preferredDisplayName: String? {
         if let utf8 = utf8ServerName {
-            let trimmed = Self.trimASCIIWhitespace(utf8)
+            let trimmed = utf8.trimmingASCIIWhitespace()
             if !trimmed.isEmpty { return trimmed }
         }
-        let raw = Self.trimASCIIWhitespace(serverName)
+        let raw = serverName.trimmingASCIIWhitespace()
         return raw.isEmpty ? nil : raw
     }
 
@@ -141,17 +142,6 @@ public struct AFPServerProbeResult: Codable, Equatable, Sendable {
         self.tcpAddresses = tcpAddresses
         self.directoryNames = directoryNames
         self.volumeIconAndMask = volumeIconAndMask
-    }
-
-    private static func trimASCIIWhitespace(_ text: String) -> String {
-        var scalars = text.unicodeScalars[...]
-        while let first = scalars.first, first == " " || first == "\t" || first == "\r" || first == "\n" {
-            scalars.removeFirst()
-        }
-        while let last = scalars.last, last == " " || last == "\t" || last == "\r" || last == "\n" {
-            scalars.removeLast()
-        }
-        return String(scalars)
     }
 
     private static func hexLowercase(_ data: Data) -> String {

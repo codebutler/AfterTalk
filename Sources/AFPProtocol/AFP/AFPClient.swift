@@ -335,19 +335,6 @@ public actor AFPClient {
         return try AFPCommandBuilder.parseServerMessage(data: response).message
     }
 
-    /// Stdlib-only whitespace/newline trim so WASI (`FoundationEssentials`, no `CharacterSet`) compiles cleanly.
-    private static func trimWhitespaceAndNewlines(_ s: String) -> String {
-        let scalars = s.unicodeScalars
-        guard let start = scalars.firstIndex(where: { !$0.properties.isWhitespace }) else { return "" }
-        var end = scalars.endIndex
-        while end > start {
-            let prev = scalars.index(before: end)
-            if !scalars[prev].properties.isWhitespace { break }
-            end = prev
-        }
-        return String(scalars[start..<end])
-    }
-
     /// Automatically retrieve `kLoginMessage` (`type: .login` = `0`) immediately after login when
     /// the server negotiated AFP 2.1+ and advertised `SupportsServerMessages` (`0x0008`).
     ///
@@ -357,7 +344,7 @@ public actor AFPClient {
         guard supportsServerMessages else { return }
         do {
             let text = try await getServerMessage(type: .login)
-            let trimmed = Self.trimWhitespaceAndNewlines(text)
+            let trimmed = text.trimmingWhitespace()
             guard !trimmed.isEmpty else { return }
             let notice = AFPServerNotice(kind: .loginMessage(trimmed), receivedAt: Date(), attentionCode: nil)
             recordNotice(notice)
@@ -408,7 +395,7 @@ public actor AFPClient {
         if code.hasServerMessage && isLoggedIn && !isServerDead {
             do {
                 let msg = try await getServerMessage(type: .server)
-                let trimmed = Self.trimWhitespaceAndNewlines(msg)
+                let trimmed = msg.trimmingWhitespace()
                 if !trimmed.isEmpty {
                     fetchedMessage = trimmed
                 }

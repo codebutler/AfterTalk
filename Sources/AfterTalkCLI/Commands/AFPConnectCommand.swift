@@ -776,13 +776,11 @@ struct AFPCommand: AsyncParsableCommand {
                 signal(SIGINT, SIG_IGN)
                 signal(SIGTERM, SIG_IGN)
 
-                let stopLock = NSLock()
-                nonisolated(unsafe) var stopping = false
+                let stopping = Locked(false)
                 let stopHandler: @Sendable () -> Void = {
-                    let shouldStop = stopLock.withLock {
-                        if stopping { return false }
-                        stopping = true
-                        return true
+                    let shouldStop = stopping.withLock { stopping in
+                        defer { stopping = true }
+                        return !stopping
                     }
                     guard shouldStop else { return }
                     Task {

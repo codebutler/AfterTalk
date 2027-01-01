@@ -11,20 +11,23 @@ import Foundation
 /// `@unchecked` because dispatch sources are thread-safe, but not marked so on Linux.
 ///
 /// Create it before the server starts, so that a signal during the start also leads to a clean
-/// shutdown, and `wait()` once the server runs. A second signal ends the process at once, so a
-/// start or shutdown that hangs can still be stopped.
+/// shutdown, and `wait()` once the server runs.
 final class ShutdownSignal: @unchecked Sendable {
     private let signals: AsyncStream<Void>
     private let sources: [any DispatchSourceSignal]
 
-    init() {
+    /// - Parameter endsOnSecondSignal: Whether a second signal ends the process at once, so that a start or
+    ///   shutdown that hangs can still be stopped. Otherwise every signal after the first is ignored.
+    init(endsOnSecondSignal: Bool = true) {
         let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
         signals = stream
         sources = [SIGINT, SIGTERM].map { number in
             let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
             source.setEventHandler {
-                signal(SIGINT, SIG_DFL)
-                signal(SIGTERM, SIG_DFL)
+                if endsOnSecondSignal {
+                    signal(SIGINT, SIG_DFL)
+                    signal(SIGTERM, SIG_DFL)
+                }
                 continuation.finish()
             }
             // A dispatch source only observes a signal. Unless it is ignored, the default action
