@@ -93,6 +93,17 @@ struct PlatinumBanner: Screen {
         self.maxDetailLines = maxDetailLines
     }
 
+    /// A headline that stays on one line in the current window: a name that is too long is cut, the rest is not.
+    static func line(_ name: String, actions: [PlatinumBannerAction], text: (String) -> String) -> String {
+        let font = AppFonts.charcoalSmall ?? AppFonts.charcoal
+        let layout = computeLayout(
+            availWidth: max(200, UI.contentRegionAvail.x), availHeight: 120, headline: "", detail: nil,
+            actionLabels: actions.map(\.label), maxDetailLines: 1
+        )
+        let short = TextFit.longestPrefix(of: name) { UI.calcTextSize(text($0), font: font).x <= layout.textWrapW - 1 }
+        return text(short)
+    }
+
     /// Computes the exact logical height of a `PlatinumBanner` for a given width
     /// and content so callers using explicit cursor positioning (`MainWindowScreen`)
     /// can advance layout cleanly with zero gap or overlap.

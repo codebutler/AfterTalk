@@ -117,7 +117,7 @@ struct LobbyWindowTests {
         var asked: [String] = []
         chat.requestLink = { asked.append("\($1) \($0.first ?? 0)") }
         chat.askToLink(try #require(window.linkTarget), from: window)
-        try await poll("It tells what happens now") { window.note.hasPrefix("You asked Den to link.") }
+        try await poll("It tells what happens now") { window.note == "Den becomes a trusted peer once the person there agrees." }
         #expect(asked == ["Ada 1"])
         chat.requestLink = { _, _ in throw LobbyService.Problem.hasLeft }
         chat.askToLink(try #require(window.linkTarget), from: window)
@@ -210,7 +210,7 @@ struct LobbyWindowTests {
         try await poll("All are there") { try b.window.people.count == 16 }
         // The last one is a peer.
         let peer = try #require(try b.window.people.first { $0.computer?.name == "Den 6" }?.computer?.id)
-        b.chat.isPeer = { $0 == peer }
+        b.chat.peerID = { $0 == peer ? "ab" : nil }
         for (i, stranger) in strangers.enumerated() {
             try await poll("Radia is there") { try stranger.window.people.contains { $0.computer?.name == "Studio" } }
             let radia = try #require(try stranger.window.people.first { $0.computer?.name == "Studio" }?.correspondent)
@@ -230,7 +230,7 @@ struct LobbyWindowTests {
         for computer in [a, b] { await computer.start() }
         await a.lobby.connect(id) { await toB.receive($0, from: id) }
         await b.lobby.connect(id) { await toA.receive($0, from: id) }
-        b.chat.isPeer = { _ in true }
+        b.chat.peerID = { _ in "ab" }
         for computer in [a, b] { computer.chat.openLobby() }
         try await poll("Radia is there") { try a.window.people.contains { $0.computer?.name == "Studio" } }
         let studio = try #require(try a.window.people.first { $0.computer?.name == "Studio" }?.computer?.id)
@@ -292,6 +292,70 @@ struct LobbyWindowTests {
         #expect(written.count == 8)
         #expect(written.suffix(4).map { $0.computer?.name } == ["Den", "Den", "Attic", "Attic"])
         #expect(written.suffix(4).map { $0.correspondent?.name } == ["Ben", "Ben", nil, nil])
+    }
+
+    @Test("Get Info tells whose computer it is, its ID, and what is known about a vintage Mac")
+    func info() async throws {
+        let chat = ChatRoomService()
+        chat.openDemoLobby()
+        let window = try #require(chat.windows.first)
+        func info(_ name: String, computer: Bool = false) throws -> ChatInfo {
+            let row = try #require(window.people.first {
+                computer ? $0.kind == .computer && $0.computer?.name == name : $0.person?.name == name
+            })
+            chat.showInfo(about: row, in: window)
+            return try #require(chat.infos.last)
+        }
+        func text(_ info: ChatInfo) -> [String] { info.facts.map { "\($0.label) \($0.value)" } }
+        let peer = ChatRoomService.demoID(1)
+        chat.peerID = { $0 == peer ? "ab" : nil }
+        chat.ownIDs = { .init(peerID: "cd", lobbyID: "ef") }
+
+        let basement = try info("Basement", computer: true)
+        #expect(basement.isComputer && chat.status(of: basement) == "Trusted peer")
+        #expect(chat.ids(for: basement) == .init(peerID: "ab"))
+        // A stranger's Peer ID is not known here, and the window does not pretend otherwise.
+        let radia = try info("Radia")
+        #expect(text(radia) == ["Kind: Person", "Computer: Studio"])
+        #expect(chat.status(of: radia) == "Not a trusted peer")
+        #expect(chat.ids(for: radia) == .init(lobbyID: ChatRoomService.demoID(2).p2pHexString))
+        #expect(radia.correspondent?.name == "Radia")
+        let joan = try info("Joan")
+        #expect(text(joan) == ["Kind: Person at a vintage Mac", "Mac: Quadra 650", "Connected to: Basement"])
+        #expect(joan.correspondent == nil && chat.status(of: joan) == "Trusted peer")
+        let grace = try info("Grace")
+        #expect(text(grace) == [
+            "Kind: Person at a vintage Mac", "Mac: Macintosh SE/30", "System: Mac OS 7.5.5", "Address: 65280.42",
+            "Connected to: Workshop",
+        ])
+        #expect(chat.status(of: grace) == nil && chat.ids(for: grace) == .init(peerID: "cd", lobbyID: "ef"))
+
+        window.show([], people: window.people + ChatPersonRow.tree([
+            LobbyNode(id: peer, name: "Basement", isSelf: false, people: [.init(name: "Ken", computer: ChatClient.machineName)]),
+        ]))
+        #expect(text(try info("Ken")) == ["Kind: Person", "Connected to: Basement"])
+        let ken = try #require(chat.infos.last)
+
+        #expect(try info("Radia") === ken && chat.infos.count == 5, "It is open already")
+        chat.requestLink = { _, _ in throw LobbyService.Problem.hasLeft }
+        chat.askToLink(from: radia)
+        try await poll("It tells what went wrong") { chat.status(of: radia)?.hasPrefix("Not a trusted peer, not asked: ") == true }
+        var asked: [String] = []
+        chat.requestLink = { asked.append("\($1) \($0 == ChatRoomService.demoID(2))") }
+        chat.askToLink(from: radia)
+        try await poll("It was asked") { chat.status(of: radia) == "Not a trusted peer, waiting for the person there to agree" }
+        #expect(asked == ["Ada true"])
+
+        // Someone joins AfterTalk's chat there while the window is open, which then offers to write to them.
+        var row = try #require(window.people.first { $0.kind == .computer && $0.computer?.name == "Studio" })
+        let correspondent = try #require(row.correspondent)
+        row.correspondent = nil
+        chat.showInfo(about: row, in: window)
+        let studio = try #require(chat.infos.last)
+        #expect(studio.isComputer && studio.correspondent == nil)
+        row.correspondent = correspondent
+        chat.showInfo(about: row, in: window)
+        #expect(chat.infos.last === studio && studio.correspondent == correspondent)
     }
 
     @Test("The Chooser lists the Lobby first, unless it is turned off")

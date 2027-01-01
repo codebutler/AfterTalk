@@ -110,8 +110,6 @@ struct ChatActivityScreen: Screen {
 
     private static func computer(of session: ChatSession) -> String {
         guard session.node != nil else { return "This computer" }
-        let login = session.login
-        if !login.machineName.isEmpty { return login.machineName }
-        return Int32(exactly: login.machine).flatMap(VintageHardwareIconCatalog.machineName) ?? "Unknown"
+        return ChatInfo.model(of: session)
     }
 }
