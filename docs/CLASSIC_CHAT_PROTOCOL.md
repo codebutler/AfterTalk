@@ -1,0 +1,67 @@
+# AfterTalk Chat's protocol, version 1
+
+How AfterTalk Chat, our chat program for classic Macs (`classic/chat/`), talks to a chat room of AfterTalk
+(`Sources/AfterTalkChat/RoomWire.swift` and `ChatServer+Room.swift`). Written for this project from *Inside
+AppleTalk*, 2nd edition, and our own tests (`classic/chat-probe/`). The same rooms also let in Macs with
+GlobalTalk Chat, which speak another protocol and find a room by another type of name.
+
+## 1. Basics
+
+- A room is the NBP name `<room>:AfterTalk Room@<zone>` (Inside AppleTalk ch. 7). One name per room.
+- The Mac asks with ATP requests, the room answers (ch. 9). The room never asks the Mac anything.
+- Numbers are big-endian and packed. Text is MacRoman with a length byte in front (`pstr`), or two (`text`).
+- ATP user bytes of a request: operation (1), version = 1 (1), zero (2).
+  Of an answer: result (1), version (1), zero (2). Result 0 is success.
+- A request fits in one packet (578 bytes). An answer uses only as many packets as the request's bitmap asks for.
+- Strings with one length byte hold up to 31 bytes, except a room's name with up to 32. Texts hold up to 500.
+- Unknown bytes at the end of a request or an answer are ignored, so that fields can be added.
+
+## 2. Operations
+
+| # | Name | ATP | Request | Answer |
+|---|------|-----|---------|--------|
+| 1 | Info | ALO | nothing | kind (1: 1 Lobby, 2 room), people (2), name (`pstr`), note (`text`) |
+| 2 | Join | XO | nonce (4), nickname (`pstr`) | session (4), me (4), run (4), oldest (4), last (4), note (`text`) |
+| 3 | Poll | ALO | session (4), run (4), after (4), people version (4), wait (1, seconds, at most 20) | run (4), people version (4), more (1), count (1), events |
+| 4 | Post | XO | session (4), number (4), to (4, 0 = the room), flags (1, bit 0 = action), text (`text`) | event (4) |
+| 5 | People | ALO | session (4), version (4), from (2) | version (4), total (2), count (2), entries |
+| 6 | Leave | XO | session (4) | nothing |
+
+An event: number (4), time (4, seconds since 1904, local), kind (1: 1 message, 2 action, 3 came, 4 left,
+5 connection lost, 6 note), flags (1, bit 0 = mine, bit 1 = only for me), from (4), to (4), nickname (`pstr`),
+text (`text`).
+
+An entry of the people list: person (4), 0 for a computer; level (1); flags (1, bit 0 = me, bit 1 = can
+get direct messages); name (`pstr`). The people after a computer with a higher level are behind it.
+
+Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast, 5 full, 6 empty text,
+7 no such person, 8 bad request.
+
+## 3. Nothing twice, nothing lost
+
+- **Poll** names the last event that the Mac has shown. The same poll can be repeated at will: this is why it
+  needs no exactly-once transaction. The room holds it until there is news or `wait` is over.
+- **Post** carries a number that the Mac raises by one for each message. If no answer comes,
+  the Mac sends the same number again in a new transaction. The room has kept the last number and its event,
+  and answers with these instead of posting again. ATP's exactly-once alone ends with the transaction
+  (ch. 9, release timer), so it can't do this.
+- **Join** has a random number (`nonce`) that stays the same while the program is connected to the room. With
+  the same one, the same Mac gets its session back, if it is still open. Otherwise it gets a new one, and the
+  room still knows the Mac's last `number` for ten minutes, so a message can also be repeated in the new session.
+- After a lost session the Mac joins again and polls `after` its last event. If `run` is the same, it goes
+  on without a gap.
+- `run` is random at each start of the room. If it differs, the Mac clears its list of event numbers.
+
+## 4. Limits and safety
+
+- A session belongs to the node and network that opened it. It ends after 90 seconds without a request.
+- The room removes control characters, and limits messages, joins and sessions for each Mac.
+- Both sides check every length against the packet. A Mac drops an answer that doesn't add up.
+- Everything is sent in the clear on the local network, direct messages too. The app says so.
+
+## 5. Not done yet
+
+- The room answers a message to one person (`to` is not 0) with result 7, and nobody has the flag for direct
+  messages.
+- The list of people is flat: every `level` is 0, and it has no computers.
+- The notes of Info and Join are empty.

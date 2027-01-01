@@ -10,7 +10,7 @@ import TestSupport
 import Utilities
 
 /// A room on a fake link, with a clock that the test turns.
-private final class Fixture: Sendable {
+final class ChatServerFixture: Sendable {
     let link = FakeLink(address: AppleTalkAddress(network: 1, node: 5, socket: 0))
     let sleeps = ManualSleep()
     let server: ChatServer
@@ -31,7 +31,7 @@ private final class Fixture: Sendable {
         try await server.start()
     }
 
-    private final class Box: @unchecked Sendable { weak var fixture: Fixture? }
+    private final class Box: @unchecked Sendable { weak var fixture: ChatServerFixture? }
 
     func advance(_ duration: Duration) { elapsed.withLock { $0 += duration } }
 
@@ -57,6 +57,14 @@ private final class Fixture: Sendable {
         return assembler.isComplete ? assembler.payload : nil
     }
 
+    /// The result and the data of an answer in AfterTalk Chat's protocol, whose result is in the user bytes.
+    func roomAnswer(_ id: UInt16) async throws -> (result: UInt8, data: Data) {
+        let data = Data(try await wait(for: id))
+        let first = await link.sent(type: DDPConstants.protocolATP).lazy.compactMap { ATPHeader(data: $0.payload) }
+            .first { $0.isResponse && $0.transactionID == id && $0.bitmapOrSeq == 0 }
+        return (UInt8(try #require(first).userBytes >> 24), data)
+    }
+
     func wait(for id: UInt16) async throws -> Data {
         _ = await eventually { await self.answer(id) != nil }
         return try #require(await answer(id))
@@ -74,7 +82,7 @@ private final class Fixture: Sendable {
 @Suite("Chat server", .timeLimit(.minutes(1)))
 struct ChatServerTests {
     @Test func aWaitingClientGetsAMessageAtOnce() async throws {
-        let room = try await Fixture()
+        let room = try await ChatServerFixture()
         let ada = try await room.logIn("Ada")
         let ben = try await room.logIn("Ben", node: 11)
         #expect(ada.sessionTimeout == 90 && ada.pollTimeout == 7 && ada.user != ben.user)
@@ -94,7 +102,7 @@ struct ChatServerTests {
     }
 
     @Test func aRequestForLinesEndsAfterAWhile() async throws {
-        let room = try await Fixture()
+        let room = try await ChatServerFixture()
         let ada = try await room.logIn("Ada")
         let poll = room.ask(ChatRequest.lines(session: ada.session, waits: true, after: 1).encoded())
         #expect(await room.sleeps.finish(.seconds(7)))
@@ -105,7 +113,7 @@ struct ChatServerTests {
     }
 
     @Test func aMessageSentTwiceAppearsOnce() async throws {
-        let room = try await Fixture()
+        let room = try await ChatServerFixture()
         let ada = try await room.logIn("Ada")
         let message = ChatRequest.message(session: ada.session, isAction: false, text: "Once").encoded()
         room.ask(message, exactlyOnce: true, id: 900)
@@ -118,7 +126,7 @@ struct ChatServerTests {
 
     /// A Mac that lost one packet of an answer asks for that one only.
     @Test func aRepeatGetsTheMissingPacketOfTheSameAnswer() async throws {
-        let room = try await Fixture()
+        let room = try await ChatServerFixture()
         let ada = try await room.logIn("Ada")
         for number in 1...20 { _ = try await room.logIn("A rather long nickname \(number)", node: UInt8(20 + number)) }
         let request = ChatRequest.users(session: ada.session, filter: .online).encoded()
@@ -136,7 +144,7 @@ struct ChatServerTests {
     }
 
     @Test func aRepeatedLoginOpensOneSession() async throws {
-        let room = try await Fixture()
+        let room = try await ChatServerFixture()
         let login = ChatRequest.login(ChatLogin(nickname: "Ada")).encoded()
         room.ask(login, id: 900)
         room.ask(login, id: 900)
@@ -146,7 +154,7 @@ struct ChatServerTests {
     }
 
     @Test func strangersAreRefused() async throws {
-        let room = try await Fixture()
+        let room = try await ChatServerFixture()
         let ada = try await room.logIn("Ada")
         let stolen = ChatRequest.message(session: ada.session, isAction: false, text: "I am Ada")
         #expect(try await room.ask(stolen, node: 66) == ChatReply.error(.session))
@@ -161,7 +169,7 @@ struct ChatServerTests {
     }
 
     @Test func aSilentClientTimesOut() async throws {
-        let room = try await Fixture()
+        let room = try await ChatServerFixture()
         let ada = try await room.logIn("Ada")
         room.advance(.seconds(91))
         #expect(await room.sleeps.finish(.seconds(5)))
@@ -171,7 +179,7 @@ struct ChatServerTests {
     }
 
     @Test func aClientOfVersionOneNeedNotCountLines() async throws {
-        let room = try await Fixture()
+        let room = try await ChatServerFixture()
         let reply = try await room.ask(.login(ChatLogin(nickname: "Old", protocolVersion: 1)))
         #expect(reply.count == 10)
         let request = ChatRequest.lines(session: reply.readUInt32(at: 2), waits: false, after: nil).encoded(version: 1)
@@ -181,20 +189,20 @@ struct ChatServerTests {
     }
 
     @Test func theHostWritesInTheRoom() async throws {
-        let room = try await Fixture(nickname: "Host")
+        let room = try await ChatServerFixture(nickname: "Host")
         try await room.server.post("/me opens the door")
         #expect(await room.server.snapshot().lines.map(\.summary) == ["Host joined", "* Host opens the door"])
         await #expect(throws: ChatServerError.emptyMessage) { try await room.server.post(" ") }
         #expect(try await room.ask(.login(ChatLogin(nickname: "HOST"))) == ChatReply.error(.nickname))
         await room.server.stop()
         await #expect(throws: ChatServerError.notRunning) { try await room.server.post("Hello?") }
-        let silent = try await Fixture()
+        let silent = try await ChatServerFixture()
         await #expect(throws: ChatServerError.noNickname) { try await silent.server.post("Hello?") }
         await silent.server.stop()
     }
 
     @Test func usersAndTheirMacsAreListed() async throws {
-        let room = try await Fixture()
+        let room = try await ChatServerFixture()
         let ada = try await room.logIn("Ada")
         let ben = try await room.logIn("Ben", node: 11)
         _ = try await room.ask(.logout(session: ben.session), node: 11)

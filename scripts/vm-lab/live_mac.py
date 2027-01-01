@@ -216,6 +216,12 @@ class HFSDisk:
         self._run("hdel", folder + name)
         self.add_macbinary(folder, source)
 
+    def empty(self, folder: str) -> None:
+        """Delete the files in a folder, but not the folders in it."""
+        for item in self._run("hls", "-1aF", folder).decode("mac_roman").splitlines():
+            if not item.endswith(":"):
+                self._run("hdel", folder + item.rstrip("*"))
+
     def listing(self, folder: str) -> str:
         return self._run("hls", "-la", folder).decode("mac_roman")
 

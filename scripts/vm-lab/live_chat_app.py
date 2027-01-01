@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Uses AfterTalk Chat (classic/chat) on emulated Macs from System 6.0.8 to Mac OS 9.0.4, in a room of `aft`.
+
+The Macs start the program themselves. The test then types like a person: a name, Return to join, and
+messages. What the Macs said is checked in the server's log, and how it looks on the screenshots.
+
+    sudo python3 scripts/vm-lab/live_chat_app.py --aft aft-bin/aft
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+import time
+import traceback
+from pathlib import Path
+from typing import Dict
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_mac import HFSDisk, Mac, Network, Server, log, print_screenshots, wait_until  # noqa: E402
+from live_snow import SnowMac  # noqa: E402
+
+ROOT = Path("/var/cache/aft-live")
+PROGRAM = Path(__file__).resolve().parents[2] / "classic" / "build" / "AfterTalkChat.bin"
+NAME = "AfterTalkChat"  # As in the MacBinary file
+ROOM = "Test Room"
+PEOPLE = {"Ada": "system-6.0.8", "Grace": "system-7.5.5", "Alan": "mac-os-8.1", "Edsger": "mac-os-9.0.4"}
+STARTUP_ITEMS = ":System Folder:Startup Items:"
+WHITE = (255, 255, 255)
+
+
+def install(mac: Mac, program: Path) -> None:
+    with HFSDisk(mac.disk) as disk:
+        if isinstance(mac, SnowMac):
+            disk.add_macbinary(":System Folder:", program)
+        else:
+            # Anything else that opens would lie on top.
+            for line in disk.listing(STARTUP_ITEMS).splitlines():
+                log(f"{mac.id}: {line}")
+            disk.empty(STARTUP_ITEMS)
+            disk.add_macbinary(STARTUP_ITEMS, program)
+    if isinstance(mac, SnowMac):
+        mac.start_program(NAME)
+
+
+def join(mac: Mac, name: str, room: Server) -> None:
+    if isinstance(mac, SnowMac):
+        time.sleep(60)  # Its screen is scaled, so there is no fixed place to look at
+    else:
+        # The empty part of the window with the rooms, beside the button.
+        wait_until(f"{mac.id} to show the rooms", lambda: mac.shows(200, 250, WHITE) and mac.shows(300, 250, WHITE), 240)
+    time.sleep(8)  # The room's name comes after a few seconds
+    mac.screenshot("rooms")
+    mac.type(name)
+    mac.screenshot("name")
+    mac.key("Return")
+    room.wait_for(f"{name} joined", 30)
+    time.sleep(4)
+    mac.screenshot("joined")
+
+
+def say(mac: Mac, text: str, room: Server, expected: str) -> None:
+    since = room.size()
+    mac.type(text)
+    mac.key("Return")
+    room.wait_for(expected, 20, since)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--aft", type=Path, required=True)
+    parser.add_argument("--program", type=Path, default=PROGRAM, help="AfterTalk Chat as MacBinary")
+    parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
+    parser.add_argument("people", nargs="*", help=f"default: {' '.join(PEOPLE)}")
+    args = parser.parse_args()
+    names = args.people or list(PEOPLE)
+    shots, work = ROOT / "shots" / "app", ROOT / "work" / "app"
+    shutil.rmtree(shots, ignore_errors=True)
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    ok = True
+    macs: Dict[str, Mac] = {}
+    with Network("afta") as network:
+        room = Server("chat room", [str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM,
+                                    "--interface", network.add_host_port("ch")], work / "room.log")
+        try:
+            room.wait_for("is open", 30)
+            for index, name in enumerate(names):
+                kind = SnowMac if PEOPLE[name] == "system-6.0.8" else Mac
+                macs[name] = kind(PEOPLE[name], network, work, ROOT / "assets", shots, 70 + index)
+                macs[name].prepare()
+                install(macs[name], args.program)
+                macs[name].boot()
+            for name in names:
+                try:
+                    join(macs[name], name, room)
+                except Exception as error:  # The others can still show something
+                    log(f"PROBLEM {name}: {error}")
+                    macs[name].screenshot("not-joined")
+                    ok = False
+            joined = [name for name in names if f"{name} joined" in room.text()]
+            for name in joined:
+                say(macs[name], f"Hello from {macs[name].id}!", room, f"{name}: Hello from {macs[name].id}!")
+            for name in joined[:2]:
+                say(macs[name], "/me waves", room, f"* {name} waves")
+            time.sleep(3)
+            for name in joined:
+                macs[name].screenshot("talked")
+            if "Alan" in joined and "Grace" in joined:
+                # In the background, the program blinks in the menu bar.
+                macs["Alan"].click(600, 400)
+                time.sleep(2)
+                say(macs["Grace"], "Alan, are you there?", room, "Grace: Alan, are you there?")
+                for _ in range(6):
+                    macs["Alan"].screenshot("background")
+                    time.sleep(0.7)
+            for name in joined:
+                if isinstance(macs[name], SnowMac) or name == "Alan":
+                    continue
+                since = room.size()
+                macs[name].key("alt+q")
+                room.wait_for(f"{name} left", 20, since)
+                time.sleep(2)
+                macs[name].screenshot("quit")
+        except Exception:
+            ok = False
+            log(traceback.format_exc())
+            for mac in macs.values():
+                mac.screenshot("failure")
+        finally:
+            for mac in macs.values():
+                mac.stop()
+            room.stop()
+    print("--- The last lines of the room\n" + "\n".join(line[:300] for line in room.text().splitlines()[-40:]))
+    if args.print_screenshots:
+        print_screenshots(sorted(shots.glob("*.png")))
+    print("PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
