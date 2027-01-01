@@ -97,7 +97,8 @@ public struct ChatStyles: Sendable, Hashable {
     /// Stretches that follow each other, by their number of Unicode scalars.
     init(lengths: [(Int, ChatStyle)]) {
         for (length, style) in lengths.prefix(Self.maxRuns) {
-            guard length > 0, each.count + length <= Self.maxLength else { break }
+            // Not a sum, as the length can be any number that a peer sent.
+            guard length > 0, length <= Self.maxLength - each.count else { break }
             each += Array(repeating: style, count: length)
         }
         trim()

@@ -186,7 +186,8 @@ public struct InputText: UIComponent {
         var x = from.x + padding.x - CImGui_InputTextScrollX(ImGui.GetItemID())
         drawList.pointee.PushClipRect(ImVec2(from.x + 3, from.y), ImVec2(to.x - 3, to.y), true)
         for run in runs {
-            let width = ImGui.CalcTextSize(run.text).x
+            // Not `CalcTextSize`, which rounds up, so that the cursor and clicks would be beside the letters.
+            let width = font.pointee.CalcTextSizeA(size, .greatestFiniteMagnitude, 0, run.text, nil, nil).x
             run.look.draw(
                 run.text, font: font, size: size, at: ImVec2(x, from.y + padding.y), color: run.color ?? color, width: width,
                 on: drawList

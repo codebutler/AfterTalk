@@ -37,6 +37,8 @@ final class StyleInput {
     /// What was chosen for the next letter, until the cursor moves.
     private var next: ChatStyle?
     private var restoresSelection = false
+    /// The styles that earlier texts of this draft had last. The field's own Undo knows only the text.
+    private var earlier: [[Unicode.Scalar]: ChatStyles] = [:]
 
     /// What the selected text has in common, or the style of the next letter.
     var current: ChatStyle {
@@ -65,6 +67,7 @@ final class StyleInput {
     func reset(_ text: String = "", _ styles: ChatStyles = .plain) {
         (self.text, self.styles) = (Array(text.unicodeScalars), styles)
         (next, restoresSelection) = (nil, !text.isEmpty)
+        earlier = [:]
         selection = self.text.count..<self.text.count
     }
 
@@ -84,16 +87,33 @@ final class StyleInput {
         func place(_ offset: Int32) -> Int { offsets.lastIndex { $0 <= Int(offset) } ?? 0 }
         let cursor = place(field.cursorPos)
         let ends = field.hasSelection ? (place(field.selectionStart), place(field.selectionEnd)) : (cursor, cursor)
-        take(new, cursor: cursor, selection: min(ends.0, ends.1)..<max(ends.0, ends.1))
+        take(new, cursor: cursor, selection: min(ends.0, ends.1)..<max(ends.0, ends.1), isUndo: Self.undoes)
+    }
+
+    /// Whether the keys for Undo or Redo are down. Dear ImGui's Ctrl is Command on a Mac.
+    private static var undoes: Bool {
+        ImGui.GetIO().pointee.KeyCtrl
+            && (ImGui.IsKeyDown(ImGuiKey(ImGuiKey_Z.rawValue)) || ImGui.IsKeyDown(ImGuiKey(ImGuiKey_Y.rawValue)))
     }
 
     /// Compares the text with the one before, and gives what is new in it the style that was chosen.
-    func take(_ new: [Unicode.Scalar], cursor: Int, selection: Range<Int>) {
+    func take(_ new: [Unicode.Scalar], cursor: Int, selection: Range<Int>, isUndo: Bool = false) {
         if new != text {
+            if earlier.count >= 1_000 { earlier = [:] }
+            earlier[text] = styles
+        }
+        if isUndo, new != text, let old = earlier[new] {
+            (text, styles, next) = (new, old, nil)
+        } else if new != text {
             // What is typed ends at the cursor.
             let most = min(text.count, new.count)
-            let after = zip(text.reversed(), new.reversed()).prefix(min(most, max(0, new.count - cursor))).prefix { $0 == $1 }.count
-            let before = zip(text, new).prefix(most - after).prefix { $0 == $1 }.count
+            var after = zip(text.reversed(), new.reversed()).prefix(min(most, max(0, new.count - cursor))).prefix { $0 == $1 }.count
+            var before = zip(text, new).prefix(most - after).prefix { $0 == $1 }.count
+            // What was selected is gone as a whole, also if the new text begins or ends like it.
+            let old = self.selection, rest = text.count - old.upperBound
+            if !old.isEmpty, old.lowerBound + rest <= new.count, new.starts(with: text[..<old.lowerBound]), new.suffix(rest) == text.suffix(rest) {
+                (before, after) = (old.lowerBound, rest)
+            }
             styles.replace(before..<(text.count - after), with: current, count: new.count - after - before)
             text = new
             next = nil

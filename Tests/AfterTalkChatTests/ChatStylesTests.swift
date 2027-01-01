@@ -31,6 +31,12 @@ struct ChatStylesTests {
         #expect(moved[0] == .bold && moved[2] == .plain && moved[4] == .underline)
     }
 
+    @Test func anyLengthFromAPeerIsSafe() throws {
+        let list = "[1, 1, \(Int.max), 2, 3, 4]"
+        let styles = try JSONDecoder().decode(ChatStyles.self, from: Data(list.utf8))
+        #expect(styles.runs(of: "abc") == [ChatRun("a", .bold), ChatRun("bc")])
+    }
+
     @Test func onlyAFewStretchesAreKept() {
         let many = (0..<50).map { ChatRun("x", $0 % 2 == 0 ? .bold : .italic) }
         let text = many.map(\.text).joined()
