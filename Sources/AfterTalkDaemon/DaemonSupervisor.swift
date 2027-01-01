@@ -146,6 +146,11 @@ public actor DaemonSupervisor {
         self.onPacketCaptured = onPacketCaptured
     }
 
+    /// All networks of this computer, shared with the services that run on them.
+    public nonisolated func allNetworks() throws -> AppleTalkNetworks {
+        try daemonNetworks.networks(nil, receiveInterface: nil)
+    }
+
     public func setCallbacks(
         onServiceChanged: ChangeCallback? = nil,
         onPacketCaptured: PacketCallback? = nil

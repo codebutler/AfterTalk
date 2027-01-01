@@ -136,6 +136,8 @@ public actor P2PManager {
     /// The chat room that trusted peers share (section 11). On while the node runs, unless the settings
     /// turn it off.
     public nonisolated let lobby: LobbyService
+    /// The Lobby for the people at this computer and on its networks. See ``openLobbyRoom(on:)``.
+    public internal(set) var lobbyRoom: LobbyRoom?
     let inMemoryPeerNetwork: InMemoryPeerNetwork?
     let enableSTUN: Bool
     let autoLANBridgeRouterFactory: AutoLANBridgeRouterFactory

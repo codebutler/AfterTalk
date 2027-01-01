@@ -79,7 +79,9 @@ Type a message and press Return to send it. Everyone in the Lobby can see that y
 
 You see what was said while you were away, for up to seven days. Nobody runs the Lobby: each computer keeps the last 2,000 messages and passes them on, also when nobody there is in the room. To leave your computer out of it, use `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service of `aft daemon`.
 
-The Lobby is not in the desktop app, in the browser or in rooms for vintage Macs yet.
+Macs on your network find the room **Lobby** in GlobalTalk Chat while `aft p2p run` or the `p2p` service of `aft daemon` runs. They see people at other computers as `Anna/Ben`: Ben, at the computer that Anna named. Macs behind a router, at a friend or on GlobalTalk don't find your Lobby, but a friend's Macs find their own.
+
+The Lobby is not in the desktop app or in the browser yet.
 
 ## Who can read along
 

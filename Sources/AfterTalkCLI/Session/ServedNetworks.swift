@@ -35,6 +35,17 @@ extension GlobalOptions {
         }
     }
 
+    /// The networks of these interfaces. Without any, as ``networks(interface:transport:ltoudp:ltoudpGroup:aurp:aurpLocalPort:serialDevice:)``.
+    func networks(interfaces: [String]) throws -> AppleTalkNetworks {
+        guard interfaces.count > 1 else { return try networks(interface: interfaces.first) }
+        let mode = mode
+        return AppleTalkNetworks(find: { interfaces }, make: { interface in
+            try AppleTalkNetwork(
+                transport: try AppleTalkDatagramOpener.resolveTransport(interface: interface), mode: mode
+            )
+        })
+    }
+
     func networks(_ link: AppleTalkLinkOptions, transport: String?) throws -> AppleTalkNetworks {
         try networks(
             interface: link.interface, transport: transport, ltoudp: link.ltoudp, ltoudpGroup: link.ltoudpGroup,

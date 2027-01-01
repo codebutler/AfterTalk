@@ -147,8 +147,11 @@ public actor ChatClient {
             if try await !isSameHistory() { lastLine = 0 }
             return []
         }
-        if wire.contains(where: { usersByID[$0.user] == nil && !$0.isPresence }) { try await readUsers(session.session) }
         let isHistory = lastLine == 0
+        // Someone can have come or gone between the login and the history, so the list is read again after it.
+        if isHistory || wire.contains(where: { usersByID[$0.user] == nil && !$0.isPresence }) {
+            try await readUsers(session.session)
+        }
         var lines: [ChatLine] = []
         for line in wire where line.id > lastLine {
             lastLine = line.id

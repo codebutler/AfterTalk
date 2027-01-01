@@ -6,6 +6,7 @@
 public import AfterTalkChat
 import AFPSession
 import Foundation
+public import AppleTalkP2P
 
 /// A chat room that classic Macs join with GlobalTalk Chat.
 final class ChatService: ManagedService {
@@ -63,6 +64,17 @@ public enum ChatRoomActions {
             return ["sent": .bool(true)]
         default: return nil
         }
+    }
+
+    /// Carries out one action in the Lobby that trusted peers share. A message needs the `nickname` under
+    /// which it is sent.
+    public static func perform(
+        _ name: String, _ params: [String: DaemonValue], inLobbyOf manager: P2PManager, visitor: String? = nil
+    ) async throws -> [String: DaemonValue]? {
+        guard let server = await manager.lobbyRoom?.server else {
+            throw DaemonError.invalidArgument("The Lobby is turned off, or the connection to peers is.")
+        }
+        return try await perform(name, params, on: server, visitor: params["nickname"]?.stringValue ?? visitor)
     }
 }
 

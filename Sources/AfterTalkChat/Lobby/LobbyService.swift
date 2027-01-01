@@ -209,6 +209,22 @@ public actor LobbyService {
     /// How many peers have the Lobby turned on too.
     public var peerCount: Int { mesh?.openLinks.count ?? 0 }
 
+    /// The state of the Lobby, seen from one node.
+    public struct Status: Sendable, Equatable {
+        public let isOn: Bool
+        public let peerCount: Int
+        /// The nodes with people in it, by name.
+        public let nodes: [LobbyNode]
+
+        public init(isOn: Bool = false, peerCount: Int = 0, nodes: [LobbyNode] = []) {
+            self.isOn = isOn
+            self.peerCount = peerCount
+            self.nodes = nodes
+        }
+    }
+
+    public var status: Status { Status(isOn: isOn, peerCount: peerCount, nodes: nodes) }
+
     private func sendingFailed(on link: UUID) {
         if links[link] != nil { failedLinks.insert(link) }
     }
@@ -272,16 +288,19 @@ public actor LobbyService {
     public var lines: [LobbyLine] { mesh?.records.compactMap { LobbyLine($0, own: keys.author) } ?? [] }
 
     /// Says something for a person at this node.
-    public func post(_ text: String, as person: LobbyPerson, isAction: Bool = false) throws {
+    /// - Returns: The line's place in the order.
+    @discardableResult
+    public func post(_ text: String, as person: LobbyPerson, isAction: Bool = false) throws -> LobbyStamp {
         guard mesh != nil else { throw Problem.isOff }
         guard let text = LobbyText.visible(text) else { throw Problem.noText }
         // Refused, not cut, so that nobody thinks that all of it was sent.
         guard LobbyText.fits(text, limit: GlobalTalkChat.maxTextLength) else { throw Problem.tooLong }
         guard let person = LobbyText.clean(person) else { throw Problem.noName }
         let content = LobbyTextContent(kind: isAction ? "do" : "say", node: nodeName, person: person, text: text)
-        guard let record = try mesh?.post(JSONEncoder().encode(content), now: Date()) else { return }
+        guard let record = try mesh?.post(JSONEncoder().encode(content), now: Date()) else { throw Problem.isOff }
         if let line = LobbyLine(record, own: keys.author) { tell(.line(line)) }
         send()
+        return record.stamp
     }
 
     /// What happens from now on.

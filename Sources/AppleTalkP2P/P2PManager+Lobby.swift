@@ -5,7 +5,8 @@
 
 #if !os(WASI)
 
-import AfterTalkChat
+public import AfterTalkChat
+public import AppleTalkCore
 import Foundation
 import Utilities
 
@@ -25,6 +26,17 @@ extension P2PManager {
             )
         }
         return LobbyService(keys: identity.lobbyKeys, nodeName: nodeName, storage: storage)
+    }
+
+    /// Lets the people at this computer and the Macs on `networks` into the Lobby, until ``stop()``. Without
+    /// it, this node only passes on what others say.
+    @discardableResult
+    public func openLobbyRoom(on networks: AppleTalkNetworks) async -> LobbyRoom {
+        if let lobbyRoom { return lobbyRoom }
+        let room = LobbyRoom(lobby, on: networks)
+        lobbyRoom = room
+        await room.start()
+        return room
     }
 
     /// Turns the Lobby on or off, as the settings say.

@@ -230,10 +230,10 @@ class Lab:
     def macs(self) -> List[Mac]:
         return [self.mac, *self.more_macs]
 
-    def add_mac(self, name: str, desktop: Desktop) -> Mac:
-        """Put one more Mac on the network."""
+    def add_mac(self, name: str, desktop: Desktop, network: Optional[Network] = None) -> Mac:
+        """Put one more Mac on the network, or on another one."""
         display = 170 + self.index + 40 * len(self.more_macs)
-        mac = Mac(desktop.machine, self.network, self.dir / name, self.cache, self.shots.with_name(f"{self.name}-{name}"), display)
+        mac = Mac(desktop.machine, network or self.network, self.dir / name, self.cache, self.shots.with_name(f"{self.name}-{name}"), display)
         self.more_macs.append(mac)
         mac.prepare()
         return mac
@@ -260,8 +260,8 @@ class Lab:
         server.wait_for("Press Ctrl+C", 30)
         return server
 
-    def start_peers(self) -> Dict[str, Server]:
-        """Bridge the Mac's network to two friends who connect at the same moment."""
+    def start_relay(self) -> str:
+        """Start a Nostr relay on this computer, where peers find each other. Returns its address."""
         relay_url = f"ws://127.0.0.1:{self.relay_port}"
         relay_module = REPO_ROOT / "scripts" / "wasm" / "demo" / "test-nostr-relay.mjs"
         relay = Server("relay", [
@@ -271,6 +271,11 @@ class Lab:
         ], self.dir / "relay.log")
         self.servers.append(relay)
         relay.wait_for("listening", 15)
+        return relay_url
+
+    def start_peers(self) -> Dict[str, Server]:
+        """Bridge the Mac's network to two friends who connect at the same moment."""
+        relay_url = self.start_relay()
 
         def start(name: str, *options: str) -> Server:
             peer = Server(name, [
@@ -288,7 +293,7 @@ class Lab:
         for name, seed in FRIENDS.items():
             folder = self.dir / name
             folder.mkdir(exist_ok=True)
-            friends[name] = start(name, "--seed-hex", seed, "--no-auto-lan-bridge", "--share", f"{name} Files={folder}", "--trust", code)
+            friends[name] = start(name, "--seed-hex", seed, "--no-auto-lan-bridge", "--no-lobby", "--share", f"{name} Files={folder}", "--trust", code)
         for name in FRIENDS:
             alice.wait_for(f'"displayName":"{name}\'s Mac","event":"peer_connected"', 60)
         return friends
@@ -1412,6 +1417,62 @@ def test_chat(lab: Lab) -> None:
     lab.mac.screenshot("aft-visited")
 
 
+def test_lobby(lab: Lab) -> None:
+    """Three Macs on the networks of two linked computers talk in the Lobby with the real GlobalTalk Chat."""
+    app = fetch_chat_app(lab)
+    with Network(f"{lab.network.prefix}r") as far:
+        # The name, its Mac, the system and the computer that runs the Lobby there.
+        people = {"Ada": (lab.mac, SYSTEM_755, "Anna"), "Grace": (lab.add_mac("grace", SYSTEM_755), SYSTEM_755, "Anna"),
+                  "Alan": (lab.add_mac("alan", MAC_OS_81, far), MAC_OS_81, "Ben")}
+        for mac, _, _ in people.values():
+            with HFSDisk(mac.disk) as disk:
+                disk.add_macbinary(":Desktop Folder:", app)
+        relay_url = lab.start_relay()
+        nodes: Dict[str, Server] = {}
+        try:
+            for name, seed, network in (("Anna", "a1" * 32, lab.network), ("Ben", "b2" * 32, far)):
+                options = []
+                if nodes:
+                    ready = next(line for line in nodes["Anna"].text().splitlines() if '"event":"ready"' in line)
+                    options = ["--trust", json.loads(ready)["peerCode"]]
+                nodes[name] = Server(name, [
+                    str(lab.aft), "--log-level", "debug", "p2p", "run", "--relay", relay_url, "--no-stun", "--auto-approve",
+                    "--no-auto-lan-bridge", "--status-json", "--name", name, "--zone", name, "--seed-hex", seed,
+                    "--interface", network.add_host_port("lo"), "--lobby-name", name, *options,
+                ], lab.dir / f"{name.lower()}.log")
+                nodes[name].wait_for('"event":"ready"', 30)
+            nodes["Anna"].wait_for('"event":"peer_connected"', 60)
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                list(pool.map(lambda person: boot_to_desktop(person[0], person[1], timeout=180), people.values()))
+            for name, (mac, _, _) in people.items():
+                join_chat(mac, name)
+                for node in nodes.values():  # Everyone is seen on both computers
+                    wait_until(f"{name} in the Lobby", lambda: name in lobby_people(node), 30)
+                mac.screenshot("joined")
+            for name, (mac, _, here) in people.items():
+                mac.click(*CHAT_TEXT_FIELD)
+                mac.type(f"Hello from {name}")
+                mac.key("Return")
+                for node in nodes.values():
+                    node.wait_for(f'"name":"{name}","node":"{here}","text":"Hello from {name}"', 30)
+            time.sleep(10)  # Each Mac asks for new messages every few seconds
+            for mac, _, _ in people.values():
+                mac.screenshot("conversation")
+            people["Alan"][0].key("alt+q")
+            wait_until("Alan to leave", lambda: "Alan" not in lobby_people(nodes["Anna"]), 30)
+            time.sleep(8)
+            lab.mac.screenshot("alan-left")
+        finally:
+            for node in nodes.values():  # They hold ports of both networks
+                node.stop()
+
+
+def lobby_people(node: Server) -> List[str]:
+    """Who is in the Lobby now, as a computer last told."""
+    told = [line for line in node.text().splitlines() if '"event":"lobby_people"' in line]
+    return [person for place in json.loads(told[-1])["nodes"] for person in place["people"]] if told else []
+
+
 # --shard deals these out in turn, so a test in the middle would change which ones share a machine. Add new ones at the end.
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
@@ -1435,9 +1496,10 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "arap-9.0.4": (test_arap, MAC_OS_904),
     "networks-7.5.5": (test_two_networks, SYSTEM_755),
     "chat-7.5.5": (test_chat, SYSTEM_755),
+    "lobby-7.5.5": (test_lobby, SYSTEM_755),
 }
 # Three Macs at once slow down the other tests, so these only run when they are named.
-RUN_ALONE = {"chat-7.5.5"}
+RUN_ALONE = {"chat-7.5.5", "lobby-7.5.5"}
 
 
 def run_test(name: str, index: int, args: argparse.Namespace) -> bool:

@@ -766,6 +766,7 @@ struct AfterTalkMCPTests {
             ("p2p_status", [:], "p2pStatus"),
             ("p2p_configure", [:], "p2pConfigure"),
             ("p2p_peer", ["action": .string("block"), "peer_id": .string("p")], "p2pPeerAction"),
+            ("p2p_lobby_send", ["text": .string("Hello")], "p2pLobby"),
             ("gui_get_state", [:], "guiGetState"),
             ("gui_dispatch", ["action": .string("window.open")], "guiDispatch"),
             ("gui_screenshot", [:], "guiScreenshot"),
@@ -784,7 +785,7 @@ struct AfterTalkMCPTests {
             _ = try await client.readResource(uri: uri)
             #expect(app.calls.contains(call), "\(uri)")
         }
-        #expect(app.calls.count == 17)
+        #expect(app.calls.count == 18)
 
         eventTask.cancel()
         await client.disconnect()
@@ -1940,6 +1941,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func serviceAction(serviceID: String, action: String, params: [String: Value]?) async throws -> Value { record() }
     func p2pStatus(includeDirectory: Bool, query: String?, accessFilter: String?) async throws -> Value { record() }
     func p2pConfigure(params: [String: Value]) async throws -> Value { record() }
+    func p2pLobby(action: String, params: [String: Value]) async throws -> Value { record() }
     func p2pPeerAction(action: String, peerID: String?, greeting: String?, expiresHours: Double?, permissions: [String: Value]?, shareOverrides: [String: String]?) async throws -> Value { record() }
 
     func guiGetState(path: String?) async throws -> Value {
