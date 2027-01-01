@@ -839,7 +839,8 @@ struct P2PLinkAndGuestTests {
         let bobNode = manager(bob, signaling: await hub.makeClient())
         await bobNode.start()
         #expect(await poll { await bobNode.snapshot().incomingRequests.first?.peerID == alice.peerID })
-        #expect(aliceStore.outgoingRequests.first?.sentAt != nil)
+        // The request can reach Bob before Alice hears that the relay took it.
+        #expect(await poll { aliceStore.outgoingRequests.first?.sentAt != nil })
         // A bare ID is accepted only from the Directory.
         await #expect(throws: P2PIdentityError.self) { try await aliceNode.sendTrustRequest(peerReference: identity(133).peerID) }
         await aliceNode.stop()
@@ -920,14 +921,15 @@ struct P2PLinkAndGuestTests {
         let hub = InMemorySignalingHub()
         let host = try identity(109), friend = try identity(110)
         let node = manager(host, store: trust, signaling: await hub.makeClient())
+        trust.rememberKeys(friend.keys.publicKeys)
+        _ = trust.recordOutgoingRequest(peerID: friend.peerID, displayName: "F")
+        // Else the node sends it as it starts, which writes the file too, now or after `before` below.
+        trust.markRequestSent(peerID: friend.peerID)
+        #expect(trust.outgoingRequests.first?.sentAt != nil)
         await node.start()
         let sender = await hub.makeClient()
         await sender.start()
-        trust.rememberKeys(friend.keys.publicKeys)
-        _ = trust.recordOutgoingRequest(peerID: friend.peerID, displayName: "F")
 
-        await node.sendWaitingRequests()
-        #expect(trust.outgoingRequests.first?.sentAt != nil)
         let before = try Data(contentsOf: file), last = try identity(10).peerID
         for number in UInt8(1)...10 {
             for kind in [TrustInboxKind.trustAccepted, .trustRevoked] {
