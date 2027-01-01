@@ -56,13 +56,9 @@ final class MCPBridgeService {
     )
 
     @State var isEnabled: Bool = true
-    @State var enableLocalHTTP: Bool = false
-    @State var httpPort: String = "8748"
     @State var readOnly: Bool = false
 
     @State var isListening: Bool = true
-    @State var isHTTPListening: Bool = false
-    @State var boundHTTPPort: Int = 0
     @State var socketPath: String = "navigator.modelContext"
     @State var statusMessage: String = "WebMCP ready (awaiting browser support)"
     @State var errorMessage: String = ""
@@ -86,7 +82,6 @@ final class MCPBridgeService {
 
     func loadPersistedConfig() { Self.settings.load(into: self) }
     func persistConfig() { Self.settings.save(self) }
-    func currentHTTPToken() -> String { "" }
 
     func startIfEnabled(appState: AppState) {
         WASIMCPBridge.shared.attach(appState: appState)

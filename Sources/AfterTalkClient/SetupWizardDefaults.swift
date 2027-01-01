@@ -78,8 +78,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
     // MCP Server (AI Agents)
     public var enableMCP: Bool
     public var mcpReadOnly: Bool
-    public var mcpEnableLocalHTTP: Bool
-    public var mcpHTTPPort: String
 
     // Additional Services (Extras — unchecked by default)
     public var enableTimeServer: Bool
@@ -125,8 +123,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         p2pVisibilityIndex: Int32 = 1,
         enableMCP: Bool = true,
         mcpReadOnly: Bool = false,
-        mcpEnableLocalHTTP: Bool = false,
-        mcpHTTPPort: String = "8748",
         enableTimeServer: Bool = false,
         enableChatRoom: Bool = false,
         enableMacIPGateway: Bool = false,
@@ -169,8 +165,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         self.p2pVisibilityIndex = p2pVisibilityIndex
         self.enableMCP = enableMCP
         self.mcpReadOnly = mcpReadOnly
-        self.mcpEnableLocalHTTP = mcpEnableLocalHTTP
-        self.mcpHTTPPort = mcpHTTPPort
         self.enableTimeServer = enableTimeServer
         self.enableChatRoom = enableChatRoom
         self.enableMacIPGateway = enableMacIPGateway
@@ -304,8 +298,6 @@ public enum SetupWizardDefaults {
             p2pVisibilityIndex: 1, // Discoverable
             enableMCP: true,
             mcpReadOnly: false,
-            mcpEnableLocalHTTP: false,
-            mcpHTTPPort: "8748",
             enableTimeServer: false,
             enableChatRoom: false,
             enableMacIPGateway: false,

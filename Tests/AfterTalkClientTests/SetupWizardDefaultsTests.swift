@@ -57,7 +57,6 @@ struct SetupWizardDefaultsTests {
         // MCP defaults on
         #expect(draft.enableMCP)
         #expect(!draft.mcpReadOnly)
-        #expect(!draft.mcpEnableLocalHTTP)
 
         // Extras default unchecked
         #expect(!draft.enableTimeServer)
@@ -219,34 +218,15 @@ struct SetupWizardDefaultsTests {
         #expect((entry["args"] as? [String]) == ["mcp"])
     }
 
-    @Test func otherInstructionsWithAndWithoutHTTP() throws {
-        let noHTTP = MCPAgentSetupInstructions.instructions(
+    @Test func otherInstructions() throws {
+        let item = MCPAgentSetupInstructions.instructions(
             for: .other,
-            context: MCPAgentSetupContext(command: Self.appCLI, platform: .macOS, httpURL: nil)
+            context: MCPAgentSetupContext(command: Self.spacedCLI, platform: .linux)
         )
-        #expect(noHTTP.snippets.map(\.format) == [.json, .shell])
-        #expect(noHTTP.snippets[0].text == SetupWizardDefaults.mcpClientConfigJSON(command: Self.appCLI))
-        #expect(noHTTP.snippets[1].text == "\(Self.appCLI) mcp")
-        #expect(noHTTP.note != nil)
-        _ = try parseJSONObject(noHTTP.snippets[0].text)
-
-        let url = MCPAgentSetupInstructions.localHTTPURL(enabled: true, port: "9000")
-        #expect(url == "http://127.0.0.1:9000/mcp")
-        let withHTTP = MCPAgentSetupInstructions.instructions(
-            for: .other,
-            context: MCPAgentSetupContext(command: Self.spacedCLI, platform: .linux, httpURL: url, httpToken: "abc123")
-        )
-        #expect(withHTTP.snippets.map(\.format) == [.json, .shell, .json])
-        #expect(withHTTP.snippets[1].text == "'\(Self.spacedCLI)' mcp")
-        let http = try #require((parseJSONObject(withHTTP.snippets[2].text)["mcpServers"] as? [String: Any])?["aftertalk"] as? [String: Any])
-        #expect((http["type"] as? String) == "http")
-        #expect((http["url"] as? String) == "http://127.0.0.1:9000/mcp")
-        #expect((http["headers"] as? [String: String]) == ["Authorization": "Bearer abc123"])
-        #expect(withHTTP.note == nil)
-
-        #expect(MCPAgentSetupInstructions.localHTTPURL(enabled: false, port: "9000") == nil)
-        #expect(MCPAgentSetupInstructions.localHTTPURL(enabled: true, port: " ") == "http://127.0.0.1:8748/mcp")
-        #expect(MCPAgentSetupInstructions.localHTTPURL(enabled: true, port: "99999") == "http://127.0.0.1:8748/mcp")
+        #expect(item.snippets.map(\.format) == [.json, .shell])
+        #expect(item.snippets[0].text == SetupWizardDefaults.mcpClientConfigJSON(command: Self.spacedCLI))
+        #expect(item.snippets[1].text == "'\(Self.spacedCLI)' mcp")
+        _ = try parseJSONObject(item.snippets[0].text)
     }
 
     @Test func shellQuotingAndJSONEscaping() throws {
