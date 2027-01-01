@@ -597,7 +597,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
         activityNoted = true
         work.yield { [weak self, channel] in
             await session.noteActivity()
-            channel.eventLoop.execute { self?.activityNoted = false }
+            channel.eventLoop.execute { [weak self] in self?.activityNoted = false }
         }
     }
 
