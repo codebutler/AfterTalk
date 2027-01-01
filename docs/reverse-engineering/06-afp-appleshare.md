@@ -11,7 +11,7 @@
 
 ## 1. Exact Binaries Analyzed
 
-All binaries were extracted read-only from `AppleShare Complete Archive/AnthologyCompanion_0.iso` and `AppleShareAnthology_0.iso`, unpacked via `mac_unpack.py`, and decompiled sequentially in Ghidra 11.3.2 (`PowerPC:BE:64:VLE-32addr` for PEF; `68000:BE:32:mac` + `SeedMac68k.py` for 68k resources).
+All binaries were extracted read-only from `/Volumes/mediaz/Retro Mac/AppleShare Complete Archive/AnthologyCompanion_0.iso` and `AppleShareAnthology_0.iso`, unpacked via `mac_unpack.py`, and decompiled sequentially in Ghidra 11.3.2 (`PowerPC:BE:64:VLE-32addr` for PEF; `68000:BE:32:mac` + `SeedMac68k.py` for 68k resources).
 
 | Component / Version | Filename & Resource / Fragment ID | Arch / Format | Size (Bytes) | Fragment SHA-256 | Key Symbols / Offsets Analyzed |
 |---|---|---|---:|---|---|
