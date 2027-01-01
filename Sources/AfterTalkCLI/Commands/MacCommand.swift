@@ -967,7 +967,7 @@ struct MacCommand: AsyncParsableCommand {
 /// the place of the user's. Such an item gets a number, as in ``ClassicMacLocalUnpackWriter``.
 struct ExtractionFolder {
     private let directory: URL
-    /// The local path of each folder of the archive, by its path in the archive. Macs compare names without case.
+    /// The local path of each folder of the archive, by its path in the archive.
     private var folders: [[String]: [String]] = [[]: []]
     /// The names in use in each local folder. Folders made here start empty.
     private var usedNames: [[String]: Set<String>]
@@ -985,7 +985,7 @@ struct ExtractionFolder {
         _ = try MacCommandHelpers.extractionURL(
             Array(components.prefix(1)), in: directory, isDirectory: isDirectory || components.count > 1
         )
-        let local = isDirectory ? folder(components) : newItem(components, isFile: true)
+        let local = isDirectory ? folder(path) : newItem(path, isFile: true)
         return try MacCommandHelpers.extractionURL(local, in: directory, isDirectory: isDirectory)
     }
 
@@ -994,18 +994,19 @@ struct ExtractionFolder {
         url.pathComponents.dropFirst(directory.pathComponents.count).joined(separator: "/")
     }
 
-    private mutating func folder(_ components: [String]) -> [String] {
-        let key = components.map { $0.lowercased() }
-        if let known = folders[key] { return known }
-        let local = newItem(components, isFile: false)
-        folders[key] = local
+    private mutating func folder(_ path: [String]) -> [String] {
+        if let known = folders[path] { return known }
+        let local = newItem(path, isFile: false)
+        folders[path] = local
         return local
     }
 
-    private mutating func newItem(_ components: [String], isFile: Bool) -> [String] {
-        let parent = folder(Array(components.dropLast()))
+    private mutating func newItem(_ path: [String], isFile: Bool) -> [String] {
+        let parent = folder(Array(path.dropLast()))
         let name = ClassicMacLocalUnpackWriter.uniqueLocalName(
-            base: components.last ?? "Untitled", usedLowercased: &usedNames[parent, default: []], isFile: isFile
+            base: MacCommandHelpers.sanitizePathComponent(path.last ?? "Untitled"),
+            usedLowercased: &usedNames[parent, default: []],
+            isFile: isFile
         )
         return parent + [name]
     }

@@ -614,7 +614,8 @@ public enum ClassicMacLocalUnpackWriter {
     /// `base`, or `base 2`, `base 3`, ... when that name is taken. The result is added to `usedLowercased`.
     ///
     /// - Parameter isFile: Whether the item is a file. Except on macOS, its resource fork and Finder info go to an
-    ///   AppleDouble file (`._name`, RFC 1740 Appendix B), so a name whose `._` file exists is taken too.
+    ///   AppleDouble file (`._name`, RFC 1740 Appendix B), so a name whose `._` file exists is taken too, and
+    ///   that file's name is added as well.
     public static func uniqueLocalName(
         base: String, usedLowercased: inout Set<String>, isFile: Bool = false
     ) -> String {
@@ -633,6 +634,10 @@ public enum ClassicMacLocalUnpackWriter {
             candidate = "\(base) \(number)"
         }
         usedLowercased.insert(candidate.lowercased())
+        #if !canImport(Darwin)
+        // A later item of the archive could have the name of this one's metadata file.
+        if isFile { usedLowercased.insert("._" + candidate.lowercased()) }
+        #endif
         return candidate
     }
 

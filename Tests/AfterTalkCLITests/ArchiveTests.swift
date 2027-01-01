@@ -137,6 +137,24 @@ struct ArchiveTests {
         #expect(try Data(contentsOf: existing) == Data("mine".utf8))
     }
 
+    @Test("Folders of an archive whose names differ only in case stay apart")
+    func foldersByCase() async throws {
+        defer { computer.remove() }
+        let home = computer.home
+        var zip = Data()
+        var writer = MacZipWriter(sink: { zip.append($0) })
+        for (folder, name) in [("Docs", "Read Me"), ("docs", "Read Me"), ("Docs", "Manual")] {
+            try writer.append(MacZipEntry(pathComponents: [folder, name], isDirectory: false, dataFork: Data(folder.utf8)))
+        }
+        try writer.finish()
+        try zip.write(to: home.appendingPathComponent("a.zip"))
+        let result = try await computer.aft(["mac", "decode", "a.zip", "-o", "Out"])
+        #expect(result.exitCode == 0, "\(result)")
+        for (path, text) in [("Docs/Read Me", "Docs"), ("Docs/Manual", "Docs"), ("docs 2/Read Me", "docs")] {
+            #expect(try Data(contentsOf: home.appendingPathComponent("Out/" + path)) == Data(text.utf8), "\(path)")
+        }
+    }
+
     /// Only Linux writes a `._` file next to an unpacked file; macOS keeps the resource fork in the file itself.
     static let links: [(String, String)] = {
         #if canImport(Darwin)

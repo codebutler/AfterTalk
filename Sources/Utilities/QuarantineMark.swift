@@ -29,4 +29,13 @@ extension URL {
         try? url.setResourceValues(values)
         #endif
     }
+
+    /// Whether the file has the mark of a download, also from another program. Always `false` on other systems.
+    public var isMarkedAsDownloaded: Bool {
+        #if os(macOS)
+        return (try? resourceValues(forKeys: [.quarantinePropertiesKey]))?.quarantineProperties != nil
+        #else
+        return false
+        #endif
+    }
 }
