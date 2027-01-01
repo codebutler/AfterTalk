@@ -18,6 +18,7 @@ enum {
 };
 
 static WindowPtr gPalette, gTarget;
+static WindowPtr gClosedFor;         // See `ClosePaletteByClick`
 static short gGroup;                 // Stays for the next time
 static short gPointed = -1;          // The emoji under the pointer
 
@@ -28,6 +29,13 @@ void ClosePalette(void) {
     gPalette = NULL;
     if (palette != NULL) DisposeWindow(palette);
 }
+
+void ClosePaletteByClick(void) {
+    gClosedFor = gPalette != NULL ? gTarget : NULL;
+    ClosePalette();
+}
+
+Boolean WasPaletteFor(WindowPtr window) { return window == gClosedFor; }
 
 void TogglePalette(WindowPtr window, Point corner) {
     Rect bounds, screen = (*GetGrayRgn())->rgnBBox;
