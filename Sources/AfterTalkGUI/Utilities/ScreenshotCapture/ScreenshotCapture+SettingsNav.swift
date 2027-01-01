@@ -28,7 +28,6 @@ extension ScreenshotCapture {
         // Starting (amber): Time
         // Error (red): Dial-In
         // Stopped (muted gray): MacIP, Printing
-        appState.fileSharingService.serverName = "Eric's Mac"
         appState.fileSharingService.enableTCP = true
         appState.fileSharingService.enableBonjour = true
         appState.fileSharingService.enableSLP = true
@@ -39,6 +38,7 @@ extension ScreenshotCapture {
         ]
         appState.fileSharingService.selectedVolumeIndex = 1
         appState.fileSharingService.isRunning = true
+        appState.fileSharingService.serverName = appState.computerName.name
         appState.fileSharingService.boundTCPAddress = "192.168.1.42:548"
         appState.fileSharingService.connectedSessions = [
             AFPServerSessionInfo(
@@ -416,6 +416,9 @@ extension ScreenshotCapture {
         appState.routerService.selectedTabIndex = 3
         await waitFrames(250)
         await snap("23d-activity-router-log.png", in: outputDir, focusedOnly: true)
+        appState.routerService.selectedTabIndex = 4
+        await waitFrames(250)
+        await snap("23e-activity-router-firewall.png", in: outputDir, focusedOnly: true)
         appState.routerService.selectedTabIndex = 0
         appState.showRouterActivity = false
 

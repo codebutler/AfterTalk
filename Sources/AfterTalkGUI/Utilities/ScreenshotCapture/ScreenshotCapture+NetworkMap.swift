@@ -73,6 +73,7 @@ extension ScreenshotCapture {
         ])
 
         appState.fileSharingService.serverName = "My AfterTalk"
+        appState.computerName.choose("My AfterTalk", save: false)
         appState.fileSharingService.volumes = [
             SharedVolumeConfig(name: "Public", path: "/Users/Shared/Public"),
         ]

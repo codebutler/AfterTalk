@@ -5,6 +5,12 @@ description: Connect vintage Macs over Ethernet, TashTalk USB LocalTalk, LocalTa
 
 AfterTalk supports every common way vintage Macs connect to a local network — physical Ethernet, USB LocalTalk adapters, emulators, and TCP/IP. You can enable more than one transport at a time under **Settings → Network**.
 
+## Computer name
+
+Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It starts out as the name that your computer already has. To change it, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
+
+Printers add their type to the name, such as `Studio LaserWriter`, and the NetBoot server adds `NetBoot`. Your name for [AfterTalk Peers](/AfterTalk/docs/peers/) is separate, because strangers may see it.
+
 ## Ethernet (EtherTalk)
 
 Any vintage Mac with built-in Ethernet, a NuBus or PDS Ethernet card, or a SCSI-to-Ethernet adapter works directly over AppleTalk Phase 2 (EtherTalk).

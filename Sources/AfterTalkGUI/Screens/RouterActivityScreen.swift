@@ -1,11 +1,12 @@
 // RouterActivityScreen.swift
 // AfterTalkGUI
 //
-// Dedicated Classic Mac OS 9 Platinum AppleTalk Router Activity monitor window with four CDEF 8 tabs:
+// Dedicated Classic Mac OS 9 Platinum AppleTalk Router Activity monitor window with five CDEF 8 tabs:
 // - Ports:         Live runtime port status (AppleTalk address, active range, zones, RX/TX & Fwd/Drop counters)
 // - Routing Table: Live RTMP/AURP routes with hops, next hop, state, and packet counters
 // - Zones:         Live ZIP Zone Information Table mapped to networks and ports
 // - Log:           Timestamped router lifecycle, port, route, and zone events + Clear button
+// - Firewall:      What was blocked before it reached a Mac here, by reason and sender + Clear button
 //
 // Port configuration lives in Settings → Router (SettingsRouterTab).
 
@@ -83,7 +84,7 @@ struct RouterActivityScreen: Screen {
             // (which ImGui already reserves in `DecoOuterSizeY2`).
             PlatinumTabView(
                 "##router_activity_tabs",
-                tabs: ["Ports", "Routing Table", "Zones", "Log"],
+                tabs: ["Ports", "Routing Table", "Zones", "Log", "Firewall"],
                 selection: router.$selectedTabIndex,
                 width: 0,
                 height: -2
@@ -95,8 +96,10 @@ struct RouterActivityScreen: Screen {
                     renderRoutingTableTab()
                 case 2:
                     renderZonesTab()
-                default:
+                case 3:
                     renderLogTab()
+                default:
+                    renderFirewallTab()
                 }
             }
         }
@@ -361,6 +364,66 @@ struct RouterActivityScreen: Screen {
             BeginDisabled(router.activityLog.isEmpty) { [self] in
                 Button("Clear", size: ImVec2(clearW, 0)) { [self] in
                     router.clearActivityLog()
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 4: Firewall
+
+    @UIBuilder private func renderFirewallTab() -> Void {
+        let blocked = router.firewallLog.snapshot()
+        ContentRegion { [self] avail in
+            let tableW = max(240, avail.x)
+            let footerReserve: Float = 30
+            let tableH = max(120, avail.y - footerReserve)
+
+            if blocked.isEmpty {
+                ListWell("##router_act_firewall_empty", size: ImVec2(tableW, tableH)) {
+                    TextDisabled("Nothing was blocked.")
+                }
+            } else {
+                ListTable("##router_act_firewall_table", columns: 6, size: ImVec2(tableW, tableH)) {
+                    TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 70)
+                    TableSetupColumn("Reason", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 170)
+                    TableSetupColumn("From", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 100)
+                    TableSetupColumn("To", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 100)
+                    TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1)
+                    TableSetupColumn("Packets", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
+
+                    ForEachIndex(0..<blocked.count) { i in
+                        let entry = blocked[i]
+                        TableNextRow()
+                        TableNextColumn()
+                        Text(Self.timeFormatter.string(from: entry.lastSeen))
+                        TableNextColumn()
+                        Text(entry.rule.displayName)
+                        TableNextColumn()
+                        Text(entry.source)
+                        TableNextColumn()
+                        Text(entry.destination)
+                        TableNextColumn()
+                        Text(entry.origin).tooltip(entry.origin)
+                        TableNextColumn()
+                        Text("\(entry.count)")
+                    }
+                }
+            }
+
+            Spacing()
+
+            let originX = UI.cursorPos.x
+            Caption("Traffic from peers, GlobalTalk, MacIP and Dial-In is checked before it reaches your Macs.")
+                .alignTextToFramePadding()
+
+            let clearW: Float = 66
+            SameLine(spacing: 0)
+            SetCursorPosX(max(UI.cursorPos.x + 8, originX + tableW - clearW))
+            BeginDisabled(blocked.isEmpty) { [self] in
+                Button("Clear", size: ImVec2(clearW, 0)) { [self] in
+                    router.firewallLog.clear()
                 }
             }
         }

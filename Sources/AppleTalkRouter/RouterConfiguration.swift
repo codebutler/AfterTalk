@@ -48,6 +48,11 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
     public var isExterior: Bool {
         self == .aurp || self == .p2p
     }
+
+    /// True for ports on which other people's computers send: the ``PacketFirewall`` checks all they send.
+    var isFirewalled: Bool {
+        isExterior || self == .arap
+    }
 }
 
 /// Wire-level forwarding and zone-export policy for a router port.
@@ -819,6 +824,8 @@ public struct RouterStatsSnapshot: Equatable, Sendable {
     /// Datagrams dropped for invalid source node `0x00` (including Linux 6.9+ `0.0` datagrams,
     /// `lampmerchant/tashrouter #8`) or broadcast source node `0xFF`.
     public let bogusSourceDrops: UInt64
+    /// Datagrams that the ``PacketFirewall`` blocked. ``PacketFirewallLog`` has the reasons.
+    public let firewallDrops: UInt64
 
     public init(
         totalForwarded: UInt64 = 0,
@@ -827,7 +834,8 @@ public struct RouterStatsSnapshot: Equatable, Sendable {
         hopLimitDrops: UInt64 = 0,
         noRouteDrops: UInt64 = 0,
         checksumDrops: UInt64 = 0,
-        bogusSourceDrops: UInt64 = 0
+        bogusSourceDrops: UInt64 = 0,
+        firewallDrops: UInt64 = 0
     ) {
         self.totalForwarded = totalForwarded
         self.totalDropped = totalDropped
@@ -836,6 +844,7 @@ public struct RouterStatsSnapshot: Equatable, Sendable {
         self.noRouteDrops = noRouteDrops
         self.checksumDrops = checksumDrops
         self.bogusSourceDrops = bogusSourceDrops
+        self.firewallDrops = firewallDrops
     }
 }
 
