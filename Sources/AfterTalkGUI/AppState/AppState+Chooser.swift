@@ -18,7 +18,7 @@ extension AppState {
         guard selectedChooserService != service else { return }
         selectedChooserService = service
         switch service {
-        case .appleShare:
+        case .appleShare, .chat:
             break
         case .printers:
             chooserPrinters.reconcileSelection()

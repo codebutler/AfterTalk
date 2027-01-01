@@ -45,6 +45,7 @@ extension AppState {
         update(&printSharingService.selectedInterface, valid: shareable, fallback: shareableDefault)
         update(&macIPGatewayService.selectedInterface, valid: shareable, fallback: shareableDefault)
         update(&timeServerService.selectedInterface, valid: shareable, fallback: shareableDefault)
+        update(&chatRoomService.selectedInterface, valid: shareable, fallback: shareableDefault)
     }
 
     /// The configured AURP peers as interface names.

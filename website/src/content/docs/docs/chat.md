@@ -3,11 +3,48 @@ title: Chat Rooms
 description: Open a chat room that vintage Macs join over AppleTalk with GlobalTalk Chat.
 ---
 
-AfterTalk can open a chat room for the vintage Macs on your network. People join it with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases), a free program by Karl Baron for System 7 through Mac OS 9, and you can take part from Terminal.
+AfterTalk can open a chat room for the vintage Macs on your network. People join it with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases), a free program by Karl Baron for System 7 through Mac OS 9, and you can take part from the AfterTalk app or from Terminal.
 
 ## Open a room
 
-Run this on the computer with AfterTalk, with the interface that your Macs are connected to:
+1. Open **Settings** and select **Chat**.
+2. Give the room a name, choose the interface that your Macs are connected to, and enter your nickname.
+3. Click **Start**. AfterTalk opens the room again the next time you start it, until you click **Stop**.
+
+![Chat settings in AfterTalk with the room name, the interface and the nickname](/AfterTalk/gui/light/settings-chat.png)
+![Chat settings in AfterTalk with the room name, the interface and the nickname](/AfterTalk/gui/dark/settings-chat.png)
+
+*Chat settings in AfterTalk*
+
+Choose **Open Chat Window** in **Activity…** or from the Chat button in the toolbar to take part. The room stays open when you close its window, but you leave it.
+
+![A chat room in AfterTalk with messages from two vintage Macs and the list of people](/AfterTalk/gui/light/chat-room.png)
+![A chat room in AfterTalk with messages from two vintage Macs and the list of people](/AfterTalk/gui/dark/chat-room.png)
+
+*A chat room with two vintage Macs*
+
+**Activity…** also shows who is in the room, from which Mac and with which system version.
+
+## Join a room
+
+Select **Chat** in the Chooser to see the rooms on your network, whether AfterTalk or a Mac hosts them. Double-click one to join it.
+
+![The Chooser in AfterTalk with the chat rooms on the network](/AfterTalk/gui/light/chooser-chat.png)
+![The Chooser in AfterTalk with the chat rooms on the network](/AfterTalk/gui/dark/chooser-chat.png)
+
+*Chat rooms in the Chooser*
+
+## Join from a vintage Mac
+
+1. Download GlobalTalk Chat, copy it to the Mac and open it.
+2. Choose **Join…** from the **File** menu.
+3. Select the room, enter a nickname and click **Join**.
+
+People who join later see the last 500 lines of the conversation.
+
+## Open a room from Terminal
+
+Use the interface that your Macs are connected to:
 
 ```bash
 aft chat serve --interface en0 --name "Lounge" --nickname Ada
@@ -21,17 +58,9 @@ Leave out `--nickname` if this computer should only host the room. To keep a roo
 aft daemon config add-service chat --config-json '{"room":"Lounge","transport":{"type":"ethertalk","interface":"en0"}}'
 ```
 
-## Join from a vintage Mac
-
-1. Download GlobalTalk Chat, copy it to the Mac and open it.
-2. Choose **Join…** from the **File** menu.
-3. Select the room, enter a nickname and click **Join**.
-
-People who join later see the last 500 lines of the conversation.
-
 ## Join from Terminal
 
-You can also join rooms from another computer with AfterTalk, whether AfterTalk or a Mac hosts them:
+List the rooms on the network and join one:
 
 ```bash
 aft chat rooms --interface en0

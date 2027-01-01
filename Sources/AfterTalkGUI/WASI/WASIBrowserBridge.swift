@@ -1031,6 +1031,8 @@ func wasi_gui_init(
                 appState.showRouterActivity = false
                 appState.showRetroProxyLog = false
                 appState.showTimeActivity = false
+                appState.showChatActivity = false
+                for window in appState.chatRoomService.windows { window.isOpen = false }
                 appState.showNetBootActivity = false
                 appState.showARAPActivity = false
                 appState.showMCPActivity = false
@@ -1436,6 +1438,9 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
     case AfterTalkWindowID.timeActivity:
         appState.showTimeActivity = false
         return true
+    case AfterTalkWindowID.chatActivity:
+        appState.showChatActivity = false
+        return true
     case AfterTalkWindowID.netBootActivity:
         appState.showNetBootActivity = false
         return true
@@ -1519,6 +1524,11 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
     } else if idSuffix.hasPrefix("###ana_screen_") {
         if let win = appState.anaService.remoteWindows.first(where: { $0.windowID == idSuffix }) {
             appState.anaService.disconnectRemoteWindow(win)
+            return true
+        }
+    } else if idSuffix.hasPrefix("###chat_room_") {
+        if let window = appState.chatRoomService.windows.first(where: { $0.windowID == idSuffix }) {
+            window.isOpen = false
             return true
         }
     } else if idSuffix.hasPrefix("###ana_chat_") {

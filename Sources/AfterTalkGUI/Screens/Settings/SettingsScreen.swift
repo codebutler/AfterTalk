@@ -38,6 +38,7 @@ enum SettingsPane: Int32 {
     case router = 12
     case backups = 13
     case remoteManagement = 14
+    case chat = 15
 }
 
 /// Companion monitor / activity window button placed consistently in the pane header.
@@ -55,6 +56,7 @@ struct SettingsScreen: Screen {
     var printing: PrintSharingService { appState.printSharingService }
     var macip: MacIPGatewayService { appState.macIPGatewayService }
     var timeServer: TimeServerService { appState.timeServerService }
+    var chat: ChatRoomService { appState.chatRoomService }
     var netBoot: NetBootSharingService { appState.netBootService }
     var proxy: RetroProxyService { appState.retroProxyService }
     var p2p: P2PService { appState.p2pService }
@@ -82,6 +84,7 @@ struct SettingsScreen: Screen {
     private static let servicePanes: [SettingsPane] = [
         .appleShare,
         .backups,
+        .chat,
         .dialIn,
         .macIP,
         .mcp,
@@ -249,6 +252,7 @@ struct SettingsScreen: Screen {
         case .printing: return "Printing"
         case .macIP: return "MacIP"
         case .time: return "Time"
+        case .chat: return "Chat"
         case .proxy: return "Proxy"
         case .netBoot: return "NetBoot"
         case .dialIn: return "Dial-In"
@@ -270,6 +274,7 @@ struct SettingsScreen: Screen {
         case .printing: return icons.laserWriter16
         case .macIP: return icons.macip16
         case .time: return icons.time16
+        case .chat: return icons.chat16
         case .proxy: return icons.proxy16
         case .netBoot: return icons.volume16
         case .dialIn: return icons.modem16
@@ -319,6 +324,11 @@ struct SettingsScreen: Screen {
             if timeServer.isRunning { return .active }
             if timeServer.isStarting { return .caution }
             if !timeServer.errorMessage.isEmpty { return .error }
+            return .inactive
+        case .chat:
+            if chat.isRunning { return .active }
+            if chat.isStarting { return .caution }
+            if !chat.errorMessage.isEmpty { return .error }
             return .inactive
         case .proxy:
             if proxy.isAnyRunning { return .active }
@@ -436,6 +446,8 @@ struct SettingsScreen: Screen {
                     renderMacIPBody(width: paneWidth)
                 case .time:
                     renderTimeBody(width: paneWidth)
+                case .chat:
+                    renderChatBody(width: paneWidth)
                 case .proxy:
                     renderProxyBody(width: paneWidth)
                 case .netBoot:
@@ -480,6 +492,8 @@ struct SettingsScreen: Screen {
             renderMacIPHeader(width: width)
         case .time:
             renderTimeHeader(width: width)
+        case .chat:
+            renderChatHeader(width: width)
         case .proxy:
             renderProxyHeader(width: width)
         case .netBoot:
