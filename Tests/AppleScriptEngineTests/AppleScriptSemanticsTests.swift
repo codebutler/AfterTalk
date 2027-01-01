@@ -363,11 +363,23 @@ struct AppleScriptSemanticsTests {
         await responder.stop()
     }
 
+    @Test("A handler whose name stands between bars doesn't take the place of a program's command")
+    func barredHandlerInTell() async throws {
+        let transport = RecordingTransport()
+        let script = """
+        on |open|(x)
+        return 1
+        end |open|
+        tell application "Finder" of machine "m" to open (file 1 of desktop)
+        """
+        _ = try await AppleScriptInterpreter.run(script, transport: transport)
+        #expect(await transport.sent.map(\.eventID) == ["odoc"])
+    }
+
     @Test("A name between bars is a variable, whatever word it is", arguments: [
         ("set |name| to 1\nset |end| to 2\nreturn |name| + |end|", "3"),
         ("set |total| to 1\nreturn total", "1"),
         ("on |make|(|in|)\nreturn |in| * 2\nend |make|\nreturn |make|(4)", "8"),
-        ("on |open|(a, b)\nreturn a + b\nend |open|\nreturn open(1, 2)", "3"),
         ("set r to {|size|:3}\nset |size| of r to 4\nreturn |size| of r", "4"),
         ("repeat with |file| from 1 to 3\nend repeat\nreturn |file|", "3"),
     ])

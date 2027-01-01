@@ -35,7 +35,8 @@ final class X11WindowPicture: @unchecked Sendable {
     ) -> CInt
     private typealias RedirectWindow = @convention(c) (OpaquePointer, CUnsignedLong, CInt) -> Void
 
-    private let lock = NSLock()
+    /// For every use of Xlib here, because its error handler is one for the whole program.
+    private static let lock = NSLock()
     private var display: OpaquePointer?
     private let closeDisplay: CloseDisplay
     private let getGeometry: GetGeometry
@@ -67,12 +68,14 @@ final class X11WindowPicture: @unchecked Sendable {
             _ = unsafe closeDisplay(connection)
             throw failure
         }
-        // Xlib's own handler ends the program if the window has just been closed. The capture program reports that.
-        let previous = unsafe setErrorHandler { _, _ in 0 }
-        let automatic: CInt = 0 // CompositeRedirectAutomatic: the window stays on the screen as before.
-        unsafe unsafeBitCast(redirect, to: RedirectWindow.self)(connection, CUnsignedLong(window), automatic)
-        _ = unsafe synchronize(connection, 0)
-        _ = unsafe setErrorHandler(previous)
+        Self.lock.withLock {
+            // Xlib's own handler ends the program if the window has just been closed. The capture program reports that.
+            let previous = unsafe setErrorHandler { _, _ in 0 }
+            let automatic: CInt = 0 // CompositeRedirectAutomatic: the window stays on the screen as before.
+            unsafe unsafeBitCast(redirect, to: RedirectWindow.self)(connection, CUnsignedLong(window), automatic)
+            _ = unsafe synchronize(connection, 0)
+            _ = unsafe setErrorHandler(previous)
+        }
         unsafe display = connection
         // At first the picture holds what the screen showed there. Give the program time to draw the covered parts.
         usleep(300_000)
@@ -80,7 +83,7 @@ final class X11WindowPicture: @unchecked Sendable {
 
     /// The window's size now, or `nil` if it was closed.
     func size() -> (width: Int, height: Int)? {
-        lock.withLock {
+        Self.lock.withLock {
             guard let display = unsafe display else { return nil }
             var root: CUnsignedLong = 0, x: CInt = 0, y: CInt = 0
             var width: CUnsignedInt = 0, height: CUnsignedInt = 0, border: CUnsignedInt = 0, depth: CUnsignedInt = 0
@@ -93,7 +96,7 @@ final class X11WindowPicture: @unchecked Sendable {
 
     /// Lets the server drop the picture.
     func end() {
-        let connection = unsafe lock.withLock {
+        let connection = unsafe Self.lock.withLock {
             defer { unsafe display = nil }
             return unsafe display
         }
