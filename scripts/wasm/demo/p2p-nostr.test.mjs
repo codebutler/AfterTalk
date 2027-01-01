@@ -78,7 +78,7 @@ function createMockNostrRelayFactory() {
         const ev = frame[1];
         assert.equal(verifyNostrEvent(ev), true, 'Every published NIP-01 Nostr event MUST have valid BIP-340 signature');
         const accepted = !this._hub.refuses;
-        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['OK', ev.id, accepted, accepted ? '' : 'blocked: ']) }));
+        if (!this._hub.isSilent) queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(['OK', ev.id, accepted, accepted ? '' : 'blocked: ']) }));
         if (!accepted) return;
         if (ev.kind >= 30000 && ev.kind < 40000) {
           // NIP-01: an addressable event replaces the one with the same author, kind and `d` tag.
@@ -674,6 +674,26 @@ test('an approval and a revocation made without a relay go out once one connects
     bridge.stop();
     other.stop();
   }
+});
+
+test('a peer revoked while its approval waits for the relay is not connected', async () => {
+  const { MockNostrWebSocket, relaysByUrl } = createMockNostrRelayFactory();
+  const [alice, bob] = [1, 2].map(seededIdentity);
+  const bridge = makeBridge(alice, MockNostrWebSocket, { RTCPeerConnectionImpl: createMockRTCClass() });
+  bridge._rememberKeys(bob.keys.publicKeys);
+  bridge.start();
+  await until(() => bridge.nostrPool.connectedRelayCount() > 0);
+  for (const hub of relaysByUrl.values()) hub.isSilent = true;
+  const approval = bridge.handleAction({ action: 'approve_request', peerID: bob.peerID, displayName: 'Bob' });
+  await until(() => bridge.nostrPool._confirmations.size > 0);
+  for (const hub of relaysByUrl.values()) hub.isSilent = false;
+  await bridge.handleAction({ action: 'revoke_peer', peerID: bob.peerID, notify: 'true' });
+  for (const waiting of bridge.nostrPool._confirmations.values()) waiting.settle(false);
+  await approval;
+  assert.equal(bridge._webrtcSessions.size, 0);
+  assert.equal(bridge._pairwisePeers.has(bob.peerID), false);
+  assert.equal(bridge._waitingActions.size, 0);
+  bridge.stop();
 });
 
 test('an approval that every relay refuses is sent again later', async () => {

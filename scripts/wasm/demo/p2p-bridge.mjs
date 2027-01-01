@@ -737,7 +737,8 @@ export class BrowserP2PBridge {
     const waiting = { ...action, retryAt: Date.now() + NOTICE_RETRY_MS };
     this._waitingActions.set(peerID, waiting);
     const content = await this._makeInboxMessage(kind, peerID);
-    if (!content || !(await this.nostrPool.publishConfirmed(inboxTag(peerID), content))) return;
+    // Another decision about the peer replaces this one, also while it waits.
+    if (!content || this._waitingActions.get(peerID) !== waiting || !(await this.nostrPool.publishConfirmed(inboxTag(peerID), content))) return;
     if (this._waitingActions.get(peerID) === waiting) this._waitingActions.delete(peerID);
     this._deliverInboxMessage({ kind: `${kind}_sent`, fromPeerID: peerID });
   }
@@ -810,6 +811,8 @@ export class BrowserP2PBridge {
         this._registerPairwisePeer(peerID, displayName, false);
         if (!this._canSendNow(peerID, actionObj)) return;
         await this._sendTrustNotice('trust_accepted', peerID, actionObj);
+        // It may have been revoked while the relay was asked.
+        if (!this._isTrusted(peerID)) return;
         await this.initiateWebRTCConnection(peerID, displayName, false);
         break;
       }
@@ -865,6 +868,10 @@ export class BrowserP2PBridge {
     if (this.running) {
       this.nostrPool.unsubscribe(pairwiseTopicHash(this.identity.peerID, key));
     }
+  }
+
+  _isTrusted(peerID) {
+    return this._pairwisePeers.get(peerID)?.isPublicGuest === false;
   }
 
   _dropGuest(peerID) {

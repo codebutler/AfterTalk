@@ -217,6 +217,8 @@ extension P2PManager {
     func signalApproval(of peer: TrustedPeerRecord, link: PeerLinkStart) async {
         await subscribePairwise(with: peer.peerID)
         await notify(peerID: peer.peerID, of: .trustAccepted)
+        // It may have been revoked while the relay was asked.
+        guard trustStore.isTrusted(peer.peerID) else { return }
         switch link {
         case .none:
             break
@@ -306,6 +308,8 @@ extension P2PManager {
     private func sendNotice(_ kind: TrustInboxKind, to keys: NodePublicKeys) async {
         do {
             let message = InboxMessage(kind: kind.rawValue, displayName: config.displayName, zoneName: config.zoneName)
+            // Another decision may have replaced it since the round started.
+            guard trustStore.unsentNotices[keys.peerID] == kind else { return }
             let isTaken = try await signaling.publishConfirmed(
                 topicTag: TrysteroTopics.inboxTag(for: keys.peerID),
                 content: message.content(from: identity, to: keys, powDifficulty: config.powDifficulty)
