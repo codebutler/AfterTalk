@@ -67,7 +67,24 @@ aft chat rooms --interface en0
 aft chat join "Lounge" --nickname Ben --interface en0
 ```
 
+## Chat with friends over the internet
+
+The Lobby is a chat room that computers [linked as peers](/AfterTalk/docs/peers/) share. It reaches your friends, their friends and so on. To enter it from Terminal:
+
+```bash
+aft p2p run --lobby-name Ada
+```
+
+Type a message and press Return to send it. Everyone in the Lobby can see that you are there and read what you write, also people you don't know. They see your name and the name of your computer, but not your Peer Code, and can't reach your folders, printers or Macs.
+
+You see what was said while you were away, for up to seven days. Nobody runs the Lobby: each computer keeps the last 2,000 messages and passes them on, also when nobody there is in the room. To leave your computer out of it, use `aft p2p run --no-lobby`, or set `"lobby": false` for the `p2p` service of `aft daemon`.
+
+The Lobby is not in the desktop app, in the browser or in rooms for vintage Macs yet.
+
 ## Who can read along
+
+For the rooms on your own network:
+
 
 GlobalTalk Chat has no passwords and no encryption. Everyone who can reach your AppleTalk network can join the room and read what is said, under any nickname except yours. That includes people whose networks you have linked to your own.
 

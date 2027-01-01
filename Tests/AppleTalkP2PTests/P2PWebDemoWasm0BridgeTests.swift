@@ -326,18 +326,18 @@ struct P2PWebDemoWasm0BridgeTests {
         let echoSock = try await macA.openSocket()
         defer { echoSock.closeNow() }
         let echoPayload = Data([0x01, 0xCA, 0xFE, 0xBA, 0xBE])
-        // Sent again until the answer comes, because a datagram can get lost while the machine stands still.
+        // The request is repeated for the same reason as the lookup.
         let echoReply: AppleTalkDatagram? = await withTaskGroup(of: AppleTalkDatagram?.self) { group in
             group.addTask { try? await echoSock.readDDP() }
             group.addTask {
-                for _ in 0..<30 where !Task.isCancelled {
+                for _ in 0..<60 where !Task.isCancelled {
                     try? await echoSock.sendDDP(
                         destination: AppleTalkAddress(network: remoteQuadra.network, node: remoteQuadra.node, socket: 4),
                         sourceSocket: echoSock.number,
                         protocolType: 4,
                         payload: echoPayload
                     )
-                    try? await Task.sleep(for: .seconds(2))
+                    try? await Task.sleep(for: .seconds(1))
                 }
                 return nil
             }
