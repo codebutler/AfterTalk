@@ -44,12 +44,14 @@ public struct HTTPSAuthorityKey: Hashable, Sendable {
     /// The key for a form that is sent to `endpoint`.
     ///
     /// Browsers may write a path with dot segments or with characters that can be escaped in another way than the page
-    /// did (RFC 3986 §6.2.2), so only letters, digits, `-`, `_` and single dots are compared. Any other path stands for
-    /// every form on the authority.
+    /// did (RFC 3986 §6.2.2), so only letters, digits, `-`, `_`, `~` and single dots are compared. Any other path stands for
+    /// every form on the authority, and so does a very long one, which would take much memory to remember.
     init(formAt endpoint: HTTPTargetEndpoint) {
-        let path = String(endpoint.pathAndQuery.prefix { $0 != "?" && $0 != "#" })
-        let isPlain = !path.contains("/.") && path.unicodeScalars.allSatisfy {
-            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || "/-_.".unicodeScalars.contains($0)
+        // Some browsers escape the `~` of a home page and others don't.
+        let path = endpoint.pathAndQuery.prefix { $0 != "?" && $0 != "#" }
+            .replacingOccurrences(of: "%7E", with: "~", options: .caseInsensitive)
+        let isPlain = path.utf8.count <= 256 && !path.contains("/.") && path.unicodeScalars.allSatisfy {
+            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || "/-_.~".unicodeScalars.contains($0)
         }
         self.init(host: endpoint.host, port: endpoint.port, formPath: isPlain ? path : "")
     }

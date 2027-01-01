@@ -305,6 +305,8 @@ public actor RetroHTTPProxyServer {
 
     /// Remember that `authority` was linked with `https://`.
     func rememberHTTPSLink(to authority: HTTPSAuthorityKey) {
+        // No longer name can exist (RFC 1035 §2.3.4).
+        guard authority.host.utf8.count <= 255 else { return }
         if linkedHTTPSAuthorities.count >= 4096 { linkedHTTPSAuthorities.removeAll(keepingCapacity: true) }
         linkedHTTPSAuthorities.insert(authority.withoutForm)
         guard authority.formPath != nil else { return }

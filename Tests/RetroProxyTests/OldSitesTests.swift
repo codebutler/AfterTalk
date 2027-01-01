@@ -166,7 +166,10 @@ struct OddOldSitesTests {
         (#"<form action="https://a.example/login?next=1"><input name=q></form>"#, "/login"),
         (#"<form action="/y"><input type=submit formaction="https://a.example/z"></form>"#, "/z"),
         (#"<form action="https://a.example/a/../b"><input name=q></form>"#, ""),
-        (#"<form action="https://a.example/~joe/in"><input name=q></form>"#, ""),
+        (#"<form action="https://a.example/~joe/in"><input name=q></form>"#, "/~joe/in"),
+        (#"<form action="https://a.example/%7ejoe/in"><input name=q></form>"#, "/~joe/in"),
+        (#"<form action="https://a.example/{x}"><input name=q></form>"#, ""),
+        (#"<form action="https://a.example/"# + String(repeating: "x", count: 300) + #""><input name=q></form>"#, ""),
         (#"<base href="https://a.example/dir/"><form action="y"><input name=q></form>"#, ""),
     ] as [(String, String?)])
     func httpsForms(body: String, path: String?) throws {
