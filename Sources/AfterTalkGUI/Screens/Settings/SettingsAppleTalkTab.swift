@@ -208,11 +208,12 @@ extension SettingsScreen {
                         }
                     }
                 } else if fskit.helperStatus == .requiresApproval {
-                    let btnW: Float = 164
+                    let btnLabel = "Open System Settings..."
+                    let btnW = max(164, ceil(UI.calcTextSize(btnLabel).x + 24))
                     Dummy(size: ImVec2(0, 0))
                     SameLine(offsetFromStartX: max(0, helperOriginX + innerWidth - btnW))
                     BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
-                        Button("Open System Settings...", size: ImVec2(btnW, 0)) { [self] in
+                        Button(btnLabel, size: ImVec2(btnW, 0)) { [self] in
                             fskit.openSystemExtensionSettings()
                         }
                     }

@@ -38,21 +38,37 @@ struct HelperMonitorScreen: Screen {
                     SameLine(spacing: 10)
                     Caption("\(clientsStr), \(sessionsStr)")
                 } else {
-                    Text("AfterTalk Helper: Not Connected").alignTextToFramePadding()
-                    if appState.fskitService.helperStatus == .notRegistered {
-                        let btnW: Float = 128
-                        SameLine(spacing: 0)
-                        SetCursorPosX(max(originX + 220, originX + avail.x - btnW))
+                    let helperStatus = appState.fskitService.helperStatus
+                    let statusTitle = helperStatus == .requiresApproval
+                        ? "AfterTalk Helper: Approval Required"
+                        : "AfterTalk Helper: Not Connected"
+                    let buttonLabel: String = {
+                        switch helperStatus {
+                        case .notRegistered: return "Enable Helper"
+                        case .requiresApproval: return "Open System Settings..."
+                        default: return "Finder Settings..."
+                        }
+                    }()
+                    let btnW = max(128, ceil(UI.calcTextSize(buttonLabel).x + 24))
+                    let titleW = UI.calcTextSize(statusTitle).x
+                    Text(statusTitle).alignTextToFramePadding()
+                    SameLine(spacing: 0)
+                    SetCursorPosX(max(originX + titleW + 12, originX + avail.x - btnW))
+                    switch helperStatus {
+                    case .notRegistered:
                         BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
-                            Button("Enable Helper", size: ImVec2(btnW, 0)) { [self] in
+                            Button(buttonLabel, size: ImVec2(btnW, 0)) { [self] in
                                 appState.fskitService.registerHelperDaemon()
                             }
                         }
-                    } else {
-                        let btnW: Float = 132
-                        SameLine(spacing: 0)
-                        SetCursorPosX(max(originX + 220, originX + avail.x - btnW))
-                        Button("Finder Settings...", size: ImVec2(btnW, 0)) { [self] in
+                    case .requiresApproval:
+                        BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                            Button(buttonLabel, size: ImVec2(btnW, 0)) { [self] in
+                                appState.fskitService.openSystemExtensionSettings()
+                            }
+                        }
+                    default:
+                        Button(buttonLabel, size: ImVec2(btnW, 0)) { [self] in
                             appState.openFinderIntegrationWindow()
                         }
                     }
