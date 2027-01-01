@@ -106,11 +106,16 @@ struct ServiceReloadTests {
         let (first, last, restarted) = (try await server(), try await server(), try await server())
         await peers.offer(first, of: "first")
         await peers.offer(last, of: "last")
+        await peers.setRestarting("first", true)
         await peers.withdraw(first, of: "first")
         await peers.offer(restarted, of: "first")
         #expect(await peers.offered === last)
-        await peers.withdraw(last, of: "last")
-        #expect(await peers.offered === restarted)
+        // Stopped and started again, it is the last one.
+        await peers.withdraw(restarted, of: "first")
+        await peers.offer(first, of: "first")
+        #expect(await peers.offered === first)
+        await peers.withdraw(first, of: "first")
+        #expect(await peers.offered === last)
     }
 
     // MARK: - Settings from another computer

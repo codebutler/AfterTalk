@@ -706,11 +706,20 @@ public actor DaemonSupervisor {
         let kind = entry.kind.rawValue
         let rawConfig = entry.config
         let nextRestartCount = entry.restartCount + 1
-        _ = try await stopService(serviceID: serviceID)
+        await peers.setRestarting(serviceID, true)
+        do {
+            _ = try await stopService(serviceID: serviceID)
+        } catch {
+            // Someone else stopped it meanwhile.
+            await peers.setRestarting(serviceID, false)
+            throw error
+        }
         let status: DaemonValue
         do {
             status = try await startService(kind: kind, config: rawConfig, serviceID: serviceID, secrets: entry.secrets)
+            await peers.setRestarting(serviceID, false)
         } catch {
+            await peers.setRestarting(serviceID, false)
             // It is stopped now. Without this entry it would be gone from the list.
             failedServices[serviceID] = (kind: entry.kind, error: error.localizedDescription)
             stoppedServiceIDs.remove(serviceID)
