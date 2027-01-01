@@ -338,7 +338,6 @@ final class FSKitMountService {
     private var activeReqID: UInt32? = nil
     private var mountAddresses: [String: String] = [:]
     private var mountNeedsHostCredentials: Set<String> = []
-    private var guiMountCredentials: [String: (username: String, password: String, volumePassword: String)] = [:]
 
     init() {}
     /// The page has the mounts, not the app.
@@ -403,16 +402,6 @@ final class FSKitMountService {
         errorMessage = ""
         statusMessage = "Mounting \"\(volumeName)\" into /Volumes/..."
 
-        let credKey = "\(selection.name.lowercased())|\(volumeName.lowercased())"
-        let hasLogin = !isGuest && !username.isEmpty
-        if hasLogin || !volumePassword.isEmpty {
-            guiMountCredentials[credKey] = (
-                username: hasLogin ? username : "", password: hasLogin ? password : "", volumePassword: volumePassword
-            )
-        } else {
-            guiMountCredentials.removeValue(forKey: credKey)
-        }
-
         let payload = YoreFSMountRequestPayload(
             server: targetSpec,
             serverName: selection.name,
@@ -456,8 +445,6 @@ final class FSKitMountService {
 
     func revealInFinder(_ entry: MountedVolumeEntry) {
         let mountPath = entry.mountPoint.path
-        let credKey = "\(entry.serverHost.lowercased())|\(entry.name.lowercased())"
-        let cachedCreds = guiMountCredentials[credKey]
 
         if let appState = WASIVirtualEnvironment.shared.boundAppState {
             // Focus immediately if a Platinum Finder window for this mounted share is already open.
@@ -470,12 +457,9 @@ final class FSKitMountService {
                 return
             }
 
-            // If this share was mounted from Ghostty Terminal with registered credentials that
-            // only the JS YoreFS host holds, round-trip via `aftertalk_yorefs_reveal` so the
-            // host forwards the credentials into `wasi_gui_open_mounted_volume`.
-            if mountNeedsHostCredentials.contains(mountPath),
-               cachedCreds == nil,
-               WASIVirtualEnvironment.isVirtualLANMode {
+            // Only the page knows the passwords, for each mounted volume. It adds them and calls
+            // `wasi_gui_open_mounted_volume`.
+            if mountNeedsHostCredentials.contains(mountPath), WASIVirtualEnvironment.isVirtualLANMode {
                 WASIAssetRegistry.requestYoreFSReveal(mountPath: mountPath)
                 return
             }
@@ -483,9 +467,6 @@ final class FSKitMountService {
             WASIVirtualEnvironment.shared.openMountedVolume(
                 host: openingHost(of: entry),
                 volume: entry.name,
-                username: cachedCreds?.username ?? "",
-                password: cachedCreds?.password ?? "",
-                volumePassword: cachedCreds?.volumePassword ?? "",
                 isReadOnly: entry.isReadOnly,
                 appState: appState
             )
@@ -504,18 +485,12 @@ final class FSKitMountService {
         selectedMountID = nil
         mountAddresses.removeAll()
         mountNeedsHostCredentials.removeAll()
-        guiMountCredentials.removeAll()
         return Task {}
     }
 
     func applySyncedMounts(jsonData: Data) {
         guard let decoded = try? JSONDecoder().decode([YoreFSMountSnapshot].self, from: jsonData) else {
             return
-        }
-        // The passwords of volumes that are gone. An eject that failed keeps its volume, and so its password.
-        let paths = Set(decoded.map(\.path))
-        for entry in mountedVolumes where !paths.contains(entry.id) {
-            guiMountCredentials["\(entry.serverHost.lowercased())|\(entry.name.lowercased())"] = nil
         }
         var nextAddresses: [String: String] = [:]
         var nextNeedsCreds: Set<String> = []

@@ -39,6 +39,7 @@ const EJECT_FAILED =
 /** Shows a message with an OK button. */
 function showMessage(title, body) {
   const notice = showProfileNotice(title, body);
+  notice.element?.classList.add('is-dimmed'); // The desktop stays visible behind it.
   notice.buttonLabel('OK');
   notice.onRequest(() => notice.close());
 }

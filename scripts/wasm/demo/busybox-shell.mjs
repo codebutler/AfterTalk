@@ -1645,9 +1645,12 @@ export class BusyBoxShell {
     if (buf.length >= 2) this._escBuf = '';
   }
 
-  /** Adds a line to the history as it was typed, because a name may end in an escaped space. */
+  /**
+   * Adds a line to the history as it was typed, because a name may end in an escaped space. Lines with a
+   * password are left out.
+   */
   _remember(line) {
-    if (!line.trim() || this.history.at(-1) === line) return;
+    if (!line.trim() || this.history.at(-1) === line || /--(volume-)?password\b/.test(line)) return;
     this.history.push(line);
     if (this.history.length > 200) this.history.shift();
   }

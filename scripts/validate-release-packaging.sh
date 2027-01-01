@@ -101,13 +101,19 @@ fi
 
 echo "==> 3b. Verifying build numbers..."
 previous=0
-for version in 1.0.9 1.1.0-beta.1 v1.1.0-rc.2 1.1.0 1.1.1 1.2.0 2.0.0; do
+for version in 1.0.9 1.1.0-alpha.3 1.1.0-beta.1 1.1.0-beta.29 v1.1.0-rc 1.1.0-rc.1 1.1.0 1.1.1 1.2.0 2.0.0; do
   number="$("${ROOT_DIR}/scripts/build-number.sh" "$version")"
   if (( number <= previous )); then
     echo "FAIL: build number ${number} of ${version} is not above ${previous}" >&2
     exit 1
   fi
   previous="$number"
+done
+for version in 1.2.100 1.2.0-rc.30 1.2.0-test.1 1.2; do
+  if "${ROOT_DIR}/scripts/build-number.sh" "$version" >/dev/null 2>&1; then
+    echo "FAIL: ${version} has a build number" >&2
+    exit 1
+  fi
 done
 echo "  OK: a newer version has a higher build number."
 
