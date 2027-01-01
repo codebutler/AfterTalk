@@ -140,13 +140,13 @@ public actor LobbyService {
 
     private func write(_ saved: Mesh.Saved) async -> Bool {
         guard let storage else { return true }
-        let (limit, keys) = (limits.lines, keys)
+        let (limits, keys) = (limits, keys)
         do {
             try await Self.withFiles {
                 try storage.replace { old in
                     // The desktop app and `aft` can run at once and share the file.
                     let other = old.flatMap { try? JSONDecoder().decode(Mesh.Saved.self, from: $0) }
-                    return try JSONEncoder().encode(other.map { saved.merging($0, limit: limit, author: keys.author(of:)) } ?? saved)
+                    return try JSONEncoder().encode(other.map { saved.merging($0, limits: limits, author: keys.author(of:)) } ?? saved)
                 }
             }
             return true

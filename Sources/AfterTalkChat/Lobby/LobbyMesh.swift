@@ -72,14 +72,16 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         ///
         /// It may judge times by a different clock, so this doesn't look at them. Only what this one has
         /// dropped stays away.
-        func merging(_ other: Saved, limit: Int, author: (_ publicKeys: Data) -> Data?) -> Saved {
+        func merging(_ other: Saved, limits: Limits, author: (_ publicKeys: Data) -> Data?) -> Saved {
             var all = self
             var known = Set((lines + waiting).map(\.stamp))
             func isNew(_ record: LobbyRecord) -> Bool { record.stamp > dropped && known.insert(record.stamp).inserted }
             all.lines += other.lines.filter(isNew)
             all.waiting += other.waiting.filter(isNew)
-            if all.lines.count > limit {
-                let first = all.lines.map(\.stamp).sorted()[all.lines.count - limit]
+            // What comes first stays, as in the running exchange.
+            all.waiting = Array(all.waiting.sorted { $0.stamp < $1.stamp }.prefix(limits.waitingLines))
+            if all.lines.count > limits.lines {
+                let first = all.lines.map(\.stamp).sorted()[all.lines.count - limits.lines]
                 all.lines.removeAll { $0.stamp < first }
             }
             let authors = Set((all.lines + all.waiting).map(\.stamp.run.author))
@@ -188,10 +190,10 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         for record in saved.lines.suffix(limits.lines) where !stamps.contains(record.stamp) && isAuthentic(record) {
             append(record, time(now))
         }
-        for record in saved.waiting.prefix(limits.waitingLines) where !stamps.contains(record.stamp) && isAuthentic(record) {
+        for record in saved.waiting.sorted(by: { $0.stamp < $1.stamp }).prefix(limits.waitingLines)
+            where !stamps.contains(record.stamp) && isAuthentic(record) {
             waiting.append(record)
         }
-        waiting.sort { $0.stamp < $1.stamp }
         expire(now)
     }
 

@@ -132,14 +132,36 @@ struct LobbyServiceTests {
             for text in texts { try mesh.post(Data(text.utf8), now: date) }
             return mesh.saved
         }
+        func limits(_ lines: Int) -> Mesh.Limits {
+            var limits = Mesh.Limits()
+            limits.lines = lines
+            return limits
+        }
         func texts(_ saved: Mesh.Saved) -> [String] { saved.lines.map { String(decoding: $0.body, as: UTF8.self) } }
         let (here, ahead) = (try saved(1, ["a", "b"], at: now), try saved(2, ["far ahead"], at: now + 200_000))
-        #expect(texts(here.merging(ahead, limit: 9, author: { $0 })) == ["a", "b", "far ahead"])
-        #expect(texts(here.merging(ahead, limit: 2, author: { $0 })) == ["b", "far ahead"])
-        #expect(here.merging(here, limit: 9, author: { $0 }) == here)
+        #expect(texts(here.merging(ahead, limits: limits(9), author: { $0 })) == ["a", "b", "far ahead"])
+        #expect(texts(here.merging(ahead, limits: limits(2), author: { $0 })) == ["b", "far ahead"])
+        #expect(here.merging(here, limits: limits(9), author: { $0 }) == here)
         // "a" and "b" of the same program, which the first one still has.
         let full = try saved(1, ["a", "b", "c", "d"], at: now, lines: 2)
-        #expect(texts(full.merging(here, limit: 9, author: { $0 })) == ["c", "d"])
+        #expect(texts(full.merging(here, limits: limits(9), author: { $0 })) == ["c", "d"])
+    }
+
+    @Test("Of the lines that wait in two programs, those that are due first are kept")
+    func mergedWaitingLines() throws {
+        typealias Mesh = LobbyMesh<UUID>
+        let now = Date()
+        func saved(_ run: UInt64, _ hours: [Double]) throws -> Mesh.Saved {
+            var mesh = Mesh(keys: SimulatedKeys(1), run: run, now: now)
+            for hour in hours { try mesh.post(Data("\(hour)".utf8), now: now + hour * 3_600) }
+            var saved = mesh.saved
+            (saved.waiting, saved.lines) = (saved.lines, [])
+            return saved
+        }
+        var limits = Mesh.Limits()
+        limits.waitingLines = 2
+        let merged = try saved(1, [2, 3]).merging(saved(2, [1, 4]), limits: limits, author: { $0 })
+        #expect(merged.waiting.map { String(decoding: $0.body, as: UTF8.self) } == ["1.0", "2.0"])
     }
 
     @Test("What could not be saved is saved later")
