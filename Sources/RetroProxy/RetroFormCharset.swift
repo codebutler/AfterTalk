@@ -19,7 +19,7 @@ enum RetroFormCharset {
     static let fieldName = "aftertalk-charset"
     /// The hidden field of a site that browsers fill with the character set they send the form in (WHATWG
     /// HTML section 4.10.21.4, RFC 7578 section 4.6). The browser would name its own, so the proxy's field
-    /// stands for this one too. Its value then has this name after the character set and a space.
+    /// takes the place of this one. Its value then has this name after the character set and a space.
     private static let charsetFieldName = "_charset_"
 
     // MARK: - The page
@@ -51,12 +51,14 @@ enum RetroFormCharset {
                     && !input.parents().array().contains { $0.tagName().lowercased() == "fieldset" && $0.hasAttr("disabled") }
             }
             if let charsetField {
-                try charsetField.remove()
+                // In its place, because the order of the fields can matter to the site (RFC 7578 section 5.2).
                 value += " \(charsetFieldName)"
+                try charsetField.replaceWith(field)
+            } else {
+                // First in the form, where no disabled `<fieldset>` is around it
+                try form.prependChild(field)
             }
             try field.attr("value", value)
-            // First in the form, where no disabled `<fieldset>` is around it
-            try form.prependChild(field)
         }
     }
 
