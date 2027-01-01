@@ -1799,7 +1799,7 @@ public actor AirPrintIPPServer {
         if host.hasSuffix(".") { host.removeLast() }
         if !host.contains(".") { return true }
         if (try? SocketAddress(ipAddress: host, port: 0)) != nil { return true }
-        return ownNames.contains { $0.lowercased() == host } || localNameEndings.contains { host.hasSuffix($0) }
+        return ownNames.contains { [host, host + "."].contains($0.lowercased()) } || localNameEndings.contains { host.hasSuffix($0) }
     }
 
     private func resolveHostForURI(hostHeader: String?) -> String {

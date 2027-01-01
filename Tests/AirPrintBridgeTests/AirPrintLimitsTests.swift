@@ -85,7 +85,7 @@ struct AirPrintLimitsTests {
         ("printer.example.com:8631", false), ("192.168.1.9.example.com", false), ("local.example.com", false), ("[example.com]", false),
     ] as [(String?, Bool)])
     func ownNames(host: String?, isOwn: Bool) {
-        #expect(AirPrintIPPServer.isOwnHost(host, ownNames: ["Mac.example.com", "print.example.com"]) == isOwn)
+        #expect(AirPrintIPPServer.isOwnHost(host, ownNames: ["Mac.example.com", "print.example.com."]) == isOwn)
     }
 
     @Test("A request for another computer's name gets no answer from the printers", arguments: [HTTPMethod.GET, .POST])
