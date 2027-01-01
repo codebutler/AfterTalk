@@ -40,7 +40,7 @@ struct BrowserDownloadTests {
         let file = try write("SimpleText", "", resourceFork: fork)
         let download = try BrowserDownload.file(file)
         #expect(download.name == "SimpleText.zip")
-        let entries = try MacZipArchive.parse(download.data)
+        let entries = try MacZipArchive.parse(download.data).entries
         #expect(entries.map(\.name) == ["SimpleText"])
         #expect(entries.first?.resourceFork == fork)
     }
@@ -53,7 +53,7 @@ struct BrowserDownloadTests {
         _ = try write("Games/._Assets/Logo", "three")
         let download = try #require(try BrowserDownload.contents(of: folder))
         #expect(download.name == "Games.zip")
-        let files = try MacZipArchive.parse(download.data).filter { !$0.isDirectory }
+        let files = try MacZipArchive.parse(download.data).entries.filter { !$0.isDirectory }
         #expect(Set(files.map(\.relativePath)) == ["Games/Read Me", "Games/Sub/Read Me", "Games/._Assets/Logo"])
         #expect(files.first { $0.relativePath == "Games/Sub/Read Me" }?.resourceFork == Data([1, 2, 3]))
     }
