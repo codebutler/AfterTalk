@@ -129,6 +129,7 @@ struct LobbyMeshTests {
     func slowedDown() throws {
         var limits = Mesh.Limits()
         (limits.burst, limits.rate, limits.window) = (50, 10, 2_000)
+        limits.comparisonCost = 1
         var nodes = TwoNodes(limits: limits)
         nodes.link()
         for number in 0..<300 { try nodes.post("\(number)", at: 0) }
@@ -136,6 +137,104 @@ struct LobbyMeshTests {
         #expect(nodes.texts(1).count < 80)
         for _ in 0..<40 { nodes.wait(1) }
         #expect(nodes.texts(1) == (0..<300).map(String.init))
+    }
+
+    @Test("A peer that starts again and again has to wait for the answer, and then gets it")
+    func repeatedSessions() throws {
+        var nodes = TwoNodes()
+        try nodes.post("line", at: 0)
+        nodes.link()
+        var answers = 0
+        for session in 1...30 {
+            let time = LobbyMesh<Int>.milliseconds(nodes.now)
+            _ = nodes.meshes[0].receive(.hello(version: 1, session: 1_000 + UInt64(session), answering: nil, time: time), from: 0, now: nodes.now)
+            answers += nodes.meshes[0].messages(for: 0, now: nodes.now).count
+        }
+        #expect((1...20).contains(answers))
+        // The real peer comes back.
+        nodes.meshes[1].close(0)
+        nodes.meshes[1].open(0, now: nodes.now)
+        nodes.exchange()
+        for _ in 0..<300 { nodes.wait(1) }
+        try nodes.post("later", at: 0)
+        nodes.exchange()
+        #expect(nodes.texts(1) == ["line", "later"])
+    }
+
+    @Test("Comparing again and again gets no more lines after a while")
+    func repeatedComparisons() throws {
+        var nodes = TwoNodes()
+        try nodes.post("line", at: 0)
+        nodes.link()
+        var lines = 0
+        for _ in 0..<30 {
+            _ = nodes.meshes[0].receive(.have(LobbyHoldings(floor: .zero, stamps: [])), from: 0, now: nodes.now)
+            for case .records(_, let records) in nodes.meshes[0].messages(for: 0, now: nodes.now) { lines += records.count }
+            _ = nodes.meshes[0].receive(.received(UInt64(lines + 1)), from: 0, now: nodes.now)
+        }
+        #expect((1...20).contains(lines))
+    }
+
+    @Test("A peer that replaces the conversation has to slow down, and nothing is lost")
+    func replacing() throws {
+        var limits = Mesh.Limits()
+        (limits.lines, limits.burst, limits.window) = (50, 300, 2_000)
+        limits.comparisonCost = 1
+        var nodes = TwoNodes(limits: limits)
+        for number in 0..<50 { try nodes.post("old \(number)", at: 1) }
+        nodes.now += 10
+        for number in 0..<50 { try nodes.post("new \(number)", at: 0) }
+        nodes.link()
+        for _ in 0..<60 { nodes.wait(1) }
+        #expect(nodes.texts(1) == (0..<50).map { "new \($0)" })
+        for round in 0..<10 { for number in 0..<20 { try nodes.post("\(round) \(number)", at: 0) }; nodes.exchange() }
+        #expect(nodes.texts(1).last != "9 19")
+        for _ in 0..<120 { nodes.wait(1) }
+        #expect(nodes.texts(1) == nodes.texts(0))
+        #expect(nodes.texts(1).last == "9 19")
+    }
+
+    @Test("One peer alone corrects the clock by less than a day, and not what several agreed on")
+    func onePeersClock() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func hello(_ mesh: inout Mesh, _ peer: Int, hours: Double) {
+            mesh.open(peer, now: now)
+            let time = Mesh.milliseconds(now + hours * 3_600)
+            _ = mesh.receive(.hello(version: 1, session: 9, answering: nil, time: time), from: peer, now: now)
+        }
+        var mesh = Mesh(keys: SimulatedKeys(1), run: 1, now: now)
+        hello(&mesh, 1, hours: 30)
+        #expect(mesh.clockProblem == nil)
+        mesh.close(1)
+        hello(&mesh, 2, hours: 3)
+        #expect(mesh.clockProblem == .seconds(3 * 3_600))
+        mesh.close(2)
+        #expect(mesh.clockProblem == .seconds(3 * 3_600))
+
+        // Two that agree may say more than a day, or that this clock is ahead. One of them alone changes nothing.
+        mesh = Mesh(keys: SimulatedKeys(1), run: 2, now: now)
+        hello(&mesh, 1, hours: -30)
+        hello(&mesh, 2, hours: -30.1)
+        #expect(mesh.clockProblem == .seconds(-30 * 3_600))
+        mesh.close(1)
+        _ = mesh.receive(.received(0), from: 2, now: now)
+        hello(&mesh, 2, hours: 3)
+        #expect(mesh.clockProblem == .seconds(-30 * 3_600))
+        // After a restart, one that agrees is enough to keep it.
+        var restarted = Mesh(keys: SimulatedKeys(1), run: 3, saved: mesh.saved, now: now)
+        hello(&restarted, 1, hours: -30.05)
+        #expect(restarted.clockProblem == .seconds(-30 * 3_600))
+        // After this clock was set, it counts again.
+        _ = mesh.tick(now: now - 3_600)
+        hello(&mesh, 2, hours: 3)
+        #expect(mesh.clockProblem == .seconds(3 * 3_600))
+
+        // Who leaves no longer counts, also before the next message.
+        mesh = Mesh(keys: SimulatedKeys(1), run: 4, now: now)
+        for (peer, hours) in [0.0, 30, 30].enumerated() { hello(&mesh, peer, hours: hours) }
+        #expect(mesh.clockProblem == .seconds(30 * 3_600))
+        mesh.close(2)
+        #expect(mesh.clockProblem == nil)
     }
 
     @Test("A line from a clock that is ahead waits, and an answer to it too")
