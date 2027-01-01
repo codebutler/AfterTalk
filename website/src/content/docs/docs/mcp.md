@@ -256,7 +256,7 @@ Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) t
 }
 ```
 
-For first-time pairing, set the environment variable `AFTERTALK_ADMIN_KEY` to the key and pass `--pair -` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools that do not connect to other computers, so no `talk_discover`, `talk_probe` or `afp_connect`. See [Headless Daemon & Remote Control](/AfterTalk/docs/remote-daemon/).
+For first-time pairing, set the environment variable `AFTERTALK_ADMIN_KEY` to the key and pass `--pair -` once to register the client’s identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools that do not connect to other computers or show captured packets, so no `talk_discover`, `talk_probe`, `afp_connect`, `talk_sniff` or `talk_packets`. See [Headless Daemon & Remote Control](/AfterTalk/docs/remote-daemon/).
 
 ## Real-hardware service & transport options
 
@@ -273,7 +273,7 @@ When managing services and transports through MCP tools (`talk_list_interfaces`,
 - **Passwords in service configurations:** The `netboot` service takes `afp_password_env`, and a bridged volume takes `password_env` and `volume_password_env`, in place of the password itself. The settings are the same as in [`daemon.json`](/AfterTalk/docs/remote-daemon/), and a number outside its range is an error. Here too, a variable's name must begin with `AFTERTALK_`; only `daemon.json` itself may name any variable. A client that reaches the daemon from another computer (`aft mcp --remote`) sends the password itself, because it cannot name a variable or an entry of the credential vault there.
 - **Files with special characters:** `afp_write_file` writes the text in MacRoman, the character set of Western classic Macs. Text with a character that MacRoman lacks, such as an emoji, is refused. Pass `encoding: "utf8"` if the program on the Mac reads UTF-8.
 - **Large files:** `afp_read_file` returns up to 2 MB at once, and `total_bytes` tells how large the file is. Read the rest with `offset`. The `afp/…` and `diskimage/…` resources return whole files of up to 8 MB.
-- **Listening through a daemon:** With a `read_only` key, `talk_sniff` works on the daemon computer's own network connections and on LocalTalk over UDP. It refuses AURP tunnels, serial ports and other addresses.
+- **Captured packets through a daemon:** `talk_sniff`, `talk_packets` and the `aftertalk://packets` resources need an `admin` key when the assistant reaches the daemon from another computer (`aft mcp --remote`).
 - **Many requests at once:** The server answers up to 32 requests at a time. It reads the next ones when your client has taken the answers.
 - **Read-only clients and captured passwords:** `talk_sniff` and `talk_packets` always hide passwords from read-only clients. `redact_credentials: false` has no effect for them.
 - **Read-only clients and stored passwords:** A read-only client chooses which server it signs in to, so it cannot use passwords that this computer holds: `password_env` and the other `…_env` arguments, `credentials.mode` `env`, `saved` or `keychain`, and saved servers with a password. The call fails with "Read-only clients cannot use passwords stored on this computer". Such a client can sign in as guest or with a `password` it was given. This also applies to every client of a server started with `--read-only`.

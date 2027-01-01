@@ -40,6 +40,12 @@ public enum MCPToolRegistrar {
             ].contains(tool.name)
         }
 
+        /// Whether a tool shows packets that others sent. Like the daemon's Packet Monitor tunnel, such tools are
+        /// for administrators when the client is on another computer.
+        private static func showsTraffic(_ tool: Tool) -> Bool {
+            ["talk_sniff", "talk_packets"].contains(tool.name)
+        }
+
         /// - Parameter unrecorded: Arguments that the list of recent calls leaves out, such as private messages.
         func add(
             _ tool: Tool,
@@ -50,6 +56,7 @@ public enum MCPToolRegistrar {
             handler: @escaping @Sendable ([String: Value], Server.HandlerContext) async throws -> CallTool.Result
         ) async {
             let readOnly = standalone.configuration.readOnly
+            let isTrafficRefused = !standalone.configuration.allowsConnections && Self.showsTraffic(tool)
             let isAllowed = standalone.configuration.allowsConnections || Self.staysOnThisComputer(tool)
             let approvalStore = self.approvalStore
             let defaultClientName = self.defaultClientName
@@ -72,6 +79,9 @@ public enum MCPToolRegistrar {
                 do {
                     if effectiveMutating && isReadOnly {
                         throw AfterTalkMCPError.readOnlyMode(tool.name)
+                    }
+                    guard !isTrafficRefused else {
+                        throw AfterTalkMCPError.trafficNotAllowed(tool.name)
                     }
                     guard isAllowed || staysOnThisComputer?(args) == true else {
                         throw AfterTalkMCPError.connectionsNotAllowed(tool.name)

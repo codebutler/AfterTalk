@@ -935,16 +935,6 @@ struct MCPHardeningTests {
         await daemon.closeAll()
     }
 
-    @Test("Without a named network, a capture checks the default one", arguments: [
-        ("aurp", "aurp://127.0.0.1:9", false), ("tashtalk", "/dev/null", false), ("ltoudp", "en0", true), ("ethertalk", "en0", true),
-    ])
-    func defaultCaptureNetwork(type: String, interface: String, isAllowed: Bool) {
-        var config = MCPConfiguration(mode: .standalone)
-        config.defaultTransportType = type
-        config.defaultInterface = interface
-        #expect(StandaloneMCPBackend(configuration: config).listensHere(nil, isGiven: false) == isAllowed)
-    }
-
     @Test("A tunnel message may be as long as the limit and not a byte longer", arguments: [0, 1])
     func tunnelLineLimit(extra: Int) async throws {
         let (toDaemon, daemonIn) = AsyncStream.makeStream(of: Data.self)

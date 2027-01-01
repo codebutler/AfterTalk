@@ -144,9 +144,7 @@ extension MCPToolRegistrar {
                 "redact_credentials": ["type": "boolean", "description": "Mask AFP password/auth bytes (default true). Always on for read-only clients."],
             ]),
             annotations: [.readOnly, .openWorld]
-        ), staysOnThisComputer: { args in
-            standalone.listensHere((try? decodeOpt(TransportSpec.self, args["transport"])) ?? nil, isGiven: args["transport"] != nil)
-        }) { args, _ in
+        )) { args, _ in
             let val = try await standalone.sniffPackets(
                 transport: try decodeOpt(TransportSpec.self, args["transport"]),
                 protocols: args["protocols"]?.arrayValue?.compactMap(\.stringValue),
