@@ -32,7 +32,6 @@ final class NetBootSharingService {
             .value("enablePowerPCNetBoot", \.enablePowerPCNetBoot),
             .value("imagesDirectory", \.imagesDirectory),
             .nonEmpty("serverIPText", \.serverIPText),
-            .value("serverName", \.serverName),
             .value("tftpPortText", \.tftpPortText),
             .value("bsdpPortText", \.bsdpPortText),
             .value("afpPortText", \.afpPortText),
@@ -61,7 +60,8 @@ final class NetBootSharingService {
     @State var enablePowerPCNetBoot: Bool = true
     @State var imagesDirectory: String = NetBootSharingService.defaultFolder("NetBoot")
     @State var serverIPText: String = NetBootSharingService.defaultServerIP
-    @State var serverName: String = NetBootServerDefaults.serverName
+    /// The name to start with, from Settings > Network.
+    var computerName: () -> String = { ComputerName.system }
     @State var tftpPortText: String = "\(NetBootServerDefaults.tftpPort)"
     @State var bsdpPortText: String = "\(NetBootServerDefaults.bsdpPort)"
     @State var afpPortText: String = "\(NetBootServerDefaults.afpPort)"
@@ -395,7 +395,6 @@ final class NetBootSharingService {
         enablePowerPCNetBoot = true
         imagesDirectory = "/Users/classic/NetBoot"
         serverIPText = "192.168.1.42"
-        serverName = "AfterTalk NetBoot"
         tftpPortText = "69"
         bsdpPortText = "67"
         afpPortText = "548"

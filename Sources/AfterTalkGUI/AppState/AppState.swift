@@ -64,7 +64,7 @@ final class AppState {
     @State var showWidgetGallery: Bool = false
     @State var showSettings: Bool = false
     @State var selectedSettingsTab: Int32 = 0
-    @State var selectedNetworkSettingsTab: Int32 = 0 // 0 = Interfaces, 1 = LocalTalk, 2 = Advanced
+    @State var selectedNetworkSettingsTab: Int32 = 0 // 0 = Networks, 1 = TashTalk, 2 = Advanced
     @State var selectedApplicationSettingsTab: Int32 = 0 // 0 = General, 1 = Appearance
     @State var loginItemState: LoginItemState = .disabled
     @State var loginItemError: String = ""
@@ -119,6 +119,8 @@ final class AppState {
 
     // MARK: - Services (FSKit, File Sharing, Resolver, Helper Monitor)
 
+    /// The name of this computer in all services.
+    let computerName = ComputerNameSetting()
     let fskitService = FSKitMountService()
     let fileSharingService = FileSharingService()
     let backupService = BackupService()
@@ -248,6 +250,14 @@ final class AppState {
         remoteHost = RemoteHostController(management: management)
         chooserServers = ChooserServers(discovery: discovery, saved: savedServerStore)
         let defaults = UserDefaults.standard
+        let computerName = self.computerName
+        fileSharingService.computerName = { computerName.name }
+        printSharingService.computerName = { computerName.name }
+        macIPGatewayService.computerName = { computerName.name }
+        timeServerService.computerName = { computerName.name }
+        netBootService.computerName = { computerName.name }
+        arapService.computerName = { computerName.name }
+        anaService.computerName = { computerName.name }
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         arapService.routerProvider = { [weak self] in self?.routerService.activeRouter }
         routerService.onRouterWillStop = { [weak self] in await self?.arapService.followRouter().value }

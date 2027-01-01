@@ -342,13 +342,14 @@ struct LaserWriterUtilityLoopbackTests {
         defer { hub.closeAll() }
 
         let fastTiming = PAPTiming(
-            openConnRetryInterval: .milliseconds(150),
+            // The limits are long, because a busy Mac runner can stand still for 45 s.
+            openConnRetryInterval: .seconds(2),
             printerBusyRetryInterval: .milliseconds(100),
             arbitrationDuration: .milliseconds(20),
             sendDataRetryInterval: .milliseconds(300),
             tickleInterval: .seconds(5),
-            connectionTimeout: .seconds(15),
-            statusTimeout: .seconds(30),  // A CI runner can stand still for a while
+            connectionTimeout: .seconds(120),
+            statusTimeout: .seconds(60),
             statusRetryInterval: .milliseconds(200),
             closeTimeout: .milliseconds(150)
         )

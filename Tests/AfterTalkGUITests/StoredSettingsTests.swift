@@ -45,7 +45,6 @@ struct StoredSettingsTests {
             {
               "autoStart": true,
               "dnsServer": "10.9.0.53",
-              "gatewayName": "Gate",
               "subnetCIDR": "10.9.0.0/24"
             }
             """
@@ -60,7 +59,6 @@ struct StoredSettingsTests {
               "autoStart": true,
               "enableSNTP": true,
               "enableTimeLord": false,
-              "serverName": "Clock",
               "sntpPortText": "1123",
               "timeZoneModeRaw": "gmt"
             }
@@ -95,7 +93,6 @@ struct StoredSettingsTests {
               "enableTCP": false,
               "loginMessage": "Hello",
               "readOnly": true,
-              "serverName": "Files",
               "tcpPort": "5480",
               "volumes": [
                 {
@@ -151,8 +148,7 @@ struct StoredSettingsTests {
               "enableStyleWriter": false,
               "imageWriterGreenBar": true,
               "lprPort": "5150",
-              "outputDirectory": "/srv/print",
-              "printerName": "Laser"
+              "outputDirectory": "/srv/print"
             }
             """
         )
@@ -211,7 +207,6 @@ struct StoredSettingsTests {
               "protocolModeRaw": "arap",
               "registeredUsername": "bob",
               "serialDevicePath": "/dev/ttyUSB0",
-              "serverName": "Dial",
               "tcpBindHost": "127.0.0.1",
               "tcpPortText": "5999",
               "zoneName": "Modem"
@@ -244,7 +239,6 @@ struct StoredSettingsTests {
               "netBoot1RangeText": "10.0.0.50-10.0.0.60",
               "netBoot1ReservationsText": "",
               "serverIPText": "10.0.0.5",
-              "serverName": "Boot",
               "startAFPServer": true,
               "tftpPortText": "6969"
             }
@@ -293,15 +287,15 @@ struct StoredSettingsTests {
     func partlyReadable() throws {
         try withDefaults { defaults in
             let service = MacIPGatewayService()
-            service.gatewayName = "Before"
+            service.autoStart = true
             service.dnsServer = "10.0.0.1"
             #expect(!MacIPGatewayService.settings.load(into: service, from: defaults))
             defaults.set(
-                Data(#"{"gatewayName": 5, "subnetCIDR": "10.9.0.0/24"}"#.utf8),
+                Data(#"{"autoStart": 5, "subnetCIDR": "10.9.0.0/24"}"#.utf8),
                 forKey: MacIPGatewayService.settings.key
             )
             #expect(MacIPGatewayService.settings.load(into: service, from: defaults))
-            #expect(service.gatewayName == "Before")
+            #expect(service.autoStart)
             #expect(service.dnsServer == "10.0.0.1")
             #expect(service.subnetCIDR == "10.9.0.0/24")
         }

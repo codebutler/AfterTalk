@@ -47,7 +47,7 @@ public struct TimeLordServerConfiguration: Sendable, Equatable {
     /// Create a TimeLord server configuration (defaults to `.local` time to match `Timelord 1.4`
     /// `DRVR 45 @ 0x04b0` and `tardis 1.6` `NETW 128 @ 0x02aa`).
     public init(
-        serverName: String = TimeLordServerConfiguration.defaultServerName(),
+        serverName: String = ComputerName.system,
         zone: String = "*",
         timeZoneMode: TimeLordTimeZoneMode = .local,
         socket: UInt8? = nil
@@ -56,23 +56,6 @@ public struct TimeLordServerConfiguration: Sendable, Equatable {
         self.zone = zone
         self.timeZoneMode = timeZoneMode
         self.socket = socket
-    }
-
-    /// Derive a default NBP-safe server name from the host's short hostname (falling back to `"AfterTalk"`).
-    public static func defaultServerName() -> String {
-        #if os(WASI)
-        return "AfterTalk"
-        #else
-        let host = ProcessInfo.processInfo.hostName
-            .split(separator: ".")
-            .first
-            .map(String.init) ?? ""
-        let trimmed = trimWhitespace(host)
-        if trimmed.isEmpty {
-            return "AfterTalk"
-        }
-        return NBPNameMatcher.fitted(trimmed)
-        #endif
     }
 }
 

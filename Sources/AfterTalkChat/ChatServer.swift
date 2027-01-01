@@ -78,7 +78,7 @@ public struct ChatServerConfiguration: Sendable, Equatable {
 
     /// The name for a room when none is given: that of this computer.
     public static func defaultRoomName() -> String {
-        let name = TimeLordServerConfiguration.defaultServerName()
+        let name = ComputerName.system
         return (try? ChatServerConfiguration(roomName: name))?.roomName ?? "AfterTalk"
     }
 }

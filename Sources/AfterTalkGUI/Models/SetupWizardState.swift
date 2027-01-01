@@ -124,9 +124,8 @@ final class SetupWizardState {
     @State var currentStep: SetupWizardStep = .welcome
     @State var setupMode: SetupWizardMode = .local
     @State var draft: SetupWizardDraft = SetupWizardDefaults.makeRecommendedDraft(
-        hostName: Host.current().localizedName
+        hostName: ComputerName.system
     )
-    @State var browseScope: AppleTalkBrowseScope = .automatic
     @State var selectedInterface: String = ""
     @State var enableLToUDP: Bool = true
     @State var linuxMountBaseDirectory: String = ""
@@ -166,7 +165,7 @@ final class SetupWizardState {
         sharedFolderOriginNote = sharedRes.originNote
 
         var nextDraft = SetupWizardDefaults.makeRecommendedDraft(
-            hostName: Host.current().localizedName,
+            hostName: appState.computerName.name,
             homeDirectory: homePath,
             platform: platform
         )
@@ -178,15 +177,9 @@ final class SetupWizardState {
             var isDir: ObjCBool = false
             nextDraft.sharedFolderExists = FileManager.default.fileExists(atPath: firstVol.path, isDirectory: &isDir) && isDir.boolValue
         }
-        if !appState.fileSharingService.serverName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            nextDraft.fileSharingServerName = appState.fileSharingService.serverName
-        }
 
         if !appState.printSharingService.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             nextDraft.printOutputDirectory = appState.printSharingService.outputDirectory
-        }
-        if !appState.printSharingService.printerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            nextDraft.printerBaseName = appState.printSharingService.printerName
         }
 
         if !appState.p2pService.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -208,14 +201,9 @@ final class SetupWizardState {
         }
 
         draft = nextDraft
-        browseScope = appState.links.browseScope
-        if case .interfaces(let set) = browseScope, let first = set.sorted().first {
-            selectedInterface = first
-        } else {
-            selectedInterface = appState.links.defaultInterface.isEmpty
-                ? (appState.links.interfaces.first ?? "")
-                : appState.links.defaultInterface
-        }
+        selectedInterface = appState.links.defaultInterface.isEmpty
+            ? (appState.links.interfaces.first ?? "")
+            : appState.links.defaultInterface
         enableLToUDP = appState.links.enableLToUDP
         linuxMountBaseDirectory = appState.fskitService.linuxMountBaseDirectory
         detectedLANIP = PlatformBridge.primaryLocalIPv4Address()
@@ -300,7 +288,6 @@ final class SetupWizardState {
             environment: [:],
             directoryExists: { _ in true }
         )
-        browseScope = .automatic
         selectedInterface = platform == .macOS ? "en0" : "eth0"
         enableLToUDP = true
         linuxMountBaseDirectory = "\(home)/AfterTalk"
@@ -364,18 +351,8 @@ final class SetupWizardState {
         statusError = ""
 
         // 1. System & Network preferences
-        appState.links.browseScope = browseScope
-        switch browseScope {
-        case .automatic:
-            // Keep selectedInterfaceName as the active default interface for single-port services
-            if selectedInterface.isEmpty, let first = appState.links.interfaces.first {
-                selectedInterface = first
-            }
-        case .interfaces(let set):
-            if let first = set.sorted().first {
-                selectedInterface = first
-                appState.links.defaultInterface = first
-            }
+        if selectedInterface.isEmpty, let first = appState.links.interfaces.first {
+            selectedInterface = first
         }
         appState.links.enableLToUDP = enableLToUDP
         appState.links.save()
@@ -460,8 +437,6 @@ final class SetupWizardState {
         // 2. File Sharing (AppleShare)
         let sharing = appState.fileSharingService
         let earlierVolumes = sharing.volumes
-        let cleanServerName = draft.fileSharingServerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        sharing.serverName = cleanServerName.isEmpty ? "AfterTalk" : cleanServerName
         sharing.allowGuest = draft.fileSharingAllowGuest
         sharing.readOnly = draft.fileSharingReadOnly
         sharing.enableTCP = draft.fileSharingEnableTCP
@@ -504,8 +479,6 @@ final class SetupWizardState {
         // 3. Virtual Classic AppleTalk Printers
         let printing = appState.printSharingService
         let earlierPrintDirectory = printing.outputDirectory
-        let cleanPrinterName = draft.printerBaseName.trimmingCharacters(in: .whitespacesAndNewlines)
-        printing.printerName = cleanPrinterName.isEmpty ? "AfterTalk" : cleanPrinterName
         printing.enableLaserWriter = draft.enableLaserWriter
         printing.enableImageWriterII = draft.enableImageWriterII
         printing.enableImageWriterLQ = draft.enableImageWriterLQ

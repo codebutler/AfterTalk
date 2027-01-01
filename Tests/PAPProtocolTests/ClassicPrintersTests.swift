@@ -841,13 +841,14 @@ struct ClassicPrintersTests {
         }
 
         let fastTiming = PAPTiming(
-            openConnRetryInterval: .milliseconds(150),
+            // The limits are long, because a busy Mac runner can stand still for 45 s.
+            openConnRetryInterval: .seconds(2),
             printerBusyRetryInterval: .milliseconds(100),
             arbitrationDuration: .milliseconds(30),
             sendDataRetryInterval: .milliseconds(200),
             tickleInterval: .seconds(10),
-            connectionTimeout: .seconds(30),
-            statusTimeout: .seconds(30),  // A CI runner can stand still for a while
+            connectionTimeout: .seconds(120),
+            statusTimeout: .seconds(60),
             statusRetryInterval: .milliseconds(250),
             closeTimeout: .milliseconds(200)
         )
@@ -1098,13 +1099,14 @@ struct ClassicPrintersTests {
         try await clientIO.setLocalAddress(network: clientAddr.network, node: clientAddr.node)
 
         let fastTiming = PAPTiming(
-            openConnRetryInterval: .milliseconds(120),
+            // The limits are long, because a busy Mac runner can stand still for 45 s.
+            openConnRetryInterval: .seconds(2),
             printerBusyRetryInterval: .milliseconds(80),
             arbitrationDuration: .milliseconds(25),
             sendDataRetryInterval: .milliseconds(150),
             tickleInterval: .seconds(10),
-            connectionTimeout: .seconds(30),
-            statusTimeout: .seconds(30),  // A CI runner can stand still for a while
+            connectionTimeout: .seconds(120),
+            statusTimeout: .seconds(60),
             statusRetryInterval: .milliseconds(200),
             closeTimeout: .milliseconds(150)
         )
@@ -1300,7 +1302,8 @@ struct ManyPrintersLookupTests {
             payload: NBPBuilder.lookupPacket(object: "=", type: "LaserWriter", zone: "*", id: 5, address: .init(network: 10, node: 9, socket: 130))
         ))
         var found: Set<String> = []
-        let deadline = ContinuousClock.now + .seconds(5)
+        // Generous, because a busy Mac runner can stand still for many seconds.
+        let deadline = ContinuousClock.now + .seconds(40)
         while found.count < names.count, ContinuousClock.now < deadline {
             found = Set(await io.sent.flatMap { NBPParser.parseLookupReply($0) }.map(\.object))
             try await Task.sleep(for: .milliseconds(5))
