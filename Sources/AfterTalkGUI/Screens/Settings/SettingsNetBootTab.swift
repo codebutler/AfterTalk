@@ -106,7 +106,7 @@ extension SettingsScreen {
 
                 let ipBinding = Binding<String>(
                     get: { netBoot.serverIPText },
-                    set: { netBoot.enterServerIP($0); netBoot.persistConfig() }
+                    set: { netBoot.serverIPText = $0; netBoot.persistConfig() }
                 )
                 let nameBinding = Binding<String>(
                     get: { netBoot.serverName },

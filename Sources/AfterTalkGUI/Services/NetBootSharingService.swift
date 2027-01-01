@@ -32,8 +32,8 @@ final class NetBootSharingService {
             .value("enablePowerPCNetBoot", \.enablePowerPCNetBoot),
             .value("imagesDirectory", \.imagesDirectory),
             // The computer's own address is not stored, because it can change until the next start.
-            .value("serverIPText", get: { $0.isServerIPDetected ? "" : $0.serverIPText }, set: {
-                if !$1.isEmpty { $0.enterServerIP($1) }
+            .value("serverIPText", get: { $0.serverIPText == $0.detectedServerIP ? "" : $0.serverIPText }, set: {
+                if !$1.isEmpty { $0.serverIPText = $1 }
             }),
             .value("serverName", \.serverName),
             .value("tftpPortText", \.tftpPortText),
@@ -59,15 +59,9 @@ final class NetBootSharingService {
 
     /// Looks up the computer's address again, and uses it unless the user entered another one.
     func detectServerIP() {
-        let wasDetected = isServerIPDetected || serverIPText.isEmpty
+        let isOwnChoice = serverIPText != detectedServerIP
         detectedServerIP = Self.defaultServerIP
-        if wasDetected { serverIPText = detectedServerIP }
-    }
-
-    /// The user's own address. With an empty one, the computer's is used.
-    func enterServerIP(_ text: String) {
-        serverIPText = text
-        isServerIPEntered = !text.isEmpty
+        if !isOwnChoice { serverIPText = detectedServerIP }
     }
 
     /// Settings NetBoot sub-tab selection (`0` = PowerPC Macs, `1` = Apple IIgs / IIe).
@@ -77,11 +71,8 @@ final class NetBootSharingService {
     @State var enablePowerPCNetBoot: Bool = true
     @State var imagesDirectory: String = NetBootSharingService.defaultFolder("NetBoot")
     @State var serverIPText: String = ""
-    /// The computer's address when it was last looked up.
+    /// The computer's address when it was last looked up. `serverIPText` is the same unless the user changed it.
     private(set) var detectedServerIP = ""
-    /// The user entered an address, which stays also if it is the one that was detected.
-    private var isServerIPEntered = false
-    private var isServerIPDetected: Bool { !isServerIPEntered && serverIPText == detectedServerIP }
     @State var serverName: String = NetBootServerDefaults.serverName
     @State var tftpPortText: String = "\(NetBootServerDefaults.tftpPort)"
     @State var bsdpPortText: String = "\(NetBootServerDefaults.bsdpPort)"
