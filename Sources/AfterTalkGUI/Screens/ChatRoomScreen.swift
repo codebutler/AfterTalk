@@ -13,7 +13,7 @@ struct ChatRoomScreen: Screen {
     let window: ChatWindow
     let appState: AppState
 
-    private var peopleWidth: Float { window.correspondent != nil ? 0 : window.isLobby ? 210 : 150 }
+    private var peopleWidth: Float { window.correspondent != nil ? 0 : window.isLobby || window.isOwn ? 210 : 150 }
     private static let buttonWidth: Float = 84
 
     private var service: ChatRoomService { appState.chatRoomService }
@@ -31,7 +31,7 @@ struct ChatRoomScreen: Screen {
             if window.isLobby {
                 PlatinumBanner(
                     id: "lobby_note", icon: .texture(SystemIconTextures.shared.peers16),
-                    headline: LobbyRoom.noteHeadline, detail: LobbyRoom.noteDetail
+                    headline: LobbyRoom.note
                 )
                 Spacing()
             } else if let person = window.correspondent {
@@ -44,14 +44,7 @@ struct ChatRoomScreen: Screen {
                 transcript(size: ImVec2(avail.x - (peopleWidth > 0 ? peopleWidth + 8 : 0), height))
                 if peopleWidth > 0 {
                     SameLine(spacing: 8)
-                    Group { [self] in
-                        if window.isLobby {
-                            people(size: ImVec2(peopleWidth, height - UI.frameHeight - gap))
-                            personButtons
-                        } else {
-                            people(size: ImVec2(peopleWidth, height))
-                        }
-                    }
+                    people(size: ImVec2(peopleWidth, height))
                 }
                 Spacing()
                 messageRow(width: avail.x)
@@ -89,25 +82,6 @@ struct ChatRoomScreen: Screen {
         }
     }
 
-    @UIBuilder private var personButtons: Void {
-        let row = Int(window.selectedPerson)
-        let computer = window.computer(at: row), person = window.correspondent(at: row)
-        ListButtonBar(id: "chat_people", width: peopleWidth, others: [
-            ListButtonBar.Item(
-                "Message...", enabled: person != nil,
-                tooltip: "Writes to the selected person alone. They need AfterTalk."
-            ) { [self] in
-                if let person { service.openConversation(with: person) }
-            },
-            ListButtonBar.Item(
-                "Trust...", enabled: computer.map { !service.isPeer($0.id) } ?? false,
-                tooltip: "Makes the selected computer a trusted peer, to share files and printers, once the person there agrees."
-            ) { [self] in
-                if let computer { window.askAboutLink(to: computer) }
-            },
-        ])
-    }
-
     @UIBuilder private func transcript(size: ImVec2) -> Void {
         ListWell("##chat_lines", size: size) { [self] in
             let _ = window.updateTranscript(isAtEnd: UI.isScrolledToEnd)
@@ -115,6 +89,7 @@ struct ChatRoomScreen: Screen {
                 "##chat_text", .styled(window.transcript.text), width: UI.contentRegionAvail.x,
                 state: window.transcriptState
             )
+            .hangsBelowSecondRun()
             if window.scrollsToEnd {
                 ScrollHereY(1.0)
                 let _ = { window.scrollsToEnd = false }()
@@ -124,15 +99,9 @@ struct ChatRoomScreen: Screen {
 
     @UIBuilder private func people(size: ImVec2) -> Void {
         PlainList("##chat_people", count: window.people.count, selection: window.$selectedPerson, size: size) { [self] i in
-            let row = window.people[i]
-            let icons = SystemIconTextures.shared
-            let indent: Float = row.kind == .member ? 18 : 0
-            let iconWidth: Float = window.isLobby ? 22 : 0
-            if indent > 0 { SetCursorPosX(UI.cursorPos.x + indent) }
-            if iconWidth > 0 { PlainListIcon(row.kind == .computer ? icons.monitor16 : icons.peer16) }
-            Text(TextFit.line(row.name, font: AppFonts.genevaList, maxWidth: size.x - 16 - indent - iconWidth))
-                .tooltip(row.detail)
+            ChatPersonRowView(row: window.people[i], isSelected: window.selectedPerson == Int32(i))
         }
+        .rowHeight { [self] i in ChatPersonRowView.height(of: window.people[i]) }
         .typeAheadLabels { [self] i in window.people[i].name }
         .onDoubleClick { [self] i in
             if let person = window.correspondent(at: i) { service.openConversation(with: person) }

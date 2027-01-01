@@ -66,7 +66,7 @@ final class ChatInfo: Identifiable {
             let user = room.users.first { $0.guest == nil && $0.nickname == person }
             return room.sessions.first { $0.user == user?.id && $0.node != nil }
         }
-        let model = session.map(Self.model) ?? row.person?.computer
+        let model = session?.macModel ?? row.person?.computer
         // Who joined with AfterTalk itself, such as with `aft chat`, is at no vintage Mac.
         let mac = model == ChatClient.machineName ? nil : model
         self.mac = mac
@@ -80,13 +80,6 @@ final class ChatInfo: Identifiable {
             facts.append(Fact(label: model == nil ? "Computer:" : "Connected to:", value: shown(place)))
         }
         self.facts = facts
-    }
-
-    /// The model of the Mac of a session.
-    static func model(of session: ChatSession) -> String {
-        let login = session.login
-        if !login.machineName.isEmpty { return login.machineName }
-        return Int32(exactly: login.machine).flatMap(VintageHardwareIconCatalog.machineName) ?? "Unknown"
     }
 }
 
