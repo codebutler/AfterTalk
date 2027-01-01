@@ -88,4 +88,6 @@ They need no assistant, so they can run for every change. Lessons for new ones:
 - Basilisk II handles the mouse button before the keys that came with it. Hold Control for half a second before a
   Control-click.
 - Snow only takes keys while its window has the focus.
+- SheepShaver can't play sound: it ends at the first one, and without sound a program that speaks waits for ever.
+  Test sound in Basilisk II. With `SDL_AUDIODRIVER=disk` it writes what it plays to a file.
 - Empty the Startup Items folder, or other windows lie on top of yours.

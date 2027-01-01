@@ -228,19 +228,18 @@ def main() -> int:
                     time.sleep(1)
                     say(macs[name], "I am back", room, f"{name}: I am back")
                     macs[name].screenshot("back")
-                # Messages read aloud, where the Mac can speak: the last item of the Chat menu.
-                # The 8.1 disk has no Speech Manager of its own, and there the menu must not have it.
-                speaker = macs["Alan"] if macs["Alan"].sound else macs.get("Edsger")
-                if speaker:
-                    heard = speaker.sound
+                # Messages read aloud: the last item of the Chat menu. Mac OS 9.0.4 has it too, but SheepShaver
+                # without sound stops for ever at the first word.
+                speaker = macs["Alan"]
+                if speaker.sound:
                     speaker.choose_menu((128, 10), (150, 82), "speak")
                     time.sleep(5)
-                    before = heard.stat().st_size if heard and heard.exists() else 0
+                    before = speaker.sound.stat().st_size if speaker.sound.exists() else 0
                     for text in ("This is a test", "And one more [[volm 0]] test"):
                         say(macs["Grace"], text, room, f"Grace: {text}")
                     time.sleep(12)
-                    spoken = heard.read_bytes()[before:] if heard and heard.exists() else b""
-                    if heard and save_sound(spoken, shots / "spoken.wav") < 500:
+                    spoken = speaker.sound.read_bytes()[before:] if speaker.sound.exists() else b""
+                    if save_sound(spoken, shots / "spoken.wav") < 500:
                         log(f"PROBLEM {speaker.id}: nothing was spoken")
                         ok = False
                     speaker.screenshot("spoken")

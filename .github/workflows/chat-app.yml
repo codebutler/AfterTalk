@@ -1,4 +1,4 @@
-# Temporary: runs only on this branch. Try 21.
+# Temporary: runs only on this branch. Try 22.
 name: Chat app
 permissions:
   contents: read
@@ -73,6 +73,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - run: live_chat_app.py --print-screenshots
           - run: live_mcp_script.py --print-screenshots
           - run: live_chat_app.py --print-screenshots --sound Grace Alan
     steps:
