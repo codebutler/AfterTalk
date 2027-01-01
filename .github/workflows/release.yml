@@ -39,6 +39,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      newest: ${{ steps.meta.outputs.newest }}
     steps:
       - name: Resolve version and release mode
         id: meta
@@ -90,11 +91,26 @@ jobs:
             *-*) prerelease="true" ;;
           esac
 
+          # The update feeds, the Pacman repository and the Homebrew cask hold one version, so only the
+          # newest stable one may go there. A fix for an older version is a release without them.
+          newest="false"
+          if [ "$prerelease" = "false" ]; then
+            released="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq '.[] | select(.draft or .prerelease | not) | .tag_name')"
+            highest="$( (grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$released" || true; echo "v${version}") | sort -V | tail -n 1)"
+            if [ "$highest" = "v${version}" ]; then
+              newest="true"
+            else
+              echo "::notice::${highest} is newer than ${tag}, so the update feeds, the Pacman repository and the Homebrew cask stay as they are."
+            fi
+          fi
+
+          echo "newest=${newest}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "dry_run=${dry_run}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
-          echo "Release plan: tag=${tag} version=${version} dry_run=${dry_run} prerelease=${prerelease}"
+          echo "Release plan: tag=${tag} version=${version} dry_run=${dry_run} prerelease=${prerelease} newest=${newest}"
 
   macos-dmg:
     name: macOS .dmg (Developer ID + Notarize)
@@ -707,6 +723,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          NEWEST: ${{ needs.prepare.outputs.newest }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -747,12 +764,14 @@ jobs:
             )
             if [ "$PRERELEASE" = "true" ]; then
               create_args+=(--prerelease)
+            else
+              create_args+=("--latest=${NEWEST}")
             fi
             gh release create "${create_args[@]}"
           fi
 
       - name: Sync latest.json and Sparkle appcast.xml to Cloudflare R2
-        if: ${{ needs.prepare.outputs.prerelease != 'true' }}
+        if: ${{ needs.prepare.outputs.newest == 'true' }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -942,7 +961,7 @@ jobs:
   arch-repo:
     name: Build & publish Pacman repository (optional, GPG + R2 gated)
     needs: [prepare, linux-packages, github-release]
-    if: ${{ needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.prerelease != 'true' }}
+    if: ${{ needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.newest == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check Pacman GPG signing and R2 credentials
@@ -1062,7 +1081,7 @@ jobs:
   homebrew-cask:
     name: Update Homebrew cask (optional, deploy key / token gated)
     needs: [prepare, macos-dmg, github-release]
-    if: ${{ needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.prerelease != 'true' }}
+    if: ${{ needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.newest == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check Homebrew tap credentials

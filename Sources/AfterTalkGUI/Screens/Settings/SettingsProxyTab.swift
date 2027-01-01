@@ -39,7 +39,9 @@ extension SettingsScreen {
             control = .starting { [self] in proxy.stopAll() }
         } else {
             title = "Retro Proxy is off."
-            subtitle = "Terminates TLS 1.2/1.3 upstream for Classic Mac web, mail, and IRC apps."
+            subtitle = RetroProxyService.supportsTLSBridge
+                ? "Terminates TLS 1.2/1.3 upstream for Classic Mac web, mail, and IRC apps."
+                : "Opens HTTPS websites in Classic Mac web browsers."
             control = .stopped(canStart: proxy.canStartAny) { [self] in
                 proxy.startEnabled()
             }
@@ -215,20 +217,25 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: Retro TLS Bridge (Mini stunnel)
-        let tlsErrorReserve: Float = proxy.tlsErrorMessage.isEmpty ? 0 : 24
+        let supportsTLSBridge = RetroProxyService.supportsTLSBridge
+        let tlsErrorReserve: Float = proxy.tlsErrorMessage.isEmpty && supportsTLSBridge ? 0 : 24
         // TLS Bridge box chrome + checkbox (~60) + add/remove row (~30) + ClassicSoftwareLinks (~24)
         let tlsRulesTableH = max(114, (UI.contentRegionAvail.y - 114 - tlsErrorReserve).rounded(.down))
 
         PlatinumGroupBox("Retro TLS Bridge", width: width) { [self] in
-            BeginDisabled(locked) { [self] in
+            BeginDisabled(locked || !supportsTLSBridge) { [self] in
                 let enableTLSBinding = Binding<Bool>(
-                    get: { proxy.enableTLSBridge },
+                    get: { supportsTLSBridge && proxy.enableTLSBridge },
                     set: { proxy.enableTLSBridge = $0; proxy.persistConfig() }
                 )
                 Checkbox("Enable Retro TLS Bridge (IRC, POP3, IMAP, SMTP, Usenet)", value: enableTLSBinding)
             }
 
-            BeginDisabled(!proxy.enableTLSBridge) { [self] in
+            if !supportsTLSBridge {
+                Caption("Retro TLS Bridge requires the native macOS or Linux desktop app.", wrapped: true)
+            }
+
+            BeginDisabled(!supportsTLSBridge || !proxy.enableTLSBridge) { [self] in
                 ListTable(
                     "##proxy_tls_rules",
                     columns: 4,

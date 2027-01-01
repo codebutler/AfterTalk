@@ -99,7 +99,7 @@ When connected to an AFP server, login greetings, live server broadcast messages
 - **Swift 6.4+**
 - **macOS 14+** for the CLI tool and AfterTalk desktop app
 - **macOS 26 (Tahoe)** for the FSKit extension app
-- **Linux** - Building from source requires Swift 6.4+; prebuilt release packages statically link the Swift runtime (`--static-swift-stdlib`) with a **Debian 12 Bookworm (`glibc 2.36`) compatibility floor** so they run with zero Swift installation on Raspberry Pi OS Bookworm (Debian 12, glibc 2.36) and Trixie (Debian 13, glibc 2.41), Debian 12+, Ubuntu 22.04/24.04+, and Arch Linux / Omarchy (`x86_64` & `aarch64`). Raw EtherTalk needs root or, with the packages, membership in the `aftertalk` group (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges). The AfterTalk desktop app uses SDL3, OpenGL 3.3 Core (or automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), `libpng`, and `fuse3`.
+- **Linux** - Building from source requires Swift 6.4+; prebuilt release packages statically link the Swift runtime (`--static-swift-stdlib`) with a **Debian 12 Bookworm (`glibc 2.36`) compatibility floor** so they run with zero Swift installation on Raspberry Pi OS Bookworm (Debian 12, glibc 2.36) and Trixie (Debian 13, glibc 2.41), Debian 12+, Ubuntu 24.04+, and Arch Linux / Omarchy (`x86_64` & `aarch64`). Raw EtherTalk needs root or, with the packages, membership in the `aftertalk` group (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges). The AfterTalk desktop app uses SDL3, OpenGL 3.3 Core (or automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), `libpng`, and `fuse3`.
 
 ## Installation & Packaging
 
@@ -110,8 +110,8 @@ Tagged releases (`v*`) publish prebuilt, checksummed artifacts on the [GitHub Re
 | Platform | Artifact | Notes |
 | --- | --- | --- |
 | **macOS** | `AfterTalk-<version>-macOS.dmg` | Universal (**Apple Silicon & Intel**, `arm64` + `x86_64`), Developer ID signed, hardened runtime, Apple notarized & stapled (required for `AfterTalkFS.appex` FSKit extension). Includes `AfterTalk.app` (`AfterTalkFS.appex`, `AfterTalkHelper`, and bundled `aft` CLI at `AfterTalk.app/Contents/MacOS/aft`). |
-| **Raspberry Pi / Headless Linux** (`arm64`, `amd64`) | `aftertalk-cli_<version>_<arm64\|amd64>.deb` / `AfterTalk-CLI-<version>-linux-<arch>.tar.gz` | Headless `aft` CLI only with **zero GUI dependencies** (`libsdl3`/`libgl1`/`libpng` not required), statically linked Swift runtime (`--static-swift-stdlib`), Debian 12 Bookworm **glibc 2.36+ floor** (runs on Raspberry Pi OS Bookworm & Trixie, Debian 12+, Ubuntu 22.04+/24.04+), and rootless EtherTalk and ports below 1024 for members of the `aftertalk` group. |
-| **Desktop Debian / Ubuntu / Raspberry Pi OS** (`amd64`, `arm64`) | `aftertalk_<version>_<amd64\|arm64>.deb` | Installs `aft`, the AfterTalk desktop app (OpenGL 3.3 Core + automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), resources, desktop entry, icons, statically linked Swift runtime (glibc 2.36+ floor), `fuse3` & SDL3 dependencies, and rootless EtherTalk for members of the `aftertalk` group. |
+| **Raspberry Pi / Headless Linux** (`arm64`, `amd64`) | `aftertalk-cli_<version>_<arm64\|amd64>.deb` / `AfterTalk-CLI-<version>-linux-<arch>.tar.gz` | Headless `aft` CLI only with **zero GUI dependencies** (`libsdl3`/`libgl1`/`libpng` not required), statically linked Swift runtime (`--static-swift-stdlib`), Debian 12 Bookworm **glibc 2.36+ floor** (runs on Raspberry Pi OS Bookworm & Trixie, Debian 12+, Ubuntu 24.04+), and rootless EtherTalk and ports below 1024 for members of the `aftertalk` group. |
+| **Desktop Debian / Ubuntu / Raspberry Pi OS** (`amd64`, `arm64`) | `aftertalk_<version>_<amd64\|arm64>.deb` | Installs `aft`, the AfterTalk desktop app (OpenGL 3.3 Core + automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), resources, desktop entry, icons, statically linked Swift runtime (glibc 2.36+ floor), its own SDL3 library, a `fuse3` dependency, and rootless EtherTalk for members of the `aftertalk` group. |
 | **Linux Tarball / Arch** (`x86_64`, `aarch64`) | `AfterTalk-<version>-linux-<arch>.tar.gz` | Prebuilt statically linked Swift runtime binaries, resources, desktop entry, and hicolor icons; consumed directly by `packaging/arch/PKGBUILD-bin` (`aftertalk-bin`). |
 | **WebAssembly** | `AfterTalkEmbed-<version>.wasm` | Optimized (`wasm-opt -Oz`) WASI station reactor module verified against all station proofs. |
 | **Classic Macs** | `AfterTalkChat-<version>.zip` | AfterTalk Chat for System 6 to Mac OS 9, as MacBinary and as a floppy disk image, and its Control Strip module. |
@@ -140,7 +140,6 @@ Prebuilt `arm64` / `aarch64` release packages are compiled inside Debian 12 Book
   ```bash
   sudo apt install ./aftertalk_<version>_arm64.deb
   ```
-  *(On Bookworm where `libsdl3-0` is not yet in Debian's apt repository, install SDL3 or use the headless `aftertalk-cli` package.)*
 
 ### Arch Linux & Omarchy (`x86_64` / `aarch64`)
 

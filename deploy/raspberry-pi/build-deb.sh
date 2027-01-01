@@ -4,6 +4,7 @@
 # Usage:
 #   ./deploy/raspberry-pi/build-deb.sh <path-to-aft-binary> <version> [arch] [out-dir]
 # Example:
+#   swift build -c release --static-swift-stdlib --product aft
 #   ./deploy/raspberry-pi/build-deb.sh .build/release/aft 1.0.0 arm64 dist/
 
 set -euo pipefail

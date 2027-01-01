@@ -430,7 +430,8 @@ export async function bootDesktop(bootOptions = {}) {
     const creds = mountPath && yorefs?.getMountCredentials
       ? yorefs.getMountCredentials(mountPath)
       : { username: '', password: '', isGuest: true };
-    const host = rec.server || rec.address || '';
+    // The address: another person's server can have the same name as this page's own.
+    const host = rec.address || rec.server || '';
     const volume = rec.volume || (mountPath ? mountPath.split('/').filter(Boolean).pop() : '') || '';
     const ok = aftertalkHost.openMountedVolume({
       host,

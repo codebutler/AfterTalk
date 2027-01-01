@@ -358,12 +358,18 @@ extension WASIVirtualEnvironment {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedVol = volume.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let server = trimmedHost.isEmpty ? nil : knownServer(host: trimmedHost, appState: appState)
+        return findOpenBrowserSession(server: server, volume: trimmedVol, appState: appState)
+    }
+
+    /// The open window of `volume` (or any, if empty) on `server` (or any, if `nil`).
+    private func findOpenBrowserSession(
+        server: (name: String, address: AppleTalkAddress?)?, volume: String, appState: AppState
+    ) -> BrowserSession? {
         let matches = appState.browserSessions.filter { session in
-            guard session.isOpen else { return false }
-            if !trimmedVol.isEmpty && !AppleTalkNameCodec.equalsCaseInsensitive(session.volumeName, trimmedVol) {
-                return false
-            }
-            return sessionMatchesHost(session, host: trimmedHost, appState: appState)
+            session.isOpen
+                && (volume.isEmpty || AppleTalkNameCodec.equalsCaseInsensitive(session.volumeName, volume))
+                && server.map { isSession(session, onServerNamed: $0.name, at: $0.address) } ?? true
         }
         return matches.first(where: { $0.currentDirectoryID == 2 }) ?? matches.first
     }
@@ -402,10 +408,7 @@ extension WASIVirtualEnvironment {
         pendingMountedVolumeOpens.insert(dedupKey)
 
         // Inherit read-only state from the synced YoreFS mount entry if not explicitly specified.
-        let matchedMount = appState.fskitService.mountedVolumes.first { entry in
-            AppleTalkNameCodec.equalsCaseInsensitive(entry.name, trimmedVolume)
-                && (trimmedHost.isEmpty || AppleTalkNameCodec.equalsCaseInsensitive(entry.serverHost, trimmedHost))
-        }
+        let matchedMount = appState.fskitService.mountedVolume(named: trimmedVolume, host: trimmedHost)
         let effectiveReadOnly = isReadOnly ?? matchedMount?.isReadOnly ?? false
 
         Task { @MainActor [weak self, weak appState] in
@@ -418,7 +421,7 @@ extension WASIVirtualEnvironment {
                 // Re-check against the resolved friendly server name in case it was already open
                 // under its NBP name while `host` was an AppleTalk address or IP.
                 if let existing = self.findOpenBrowserSession(
-                    host: resolved.serverName,
+                    server: (resolved.serverName, resolved.address),
                     volume: trimmedVolume,
                     appState: appState
                 ) {
@@ -459,6 +462,7 @@ extension WASIVirtualEnvironment {
                         volumeID: openedVolID,
                         volumeName: finalVolumeName,
                         serverName: resolved.serverName,
+                        serverAddress: resolved.address,
                         ownsVolume: true,
                         isReadOnly: effectiveReadOnly
                     )
@@ -469,7 +473,7 @@ extension WASIVirtualEnvironment {
 
                     // Final duplicate guard before appending in case another flow opened the same share.
                     if let existing = self.findOpenBrowserSession(
-                        host: resolved.serverName,
+                        server: (resolved.serverName, resolved.address),
                         volume: finalVolumeName,
                         appState: appState
                     ) {
@@ -496,49 +500,62 @@ extension WASIVirtualEnvironment {
         }
     }
 
-    private func sessionMatchesHost(_ session: BrowserSession, host: String, appState: AppState) -> Bool {
-        if host.isEmpty { return true }
-        if AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, host) {
-            return true
+    /// Whether `session` shows the server `name` at `address`. Peers often have servers of the same
+    /// name, so the address decides where it is known.
+    private func isSession(_ session: BrowserSession, onServerNamed name: String, at address: AppleTalkAddress?) -> Bool {
+        let hasName = AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, name)
+        guard let address else { return hasName }
+        guard let connected = session.serverAddress else {
+            // Opened over TCP/IP. Only of this page's own server are both addresses known.
+            return hasName && isOwnNode(address)
         }
-        // Strip optional `:type@zone` suffix if caller passed a full NBP entity string.
-        let nbpObject: String = {
-            var base = host
-            if let atIdx = base.firstIndex(of: "@") { base = String(base[..<atIdx]) }
-            if let colonIdx = base.firstIndex(of: ":") { base = String(base[..<colonIdx]) }
-            return base
-        }()
-        if !nbpObject.isEmpty && AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, nbpObject) {
-            return true
+        return connected.network == address.network && connected.node == address.node
+            && (connected.socket == address.socket || connected.socket == 0 || address.socket == 0)
+    }
+
+    private func isOwnNode(_ address: AppleTalkAddress) -> Bool {
+        guard let own = Self.node.address else { return false }
+        return own.network == address.network && own.node == address.node
+    }
+
+    private static func isOwnHost(_ host: String) -> Bool {
+        ["", "localhost", "10.0.2.1", "10.0.2.1:548", "aftertalk.internal"].contains(host.lowercased())
+    }
+
+    /// `net.node` or `net.node.socket`, with socket 0 for one that is not given.
+    private static func appleTalkAddress(_ text: String) -> AppleTalkAddress? {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2 || parts.count == 3,
+              let network = UInt16(parts[0]), let node = UInt8(parts[1]),
+              let socket = parts.count == 3 ? UInt8(parts[2]) : 0 else { return nil }
+        return AppleTalkAddress(network: network, node: node, socket: socket)
+    }
+
+    private var ownServerAddress: AppleTalkAddress? {
+        Self.node.address.map {
+            AppleTalkAddress(network: $0.network, node: $0.node, socket: activeServerSocketNumber)
         }
-        // Treat localhost / 10.0.2.1 / local AppleTalk address as matching our hosted server name.
-        if AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, hostedServerName) {
-            let lower = host.lowercased()
-            if lower == "localhost" || lower == "10.0.2.1" || lower == "10.0.2.1:548" || lower == "aftertalk.internal" {
-                return true
-            }
-            if let localAddr = Self.node.address {
-                let netNode = "\(localAddr.network).\(localAddr.node)"
-                if lower == netNode || lower == "\(netNode).\(activeServerSocketNumber)" {
-                    return true
-                }
-            }
+    }
+
+    /// The server that `host` names, as far as it is known without asking the network.
+    private func knownServer(host: String, appState: AppState) -> (name: String, address: AppleTalkAddress?) {
+        if Self.isOwnHost(host) { return (hostedServerName, ownServerAddress) }
+        let entries = appState.discovery.nbp.allEntries
+        if let address = Self.appleTalkAddress(host) {
+            if isOwnNode(address) { return (hostedServerName, address) }
+            let onNode = entries.filter { $0.network == address.network && $0.node == address.node }
+            let entry = onNode.first { $0.type.caseInsensitiveCompare("AFPServer") == .orderedSame } ?? onNode.first
+            return (entry?.object ?? host, address)
         }
-        // Match numeric AppleTalk `net.node` or `net.node.sock` against cached NBP entries.
-        let parts = host.split(separator: ".")
-        if (parts.count == 2 || parts.count == 3),
-           let net = UInt16(parts[0]),
-           let nodeNum = UInt8(parts[1]) {
-            let sockOpt = parts.count == 3 ? UInt8(parts[2]) : nil
-            if let hit = appState.discovery.nbp.allEntries.first(where: {
-                $0.network == net && $0.node == nodeNum && (sockOpt == nil || $0.socket == sockOpt)
-            }) {
-                if AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, hit.object) {
-                    return true
-                }
-            }
+        let wanted = NBPNameParser.parse(host)
+        let localZone = Self.node.router?.defaultZone
+        if wanted.isName(of: hostedServerName, type: "AFPServer", zone: "*", localZone: localZone) {
+            return (hostedServerName, ownServerAddress)
         }
-        return false
+        if let hit = wanted.firstMatch(in: entries, localZone: localZone, name: { ($0.object, $0.type, $0.zone) }) {
+            return (hit.object, AppleTalkAddress(network: hit.network, node: hit.node, socket: hit.socket))
+        }
+        return (wanted.object, nil)
     }
 
     /// Resolves a mounted share's `host` specification (NBP name, `object:type@zone`, numeric
@@ -547,7 +564,7 @@ extension WASIVirtualEnvironment {
     private func resolveMountedAFPTarget(
         host: String,
         appState: AppState
-    ) async throws -> (serverName: String, transport: any AFPTransport) {
+    ) async throws -> (serverName: String, address: AppleTalkAddress?, transport: any AFPTransport) {
         var spec = host.trimmingCharacters(in: .whitespacesAndNewlines)
         if spec.lowercased().hasPrefix("afp://") {
             spec = String(spec.dropFirst(6))
@@ -555,41 +572,21 @@ extension WASIVirtualEnvironment {
                 spec = String(spec[..<slashIdx])
             }
         }
+        _ = try await Self.node.start()
 
-        // 1. Empty host or explicit self-host -> connect directly to our hosted AFPServerCore over EtherTalk.
-        if spec.isEmpty
-            || AppleTalkNameCodec.equalsCaseInsensitive(spec, hostedServerName)
-            || spec.caseInsensitiveCompare("localhost") == .orderedSame {
-            let localAddr = try await Self.node.start()
-            let sls = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: activeServerSocketNumber)
-            return (hostedServerName, makeAFPTransport(to: sls))
+        // 1. An AppleTalk address, this page's own server, or a name that is already known.
+        let isTCPHost = ["10.0.2.1", "10.0.2.1:548", "aftertalk.internal"].contains(spec.lowercased())
+        if !isTCPHost {
+            let known = knownServer(host: spec, appState: appState)
+            if let address = known.address {
+                // Socket 250 is where AFP servers listen by convention.
+                let server = address.socket == 0
+                    ? AppleTalkAddress(network: address.network, node: address.node, socket: 250) : address
+                return (known.name, server, makeAFPTransport(to: server))
+            }
         }
 
-        // 2. Numeric AppleTalk address (`net.node` or `net.node.socket`).
-        let dotParts = spec.split(separator: ".")
-        if (dotParts.count == 2 || dotParts.count == 3),
-           let net = UInt16(dotParts[0]),
-           let nodeNum = UInt8(dotParts[1]) {
-            let sock = dotParts.count == 3 ? (UInt8(dotParts[2]) ?? 250) : 250
-            let addr = AppleTalkAddress(network: net, node: nodeNum, socket: sock)
-            let friendlyName: String = {
-                if let localAddr = Self.node.address,
-                   localAddr.network == net && localAddr.node == nodeNum {
-                    return hostedServerName
-                }
-                if let hit = appState.discovery.nbp.allEntries.first(where: {
-                    $0.network == net && $0.node == nodeNum && $0.type.caseInsensitiveCompare("AFPServer") == .orderedSame
-                }) ?? appState.discovery.nbp.allEntries.first(where: {
-                    $0.network == net && $0.node == nodeNum
-                }) {
-                    return hit.object
-                }
-                return spec
-            }()
-            return (friendlyName, makeAFPTransport(to: addr))
-        }
-
-        // 3. IPv4 address (`a.b.c.d` or `a.b.c.d:port`) or `aftertalk.internal` -> virtual TCP/IP DSI.
+        // 2. IPv4 address (`a.b.c.d` or `a.b.c.d:port`) or `aftertalk.internal` -> virtual TCP/IP DSI.
         let (tcpHost, tcpPort): (String, UInt16) = {
             if let colonIdx = spec.lastIndex(of: ":"),
                !spec.contains("@"),
@@ -606,51 +603,23 @@ extension WASIVirtualEnvironment {
                 : tcpHost
             let selection = ServerSelection(name: displayName, transport: .tcp(host: tcpHost, port: tcpPort))
             if let transport = makeTransport(for: selection) {
-                return (displayName, transport)
+                return (displayName, nil, transport)
             }
         }
 
-        // 4. Parse optional `object:type@zone` NBP syntax.
-        var objQuery = spec
-        var typeQuery = "AFPServer"
-        var zoneQuery = "*"
-        if let atIdx = objQuery.firstIndex(of: "@") {
-            zoneQuery = String(objQuery[objQuery.index(after: atIdx)...])
-            objQuery = String(objQuery[..<atIdx])
-        }
-        if let colonIdx = objQuery.firstIndex(of: ":") {
-            typeQuery = String(objQuery[objQuery.index(after: colonIdx)...])
-            objQuery = String(objQuery[..<colonIdx])
-        }
-
-        if AppleTalkNameCodec.equalsCaseInsensitive(objQuery, hostedServerName) {
-            let localAddr = try await Self.node.start()
-            let sls = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: activeServerSocketNumber)
-            return (hostedServerName, makeAFPTransport(to: sls))
-        }
-
-        // 5. Cached NBP entries (instant for already-discovered Classic Macs on the L2 switch).
-        if let hit = appState.discovery.nbp.allEntries.first(where: {
-            AppleTalkNameCodec.equalsCaseInsensitive($0.object, objQuery)
-                && (typeQuery == "=" || AppleTalkNameCodec.equalsCaseInsensitive($0.type, typeQuery))
-        }) {
-            let addr = AppleTalkAddress(network: hit.network, node: hit.node, socket: hit.socket)
-            return (hit.object, makeAFPTransport(to: addr))
-        }
-
-        // 6. Live EtherTalk Phase 2 NBP lookup across the browser L2 switch.
-        _ = try await Self.node.start()
+        // 3. Live EtherTalk Phase 2 NBP lookup across the browser L2 switch.
+        let wanted = NBPNameParser.parse(spec)
         let tuples = try await Self.node.lookup(
-            object: objQuery,
-            type: typeQuery,
-            zone: zoneQuery,
+            object: wanted.object,
+            type: wanted.type,
+            zone: wanted.zone,
             timeout: .milliseconds(1800),
             interval: .milliseconds(400),
             limit: 16
         )
         if let first = tuples.first {
             let addr = AppleTalkAddress(network: first.network, node: first.node, socket: first.socket)
-            return (first.object, makeAFPTransport(to: addr))
+            return (first.object, addr, makeAFPTransport(to: addr))
         }
 
         throw NSError(

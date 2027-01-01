@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -547,6 +548,16 @@ class EndToEndSubprocessTests(unittest.TestCase):
         self.assertEqual(ubsan.file, "Sources/AFPServer/AFPSessionHandler+FileOps.swift")
         self.assertEqual(ubsan.line, 296)
         self.assertEqual(ubsan.col, 18)
+
+    def test_undefined_behavior_fails_a_run_that_exits_with_zero(self) -> None:
+        for path, expected in [
+            ("Sources/AppleTalkCore/AEP.swift", 1),
+            ("/tmp/build/checkouts/swift-nio/Sources/CNIOLLHTTP/c_nio_llhttp.c", 0),
+        ]:
+            line = f"{path}:12:3: runtime error: signed integer overflow"
+            with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
+                code = mod.run_command_and_annotate(["echo", line], title="UBSan", repo_root=REPO_ROOT)
+            self.assertEqual(code, expected, path)
 
     def test_slow_downstream_stdout_never_backpressures_child_pipe(self) -> None:
         """Child emitting >256 KiB (>4x macOS pipe size) must finish immediately even if sys.stdout stalls."""
