@@ -45,11 +45,11 @@ struct P2PActivityScreen: Screen {
 
                 if snap.isRunning {
                     headerTitle = "Peer Sharing is on."
-                    headerSubtitle = "ID \(snap.fingerprint), \(snap.visibility.displayLabel), \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online, \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+                    headerSubtitle = "Fingerprint \(snap.fingerprint), \(snap.visibility.displayLabel), \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online, \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
                     headerControl = .running { [self] in p2p.stop() }
                 } else if p2p.isStarting {
                     headerTitle = "Starting Peer Sharing..."
-                    headerSubtitle = "ID \(snap.fingerprint), Connecting to signaling relays..."
+                    headerSubtitle = "Fingerprint \(snap.fingerprint), Connecting to signaling relays..."
                     headerControl = .starting { [self] in p2p.stop() }
                 } else {
                     headerTitle = "Peer Sharing is off."
@@ -399,7 +399,7 @@ struct P2PActivityScreen: Screen {
 
             let originX = UI.cursorPos.x
             let summaryText = p2p.activityLog.isEmpty
-                ? "Start Peer Sharing to see relay, peer tunnel, and trust activity."
+                ? "Start Peer Sharing to see relays, connections, and trust requests."
                 : "Showing \(PlatinumForm.plural(p2p.activityLog.count, "event"))."
             Caption(summaryText).alignTextToFramePadding()
 

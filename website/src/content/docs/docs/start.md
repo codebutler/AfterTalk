@@ -32,8 +32,8 @@ On Linux, hold **Ctrl** wherever this guide says **⌘**. If a shortcut also nee
 
 The toolbar above it has buttons for connecting to a server, for mounted disks and utilities, and for each service you run, such as file sharing.
 
-![AfterTalk main window showing the unified icon-only top toolbar and live 3-level orthogonal Network Map across EtherTalk, LocalTalk, and Internet Peering](/AfterTalk/gui/light/network-map.png)
-![AfterTalk main window showing the unified icon-only top toolbar and live 3-level orthogonal Network Map across EtherTalk, LocalTalk, and Internet Peering](/AfterTalk/gui/dark/network-map.png)
+![AfterTalk main window showing the unified icon-only top toolbar and live 3-level orthogonal Network Map across EtherTalk, LocalTalk, and Peer Sharing](/AfterTalk/gui/light/network-map.png)
+![AfterTalk main window showing the unified icon-only top toolbar and live 3-level orthogonal Network Map across EtherTalk, LocalTalk, and Peer Sharing](/AfterTalk/gui/dark/network-map.png)
 
 *AfterTalk’s main window*
 

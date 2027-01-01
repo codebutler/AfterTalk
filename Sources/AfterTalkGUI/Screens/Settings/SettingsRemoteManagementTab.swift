@@ -4,7 +4,7 @@
 // Settings Pane 14: Remote Management (host-side configuration for headless and
 // desktop AfterTalk instances). Strictly follows Classic Mac OS 8/9 Platinum HIG:
 // - Standard `ServiceHeaderBar` (`Remote Management is on / off.` + Switch Host... / Start/Stop)
-// - Group 1: Remote Access (`Allow Remote Management over P2P`,
+// - Group 1: Remote Access (`Allow Remote Management over the internet`,
 //   `Allow MCP Tunneling`, optional direct LAN HTTPS/WSS connections)
 // - Bottom Platinum CDEF 8 `PlatinumTabView` stretching to fill remaining height:
 //   - Tab 0: `Authorized Keys` (multi-column Geneva table + `Add...` / `Revoke`)
@@ -70,7 +70,7 @@ extension SettingsScreen {
                     rm.persistConfig()
                 }
             )
-            Checkbox("Allow Remote Management over P2P", value: allowP2PBinding)
+            Checkbox("Allow Remote Management over the internet", value: allowP2PBinding)
                 .tooltip("Connect over encrypted peer-to-peer without router port forwarding.")
 
             let allowMCPBinding = Binding<Bool>(
@@ -216,7 +216,7 @@ extension SettingsScreen {
                 rm.showAddAdminKeyModal = true
                 SetWindowFocus.now(AfterTalkWindowID.addAdminKey)
             },
-            remove: .init("Revoke", enabled: canRevoke) { rm.revokeSelectedAdmin() }
+            remove: .init("Remove", enabled: canRevoke) { rm.revokeSelectedAdmin() }
         )
 
         renderPaneError(rm.errorMessage)

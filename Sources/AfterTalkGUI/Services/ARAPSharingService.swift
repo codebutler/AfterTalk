@@ -321,7 +321,7 @@ final class ARAPSharingService {
                 return
             }
             errorMessage = error.localizedDescription
-            statusMessage = "Dial-In Server failed to start."
+            statusMessage = "Could not start the Dial-In Server."
             appendLog(event: "Error", clientLabel: logLabel, detail: error.localizedDescription, isError: true)
         }
     }

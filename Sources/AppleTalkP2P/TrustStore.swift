@@ -46,8 +46,8 @@ public enum RequestPrivacyPolicy: String, Codable, CaseIterable, Sendable {
 
     public var displayLabel: String {
         switch self {
-        case .directoryAndCodes: return "Directory & Peer Codes"
-        case .codesAndInvitesOnly: return "Peer Codes & Invite Links Only"
+        case .directoryAndCodes: return "Directory, peer codes, and invite links"
+        case .codesAndInvitesOnly: return "Only peer codes and invite links"
         case .paused: return "Paused"
         }
     }

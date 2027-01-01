@@ -150,7 +150,7 @@ final class MCPBridgeService {
             showStopped()
             guard let error else { return }
             errorMessage = "Could not start MCP Unix socket: \(error.localizedDescription)"
-            statusMessage = "MCP Server failed to start."
+            statusMessage = "Could not start the MCP Server."
         }
     }
 
@@ -180,7 +180,7 @@ final class MCPBridgeService {
         }
         var parts = ["Unix socket ready"]
         if readOnly {
-            parts.append("Read-Only")
+            parts.append("Read-only")
         }
         statusMessage = parts.joined(separator: ", ")
     }
