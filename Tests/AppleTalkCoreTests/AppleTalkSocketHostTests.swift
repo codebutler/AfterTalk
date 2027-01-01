@@ -84,6 +84,31 @@ struct AppleTalkSocketHostTests {
         await host.stop()
     }
 
+    @Test("Lookups whose answers go to nobody do not hold up the others")
+    func lookupsFromNowhere() async throws {
+        let link = FakeLink(address: AppleTalkAddress(network: 42, node: 9, socket: 0))
+        let host = makeHost(link)
+        _ = try await host.start()
+        let socket = try host.openSocket(200)
+        try socket.registerNBPName(object: "Files", type: "AFPServer", zone: "*")
+        await link.setSilent([99])
+        // More than are answered at a time.
+        let asking = NBPBuilder.lookupPacket(
+            object: "=", type: "AFPServer", zone: "*", id: 9, address: AppleTalkAddress(network: 42, node: 99, socket: 130)
+        )
+        for _ in 0..<(3 * AnswerTasks.limit) {
+            link.deliver(datagram(
+                to: AppleTalkAddress(network: 42, node: 0xFF, socket: NBPConstants.nisSocket),
+                type: DDPConstants.protocolNBP, Array(asking)
+            ))
+        }
+        link.deliver(lookup("AFPServer", to: 42))
+        let answer = try await reply(on: link)
+        #expect(answer.sent.destination.node == Self.mac.node)
+        #expect(answer.tuples.map(\.object) == ["Files"])
+        await host.stop()
+    }
+
     @Test("Without a network number the host asks for a router, with one it does not")
     func routerProbe() async throws {
         let unknown = FakeLink(address: AppleTalkAddress(network: 0, node: 9, socket: 0))

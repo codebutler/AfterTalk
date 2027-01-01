@@ -82,6 +82,8 @@ actor DirectNetwork {
     private var busy: [IPv4Address: ContinuousClock.Instant] = [:]
     /// Addresses on their way to a Mac.
     private var claimed: Set<IPv4Address> = []
+    /// Addresses whose Macs are being looked for now.
+    private var presenceChecks: Set<IPv4Address> = []
     private var assignments: [DirectClient: Task<IPv4Address?, Never>] = [:]
     private var failedClaims: [IPv4Address: ContinuousClock.Instant] = [:]
     /// Addresses whose lease the DHCP server did not renew.
@@ -397,7 +399,10 @@ actor DirectNetwork {
         guard uplinks[client.uplink] != nil, table.holding(of: address)?.client == holding.client else { return false }
         if let old = table.address(of: client) { await giveBack(old) }
         directLogger.info("The Mac with \(address) is on \(uplinks[client.uplink]?.interface ?? "") now")
-        return table.update(address) { $0.client = client }
+        return table.update(address) {
+            $0.client = client
+            $0.answeredAt = nil
+        }
     }
 
     private func hold(_ address: IPv4Address, for client: DirectClient, lease: DirectHolding.Lease?) async -> Bool {
@@ -657,11 +662,26 @@ actor DirectNetwork {
     /// Whether the gateway should answer a Mac that looks for `address`, which is in the local network, as if it
     /// were its own. The Mac itself asks for an address before it uses it, and takes an answer for a conflict.
     nonisolated func answersLookup(for address: IPv4Address, from client: DirectClient) -> Bool {
-        if let holding = table.holding(of: address) { return holding.client.uplink != client.uplink }
+        if let holding = table.holding(of: address) {
+            guard holding.client.uplink != client.uplink else { return false }
+            // The one that asks may be the same Mac, connected to another network since. MacTCP then takes an answer
+            // for a conflict and gives up its address. So answer only while the Mac is there. Macs ask again.
+            if let answeredAt = holding.answeredAt, ContinuousClock.now - answeredAt < .seconds(30) { return true }
+            Task { await checkPresence(of: address) }
+            return false
+        }
         let known = table.neighbor(address)
         // Not known: look for it now, and answer when the Mac asks again.
         if known?.isFresh != true { Task { await resolve(address) } }
         return known != nil
+    }
+
+    private func checkPresence(of address: IPv4Address) async {
+        guard let holding = table.holding(of: address), let uplink = uplinks[holding.client.uplink],
+              presenceChecks.insert(address).inserted else { return }
+        defer { presenceChecks.remove(address) }
+        guard await uplink.isInUse(address, true) else { return }
+        table.update(address) { if $0.client.uplink == holding.client.uplink { $0.answeredAt = .now } }
     }
 
     // MARK: - Packets from the network

@@ -25,6 +25,12 @@ public protocol AppleTalkSocketSource: Sendable {
     /// Whether only one socket can be bound at a time, because the transport has just one. Its number
     /// may then differ from the one asked for.
     var hasSingleSocket: Bool { get }
+    /// Whether `network` is a cable that a router joins directly to the one of this node (``NeighborCables``).
+    func isNextCable(_ network: UInt16) -> Bool
+}
+
+extension AppleTalkSocketSource {
+    public func isNextCable(_ network: UInt16) -> Bool { false }
 }
 
 extension AppleTalkNode: AppleTalkSocketSource {

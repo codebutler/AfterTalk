@@ -42,6 +42,12 @@ public actor AURPRouterPort: RouterPort {
     /// Resumed when the peer's first routes and zones are known, or ``answerCheck`` ends.
     private var routeWaiters: [CheckedContinuation<Void, Never>] = []
 
+    /// Reports that may go to the router at once: this many, and one more every second.
+    private static let reportBurst = 10.0
+    private var reportCredit = AURPRouterPort.reportBurst
+    private var creditUpdatedAt = ContinuousClock.now
+    private var lateReport: Task<Void, Never>?
+
     private var onPacketCallback: (@Sendable (IncomingRouterPacket) -> Void)?
     private var onExteriorEventCallback: (@Sendable (ExteriorPortRoutingEvent) async -> Void)?
     private var exportProvider: (@Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]))?
@@ -199,6 +205,8 @@ public actor AURPRouterPort: RouterPort {
         isOpen = false
         session = nil
         link = nil
+        lateReport?.cancel()
+        lateReport = nil
         answerCheck?.cancel()
         endRouteWait()
 
@@ -261,18 +269,42 @@ public actor AURPRouterPort: RouterPort {
             }
         }
         // A partial table would withdraw the routes that have not arrived yet.
-        if tableChanged, let session, session.initialRoutesComplete {
-            await onExteriorEventCallback?(.routesSynced(
-                portID: id,
-                routes: session.routes.values.sorted { $0.rangeStart < $1.rangeStart },
-                zonesByNetwork: session.zones
-            ))
+        if tableChanged, session?.initialRoutesComplete == true {
+            await reportTable(at: .now)
         }
         if answerCheck != nil, session?.isZoneDiscoveryComplete == true {
+            if lateReport != nil { await sendReport() }
             answerCheck?.cancel()
             endRouteWait()
         }
         armTimer()
+    }
+
+    /// Gives the router the peer's table: at once, or with other changes a little later when the peer has sent many.
+    /// Each report makes the router go through the whole table and tell every cable.
+    private func reportTable(at now: ContinuousClock.Instant) async {
+        reportCredit = min(Self.reportBurst, reportCredit + (now - creditUpdatedAt) / .seconds(1))
+        creditUpdatedAt = now
+        guard reportCredit < 1 else {
+            reportCredit -= 1
+            return await sendReport()
+        }
+        guard lateReport == nil else { return }
+        lateReport = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+            await self?.sendReport()
+        }
+    }
+
+    private func sendReport() async {
+        lateReport?.cancel()
+        lateReport = nil
+        guard isOpen, let session, session.initialRoutesComplete else { return }
+        await onExteriorEventCallback?(.routesSynced(
+            portID: id,
+            routes: session.routes.values.sorted { $0.rangeStart < $1.rangeStart },
+            zonesByNetwork: session.zones
+        ))
     }
 
     /// Arrange for the session's next deadline.

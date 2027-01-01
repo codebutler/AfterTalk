@@ -291,6 +291,8 @@ public actor UserspaceNATEngine: MacIPUplink {
         var macFinReceived: Bool
         var lastActivity: Date
         var readPaused: Bool
+        /// The host's data waits because too much for this flow is still in the queue to the Mac.
+        var waitsForQueue = false
         /// Bytes from the Mac that the host socket has not taken yet.
         var hostPendingBytes = 0
         /// When to probe a peer that closed its window, while it is closed.
@@ -418,10 +420,18 @@ public actor UserspaceNATEngine: MacIPUplink {
         case error(NATFlowKey, id: UInt64)
     }
 
+    private struct OutboundTCPPacket: Sendable {
+        var key: NATFlowKey
+        var payloadCount: Int
+        var data: Data
+    }
+
     private var maintenanceTask: Task<Void, Never>?
     private var tcpEventContinuation: AsyncStream<TCPHostEvent>.Continuation?
     private var tcpEventTask: Task<Void, Never>?
-    private var outboundContinuation: AsyncStream<Data>.Continuation?
+    private var outboundContinuation: AsyncStream<OutboundTCPPacket>.Continuation?
+    /// Payload bytes in the queue to the Macs, by flow.
+    private var queuedBytes: [NATFlowKey: Int] = [:]
     private var outboundTask: Task<Void, Never>?
     private var isStopped = false
 
@@ -440,6 +450,9 @@ public actor UserspaceNATEngine: MacIPUplink {
     private static let maintenanceInterval: TimeInterval = 0.2
     private static let tcpMaxRetries = 8
     private static let maxSendBufferBytes = 65_536
+    /// Most payload of one flow in the queue to the Macs. As much as the largest window, so a Mac that acknowledges
+    /// what it received never waits for this. One that acknowledges early can't fill the queue.
+    static let maxQueuedTCPBytes = 65_536
     private static let localReceiveWindow: UInt16 = 32_768
     private static let tcpProbeBase: TimeInterval = 0.5
     private static let tcpProbeMax: TimeInterval = 60
@@ -507,13 +520,13 @@ public actor UserspaceNATEngine: MacIPUplink {
             }
         }
         if outboundTask == nil {
-            var cont: AsyncStream<Data>.Continuation!
-            let stream = AsyncStream<Data> { cont = $0 }
-            outboundContinuation = cont
+            let (stream, continuation) = AsyncStream.makeStream(of: OutboundTCPPacket.self)
+            outboundContinuation = continuation
             let emit = self.emitIPv4
-            outboundTask = Task {
+            outboundTask = Task { [weak self] in
                 for await packet in stream {
-                    await emit(packet)
+                    await emit(packet.data)
+                    if packet.payloadCount > 0 { await self?.leftQueue(packet.payloadCount, of: packet.key) }
                 }
             }
         }
@@ -521,10 +534,27 @@ public actor UserspaceNATEngine: MacIPUplink {
 
     /// Enqueues an IPv4 packet synchronously onto the FIFO outbound emitter without suspending
     /// the actor, preventing reentrant `flushTCPSendQueue` calls from interleaving TCP segments.
-    private func enqueueOutboundIPv4(_ data: Data) {
+    private func enqueueOutbound(_ data: Data, payloadCount: Int, key: NATFlowKey) {
         guard !isStopped else { return }
+        // Only what is sent again can come this far. It is dropped like by a router with a full queue.
+        guard payloadCount == 0 || queuedBytes[key, default: 0] + payloadCount <= 2 * Self.maxQueuedTCPBytes else { return }
+        if payloadCount > 0 { queuedBytes[key, default: 0] += payloadCount }
         ensureStreamsStarted()
-        outboundContinuation?.yield(data)
+        outboundContinuation?.yield(OutboundTCPPacket(key: key, payloadCount: payloadCount, data: data))
+    }
+
+    /// What a connection has in the queue, and its next sequence number. For tests.
+    func queueState(ofClientPort port: UInt16) -> (bytes: Int, nextSequence: UInt32)? {
+        tcpFlows.first { $0.key.clientPort == port }.map { (queuedBytes[$0.key, default: 0], $0.value.serverNextSeq) }
+    }
+
+    /// The link to the Mac took a packet, so there is room for more.
+    private func leftQueue(_ count: Int, of key: NATFlowKey) async {
+        let remaining = queuedBytes[key, default: 0] - count
+        queuedBytes[key] = remaining > 0 ? remaining : nil
+        guard !isStopped, remaining <= Self.maxQueuedTCPBytes / 2, tcpFlows[key]?.waitsForQueue == true else { return }
+        await flushTCPSendQueue(key: key)
+        resumeReading(key: key)
     }
 
     public func stop() async {
@@ -1257,7 +1287,11 @@ public actor UserspaceNATEngine: MacIPUplink {
             }
         }
 
-        // Re-enable NIO autoRead if sendBuffer drained below half capacity.
+        resumeReading(key: key)
+    }
+
+    /// Reads from the host's socket again once half of the send buffer is free.
+    private func resumeReading(key: NATFlowKey) {
         if var updated = tcpFlows[key], updated.readPaused, updated.sendBuffer.count < Self.maxSendBufferBytes / 2 {
             updated.readPaused = false
             tcpFlows[key] = updated
@@ -1480,7 +1514,9 @@ public actor UserspaceNATEngine: MacIPUplink {
         var packetsToEmit: [(seq: UInt32, ack: UInt32, flags: TCPFlags, payload: Data)] = []
         if flow.congestionWindow == 0 { flow.congestionWindow = flow.initialCongestionWindow }
         if flow.unacked.isEmpty { flow.timerStart = Date() } // RFC 6298 rule 5.1
-        var availableWindow = max(0, min(Int(flow.peerWindow), flow.congestionWindow) - flow.bytesInFlight)
+        let window = max(0, min(Int(flow.peerWindow), flow.congestionWindow) - flow.bytesInFlight)
+        let room = max(0, Self.maxQueuedTCPBytes - queuedBytes[key, default: 0])
+        var availableWindow = min(window, room)
 
         while !flow.sendBuffer.isEmpty && availableWindow > 0 {
             let wanted = min(flow.sendBuffer.count, Int(flow.effectiveMSS))
@@ -1508,6 +1544,8 @@ public actor UserspaceNATEngine: MacIPUplink {
             flow.unacked.append(seg)
             packetsToEmit.append((seq, flow.clientNextSeq, flags, chunk))
         }
+
+        flow.waitsForQueue = !flow.sendBuffer.isEmpty && room < window
 
         // Once all host bytes are flushed and host closed, send FIN|ACK to Mac.
         if flow.hostEOF && flow.sendBuffer.isEmpty && !flow.finSentToMac {
@@ -1612,7 +1650,7 @@ public actor UserspaceNATEngine: MacIPUplink {
             destination: key.clientIP,
             payload: tcpData
         )
-        enqueueOutboundIPv4(ipPacket.serialize())
+        enqueueOutbound(ipPacket.serialize(), payloadCount: payload.count, key: key)
     }
 
     private func emitTCPPacket(

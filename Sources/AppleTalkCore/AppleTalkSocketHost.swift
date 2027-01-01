@@ -118,6 +118,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     var routerLifetime = AppleTalkNode.routerLifetime
     private var hiddenNames = AppleTalkHiddenNames.nothing
     private var secretName: NBPName?
+    private var neighbors = NeighborCables()
 
     /// - Parameters:
     ///   - io: The transport. Nothing else may read from it while the host runs.
@@ -146,6 +147,8 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
 
     public var hasSingleSocket: Bool { io.isSingleSocketBound }
 
+    public func isNextCable(_ network: UInt16) -> Bool { lock.withLock { neighbors.contains(network) } }
+
     /// Socket numbers bound now.
     public var boundSockets: [UInt8] { lock.withLock { sockets.keys.sorted() } }
 
@@ -162,6 +165,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     private struct PrinterSockets: AppleTalkSocketSource {
         let host: AppleTalkSocketHost
         var hasSingleSocket: Bool { host.hasSingleSocket }
+        func isNextCable(_ network: UInt16) -> Bool { host.isNextCable(network) }
         func bindSocket(_ number: UInt8?) async throws -> any AppleTalkServerSocket {
             try host.openSocket(number, belongsToPrinter: true)
         }
@@ -476,6 +480,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     /// Looks at RTMP Data, which routers send every 10 seconds (*Inside AppleTalk, 2nd Ed.*, Ch. 5 p. 5-20).
     /// A transport that addresses itself follows its router itself.
     private func heardRouter(_ datagram: AppleTalkDatagram) {
+        lock.withLock { neighbors.note(datagram) }
         guard selfAddressing == nil, !io.isSingleSocketBound,
               datagram.protocolType == RTMPConstants.dataProtocolType,
               let rtmp = RTMPParser.parseData(datagram.payload), rtmp.isExtended else { return }
@@ -644,31 +649,37 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     /// hold up the other sockets.
     private func runServices(_ queue: DatagramQueue) async {
         var pacer = BurstPacer()
+        let answers = AnswerTasks()
+        defer { answers.cancelAll() }
         while !Task.isCancelled {
             guard let datagram = try? await queue.pop() else { return }
             await pacer.step()
-            let state = lock.withLock { currentAddress.map { ($0, learnedZone, hiddenNames, names, secretName) } }
-            guard let (address, zone, hidden, names, mark) = state else { return }
-            if datagram.protocolType == DDPConstants.protocolNBP {
-                await io.answerNBPLookup(datagram, at: address, localZone: zone) { request in
-                    if let mark, request.type == mark.type {
-                        return [NBPRegisteredName(
-                            object: mark.object, type: mark.type, zone: mark.zone, socket: NBPConstants.nisSocket
-                        )]
-                    }
-                    return switch hidden {
-                    case .nothing: names.candidates(for: request)
-                    case .routable: names.candidates(for: request).filter(\.isForCableOnly)
-                    case .all: []
-                    }
+            answers.run { await self.answer(datagram) }
+        }
+    }
+
+    private func answer(_ datagram: AppleTalkDatagram) async {
+        let state = lock.withLock { currentAddress.map { ($0, learnedZone, hiddenNames, names, secretName) } }
+        guard let (address, zone, hidden, names, mark) = state else { return }
+        if datagram.protocolType == DDPConstants.protocolNBP {
+            await io.answerNBPLookup(datagram, at: address, localZone: zone) { request in
+                if let mark, request.type == mark.type {
+                    return [NBPRegisteredName(
+                        object: mark.object, type: mark.type, zone: mark.zone, socket: NBPConstants.nisSocket
+                    )]
                 }
-            } else if let reply = AEPResponder.makeReply(for: datagram, localAddress: address) {
-                // Most transports answer echoes themselves and do not pass them on.
-                try? await io.sendReply(
-                    [reply.payload], to: reply.destination, from: reply.sourceSocket,
-                    protocolType: reply.protocolType, replyingTo: reply.replyHardwareAddress
-                )
+                return switch hidden {
+                case .nothing: names.candidates(for: request)
+                case .routable: names.candidates(for: request).filter(\.isForCableOnly)
+                case .all: []
+                }
             }
+        } else if let reply = AEPResponder.makeReply(for: datagram, localAddress: address) {
+            // Most transports answer echoes themselves and do not pass them on.
+            try? await io.sendReply(
+                [reply.payload], to: reply.destination, from: reply.sourceSocket,
+                protocolType: reply.protocolType, replyingTo: reply.replyHardwareAddress
+            )
         }
     }
 }

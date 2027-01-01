@@ -215,6 +215,17 @@ def start_and_save(aft: str, folder: Path, shots: Path, user: str) -> None:
             gs.screenshot("basic")
 
             gs.type("10 print 6502")
+            if not user:
+                # Guests can only read. Everybody on the network is one.
+                gs.type("save first")
+                time.sleep(15)
+                gs.type("catalog")
+                time.sleep(6)
+                gs.screenshot("catalog")
+                if volume.joinpath("FIRST").exists():
+                    raise LiveMacError("A guest saved a program on the server")
+                log("PASSED: a guest started ProDOS and could not save on the server")
+                return
             for command, file in (("save first", "FIRST"), ("new", None), ("load first", None), ("save second", "SECOND")):
                 gs.type(command)
                 if file:
@@ -226,7 +237,7 @@ def start_and_save(aft: str, folder: Path, shots: Path, user: str) -> None:
             first, second = (volume.joinpath(name).read_bytes() for name in ("FIRST", "SECOND"))
             if b"6502" not in first or first != second:
                 raise LiveMacError(f"The BASIC program changed on its way through the server: {first.hex()} and {second.hex()}")
-            log(f"PASSED: {user or 'guest'} started ProDOS and saved, loaded and saved a program again")
+            log(f"PASSED: {user} started ProDOS and saved, loaded and saved a program again")
         except BaseException:
             if gs:
                 gs.screenshot("failure")

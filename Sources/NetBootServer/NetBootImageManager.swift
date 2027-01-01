@@ -1532,7 +1532,9 @@ public actor NetBootServerCoordinator {
                         name: a2VolName,
                         volumeID: 1,
                         rootPath: volumeRoot,
-                        readOnly: isReadOnly
+                        readOnly: isReadOnly,
+                        // The disks of NetBoot Macs hold what their users saved.
+                        privatePaths: [imageManager.clientsDirectory.path]
                     )
                     let a2Credentials = configuration.resolvedApple2AFPCredentials
                     if !a2Cfg.afpAllowGuest && a2Credentials == nil {
@@ -1569,11 +1571,7 @@ public actor NetBootServerCoordinator {
                     )
                     // Inside AppleTalk Ch. 13 pp. 13-98–13-99: mark volume with `HasConfigInfo` (0x01)
                     // so Apple IIgs GS/OS & Workstation Card clients recognize it as the startup config volume.
-                    a2AFPConfig.volumeAccess[1] = AFPVolumeAccess(
-                        guestAllowed: a2Cfg.afpAllowGuest,
-                        guestReadOnly: isReadOnly,
-                        hasConfigInfo: true
-                    )
+                    a2AFPConfig.volumeAccess[1] = Self.apple2VolumeAccess(a2Cfg)
 
                     let a2Core = try await AFPServerCore(
                         config: a2AFPConfig,
@@ -1627,6 +1625,12 @@ public actor NetBootServerCoordinator {
             self.boundAFPPort = nil
             throw error
         }
+    }
+
+    /// Who may do what on the Apple II startup volume. Guests only read: every Apple II runs the programs on it,
+    /// so whoever can change them controls those computers. The user with a password can write.
+    static func apple2VolumeAccess(_ cfg: A2BootConfiguration) -> AFPVolumeAccess {
+        AFPVolumeAccess(guestAllowed: cfg.afpAllowGuest, guestReadOnly: true, hasConfigInfo: true)
     }
 
     /// Folder of the Apple II startup volume. The boot folder itself is shared read-only,

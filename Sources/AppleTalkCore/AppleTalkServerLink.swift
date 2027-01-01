@@ -32,6 +32,15 @@ public enum AppleTalkServerLink: Sendable {
         }
     }
 
+    /// The node that gives out sockets, if it is known.
+    var source: (any AppleTalkSocketSource)? {
+        switch self {
+        case .shared(let source): source
+        case .own(let host): host
+        case .bound: nil
+        }
+    }
+
     /// Starts what this server owns and binds its socket. `number` is ignored for a bound socket.
     ///
     /// `close(_:)` during this call ends it with an error. The caller then has nothing to clean up.

@@ -493,6 +493,46 @@ struct LToUDPTests {
         #expect(received == probe)
     }
 
+    @Test("Datagrams sent to the computer's own address instead of the group are ignored")
+    func unicastIsIgnored() async throws {
+        let port = UInt16.random(in: 24000...29000)
+        let receiver = LToUDPMulticastSocket(), sender = LToUDPMulticastSocket()
+        let (stream, arrived) = AsyncStream<Data>.makeStream()
+        try receiver.open(group: LToUDPConstants.defaultMulticastGroup, port: port) { arrived.yield($0) }
+        defer { receiver.close() }
+        try sender.open(group: LToUDPConstants.defaultMulticastGroup, port: port) { _ in }
+        defer { sender.close() }
+
+        let direct = Data("direct".utf8), group = Data("to the group".utf8)
+        let fd = socket(AF_INET, LToUDPTests.datagram, 0)
+        #expect(fd >= 0)
+        defer { close(fd) }
+        var target = sockaddr_in()
+        target.sin_family = sa_family_t(AF_INET)
+        target.sin_port = port.bigEndian
+        target.sin_addr.s_addr = in_addr_t(0x7F00_0001).bigEndian
+        // Both sockets share the port, and the system gives a direct datagram to one of them by its sender, so
+        // the sender has to go for this.
+        sender.close()
+        let sent = direct.withUnsafeBytes { bytes in
+            withUnsafePointer(to: &target) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    sendto(fd, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+        #expect(sent == direct.count)
+        try receiver.send(group)
+        // The datagrams keep their order on the loopback interface.
+        #expect(await stream.first { _ in true } == group)
+    }
+
+    #if canImport(Darwin)
+    private static let datagram = SOCK_DGRAM
+    #else
+    private static let datagram = Int32(SOCK_DGRAM.rawValue)
+    #endif
+
     // MARK: - Helpers
 
     private func waitForDatagram(from service: LToUDPService, maxAttempts: Int = 25) async throws -> AppleTalkDatagram? {
