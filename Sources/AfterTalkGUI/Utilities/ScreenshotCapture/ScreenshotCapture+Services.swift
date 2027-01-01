@@ -45,7 +45,6 @@ extension ScreenshotCapture {
         let printing = appState.printSharingService
         let outDir = "/Users/Shared/AfterTalk Prints"
 
-        printing.printerName = "AfterTalk"
         printing.destinationKind = PrintDestinationKind.savePDF.rawValue
         printing.outputDirectory = outDir
         printing.enableLaserWriter = true
@@ -228,7 +227,6 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         let printing = appState.printSharingService
-        let savedName = printing.printerName
         let savedDest = printing.destinationKind
         let savedOutDir = printing.outputDirectory
         let savedLW = printing.enableLaserWriter
@@ -246,7 +244,6 @@ extension ScreenshotCapture {
         let savedJobs = printing.receivedJobs
         let savedIdx = printing.selectedJobIndex
 
-        let savedMacIPName = appState.macIPGatewayService.gatewayName
         let savedMacIPSubnet = appState.macIPGatewayService.subnetCIDR
         let savedMacIPDNS = appState.macIPGatewayService.dnsServer
 
@@ -255,7 +252,6 @@ extension ScreenshotCapture {
             .appendingPathComponent("AfterTalk Prints")
             .path
 
-        printing.printerName = "AfterTalk"
         printing.destinationKind = PrintDestinationKind.savePDF.rawValue
         printing.outputDirectory = outDir
         printing.enableLaserWriter = true
@@ -368,11 +364,9 @@ extension ScreenshotCapture {
         // Restore persisted state
         appState.showSettings = false
         appState.macIPGatewayService.clearDemo()
-        appState.macIPGatewayService.gatewayName = savedMacIPName
         appState.macIPGatewayService.subnetCIDR = savedMacIPSubnet
         appState.macIPGatewayService.dnsServer = savedMacIPDNS
 
-        printing.printerName = savedName
         printing.destinationKind = savedDest
         printing.outputDirectory = savedOutDir
         printing.enableLaserWriter = savedLW
@@ -399,7 +393,6 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         let printing = appState.printSharingService
-        let savedName = printing.printerName
         let savedDest = printing.destinationKind
         let savedOutDir = printing.outputDirectory
         let savedLW = printing.enableLaserWriter
@@ -417,7 +410,6 @@ extension ScreenshotCapture {
         let savedIdx = printing.selectedJobIndex
 
         // 1. Settings -> Printing (Off, multi-printer selection + green-bar toggle visible)
-        printing.printerName = "AfterTalk"
         printing.destinationKind = PrintDestinationKind.savePDF.rawValue
         printing.outputDirectory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Downloads")
@@ -500,7 +492,6 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("classic-printers-settings-active.png", in: outputDir, focusedOnly: true)
 
-        printing.printerName = savedName
         printing.destinationKind = savedDest
         printing.outputDirectory = savedOutDir
         printing.enableLaserWriter = savedLW
@@ -527,7 +518,6 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         let printing = appState.printSharingService
-        let savedName = printing.printerName
         let savedDest = printing.destinationKind
         let savedOutDir = printing.outputDirectory
         let savedEnableLPR = printing.enableLPR
@@ -538,7 +528,6 @@ extension ScreenshotCapture {
         let savedIdx = printing.selectedJobIndex
 
         // 1. Settings -> Printing (Off, LPR enabled on port 515 with privilege hint)
-        printing.printerName = "AfterTalk LaserWriter"
         printing.destinationKind = PrintDestinationKind.savePDF.rawValue
         printing.outputDirectory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Downloads")
@@ -590,7 +579,6 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("printing-lpr-settings-active.png", in: outputDir, focusedOnly: true)
 
-        printing.printerName = savedName
         printing.destinationKind = savedDest
         printing.outputDirectory = savedOutDir
         printing.enableLPR = savedEnableLPR
@@ -726,7 +714,6 @@ extension ScreenshotCapture {
         appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
-        let savedName = appState.macIPGatewayService.gatewayName
         let savedSubnet = appState.macIPGatewayService.subnetCIDR
         let savedDNS = appState.macIPGatewayService.dnsServer
         let savedDirect = appState.macIPGatewayService.connectsDirectly
@@ -743,7 +730,6 @@ extension ScreenshotCapture {
         await snap("macip-settings-active.png", in: outputDir, focusedOnly: true)
 
         appState.macIPGatewayService.clearDemo()
-        appState.macIPGatewayService.gatewayName = "AfterTalk MacIP"
         appState.macIPGatewayService.subnetCIDR = "192.168.199.0/24"
         appState.macIPGatewayService.dnsServer = "1.1.1.1"
         await waitFrames(300)
@@ -756,7 +742,6 @@ extension ScreenshotCapture {
 
         appState.macIPGatewayService.connectsDirectly = savedDirect
         appState.macIPGatewayService.directRange = savedRange
-        appState.macIPGatewayService.gatewayName = savedName
         appState.macIPGatewayService.subnetCIDR = savedSubnet
         appState.macIPGatewayService.dnsServer = savedDNS
         appState.retroProxyService.httpPort = savedProxyPort
@@ -770,7 +755,6 @@ extension ScreenshotCapture {
         appState.appearance.selectScheme(10, persist: false)
         await waitFrames(250)
 
-        let savedName = appState.timeServerService.serverName
         let savedPort = appState.timeServerService.sntpPortText
         let savedTZ = appState.timeServerService.timeZoneModeIndex
         let savedTL = appState.timeServerService.enableTimeLord
@@ -793,7 +777,6 @@ extension ScreenshotCapture {
         appState.showTimeActivity = false
 
         appState.timeServerService.clearDemo()
-        appState.timeServerService.serverName = "AfterTalk"
         appState.timeServerService.sntpPortText = "123"
         appState.timeServerService.timeZoneModeIndex = 0
         appState.timeServerService.enableTimeLord = true
@@ -803,7 +786,6 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("time-settings-off.png", in: outputDir, focusedOnly: true)
 
-        appState.timeServerService.serverName = savedName
         appState.timeServerService.sntpPortText = savedPort
         appState.timeServerService.timeZoneModeIndex = savedTZ
         appState.timeServerService.enableTimeLord = savedTL

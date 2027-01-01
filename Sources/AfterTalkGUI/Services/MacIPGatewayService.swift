@@ -17,7 +17,6 @@ final class MacIPGatewayService {
     static let settings = StoredSettings<MacIPGatewayService>(
         key: "AfterTalkGUI.MacIPGatewayConfig.v1",
         fields: [
-            .value("gatewayName", \.gatewayName),
             .value("subnetCIDR", \.subnetCIDR),
             .value("dnsServer", \.dnsServer),
             .value("connectsDirectly", \.connectsDirectly),
@@ -28,7 +27,10 @@ final class MacIPGatewayService {
 
     private let runner = ServiceRunner()
 
-    @State var gatewayName: String = MacIPGatewayConfiguration.Defaults.gatewayName
+    /// The name to start with, from Settings > Network.
+    var computerName: () -> String = { ComputerName.system }
+    /// The name that the gateway was last started with.
+    @State var gatewayName: String = ""
     @State var subnetCIDR: String = MacIPGatewayConfiguration.Defaults.subnetCIDR
     @State var dnsServer: String = ""
     /// Macs get addresses of the local network, instead of sharing this computer's.
@@ -220,7 +222,7 @@ final class MacIPGatewayService {
     /// Seed deterministic demo leases and counters for visual QA screenshots.
     func seedDemo(interfaces: [String]) {
         let now = Date()
-        gatewayName = "AfterTalk MacIP"
+        gatewayName = computerName()
         subnetCIDR = "192.168.199.0/24"
         dnsServer = "1.1.1.1"
         isStarting = false

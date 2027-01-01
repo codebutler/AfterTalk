@@ -61,7 +61,7 @@ struct MacIPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Optional secondary DNS server IPv4 address")
         var secondaryDns: String?
 
-        @Option(name: .long, help: "Gateway NBP name (default: 'AfterTalk MacIP')")
+        @Option(name: .long, help: "Gateway NBP name (default: the computer's name)")
         var name: String = MacIPGatewayConfiguration.Defaults.gatewayName
 
         @Option(name: .long, help: "AppleTalk zone for NBP registration (default: '*')")

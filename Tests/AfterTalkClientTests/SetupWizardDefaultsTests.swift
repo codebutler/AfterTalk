@@ -24,7 +24,6 @@ struct SetupWizardDefaultsTests {
 
         // File Sharing defaults on, sharing ~/Public with guest + TCP enabled
         #expect(draft.enableFileSharing)
-        #expect(draft.fileSharingServerName == "Quadra 800")
         #expect(draft.sharedFolderPath == "/Users/alice/Public")
         #expect(draft.sharedVolumeName == "Public")
         #expect(draft.sharedFolderExists)
@@ -92,13 +91,6 @@ struct SetupWizardDefaultsTests {
         #expect(resolved.path == "/Users/carol/Public")
         #expect(!resolved.existsOnDisk)
         #expect(resolved.originNote.contains("create"))
-    }
-
-    @Test func serverNameFallbackAndTruncation() {
-        #expect(SetupWizardDefaults.defaultServerName(hostName: nil) == "AfterTalk")
-        #expect(SetupWizardDefaults.defaultServerName(hostName: "   ") == "AfterTalk")
-        let longName = String(repeating: "A", count: 50)
-        #expect(SetupWizardDefaults.defaultServerName(hostName: longName).count == 31)
     }
 
     @Test func mcpClientConfigAndProxyEndpointFormatting() {

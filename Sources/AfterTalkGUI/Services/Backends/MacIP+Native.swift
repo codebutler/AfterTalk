@@ -23,12 +23,12 @@ extension MacIPGatewayService {
         do {
             let range = connectsDirectly ? try MacIPDirectSettings.bounds(ofRange: directRange) : nil
             config = try MacIPGatewayConfiguration.build(
-                gatewayName: gatewayName,
+                gatewayName: computerName(),
                 zone: zone,
                 subnetCIDR: subnetCIDR,
                 gatewayIP: gatewayIPOverride.isEmpty ? nil : gatewayIPOverride,
-                poolStart: range?.start ?? (poolStart.isEmpty ? nil : poolStart),
-                poolEnd: range?.end ?? (poolEnd.isEmpty ? nil : poolEnd),
+                poolStart: connectsDirectly ? range?.start : poolStart.isEmpty ? nil : poolStart,
+                poolEnd: connectsDirectly ? range?.end : poolEnd.isEmpty ? nil : poolEnd,
                 dnsServer: connectsDirectly ? nil : dnsServer,
                 secondaryDNSServer: secondaryDNSServer.isEmpty ? nil : secondaryDNSServer,
                 socket: socket,
@@ -43,6 +43,7 @@ extension MacIPGatewayService {
             return
         }
 
+        gatewayName = config.gatewayName
         autoStart = true
         persistConfig()
 

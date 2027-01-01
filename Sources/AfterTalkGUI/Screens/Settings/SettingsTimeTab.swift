@@ -55,7 +55,7 @@ extension SettingsScreen {
     @UIBuilder func renderTimeBody(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Server Name:", "Time Zone:", "UDP Port:"],
+            labels: ["Time Zone:", "UDP Port:"],
             startX: 0,
             gap: 10
         )
@@ -72,15 +72,6 @@ extension SettingsScreen {
                 Checkbox("Enable TimeLord over AppleTalk", value: enableTLBinding)
 
                 BeginDisabled(!timeServer.enableTimeLord) { [self] in
-                    let nameBinding = Binding<String>(
-                        get: { timeServer.serverName },
-                        set: { timeServer.serverName = $0; timeServer.persistConfig() }
-                    )
-                    Text("Server Name:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(fieldWidth)
-                    InputText("##time_tl_name", text: nameBinding)
-
                     let tzBinding = Binding<Int32>(
                         get: { timeServer.timeZoneModeIndex },
                         set: { timeServer.timeZoneModeIndex = $0; timeServer.persistConfig() }

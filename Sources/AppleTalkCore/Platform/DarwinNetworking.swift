@@ -214,12 +214,15 @@ public enum DarwinPlatformServices: PlatformServices {
 /// so UIs stay automatically up to date without manual "Refresh Interfaces" buttons.
 public final class DarwinNetworkInterfaceMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.aftertalk.network-monitor")
+    /// Set on `queue`, to tell whether the code runs on it.
+    private let queueKey = DispatchSpecificKey<Bool>()
     private let onChange: @Sendable () -> Void
     private var store: SCDynamicStore?
     private var pendingDebounce: DispatchWorkItem?
 
     public init(onChange: @escaping @Sendable () -> Void) {
         self.onChange = onChange
+        queue.setSpecific(key: queueKey, value: true)
     }
 
     public func start() {
@@ -260,13 +263,22 @@ public final class DarwinNetworkInterfaceMonitor: @unchecked Sendable {
     }
 
     public func stop() {
-        queue.sync {
-            pendingDebounce?.cancel()
-            pendingDebounce = nil
-            if let scStore = store {
-                SCDynamicStoreSetDispatchQueue(scStore, nil)
-                store = nil
-            }
+        // Work on `queue` can hold the last reference, so that `deinit` runs there. Waiting for the
+        // queue on itself ends the program.
+        if DispatchQueue.getSpecific(key: queueKey) == true {
+            tearDown()
+        } else {
+            queue.sync { tearDown() }
+        }
+    }
+
+    /// Runs on `queue`.
+    private func tearDown() {
+        pendingDebounce?.cancel()
+        pendingDebounce = nil
+        if let scStore = store {
+            SCDynamicStoreSetDispatchQueue(scStore, nil)
+            store = nil
         }
     }
 
