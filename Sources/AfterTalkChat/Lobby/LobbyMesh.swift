@@ -545,6 +545,8 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         // Also after the clock went back: the others may have refused the last one.
         if ownPresence != nil, abs(now - ownPresenceTime) >= Self.milliseconds(limits.presenceInterval) {
             try? announce(ownPresence, now)
+            // It can be newer now than the one of another run with the same keys.
+            news.presence = true
         }
 
         // Those of authors who are silent now stay for a while. The peers won't send them again.

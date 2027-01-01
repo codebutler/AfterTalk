@@ -188,11 +188,19 @@ public actor LobbyRoom {
     private func showGuests() async {
         guard let server else { return }
         let nodes = await lobby.nodes.filter { !$0.isSelf }
-        // The room shares its places among the nodes, so with many nodes only the first people of each matter.
+        // The room shares its places among the nodes, so with many nodes only the first people of each matter,
+        // and those who are shown already.
         let perNode = (1...LobbyPeopleContent.maxPeople).first { count in
             nodes.reduce(0) { $0 + min($1.people.count, count) } >= GlobalTalkChat.maxUsers
         } ?? LobbyPeopleContent.maxPeople
-        let guests = Set(nodes.flatMap { node in node.people.prefix(perNode).map { Self.guest($0, at: node.name, node.id) } })
+        let shown = Dictionary(
+            grouping: await server.snapshot().users.filter { $0.presence == .online }.compactMap(\.guest), by: \.computer.id
+        ).mapValues { Set($0.map(\.name)) }
+        let guests = Set(nodes.flatMap { node in
+            let names = shown[node.id.base64EncodedString()] ?? []
+            return node.people.enumerated().filter { $0.offset < perNode || names.contains($0.element.name) }
+                .map { Self.guest($0.element, at: node.name, node.id) }
+        })
         await server.setGuests(guests, here: await lobby.nodeName)
     }
 
