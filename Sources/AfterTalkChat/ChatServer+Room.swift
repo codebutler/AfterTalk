@@ -126,9 +126,9 @@ extension ChatServer {
                 let client = try visit(id, from: node)
                 room.setIdle(isIdle, in: id, now: now())
                 await poll(id, client, after: after, people: people, typing: typing, wait: wait, question)
-            case .post(let id, let number, let to, let isAction, let text):
+            case .post(let id, let number, let to, let isAction, let text, let styles):
                 let client = try visit(id, from: node)
-                try await post(text, to: to, isAction: isAction, number: number, client: client, session: id, question)
+                try await post(text, styles, to: to, isAction: isAction, number: number, client: client, session: id, question)
             case .people(let id, let from):
                 _ = try visit(id, from: node)
                 let people = people(for: id)
@@ -195,23 +195,24 @@ extension ChatServer {
     }
 
     private func post(
-        _ text: String, to: UInt32, isAction: Bool, number: UInt32, client: RoomDesk.Client, session: UInt32,
+        _ text: String, _ styles: ChatStyles, to: UInt32, isAction: Bool, number: UInt32, client: RoomDesk.Client, session: UInt32,
         _ question: Question
     ) async throws(RoomProtocol.Result) {
         guard var visit = desk.visits[client] else { throw .session }
         if number > visit.lastNumber {
             do throws(ChatRoom.Problem) {
                 if to == 0 {
-                    try room.post(text, isAction: isAction, in: session, now: now(), date: clock())
+                    try room.post(text, styles: styles, isAction: isAction, in: session, now: now(), date: clock())
                 } else {
                     guard let me = room.session(session, from: client.node).flatMap({ room.user($0.user) }),
                           let addressee = addressee(to), addressee != client else {
                         return await reply(Data(), userBytes: RoomProtocol.Result.person.userBytes, to: question)
                     }
-                    let message = try room.whisper(text, in: session, now: now(), date: clock())
+                    let message = try room.whisper(text, styles: styles, in: session, now: now(), date: clock())
                     desk.add(RoomDesk.Letter(event: RoomEvent(
                         number: message.number, time: macTime(clock()), kind: isAction ? .action : .message,
-                        isMine: false, from: visit.person, to: to, nickname: me.nickname, text: message.text
+                        isMine: false, from: visit.person, to: to, nickname: me.nickname, text: message.text,
+                        styles: message.styles
                     ), from: client, to: addressee))
                 }
             } catch {
@@ -288,7 +289,7 @@ extension ChatServer {
                 number: line.id, time: macTime(line.date), kind: kind, isMine: isMine,
                 mentionsMe: !isMine && isMentioned(nickname, in: line.text), from: line.user,
                 nickname: room.isShared ? LobbyRoom.shortName(line.nickname, here: computerNickname) : line.nickname,
-                text: line.text
+                text: line.text, styles: line.styles
             )
         }
         if let client {

@@ -364,13 +364,18 @@ public actor LobbyService {
     /// Says something for a person at this node.
     /// - Returns: The line's place in the order.
     @discardableResult
-    public func post(_ text: String, as person: LobbyPerson, isAction: Bool = false) throws -> LobbyStamp {
+    public func post(
+        _ written: String, styles: ChatStyles = .plain, as person: LobbyPerson, isAction: Bool = false
+    ) throws -> LobbyStamp {
         guard mesh != nil else { throw Problem.isOff }
-        guard let text = LobbyText.visible(text) else { throw Problem.noText }
+        guard let text = LobbyText.visible(written) else { throw Problem.noText }
         // Refused, not cut, so that nobody thinks that all of it was sent.
         guard LobbyText.fits(text, limit: GlobalTalkChat.maxTextLength) else { throw Problem.tooLong }
         guard let person = LobbyText.clean(person) else { throw Problem.noName }
-        let content = LobbyTextContent(kind: isAction ? "do" : "say", node: nodeName, person: person, text: text)
+        let content = LobbyTextContent(
+            kind: isAction ? "do" : "say", node: nodeName, person: person, text: text,
+            styles: styles.moved(from: written, to: text).ifAny
+        )
         guard let record = try mesh?.post(JSONEncoder().encode(content), now: Date()) else { throw Problem.isOff }
         if let line = LobbyLine(record, own: keys.author) { tell(.line(line)) }
         send()

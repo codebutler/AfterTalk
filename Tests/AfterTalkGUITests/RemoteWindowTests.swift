@@ -266,4 +266,28 @@ struct RemoteWindowTests {
         ppc.applyChooserScan([entry("Mac Plus", 3), entry("SE/30", 4)])
         #expect(editor.activeTargetChoice(from: ppc).kind == .customEPPC)
     }
+
+    @Test("The clipboard goes to the Mac in the window, not to another one with its name")
+    func clipboardHost() throws {
+        let app = AppState()
+        func host(node: UInt8, on interface: String) -> PPCHostEntry {
+            PPCHostEntry(host: PPCHost(name: "Lab Mac", address: AppleTalkAddress(network: 100, node: node, socket: 249)), interface: interface)
+        }
+        let controlled = ANAClientEndpoint(
+            name: "Lab Mac", address: AppleTalkAddress(network: 100, node: 21, socket: ANAConstants.ddpSocket), interface: "en0"
+        )
+        let window = ANARemoteScreenWindow(machine: ANALabMachine(endpoint: controlled), controlMode: true)
+
+        app.ppcService.hosts = [host(node: 2, on: "en0")]
+        #expect(app.matchingPPCHost(for: window) == nil)
+        app.ppcService.hosts = [host(node: 2, on: "en0"), host(node: 21, on: "en1"), host(node: 21, on: "en0")]
+        #expect(app.matchingPPCHost(for: window) == host(node: 21, on: "en0"))
+        // Known from another network only: still reached where the window's Mac is.
+        app.ppcService.hosts = [host(node: 21, on: "en1")]
+        #expect(app.matchingPPCHost(for: window) == host(node: 21, on: "en0"))
+
+        // A Mac under control over TCP/IP has no AppleTalk address to compare.
+        let overIP = ANAClientEndpoint(name: "Lab Mac", host: "192.168.1.9")
+        #expect(app.matchingPPCHost(for: ANARemoteScreenWindow(machine: ANALabMachine(endpoint: overIP), controlMode: true)) == nil)
+    }
 }

@@ -36,9 +36,11 @@ private struct Mac {
         #expect(try await room.roomAnswer(ask(7, long(session), long(to), Data([isTyping ? 1 : 0]))).result == 0)
     }
 
-    func post(_ text: String, _ number: UInt32, _ session: UInt32, to: UInt32 = 0) async throws -> (result: UInt8, event: UInt32?) {
+    func post(
+        _ text: String, _ number: UInt32, _ session: UInt32, to: UInt32 = 0, styles: ChatStyles = .plain
+    ) async throws -> (result: UInt8, event: UInt32?) {
         let (result, data) = try await room.roomAnswer(
-            ask(4, long(session), long(number), long(to), Data([0]), RoomAnswer.text(text))
+            ask(4, long(session), long(number), long(to), Data([0]), RoomAnswer.styled(text, styles))
         )
         return (result, data.count >= 4 ? data.readUInt32(at: 0) : nil)
     }
@@ -64,6 +66,35 @@ struct RoomProtocolTests {
             isMine: false, from: 1, nickname: "Ada", text: "Hello \u{201C}Ben\u{201D}"
         )
         #expect(news.data[9] == 3 && news.data.range(of: hello.encoded) != nil)
+    }
+
+    @Test func stylesStayWithTheirWords() async throws {
+        let room = try await ChatServerFixture()
+        let ada = Mac(room: room, node: 10), a = try await ada.join("Ada")
+        let runs = [ChatRun("Très ", .italic), ChatRun("and "), ChatRun("red 🎉", ChatStyle.bold.with(.red)), ChatRun(".")]
+        let text = runs.map(\.text).joined()
+        let sent = try await ada.post("  " + text, 1, a.session, styles: ChatStyles([ChatRun("  ")] + runs))
+        #expect(sent.result == 0)
+        let line = try #require(await room.server.snapshot().lines.last)
+        #expect(line.text == text && line.styles.runs(of: text) == runs)
+        let news = try await room.roomAnswer(ada.poll(a.session, after: 0))
+        // Four stretches after the text, each with its length in bytes and its style: italic, plain, bold and red, plain.
+        #expect(news.data.range(of: Data(text.utf8) + [4, 0, 6, 2, 0, 4, 0, 0, 8, 0x11, 0, 1, 0]) != nil)
+    }
+
+    @Test("A list of styles that does not fit its text is refused", arguments: [[1], [1, 0, 0, 1], [1, 0, 4, 1], [1, 0, 2, 1]] as [[UInt8]])
+    func wrongStyles(_ list: [UInt8]) async throws {
+        let room = try await ChatServerFixture()
+        let ada = Mac(room: room, node: 10), a = try await ada.join("Ada")
+        // The second character has two bytes, and the list may not end in it.
+        let request = ada.ask(4, long(a.session), long(1), long(0), Data([0]), RoomAnswer.text("aé"), Data(list))
+        #expect(try await room.roomAnswer(request).result == RoomProtocol.Result.request.rawValue)
+    }
+
+    @Test func theLongestStyledMessageFitsOneRequest() {
+        // A Mac writes up to 500 bytes.
+        let runs = (0..<25).map { ChatRun(String(repeating: "x", count: 20), $0 % 2 == 0 ? .bold : .italic) }
+        #expect(15 + RoomAnswer.styled(runs.map(\.text).joined(), ChatStyles(runs)).count == 578)
     }
 
     @Test func aWaitingMacGetsNewsAtOnce() async throws {

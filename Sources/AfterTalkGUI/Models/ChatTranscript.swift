@@ -35,13 +35,23 @@ struct ChatTranscript: Equatable {
         }
         func words(of line: ChatLine, face: MacTextFace) -> [MacStyledTextRun] {
             let text = line.text
-            var runs: [MacStyledTextRun] = [], start = text.startIndex
-            for name in line.nickname == nickname ? [] : ChatMention.ranges(of: nickname, at: computer, in: text) {
-                if start < name.lowerBound { runs.append(Self.run(EmojiPictures.message(String(text[start..<name.lowerBound])), face: face)) }
-                runs.append(Self.run(String(text[name]), face: face.union(.bold)))
-                start = name.upperBound
+            let names = line.nickname == nickname ? [] : ChatMention.ranges(of: nickname, at: computer, in: text)
+            var runs: [MacStyledTextRun] = [], end = text.startIndex
+            for stretch in line.styles.runs(of: text) {
+                var start = end
+                end = text.index(start, offsetBy: stretch.text.count)
+                let face = face.union(MacTextFace(rawValue: stretch.style.rawValue & 0x07))
+                let color = stretch.style.color?.shade ?? .black
+                for name in names where name.overlaps(start..<end) {
+                    let name = name.clamped(to: start..<end)
+                    if start < name.lowerBound {
+                        runs.append(Self.run(EmojiPictures.message(String(text[start..<name.lowerBound])), face: face, color: color))
+                    }
+                    runs.append(Self.run(String(text[name]), face: face.union(.bold), color: color))
+                    start = name.upperBound
+                }
+                if start < end { runs.append(Self.run(EmojiPictures.message(String(text[start..<end])), face: face, color: color)) }
             }
-            if start < text.endIndex { runs.append(Self.run(EmojiPictures.message(String(text[start...])), face: face)) }
             return runs
         }
         if !note.isEmpty { runs.append(Self.run((lines.isEmpty ? "" : "\n") + note, color: Self.gray)) }
