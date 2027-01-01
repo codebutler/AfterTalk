@@ -770,7 +770,7 @@ public enum ANAWAVCodec {
             let chunkID = readFourCC(data, at: offset)
             let bodyStart = offset + 8
             // The size can be more than the file holds, and more than an `Int` of the browser build.
-            let chunkSize = Int(min(readLE32(data, at: offset + 4), UInt32(data.count - bodyStart)))
+            let chunkSize = Int(min(UInt64(readLE32(data, at: offset + 4)), UInt64(data.count - bodyStart)))
             let bodyEnd = bodyStart + chunkSize
 
             if chunkID == "fmt " {
