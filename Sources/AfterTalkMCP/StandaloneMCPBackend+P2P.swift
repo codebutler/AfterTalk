@@ -222,24 +222,37 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         let snap = await mgr.snapshot()
 
-        func resolvePeerQuery(_ raw: String?) throws -> String {
+        /// The ID of the peer that `raw` names by its ID, peer code, link or the start of its fingerprint.
+        ///
+        /// - Parameter candidates: The peers that the action applies to, or `nil` if it accepts any peer.
+        func resolvePeerQuery(_ raw: String?, among candidates: [String]?) throws -> String {
+            var peers: [String] = candidates ?? []
+            if candidates == nil {
+                peers += snap.trustedPeers.map(\.peerID)
+                peers += snap.incomingRequests.map(\.peerID)
+                peers += snap.outgoingRequests.map(\.peerID)
+                peers += snap.blockedPeers.map(\.peerID)
+                peers += snap.directoryPeers.map(\.peerID)
+            }
+            let known = Set(peers.map { $0.lowercased() })
             guard let q = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'peer_id' is required for P2P action '\(action)'.")
             }
-            let lower = q.lowercased()
-            if let m = snap.trustedPeers.first(where: { $0.peerID.lowercased() == lower || $0.fingerprint.lowercased().hasPrefix(lower) }) {
-                return m.peerID
+            if let reference = try? NodeIdentity.parsePeerReference(q) {
+                guard candidates == nil || known.contains(reference.peerID) else {
+                    throw AfterTalkMCPError.invalidArgument("P2P action '\(action)' does not apply to peer '\(q)'. See p2p_status.")
+                }
+                return reference.peerID
             }
-            if let m = snap.incomingRequests.first(where: { $0.peerID.lowercased() == lower || $0.fingerprint.lowercased().hasPrefix(lower) }) {
-                return m.peerID
+            let prefix = q.lowercased()
+            let matches = known.filter { NodeIdentity.fingerprint(forPeerID: $0).lowercased().hasPrefix(prefix) }
+            guard let match = matches.first else {
+                throw AfterTalkMCPError.invalidArgument("No peer matches '\(q)' for P2P action '\(action)'. See p2p_status.")
             }
-            if let m = snap.outgoingRequests.first(where: { $0.peerID.lowercased() == lower }) {
-                return m.peerID
+            guard matches.count == 1 else {
+                throw AfterTalkMCPError.invalidArgument("Several peers match '\(q)'. Use the peer ID or the whole fingerprint.")
             }
-            if let m = snap.blockedPeers.first(where: { $0.peerID.lowercased() == lower || $0.fingerprint.lowercased().hasPrefix(lower) }) {
-                return m.peerID
-            }
-            return q
+            return match
         }
 
         func parseShareOverrides(_ raw: [String: String]?) throws -> [String: AFPShareAccessLevel] {
@@ -282,7 +295,11 @@ extension StandaloneMCPBackend {
             guard let ref = peerID, !ref.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'peer_id' (aft1... code or invite URI) is required for 'request'.")
             }
-            let request = try await mgr.sendTrustRequest(peerReference: ref, note: greeting ?? "")
+            // A link goes through unchanged, because it can carry an invitation.
+            let isReference = (try? NodeIdentity.parsePeerReference(ref)) != nil
+            let request = try await mgr.sendTrustRequest(
+                peerReference: isReference ? ref : try resolvePeerQuery(ref, among: nil), note: greeting ?? ""
+            )
             return .object([
                 "action": .string("request"), "reference": .string(ref), "peer_id": .string(request.peerID),
                 // False while the peer's keys are looked up on the relays; `p2p_status` shows when it left.
@@ -290,12 +307,12 @@ extension StandaloneMCPBackend {
             ])
 
         case "connect_public":
-            let resolved = try resolvePeerQuery(peerID)
+            let resolved = try resolvePeerQuery(peerID, among: nil)
             try await mgr.connectPublicGuest(peerID: resolved)
             return .object(["action": .string("connect_public"), "peer_id": .string(resolved), "ok": .bool(true)])
 
         case "approve":
-            let resolved = try resolvePeerQuery(peerID)
+            let resolved = try resolvePeerQuery(peerID, among: snap.incomingRequests.map(\.peerID))
             var perms = PeerPermissions()
             if let p = permissions {
                 if let v = p["apple_share"]?.boolValue { perms.allowAppleShare = v }
@@ -306,32 +323,32 @@ extension StandaloneMCPBackend {
             return .object(["action": .string("approve"), "peer_id": .string(resolved), "ok": .bool(true)])
 
         case "ignore":
-            let resolved = try resolvePeerQuery(peerID)
+            let resolved = try resolvePeerQuery(peerID, among: snap.incomingRequests.map(\.peerID))
             await mgr.ignoreRequest(peerID: resolved)
             return .object(["action": .string("ignore"), "peer_id": .string(resolved), "ok": .bool(true)])
 
         case "cancel":
-            let resolved = try resolvePeerQuery(peerID)
+            let resolved = try resolvePeerQuery(peerID, among: snap.outgoingRequests.map(\.peerID))
             await mgr.cancelOutgoingRequest(peerID: resolved)
             return .object(["action": .string("cancel"), "peer_id": .string(resolved), "ok": .bool(true)])
 
         case "revoke":
-            let resolved = try resolvePeerQuery(peerID)
+            let resolved = try resolvePeerQuery(peerID, among: snap.trustedPeers.map(\.peerID))
             await mgr.revokePeer(peerID: resolved)
             return .object(["action": .string("revoke"), "peer_id": .string(resolved), "ok": .bool(true)])
 
         case "block":
-            let resolved = try resolvePeerQuery(peerID)
+            let resolved = try resolvePeerQuery(peerID, among: nil)
             await mgr.blockPeer(peerID: resolved)
             return .object(["action": .string("block"), "peer_id": .string(resolved), "ok": .bool(true)])
 
         case "unblock":
-            let resolved = try resolvePeerQuery(peerID)
+            let resolved = try resolvePeerQuery(peerID, among: snap.blockedPeers.map(\.peerID))
             await mgr.unblockPeer(peerID: resolved)
             return .object(["action": .string("unblock"), "peer_id": .string(resolved), "ok": .bool(true)])
 
         case "set_permissions":
-            let resolved = try resolvePeerQuery(peerID)
+            let resolved = try resolvePeerQuery(peerID, among: snap.trustedPeers.map(\.peerID))
             let p = permissions ?? [:]
             await mgr.updatePeerPermissions(peerID: resolved) { perms in
                 if let v = p["apple_share"]?.boolValue { perms.allowAppleShare = v }
@@ -341,7 +358,7 @@ extension StandaloneMCPBackend {
             return .object(["action": .string("set_permissions"), "peer_id": .string(resolved), "ok": .bool(true)])
 
         case "set_share_acl":
-            let resolved = try resolvePeerQuery(peerID)
+            let resolved = try resolvePeerQuery(peerID, among: snap.trustedPeers.map(\.peerID))
             guard let overrides = shareOverrides, !overrides.isEmpty else {
                 throw AfterTalkMCPError.invalidArgument("'share_overrides' is required for set_share_acl.")
             }

@@ -197,6 +197,30 @@ public enum AppleDouble {
         }
     }
 
+    /// `file` with other Finder information, and everything else in its place.
+    ///
+    /// Only the first 32 bytes of Entry ID 9 change. macOS keeps extended attributes behind them, whose
+    /// table holds offsets from the start of the file (`attr_header` in Apple's copyfile and xnu,
+    /// bsd/vfs/vfs_xattr.c), so nothing may move.
+    /// - Returns: `nil` when `file` is not AppleDouble or has no room for Finder information.
+    public static func replacingFinderInfo(_ finderInfo: Data, in file: Data) -> Data? {
+        guard finderInfo.count == 32, parse(file) != nil else { return nil }
+        // Header: magic (4), version (4), filler (16), number of entries (2). Then 12 bytes for each entry:
+        // ID, offset and length (RFC 1740, section 3.1).
+        for index in 0..<Int(file.readUInt16(at: 24)) {
+            let descriptor = 26 + index * 12
+            guard descriptor + 12 <= file.count else { return nil }
+            guard file.readUInt32(at: descriptor) == entryFinderInfo else { continue }
+            let offset = Int(clamping: file.readUInt32(at: descriptor + 4))
+            let length = Int(clamping: file.readUInt32(at: descriptor + 8))
+            guard length >= 32, offset <= file.count, length <= file.count - offset else { return nil }
+            var changed = Data(file)
+            changed.replaceSubrange(offset..<offset + 32, with: finderInfo)
+            return changed
+        }
+        return nil
+    }
+
     /// Build an AppleDouble v2 file from FinderInfo, optional resource fork, and optional File Dates Info.
     ///
     /// Layout strategy:

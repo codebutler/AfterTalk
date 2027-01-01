@@ -168,7 +168,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "afp_write_file",
-            description: "Create or overwrite a remote AFP file's data fork (auto-converting UTF-8/LF -> MacRoman/CR for TEXT), optional Type/Creator, and optional create_parents auto-mkdir. Requires an active writable AFP session (afp_connect). For dual-fork apps, Disk Copy images, or extracting from archives/ISOs, use afp_transfer instead.",
+            description: "Create or overwrite a remote AFP file's data fork (auto-converting UTF-8/LF -> MacRoman/CR for TEXT), optional Type/Creator, and optional create_parents auto-mkdir. Overwriting keeps the file's resource fork, and its Type/Creator unless given. Requires an active writable AFP session (afp_connect). For dual-fork apps, Disk Copy images, or extracting from archives/ISOs, use afp_transfer instead.",
             inputSchema: objSchema(
                 properties: [
                     "session_id": ["type": "string"],
@@ -357,6 +357,7 @@ extension MCPToolRegistrar {
             let (payload, pngData) = try await standalone.getIcon(
                 target: target,
                 sessionID: args["session_id"]?.stringValue,
+                volume: args["volume"]?.stringValue,
                 creator: args["creator"]?.stringValue,
                 fileType: args["file_type"]?.stringValue,
                 size: args["size"]?.intValue ?? 32

@@ -295,6 +295,26 @@ struct HyperCardStackDecoderTests {
         #expect(unwrapped.script.contains("on idle"))
     }
 
+    /// The size of a card's entry is at +28 of `LIST`; the pages are always listed in 6 bytes each.
+    @Test("Cards keep their order when their entries hold a longer search index", arguments: [UInt32(8), 10])
+    func cardOrder(formatVersion: UInt32) throws {
+        let ids: [Int32] = [30, 10, 20]
+        let data = HyperCardStackDecoder.buildStack(
+            formatVersion: formatVersion,
+            backgrounds: [.init(id: 1, name: "BG", bitmapID: 0, parts: [], sharedContents: [:], script: "")],
+            cards: ids.map { .init(id: $0, backgroundID: 1, name: "Card \($0)", bitmapID: 0, backgroundContents: [:]) },
+            bitmaps: []
+        )
+        let stack = try #require(HyperCardStackDecoder.decode(data))
+        #expect(stack.cards.map(\.id) == ids)
+        #expect(stack.cards.map(\.name) == ids.map { "Card \($0)" })
+        // The sizes that HyperCard itself writes in small stacks, so that the test data is not of our own making.
+        let list = try #require(data.range(of: Data("LIST".utf8))).lowerBound - 4
+        #expect(data.readUInt16(at: list + (formatVersion == 8 ? 24 : 28)) == 16)
+        let page = try #require(data.range(of: Data("PAGE".utf8))).lowerBound - 4
+        #expect(ids.indices.map { data.readUInt32(at: page + 24 + 16 * $0) } == [30, 10, 20])
+    }
+
     @Test("A PartContent ID of 0x8000 in a background does not trap")
     func testMinimumPartContentID() throws {
         let data = HyperCardStackDecoder.buildStack(

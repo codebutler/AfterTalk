@@ -9,6 +9,7 @@
 import Foundation
 import AFPProtocol
 import AFPServer
+import Utilities
 import AppleTalkCore
 import AppleTalkP2P
 import Shared
@@ -330,7 +331,7 @@ final class FileSharingService {
     ) -> SharedVolumeConfig {
         let sanitized = rawConfig.withoutSecrets()
         let vol = SharedVolumeConfig(
-            name: sanitized.effectiveDisplayName,
+            name: freeShareName(sanitized.effectiveDisplayName),
             path: sanitized.formattedURL(includeCredentials: false),
             kind: .remoteAFP,
             p2pAudience: p2pAudience,
@@ -439,7 +440,7 @@ final class FileSharingService {
         let trimmedOverride = explicitName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedName = trimmedOverride.isEmpty ? probedName : trimmedOverride
         let vol = SharedVolumeConfig(
-            name: resolvedName,
+            name: freeShareName(resolvedName),
             path: path,
             kind: .diskImage,
             isReadOnly: true
@@ -496,7 +497,7 @@ final class FileSharingService {
             }
             errorMessage = ""
         }
-        let vol = SharedVolumeConfig(name: name, path: path, kind: .folder, isReadOnly: isReadOnly)
+        let vol = SharedVolumeConfig(name: freeShareName(name), path: path, kind: .folder, isReadOnly: isReadOnly)
         volumes.append(vol)
         selectedVolumeIndex = Int32(volumes.count - 1)
         persistConfig()
@@ -547,7 +548,7 @@ final class FileSharingService {
 
         let effectiveRO = (kind == .diskImage) ? true : isReadOnly
         let vol = SharedVolumeConfig(
-            name: resolvedName.isEmpty ? "Shared" : resolvedName,
+            name: freeShareName(resolvedName.isEmpty ? "Shared" : resolvedName),
             path: path,
             kind: kind,
             p2pAudience: p2pAudience,
@@ -665,6 +666,21 @@ final class FileSharingService {
         return true
     }
 
+    /// `wanted`, or a numbered name if another share has it: AFP opens a volume by its name (*Inside
+    /// AppleTalk, 2nd Ed.*, Ch. 13, `FPOpenVol`), so Macs could never open the second one.
+    ///
+    /// - Parameter index: The share that gets the name, if it is one of ``volumes``.
+    private func freeShareName(_ wanted: String, besides index: Int? = nil) -> String {
+        let taken = volumes.indices.filter { $0 != index }.map { volumes[$0].name }
+        var name = wanted
+        var number = 2
+        while taken.contains(where: { MacRomanFastRelString.equal($0, name) }) {
+            name = "\(wanted.prefix(24)) \(number)"
+            number += 1
+        }
+        return name
+    }
+
     /// Renames a share and takes along what is set for single peers, which is kept by share name.
     /// A name that another share has is numbered.
     ///
@@ -674,13 +690,7 @@ final class FileSharingService {
         let old = volumes[index].name
         let base = wanted.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty, base != old else { return nil }
-        let taken = Set(volumes.indices.filter { $0 != index }.map { volumes[$0].name.lowercased() })
-        var name = base
-        var number = 2
-        while taken.contains(name.lowercased()) {
-            name = "\(base.prefix(24)) \(number)"
-            number += 1
-        }
+        let name = freeShareName(base, besides: index)
         guard name != old else { return nil }
         p2pManagerProvider?()?.trustStore.copyShareOverrides(from: old, to: name)
         volumes[index].name = name
@@ -992,6 +1002,9 @@ final class FileSharingService {
             stop()
             return
         }
+        // Like `stop()`: a server that was switched off stays off when the app starts again.
+        autoStart = false
+        persistConfig()
         statusMessage = "Stopping AppleShare..."
         if let grace = graceSeconds, grace > 0 {
             await core.stop(grace: .seconds(grace), message: message)

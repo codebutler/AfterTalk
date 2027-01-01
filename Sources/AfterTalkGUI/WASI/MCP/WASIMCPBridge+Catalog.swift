@@ -177,7 +177,7 @@ extension WASIMCPBridge {
         ),
         WASIMCPToolDescriptor(
             name: "afp_write_file",
-            description: "Create or overwrite a file on an active writable AFP session (auto-converting UTF-8/LF to MacRoman/CR by default).",
+            description: "Create or overwrite a file on an active writable AFP session (auto-converting UTF-8/LF to MacRoman/CR by default). Overwriting keeps the file's resource fork, type and creator unless given.",
             inputSchema: objSchema(
                 properties: [
                     "session_id": ["type": "string"],
