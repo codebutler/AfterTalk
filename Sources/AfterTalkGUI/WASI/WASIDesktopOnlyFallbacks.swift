@@ -350,9 +350,9 @@ final class FSKitMountService {
     var needsMoveToApplications: Bool { false }
     func refreshAll() {}
     func refreshCLISymlinkStatus() {}
-    func resolvedMCPCommandPath(platform: MountPlatformKind = .current) -> String {
+    func resolvedMCPCommand(platform: MountPlatformKind = .current) -> MCPLaunchCommand {
         _ = platform
-        return "aft"
+        return MCPLaunchCommand(path: "aft")
     }
     func installCLISymlink() {}
     func refreshLinuxFuseStatus() {}

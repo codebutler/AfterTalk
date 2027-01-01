@@ -4,6 +4,7 @@
 // Opening the MCP windows.
 
 import Foundation
+import AfterTalkClient
 import SwiftImGui
 
 extension AppState {
@@ -20,13 +21,13 @@ extension AppState {
     /// Show (or bring to front) the Platinum "Agent Setup Instructions" window.
     /// - Parameter commandPath: Full path to `aft` shown in every snippet (resolved automatically when `nil`).
     func openMCPAgentInstructions(commandPath: String? = nil) {
-        let resolved: String
+        let resolved: MCPLaunchCommand
         if let commandPath, !commandPath.isEmpty {
-            resolved = commandPath
+            resolved = MCPLaunchCommand(path: commandPath)
         } else {
-            resolved = fskitService.resolvedMCPCommandPath(platform: mountUIPlatform)
+            resolved = fskitService.resolvedMCPCommand(platform: mountUIPlatform)
         }
-        mcpAgentInstructions.prepare(commandPath: resolved)
+        mcpAgentInstructions.prepare(command: resolved)
         showMCPAgentInstructions = true
         SetWindowFocus.now(AfterTalkWindowID.mcpAgentInstructions)
     }

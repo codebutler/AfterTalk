@@ -22,8 +22,8 @@ final class MCPAgentInstructionsState {
     /// Snippet ID whose Copy button currently reads "Copied!" (empty = none).
     @State var copiedSnippetID: String = ""
 
-    /// Resolved full path to `aft`, captured when the window opens (avoids per-frame file probing).
-    private(set) var commandPath: String = CLIPathResolver.defaultCommandPath()
+    /// How to start `aft mcp`, captured when the window opens (avoids per-frame file probing).
+    private(set) var command = MCPLaunchCommand(path: CLIPathResolver.defaultCommandPath())
 
     private struct HighlightCacheKey: Hashable {
         let text: String
@@ -67,8 +67,8 @@ final class MCPAgentInstructionsState {
     }
 
     /// Prepare the window for display.
-    func prepare(commandPath: String) {
-        self.commandPath = commandPath
+    func prepare(command: MCPLaunchCommand) {
+        self.command = command
         clearCopied()
     }
 

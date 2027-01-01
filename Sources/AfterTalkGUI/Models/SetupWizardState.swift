@@ -335,11 +335,11 @@ final class SetupWizardState {
         return (idx >= 0 && idx < all.count) ? all[idx] : .discoverable
     }
 
-    func mcpCommandPath(appState: AppState) -> String {
+    func mcpCommand(appState: AppState) -> MCPLaunchCommand {
         if let override = mcpCommandPathOverride, !override.isEmpty {
-            return override
+            return MCPLaunchCommand(path: override)
         }
-        return appState.fskitService.resolvedMCPCommandPath(platform: appState.mountUIPlatform)
+        return appState.fskitService.resolvedMCPCommand(platform: appState.mountUIPlatform)
     }
 
     func copyProxyEndpoint() {

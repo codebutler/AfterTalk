@@ -737,7 +737,7 @@ struct SetupWizardScreen: Screen {
                 width: width,
                 fixedHeight: remainingH,
                 idPrefix: "wiz_mcp_agent",
-                commandPathOverride: wizard.mcpCommandPath(appState: appState)
+                commandOverride: wizard.mcpCommand(appState: appState)
             )
         }
     }

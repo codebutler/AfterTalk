@@ -189,19 +189,28 @@ final class FSKitMountService {
         )
     }
 
-    func resolvedMCPCommandPath(platform: MountPlatformKind = .current) -> String {
-        CLIPathResolver.resolvedMCPCommandPath(
+    /// The AppImage that the app runs from, if any.
+    private var runningAppImage: String? {
+        CLIPathResolver.runningAppImage(
+            executablePath: Bundle.main.executablePath ?? "", environment: ProcessInfo.processInfo.environment
+        )
+    }
+
+    func resolvedMCPCommand(platform: MountPlatformKind = .current) -> MCPLaunchCommand {
+        CLIPathResolver.resolvedMCPCommand(
             bundlePath: Bundle.main.bundlePath,
             executablePath: Bundle.main.executablePath ?? "",
+            appImage: runningAppImage,
             platform: platform
         )
     }
 
     /// Create `/usr/local/bin/aft` symlink pointing to the bundled `aft` executable
-    /// so Terminal and AI assistants can run `aft` from `PATH`.
+    /// so Terminal and AI assistants can run `aft` from `PATH`. For an AppImage the link names its file,
+    /// whose `AppRun` starts `aft` when it is called by that name.
     func installCLISymlink() {
         cliInstallError = ""
-        guard let sourcePath = CLIPathResolver.bundledCLIPath(
+        guard let sourcePath = runningAppImage ?? CLIPathResolver.bundledCLIPath(
             bundlePath: Bundle.main.bundlePath,
             executablePath: Bundle.main.executablePath ?? ""
         ) else {

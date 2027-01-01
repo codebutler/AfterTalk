@@ -117,16 +117,20 @@ public struct MCPAgentInstructions: Sendable, Codable, Equatable {
 
 /// Inputs shared by every agent's instruction generator.
 public struct MCPAgentSetupContext: Sendable, Equatable {
-    /// Resolved full path to the `aft` executable.
+    /// Resolved full path to the `aft` executable, or to the AppImage that contains it.
     public var command: String
+    /// Its arguments.
+    public var args: [String]
     /// Host platform (selects macOS vs Linux config file locations).
     public var platform: MountPlatformKind
 
     public init(
         command: String,
+        args: [String] = MCPAgentSetupInstructions.stdioArgs,
         platform: MountPlatformKind = .current
     ) {
         self.command = command
+        self.args = args
         self.platform = platform
     }
 }
@@ -153,6 +157,7 @@ public enum MCPAgentSetupInstructions {
     /// Full instructions (summary, config path, and copyable snippets) for one agent tab.
     public static func instructions(for agent: MCPAgentKind, context: MCPAgentSetupContext) -> MCPAgentInstructions {
         let cmd = context.command
+        let args = context.args
         switch agent {
         case .claudeCode:
             return MCPAgentInstructions(
@@ -165,7 +170,7 @@ public enum MCPAgentSetupInstructions {
                         id: "claude_code.command",
                         title: "Run in Terminal:",
                         format: .shell,
-                        text: claudeCodeCommand(command: cmd)
+                        text: claudeCodeCommand(command: cmd, args: args)
                     ),
                 ]
             )
@@ -182,7 +187,7 @@ public enum MCPAgentSetupInstructions {
                         id: "claude_desktop.json",
                         title: "Add to claude_desktop_config.json:",
                         format: .json,
-                        text: standardConfigJSON(command: cmd)
+                        text: standardConfigJSON(command: cmd, args: args)
                     ),
                 ]
             )
@@ -198,7 +203,7 @@ public enum MCPAgentSetupInstructions {
                         id: "codex.command",
                         title: "Run in Terminal:",
                         format: .shell,
-                        text: codexCommand(command: cmd)
+                        text: codexCommand(command: cmd, args: args)
                     ),
                 ]
             )
@@ -214,7 +219,7 @@ public enum MCPAgentSetupInstructions {
                         id: "cursor.json",
                         title: "Add to mcp.json:",
                         format: .json,
-                        text: standardConfigJSON(command: cmd)
+                        text: standardConfigJSON(command: cmd, args: args)
                     ),
                 ]
             )
@@ -230,7 +235,7 @@ public enum MCPAgentSetupInstructions {
                         id: "vscode.json",
                         title: "Add to mcp.json:",
                         format: .json,
-                        text: vsCodeConfigJSON(command: cmd)
+                        text: vsCodeConfigJSON(command: cmd, args: args)
                     ),
                 ]
             )
@@ -247,14 +252,14 @@ public enum MCPAgentSetupInstructions {
                         title: "Standard MCP config:",
                         choiceTitle: "Standard",
                         format: .json,
-                        text: standardConfigJSON(command: cmd)
+                        text: standardConfigJSON(command: cmd, args: args)
                     ),
                     MCPAgentSnippet(
                         id: "other.command",
                         title: "Command (stdio):",
                         choiceTitle: "Command",
                         format: .shell,
-                        text: stdioCommand(command: cmd)
+                        text: stdioCommand(command: cmd, args: args)
                     ),
                 ]
             )
@@ -271,18 +276,18 @@ public enum MCPAgentSetupInstructions {
     /// `claude mcp add --scope user aftertalk -- <command> mcp` (Claude Code CLI; the `--` separates the
     /// server's own argv from `claude` options). Without `--scope user`, Claude Code would use the server
     /// only in the folder that the command was run in.
-    public static func claudeCodeCommand(command: String) -> String {
-        "claude mcp add --scope user \(serverName) -- \(stdioCommand(command: command))"
+    public static func claudeCodeCommand(command: String, args: [String] = stdioArgs) -> String {
+        "claude mcp add --scope user \(serverName) -- \(stdioCommand(command: command, args: args))"
     }
 
     /// `codex mcp add aftertalk -- <command> mcp` (OpenAI Codex CLI).
-    public static func codexCommand(command: String) -> String {
-        "codex mcp add \(serverName) -- \(stdioCommand(command: command))"
+    public static func codexCommand(command: String, args: [String] = stdioArgs) -> String {
+        "codex mcp add \(serverName) -- \(stdioCommand(command: command, args: args))"
     }
 
     /// Shell-quoted stdio launch command (`<command> mcp`).
-    public static func stdioCommand(command: String) -> String {
-        ([command] + stdioArgs).map(shellQuoted).joined(separator: " ")
+    public static func stdioCommand(command: String, args: [String] = stdioArgs) -> String {
+        ([command] + args).map(shellQuoted).joined(separator: " ")
     }
 
     /// Claude Desktop config file location for the given platform.
@@ -310,8 +315,8 @@ public enum MCPAgentSetupInstructions {
     }
 
     /// VS Code `mcp.json` document (top-level `servers` with an explicit `"type": "stdio"`).
-    public static func vsCodeConfigJSON(command: String) -> String {
-        let argsJSON = stdioArgs.map(jsonStringLiteral).joined(separator: ", ")
+    public static func vsCodeConfigJSON(command: String, args: [String] = stdioArgs) -> String {
+        let argsJSON = args.map(jsonStringLiteral).joined(separator: ", ")
         return """
         {
           "servers": {
@@ -326,8 +331,8 @@ public enum MCPAgentSetupInstructions {
     }
 
     /// Codex `~/.codex/config.toml` table.
-    public static func codexConfigTOML(command: String) -> String {
-        let argsTOML = stdioArgs.map(tomlBasicString).joined(separator: ", ")
+    public static func codexConfigTOML(command: String, args: [String] = stdioArgs) -> String {
+        let argsTOML = args.map(tomlBasicString).joined(separator: ", ")
         return """
         [mcp_servers.\(serverName)]
         command = \(tomlBasicString(command))

@@ -91,7 +91,7 @@ struct MCPAgentInstructionsView: Screen {
     let width: Float
     var fixedHeight: Float? = nil
     var idPrefix: String = "agent_instructions"
-    var commandPathOverride: String? = nil
+    var commandOverride: MCPLaunchCommand? = nil
 
     private var state: MCPAgentInstructionsState { appState.mcpAgentInstructions }
 
@@ -103,8 +103,9 @@ struct MCPAgentInstructionsView: Screen {
     private let scrollbarReserve: Float = 16
 
     @UIBuilder var body: Void {
+        let command = commandOverride ?? state.command
         let context = MCPAgentSetupContext(
-            command: commandPathOverride ?? state.commandPath, platform: appState.mountUIPlatform
+            command: command.path, args: command.arguments, platform: appState.mountUIPlatform
         )
         let all = MCPAgentSetupInstructions.allInstructions(context: context)
         let innerW = max(200, width - tabPanePadX * 2)

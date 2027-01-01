@@ -389,6 +389,17 @@ public enum CLISymlinkStatus: Equatable, Sendable {
     }
 }
 
+/// How an AI assistant starts `aft mcp`: a program and its arguments.
+public struct MCPLaunchCommand: Sendable, Equatable {
+    public var path: String
+    public var arguments: [String]
+
+    public init(path: String, arguments: [String] = MCPAgentSetupInstructions.stdioArgs) {
+        self.path = path
+        self.arguments = arguments
+    }
+}
+
 /// Pure resolver for locating the `aft` CLI binary and `/usr/local/bin/aft` PATH symlink.
 public enum CLIPathResolver {
     /// Standard user-writable PATH symlink target on macOS and Linux.
@@ -400,6 +411,19 @@ public enum CLIPathResolver {
     /// Default full command path for the current platform when probing isn't provided.
     public static func defaultCommandPath(platform: MountPlatformKind = .current) -> String {
         platform == .linux ? "/usr/bin/aft" : installedAppCLIPath
+    }
+
+    /// The AppImage file that the program at `executablePath` runs from, or `nil` when it runs from none.
+    ///
+    /// An AppImage is mounted under a new temporary path at each start, so a path inside it must never be
+    /// saved. Its runtime passes its own file in `APPIMAGE`. That variable is inherited by other programs
+    /// that an AppImage starts, so it only counts when this program lies in the same mount (`APPDIR`).
+    public static func runningAppImage(executablePath: String, environment: [String: String]) -> String? {
+        guard let image = environment["APPIMAGE"], image.hasPrefix("/"),
+              let mount = environment["APPDIR"], !mount.isEmpty,
+              executablePath.hasPrefix(mount.hasSuffix("/") ? mount : mount + "/")
+        else { return nil }
+        return image
     }
 
     /// Locate the bundled `aft` executable next to the running GUI binary or inside its `.app` bundle.
@@ -431,32 +455,37 @@ public enum CLIPathResolver {
         return nil
     }
 
-    /// Resolve the best full path to `aft` for MCP client configs (`claude_desktop_config.json`, Cursor, Claude Code).
+    /// Resolve the best full command for `aft mcp` for MCP client configs (`claude_desktop_config.json`, Cursor, Claude Code).
     /// Prefers `/usr/local/bin/aft` (or `/usr/bin/aft` on Linux) when present, then the bundled binary inside
     /// `AfterTalk.app` or next to the running executable, falling back to the standard install path.
-    public static func resolvedMCPCommandPath(
+    /// A running AppImage is started by its own file with `--cli`, which its `AppRun` passes on to `aft`.
+    public static func resolvedMCPCommand(
         bundlePath: String,
         executablePath: String,
+        appImage: String? = nil,
         platform: MountPlatformKind = .current,
         fileExists: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
-    ) -> String {
+    ) -> MCPLaunchCommand {
         if fileExists(defaultSymlinkPath) {
-            return defaultSymlinkPath
+            return MCPLaunchCommand(path: defaultSymlinkPath)
         }
         if platform == .linux && fileExists("/usr/bin/aft") {
-            return "/usr/bin/aft"
+            return MCPLaunchCommand(path: "/usr/bin/aft")
         }
         if platform == .macOS && fileExists(installedAppCLIPath) {
-            return installedAppCLIPath
+            return MCPLaunchCommand(path: installedAppCLIPath)
+        }
+        if let appImage {
+            return MCPLaunchCommand(path: appImage, arguments: ["--cli"] + MCPAgentSetupInstructions.stdioArgs)
         }
         if let bundled = bundledCLIPath(
             bundlePath: bundlePath,
             executablePath: executablePath,
             fileExists: fileExists
         ) {
-            return bundled
+            return MCPLaunchCommand(path: bundled)
         }
-        return defaultCommandPath(platform: platform)
+        return MCPLaunchCommand(path: defaultCommandPath(platform: platform))
     }
 
     /// Check whether `aft` is already installed on a standard system `PATH` directory.
