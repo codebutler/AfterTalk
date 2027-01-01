@@ -541,7 +541,7 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE_KB}
 Maintainer: Eric Butler <eric@codebutler.com>
 Homepage: https://github.com/codebutler/AfterTalk
-Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1, libgl1, libpng16-16t64 | libpng16-16, fuse3
+Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1, libcap2-bin, libgl1, libpng16-16t64 | libpng16-16, fuse3
 Recommends: libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libx11-6, libxcursor1, libxi6, libxrandr2, libegl1, libgles2, ghostscript, cups-client, xdg-utils, zenity, libnotify-bin
 Conflicts: aftertalk-cli
 Replaces: aftertalk-cli
@@ -634,7 +634,7 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${CLI_INSTALLED_SIZE_KB}
 Maintainer: Eric Butler <eric@codebutler.com>
 Homepage: https://github.com/codebutler/AfterTalk
-Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1
+Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1, libcap2-bin
 Recommends: fuse3, ghostscript, cups-client
 Conflicts: aftertalk
 Replaces: aftertalk
