@@ -15,6 +15,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import Utilities
 
 // MARK: - Constants & Spec Parsing
 
@@ -70,7 +71,7 @@ public enum AURPConstants {
 
     /// Parse `"aurp://host[:port][?localPort=N]"` or `"host[:port]"` into peer parameters.
     public static func parseSpec(_ spec: String) -> (peerHost: String, peerPort: UInt16, localPort: UInt16)? {
-        let trimmed = trimWhitespace(spec)
+        let trimmed = spec.trimmingWhitespace()
         guard !trimmed.isEmpty else { return nil }
 
         var body = trimmed
@@ -94,7 +95,7 @@ public enum AURPConstants {
 
         guard !body.isEmpty else { return nil }
         let parts = body.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        let host = trimWhitespace(String(parts[0]))
+        let host = parts[0].trimmingWhitespace()
         guard !host.isEmpty else { return nil }
 
         if parts.count == 2 {
@@ -107,19 +108,8 @@ public enum AURPConstants {
     /// Whether `host` means "wait for any peer to contact us" (empty, `*`, `0.0.0.0` or
     /// `listen`) rather than naming one.
     public static func isWildcardPeer(_ host: String) -> Bool {
-        let name = trimWhitespace(host).lowercased()
+        let name = host.trimmingWhitespace().lowercased()
         return name.isEmpty || name == "*" || name == "0.0.0.0" || name == "listen"
-    }
-
-    static func trimWhitespace(_ s: String) -> String {
-        var slice = s[...]
-        while let first = slice.first, first.isWhitespace {
-            slice = slice.dropFirst()
-        }
-        while let last = slice.last, last.isWhitespace {
-            slice = slice.dropLast()
-        }
-        return String(slice)
     }
 }
 
@@ -137,16 +127,8 @@ public enum AURPDomainIdentifier: Equatable, Hashable, Sendable {
 
     /// Create an IPv4 DI from a dotted-quad string (e.g. `"192.168.1.10"`).
     public init?(ipv4String: String, distinguisher: UInt16 = 0) {
-        let parts = AURPConstants.trimWhitespace(ipv4String)
-            .split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4,
-              let a = UInt8(parts[0]),
-              let b = UInt8(parts[1]),
-              let c = UInt8(parts[2]),
-              let d = UInt8(parts[3]) else {
-            return nil
-        }
-        self = .ipv4(a, b, c, d, distinguisher: distinguisher)
+        guard let address = IPv4Text.octets(ipv4String.trimmingWhitespace()) else { return nil }
+        self = .ipv4(address[0], address[1], address[2], address[3], distinguisher: distinguisher)
     }
 
     public func encode() -> Data {

@@ -196,7 +196,7 @@ final class WASIANAUDPTransport: ANADatagramTransport, @unchecked Sendable {
     init(remoteHost: String, remotePort: UInt16 = ANAConstants.udpPort) throws {
         try WASINetworkAddressGuard.validate(remoteHost)
         self.remoteHost = remoteHost
-        self.remoteIPv4 = ANANetAddress.parseIPv4(remoteHost)
+        self.remoteIPv4 = IPv4Text.parse(remoteHost)
         self.remotePort = remotePort
 
         // Prefer static UDP 3283 when targeting standard ANA/ARD port 3283 (PROC 600 FUN_10004a6c).
@@ -236,7 +236,7 @@ final class WASIANAUDPTransport: ANADatagramTransport, @unchecked Sendable {
             }
             if let expectedIP = remoteIPv4,
                expectedIP != 0xFFFF_FFFF,
-               let srcIP = ANANetAddress.parseIPv4(dg.sourceHost),
+               let srcIP = IPv4Text.parse(dg.sourceHost),
                srcIP != expectedIP {
                 continue
             }

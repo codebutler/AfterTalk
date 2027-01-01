@@ -502,9 +502,8 @@ public struct NBPDiscoverQuery: Equatable, Sendable {
             self.type = "AFPServer"
         }
 
-        let trimmedZone = zone.map(trimWhitespace) ?? ""
-        if !trimmedZone.isEmpty {
-            self.zone = trimmedZone
+        if let zone, !isBlank(zone) {
+            self.zone = zone
             self.queryAllZones = false
         } else if all || self.type == "=" {
             self.zone = nil

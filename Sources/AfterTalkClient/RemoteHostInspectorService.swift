@@ -206,7 +206,7 @@ public struct RemoteHostDeepProbeCredentials: Sendable, Equatable {
 
     /// Effective Program Linking ``PPCAuth`` mode.
     public var ppcAuth: PPCAuth {
-        let user = RemoteHostFormatting.trimASCII(username)
+        let user = username.trimmingASCIIWhitespace()
         if !user.isEmpty {
             return .registeredUser(username: user, password: password)
         }
@@ -1058,7 +1058,7 @@ public enum RemoteHostInspectorService {
 
         // Open a fresh ADSP connection for PPCStart (`'SREQ'`), preferring Guest if allowed and no username supplied.
         let effectiveAuth: PPCAuth
-        if !finder.authRequired && credentials.tryGuestPPC && RemoteHostFormatting.trimASCII(credentials.username).isEmpty {
+        if !finder.authRequired && credentials.tryGuestPPC && credentials.username.trimmingASCIIWhitespace().isEmpty {
             effectiveAuth = .guest
         } else {
             effectiveAuth = credentials.ppcAuth

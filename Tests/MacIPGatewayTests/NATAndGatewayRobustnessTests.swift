@@ -365,6 +365,15 @@ struct NATAndGatewayRobustnessTests {
         #expect(try await forMacs("9.9.9.9") == IPv4Address(9, 9, 9, 9))
     }
 
+    @Test("This computer may ask a DNS server on itself, other computers may not")
+    func localDNSServer() throws {
+        let file = NSTemporaryDirectory() + "resolv-\(UUID().uuidString).conf"
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        try "# systemd-resolved\nnameserver 127.0.0.53\nsearch example.com\n".write(toFile: file, atomically: true, encoding: .utf8)
+        #expect(SystemDNSResolver.firstServer(in: file, orOnThisComputer: true) == IPv4Address(127, 0, 0, 53))
+        #expect(SystemDNSResolver.firstServer(in: file) == nil)
+    }
+
     // MARK: - Ping
 
     @Test("Only the answer to this ping counts")

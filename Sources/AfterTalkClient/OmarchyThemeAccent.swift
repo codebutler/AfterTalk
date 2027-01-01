@@ -10,6 +10,7 @@
 // and macOS visual QA previews run identically everywhere.
 
 public import Foundation
+import Utilities
 
 /// An opaque 24-bit sRGB color value parsed from a Linux desktop theme file.
 ///
@@ -88,13 +89,13 @@ public struct RGBColor: Sendable, Equatable, Hashable {
     /// and CSS comma-separated decimal channels (`rgb(122, 162, 247)` /
     /// `rgba(122, 162, 247, 0.9)` per CSS Color 4 §5.1).
     private static func parseRGBFunctionArgs(_ inner: Substring, expectsAlpha: Bool) -> RGBColor? {
-        let trimmed = trimASCIIWhitespace(inner)
+        let trimmed = inner.trimmingASCIIWhitespace()
         guard !trimmed.isEmpty else { return nil }
 
         // Comma-separated decimal channels: rgb(r, g, b) or rgba(r, g, b, a)
         if trimmed.contains(",") {
             let parts = trimmed.split(separator: ",", omittingEmptySubsequences: false)
-                .map { trimASCIIWhitespace($0) }
+                .map { $0.trimmingASCIIWhitespace() }
             let expectedCount = expectsAlpha ? 4 : 3
             guard parts.count == expectedCount else { return nil }
             guard let r = parseDecimalByte(parts[0]),
@@ -125,7 +126,7 @@ public struct RGBColor: Sendable, Equatable, Hashable {
     }
 
     /// Parses 3 (`RGB`), 6 (`RRGGBB`), or 8 (`RRGGBBAA`) ASCII hex digits into an `RGBColor`.
-    private static func parseHexDigits(_ digits: Substring) -> RGBColor? {
+    private static func parseHexDigits(_ digits: some StringProtocol) -> RGBColor? {
         let scalars = Array(digits.unicodeScalars)
         switch scalars.count {
         case 3:
@@ -169,7 +170,7 @@ public struct RGBColor: Sendable, Equatable, Hashable {
     }
 
     /// Parses an unsigned ASCII decimal integer strictly in `0...255`.
-    private static func parseDecimalByte(_ slice: Substring) -> UInt8? {
+    private static func parseDecimalByte(_ slice: some StringProtocol) -> UInt8? {
         guard !slice.isEmpty else { return nil }
         var value = 0
         for scalar in slice.unicodeScalars {
@@ -188,34 +189,16 @@ public struct RGBColor: Sendable, Equatable, Hashable {
     }
 
     /// Trims ASCII spaces/tabs/newlines and one matched pair of quotes (`"..."` or `'...'`).
-    private static func stripQuotesAndWhitespace(_ raw: String) -> Substring {
-        var slice = trimASCIIWhitespace(raw[...])
+    private static func stripQuotesAndWhitespace(_ raw: String) -> String {
+        var slice = raw.trimmingASCIIWhitespace()
         if slice.count >= 2 {
             let first = slice.first
             let last = slice.last
             if (first == "\"" && last == "\"") || (first == "'" && last == "'") {
-                slice = trimASCIIWhitespace(slice.dropFirst().dropLast())
+                slice = slice.dropFirst().dropLast().trimmingASCIIWhitespace()
             }
         }
         return slice
-    }
-
-    /// Trims leading and trailing ASCII whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`).
-    fileprivate static func trimASCIIWhitespace(_ slice: Substring) -> Substring {
-        var start = slice.startIndex
-        var end = slice.endIndex
-        while start < end && isASCIIWhitespace(slice[start]) {
-            start = slice.index(after: start)
-        }
-        while end > start {
-            let prev = slice.index(before: end)
-            if isASCIIWhitespace(slice[prev]) {
-                end = prev
-            } else {
-                break
-            }
-        }
-        return slice[start..<end]
     }
 
     /// Returns `true` for ASCII horizontal/vertical whitespace characters.
@@ -531,8 +514,8 @@ public enum OmarchyThemeParser {
             guard !line.isEmpty else { continue }
             guard let eqIdx = line.firstIndex(of: "=") else { continue }
 
-            let key = String(RGBColor.trimASCIIWhitespace(line[..<eqIdx]))
-            let value = String(RGBColor.trimASCIIWhitespace(line[line.index(after: eqIdx)...]))
+            let key = line[..<eqIdx].trimmingASCIIWhitespace()
+            let value = line[line.index(after: eqIdx)...].trimmingASCIIWhitespace()
             guard !key.isEmpty, !value.isEmpty else { continue }
 
             if key.hasPrefix("$") {
@@ -632,13 +615,13 @@ public enum OmarchyThemeParser {
 
         // Scan semicolon-terminated statements for `@define-color <ident> <value>`.
         for rawStatement in cleaned.split(separator: ";") {
-            let stmt = RGBColor.trimASCIIWhitespace(rawStatement)
+            let stmt = rawStatement.trimmingASCIIWhitespace()
             guard !stmt.isEmpty else { continue }
 
             // Handle statements that may follow a closing `}` from a previous CSS rule.
-            let candidate: Substring
+            let candidate: String
             if let braceIdx = stmt.lastIndex(of: "}") {
-                candidate = RGBColor.trimASCIIWhitespace(stmt[stmt.index(after: braceIdx)...])
+                candidate = stmt[stmt.index(after: braceIdx)...].trimmingASCIIWhitespace()
             } else {
                 candidate = stmt
             }
@@ -653,12 +636,12 @@ public enum OmarchyThemeParser {
             guard let firstChar = afterPrefix.first, RGBColor.isASCIIWhitespace(firstChar) else {
                 continue
             }
-            let rest = RGBColor.trimASCIIWhitespace(afterPrefix)
+            let rest = afterPrefix.trimmingASCIIWhitespace()
             guard let nameEnd = rest.firstIndex(where: RGBColor.isASCIIWhitespace) else {
                 continue
             }
             let name = String(rest[..<nameEnd]).lowercased()
-            let value = String(RGBColor.trimASCIIWhitespace(rest[nameEnd...]))
+            let value = rest[nameEnd...].trimmingASCIIWhitespace()
             guard !name.isEmpty, !value.isEmpty else { continue }
             definitions[name] = value
         }
@@ -773,15 +756,15 @@ public enum OmarchyThemeParser {
 
             // Table header: `[colors.normal]` (ignore array-of-tables `[[...]]`)
             if line.hasPrefix("[") && line.hasSuffix("]") && !line.hasPrefix("[[") {
-                let header = RGBColor.trimASCIIWhitespace(line.dropFirst().dropLast())
+                let header = line.dropFirst().dropLast().trimmingASCIIWhitespace()
                 currentSection = normalizeTOMLTablePath(header)
                 continue
             }
 
             // Key = Value assignment (first `=` outside quotes)
             guard let eqIdx = findUnquotedChar("=", in: line) else { continue }
-            let rawKey = RGBColor.trimASCIIWhitespace(line[..<eqIdx])
-            let rawVal = RGBColor.trimASCIIWhitespace(line[line.index(after: eqIdx)...])
+            let rawKey = line[..<eqIdx].trimmingASCIIWhitespace()
+            let rawVal = line[line.index(after: eqIdx)...].trimmingASCIIWhitespace()
             guard !rawKey.isEmpty, !rawVal.isEmpty else { continue }
 
             let key = unquoteTOMLKey(rawKey).lowercased()
@@ -805,16 +788,16 @@ public enum OmarchyThemeParser {
     }
 
     /// Normalizes a TOML table path such as `colors . "normal"` to `"colors.normal"`.
-    private static func normalizeTOMLTablePath(_ header: Substring) -> String {
+    private static func normalizeTOMLTablePath(_ header: String) -> String {
         header
             .split(separator: ".")
-            .map { unquoteTOMLKey(RGBColor.trimASCIIWhitespace($0)).lowercased() }
+            .map { unquoteTOMLKey($0.trimmingASCIIWhitespace()).lowercased() }
             .filter { !$0.isEmpty }
             .joined(separator: ".")
     }
 
     /// Removes surrounding single or double quotes from a TOML key segment.
-    private static func unquoteTOMLKey(_ key: Substring) -> String {
+    private static func unquoteTOMLKey(_ key: String) -> String {
         if key.count >= 2 &&
            ((key.first == "\"" && key.last == "\"") || (key.first == "'" && key.last == "'")) {
             return String(key.dropFirst().dropLast())
@@ -824,7 +807,7 @@ public enum OmarchyThemeParser {
 
     /// Strips a `# ...` comment from a line while preserving `#` inside single-
     /// or double-quoted strings (essential for `#RRGGBB` color literals in TOML).
-    private static func stripHashComment(_ line: Substring) -> Substring {
+    private static func stripHashComment(_ line: Substring) -> String {
         var inSingleQuote = false
         var inDoubleQuote = false
         var escaped = false
@@ -841,15 +824,15 @@ public enum OmarchyThemeParser {
             } else if ch == "\"" && !inSingleQuote {
                 inDoubleQuote.toggle()
             } else if ch == "#" && !inSingleQuote && !inDoubleQuote {
-                return RGBColor.trimASCIIWhitespace(line[..<idx])
+                return line[..<idx].trimmingASCIIWhitespace()
             }
             idx = line.index(after: idx)
         }
-        return RGBColor.trimASCIIWhitespace(line)
+        return line.trimmingASCIIWhitespace()
     }
 
     /// Finds the first occurrence of `target` outside single/double quotes.
-    private static func findUnquotedChar(_ target: Character, in slice: Substring) -> Substring.Index? {
+    private static func findUnquotedChar(_ target: Character, in slice: String) -> String.Index? {
         var inSingleQuote = false
         var inDoubleQuote = false
         var escaped = false
