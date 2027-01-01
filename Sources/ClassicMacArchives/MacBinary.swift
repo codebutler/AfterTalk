@@ -84,6 +84,7 @@ public enum MacBinary {
     /// 1. Verify fixed invariants: `count >= 128`, byte `0 == 0`, byte `74 == 0`, `nameLen` in `1...63`.
     /// 2. **MacBinary III:** signature at `102..105 == 'mBIN'`, CRC-16-CCITT(`0..<124`) matches `124..125`, and fork lengths fit within `data.count`.
     /// 3. **MacBinary II:** byte `82 == 0`, upload version `>= 129`, min version `<= 129`, CRC-16-CCITT matches, and fork lengths fit.
+    ///    Both version bytes may also be zero, as Retro68 writes them, if the CRC is not.
     /// 4. **MacBinary I heuristic:** byte `82 == 0`, bytes `101..<126` are all zero, filename contains no NUL bytes, and `data.count` matches the 128-byte padded fork total within one trailing block.
     public static func detectVersion(_ data: Data) -> MacBinaryVersion? {
         guard data.count >= headerSize else { return nil }
@@ -116,7 +117,10 @@ public enum MacBinary {
         let zero82 = data.byte(at: 82) ?? 1
         let uploadVer = data.byte(at: 122) ?? 0
         let minVer = data.byte(at: 123) ?? 0
-        if zero82 == 0 && uploadVer >= 129 && minVer <= 129 && storedCRC == computedCRC {
+        // Retro68, the compiler for classic Macs, writes the CRC but leaves both version bytes zero. A CRC of zero
+        // proves nothing then, because MacBinary I has zeros there too.
+        let hasVersion = (uploadVer >= 129 && minVer <= 129) || (uploadVer == 0 && minVer == 0 && storedCRC != 0)
+        if zero82 == 0 && hasVersion && storedCRC == computedCRC {
             guard boundsPlausible(
                 totalSize: data.count,
                 secHeaderLen: secHeaderLen,

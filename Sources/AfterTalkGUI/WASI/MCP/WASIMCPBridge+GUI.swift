@@ -28,6 +28,7 @@ extension WASIMCPBridge {
             return .successJSON(.object([
                 "valid": true,
                 "statement_count": .int(program.statements.count),
+                "note": program.uncheckedNote.map { .string($0) } ?? .null,
             ]))
         }
 

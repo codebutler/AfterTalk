@@ -768,3 +768,158 @@ test('Tab completion quotes names, and leaves a line that changed meanwhile', as
     shell.dispose();
   }
 });
+
+/** A terminal that understands what the shell prints, `cols` wide. Returns its rows and its cursor. */
+function terminal(cols) {
+  const rows = [[]];
+  let row = 0;
+  let col = 0;
+  return {
+    write(text) {
+      for (const [token] of text.matchAll(/\x1b\[[0-9;?]*[A-Za-z]|[^]/gu)) {
+        const n = Number(/\d+/.exec(token)?.[0] ?? 1);
+        if (token === '\r') col = 0;
+        else if (token === '\n') row++;
+        else if (token === '\b') col = Math.max(0, Math.min(col, cols - 1) - 1);
+        else if (/^\x1b.*A$/.test(token)) row = Math.max(0, row - n);
+        else if (/^\x1b.*B$/.test(token)) row = Math.min(rows.length - 1, row + n);
+        else if (/^\x1b.*C$/.test(token)) col = Math.min(cols - 1, col + n);
+        else if (/^\x1b.*D$/.test(token)) col = Math.max(0, Math.min(col, cols - 1) - n);
+        else if (token === '\x1b[J') {
+          rows.length = row + 1;
+          rows[row].length = Math.min(rows[row].length, col);
+        } else if (!token.startsWith('\x1b')) {
+          const width = /\p{Emoji_Presentation}/u.test(token) ? 2 : 1;
+          if (col + width > cols) {
+            col = 0;
+            row++;
+          }
+          while (rows.length <= row) rows.push([]);
+          rows[row][col] = token;
+          if (width === 2) rows[row][col + 1] = '';
+          col += width;
+        }
+        while (rows.length <= row) rows.push([]);
+      }
+    },
+    text: () => rows.map((r) => Array.from(r, (c) => c ?? ' ').join('')),
+    cursor: () => [row, Math.min(col, cols)],
+  };
+}
+
+test('a command longer than the window is edited in place', async () => {
+  const { shell, screen } = await startShell();
+  try {
+    shell.resize(40, 10);
+    const check = (keys) => {
+      const term = terminal(40);
+      screen.text = '';
+      shell._cursorRow = 0;
+      shell._paintPrompt();
+      const prompt = shell.formatPrompt().replace(/\x1b\[[0-9;]*m/g, '');
+      for (const key of keys) shell.handleInput(key);
+      term.write(screen.text);
+      const width = prompt.length + [...shell.line].length + (shell.line.match(/\p{Emoji_Presentation}/gu)?.length ?? 0);
+      assert.equal(term.text().join('').trimEnd(), (prompt + shell.line).trimEnd());
+      assert.ok(term.text().length <= Math.floor(width / 40) + 1, 'nothing is left of earlier rows');
+      const at = prompt.length + shell.cursor;
+      if (!/\p{Emoji_Presentation}/u.test(shell.line)) {
+        assert.deepEqual(term.cursor(), [Math.floor(at / 40), at % 40]);
+      }
+      shell.line = '';
+      shell.cursor = 0;
+    };
+    const left = '\x1b[D';
+    const long = `echo ${'abcdefghij'.repeat(9)}`;
+    check([...long, '\x7f', '\x7f']);
+    check([...long, ...Array(70).fill(left), 'X', 'Y', '\x7f']);
+    const toTheEdge = 80 - shell.formatPrompt().replace(/\x1b\[[0-9;]*m/g, '').length;
+    check([...'z'.repeat(toTheEdge), '\x7f', 'z']);
+    check([...'z'.repeat(toTheEdge), left, left, 'y']);
+    check([...'echo 😀 two', left, left, '\x7f']);
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('Backspace deletes a whole character in the input of a program', async () => {
+  const { wasi, shell, screen } = await startShell();
+  try {
+    shell.handleInput('cat > u.txt\r');
+    await until(() => !shell._atPrompt && shell._currentSink !== shell._ashQueue, 'cat runs');
+    for (const key of ['é', '\x7f', 'x', '😀', '\x7f', '\r']) shell.handleInput(key);
+    shell.handleInput('\x04');
+    await until(() => shell._atPrompt, 'cat ends');
+    assert.equal(dec.decode(wasi.readFile('/home/aftertalk/u.txt')), 'x\n');
+    assert.ok(screen.text.includes('\b \b\b \b'), 'an emoji is two columns wide');
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('what is typed while a program runs is the next command', async () => {
+  const { shell, screen } = await startShell();
+  try {
+    shell.handleInput('(sleep 1)\recho earlier\r');
+    await until(() => !shell._atPrompt && shell._currentSink !== shell._ashQueue, 'sleep runs');
+    shell.handleInput('echo first\r');
+    for (const key of 'echo ty') shell.handleInput(key);
+    for (const key of 'ped$((1+1))\recho ha') shell.handleInput(key);
+    await until(() => screen.text.includes('typed2'), 'the typed command runs');
+    assert.match(screen.text, /\nearlier\r?\n[^]*\nfirst\r?\n[^]*\ntyped2/);
+    await until(() => shell._atPrompt && shell.line === 'echo ha', 'the unfinished command can be edited');
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('a pager reads keys though its text comes from a pipe, and ed and bc read whole lines', async () => {
+  const { shell } = await startShell();
+  try {
+    shell.handleInput('seq 200 | less\r');
+    await until(() => !shell._ld.canonical, 'less reads keys');
+    shell.handleInput('q');
+    await until(() => shell._atPrompt, 'q ends less');
+    shell.handleInput('bc\r');
+    await until(() => !shell._atPrompt && shell._currentSink !== shell._ashQueue, 'bc runs');
+    assert.ok(shell._ld.canonical);
+    shell.handleInput('\x04');
+    await until(() => shell._atPrompt, 'Ctrl-D ends bc');
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('cp keeps resource forks and Finder information', async () => {
+  const { wasi, yorefs, shell, run } = await startShell();
+  const info = new Uint8Array(32);
+  info.set(enc.encode('APPLttxt'));
+  const fork = enc.encode('a resource fork');
+  const metadata = async (path) => {
+    const { backend, subPath } = yorefs.resolveMount(path);
+    const { finderInfo, resourceFork } = await backend.readMacMetadata(subPath);
+    return [dec.decode(finderInfo.slice(0, 8)), dec.decode(resourceFork)];
+  };
+  try {
+    await run('mkdir apps');
+    wasi.writeFile('/home/aftertalk/apps/Game', enc.encode('data'));
+    wasi.writeFile('/home/aftertalk/plain', enc.encode('plain'));
+    await yorefs.setXattr('/home/aftertalk/apps/Game', 'com.apple.FinderInfo', info);
+    await yorefs.setXattr('/home/aftertalk/apps/Game', 'com.apple.ResourceFork', fork);
+
+    for (const command of ['cp apps/Game one', 'cp -r apps all', 'mkdir in; find apps -name Game -exec cp {} in/ \\;']) {
+      const { stderr, exitCode } = await run(command);
+      assert.equal(exitCode, 0, `${command}: ${stderr}`);
+    }
+    // The second of two files with one name replaces the first.
+    await run('mkdir other; echo second > other/Game; mkdir in2; cp apps/Game other/Game in2');
+    assert.equal(dec.decode(wasi.readFile('/home/aftertalk/in2/Game')), 'second\n');
+
+    for (const copy of ['one', 'all/Game', 'in/Game']) {
+      assert.deepEqual(await metadata(`/home/aftertalk/${copy}`), ['APPLttxt', 'a resource fork'], copy);
+      assert.equal(dec.decode(wasi.readFile(`/home/aftertalk/${copy}`)), 'data');
+    }
+  } finally {
+    shell.dispose();
+  }
+});

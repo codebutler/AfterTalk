@@ -24,11 +24,59 @@ public struct AppleScriptParser: Sendable {
     /// Whether `in` at this place names a parameter of the command being parsed, as in
     /// `save document 1 in file "Copy"`. Everywhere else `in` is another word for `of`.
     private var inNamesParameter = false
-    /// Lowercase names of the handlers that the script defines.
-    private let handlerNames: Set<String>
-    /// Lowercase names of the variables that the script sets and, inside a handler, of its parameters, without the
-    /// ones that are also properties.
-    private var variableNames: Set<String>
+    /// Whether a limit on nesting or operators ended the parsing. Knowing the program's commands can't change that.
+    private var hasHitLimit = false
+
+    /// The names and commands that the script can use.
+    ///
+    /// They are boxed to take only one word here: an unoptimized build copies the parser into its stack frames many
+    /// times, so each word more lowers the nesting that fits on a small stack.
+    private var names: NamesBox
+
+    private struct Names: Sendable {
+        /// Lowercase names of the handlers that the script defines.
+        let handlers: Set<String>
+        /// Lowercase names of the variables that the script sets and, inside a handler, of its parameters, without the
+        /// ones that are also properties.
+        var variables: Set<String>
+        /// The commands of the program that the `tell` block being parsed is for, once they are known.
+        var commands: AppleScriptProgramCommands?
+        /// The parameter names of the program's command being parsed.
+        var parameterNames: [AppleScriptProgramCommands.Parameter] = []
+        /// The `tell application` blocks parsed so far.
+        var tells: [AppleScriptTellBlock] = []
+    }
+
+    private indirect enum NamesBox: Sendable {
+        case names(Names)
+
+        var value: Names {
+            get { switch self { case .names(let names): names } }
+            set { self = .names(newValue) }
+        }
+    }
+
+    private var handlerNames: Set<String> { names.value.handlers }
+
+    private var variableNames: Set<String> {
+        get { names.value.variables }
+        set { names.value.variables = newValue }
+    }
+
+    private var programCommands: AppleScriptProgramCommands? {
+        get { names.value.commands }
+        set { names.value.commands = newValue }
+    }
+
+    private var parameterNames: [AppleScriptProgramCommands.Parameter] {
+        get { names.value.parameterNames }
+        set { names.value.parameterNames = newValue }
+    }
+
+    private var tells: [AppleScriptTellBlock] {
+        get { names.value.tells }
+        set { names.value.tells = newValue }
+    }
 
     /// Limit on constructs that enclose one another.
     ///
@@ -72,8 +120,9 @@ public struct AppleScriptParser: Sendable {
 
     private init(tokens: [AppleScriptToken]) {
         self.tokens = tokens
-        self.handlerNames = Self.definedHandlers(in: tokens)
-        self.variableNames = Self.assignedVariables(in: tokens)
+        self.names = .names(Names(
+            handlers: Self.definedHandlers(in: tokens), variables: Self.assignedVariables(in: tokens)
+        ))
     }
 
     /// Finds the variables of `set <name> to`, `repeat with <name>` and `copy … to <name>`.
@@ -115,6 +164,7 @@ public struct AppleScriptParser: Sendable {
     /// Runs `body` one nesting level deeper, or throws a parse error past ``maxNestingCost``.
     private mutating func nested<Node>(cost: Int = 1, _ body: (inout AppleScriptParser) throws -> Node) throws -> Node {
         guard nestingCost + cost <= Self.maxNestingCost else {
+            hasHitLimit = true
             throw AppleScriptError.parseError(
                 message: "Script is nested too deeply",
                 location: current.location
@@ -131,8 +181,9 @@ public struct AppleScriptParser: Sendable {
         try checkOperatorHeight()
     }
 
-    private func checkOperatorHeight() throws {
+    private mutating func checkOperatorHeight() throws {
         guard operatorCount + nestedOperatorHeight <= Self.maxOperatorHeight else {
+            hasHitLimit = true
             throw AppleScriptError.parseError(
                 message: "Expression has too many operators (more than \(Self.maxOperatorHeight))",
                 location: current.location
@@ -222,7 +273,7 @@ public struct AppleScriptParser: Sendable {
             statements.append(try parseStatement())
             skipNewlines()
         }
-        return AppleScriptProgram(statements: statements)
+        return AppleScriptProgram(statements: statements, tells: tells)
     }
 
     /// Parse statements until one of the terminating block keywords (`end`, `else`, `on error`).
@@ -343,8 +394,20 @@ public struct AppleScriptParser: Sendable {
     private mutating func parseTellStatement() throws -> AppleScriptStatement {
         let loc = current.location
         advance() // 'tell'
+        let target = try parseTellTarget()
+        // Single-line form: `tell application "Finder" to empty trash`
+        let isSingleLine = matchWord("to")
+        if !isSingleLine { try expectStatementEnd() }
+        guard case .application = target else {
+            return .tell(target: target, body: try parseTellBody(isSingleLine: isSingleLine), location: loc)
+        }
+        return .tell(
+            target: target, body: try parseProgramTellBody(target, at: loc, isSingleLine: isSingleLine), location: loc
+        )
+    }
 
-        let target: TellTargetExpr
+    /// Parses `application "<name>" [of machine "<host>" [of zone "<zone>"]]`, or an object.
+    private mutating func parseTellTarget() throws -> TellTargetExpr {
         if matchWord("application") || matchWord("app") {
             let appExpr = try parsePrimary()
             var machineExpr: AppleScriptExpr?
@@ -359,25 +422,133 @@ public struct AppleScriptParser: Sendable {
                     zoneExpr = try parsePrimary()
                 }
             }
-            target = .application(name: appExpr, machine: machineExpr, zone: zoneExpr)
-        } else {
-            let objExpr = try parseExpression(stopAtTo: true)
-            target = .object(objExpr)
+            return .application(name: appExpr, machine: machineExpr, zone: zoneExpr)
         }
+        return .object(try parseExpression(stopAtTo: true))
+    }
 
-        // Single-line form: `tell application "Finder" to empty trash`
-        if matchWord("to") {
-            let singleStmt = try parseStatement()
-            return .tell(target: target, body: [singleStmt], location: loc)
+    // Blocks inside each other repeat the stack frames of the functions between here and `parseTellBody`, so these
+    // leave other work to functions of their own.
+
+    /// Parses the body of a `tell application` block, or skips it if it has unknown words, and notes the block.
+    private mutating func parseProgramTellBody(
+        _ target: TellTargetExpr, at loc: AppleScriptSourceLocation, isSingleLine: Bool
+    ) throws -> [AppleScriptStatement] {
+        let start = AppleScriptParserState(self)
+        programCommands = nil
+        defer { programCommands = start.parser.programCommands }
+        do {
+            let body = try parseTellBody(isSingleLine: isSingleLine)
+            addTell(target, at: loc, isSingleLine: isSingleLine, start: start, failure: nil)
+            return body
+        } catch let error as AppleScriptError where !hasHitLimit {
+            try addTell(target, at: loc, isSingleLine: isSingleLine, start: start, skippingAfter: error)
+            return []
         }
+    }
 
-        // Multi-line form: `tell ... \n ... \n end tell`
-        try expectStatementEnd()
+    private mutating func addTell(
+        _ target: TellTargetExpr, at location: AppleScriptSourceLocation, isSingleLine: Bool,
+        start: AppleScriptParserState, failure: AppleScriptError?
+    ) {
+        tells.append(AppleScriptTellBlock(
+            target: target, location: location, failure: failure, isSingleLine: isSingleLine, start: start
+        ))
+    }
+
+    /// Goes back to the start of a block that could not be parsed, and skips it. The block may use commands of the
+    /// program, which are only known from its dictionary.
+    private mutating func addTell(
+        _ target: TellTargetExpr, at location: AppleScriptSourceLocation, isSingleLine: Bool,
+        start: AppleScriptParserState, skippingAfter error: AppleScriptError
+    ) throws {
+        // Without the blocks inside it, which are found again when it is parsed.
+        tells.removeLast(tells.count - start.tellCount)
+        cursor = start.parser.cursor
+        loopDepth = start.parser.loopDepth
+        nestingCost = start.parser.nestingCost
+        variableNames = start.parser.variableNames
+        parameterNames = start.parser.parameterNames
+        inNamesParameter = start.parser.inNamesParameter
+        guard try skipTellBody(isSingleLine: isSingleLine) else { throw error }
+        addTell(target, at: location, isSingleLine: isSingleLine, start: start, failure: error)
+    }
+
+    /// This parser as a block keeps it, without the blocks found so far, or each would hold on to all before it.
+    fileprivate func withoutTells() -> (parser: AppleScriptParser, tellCount: Int) {
+        var copy = self
+        copy.tells = []
+        return (copy, tells.count)
+    }
+
+    /// Parses what follows `tell <target> to`, or the lines up to `end tell`.
+    private mutating func parseTellBody(isSingleLine: Bool) throws -> [AppleScriptStatement] {
+        if isSingleLine { return [try parseStatement()] }
         let body = try parseBlock(stopWords: ["end"])
         try expectWord("end", context: "to close 'tell' block")
         _ = matchWord("tell")
         try expectStatementEnd()
-        return .tell(target: target, body: body, location: loc)
+        return body
+    }
+
+    /// Moves behind the body of a `tell`, going only by the words that open and close blocks.
+    /// Returns whether there is an end. An `end` with the word of another block is a mistake that no dictionary
+    /// can explain, so it is reported.
+    private mutating func skipTellBody(isSingleLine: Bool) throws -> Bool {
+        var open = isSingleLine ? [] : ["tell"]
+        skipNewlines()
+        while !isAtEnd() {
+            if checkWord("end"), let block = open.popLast() {
+                advance()
+                // The word is optional, and after a handler the parser takes any name.
+                if block == "on", case .word = current.kind { advance() } else { matchWord(block) }
+                guard isStatementTerminator() else {
+                    throw AppleScriptError.parseError(
+                        message: block == "on" ? "Expected a new line after the end of the handler"
+                            : "Expected 'end \(block)' to close '\(block)' block",
+                        location: current.location
+                    )
+                }
+            } else if let block = blockOpenedByLine() {
+                open.append(block)
+            }
+            while !isStatementTerminator() { advance() }
+            skipNewlines()
+            if open.isEmpty { return true }
+        }
+        return false
+    }
+
+    /// The first word of the block that the line at the cursor starts and that an `end` closes, if it does.
+    private func blockOpenedByLine() -> String? {
+        var start = cursor
+        while true {
+            let line = tokens[start...].prefix { $0.kind != .newline && $0.kind != .eof }
+            switch tokens[start].lowercasedWord {
+            case "repeat": return "repeat"
+            case "try": return "try"
+            case "on": return line.dropFirst().first?.lowercasedWord == "error" ? nil : "on"
+            case "if":
+                // `if … then <statement>`, where the statement can open a block itself.
+                guard let then = line.firstIndex(where: { $0.lowercasedWord == "then" }) else { return nil }
+                guard then + 1 < line.endIndex else { return "if" }
+                start = then + 1
+            case "tell":
+                // `tell … to <statement>`, where the statement can open a block itself.
+                guard let to = line.firstIndex(where: { $0.lowercasedWord == "to" }), to + 1 < line.endIndex else { return "tell" }
+                start = to + 1
+            default: return nil
+            }
+        }
+    }
+
+    /// Parses the body of a `tell application` block again, now with the commands of that program.
+    mutating func parseTellBody(
+        isSingleLine: Bool, commands: AppleScriptProgramCommands
+    ) throws -> (body: [AppleScriptStatement], tells: [AppleScriptTellBlock]) {
+        programCommands = commands
+        tells = []
+        return (try parseTellBody(isSingleLine: isSingleLine), tells)
     }
 
     // MARK: - `set` / `copy` Statements
@@ -694,6 +865,8 @@ public struct AppleScriptParser: Sendable {
             return .command(verb: "display dialog", directObject: msg, parameters: params, location: loc)
         }
 
+        if let command = try parseProgramCommand(allowsSingleWord: true) { return command }
+
         // A raw event, `«event fndrfupd» file 1 given «class insh»:desktop`
         if case .rawChevron(let code) = current.kind, case .event? = AppleScriptRawCode(code) {
             advance()
@@ -714,6 +887,110 @@ public struct AppleScriptParser: Sendable {
 
         return try parseExpression()
     }
+
+    // MARK: - Commands from the program's dictionary
+
+    /// Moves behind the name of a command of the program, such as `list people`, and returns the command.
+    /// The longest name wins.
+    ///
+    /// - Parameter allowsSingleWord: Whether a name of one word counts. Inside an expression it could as well be a
+    ///   property or a variable.
+    private mutating func matchProgramCommand(allowsSingleWord: Bool) -> AppleScriptProgramCommands.Command? {
+        guard let programCommands, let first = current.lowercasedWord else { return nil }
+        for command in programCommands.commands(startingWith: first) where isAt(command.words) {
+            if command.words.count == 1 {
+                // The words of the language, and what reads as a part of an expression.
+                guard allowsSingleWord, !Self.knownCommandVerbs.contains(first), !Self.expressionVerbs.contains(first),
+                      !variableNames.contains(first), !handlerNames.contains(first),
+                      !checkWord("of", offset: 1), !checkWord("is", offset: 1),
+                      ![.equal, .notEqual, .plus, .minus, .ampersand, .possessive].contains(peek().kind) else { continue }
+            }
+            for _ in command.words { advance() }
+            return command
+        }
+        return nil
+    }
+
+    /// Parses a command of the program with its parameters, if one starts here.
+    /// - Parameter allowsSingleWord: See ``matchProgramCommand(allowsSingleWord:)``.
+    private mutating func parseProgramCommand(allowsSingleWord: Bool) throws -> AppleScriptExpr? {
+        let location = current.location
+        guard let command = matchProgramCommand(allowsSingleWord: allowsSingleWord) else { return nil }
+        return try nested(cost: Self.expressionCost) { try $0.parseProgramCommand(command, location: location) }
+    }
+
+    private func isAt(_ words: [String]) -> Bool {
+        words.indices.allSatisfy { checkWord(words[$0], offset: $0) }
+    }
+
+    /// Parses the direct parameter and the named ones of a command whose name was read already:
+    /// `send message "Hi" in room "Lobby"` (*AppleScript Language Guide*, "Using Commands").
+    private mutating func parseProgramCommand(
+        _ command: AppleScriptProgramCommands.Command, location: AppleScriptSourceLocation
+    ) throws -> AppleScriptExpr {
+        let enclosing = (names: parameterNames, inNamesParameter: inNamesParameter)
+        (parameterNames, inNamesParameter) = (command.parameters, false)
+        defer { (parameterNames, inNamesParameter) = enclosing }
+
+        var direct: AppleScriptExpr?
+        if !isStatementTerminator(), !isAtParameterName(), !isBehindCommand() {
+            direct = try parseExpression(stopAtPrepositions: true)
+        }
+        var parameters: [CommandParameter] = []
+        while !isStatementTerminator() {
+            if let name = parameterNames.first(where: { isAt($0.words) }) {
+                for _ in name.words { advance() }
+                parameters.append(CommandParameter(label: name.label, value: try parseExpression(stopAtPrepositions: true)))
+            } else if matchWord("given") {
+                parameters += try parseGivenParameters()
+            } else if checkWord("with") || checkWord("without") {
+                let value = checkWord("with")
+                advance()
+                parameters += try parseFlagParameters(value: value)
+            } else {
+                break
+            }
+        }
+        // A misspelled name after `given` or `with` must not show only when other commands have run already.
+        if let unknown = parameters.first(where: { !command.hasParameter($0.label) }) {
+            throw AppleScriptError.parseError(
+                message: "Unknown parameter '\(unknown.label)' for command '\(command.name)'", location: location
+            )
+        }
+        return .command(verb: command.name, directObject: direct, parameters: parameters, location: location)
+    }
+
+    /// Whether what comes next can't start the direct parameter of a command: it belongs to the statement or list
+    /// around the command, as in `copy list people to p` or `{list people, list rooms}`, or names other parameters.
+    private func isBehindCommand() -> Bool {
+        switch current.kind {
+        case .rparen, .rbrace, .comma, .colon, .possessive, .plus, .star, .slash, .caret, .ampersand,
+             .equal, .notEqual, .less, .lessEqual, .greater, .greaterEqual: true
+        case .word: current.lowercasedWord.map(Self.wordsBehindCommand.contains) ?? false
+        default: false
+        }
+    }
+
+    /// Reserved words that continue a statement or an expression and never start one
+    /// (*AppleScript Language Guide*, Ch. 6, "Operators", and Ch. 7, "Control Statements").
+    private static let wordsBehindCommand: Set<String> = [
+        "given", "with", "without", "to", "then", "times", "by", "as", "and", "or", "div", "mod", "is", "equal", "equals",
+        "contains", "contain", "starts", "begins", "ends", "comes", "does", "greater", "less", "exists",
+    ]
+
+    /// Whether a parameter of the program's command being parsed starts here.
+    private func isAtParameterName() -> Bool {
+        parameterNames.contains { isAt($0.words) }
+    }
+
+    /// Whether `of` or `in` follows and leads to a container. `in` can also start a parameter of the command.
+    private mutating func matchContainerWord() -> Bool {
+        if isAtParameterName() { return false }
+        return matchWord("of") || (!inNamesParameter && matchWord("in"))
+    }
+
+    /// Commands that are parsed as expressions.
+    private static let expressionVerbs: Set<String> = ["get", "set", "count", "exists", "copy"]
 
     /// Standard verbs recognized directly in statement position without requiring parentheses.
     private static let knownCommandVerbs: Set<String> = [
@@ -910,9 +1187,9 @@ public struct AppleScriptParser: Sendable {
         operatorCount = 0
         nestedOperatorHeight = 0
         // In parentheses, a list or a record, no parameter of the command can follow.
-        let enclosingInNamesParameter = inNamesParameter
-        if !stopAtPrepositions { inNamesParameter = false }
-        defer { inNamesParameter = enclosingInNamesParameter }
+        let enclosingNames = (parameterNames, inNamesParameter)
+        if !stopAtPrepositions { (parameterNames, inNamesParameter) = ([], false) }
+        defer { (parameterNames, inNamesParameter) = enclosingNames }
         let expr = try nested(cost: Self.expressionCost) {
             try $0.parseLogicalOr(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         }
@@ -1260,7 +1537,7 @@ public struct AppleScriptParser: Sendable {
 
             // Parse `of <container>` chain (right-associative: `A of B of C` -> `A(of: B(of: C))`).
             // `in` means the same (*AppleScript Language Guide*, Ch. 5, "References").
-            if matchWord("of") || (!inNamesParameter && matchWord("in")) {
+            if matchContainerWord() {
                 let holdsElements = isContainer || node.isElementCollection
                 let containerExpr = try nested {
                     try $0.parseObjectSpecifierChain(
@@ -1282,7 +1559,7 @@ public struct AppleScriptParser: Sendable {
                 baseExpr = try parsePrimary()
                 if case .identifier(let word, _) = baseExpr { propertyName = word }
             }
-            if let propertyName, matchWord("of") || (!inNamesParameter && matchWord("in")) {
+            if let propertyName, matchContainerWord() {
                 let containerExpr = try nested {
                     try $0.parseObjectSpecifierChain(
                         stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions, isContainer: isContainer
@@ -1567,7 +1844,12 @@ public struct AppleScriptParser: Sendable {
             }
         case .lparen:
             advance()
-            let inner = try parseExpression()
+            let inner: AppleScriptExpr
+            if let command = try parseProgramCommand(allowsSingleWord: true) {
+                inner = command
+            } else {
+                inner = try parseExpression()
+            }
             guard current.kind == .rparen else {
                 throw AppleScriptError.parseError(
                     message: "Expected ')' to close grouped expression",
@@ -1579,6 +1861,8 @@ public struct AppleScriptParser: Sendable {
         case .lbrace:
             return try parseListOrRecord()
         case .word(let w):
+            // `return list people`
+            if let command = try parseProgramCommand(allowsSingleWord: false) { return command }
             let lower = w.lowercased()
             if lower == "true" {
                 advance(); return .boolean(true)
@@ -1779,4 +2063,16 @@ public struct AppleScriptParser: Sendable {
         "starts", "begins", "ends", "comes", "as", "by", "from", "times",
         "saving", "at", "with", "without", "using", "replacing", "exists", "does",
     ]
+}
+
+/// A parser at the start of a `tell` block. An object, because a copy of the parser is too large for the stack frames
+/// of nested blocks.
+final class AppleScriptParserState: Sendable {
+    let parser: AppleScriptParser
+    /// How many `tell` blocks were found before this one.
+    let tellCount: Int
+
+    init(_ parser: borrowing AppleScriptParser) {
+        (self.parser, tellCount) = parser.withoutTells()
+    }
 }

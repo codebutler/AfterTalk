@@ -146,6 +146,7 @@ SIGNAL_EXIT_RE = re.compile(
 )
 
 # --- Runtime Sanitizer patterns (TSan / ASan / UBSan) ---
+SANITIZER_KINDS = {"TSan", "ASan", "UBSan"}
 # TSan:  WARNING: ThreadSanitizer: data race (pid=12345)
 # ASan:  ==12345==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x...
 # UBSan: ==12345==ERROR: UndefinedBehaviorSanitizer: stack-overflow on address 0x...
@@ -1267,6 +1268,10 @@ def run_command_and_annotate(
         signal.signal(signal.SIGTERM, prev_sigterm)
 
     diagnostics = parser.finalize(returncode, title)
+    # UBSan reports a problem and lets the program go on, so the tests can still pass. Halting on it
+    # (`halt_on_error`) would also stop at problems in dependencies, which the parser leaves out.
+    if returncode == 0 and any(d.kind in SANITIZER_KINDS for d in diagnostics):
+        returncode = 1
     emit_annotations(
         diagnostics,
         max_annotations=max_annotations,

@@ -737,9 +737,11 @@ struct P2PLinkAndGuestTests {
         @Sendable func sent(_ kind: PairwiseSignal.Kind) -> [(signal: PairwiseSignal, hash: Data)] {
             Self.signals(kind, in: signaling.contents(topic), from: host, to: peer)
         }
-        func send(_ signal: PairwiseSignal) async throws {
+        @discardableResult
+        func send(_ signal: PairwiseSignal) async throws -> Data {
             let signed = try signal.signed(by: peer, to: host.keys.publicKeys)
             try await sender.publish(topicTag: topic, content: signed.content(to: host.keys.publicKeys), ephemeral: true)
+            return signed.hash
         }
 
         #expect(await poll { !sent(.offer).isEmpty })
@@ -765,14 +767,12 @@ struct P2PLinkAndGuestTests {
             kind: .answer, sessionNonce: offer.sessionNonce, sdp: answer, keyExchange: ciphertext, offerHash: offerHash,
             now: answered
         ).signed(by: peer, to: host.keys.publicKeys)
-        // Before the answer is out, as in P2PManager: the node may send as soon as it has it.
+        // Before the answer is out: the node may send as soon as it has it.
         await link.secure(
             with: P2PKeyAgreement.secrets(sharedSecret: secret, offerHash: offerHash, answerHash: signedAnswer.hash),
             as: .responder
         )
-        try await sender.publish(
-            topicTag: topic, content: signedAnswer.content(to: host.keys.publicKeys), ephemeral: true
-        )
+        try await sender.publish(topicTag: topic, content: signedAnswer.content(to: host.keys.publicKeys), ephemeral: true)
         let oneTimeKey = try XWingPrivateKey().publicKey
         try await send(PairwiseSignal(
             kind: .offer, sessionNonce: "late", sdp: otherOffer, keyExchange: oneTimeKey, now: answered

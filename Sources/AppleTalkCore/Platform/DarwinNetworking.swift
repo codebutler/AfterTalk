@@ -28,7 +28,36 @@ public enum DarwinPlatformServices: PlatformServices {
         )
     }
 
+    public static func openIPv4Device(interface: String) throws -> any RawEthernetIO & IPv4FilteringDevice {
+        let device = try BPFDevice(interfaceName: interface, promiscuous: false, enableSNAPFilter: false)
+        do {
+            try device.setFilter(IPv4FrameFilter(addresses: []))
+        } catch {
+            device.close()
+            throw error
+        }
+        return device
+    }
+
     // MARK: - Network Interface
+
+    public static func ipv4Address(of interface: String) -> InterfaceIPv4Address? { .first(of: interface) }
+
+    /// Each network service keeps its router under `State:/Network/Service/<ID>/IPv4`, with the interface it uses.
+    public static func ipv4Router(on interface: String) -> UInt32? {
+        guard let store = SCDynamicStoreCreate(nil, "AfterTalk" as CFString, nil, nil) else { return nil }
+        let pattern = "State:/Network/Service/[^/]+/IPv4" as CFString
+        let keys = SCDynamicStoreCopyKeyList(store, pattern) as? [String] ?? []
+        for key in keys.sorted() {
+            guard let service = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any],
+                  service["InterfaceName"] as? String == interface, let router = service["Router"] as? String
+            else { continue }
+            var address = in_addr()
+            guard unsafe inet_pton(AF_INET, router, &address) == 1 else { continue }
+            return UInt32(bigEndian: address.s_addr)
+        }
+        return nil
+    }
 
     /// Get the MAC address for the specified network interface.
     /// Uses getifaddrs() and AF_LINK socket family with sockaddr_dl.

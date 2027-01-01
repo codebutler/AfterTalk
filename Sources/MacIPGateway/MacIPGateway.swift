@@ -27,6 +27,8 @@ public enum MacIPGatewayConfigError: Error, LocalizedError, Equatable, Sendable 
     case invalidSubnet(String)
     case invalidIPv4Address(field: String, value: String)
     case invalidPoolRange(start: String, end: String)
+    case invalidDirectRange(String)
+    case invalidMode(String)
 
     public var errorDescription: String? {
         switch self {
@@ -34,9 +36,48 @@ public enum MacIPGatewayConfigError: Error, LocalizedError, Equatable, Sendable 
             return "Invalid MacIP subnet CIDR '\(raw)'. Expected e.g. '192.168.199.0/24'."
         case .invalidIPv4Address(let field, let value):
             return "Invalid IPv4 address '\(value)' for MacIP \(field)."
+        case .invalidDirectRange(let range):
+            return "'\(range)' is not a range of addresses. Give the first and the last one, such as 192.168.1.200-192.168.1.220."
+        case .invalidMode(let mode):
+            return "Invalid MacIP mode '\(mode)'. Expected 'shared' or 'direct'."
         case .invalidPoolRange(let start, let end):
             return "Invalid MacIP pool range '\(start)...\(end)'. Start must be <= end and within the configured subnet."
         }
+    }
+}
+
+/// How Macs are connected directly to the local network, with addresses of that network, instead of sharing
+/// this computer's address.
+public struct MacIPDirectSettings: Sendable, Equatable {
+    /// Addresses for the Macs that nothing else in the network gives out. `nil`: ask the network's DHCP server
+    /// for one for each Mac.
+    public var range: ClosedRange<IPv4Address>?
+    /// The Ethernet or Wi-Fi interface. `nil`: the one that this computer's own traffic uses.
+    public var interface: String?
+    /// Tell Macs the DNS server of the network rather than that of the configuration.
+    public var usesNetworkDNS: Bool
+
+    public init(range: ClosedRange<IPv4Address>? = nil, interface: String? = nil, usesNetworkDNS: Bool = true) {
+        self.range = range
+        self.interface = interface
+        self.usesNetworkDNS = usesNetworkDNS
+    }
+
+    /// The first and last address of a range as people write it: `192.168.1.200-192.168.1.220`, or
+    /// `192.168.1.200-220`. `nil` if `text` is empty, which means that the DHCP server is asked.
+    public static func bounds(ofRange text: String) throws -> (start: String, end: String)? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let parts = text.split(whereSeparator: { "-\u{2013}".contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2, let start = IPv4Address(parts[0]) else {
+            throw MacIPGatewayConfigError.invalidDirectRange(text)
+        }
+        let end = IPv4Address(parts[1]) ?? UInt8(parts[1]).map {
+            IPv4Address(rawValue: start.rawValue & 0xFFFF_FF00 | UInt32($0))
+        }
+        guard let end, start <= end else { throw MacIPGatewayConfigError.invalidDirectRange(text) }
+        return (start.description, end.description)
     }
 }
 
@@ -66,6 +107,9 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
     public var enableICMPProxy: Bool
     /// Services on this host that Macs may reach at the gateway address.
     public var hostServices: NATHostServices
+    /// `nil`: the Macs share this computer's connection (NAT). Otherwise ``MacIPGateways`` replaces the subnet and
+    /// the gateway's address by those of the local network.
+    public var direct: MacIPDirectSettings?
 
     public init(
         gatewayName: String = Defaults.gatewayName,
@@ -79,8 +123,10 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
         mtu: Int = Defaults.mtu,
         leaseDuration: TimeInterval = Defaults.leaseDuration,
         enableICMPProxy: Bool = Defaults.enableICMPProxy,
-        hostServices: NATHostServices = .standard
+        hostServices: NATHostServices = .standard,
+        direct: MacIPDirectSettings? = nil
     ) {
+        self.direct = direct
         self.hostServices = hostServices
         self.gatewayName = gatewayName
         self.zone = zone
@@ -96,7 +142,10 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
     }
 
     /// Build a validated ``MacIPGatewayConfiguration`` from string/scalar frontend options.
-    /// For the last two parameters see ``NATHostServices/standard(adding:serviceTCPPorts:)``.
+    /// For `additionalHostPorts` and `serviceTCPPorts` see ``NATHostServices/standard(adding:serviceTCPPorts:)``.
+    ///
+    /// - Parameter direct: Connect Macs directly to the local network. The pool is then the range of
+    ///   ``MacIPDirectSettings``, and the subnet and the gateway's address are not used.
     public static func build(
         gatewayName: String? = nil,
         zone: String? = nil,
@@ -111,7 +160,9 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
         leaseDuration: TimeInterval = Defaults.leaseDuration,
         enableICMPProxy: Bool = Defaults.enableICMPProxy,
         additionalHostPorts: [UInt16] = [],
-        serviceTCPPorts: [UInt16] = []
+        serviceTCPPorts: [UInt16] = [],
+        direct: Bool = false,
+        lanInterface: String? = nil
     ) throws -> MacIPGatewayConfiguration {
         let trimmedName = (gatewayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveName = trimmedName.isEmpty ? Defaults.gatewayName : trimmedName
@@ -141,14 +192,17 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
             guard let startIP = IPv4Address(trimmedStart),
                   let endIP = IPv4Address(trimmedEnd),
                   startIP.rawValue <= endIP.rawValue,
-                  parsedSubnet.contains(startIP),
-                  parsedSubnet.contains(endIP) else {
+                  direct || parsedSubnet.contains(startIP),
+                  direct || parsedSubnet.contains(endIP) else {
+                if direct { throw MacIPGatewayConfigError.invalidDirectRange("\(trimmedStart)-\(trimmedEnd)") }
                 throw MacIPGatewayConfigError.invalidPoolRange(start: trimmedStart, end: trimmedEnd)
             }
             parsedPool = startIP...endIP
         } else {
             parsedPool = nil
         }
+
+        let interface = (lanInterface ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         let parsedDNS: IPv4Address
         if let rawDNS = dnsServer?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDNS.isEmpty {
@@ -175,14 +229,20 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
             zone: effectiveZone,
             subnet: parsedSubnet,
             gatewayIP: parsedGateway,
-            poolRange: parsedPool,
+            poolRange: direct ? nil : parsedPool,
             dnsServer: parsedDNS,
             secondaryDNSServer: parsedSecondaryDNS,
             socket: socket,
             mtu: mtu,
             leaseDuration: leaseDuration,
             enableICMPProxy: enableICMPProxy,
-            hostServices: .standard(adding: additionalHostPorts, serviceTCPPorts: serviceTCPPorts)
+            hostServices: .standard(adding: additionalHostPorts, serviceTCPPorts: serviceTCPPorts),
+            direct: direct
+                ? MacIPDirectSettings(
+                    range: parsedPool, interface: interface.isEmpty ? nil : interface,
+                    usesNetworkDNS: (dnsServer ?? "").allSatisfy(\.isWhitespace)
+                )
+                : nil
         )
     }
 }
@@ -214,6 +274,11 @@ public struct MacIPGatewaySnapshot: Sendable, Equatable {
     public let totalBytesRx: UInt64
     public let totalBytesTx: UInt64
     public let startedAt: Date?
+    /// The interface through which Macs are connected directly to the local network. `nil` when they share this
+    /// computer's connection.
+    public let directInterface: String?
+    /// Why Macs have no connection to the local network right now.
+    public let problem: String?
 
     /// Inactive placeholder snapshot representing a stopped MacIP/KIP gateway
     /// (DDP protocol type 22 / NBP `IPGATEWAY`, IETF MacIP-1) with no bound address or active leases.
@@ -248,8 +313,12 @@ public struct MacIPGatewaySnapshot: Sendable, Equatable {
         totalPacketsTx: UInt64,
         totalBytesRx: UInt64,
         totalBytesTx: UInt64,
-        startedAt: Date?
+        startedAt: Date?,
+        directInterface: String? = nil,
+        problem: String? = nil
     ) {
+        self.directInterface = directInterface
+        self.problem = problem
         self.isRunning = isRunning
         self.gatewayName = gatewayName
         self.networks = networks
@@ -278,6 +347,34 @@ public protocol MacIPUplink: Sendable {
     /// Take a whole packet (never a fragment) that a Mac sent.
     func handleInboundPacket(_ packet: IPv4Packet) async
     func snapshot() async -> NATStatsSnapshot
+    /// Where the Macs' addresses come from. `nil`: the gateway gives them out itself.
+    var addresses: (any MacIPAddressSource)? { get }
+}
+
+extension MacIPUplink {
+    public var addresses: (any MacIPAddressSource)? { nil }
+}
+
+/// Gives Macs addresses of a network that the gateway does not rule: other computers have some of them too.
+public protocol MacIPAddressSource: Sendable {
+    /// The gateway is there. `isInUse` asks its Macs whether one has an address.
+    func begin(isInUse: @escaping @Sendable (IPv4Address) async -> Bool) async
+    /// The DNS server that came with the addresses.
+    var dnsServer: IPv4Address? { get async }
+    /// An address for a Mac that asks for one. May take several seconds.
+    func assign(to client: AppleTalkAddress) async -> IPv4Address?
+    /// Holds an address that a Mac says it has, unless somebody else has it. May take several seconds.
+    func claim(_ address: IPv4Address, for client: AppleTalkAddress) async -> Bool
+    /// The Mac with `address` has another AppleTalk address now.
+    func move(_ address: IPv4Address, to client: AppleTalkAddress) async
+    func release(_ address: IPv4Address, from client: AppleTalkAddress) async
+    /// Whether `address` is held for a Mac of this gateway.
+    func isHeld(_ address: IPv4Address) -> Bool
+    func isHeld(_ address: IPv4Address, by client: AppleTalkAddress) -> Bool
+    /// Whether the gateway speaks for `address`, which is in the same network, when `client` looks for it.
+    func answersLookup(for address: IPv4Address, from client: AppleTalkAddress) -> Bool
+    /// Called every half minute, to renew addresses and to give back those that are no longer used.
+    func maintain() async
 }
 
 /// Makes the uplink of a gateway that starts. `send` takes an IPv4 packet for a Mac.
@@ -301,6 +398,15 @@ public actor MacIPGateway {
     private var firewallLog = PacketFirewallLog.shared
     private let makeUplink: MacIPUplinkFactory
     private var uplink: (any MacIPUplink)?
+    /// The uplink's own addresses. See ``MacIPUplink/addresses``.
+    private var addresses: (any MacIPAddressSource)?
+    private var dnsServer: IPv4Address
+    private var maintenanceTask: Task<Void, Never>?
+    /// Who answered for an address that no Mac here is known to have, and when.
+    /// Addresses whose holders have answered a lookup, for ``checkMove(of:to:linkSource:in:)``.
+    private var holderAnswers: Set<IPv4Address> = []
+    private var lookupAnswers: [IPv4Address: (client: AppleTalkAddress, at: Date)] = [:]
+    private var claims: Set<IPv4Address> = []
 
     private var socket: (any AppleTalkServerSocket)?
     private var isRunning = false
@@ -338,6 +444,7 @@ public actor MacIPGateway {
         self.hostnameResolver = hostnameResolver ?? HostnameResolver.resolveIPv4
         self.onEvent = onEvent
         self.makeUplink = uplink
+        self.dnsServer = configuration.dnsServer
         self.leases = MacIPLeaseManager(
             subnet: configuration.subnet,
             gatewayIP: configuration.gatewayIP,
@@ -436,9 +543,10 @@ public actor MacIPGateway {
             await socket.close()
             throw CancellationError()
         }
+        let uplink = makeUplink { [weak self] packet in await self?.sendOutboundIPv4ToMac(packet) }
         do {
-            try socket.answerNBPLookups { [configuration, number = socket.boundAddress.socket] request in
-                Self.names(answering: request, configuration: configuration, socket: number)
+            try socket.answerNBPLookups { [configuration, addresses = uplink.addresses, number = socket.boundAddress.socket] request in
+                Self.names(answering: request, configuration: configuration, socket: number, addresses: addresses)
             }
         } catch {
             await link.close(socket)
@@ -446,8 +554,9 @@ public actor MacIPGateway {
         }
         self.socket = socket
 
-        let uplink = makeUplink { [weak self] packet in await self?.sendOutboundIPv4ToMac(packet) }
         await uplink.start()
+        addresses = uplink.addresses
+        await addresses?.begin { [weak self] address in await self?.isUsedByMac(address) ?? false }
         guard lifecycleGeneration == gen else {
             await uplink.stop()
             throw CancellationError()
@@ -461,6 +570,12 @@ public actor MacIPGateway {
             // Ends when the socket closes.
             while !Task.isCancelled, let datagram = try? await socket.readDDP() {
                 await self?.handleIncomingDatagram(datagram)
+            }
+        }
+
+        if addresses != nil {
+            maintenanceTask = Task { [weak self] in
+                while (try? await Task.sleep(for: .seconds(30))) != nil { await self?.maintainAddresses() }
             }
         }
 
@@ -479,7 +594,9 @@ public actor MacIPGateway {
         isRunning = false
         startedAt = nil
         let (open, oldUplink) = (socket, uplink)
-        (socket, uplink) = (nil, nil)
+        (socket, uplink, addresses) = (nil, nil, nil)
+        maintenanceTask?.cancel()
+        maintenanceTask = nil
         readerTask?.cancel()
         readerTask = nil
         responder.removeAll()
@@ -506,7 +623,7 @@ public actor MacIPGateway {
             networks: [AppleTalkServedNetwork(interface: interfaceName, address: socket?.boundAddress)],
             subnet: configuration.subnet,
             gatewayIP: configuration.gatewayIP,
-            dnsServer: configuration.dnsServer,
+            dnsServer: dnsServer,
             leases: activeLeases,
             activeTCPConnections: natStats.activeTCPConnections,
             activeUDPFlows: natStats.activeUDPFlows,
@@ -541,7 +658,8 @@ public actor MacIPGateway {
     static func names(
         answering request: NBPTuple,
         configuration: MacIPGatewayConfiguration,
-        socket: UInt8
+        socket: UInt8,
+        addresses: (any MacIPAddressSource)? = nil
     ) -> [NBPRegisteredName] {
         func name(_ object: String, _ type: String) -> NBPRegisteredName {
             NBPRegisteredName(object: object, type: type, zone: configuration.zone, socket: socket)
@@ -570,13 +688,19 @@ public actor MacIPGateway {
         //    NEVER answer for other on-subnet host IPs (whether leased or unassigned): MacTCP 2.0.6
         //    `Atlk_probe` (`0x0834`) probes `<myIP>:IPADDRESS@*` before registering a manual/static
         //    or dynamic IP and aborts with a duplicate-IP conflict if `numGotten != 0` (`0x08c0`).
+        //    When Macs share a network with other computers, those are on-subnet too. A Mac reaches them only
+        //    through this gateway, so it speaks for the ones that are known to be there.
         let ownAddress = name(gatewayIP, MacIPConstants.nbpAddressType)
+        let requester = AppleTalkAddress(network: request.network, node: request.node, socket: request.socket)
         if ownAddress.matches(object: request.object, type: request.type) {
             names.append(ownAddress)
         } else if let requestedIP = IPv4Address(request.object),
-                  requestedIP == configuration.gatewayIP || !configuration.subnet.contains(requestedIP) {
+                  requestedIP == configuration.gatewayIP || !configuration.subnet.contains(requestedIP)
+                    || (addresses != nil && configuration.subnet.isUsableHost(requestedIP)) {
             let proxied = name(requestedIP.description, MacIPConstants.nbpAddressType)
-            if AppleTalkNameCodec.matchesNBPField(pattern: request.type, value: proxied.type) {
+            if AppleTalkNameCodec.matchesNBPField(pattern: request.type, value: proxied.type),
+               requestedIP == configuration.gatewayIP || !configuration.subnet.contains(requestedIP)
+                || addresses?.answersLookup(for: requestedIP, from: requester) == true {
                 names.append(proxied)
             }
         }
@@ -593,19 +717,28 @@ public actor MacIPGateway {
                 continue
             }
             let atAddr = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
-            leases.recordNBPAddress(ip: ip, appleTalkAddress: atAddr, linkSource: datagram.linkSource, now: now)
-
-            // Flush any queued outbound packets waiting on this IP's NBP ARP resolution.
-            if let queued = pendingNBPPackets.removeValue(forKey: ip) {
-                for item in queued where now.timeIntervalSince(item.queuedAt) < 5.0 {
-                    await deliverIPv4ToAppleTalk(
-                        ipv4Data: item.data,
-                        destinationIP: ip,
-                        appleTalkAddress: atAddr,
-                        linkSource: datagram.linkSource
-                    )
+            if let addresses {
+                lookupAnswers = lookupAnswers.filter { now.timeIntervalSince($0.value.at) < 5 }
+                lookupAnswers[ip] = (atAddr, now)
+                guard addresses.isHeld(ip) else { continue }
+                guard addresses.isHeld(ip, by: atAddr) else {
+                    checkMove(of: ip, to: atAddr, linkSource: datagram.linkSource, in: addresses)
+                    continue
                 }
+                holderAnswers.insert(ip)
             }
+            await noteAddress(of: ip, at: atAddr, linkSource: datagram.linkSource)
+        }
+    }
+
+    /// Records where the Mac with `ip` is, and sends it the packets that waited for that.
+    private func noteAddress(of ip: IPv4Address, at address: AppleTalkAddress, linkSource: [UInt8]?) async {
+        let now = Date()
+        leases.recordNBPAddress(ip: ip, appleTalkAddress: address, linkSource: linkSource, now: now)
+        for item in pendingNBPPackets.removeValue(forKey: ip) ?? [] where now.timeIntervalSince(item.queuedAt) < 5.0 {
+            await deliverIPv4ToAppleTalk(
+                ipv4Data: item.data, destinationIP: ip, appleTalkAddress: address, linkSource: linkSource
+            )
         }
     }
 
@@ -677,6 +810,92 @@ public actor MacIPGateway {
         return false
     }
 
+    // MARK: - Addresses from the Uplink's Network
+
+    /// Whether a Mac on this network has `ip`: it sent something lately, or it answers a lookup.
+    private func isUsedByMac(_ ip: IPv4Address) async -> Bool {
+        // A lease that ran out also tells where the Mac was, for one behind a router.
+        leases.purgeExpired()
+        if leases.isActiveClientIP(ip) { return true }
+        lookupAnswers[ip] = nil
+        for _ in 0..<2 {
+            lastNBPLookupSent[ip] = nil
+            await sendNBPLookupForIP(ip)
+            if let holder = leases.formerHolder(of: ip) { await sendNBPLookup(for: ip, to: holder, zone: "*") }
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .milliseconds(50))
+                if lookupAnswers[ip] != nil { return true }
+            }
+        }
+        return false
+    }
+
+    /// A Mac says that it has the address of another one, which may be the same Mac with another node number
+    /// after a restart. Believe it only if the holder doesn't answer anymore.
+    private func checkMove(
+        of ip: IPv4Address, to new: AppleTalkAddress, linkSource: [UInt8]?, in addresses: any MacIPAddressSource
+    ) {
+        guard claims.count < Self.maxSlowRequests, claims.insert(ip).inserted else { return }
+        Task {
+            defer { claims.remove(ip) }
+            leases.purgeExpired()
+            let holder = leases.resolve(ip: ip)?.address ?? leases.formerHolder(of: ip)
+            holderAnswers.remove(ip)
+            for _ in 0..<3 {
+                if let holder { await sendNBPLookup(for: ip, to: holder, zone: "*") }
+                try? await Task.sleep(for: .milliseconds(300))
+                if holderAnswers.contains(ip) { return }
+            }
+            guard isRunning, addresses.isHeld(ip) else { return }
+            await addresses.move(ip, to: new)
+            await noteAddress(of: ip, at: new, linkSource: linkSource)
+        }
+    }
+
+    private func maintainAddresses() async {
+        guard let addresses else { return }
+        await addresses.maintain()
+        leases.remove { !addresses.isHeld($0) }
+    }
+
+    /// Gives `client` an address of the uplink's network, or `ip`, if that is not `nil` and nobody else has it.
+    private func obtainAddress(
+        _ ip: IPv4Address? = nil, from addresses: any MacIPAddressSource, for client: AppleTalkAddress,
+        kind: MacIPLeaseKind, linkSource: [UInt8]?
+    ) async -> MacIPLease? {
+        let generation = lifecycleGeneration
+        let address: IPv4Address? = if let ip {
+            await addresses.claim(ip, for: client) ? ip : nil
+        } else {
+            await addresses.assign(to: client)
+        }
+        guard let address, isRunning, lifecycleGeneration == generation else { return nil }
+        if configuration.direct?.usesNetworkDNS == true { dnsServer = await addresses.dnsServer ?? dnsServer }
+        return leases.record(address, for: client, kind: kind, linkSource: linkSource)
+    }
+
+    /// Whether `client` may send from `ip`. If nobody has the address, this starts to get it for the Mac, which had
+    /// it before this gateway started or was set to it by hand, and the Mac's next packets pass.
+    private func maySend(
+        from ip: IPv4Address, _ client: AppleTalkAddress, linkSource: [UInt8]?, through addresses: any MacIPAddressSource
+    ) async -> Bool {
+        if addresses.isHeld(ip, by: client) { return true }
+        guard configuration.subnet.isUsableHost(ip) else { return false }
+        if addresses.isHeld(ip) {
+            // The Mac may have started again with another node number. Its name tells.
+            await sendNBPLookupForIP(ip)
+            return false
+        }
+        guard claims.count < Self.maxSlowRequests, claims.insert(ip).inserted else { return false }
+        Task {
+            if let lease = await obtainAddress(ip, from: addresses, for: client, kind: .gleaned, linkSource: linkSource) {
+                await onEvent?(.leaseAssigned(lease))
+            }
+            claims.remove(ip)
+        }
+        return false
+    }
+
     // MARK: - KIP / MacIPGP ATP Control Plane
 
     private func handleKIPATPDatagram(_ datagram: AppleTalkDatagram) async {
@@ -696,8 +915,9 @@ public actor MacIPGateway {
             responder.abandon(transaction)
             return
         }
-        let mustVerifyAddress = request.knownOpcode == .ipAssign
-            && leases.addressToVerify(for: transaction.requester) != nil
+        let mustVerifyAddress = addresses == nil
+            ? request.knownOpcode == .ipAssign && leases.addressToVerify(for: transaction.requester) != nil
+            : [.ipAssign, .ipStatic].contains(request.knownOpcode)
         if request.knownOpcode == .ipName || mustVerifyAddress {
             // A resolver may take many seconds to give up, and the receive loop carries all IP
             // traffic, including the answer of a Mac that is asked whether it uses an address.
@@ -752,7 +972,7 @@ public actor MacIPGateway {
         KIPControlMessage(
             opcode: opcode.rawValue,
             ipAddress: ipAddress,
-            nameServer: configuration.dnsServer,
+            nameServer: dnsServer,
             broadcast: configuration.subnet.broadcast,
             gatewayIP: configuration.gatewayIP,
             subnetMask: configuration.subnet.mask,
@@ -780,8 +1000,12 @@ public actor MacIPGateway {
         case .ipAssign:
             // Opcode 1 (`IPGP_ASSIGN`): allocate or renew dynamic IPv4 lease (`MacTCP 2.0.6`
             // `kipGetIPAddr @ 0x0712`, `Apple IP Gateway 1.0` `FUN_00001820` -> `FUN_00001706`).
-            guard await findUnusedAddress(for: client),
-                  let lease = leases.assignDynamic(for: client, linkSource: linkSource) else {
+            let assigned = if let addresses {
+                await obtainAddress(from: addresses, for: client, kind: .dynamic, linkSource: linkSource)
+            } else {
+                await findUnusedAddress(for: client) ? leases.assignDynamic(for: client, linkSource: linkSource) : nil
+            }
+            guard let lease = assigned else {
                 return baseReply(opcode: .ipError, text: "No Address Available.")
             }
             macipLogger.info("MacIP IPASSIGN -> \(lease.ipAddress) for \(lease.appleTalkAddressString)")
@@ -814,7 +1038,16 @@ public actor MacIPGateway {
             guard !request.ipAddress.isZero else {
                 return baseReply(opcode: .ipError, text: "Invalid Static Address.")
             }
-            switch leases.registerStatic(ip: request.ipAddress, for: client, linkSource: linkSource) {
+            let registered: Result<MacIPLease, MacIPStaticError> = if let addresses {
+                await obtainAddress(
+                    request.ipAddress, from: addresses, for: client, kind: .static, linkSource: linkSource
+                ).map { .success($0) } ?? .failure(
+                    configuration.subnet.contains(request.ipAddress) ? .alreadyInUse : .outsideSubnet
+                )
+            } else {
+                leases.registerStatic(ip: request.ipAddress, for: client, linkSource: linkSource)
+            }
+            switch registered {
             case .success(let lease):
                 macipLogger.info("MacIP IPSTATIC \(lease.ipAddress) confirmed for \(lease.appleTalkAddressString)")
                 await onEvent?(.leaseStaticConfirmed(lease))
@@ -828,6 +1061,7 @@ public actor MacIPGateway {
             // (`draft-ietf-appleip-MacIP-02` & Netatalk `macipgw`).
             let requestedIP: IPv4Address? = request.ipAddress.isZero ? nil : request.ipAddress
             if let released = leases.release(ip: requestedIP, for: client) {
+                await addresses?.release(released.ipAddress, from: client)
                 macipLogger.info("MacIP IPRELEASE \(released.ipAddress) from \(client.network).\(client.node).\(client.socket)")
                 await onEvent?(.leaseReleased(ip: released.ipAddress, client: client))
                 return baseReply(opcode: .ipRelease, ipAddress: released.ipAddress)
@@ -864,6 +1098,9 @@ public actor MacIPGateway {
             node: datagram.sourceNode,
             socket: datagram.sourceSocket
         )
+
+        if let addresses,
+           await !maySend(from: parsed.source, sourceAT, linkSource: datagram.linkSource, through: addresses) { return }
 
         totalPacketsRx &+= 1
         totalBytesRx &+= UInt64(rawPayload.count)

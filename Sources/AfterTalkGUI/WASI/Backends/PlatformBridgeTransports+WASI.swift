@@ -13,6 +13,7 @@
 
 import Foundation
 import AFPProtocol
+import AfterTalkClient
 import AppleNetworkAssistant
 import AppleScriptEngine
 import AppleTalkCore
@@ -129,8 +130,7 @@ extension PlatformBridge {
         fromLocalPath path: String,
         unwrapArchives: Bool
     ) async throws -> ANACopyItem {
-        _ = (path, unwrapArchives)
-        throw ANAClientError.sessionClosed
+        try ANACopyItemLoader.load(fromLocalPath: path, unwrapArchives: unwrapArchives)
     }
 
     /// Discovers Apple Network Assistant / ARD 1.x workstations over virtual UDP port `3283`

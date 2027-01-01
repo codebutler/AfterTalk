@@ -82,13 +82,14 @@ Classic Mac OS was written for networks where everyone could be trusted. AfterTa
 - **Changes to your network from outside:** routing tables and zone changes, which only a router on the same cable may send. A broken zone change also crashes Mac OS X 10.5.6 and earlier.
 - **Echo requests to a whole network**, which make every Mac answer at once.
 - **Known attacks inside MacIP and between dial-in callers:** the ping of death, which crashes System 7; packets with the same sender and receiver (LAND), which crash MacTCP and Mac OS 8.0; and floods of new TCP connections, which crash MacTCP.
+- **Uninvited connections from the internet** to Macs that MacIP [connects directly to your network](/AfterTalk/docs/dial-in/#connect-directly-to-your-network). Computers in your own network can reach them.
 
 There is nothing to set up. **Router Activity → Firewall** shows the reason, sender, receiver, and number of blocked packets, also when the router is off. `aft router start` prints them with its status.
 
 ![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](/AfterTalk/gui/light/router-firewall.png)
 ![Router Activity window in AfterTalk with the Firewall tab open, listing the reason, sender, receiver, port and number of blocked packets](/AfterTalk/gui/dark/router-firewall.png)
 
-Only clear violations are blocked, because some old software bends the rules. A harmful packet that follows the rules and isn’t a known attack still gets through. Macs on the same cable can also reach each other without AfterTalk, so it can’t protect them from one another. MacIP and PPP Macs are behind network address translation, so computers on the internet can’t open connections to them.
+Only clear violations are blocked, because some old software bends the rules. A harmful packet that follows the rules and isn’t a known attack still gets through. Macs on the same cable can also reach each other without AfterTalk, so it can’t protect them from one another. Computers on the internet can’t open connections to Macs that use MacIP or dial in with PPP.
 
 ## Start a router from Terminal
 

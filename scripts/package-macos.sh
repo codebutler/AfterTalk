@@ -193,9 +193,12 @@ case "$ARCH" in
 esac
 
 # Normalize CFBundleShortVersionString to numeric major.minor.patch when version has a pre-release suffix.
+# The full version goes into AfterTalkFullVersion, so that a beta can tell that the final version is newer.
 BUNDLE_SHORT_VERSION="${VERSION%%-*}"
+FULL_VERSION="$VERSION"
 if [[ ! "$BUNDLE_SHORT_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
   BUNDLE_SHORT_VERSION="1.0.0"
+  FULL_VERSION="$BUNDLE_SHORT_VERSION"
 fi
 
 # Entitlements source files (source of truth from project.yml Release configs)
@@ -623,6 +626,8 @@ stamp_plist_version() {
   if [[ -f "$plist" ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${BUNDLE_SHORT_VERSION}" "$plist" 2>/dev/null \
       || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${BUNDLE_SHORT_VERSION}" "$plist"
+    /usr/libexec/PlistBuddy -c "Set :AfterTalkFullVersion ${FULL_VERSION}" "$plist" 2>/dev/null \
+      || /usr/libexec/PlistBuddy -c "Add :AfterTalkFullVersion string ${FULL_VERSION}" "$plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "$plist" 2>/dev/null \
       || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${BUILD_NUMBER}" "$plist"
     if [[ -n "$SENTRY_DSN" ]]; then
@@ -924,8 +929,8 @@ if [[ "$ARCH" == "universal" || "$ARCH" == "$HOST_ARCH" ]]; then
   echo "==> Smoke test: executing mounted AfterTalk.app/Contents/MacOS/aft --version..."
   aft_ver_out="$("${MOUNTED_APP}/Contents/MacOS/aft" --version)"
   echo "  aft --version output: ${aft_ver_out}"
-  if [[ "$aft_ver_out" != "$BUNDLE_SHORT_VERSION" ]]; then
-    echo "Error: Expected bundled aft --version to print '${BUNDLE_SHORT_VERSION}', got '${aft_ver_out}'." >&2
+  if [[ "$aft_ver_out" != "$FULL_VERSION" ]]; then
+    echo "Error: Expected bundled aft --version to print '${FULL_VERSION}', got '${aft_ver_out}'." >&2
     exit 1
   fi
 else

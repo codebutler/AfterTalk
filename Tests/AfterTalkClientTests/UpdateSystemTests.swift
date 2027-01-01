@@ -307,6 +307,8 @@ struct UpdateSystemTests {
         let fromPlist = AfterTalkVersionResolver.resolve(probe: plistProbe)
         #expect(fromPlist.version == SemanticVersion("1.4.2"))
         #expect(fromPlist.source == "Info.plist")
+        let beta = ["CFBundleShortVersionString": "1.4.2", "AfterTalkFullVersion": "1.4.2-beta.1"]
+        #expect(AfterTalkVersionResolver.version(inInfoDictionary: beta) == "1.4.2-beta.1")
 
         // 3. Linux baked build-info.json
         let buildInfo = Data(#"{"version":"1.5.0","channel":"debian-apt"}"#.utf8)

@@ -461,9 +461,9 @@ public enum AfterTalkVersionResolver {
         }
         if let appPath = probe.enclosingAppBundlePath,
            let plistData = probe.readFile(appPath + "/Contents/Info.plist"),
-           let short = shortVersion(fromInfoPlist: plistData),
-           let parsed = SemanticVersion(short) {
-            return ResolvedAppVersion(version: parsed, displayString: short, source: "Info.plist")
+           let version = version(fromInfoPlist: plistData),
+           let parsed = SemanticVersion(version) {
+            return ResolvedAppVersion(version: parsed, displayString: version, source: "Info.plist")
         }
         if let baked = probe.bakedBuildInfo?.version, let parsed = SemanticVersion(baked) {
             return ResolvedAppVersion(version: parsed, displayString: baked, source: "build-info.json")
@@ -471,9 +471,14 @@ public enum AfterTalkVersionResolver {
         return .unknown
     }
 
-    /// Extracts `CFBundleShortVersionString` from an XML or binary property list using
-    /// Foundation's property list parser (never string scraping).
-    static func shortVersion(fromInfoPlist data: Data) -> String? {
+    /// The version in an app's `Info.plist`. `CFBundleShortVersionString` may hold only numbers, so
+    /// `scripts/package-macos.sh` writes the full version of a beta into a key of its own.
+    public static func version(inInfoDictionary info: [String: Any]?) -> String? {
+        (info?["AfterTalkFullVersion"] ?? info?["CFBundleShortVersionString"]) as? String
+    }
+
+    /// The version in an XML or binary property list.
+    static func version(fromInfoPlist data: Data) -> String? {
         #if os(WASI)
         return nil
         #else
@@ -481,7 +486,7 @@ public enum AfterTalkVersionResolver {
               let dict = plist as? [String: Any] else {
             return nil
         }
-        return dict["CFBundleShortVersionString"] as? String
+        return version(inInfoDictionary: dict)
         #endif
     }
 }

@@ -80,6 +80,7 @@ extension FileSharingService {
         }
         if (vol.path == WASIVirtualEnvironment.sharedVolumePath || vol.path.hasPrefix("memory://")),
            let primaryVol = WASIVirtualEnvironment.shared.primaryVolume {
+            primaryVol.updateVolumeMetadata(name: vol.name, isReadOnly: effectiveReadOnly)
             await core.addVolume(primaryVol, access: access)
             return primaryVol.volumeID
         }
@@ -128,6 +129,8 @@ extension FileSharingService {
             if (vol.path == WASIVirtualEnvironment.sharedVolumePath || vol.path.hasPrefix("memory://")),
                let primaryVol = WASIVirtualEnvironment.shared.primaryVolume {
                 let vid = primaryVol.volumeID
+                // The volume outlives the server, so it still has the settings of the last start.
+                primaryVol.updateVolumeMetadata(name: vol.name, isReadOnly: effectiveRO)
                 serverVolumes.append(primaryVol)
                 volumeAccess[vid] = access(for: vol)
                 volMetaByID[vid] = (vol.name, vol.p2pAudience, effectiveRO)

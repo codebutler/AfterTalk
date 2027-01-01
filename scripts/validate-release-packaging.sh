@@ -228,13 +228,19 @@ for arch_pair in "x86_64:amd64" "aarch64:arm64"; do
     "Package: aftertalk" \
     "Version: ${TEST_VER}" \
     "Architecture: ${deb_arch}" \
-    "Depends: libsdl3-0 | libsdl3, libgl1, libpng16-16t64 | libpng16-16, fuse3" \
-    "Recommends: libgles2, ghostscript, cups-client, xdg-utils"; do
+    "libgl1, libpng16-16t64 | libpng16-16, fuse3" \
+    "libgles2, ghostscript, cups-client, xdg-utils"; do
     if ! grep -Fq "$needle" "$control_file"; then
       echo "FAIL: ${control_file} missing '${needle}'" >&2
       exit 1
     fi
   done
+
+  # Most Debian and Ubuntu versions have no SDL3 package, so the .deb brings its own library.
+  if grep -Fq "libsdl3" "$control_file"; then
+    echo "FAIL: ${control_file} depends on an SDL3 package" >&2
+    exit 1
+  fi
 
   if [[ ! -x "$postinst_file" ]]; then
     echo "FAIL: ${postinst_file} is not executable" >&2

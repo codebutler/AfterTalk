@@ -54,7 +54,9 @@ AfterTalk highlights the syntax as you type. Click **Check Syntax**, then **Run*
 
 *Script Editor in AfterTalk, with a result from Mac OS 9.2.2*
 
-A script can pass **Check Syntax** and still fail if the application doesn’t support a command. Check its dictionary first.
+Inside a `tell application` block a script can also use the application’s own commands, such as `list people` in a chat program. AfterTalk reads the application’s dictionary when you click **Run**, before it sends the first command, so a misspelled command stops the script before it changes anything. Only if a variable names the application, its block is checked when the script reaches it.
+
+**Check Syntax** doesn’t contact the Mac. It tells you from which line on commands are left to be checked when the script runs.
 
 ## Clipboard sync
 
