@@ -2785,6 +2785,8 @@ AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.
 3. Restart or reload your assistant. The first time it connects, select it in AfterTalk’s **Clients** list and click **Approve**.
 4. Click **Activity…** to audit every tool call, or select a client and click **Revoke** to withdraw access and end its open sessions.
 
+AfterTalk remembers an approved assistant by the name it gives. The question is there so that no assistant starts using your Macs without you noticing. It does not protect against other programs running under your user account.
+
 To require the desktop app’s approval and access policies (failing instead of falling back to standalone mode when the app is closed), add `"--require-gui"` to the `args` array (for example `["mcp", "--require-gui"]`).
 
 ![MCP settings in AfterTalk showing the running server, local HTTP endpoint, and approved and pending AI clients](https://codebutler.github.io/AfterTalk/pr-preview/pr-587/gui/light/mcp.png)
