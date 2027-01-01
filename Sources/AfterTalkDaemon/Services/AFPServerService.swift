@@ -71,8 +71,9 @@ final class AFPServerService: WarningService {
         }
         // Volumes are for local clients only, unless their `p2p_audience` says otherwise.
         let peers = start.peers
-        parts.add { await peers.withdraw(server) }
-        await peers.offer(server)
+        let serviceID = start.id
+        parts.add { await peers.withdraw(server, of: serviceID) }
+        await peers.offer(server, of: serviceID)
         id = start.id
         self.audiences = audiences
         self.privatePaths = start.privatePaths

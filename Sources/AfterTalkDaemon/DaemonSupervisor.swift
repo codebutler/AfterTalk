@@ -308,25 +308,26 @@ public actor DaemonSupervisor {
             // A service that was started by hand and is not in daemon.json goes on.
         }
 
-        // A moved service keeps the settings that it runs with, which a client may have given.
-        for id in movedIDs.sorted() where services[id] != nil {
-            stoppedIDs.append(id)
-            do {
-                _ = try await restartService(serviceID: id)
-                startedIDs.append(id)
-            } catch {
-                failed[id] = error.localizedDescription
-            }
-        }
-
         // The stops above are part of this reload, so these services start again below.
         stoppedServiceIDs.formIntersection(unchangedIDs)
 
         // A service that never started has no entry in `services`.
         failedServices = failedServices.filter { newEnabledByID[$0.key] != nil || oldConfigByID[$0.key] == nil }
 
-        // 2. Start newly added, newly enabled, or changed services.
+        // 2. Start newly added, newly enabled, or changed services, and move others to a changed default
+        // network, in the order of the file: a service may need those before it.
         for svc in newConfig.services where svc.enabled && svc.kind != .mcp {
+            if movedIDs.contains(svc.id), services[svc.id] != nil {
+                // It keeps the settings that it runs with, which a client may have given.
+                stoppedIDs.append(svc.id)
+                do {
+                    _ = try await restartService(serviceID: svc.id)
+                    startedIDs.append(svc.id)
+                } catch {
+                    failed[svc.id] = error.localizedDescription
+                }
+                continue
+            }
             guard services[svc.id] == nil, !startingServiceIDs.contains(svc.id),
                   !stoppedServiceIDs.contains(svc.id) else { continue }
             do {

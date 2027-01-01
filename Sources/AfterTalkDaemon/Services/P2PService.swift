@@ -40,8 +40,15 @@ actor DaemonPeers {
     /// This daemon's node on the links to peers, while the peers' service runs.
     nonisolated let node = AppleTalkHostSlot()
     private var isStarted = false
-    /// The running file servers. Peers have one address and one socket for files, so they see the last.
-    private var servers: [AFPServerCore] = []
+    /// The running file servers by service ID. Peers have one address and one socket for files, so they
+    /// see only ``offered``.
+    private var servers: [String: AFPServerCore] = [:]
+    /// The IDs in the order of their first start. A restart keeps the place, so that peers don't get
+    /// another server when one of them only moves to another network.
+    private var places: [String] = []
+
+    /// The one that was added last.
+    var offered: AFPServerCore? { places.last { servers[$0] != nil }.flatMap { servers[$0] } }
 
     init(manager: P2PManager?) {
         link = DaemonPeerLink(manager)
@@ -50,18 +57,19 @@ actor DaemonPeers {
     var manager: P2PManager? { link.manager }
 
     /// Lets peers open the volumes of `server` that are meant for them, while the peers' service runs.
-    func offer(_ server: AFPServerCore) async {
-        servers.append(server)
+    func offer(_ server: AFPServerCore, of serviceID: String) async {
+        servers[serviceID] = server
+        if !places.contains(serviceID) { places.append(serviceID) }
         await attachServer()
     }
 
-    func withdraw(_ server: AFPServerCore) async {
-        servers.removeAll { $0 === server }
+    func withdraw(_ server: AFPServerCore, of serviceID: String) async {
+        if servers[serviceID] === server { servers[serviceID] = nil }
         await attachServer()
     }
 
     private func attachServer() async {
-        await manager?.attachAFPServer(servers.last, offersToPeers: true)
+        await manager?.attachAFPServer(offered, offersToPeers: true)
     }
 
     /// The manager. The first call loads the identity of this computer.

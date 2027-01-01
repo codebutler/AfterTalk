@@ -89,6 +89,30 @@ struct ServiceReloadTests {
         await supervisor.shutdown()
     }
 
+    @Test("Peers keep their file server when another one restarts")
+    func peersKeepServer() async throws {
+        let folder = try makeTempDir("peer-servers")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func server() async throws -> AFPServerCore {
+            try await AFPServerCore(
+                config: AFPServerConfig.build(
+                    serverName: "S", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
+                    enableBonjour: false, enableSLP: false
+                ),
+                volumes: [LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: folder)]
+            )
+        }
+        let peers = DaemonPeers(manager: nil)
+        let (first, last, restarted) = (try await server(), try await server(), try await server())
+        await peers.offer(first, of: "first")
+        await peers.offer(last, of: "last")
+        await peers.withdraw(first, of: "first")
+        await peers.offer(restarted, of: "first")
+        #expect(await peers.offered === last)
+        await peers.withdraw(last, of: "last")
+        #expect(await peers.offered === restarted)
+    }
+
     // MARK: - Settings from another computer
 
     private func home() throws -> (folder: URL, options: DaemonSupervisorOptions) {
