@@ -352,8 +352,6 @@ extension ANASession {
         keepObserving: Bool = false,
         requestRefresh: Bool = false
     ) async throws -> ANAScreenshotCapture {
-        // A picture that is there already only has to settle: a still screen sends nothing more.
-        let hasPicture = isObserving && screenPictureComplete && !requestRefresh
         let needsUpgrade = isObserving && controlMode != .observe && screenControlMode == .observe
         if !isObserving || needsUpgrade {
             if needsUpgrade {
@@ -373,7 +371,9 @@ extension ANASession {
         let startGen = currentFramebuffer?.generation ?? 0
         let startTiles = totalScreenTilesApplied
         var lastGen = startGen
-        var lastUpdateTime: ContinuousClock.Instant? = hasPicture && !needsUpgrade ? .now : nil
+        // A picture that is there already, from before or from the lines above, only has to settle: a still screen sends
+        // nothing more.
+        var lastUpdateTime: ContinuousClock.Instant? = screenPictureComplete && !requestRefresh ? .now : nil
         let deadline = ContinuousClock.now + timeout
 
         while ContinuousClock.now < deadline {

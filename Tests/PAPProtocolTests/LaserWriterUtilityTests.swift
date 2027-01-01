@@ -11,6 +11,7 @@
 // - Full end-to-end bidirectional PAP loopback tests against `PAPServer` + `VirtualLaserWriterState`
 
 import Foundation
+import Synchronization
 import Testing
 import TestSupport
 @testable import AppleTalkCore
@@ -437,7 +438,7 @@ struct LaserWriterUtilityLoopbackTests {
         let afterRename = try await utility.queryDiagnostics()
         #expect(afterRename.printerName == "PrintShop IIg")
 
-        // 5. Download a Type 1 PFA font to RAM (with progress callback) & a second font to Disk
+        // 5. A font download is refused: every job is converted by itself, so a later one could not use the font.
         let pfa = """
         %!PS-AdobeFont-1.0: Charcoal-Display 001.000
         /FontName /Charcoal-Display def
@@ -445,43 +446,20 @@ struct LaserWriterUtilityLoopbackTests {
         AABBCCDD
         cleartomark
         """
-        let converted = try PostScriptFontConverter.convert(data: Data(pfa.utf8), filename: "Charcoal.pfa")
-        final class ProgressBox: @unchecked Sendable {
-            private let lock = NSLock()
-            var lastSent = 0
-            var total = 0
-            func record(_ s: Int, _ t: Int) {
-                lock.withLock {
-                    lastSent = s
-                    total = t
-                }
+        let font = try PostScriptFontConverter.convert(data: Data(pfa.utf8), filename: "Charcoal.pfa")
+        final class Progress: Sendable {
+            let value = Mutex((sent: 0, total: 0))
+        }
+        let progress = Progress()
+        for destination in [PostScriptFontDestination.ram, .disk] {
+            await #expect(throws: (any Error).self) {
+                try await utility.downloadFont(font, destination: destination, progress: { sent, total in
+                    progress.value.withLock { $0 = (sent, total) }
+                })
             }
         }
-        let progressBox = ProgressBox()
-        let dlResult = try await utility.downloadFont(
-            converted,
-            destination: .ram,
-            progress: { sent, total in progressBox.record(sent, total) }
-        )
-        #expect(!dlResult.hasPostScriptError)
-        #expect(progressBox.total > 0)
-        #expect(progressBox.lastSent == progressBox.total)
-
-        let diskPFA = """
-        %!PS-AdobeFont-1.0: Geneva-Disk 001.000
-        /FontName /Geneva-Disk def
-        currentfile eexec
-        11223344
-        cleartomark
-        """
-        let diskFont = try PostScriptFontConverter.convert(data: Data(diskPFA.utf8), filename: "GenevaDisk.pfa")
-        let diskResult = try await utility.downloadFont(diskFont, destination: .disk)
-        #expect(!diskResult.hasPostScriptError)
-        #expect(diskResult.stdout.contains("@@FONT_SAVED_DISK:"))
-
-        let fontsAfterDL = try await utility.listFonts()
-        #expect(fontsAfterDL.contains("Charcoal-Display"))
-        #expect(fontsAfterDL.contains("Geneva-Disk"))
+        #expect(progress.value.withLock { $0.total > 0 && $0.sent == $0.total })
+        #expect(try await utility.listFonts() == initialFonts)
 
         // 6. Execute interactive PostScript console snippets (valid & error)
         let calcExec = try await utility.execute("6 7 mul == statusdict begin pagecount == end")

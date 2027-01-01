@@ -331,7 +331,7 @@ public struct ImageWriterDecoder: Sendable {
         var nextPageHeight: Int?
 
         func startNextPage() {
-            if let height = nextPageHeight, height != pageHeight {
+            if let height = nextPageHeight, height != pageHeight, budget.chargeWork(pageWidth * height) {
                 pageHeight = height
                 blankPage = makeBlankPage(width: pageWidth, height: height, dpi: dpi)
             }
@@ -503,7 +503,7 @@ public struct ImageWriterDecoder: Sendable {
                 case 0x0A: // LF - advance paper by current line spacing
                     try performLineFeed()
                 case 0x0C: // FF - eject current page
-                    if isAboveFirstLine || (pageEndedByItself && !currentPage.hasInk) {
+                    if (isAboveFirstLine || pageEndedByItself) && !currentPage.hasInk {
                         // The text filled its page exactly, or up to the first line of the next one, and this ends the
                         // same page.
                         pageEndedByItself = false

@@ -1192,9 +1192,10 @@ public actor PPPSession {
 
     private func handleIPCPConfigureRequest(_ pkt: PPPControlPacket) async {
         guard let options = PPPConfigOption.decodeList(pkt.data) else { return }
-        // IPCP was open, or the caller closed it and now opens it again. Both sides then need a new request and answer
-        // (RFC 1661 section 4.1).
-        if phase == .active {
+        // IPCP was open, or the caller closed it and now opens it again, also in the middle of the negotiation. Both
+        // sides then need a new request and answer (RFC 1661 section 4.1).
+        let isClosed = phase == .ipcpNegotiation && !ipcpSelfAcked && ipcpReqSentAt == nil
+        if phase == .active || isClosed {
             resetIPCP()
             phase = .ipcpNegotiation
             publishSnapshot()

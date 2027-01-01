@@ -118,8 +118,7 @@ public actor RetroHTTPProxyServer {
     private var totalRequests: UInt64 = 0
     private var totalBytesTransferred: UInt64 = 0
     /// Hosts that have answered over HTTPS. The browser asks for them with `http://`, but the proxy never does.
-    /// The port is the one that the host uses for HTTPS, if a redirect named it.
-    private var httpsAuthorities: [HTTPSAuthorityKey: UInt16?] = [:]
+    private var httpsAuthorities: Set<HTTPSAuthorityKey> = []
     /// Hosts that a page or redirect named with `https://`, which the proxy changed to `http://`. HTTPS is tried
     /// first. Any page can name any host, so this says nothing about whether HTTPS works there.
     private var linkedHTTPSAuthorities: Set<HTTPSAuthorityKey> = []
@@ -303,18 +302,12 @@ public actor RetroHTTPProxyServer {
     /// Records a downgraded HTTPS authority (`host` + rewritten HTTP `port`) so follow-up
     /// plaintext requests to `http://host:port/...` (including explicit `:8443` or `:443`)
     /// are upgraded back to HTTPS upstream.
-    ///
-    /// - Parameter tlsPort: The port for HTTPS, if a redirect from `authority` named it.
-    public func rememberHTTPSAuthority(_ authority: HTTPSAuthorityKey, tlsPort: UInt16? = nil) {
+    public func rememberHTTPSAuthority(_ authority: HTTPSAuthorityKey) {
         // Bound cache size cleanly so long-lived daemons cannot grow memory unboundedly.
-        if httpsAuthorities.count >= 4096 && httpsAuthorities[authority] == nil {
+        if httpsAuthorities.count >= 4096 && !httpsAuthorities.contains(authority) {
             httpsAuthorities.removeAll(keepingCapacity: true)
         }
-        if let tlsPort {
-            httpsAuthorities[authority] = .some(tlsPort)
-        } else if httpsAuthorities[authority] == nil {
-            httpsAuthorities[authority] = .some(nil)
-        }
+        httpsAuthorities.insert(authority)
     }
 
     /// Remember that `authority` was linked with `https://`.
@@ -342,9 +335,15 @@ public actor RetroHTTPProxyServer {
             || httpsForms.contains(HTTPSAuthorityKey(formAt: endpoint).withAnyForm)
     }
 
+    /// The port for HTTPS at an address with the port `port`: the standard port of HTTP stands for the standard port of
+    /// HTTPS, and any other port for itself, such as :8443.
+    private func httpsPort(for port: UInt16) -> UInt16 {
+        port == limits.httpPort ? limits.httpsPort : port
+    }
+
     /// Whether the host has answered over HTTPS.
     private func usesHTTPS(host: String, port: UInt16) -> Bool {
-        httpsAuthorities[HTTPSAuthorityKey(host: host, port: port)] != nil
+        httpsAuthorities.contains(HTTPSAuthorityKey(host: host, port: port))
     }
 
     /// - Parameter target: The ``plainKey(of:)`` of a host that takes no HTTPS connections, or the absolute URL of a single page
@@ -447,10 +446,7 @@ public actor RetroHTTPProxyServer {
         var allowPlainHTTPFallback = false
         // Whether HTTPS is tried because of a link, not because the user's settings say so.
         var isLinked = false
-        // An address with the standard port of HTTP stands for the standard port of HTTPS, and any other port for
-        // itself (such as :8443), unless the site redirected from there to another port.
-        let knownPort = httpsAuthorities[HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port)] ?? nil
-        let tlsPort = knownPort ?? (originalEndpoint.port == limits.httpPort ? limits.httpsPort : originalEndpoint.port)
+        let tlsPort = httpsPort(for: originalEndpoint.port)
         let stripCredentials = (cfg.transformMode == .wayback)
 
         if cfg.transformMode == .wayback,
@@ -606,7 +602,11 @@ public actor RetroHTTPProxyServer {
                         request, from: currentEndpoint, stripCredentials: strippedCredentials
                     )
                     if isSameHostHTTPSUpgrade {
-                        rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: plainPort), tlsPort: resolvedRedirect.port)
+                        // A redirect to another port says nothing about the other pages of the site: a router may move
+                        // only `/admin` to :8443. Each of them is asked for again where the browser asked.
+                        if resolvedRedirect.port == httpsPort(for: plainPort) {
+                            rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: plainPort))
+                        }
                         if resolvedRedirect.port != 443 {
                             rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: resolvedRedirect.port))
                         }

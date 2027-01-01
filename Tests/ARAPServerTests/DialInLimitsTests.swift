@@ -264,6 +264,7 @@ struct DialInLimitsTests {
         let peer = TestPPPClientPeer(endpoint: clientEnd)
         try await peer.open()
         try await session.start()
+        try await peer.beginCall()
         let frame = try #require(await peer.nextFrame())
         let request = try #require(PPPControlPacket.decode(frame.information))
         let options = try #require(PPPConfigOption.decodeList(request.data))

@@ -244,6 +244,8 @@ public enum MacPICTDecoder {
         /// Whether the picture's own pixels are too many for the canvas, so that only a part of it would be drawn.
         var isTooLargeToDraw = false
         var embeddedImages: [Data] = []
+        /// Whether an image leaves a margin, or is cropped or clipped.
+        var isImageOnlyPart = false
         /// Whether the text for Macs without QuickTime was drawn before the first image was found.
         var hasDrawnNotice = false
         var embeddedImageFormat: String?
@@ -650,10 +652,11 @@ public enum MacPICTDecoder {
                 let start = reader.cursor
                 if opcode == 0x8200, let sub = data.safeSubdata(offset: start, length: len) {
                     if let extracted = extractEmbeddedQuickTimeImage(from: sub) {
+                        let placement = QuickTimePlacement(payload: sub, canvas: &canvas)
+                        if !placement.isWholePicture(of: canvas) { isImageOnlyPart = true }
                         if embeddedImages.count < images.count {
                             drawQuickTimeImage(
-                                images[embeddedImages.count], payload: sub, bounds: canvas.bounds, fg: fgColor,
-                                bg: bgColor, canvas: &canvas
+                                images[embeddedImages.count], at: placement, fg: fgColor, bg: bgColor, canvas: &canvas
                             )
                         }
                         embeddedImages.append(extracted.data)
@@ -676,7 +679,7 @@ public enum MacPICTDecoder {
 
         var embeddedImageData: Data?
         if images.isEmpty, !embeddedImages.isEmpty {
-            if !hasDrawnNotice, embeddedImages.count == 1, canvas.rgba.allSatisfy({ $0 == 255 }) {
+            if !hasDrawnNotice, !isImageOnlyPart, embeddedImages.count == 1, canvas.rgba.allSatisfy({ $0 == 255 }) {
                 embeddedImageData = embeddedImages[0]
             } else {
                 // Go through it again, now without the notice, or with a box in the place of each image.
@@ -1190,40 +1193,78 @@ public enum MacPICTDecoder {
         text.hasPrefix("QuickTime\u{2122} and a") || text.hasSuffix(" decompressor") || text.hasPrefix("are needed to see this picture")
     }
 
-    /// Draws a decoded image in its place, or a crossed box if it is `nil`.
+    /// Where and how a compressed image is drawn.
     ///
     /// Layout of `CompressedQuickTime` (*Inside Macintosh: QuickTime*, ch. 3, "Compressed Picture Opcodes"): version (2),
     /// matrix (36), matte size (4), matte rectangle (8), transfer mode (2), source rectangle (8), accuracy (4),
     /// mask region size (4), matte, mask region, image description, image.
-    private static func drawQuickTimeImage(
-        _ image: DecodedPICTImage?, payload: Data, bounds: QDRect, fg: RGB, bg: RGB, canvas: inout CanvasBuffer
-    ) {
-        var reader = ByteReader(data: Data(payload), pictStart: 0, cursor: 2)
-        /// The matrix has 16.16 numbers, except for its third column. Rotated images are drawn upright.
-        let matrix = (0..<9).map { _ in Double(Int32(bitPattern: reader.readUInt32())) / 65536 }
-        let matteSize = reader.readUInt32()
-        reader.skip(8)
-        let mode = reader.readUInt16()
-        let source = reader.readRectChecked() ?? QDRect(top: 0, left: 0, bottom: 0, right: 0)
-        reader.skip(4)
-        let maskSize = Int(min(reader.readUInt32(), 0xFFFF))
-        var mask: Region?
-        if matteSize == 0, maskSize >= 10 {
-            _ = reader.readUInt16()
-            mask = Region(&reader, end: min(payload.count, reader.cursor + maskSize - 2), canvas: &canvas)
+    private struct QuickTimePlacement {
+        /// The part of the image that is drawn.
+        let source: QDRect
+        /// Its place in the picture, `nil` if the payload gives none.
+        let target: QDRect?
+        let mode: UInt16
+        let mask: Region?
+        /// The size of the whole image (`ImageDescription`, bytes 32 to 35), 0 if it is missing.
+        let imageSize: (width: Int, height: Int)
+
+        /// Rotated images are drawn upright.
+        init(payload: Data, canvas: inout CanvasBuffer) {
+            var reader = ByteReader(data: Data(payload), pictStart: 0, cursor: 2)
+            // The matrix has 16.16 numbers, except for its third column.
+            let matrix = (0..<9).map { _ in Double(Int32(bitPattern: reader.readUInt32())) / 65536 }
+            let matteSize = reader.readUInt32()
+            reader.skip(8)
+            mode = reader.readUInt16()
+            source = reader.readRectChecked() ?? QDRect(top: 0, left: 0, bottom: 0, right: 0)
+            reader.skip(4)
+            let maskSize = Int(min(reader.readUInt32(), 0xFFFF))
+            reader.skip(Int(min(matteSize, UInt32(reader.remaining))))
+            let maskEnd = min(payload.count, reader.cursor + maskSize)
+            if maskSize >= 10 {
+                _ = reader.readUInt16()
+                mask = Region(&reader, end: maskEnd, canvas: &canvas)
+            } else {
+                mask = nil
+            }
+            reader.cursor = maskEnd
+            reader.skip(32)
+            let width = Int(reader.readUInt16())
+            imageSize = (width, Int(reader.readUInt16()))
+
+            func place(_ value: Int, scale: Double, offset: Double) -> Int {
+                Int(min(max((Double(value) * scale + offset).rounded(), -32768), 32767))
+            }
+            let target = QDRect(
+                top: place(source.top, scale: matrix[4], offset: matrix[7]),
+                left: place(source.left, scale: matrix[0], offset: matrix[6]),
+                bottom: place(source.bottom, scale: matrix[4], offset: matrix[7]),
+                right: place(source.right, scale: matrix[0], offset: matrix[6])
+            )
+            self.target = target.width > 0 && target.height > 0 ? target : nil
         }
 
-        func place(_ value: Int, scale: Double, offset: Double) -> Int {
-            Int(min(max((Double(value) * scale + offset).rounded(), -32768), 32767))
+        /// Whether the image file by itself looks like the picture: all of it is drawn, over the whole canvas.
+        func isWholePicture(of canvas: CanvasBuffer) -> Bool {
+            guard let target else { return true }
+            func covers(_ rect: QDRect) -> Bool {
+                rect.top <= canvas.bounds.top && rect.left <= canvas.bounds.left
+                    && rect.bottom >= canvas.bounds.bottom && rect.right >= canvas.bounds.right
+            }
+            let isCropped = imageSize.width > 0 && imageSize.height > 0
+                && (source.width < imageSize.width || source.height < imageSize.height)
+            let isClipped = canvas.clip.map { !$0.bands.isEmpty || !covers($0.bounds) } ?? false
+            return covers(target) && target.width == canvas.width && target.height == canvas.height
+                && mask == nil && !isCropped && !isClipped
         }
-        var target = QDRect(
-            top: place(source.top, scale: matrix[4], offset: matrix[7]),
-            left: place(source.left, scale: matrix[0], offset: matrix[6]),
-            bottom: place(source.bottom, scale: matrix[4], offset: matrix[7]),
-            right: place(source.right, scale: matrix[0], offset: matrix[6])
-        )
-        if target.width <= 0 || target.height <= 0 { target = bounds }
+    }
+
+    /// Draws a decoded image in its place, or a crossed box if it is `nil`.
+    private static func drawQuickTimeImage(
+        _ image: DecodedPICTImage?, at placement: QuickTimePlacement, fg: RGB, bg: RGB, canvas: inout CanvasBuffer
+    ) {
         guard let image else {
+            guard let target = placement.target else { return }
             let gray = RGB(r: 0xDD, g: 0xDD, b: 0xDD), black = RGB(r: 0, g: 0, b: 0)
             let solid = [UInt8](repeating: 0xFF, count: 8)
             canvas.fillRectSolid(target, color: gray)
@@ -1236,9 +1277,10 @@ public enum MacPICTDecoder {
             return
         }
         let whole = QDRect(top: 0, left: 0, bottom: image.height, right: image.width)
+        let source = placement.source
         canvas.copyBits(
             bounds: whole, readableWidth: image.width, from: source.width > 0 && source.height > 0 ? source : whole,
-            to: target, mode: mode, mask: mask, fg: fg, bg: bg
+            to: placement.target ?? canvas.bounds, mode: placement.mode, mask: placement.mask, fg: fg, bg: bg
         ) { x, y in
             let index = (y * image.width + x) * 4
             return .color(RGB(r: image.rgba[index], g: image.rgba[index + 1], b: image.rgba[index + 2]))

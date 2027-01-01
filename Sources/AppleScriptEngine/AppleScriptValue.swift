@@ -66,6 +66,15 @@ public struct AppleScriptList: RandomAccessCollection, ExpressibleByArrayLiteral
 
 /// Fields of an AppleScript record, together with how deeply they nest. See ``AppleScriptList``.
 public struct AppleScriptRecord: RandomAccessCollection, ExpressibleByArrayLiteral, Sendable {
+    /// The key as it is compared: names without regard to case, but codes such as `«class abcd»` exactly.
+    static func normalizedKey(_ key: String) -> String {
+        AppleScriptTermResolver.rawCode(key) == nil ? key.lowercased() : key
+    }
+
+    static func isSameKey(_ lhs: String, _ rhs: String) -> Bool {
+        normalizedKey(lhs) == normalizedKey(rhs)
+    }
+
     public typealias Element = (key: String, value: AppleScriptValue)
 
     /// The fields in order.
@@ -742,9 +751,9 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         _ fields: AppleScriptRecord,
         by equal: (AppleScriptValue, AppleScriptValue) -> Bool = appleScriptEquals
     ) -> Bool {
-        let values = Dictionary(record.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        let values = Dictionary(record.map { (AppleScriptRecord.normalizedKey($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
         return fields.allSatisfy { field in
-            values[field.key.lowercased()].map { equal($0, field.value) } ?? false
+            values[AppleScriptRecord.normalizedKey(field.key)].map { equal($0, field.value) } ?? false
         }
     }
 

@@ -117,6 +117,11 @@ actor TestPPPClientPeer {
         }
     }
 
+    /// Sends the first byte of a call, a flag. On a line without modem commands the server waits for it.
+    func beginCall() async throws {
+        try await sendRaw(Data([0x7E]))
+    }
+
     func sendRaw(_ data: Data) async throws {
         try await endpoint.write(data)
     }
@@ -346,6 +351,7 @@ struct PPPProtocolAndSessionTests {
 
         try await peer.open()
         try await session.start()
+        try await peer.beginCall()
 
         // 1. Server sends initial LCP Configure-Request proposing CHAP-MD5.
         let srvLcp1 = try #require(await peer.nextFrame())
@@ -543,6 +549,7 @@ struct PPPProtocolAndSessionTests {
 
         try await peer.open()
         try await session.start()
+        try await peer.beginCall()
 
         // Complete LCP handshake
         let srvLcp = try #require(await peer.nextFrame())

@@ -684,7 +684,7 @@ private final class ExecutionContext {
                let existing = lookupVariable(varName),
                case .record(let record) = existing {
                 var fields = record.fields
-                if let idx = fields.firstIndex(where: { $0.key.lowercased() == propName.lowercased() }) {
+                if let idx = fields.firstIndex(where: { AppleScriptRecord.isSameKey($0.key, propName) }) {
                     fields[idx] = (key: fields[idx].key, value: value)
                 } else {
                     fields.append((key: propName, value: value))
@@ -1045,7 +1045,7 @@ private final class ExecutionContext {
             return .list(joined)
         case (.record(let a), .record(let b)):
             var merged = a.fields
-            for pair in b where !merged.contains(where: { $0.key.lowercased() == pair.key.lowercased() }) {
+            for pair in b where !merged.contains(where: { AppleScriptRecord.isSameKey($0.key, pair.key) }) {
                 merged.append(pair)
             }
             return .record(AppleScriptRecord(merged))
@@ -1225,7 +1225,7 @@ private final class ExecutionContext {
             case .string(let s):
                 if lower == "length" || lower == "count" { return .integer(Int64(s.count)) }
             case .record(let fields):
-                if let found = fields.first(where: { $0.key.lowercased() == lower }) {
+                if let found = fields.first(where: { AppleScriptRecord.isSameKey($0.key, propName) }) {
                     return found.value
                 }
                 if lower == "length" || lower == "count" { return .integer(Int64(fields.count)) }
