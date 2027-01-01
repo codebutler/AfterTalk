@@ -314,14 +314,21 @@ public actor AppleTalkRouter {
     /// (used for `P2PRouterPort` as Trusted Peers come online without restarting local LAN ports).
     ///
     /// - Parameter onlyIfFree: Throw, and change nothing, if a port with this ID exists or its network
-    ///   range is taken. Otherwise it replaces that port, and gets no route for a range that another
+    ///   range is taken, after waiting for a probe that decides that. Otherwise it replaces that port, and gets no route for a range that another
     ///   cable has.
     public func attachPort(_ port: any RouterPort, onlyIfFree: Bool = false) async throws {
         guard isRunning else {
             throw RouterConfigError.invalidPortSpec("Router is not running")
         }
-        if onlyIfFree { try checkIsFree(port) }
         let gen = lifecycleGeneration
+        if onlyIfFree {
+            let detachGen = portDetachGenerations[port.id] ?? 0
+            await waitForProbes(overlapping: port)
+            guard isRunning, lifecycleGeneration == gen, (portDetachGenerations[port.id] ?? 0) == detachGen else {
+                throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
+            }
+            try checkIsFree(port)
+        }
         if activePorts[port.id] != nil {
             await detachPort(id: port.id)
         }
@@ -425,12 +432,23 @@ public actor AppleTalkRouter {
         let routed = routingTable.entries.first {
             !$0.state.isBad && RoutingTable.rangesOverlap($0.networkRange, range)
         }?.portID
-        let planned = activePorts.values.first { other in
+        if let other = routed ?? portsPlanning(range).first { throw RouterConfigError.overlappingRanges(port.id, other) }
+    }
+
+    /// The ports that have no network yet and will use one that overlaps `range` if they find no router.
+    private func portsPlanning(_ range: AppleTalkNetworkRange) -> [String] {
+        activePorts.values.filter { other in
             let config = other.port.config
             return !config.kind.isExterior && !other.isSeeded && config.seedMode != .nonSeed
                 && config.networkRange.map { RoutingTable.rangesOverlap($0, range) } == true
-        }?.port.id
-        if let other = routed ?? planned { throw RouterConfigError.overlappingRanges(port.id, other) }
+        }.map(\.port.id)
+    }
+
+    /// Waits until each port that may want the range of `port` has its network. A router on its cable can
+    /// give it another one, and then the range is free.
+    private func waitForProbes(overlapping port: any RouterPort) async {
+        guard let range = port.config.networkRange else { return }
+        for probe in portsPlanning(range).compactMap({ softSeedTasks[$0] }) { await probe.value }
     }
 
     /// Dynamically detach and close a port, withdrawing its routes/zones and notifying peers.

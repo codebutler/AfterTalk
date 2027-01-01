@@ -603,7 +603,8 @@ final class DiskImageSession: Identifiable {
     nonisolated static func writeLocalMetadata(
         resourceFork: Data, finderInfo: Data?, to localURL: URL
     ) throws {
-        let info = finderInfo?.count == 32 ? finderInfo : nil
+        // All zeros means that the item has none.
+        let info = finderInfo.flatMap { $0.count == 32 && $0.contains(where: { $0 != 0 }) ? $0 : nil }
         #if os(macOS)
         if !resourceFork.isEmpty,
            !PlatformBridge.writeXattr(localURL.path, name: ClassicMacMetadata.resourceFork, data: resourceFork) {
@@ -613,10 +614,9 @@ final class DiskImageSession: Identifiable {
             throw BrowserTransferError.metadataNotSaved(localURL.lastPathComponent)
         }
         #else
-        let usefulInfo = info?.contains(where: { $0 != 0 }) == true ? info : nil
-        if !resourceFork.isEmpty || usefulInfo != nil {
+        if !resourceFork.isEmpty || info != nil {
             let sidecar = AppleDouble.build(
-                finderInfo: usefulInfo,
+                finderInfo: info,
                 resourceFork: resourceFork.isEmpty ? nil : resourceFork
             )
             try sidecar.writeAtomicallyIfSupported(to: appleDoubleURL(for: localURL))
