@@ -408,6 +408,11 @@ extension P2PManager {
 
         switch signal.kind {
         case .offer:
+            if disconnectedPeers.contains(peerID) {
+                // The user disconnected this peer. It learns that, and does not offer again on its own.
+                await publishSignal(PairwiseSignal(kind: .bye, sessionNonce: signal.sessionNonce), to: peerID)
+                return
+            }
             if inMemoryPeerNetwork != nil {
                 if activeSessions[peerID] == nil {
                     await establishInMemorySession(

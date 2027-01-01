@@ -55,7 +55,7 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 | `--aurp-local-port <port>` | Local UDP port for AURP peering (default `387`). |
 | `--transport <kind>` | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported). |
 
-Without any of these flags, `aft afp serve`, `aft print serve`, `aft print airprint`, `aft netboot serve --apple2`, `aft time serve` and `aft macip start` run on **every network at once**: each Ethernet network and LocalTalk over UDP. They follow networks that come and go while they run. TashTalk adapters and AURP tunnels are used only when you name them.
+Without any of these flags, `aft afp serve`, `aft print serve`, `aft print airprint`, `aft netboot serve --apple2`, `aft time serve`, `aft macip start` and `aft chat serve` run on **every network at once**: each Ethernet network and LocalTalk over UDP. They follow networks that come and go while they run. TashTalk adapters and AURP tunnels are used only when you name them.
 
 ---
 
@@ -429,7 +429,7 @@ aft time query --sntp 127.0.0.1 --port 123
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft chat serve` | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `-n/--nickname <name>` (to write in it), `--zone <*>`, `-i/--interface <iface>`, `--transport <ethertalk\|ltoudp\|aurp>`, `--socket <205>` |
+| `aft chat serve` | Open a chat room for GlobalTalk Chat and show what people write | `--name <room>`, `-n/--nickname <name>` (to write in it), `--zone <*>`, `-i/--interface <iface>` or `--transport <ethertalk\|ltoudp\|aurp>` (one network only), `--socket <205>` |
 | `aft chat rooms` | List the chat rooms on the network | `--zone <*>`, `-i/--interface <iface>`, `--transport` |
 | `aft chat join <room>` | Take part in a room, one message per line | `-n/--nickname <name>` (required), `--zone <*>`, `-i/--interface <iface>`, `--transport` |
 | `aft chat send <room> <message>` | Send one message and leave | the same as `join` |

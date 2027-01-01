@@ -56,10 +56,10 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_peer",
-            description: "Manage host P2P Trusted Peers & ACLs: create invite links (with custom expires_hours and share_overrides), request trust, connect to Public nodes, approve/ignore/cancel/revoke/block/unblock peers (by aft1... ID or short fingerprint prefix), and update permissions or per-share ACLs.",
+            description: "Manage host P2P Trusted Peers & ACLs: create invite links (with custom expires_hours and share_overrides), request trust, connect to Public nodes, disconnect a trusted peer until connect or the next start, approve/ignore/cancel/revoke/block/unblock peers (by aft1... ID or short fingerprint prefix), and update permissions or per-share ACLs.",
             inputSchema: objSchema(
                 properties: [
-                    "action": ["type": "string", "enum": ["invite", "request", "connect_public", "approve", "ignore", "cancel", "revoke", "block", "unblock", "set_permissions", "set_share_acl"]],
+                    "action": ["type": "string", "enum": ["invite", "request", "connect_public", "connect", "disconnect", "approve", "ignore", "cancel", "revoke", "block", "unblock", "set_permissions", "set_share_acl"]],
                     "peer_id": ["type": "string", "description": "Full aft1... peer code, aftertalk://peer/... URI, or short fingerprint prefix (e.g. A7F2-91C4)."],
                     "greeting": ["type": "string"],
                     "expires_hours": ["type": "number", "description": "Invite token lifetime in hours (default 168 = 7 days)."],

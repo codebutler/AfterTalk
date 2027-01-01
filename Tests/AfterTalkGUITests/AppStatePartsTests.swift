@@ -254,6 +254,11 @@ struct AppStatePartsTests {
             #expect(links.browsedEthernetInterfaces == ["eth1", "eth2"])
             links.setOn(LToUDPConstants.interfaceString(), false)
             #expect(links.enabledNetworks == ["eth1", "eth2"])
+            let address = AppleTalkAddress(network: 65280, node: 1, socket: 250)
+            #expect(throws: StartProblem.self) { try links.checkIsOn(.etherTalk(interface: "eth0", address: address)) }
+            #expect(throws: StartProblem.self) { try links.checkIsOn(.ltoUDP(group: "239.192.76.84", port: 1954, address: address)) }
+            try links.checkIsOn(.etherTalk(interface: "eth1", address: address))
+            try links.checkIsOn(.tcp(host: "127.0.0.1", port: 548))
             #expect(NetworkLinks(defaults: defaults).offInterfaces == ["eth0"])
             #expect(!NetworkLinks(defaults: defaults).enableLToUDP)
             links.setOn("eth0", true)

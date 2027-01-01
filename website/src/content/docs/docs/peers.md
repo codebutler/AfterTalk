@@ -59,6 +59,8 @@ The interactive browser [Web Demo](/AfterTalk/demo/) runs the exact same AppleTa
 
 If a peer appears offline, click **Activity…** in Peers settings to check direct UDP connectivity and relay status.
 
+To end the connection to a peer, select it in Peers Activity and click **Disconnect**. You stay trusted peers, but it cannot connect again until you click **Connect** or start Peer Sharing again.
+
 ### Use a TURN relay
 
 Some firewalls block every direct connection. A TURN server passes the encrypted traffic on instead. In **Settings → Peers**, enter its address in **TURN Relay**, its port if it is not 3478, and the **User Name** and **Password** your provider gave you. You can also paste a whole address such as `turn:name:password@turn.example.com:3478`, and AfterTalk fills in the other fields. Check **Relay Only** to never connect directly, for example so that peers don't see your internet address.

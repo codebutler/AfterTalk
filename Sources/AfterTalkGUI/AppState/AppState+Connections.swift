@@ -70,6 +70,7 @@ extension AppState: LoginHost {
 
     /// Construct the appropriate `AFPTransport` for `selection` honoring XPC helper settings.
     func makeAFPTransport(for selection: ServerSelection) throws -> any AFPTransport {
+        try links.checkIsOn(selection.transport)
         let useXPC: Bool = {
             switch selection.transport {
             case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)

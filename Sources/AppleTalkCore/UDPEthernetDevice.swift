@@ -655,6 +655,8 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
             }
 
             let frame = Data(buffer.prefix(bytesRead))
+            // A multicast remote sends this device's own frames back. No other device has its address.
+            if frame[6..<12].elementsEqual(hardwareAddress) { continue }
             if enableSNAPFilter && EtherTalkFramer.parse(frame) == nil {
                 continue
             }

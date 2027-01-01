@@ -243,9 +243,22 @@ struct P2PActivityScreen: Screen {
             let originX = UI.cursorPos.x
             Caption(summary).alignTextToFramePadding()
 
-            let chooserBtnW: Float = 128
+            let chooserBtnW: Float = 128, linkBtnW: Float = 92
             SameLine(spacing: 0)
-            SetCursorPosX(max(UI.cursorPos.x + 8, originX + tableW - chooserBtnW))
+            SetCursorPosX(max(UI.cursorPos.x + 8, originX + tableW - chooserBtnW - 8 - linkBtnW))
+            // A disconnected peer stays so until Connect, or the next start of Peer Sharing.
+            let isOffline = selectedRow.map { $0.state == .offline } ?? false
+            BeginDisabled(selectedRow == nil || !snap.isRunning) { [self] in
+                Button(isOffline ? "Connect##p2p_link" : "Disconnect##p2p_link", size: ImVec2(linkBtnW, 0)) { [self] in
+                    guard let target = selectedRow else { return }
+                    if isOffline {
+                        p2p.connectPeer(peerID: target.peerID, displayName: target.displayName)
+                    } else {
+                        p2p.disconnectPeer(peerID: target.peerID, displayName: target.displayName)
+                    }
+                }
+            }
+            SameLine(spacing: 8)
             BeginDisabled(!(selectedRow?.state.isConnected ?? false)) { [self] in
                 Button("Open in Chooser", size: ImVec2(chooserBtnW, 0)) { [self] in
                     if let target = selectedRow {

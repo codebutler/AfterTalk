@@ -25,6 +25,8 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
     /// Owns and closes the socket.
     private let readWaiter: DescriptorReadWaiter
     private var pendingFrames: [Data] = []
+    /// Linux does not give a socket its own frames, but the loopback interface and a reflecting link do.
+    private let sentFrames = SentFrames()
     private var interfaceIndex: Int32 = 0
     private(set) var interfaceName: String
     private let bufferSize = 65536
@@ -110,7 +112,8 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         return first
     }
 
-    /// Read available frames (non-blocking, bounded to maxFramesPerRead). Returns empty array if no data.
+    /// Read available frames (non-blocking, bounded to maxFramesPerRead), without this
+    /// device's own. Returns empty array if no data.
     public func readFrames() throws -> [Data] {
         let (currentFD, buffered) = lock.withLock { () -> (Int32, [Data]) in
             let drained = pendingFrames
@@ -151,7 +154,8 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
             }
 
             // Each read returns a complete frame
-            frames.append(Data(buffer.prefix(bytesRead)))
+            let frame = Data(buffer.prefix(bytesRead))
+            if !sentFrames.contains(frame) { frames.append(frame) }
         }
 
         return frames
@@ -161,6 +165,8 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         guard !frame.isEmpty else { return }
         let currentFD = lock.withLock { fd }
         guard currentFD >= 0 else { throw AFPacketError.notOpen }
+
+        sentFrames.record(frame)
 
         // Build sockaddr_ll for the destination
         var addr = sockaddr_ll()

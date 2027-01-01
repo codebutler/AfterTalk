@@ -96,7 +96,7 @@ struct Phase1TransitionRoutingTests {
         zit.setCompleteZones(for: AppleTalkNetworkRange(start: 500, end: 500), zones: ["PeerNet"])
         zit.setCompleteZones(for: AppleTalkNetworkRange(start: 600, end: 605), zones: ["GlobalTalk"])
 
-        // Phase 1 broadcast out `ltoudp`: split horizon omits 200; suppresses 100-105, 400-400 (multi-zone), 600-605;
+        // Phase 1 projection, here for the port `ltoudp`: split horizon omits 200; suppresses 100-105, 400-400 (multi-zone), 600-605;
         // projects 300-300 (dist 0) and 500-500 (dist 2) as strictly 3-byte non-extended tuples!
         let p1Out = table.tuplesForBroadcast(
             outPort: "ltoudp",
@@ -379,12 +379,14 @@ struct Phase1TransitionRoutingTests {
             try await Task.sleep(for: .milliseconds(15))
         }
 
-        // Verify LToUDP RTMP Data broadcasts contain strictly 3-byte non-extended tuples:
-        // Net 100 (single-net, single-zone) IS projected as 3-byte non-extended; Net 300-305 (multi-net) IS suppressed!
+        // RTMP Data on LToUDP has the header for a nonextended network, and describes each network as
+        // what it is (Inside AppleTalk Ch. 5 pp. 5-15-5-17).
         let capturedLtoRTMP = try #require(ltoRtmpLock.withLock { ltoRtmpPackets.first })
         #expect(capturedLtoRTMP.header.isExtended == false)
-        #expect(capturedLtoRTMP.tuples.allSatisfy { !$0.isExtended })
-        #expect(capturedLtoRTMP.tuples.map(\.networkRange.start) == [100])
+        #expect(capturedLtoRTMP.tuples.allSatisfy { $0.isExtended })
+        #expect(capturedLtoRTMP.tuples.map(\.networkRange) == [
+            AppleTalkNetworkRange(start: 100, end: 100), AppleTalkNetworkRange(start: 300, end: 305),
+        ])
 
         // Verify lanMixed Phase 1 Ethernet II 0x809B RTMP broadcast contains strictly 3-byte tuples:
         // Net 200 (LocalTalk) IS advertised as 3-byte non-extended; Net 300-305 IS suppressed!

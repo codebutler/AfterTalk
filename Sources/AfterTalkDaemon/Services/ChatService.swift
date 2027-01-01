@@ -16,11 +16,7 @@ final class ChatService: ManagedService {
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let (config, transport) = try DaemonServiceConfigParser.parseChat(start.config)
-        let network = try await start.openAppleTalk(
-            transport, socket: config.socket ?? ChatServerConfiguration.defaultStandaloneSocket, isServerNode: true,
-            parts: &parts
-        )
-        let server = ChatServer(io: network.io, interface: network.interface, ownsIO: false, configuration: config)
+        let server = ChatServer(on: try start.networks(transport), configuration: config)
         parts.add { await server.stop() }
         try await server.start()
         id = start.id
