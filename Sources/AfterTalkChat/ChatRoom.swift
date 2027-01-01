@@ -182,7 +182,7 @@ public struct ChatRoom: Sendable {
         public var burst = 5
         public var interval: Duration = .seconds(1)
         /// How many lines about guests who come and go may be added at once, and how long until there may be one more.
-        /// Only the list of people shows the rest, so that they don't bury what people write.
+        /// The rest wait for their turn, so that they don't bury what people write.
         public var guestPresences = 20
         public var guestPresenceInterval: TimeInterval = 3
 
@@ -214,6 +214,10 @@ public struct ChatRoom: Sendable {
     private var allowances: [ChatNode: Allowance] = [:]
     /// What is left of ``Limits/guestPresences``.
     private var guestPresences: (tokens: Double, updated: Date)?
+    /// Guests whose last line does not say how they are now, longest waiting first. Clients learn from the lines
+    /// who is here, so every one of them gets its line at some time. Holds the nickname, because the room can
+    /// forget someone who left.
+    private var waitingGuests: [(user: UInt32, nickname: String, presence: ChatPresence)] = []
     private var nextLine: UInt32 = 1
     private var nextUser: UInt32 = 1
     /// Oldest first.
@@ -372,6 +376,7 @@ public struct ChatRoom: Sendable {
             $0.node != nil && now - $0.lastSeen >= ($0.isConfirmed ? limits.sessionTimeout : limits.newcomerTimeout)
         }
         for session in silent { end(session.id, as: .timedOut, date: date) }
+        showWaitingGuests(at: date)
         let full = limits.interval * limits.burst
         allowances = allowances.filter { now - $0.value.updated < full }
         return silent.map(\.id)
@@ -548,9 +553,22 @@ public struct ChatRoom: Sendable {
     private mutating func setPresence(_ presence: ChatPresence, of user: UInt32, date: Date) {
         guard let old = usersByID[user]?.presence, old != presence, old == .online || presence == .online else { return }
         usersByID[user]?.presence = presence
-        let isGuest = usersByID[user]?.place != nil
-        guard !isGuest || mayShowGuestPresence(at: date) else { return }
-        add(.presence(presence), user: user, date: date, isRelayed: isGuest)
+        guard let guest = usersByID[user], guest.place != nil else { return add(.presence(presence), user: user, date: date) }
+        // Whoever comes back, or leaves, before their line was added is again as the lines say.
+        if let waiting = waitingGuests.firstIndex(where: { $0.user == user }) {
+            waitingGuests.remove(at: waiting)
+        } else {
+            waitingGuests.append((user, guest.nickname, presence))
+        }
+        showWaitingGuests(at: date)
+    }
+
+    /// Adds as many lines about guests who came or went as the allowance permits.
+    private mutating func showWaitingGuests(at date: Date) {
+        while !waitingGuests.isEmpty, mayShowGuestPresence(at: date) {
+            let next = waitingGuests.removeFirst()
+            add(.presence(next.presence), user: next.user, nickname: next.nickname, date: date, isRelayed: true)
+        }
     }
 
     /// Takes one from the allowance for lines about guests, if there is one.
@@ -567,10 +585,10 @@ public struct ChatRoom: Sendable {
     }
 
     private mutating func add(
-        _ event: ChatLine.Event, user: UInt32, text: String = "", date: Date, isRelayed: Bool = false
+        _ event: ChatLine.Event, user: UInt32, nickname: String? = nil, text: String = "", date: Date, isRelayed: Bool = false
     ) {
         lines.append(ChatLine(
-            id: nextLine, date: date, event: event, user: user, nickname: usersByID[user]?.nickname ?? "", text: text,
+            id: nextLine, date: date, event: event, user: user, nickname: nickname ?? usersByID[user]?.nickname ?? "", text: text,
             isRelayed: isRelayed
         ))
         nextLine += 1

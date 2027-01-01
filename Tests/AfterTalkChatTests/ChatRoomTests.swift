@@ -177,8 +177,20 @@ struct ChatRoomTests {
         #expect(room.lines.count { !$0.isPresence } == 30)
         // The list still has the last ones.
         #expect(Set(room.users.filter { $0.presence == .online }.map(\.nickname)) == Set((0..<20).map { "x/49 \($0)" }))
-        // With time there are more lines, but they leave what was said.
-        for round in 1...100 { room.setGuests(round % 2 == 0 ? [] : [guest("Bo")], date: date + 3 * Double(round)) }
+        // With time, the lines tell a client the same as the list.
+        var shown = Dictionary(uniqueKeysWithValues: room.lines.map { ($0.id, $0) })
+        for step in 1...40 {
+            _ = room.endSilentSessions(date: date + 3 * Double(step))
+            for line in room.lines { shown[line.id] = line }
+        }
+        var online: Set<String> = []
+        for (_, line) in shown.sorted(by: { $0.key < $1.key }) {
+            guard case .presence(let presence) = line.event else { continue }
+            if presence == .online { online.insert(line.nickname) } else { online.remove(line.nickname) }
+        }
+        #expect(online == Set((0..<20).map { "x/49 \($0)" }))
+        // More of them leave what was said.
+        for round in 1...100 { room.setGuests(round % 2 == 0 ? [] : [guest("Bo")], date: date + 200 + 3 * Double(round)) }
         #expect(room.lines.count == 40)
         #expect(room.lines.count { !$0.isPresence } == 30)
         #expect(room.lines.map(\.id) == room.lines.map(\.id).sorted())
