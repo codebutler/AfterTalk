@@ -127,5 +127,29 @@ public enum NetworkInterfaces {
         }
         return "tcp"
     }
+
+    /// Whether `target`, typed by a person who named no network, means a computer on AppleTalk.
+    ///
+    /// AppleTalk: an address (`net.node` or `net.node.socket`) and an NBP name, with or without its type and
+    /// zone (*Inside AppleTalk, 2nd Ed.*, Ch. 7, "Entity Names", pp. 7-4 to 7-6), such as `Mac9`,
+    /// `Mac9:AFPServer` or `Mac OS 8.1 Server`. TCP/IP: `localhost`, a name with a dot, `host:port`, an IP
+    /// address and a URL. An NBP name that has one of these forms needs its zone, as in `mac.old@*`.
+    public static func isAppleTalkTarget(_ target: String) -> Bool {
+        let target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, !target.contains("://") else { return false }
+        if AddressParser.parseNodeOrSocketAddress(target) != nil { return true }
+        // Host names have neither (RFC 1123, section 2.1).
+        if target.contains("@") || target.contains(where: \.isWhitespace) { return true }
+        if target.contains("[") || target.lowercased() == "localhost" { return false }
+
+        let parts = target.split(separator: ":", omittingEmptySubsequences: false)
+        // An IPv6 address, with an interface after "%" if it has one (RFC 4291, section 2.2; RFC 4007, section 11).
+        if parts.count > 2, target.prefix(while: { $0 != "%" }).allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "." }) {
+            return false
+        }
+        // `host:port`, or `object:type` and `object:type:zone`.
+        if parts.count == 2 { return UInt16(parts[1]) == nil }
+        return parts.count > 2 || !target.contains(".")
+    }
 }
 #endif

@@ -500,6 +500,10 @@ extension StandaloneMCPBackend {
         let dstURL = URL(fileURLWithPath: expanded)
         try FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try encoded.write(to: dstURL, options: overwrite ? .atomic : .withoutOverwriting)
+        #if os(Linux)
+        // It belongs to the file that was there.
+        if overwrite { try MetadataPreserver.removeSidecar(at: expanded) }
+        #endif
         return .object([
             "output_path": .string(expanded),
             "format": .string(lowerFormat),
@@ -802,12 +806,17 @@ extension StandaloneMCPBackend {
             guard let pict = MacPICTDecoder.decode(data, hasFileHeader: nil) else {
                 throw AfterTalkMCPError.operationFailed("Failed to decode '\(file.filename)' as a QuickDraw PICT image.")
             }
-            if includeImage,
-               let png = MacIconParser.encodePNG(rgba: Data(pict.rgba), width: pict.width, height: pict.height) {
-                media.append(.image(png, mimeType: "image/png"))
+            if includeImage {
+                // A JPEG inside the picture is handed on as it is. Of other QuickTime formats there is no image.
+                if let converted = MacClipboardCodec.classicPICTToHostPNG(data) {
+                    media.append(.image(converted.png, mimeType: "image/png"))
+                } else if let converted = MacClipboardCodec.classicPICTToHostJPEG(data) {
+                    media.append(.image(converted.jpeg, mimeType: "image/jpeg"))
+                }
             }
             let payload: Value = .object([
                 "format": .string("pict"),
+                "embedded_format": pict.embeddedImageFormat.map { .string($0) } ?? .null,
                 "name": .string(file.filename),
                 "version": .int(pict.version),
                 "width": .int(pict.width),

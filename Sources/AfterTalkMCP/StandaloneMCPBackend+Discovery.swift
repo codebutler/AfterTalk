@@ -289,20 +289,21 @@ extension StandaloneMCPBackend {
 
         let effectiveHost = savedMatch?.host ?? transport?.host ?? target
         let effectivePort = savedMatch?.port ?? transport?.port ?? 548
-        let inferredMode = transport?.type?.lowercased()
+        // `nil` is AppleTalk on the network that the other settings name, or the default one.
+        let mode = transport?.type?.lowercased()
             ?? savedMatch?.transportType.lowercased()
-            ?? NetworkInterfaces.detectTransport(from: effectiveHost)
+            ?? Self.modeOfUntypedTransport(transport, target: effectiveHost)
 
         let runDeep = deep || wanted.contains("finder")
         let options = RemoteHostProbeOptions(
-            probeNBP: inferredMode != "tcp" && (wanted.contains("resolve") || wanted.contains("afp") || wanted.contains("ana") || wanted.contains("timbuktu") || wanted.contains("ppc") || wanted.contains("pap")),
-            probeAARP: inferredMode != "tcp" && wanted.contains("resolve"),
-            probePing: inferredMode != "tcp" && wanted.contains("ping"),
+            probeNBP: mode != "tcp" && (wanted.contains("resolve") || wanted.contains("afp") || wanted.contains("ana") || wanted.contains("timbuktu") || wanted.contains("ppc") || wanted.contains("pap")),
+            probeAARP: mode != "tcp" && wanted.contains("resolve"),
+            probePing: mode != "tcp" && wanted.contains("ping"),
             probeAFP: wanted.contains("afp"),
             probeANA: wanted.contains("ana"),
             probeTimbuktu: wanted.contains("timbuktu"),
             probePPC: wanted.contains("ppc"),
-            probePAP: inferredMode != "tcp" && wanted.contains("pap"),
+            probePAP: mode != "tcp" && wanted.contains("pap"),
             pingCount: pingCount,
             pingPayloadSize: payloadSize
         )
@@ -310,7 +311,7 @@ extension StandaloneMCPBackend {
         var probeTarget: RemoteHostProbeTarget
         var ioFactory: RemoteHostDatagramIOFactory? = nil
 
-        if inferredMode == "tcp" {
+        if mode == "tcp" {
             probeTarget = RemoteHostProbeTarget(
                 id: "mcp:tcp:\(effectiveHost)",
                 title: savedMatch?.name ?? effectiveHost,
@@ -322,7 +323,10 @@ extension StandaloneMCPBackend {
                 eppcPort: (wanted.contains("ppc") || runDeep) ? 3031 : nil
             )
         } else {
-            var txSpec = transport ?? TransportSpec(type: inferredMode, host: effectiveHost)
+            var txSpec = transport ?? TransportSpec()
+            txSpec.type = mode
+            // The target is found by name or address below, so a name here must not stand for a TCP host.
+            txSpec.host = nil
             if txSpec.interface == nil, let iface = savedMatch?.interface {
                 txSpec.interface = iface
             }
@@ -400,7 +404,7 @@ extension StandaloneMCPBackend {
         ) {
             out["hardware_icon"] = .string(detectedIcon.rawValue)
         }
-        if inferredMode == "tcp", wanted.contains("time") {
+        if mode == "tcp", wanted.contains("time") {
             if let timeVal = try? await queryTime(
                 protocolMode: "sntp",
                 target: effectiveHost,
@@ -428,6 +432,16 @@ extension StandaloneMCPBackend {
         out["summary"] = .string(hostInfo.formattedPlainTextSummary())
 
         return .object(out)
+    }
+
+    /// The network of a `transport` without a type: `"tcp"`, or `nil` for AppleTalk. A setting that only an
+    /// AppleTalk network has decides before the form of `target`.
+    private static func modeOfUntypedTransport(_ transport: TransportSpec?, target: String) -> String? {
+        let hasAppleTalkSetting = [
+            transport?.interface, transport?.ltoudpGroup, transport?.aurpPeer, transport?.serialDevice,
+        ]
+            .contains { AppleTalkDatagramOpener.given($0) != nil }
+        return hasAppleTalkSetting || NetworkInterfaces.isAppleTalkTarget(target) ? nil : "tcp"
     }
 
     /// The protocol for `time_query` when the caller names none: SNTP for a host name with a dot or an IP

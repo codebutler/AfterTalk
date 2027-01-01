@@ -684,7 +684,7 @@ public actor ARAPServer {
                 }
             }
             .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
+            .childChannelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
             // Detects peers that vanished, also in modem command mode, where nothing is sent.
             .childChannelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
 

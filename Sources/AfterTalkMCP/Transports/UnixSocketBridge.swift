@@ -275,6 +275,9 @@ public actor UnixSocketTransport: Transport {
                     try Self.writeAll(fd: handle.fd, data: payload)
                     cont.resume()
                 } catch {
+                    // Part of the message may be sent. The next one would continue that line, and the client
+                    // could read neither. The reader sees the end and closes the socket.
+                    handle.shutdownReadWrite()
                     cont.resume(throwing: error)
                 }
             }

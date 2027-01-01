@@ -108,6 +108,7 @@ extension FileSharingService {
             allowGuest: allowGuest,
             users: users,
             allowChangePassword: allowChangePassword,
+            savePassword: { [weak self] username, password in try await self?.saveChangedPassword(password, of: username) },
             minimumPasswordLength: minimumPasswordLength,
             disallowSamePassword: disallowSamePassword,
             loginMessage: loginMessage,

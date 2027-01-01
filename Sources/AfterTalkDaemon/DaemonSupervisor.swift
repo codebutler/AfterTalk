@@ -480,12 +480,15 @@ public actor DaemonSupervisor {
         // A service is made of several parts, and those that run already must stop when a later one
         // fails.
         var parts = ServiceParts()
+        var secrets = secrets ?? .owner(credentialStore: credentialStore)
+        secrets.keysOfOthers = vaultKeys(exceptOf: sid)
+        secrets.currentKeysOfOthers = { [weak self] in await self?.vaultKeys(exceptOf: sid) ?? [] }
         do {
             let service = try await type.init(ServiceStart(
                 id: sid,
                 name: lowerKind,
                 config: cfg,
-                secrets: secrets ?? .owner(credentialStore: credentialStore),
+                secrets: secrets,
                 options: options,
                 defaultInterface: options.defaultInterface ?? config.defaultInterface,
                 defaultTransportType: options.defaultTransportType ?? config.defaultTransport,
@@ -521,6 +524,13 @@ public actor DaemonSupervisor {
 
         await onServiceChanged?(sid)
         return try await serviceStatus(serviceID: sid)
+    }
+
+    /// The vault keys that all other services use, whether they run or not.
+    private func vaultKeys(exceptOf serviceID: String) -> Set<String> {
+        let others = config.services.filter { $0.id != serviceID }.map(\.config)
+            + services.filter { $0.key != serviceID }.map(\.value.config)
+        return Set(others.flatMap { ServiceSecretSource.vaultKeys(in: .object($0)) })
     }
 
     /// Moves the callers of the dial-in servers that use router service `routerID`.

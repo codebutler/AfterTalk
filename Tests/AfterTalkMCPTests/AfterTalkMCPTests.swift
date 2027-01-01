@@ -926,7 +926,7 @@ struct AfterTalkMCPTests {
         await backend.shutdown()
     }
 
-    @Test("service_start(afp_server) supports auth_user, auth_pass, and allow_change_password")
+    @Test("service_start(afp_server) supports auth_user and auth_pass")
     func testAFPServerServiceStartWithAuthAndChangePassword() async throws {
         let volDir = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-afp-auth-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: volDir, withIntermediateDirectories: true)
@@ -951,7 +951,6 @@ struct AfterTalkMCPTests {
                 "allow_guest": .bool(false),
                 "auth_user": .string("testuser"),
                 "auth_pass": .string("afttest1"),
-                "allow_change_password": .bool(true),
             ],
             serviceID: "afp_auth_test"
         )
@@ -961,7 +960,7 @@ struct AfterTalkMCPTests {
         #expect(boundPort > 0)
         #expect(cfgObj["allow_guest"]?.boolValue == false)
         #expect(cfgObj["auth_user"]?.stringValue == "testuser")
-        #expect(cfgObj["allow_change_password"]?.boolValue == true)
+        #expect(cfgObj["allow_change_password"]?.boolValue == false)
 
         // Verify live AFP authentication succeeds with testuser / afttest1 via env credential ref
         let envKey = "AFTERTALK_TEST_MCP_AFP_PASS_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
@@ -1189,46 +1188,6 @@ struct AfterTalkMCPTests {
         fork.append(resData)
         fork.append(map)
         return fork
-    }
-
-    @Test("MCP service_start(afp_server) with auth_user enables supports_change_password")
-    func mcpAFPServerWithAuthUserEnablesChangePassword() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-mcp-afps-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let backend = StandaloneMCPBackend(
-            configuration: MCPConfiguration(mode: .standalone, enabledProfiles: MCPProfile.defaultStandalone),
-            eventBus: MCPEventBus()
-        )
-        defer { Task { await backend.shutdown() } }
-
-        let started = try await backend.startService(
-            kind: "afp_server",
-            config: [
-                "server_name": .string("MCP AFP"),
-                "enable_appletalk": .bool(false),
-                "enable_tcp": .bool(true),
-                "tcp_host": .string("127.0.0.1"),
-                "tcp_port": .int(0),
-                "enable_bonjour": .bool(false),
-                "enable_slp": .bool(false),
-                "allow_guest": .bool(true),
-                "auth_user": .string("testuser"),
-                "auth_pass": .string("aft12345"),
-                "volumes": .array([
-                    .object([
-                        "local_path": .string(dir.path),
-                        "name": .string("Share"),
-                    ])
-                ]),
-            ],
-            serviceID: nil
-        )
-        let serviceID = try #require(started.objectValue?["service_id"]?.stringValue)
-        #expect(started.objectValue?["config"]?.objectValue?["supports_change_password"]?.boolValue == true)
-        _ = try await backend.stopService(serviceID: serviceID, graceSeconds: nil, message: nil)
     }
 
     private static func firstText(_ content: [Tool.Content]) -> String {

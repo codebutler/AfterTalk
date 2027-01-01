@@ -3,7 +3,9 @@ title: MCP & AI assistants
 description: Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 ---
 
-AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server with **67 native tools across 6 profiles**, **16 `aftertalk://` resources and URI templates**, and **7 guided prompts** so AI assistants can discover vintage Macs, run unified multi-protocol host probes (`talk_probe`), browse and transfer files, inspect resource forks and disassemble 68K code, decode Classic Mac media (MacPaint, HyperCard, PICT), recursively unpack nested archives (`mac_unpack_archive`), run LaserWriter Utility diagnostics, sync clipboards, manage host services (including live disk image and bridged remote AFP-over-TCP proxy volumes, Time Machine targets, Scheduled Backups, AirPrint IPP 2.0 Bridge, PowerPC and Apple IIgs/IIe `a2boot` NetBoot, and Phase 1/2 + `udp-eth` routing), control remote screens, run AppleScript, and inspect or drive the local AfterTalk desktop app — with per-client approval and optional Read-Only Mode.
+AI assistants such as Claude can use AfterTalk to work with your vintage Macs. Ask one to find a file on your Power Mac, unpack an old StuffIt archive, print a document, write an AppleScript or work out why a server doesn’t show up, and it does that through AfterTalk. You approve each assistant before it can do anything, and **Read-Only Mode** keeps it from changing anything.
+
+AfterTalk does this with the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), so it works with any assistant that supports it. It offers 67 tools in 6 profiles, 16 resources and 7 prompts, listed [below](#available-tools-profiles--resources).
 
 > **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
 
@@ -202,7 +204,7 @@ Works with Claude Code, Codex, Cursor, Gemini CLI, and any other [Agent Skills](
 
 Under the `remote` and `gui` profiles, assistants can also drive live remote sessions and capture screens:
 
-- **`timbuktu_input` & `ana_input`** — Inject clicks, typed text, or Classic Mac ADB special keys and combinations (`action: "key"` with `key` such as `cmd+shift+3`, `cmd+shift+4`, `cmd+opt+esc`, `cmd+power`, `cmd+tab`, `f1`–`f15`, `help`, `clear`, or `del`, plus optional `modifiers`).
+- **`timbuktu_input` & `ana_input`** — Inject clicks, typed text, or Classic Mac ADB special keys and combinations (`action: "key"` with `key` such as `cmd+shift+3`, `cmd+shift+4`, `cmd+opt+esc`, `cmd+power`, `cmd+tab`, `f1`–`f15`, `help`, `clear`, or `del`, plus optional `modifiers`). If `timbuktu_input` sent the input but could not take the screenshot, for example because the click shut the Mac down, the answer has `screenshot_error` and the call still succeeds.
 - **`gui_dispatch`** — Trigger Remote Control toolbar actions in an open desktop Remote Control window (`remote_send_key`, `remote_screenshot`, `remote_record_start`, `remote_record_stop`) and inspect active recording state via `gui_get_state`.
 
 ## Run without the desktop app

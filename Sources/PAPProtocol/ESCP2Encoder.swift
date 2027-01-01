@@ -37,15 +37,7 @@ public enum ESCP2Encoder {
     /// known which character table the printer uses.
     public static func encodeText(_ text: String) -> Data {
         var job = Data(reset)
-        for character in text.replacing("\r\n", with: "\n") {
-            switch character {
-            case "\n", "\r": job.append(contentsOf: [0x0D, 0x0A])
-            case "\t", "\u{0C}": job.append(character.asciiValue!)
-            case " "..."~": job.append(character.asciiValue ?? 0x3F)
-            default: job.append(0x3F)
-            }
-        }
-        job.append(0x0C)
+        VintagePrinterEncoder.appendTextAndFormFeed(text, to: &job)
         job.append(contentsOf: reset)
         return job
     }

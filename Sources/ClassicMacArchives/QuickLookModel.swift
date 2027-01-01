@@ -486,7 +486,8 @@ public enum QuickLookClassifier {
                     formatLabel: versionLabel,
                     itemCount: archive.entries.count,
                     uncompressedBytes: totalBytes,
-                    detailSubtitle: "\(topLevel.count) top-level \(topLevel.count == 1 ? "item" : "items")",
+                    detailSubtitle: "\(topLevel.count) top-level \(topLevel.count == 1 ? "item" : "items")"
+                        + (archive.truncation == nil ? "" : ", incomplete archive"),
                     topLevelEntries: entries,
                     canOpenInBrowser: false
                 )

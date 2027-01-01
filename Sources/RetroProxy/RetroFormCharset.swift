@@ -7,11 +7,12 @@
 import Foundation
 import SwiftSoup
 
-/// Keeps the letters of forms right in ``RetroTransformMode/retro``.
+/// Keeps the letters of forms right in pages whose character set the proxy changes.
 ///
 /// A browser sends a form in the character set of its page (WHATWG HTML section 4.10.21.5, "picking an
-/// encoding for the form"; HTML 4.01 section 17.3). The proxy turns every page into Latin-1, so the
-/// browser sends "é" as `%E9`, where a UTF-8 site expects `%C3%A9`. The proxy does not remember pages.
+/// encoding for the form"; HTML 4.01 section 17.3). In ``RetroTransformMode/retro`` the proxy turns every
+/// page into Latin-1, so the browser sends "é" as `%E9`, where a UTF-8 site expects `%C3%A9`. In the other
+/// modes pages become UTF-8, so a Latin-1 site gets the opposite. The proxy does not remember pages.
 /// It therefore adds a hidden field with the site's character set to each such form, and when the form
 /// comes back takes the field out and converts the others.
 enum RetroFormCharset {
@@ -22,12 +23,39 @@ enum RetroFormCharset {
     /// takes the place of this one. Its value then has this name after the character set and a space.
     private static let charsetFieldName = "_charset_"
 
+    /// The word in the hidden field that says that the browser got the page in UTF-8, not in Latin-1.
+    private static let fromUTF8 = "from-utf8"
+
+    /// The character set of the page that the browser gets, and so of what it sends.
+    enum SentCharset {
+        case latin1
+        case utf8
+
+        fileprivate func isSame(as charset: HTMLTextDecoder.Charset) -> Bool {
+            switch (self, charset) {
+            case (.latin1, .singleByte(SingleByteCharsets.windows1252)), (.utf8, .utf8): true
+            default: false
+            }
+        }
+    }
+
+    /// What the hidden field says.
+    private struct Marker {
+        /// The site's character set.
+        var charset: HTMLTextDecoder.Charset
+        var source: SentCharset
+        /// The value of the site's own field for the character set, if it has one.
+        var charsetFieldValue: String?
+    }
+
     // MARK: - The page
 
-    /// Adds the hidden field to the forms in `root` that the site does not expect in Latin-1.
+    /// Adds the hidden field to the forms in `root` that the browser would send in another character set than the
+    /// site expects.
     /// - Parameter pageCharset: The page's original character set, which a form can override with
     ///   `accept-charset` (WHATWG HTML section 4.10.15.3).
-    static func markForms(in root: Element, pageCharset: String) throws {
+    /// - Parameter source: The character set in which the browser gets the page.
+    static func markForms(in root: Element, pageCharset: String, sentAs source: SentCharset = .latin1) throws {
         for form in try root.select("form").array() {
             let accepted = try form.attr("accept-charset")
                 .split { $0 == " " || $0 == "," || $0 == "\t" || $0 == "\n" || $0 == "\r" }
@@ -36,13 +64,14 @@ enum RetroFormCharset {
             try form.removeAttr("accept-charset")
             var name = accepted ?? pageCharset
             if case .utf16 = HTMLTextDecoder.Charset(name: name) { name = "utf-8" }
-            guard let charset = HTMLTextDecoder.Charset(name: name), !isLatin1(charset) else { continue }
+            guard let charset = HTMLTextDecoder.Charset(name: name), !source.isSame(as: charset) else { continue }
             // These are sent as plain text, where the field could not be told from the user's text.
             guard try form.attr("enctype").lowercased() != "text/plain",
                   try !form.attr("action").lowercased().hasPrefix("mailto:") else { continue }
             let field = Element(try Tag.valueOf("input"), "")
             try field.attr("type", "hidden").attr("name", fieldName)
             var value = encodingName(of: charset) ?? name
+            if source == .utf8 { value += " \(fromUTF8)" }
             // A disabled field is not sent. Browsers of the time do not know the `form` attribute, so a field
             // belongs to the form around it.
             let charsetField = try form.select("input[name]").array().first { input in
@@ -72,11 +101,6 @@ enum RetroFormCharset {
         case .singleByte(SingleByteCharsets.windows874): "windows-874"
         default: nil
         }
-    }
-
-    private static func isLatin1(_ charset: HTMLTextDecoder.Charset) -> Bool {
-        if case .singleByte(SingleByteCharsets.windows1252) = charset { return true }
-        return false
     }
 
     // MARK: - The request
@@ -112,8 +136,8 @@ enum RetroFormCharset {
         guard let mark = address.firstIndex(of: "?") else { return address }
         let start = address.index(after: mark)
         let end = address[start...].firstIndex(of: "#") ?? address.endIndex
-        guard let query = restore(urlencoded: Array(address[start..<end].utf8)) else { return address }
-        return address[..<(query.isEmpty ? mark : start)] + String(decoding: query, as: UTF8.self) + address[end...]
+        guard let query = restore(urlencoded: HTTPHeaderText.bytes(of: address[start..<end])) else { return address }
+        return address[..<(query.isEmpty ? mark : start)] + HTTPHeaderText.text(of: query) + address[end...]
     }
 
     /// Converts a form in `application/x-www-form-urlencoded` (WHATWG URL section 5). `nil` without the
@@ -131,13 +155,13 @@ enum RetroFormCharset {
             start = marker.endIndex + 1
             marker = nextField(from: start)
         }
-        guard let (charset, replacement) = parse(percentDecoded(marker.dropFirst(prefix.count))) else { return nil }
+        guard let marked = parse(percentDecoded(marker.dropFirst(prefix.count))) else { return nil }
 
         var result: [UInt8] = []
         result.reserveCapacity(form.count)
         func appendConverted(_ text: ArraySlice<UInt8>) {
             let bytes = percentDecoded(text)
-            let converted = convert(bytes, to: charset)
+            let converted = convert(bytes, marked)
             if converted == bytes { result += text } else { result += percentEncoded(converted) }
         }
         var isFirst = true
@@ -146,10 +170,10 @@ enum RetroFormCharset {
             let field = nextField(from: start)
             start = field.endIndex + 1
             let isMarker = field.startIndex == marker.startIndex
-            if isMarker, replacement == nil { continue }
+            if isMarker, marked.charsetFieldValue == nil { continue }
             if !isFirst { result.append(UInt8(ascii: "&")) }
             isFirst = false
-            if isMarker, let replacement {
+            if isMarker, let replacement = marked.charsetFieldValue {
                 result += Array("\(charsetFieldName)=\(replacement)".utf8)
                 continue
             }
@@ -164,11 +188,14 @@ enum RetroFormCharset {
     }
 
     /// Reads the value of the hidden field: the character set, and its name if the site has a field for it.
-    private static func parse(_ value: [UInt8]) -> (charset: HTMLTextDecoder.Charset, charsetFieldValue: String?)? {
+    private static func parse(_ value: [UInt8]) -> Marker? {
         guard value.count < 100 else { return nil }
         let words = String(decoding: value, as: UTF8.self).split(separator: " ").map(String.init)
         guard let name = words.first, let charset = HTMLTextDecoder.Charset(name: name) else { return nil }
-        return (charset, words.dropFirst().first == charsetFieldName ? name : nil)
+        return Marker(
+            charset: charset, source: words.contains(fromUTF8) ? .utf8 : .latin1,
+            charsetFieldValue: words.contains(charsetFieldName) ? name : nil
+        )
     }
 
     /// Converts a form in `multipart/form-data` (RFC 7578). Files stay as they are, except for their
@@ -199,8 +226,8 @@ enum RetroFormCharset {
         let markerName = Data(" name=\"\(fieldName)\"".utf8)
         guard let index = parts.indices.dropFirst().dropLast().first(where: { index in
             split(parts[index]).map { Data($0.header).range(of: markerName) != nil } ?? false
-        }), let field = split(parts[index]), let (charset, replacement) = parse([UInt8](field.content)) else { return nil }
-        if let replacement {
+        }), let field = split(parts[index]), let marker = parse([UInt8](field.content)) else { return nil }
+        if let replacement = marker.charsetFieldValue {
             parts[index] = Data("\r\nContent-Disposition: form-data; name=\"\(charsetFieldName)\"\r\n\r\n\(replacement)".utf8)
         } else {
             parts.remove(at: index)
@@ -209,7 +236,7 @@ enum RetroFormCharset {
         for index in parts.indices.dropFirst().dropLast() {
             guard let (header, content) = split(parts[index]) else { continue }
             let isFile = String(decoding: header, as: UTF8.self).lowercased().contains("filename=")
-            parts[index] = Data(convert(header, to: charset)) + (isFile ? content : Data(convert([UInt8](content), to: charset)))
+            parts[index] = Data(convert(header, marker)) + (isFile ? content : Data(convert([UInt8](content), marker)))
         }
         return [UInt8](Data(parts.joined(separator: separator)).dropFirst(lineBreak.count))
     }
@@ -228,11 +255,21 @@ enum RetroFormCharset {
 
     // MARK: - Characters
 
-    /// What a browser sent from a Latin-1 page, in the character set of the site.
-    private static func convert(_ bytes: [UInt8], to charset: HTMLTextDecoder.Charset) -> [UInt8] {
-        guard bytes.contains(where: { $0 > 0x7F || $0 == UInt8(ascii: "&") }),
-              let text = HTMLTextDecoder.decode(bytes, .singleByte(SingleByteCharsets.windows1252)) else { return bytes }
-        return HTMLTextDecoder.encode(resolvingReferences(in: text), charset)
+    /// What a browser sent, in the character set of the site.
+    private static func convert(_ bytes: [UInt8], _ marker: Marker) -> [UInt8] {
+        switch marker.source {
+        case .latin1:
+            guard bytes.contains(where: { $0 > 0x7F || $0 == UInt8(ascii: "&") }),
+                  let text = HTMLTextDecoder.decode(bytes, .singleByte(SingleByteCharsets.windows1252))
+            else { return bytes }
+            return HTMLTextDecoder.encode(resolvingReferences(in: text), marker.charset)
+        case .utf8:
+            // UTF-8 has every character, so a reference is what the user typed. A browser that doesn't know UTF-8
+            // sends something else, which stays as it is.
+            guard bytes.contains(where: { $0 > 0x7F }), let text = String(validating: bytes, as: UTF8.self)
+            else { return bytes }
+            return HTMLTextDecoder.encode(text, marker.charset)
+        }
     }
 
     /// Browsers send a character that Latin-1 does not have as a reference, such as `&#1044;` (WHATWG

@@ -6,6 +6,7 @@
 
 #if !os(WASI)
 
+import AfterTalkClient
 import AppleTalkP2P
 import Foundation
 import NIOCore
@@ -73,7 +74,7 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
                     "server_name": .string("Files"), "enable_appletalk": .bool(false), "enable_tcp": .bool(true),
                     "tcp_host": .string("127.0.0.1"), "tcp_port": .int(0), "enable_bonjour": .bool(false),
                     "enable_slp": .bool(false), "allow_guest": .bool(true),
-                    "auth_user": .string("owner"), "auth_pass": .string("secret"), "allow_change_password": .bool(true),
+                    "auth_user": .string("owner"), "auth_pass_secret": .string("afp.owner"), "allow_change_password": .bool(true),
                     "volumes": .array([
                         .object(["local_path": .string(here.folder), "name": .string("Work"), "guest_write": .bool(true)]),
                         .object(["image_path": .string(here.folder + "/disk.dsk")]),
@@ -233,7 +234,10 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
 
 /// A supervisor whose peers use an identity of their own and no relays.
 private func makeSupervisor() throws -> DaemonSupervisor {
-    DaemonSupervisor(config: DaemonConfig(hostName: "Contract"), p2pManager: P2PManager(
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("contract-vault-\(UUID().uuidString)")
+    let vault = EncryptedFileCredentialStore(vaultURL: folder.appendingPathComponent("credentials.enc"))
+    try vault.setSecret("secret", forKey: "afp.owner")
+    return DaemonSupervisor(config: DaemonConfig(hostName: "Contract"), credentialStore: vault, p2pManager: P2PManager(
         identity: try NodeIdentity(), trustStore: TrustStore(storageURL: nil),
         signaling: InMemorySignalingClient(hub: InMemorySignalingHub()),
         inMemoryPeerNetwork: InMemoryPeerNetwork(), enableSTUN: false

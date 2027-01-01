@@ -240,6 +240,10 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
         // RFC 1350 §4: Any datagram arriving from an unexpected client TID receives ERROR(5)
         // without aborting the active transfer with the legitimate client.
         if envelope.remoteAddress != clientAddress {
+            // Only an ACK can come from a client. An ERROR in particular is never answered (RFC 1350 §2).
+            guard envelope.data.getInteger(at: envelope.data.readerIndex, as: UInt16.self) == TFTPOpcode.ack.rawValue else {
+                return
+            }
             let errData = TFTPPacket.error(code: .unknownTransferID, message: "Unknown transfer ID").encode()
             var buf = context.channel.allocator.buffer(capacity: errData.count)
             buf.writeBytes(errData)
@@ -552,6 +556,13 @@ public actor TFTPServer {
         guard isRunning, let listenerChannel, let group = eventLoopGroup else { return }
         let clientDesc = Self.formatAddress(remote)
 
+        // Only requests belong on this port (RFC 1350 §4), and an ERROR is never answered (RFC 1350 §2).
+        guard let opcode = data.first.flatMap({ high in data.dropFirst().first.map { UInt16(high) << 8 | UInt16($0) } }),
+              opcode == TFTPOpcode.rrq.rawValue || opcode == TFTPOpcode.wrq.rawValue else {
+            tftpLogger.debug("TFTP ignored a packet that is no request from \(clientDesc)")
+            return
+        }
+
         let packet: TFTPPacket
         do {
             packet = try TFTPPacket.parse(data)
@@ -708,15 +719,8 @@ public actor TFTPServer {
                 reason: "Read-only TFTP server (WRQ disabled)"
             )
 
-        default:
-            await rejectRequest(
-                on: listenerChannel,
-                to: remote,
-                clientDesc: clientDesc,
-                filename: "<opcode>",
-                code: .illegalOperation,
-                reason: "Only RRQ is accepted on port \(boundPortValue ?? configuration.port)"
-            )
+        case .data, .ack, .error, .oack:
+            break // Dropped above.
         }
     }
 

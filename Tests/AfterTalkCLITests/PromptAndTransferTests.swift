@@ -45,6 +45,21 @@ struct CompletionTests {
         #expect(complete("sta") == ["stat"])
     }
 
+    @Test("A name with control characters can't drive the terminal, and still names the file", arguments: [
+        "\u{1B}[2Jgone", "Icon\r", "a\u{9B}31m \"b\" \\u{d}", "\u{202E}txt.exe",
+    ])
+    func controlCharacters(name: String) throws {
+        let completed = try #require(complete("get ", remote: [name]).first)
+        #expect(completed.sanitizedForDisplay() == completed)
+        #expect(REPLRunner.parseCommandLine(completed) == ["get", name])
+        #expect(REPLRunner.splitLastArgument(completed).word == name)
+    }
+
+    @Test("A name that only looks like an escape stays as it is")
+    func incompleteEscapes() {
+        #expect(REPLRunner.parseCommandLine("get \\u{zz} \\u{d '\\u{d}'") == ["get", "u{zz}", "u{d", "\\u{d}"])
+    }
+
     @Test("The word at the cursor is found with its quotes and escapes", arguments: [
         ("get", "", "get"), ("get ", "get ", ""), ("get \"My F", "get ", "My F"), ("get 'a b' c", "get 'a b' ", "c"),
         ("get My\\ F", "get ", "My F"), ("get \"a\\\" b", "get ", "a\" b"),
@@ -85,6 +100,47 @@ struct MixedUpFileTests {
             "afp", "connect", "--host", "127.0.0.1", "--port", "\(port)", "--guest", "--volume", "Projects",
             "--command", command,
         ])
+    }
+
+    @Test("Names from the server are shown without control characters, and `--help` is not an error")
+    func prompt() async throws {
+        defer { computer.remove() }
+        try FileManager.default.createDirectory(at: share.appendingPathComponent("Red\u{1B}[31m"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: share.appendingPathComponent("Note\u{1B}[2J"))
+        try Data("home".utf8).write(to: computer.home.appendingPathComponent("letter.txt"))
+        try await whileSharing {
+            for command in ["size \"Note\\u{1b}[2J\"", "size \"Red\\u{1b}[31m\"", "stat \"Note\\u{1b}[2J\""] {
+                let result = try await run(command)
+                #expect(result.exitCode == 0, "\(result)")
+                #expect(!result.output.contains("\u{1B}"), "\(result)")
+                #expect(!result.output.contains("Backup:"), "\(result)")
+            }
+            let help = try await run("get --help")
+            #expect(help.exitCode == 0, "\(help)")
+            #expect(help.output.contains("USAGE"), "\(help)")
+            #expect(try await run("get --no-such-option").exitCode != 0)
+            let upload = try await run("put ~/letter.txt")
+            #expect(upload.exitCode == 0, "\(upload)")
+            #expect(try String(contentsOf: share.appendingPathComponent("letter.txt"), encoding: .utf8) == "home")
+        }
+    }
+
+    @Test("Setting a local file's type keeps its label and flags")
+    func localType() async throws {
+        defer { computer.remove() }
+        let file = computer.home.appendingPathComponent("doc.txt")
+        try Data("%PDF-1.2\n".utf8).write(to: file)
+        var info = FinderInfo()
+        info.finderFlags = [.isInvisible]
+        info.finderFlags.setLabelColor(3)
+        #expect(MetadataPreserver.setFinderInfo(info, at: file.path))
+        try await whileSharing {
+            let result = try await run("ldetecttype -a ~/doc.txt")
+            #expect(result.exitCode == 0, "\(result)")
+        }
+        let updated = try #require(MetadataPreserver.getFinderInfo(at: file.path))
+        #expect(updated.fileType == FourCharCode("PDF "))
+        #expect(updated.finderFlags == info.finderFlags)
     }
 
     @Test("Names that are the same after 31 characters stay separate files and folders")

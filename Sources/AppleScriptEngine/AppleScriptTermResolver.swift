@@ -51,6 +51,8 @@ public struct ResolvedVerb: Equatable, Sendable {
 /// SimpleText / FileMaker Pro commands) are honored faithfully.
 public struct AppleScriptTermResolver: Sendable {
     private let verbs: [String: ResolvedVerb]
+    /// The parameters of each event by their names in lower case. The key is the event's class and ID.
+    private let parametersByEvent: [[AEFourCC]: [String: AETEParameter]]
     private let classes: [String: AEFourCC]
     private let classNamesByCode: [AEFourCC: String]
     private let properties: [String: AEFourCC]
@@ -62,6 +64,10 @@ public struct AppleScriptTermResolver: Sendable {
     /// overlaid with zero or more live `'aete'` dictionaries fetched from a remote application.
     public init(dictionaries: [AETEDictionary] = []) {
         var verbs = Self.builtinVerbs
+        var parametersByEvent: [[AEFourCC]: [String: AETEParameter]] = [:]
+        for verb in verbs.values {
+            parametersByEvent[[verb.eventClass, verb.eventID], default: [:]].merge(verb.parametersByLabel) { old, _ in old }
+        }
         var classes = Self.builtinClasses
         var classNamesByCode = Self.builtinClassNamesByCode
         var properties = Self.builtinProperties
@@ -82,6 +88,7 @@ public struct AppleScriptTermResolver: Sendable {
                             paramMap[pName] = param
                         }
                     }
+                    parametersByEvent[[ev.eventClass, ev.eventID], default: [:]].merge(paramMap) { _, new in new }
                     verbs[normName] = ResolvedVerb(
                         name: ev.name,
                         eventClass: ev.eventClass,
@@ -136,6 +143,7 @@ public struct AppleScriptTermResolver: Sendable {
         }
 
         self.verbs = verbs
+        self.parametersByEvent = parametersByEvent
         self.classes = classes
         self.classNamesByCode = classNamesByCode
         self.properties = properties
@@ -146,9 +154,24 @@ public struct AppleScriptTermResolver: Sendable {
 
     // MARK: - Term Lookups
 
-    /// Look up a verb command (e.g. `"open"`, `"shut down"`, `"empty"`, `"quit"`).
+    /// The code in `name`, if that is written as `«class insh»` or `«event fndrfupd»`.
+    private static func rawCode(_ name: String) -> AppleScriptRawCode? {
+        guard name.hasPrefix("«"), name.hasSuffix("»") else { return nil }
+        return AppleScriptRawCode(String(name.dropFirst().dropLast()))
+    }
+
+    /// Look up a verb command (e.g. `"open"`, `"shut down"`, `"empty"`, `"quit"`, or a raw `"«event fndrfupd»"`).
     public func resolveVerb(named name: String) -> ResolvedVerb? {
-        verbs[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        // A raw event needs no dictionary, and its codes are case-sensitive. If a dictionary has the event, the names
+        // of its parameters can be used with it.
+        if name.hasPrefix("«") {
+            guard case .event(let eventClass, let eventID)? = Self.rawCode(name) else { return nil }
+            return ResolvedVerb(
+                name: name, eventClass: eventClass, eventID: eventID,
+                parametersByLabel: parametersByEvent[[eventClass, eventID]] ?? [:]
+            )
+        }
+        return verbs[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
     }
 
     /// Look up a class 4CC code by singular or plural English name (e.g. `"disk"` / `"disks"` -> `'cdis'`).
@@ -188,7 +211,10 @@ public struct AppleScriptTermResolver: Sendable {
     /// Resolve a parameter label on `verb` into its 4CC `AEKeyword` (e.g. `"saving"` -> `'savo'`), or `nil` if
     /// the command has no such parameter. An application ignores a parameter it doesn't know, and would then
     /// run the command on more than the script asked for.
+    ///
+    /// A raw label such as `«class insh»` is the keyword itself.
     public func resolveParameterKeyword(label: String, on verb: ResolvedVerb) -> AEFourCC? {
+        if case .type(let keyword)? = Self.rawCode(label) { return keyword }
         let norm = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return verb.parametersByLabel[norm]?.keyword
     }
