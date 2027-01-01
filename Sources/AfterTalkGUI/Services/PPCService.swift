@@ -397,15 +397,10 @@ final class PPCService {
                         let found = try await Self.withConnection(
                             interface: target.interface,
                             useXPC: target.useXPC,
-                            replySocket: replySocket
-                        ) { io, localAddr in
-                            try await PPCClient.discoverHosts(
-                                io: io,
-                                localAddress: localAddr,
-                                replySocket: localAddr.socket,
-                                zone: zoneCopy,
-                                timeout: timeout
-                            )
+                            replySocket: replySocket,
+                            setup: PPCClient.clientSetup(zone: zoneCopy)
+                        ) { client in
+                            try await PPCClient.discoverHosts(zone: zoneCopy, using: client, timeout: timeout)
                         }
                         let entries = found.map { PPCHostEntry(host: $0, interface: target.interface) }
                         return (entries, nil)
@@ -537,8 +532,8 @@ final class PPCService {
                         interface: targetHost.interface,
                         useXPC: targetUseXPC,
                         replySocket: 0x94
-                    ) { io, localAddr in
-                        try await PPCClient.listPorts(on: targetHost.address, over: io, localSocket: localAddr.socket)
+                    ) { client in
+                        try await PPCClient.listPorts(on: targetHost.address, over: client.io, localSocket: client.socket)
                     }
                 }
 
@@ -989,14 +984,16 @@ final class PPCService {
         interface: String,
         useXPC: Bool,
         replySocket: UInt8,
-        _ body: @Sendable (any AppleTalkDatagramIO, AppleTalkAddress) async throws -> Result
+        setup: AppleTalkClientSetup = AppleTalkClientSetup(),
+        _ body: @Sendable (AppleTalkClient) async throws -> Result
     ) async throws -> Result {
-        let (io, localAddr) = try await PlatformBridge.openPPCDatagramIO(
+        let client = try await PlatformBridge.openPPCClient(
             interface: interface,
             useXPC: useXPC,
-            replySocket: replySocket
+            replySocket: replySocket,
+            setup: setup
         )
-        return try await withCleanup({ await io.close() }) { try await body(io, localAddr) }
+        return try await withCleanup({ await client.io.close() }) { try await body(client) }
     }
 
     /// Links to a program, and has ended the session and closed the connection when `body` returns or throws.
@@ -1016,7 +1013,8 @@ final class PPCService {
             interface: host.interface,
             useXPC: useXPC,
             replySocket: replySocket
-        ) { io, localAddr in
+        ) { client in
+            let io = client.io, localAddr = client.address
             let resolvedPort: PPCPortRec
             if let port {
                 resolvedPort = port

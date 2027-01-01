@@ -116,12 +116,13 @@ public struct TimbuktuAppleTalkConnector: Sendable {
             }
         }
 
-        let (opened, local) = try await AppleTalkDatagramOpener.openNode(
+        // With the router, which passes on what goes to other networks.
+        let client = try await AppleTalkDatagramOpener.openClient(
             transport: transport, mode: mode, replySocket: Self.randomSocket(), receiveInterface: receiveInterface
         )
         return (
-            TimbuktuAppleTalkIOTransportProvider(io: opened.io, localSocket: local.socket, hostAddress: address),
-            { await opened.io.close() }
+            TimbuktuAppleTalkIOTransportProvider(io: client.io, localSocket: client.socket, hostAddress: address),
+            { await client.io.close() }
         )
     }
 

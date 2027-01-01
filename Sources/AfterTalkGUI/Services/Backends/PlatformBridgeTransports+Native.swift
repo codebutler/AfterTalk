@@ -54,20 +54,6 @@ extension PlatformBridge {
         )
     }
 
-    /// Opens the AppleTalk network that `interface` names, with an address for this computer.
-    private nonisolated static func openAppleTalkNode(
-        interface: String,
-        useXPC: Bool,
-        replySocket: UInt8
-    ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
-        let (opened, address) = try await AppleTalkDatagramOpener.openNode(
-            transport: AppleTalkDatagramOpener.resolveTransport(interface: interface),
-            mode: RuntimeMode(useXPC: useXPC),
-            replySocket: replySocket
-        )
-        return (opened.io, address)
-    }
-
     nonisolated static func makeOptionalAppleTalkDatagramIO(
         interface: String,
         replySocket: UInt8,
@@ -88,18 +74,6 @@ extension PlatformBridge {
             replySocket: socket,
             preferredNode: preferredNode
         ).io) ?? LocalAppleTalkService()
-    }
-
-    nonisolated static func openRemoteAppleScriptDatagramIO(
-        interface: String,
-        useXPC: Bool,
-        replySocket: UInt8
-    ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
-        let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "(none)" else {
-            throw AppleScriptError.transportError(message: "No active AppleTalk interface is configured in Settings -> Network.")
-        }
-        return try await openAppleTalkNode(interface: trimmed, useXPC: useXPC, replySocket: replySocket)
     }
 
     nonisolated static func loadLocalANACopyItem(
@@ -248,16 +222,23 @@ extension PlatformBridge {
         }
     }
 
-    nonisolated static func openPPCDatagramIO(
+    /// Opens an AppleTalk network for Program Linking and remote scripts.
+    nonisolated static func openPPCClient(
         interface: String,
         useXPC: Bool,
-        replySocket: UInt8
-    ) async throws -> (any AppleTalkDatagramIO, AppleTalkAddress) {
+        replySocket: UInt8,
+        setup: AppleTalkClientSetup
+    ) async throws -> AppleTalkClient {
         let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "(none)" else {
             throw PPCError.protocolError("No active AppleTalk interface is configured in Settings.")
         }
-        return try await openAppleTalkNode(interface: trimmed, useXPC: useXPC, replySocket: replySocket)
+        return try await AppleTalkDatagramOpener.openClient(
+            transport: AppleTalkDatagramOpener.resolveTransport(interface: trimmed),
+            mode: RuntimeMode(useXPC: useXPC),
+            replySocket: replySocket,
+            setup: setup
+        )
     }
 
     nonisolated static func discoverTimbuktuAppleTalkHosts(

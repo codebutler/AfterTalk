@@ -30,53 +30,32 @@ struct PPCTransportOptions: ParsableArguments {
     @Option(name: .long, help: "Transport: ethertalk, ltoudp, tashtalk, or aurp")
     var transport: String?
 
-    @Option(name: .long, help: "AppleTalk zone for NBP lookup (default: '*')")
+    @Option(name: .long, help: "AppleTalk zone to look in (default: '*', all zones)")
     var zone: String = "*"
 
     @Option(name: .long, help: "Discovery timeout in seconds (default: 3)")
     var timeout: Double = 3.0
 
-    func openDatagramIO(mode: RuntimeMode, replySocket: UInt8) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress, interfaceName: String) {
-        let resolved = try link.resolve(transport: transport)
-        let isEtherTalk: Bool
-        if case .etherTalk = resolved { isEtherTalk = true } else { isEtherTalk = false }
-        let (opened, localAddr) = try await AppleTalkDatagramOpener.openNode(
-            transport: resolved,
-            mode: mode,
-            replySocket: replySocket
-        )
-        let io = opened.io
-
-        if isEtherTalk, let configurable = io as? any AppleTalkRouterConfigurable {
-            let router = await AppleTalkZoneDiscovery.probeRouter(
-                io: io,
-                replySocket: replySocket,
-                timeout: .milliseconds(450)
-            )
-            await configurable.setRouter(router)
-        }
-
-        return (io, localAddr, opened.interface)
+    /// Opens the network and looks for its router, which finds Macs in other zones.
+    ///
+    /// - Parameter host: The Mac that ``address(of:using:)`` will look for.
+    func open(mode: RuntimeMode, replySocket: UInt8, host: String? = nil) async throws -> AppleTalkClient {
+        try await open(mode: mode, replySocket: replySocket, setup: PPCClient.clientSetup(host: host, zone: zone))
     }
 
-    /// Resolve a target host argument (either `net.node.socket` or an NBP `PPCToolBox` host name)
-    /// into its AppleTalk internet socket address.
-    func resolveHostAddress(
-        _ host: String,
-        io: any AppleTalkDatagramIO,
-        localAddress: AppleTalkAddress,
-        replySocket: UInt8
-    ) async throws -> AppleTalkAddress {
-        if let address = try? AddressParser.parseAddress(host) { return address }
+    func open(mode: RuntimeMode, replySocket: UInt8, setup: AppleTalkClientSetup) async throws -> AppleTalkClient {
+        try await AppleTalkDatagramOpener.openClient(
+            transport: try link.resolve(transport: transport), mode: mode, replySocket: replySocket, setup: setup
+        )
+    }
 
-        if let match = try await AppleTalkZoneDiscovery.findHost(
-            named: host, types: [PPCConstants.nbpType],
-            io: io, localAddress: localAddress, replySocket: replySocket,
-            router: nil, targetZone: zone, timeout: .seconds(max(0.5, timeout))
-        ) {
-            return match.address
-        }
-        throw ValidationError("Could not find PPCToolBox host '\(host)' in zone '\(zone)'. Run 'aft ppc hosts' to list available hosts.")
+    /// The address of `host`, either `net.node.socket` or the name of a Mac with Program Linking.
+    func address(of host: String, using client: AppleTalkClient) async throws -> AppleTalkAddress {
+        if let address = try await PPCClient.findHost(
+            host, zone: zone, using: client, timeout: .seconds(max(0.5, timeout))
+        ) { return address }
+        let place = zone == "*" ? "" : " in zone '\(zone)'"
+        throw ValidationError("Could not find PPCToolBox host '\(host)'\(place). Run 'aft ppc hosts' to list available hosts.")
     }
 }
 
@@ -140,21 +119,14 @@ struct PPCCommand: AsyncParsableCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
             let replySocket: UInt8 = 0x90
-            let (io, localAddr, iface) = try await tx.openDatagramIO(
-                mode: parent.root.globalOptions.mode,
-                replySocket: replySocket
-            )
-            try await withCleanup({ await io.close() }) {
+            let client = try await tx.open(mode: parent.root.globalOptions.mode, replySocket: replySocket)
+            try await withCleanup({ await client.io.close() }) {
                 let hosts = try await PPCClient.discoverHosts(
-                    io: io,
-                    localAddress: localAddr,
-                    replySocket: replySocket,
-                    zone: tx.zone,
-                    timeout: .seconds(max(0.5, tx.timeout))
+                    zone: tx.zone, using: client, timeout: .seconds(max(0.5, tx.timeout))
                 )
 
                 if hosts.isEmpty {
-                    printLine("No PPCToolBox hosts found on \(iface) (zone '\(tx.zone)').")
+                    printLine("No PPCToolBox hosts found on \(client.interface)\(tx.zone == "*" ? "" : " in zone '\(tx.zone)'").")
                     return
                 }
 
@@ -195,13 +167,10 @@ struct PPCCommand: AsyncParsableCommand {
                 }
             } else {
                 let replySocket: UInt8 = 0x91
-                let (io, localAddr, _) = try await tx.openDatagramIO(
-                    mode: parent.root.globalOptions.mode,
-                    replySocket: replySocket
-                )
-                ports = try await withCleanup({ await io.close() }) {
-                    let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
-                    return try await PPCClient.listPorts(on: targetAddr, over: io, localSocket: replySocket)
+                let client = try await tx.open(mode: parent.root.globalOptions.mode, replySocket: replySocket, host: host)
+                ports = try await withCleanup({ await client.io.close() }) {
+                    let targetAddr = try await tx.address(of: host, using: client)
+                    return try await PPCClient.listPorts(on: targetAddr, over: client.io, localSocket: client.socket)
                 }
             }
 
@@ -537,9 +506,8 @@ private func executeAppleScriptCLI(
             auth: auth,
             usesAuthForNamedMachines: true
         ),
-        openAppleTalkIO: { replySocket in
-            let opened = try await txCopy.openDatagramIO(mode: modeCopy, replySocket: replySocket)
-            return (io: opened.io, localAddress: opened.localAddress)
+        openAppleTalk: { replySocket, setup in
+            try await txCopy.open(mode: modeCopy, replySocket: replySocket, setup: setup)
         }
     )
 
@@ -600,23 +568,24 @@ private func sendEvent(
 
     let auth = try await authOptions.resolveAuth()
     let replySocket: UInt8 = 0x92
-    let (io, localAddr, _) = try await tx.openDatagramIO(mode: mode, replySocket: replySocket)
+    let client = try await tx.open(mode: mode, replySocket: replySocket, host: host)
+    let io = client.io
     return try await withCleanup({ await io.close() }) {
-        let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
+        let targetAddr = try await tx.address(of: host, using: client)
         // Query 'LPRT' first to obtain the exact PPCPortRec (name, portKindSelector, portTypeStr)
         // required by Classic Mac OS 'SREQ' (`nlib -20987` `FUN_10008518`, `04-ppc-eppc.md` §2.4).
         let targetPort = try await PPCClient.resolvePort(
             named: appName,
             at: targetAddr,
             over: io,
-            localSocket: 0x9A
+            localSocket: client.anotherSocket(0x9A)
         )
         let session = try await PPCClient.connect(
             to: targetAddr,
             port: targetPort,
             auth: auth,
             over: io,
-            localSocket: replySocket
+            localSocket: client.socket
         )
         return try await withCleanup({ await session.end() }) {
             return try await session.sendAppleEvent(event, expectReply: expectReply, throwOnReplyError: false)
@@ -814,21 +783,22 @@ private func withPPCSender(
 
     let auth = try await authOptions.resolveAuth()
     let replySocket: UInt8 = 0x92
-    let (io, localAddr, _) = try await tx.openDatagramIO(mode: mode, replySocket: replySocket)
+    let client = try await tx.open(mode: mode, replySocket: replySocket, host: host)
+    let io = client.io
     try await withCleanup({ await io.close() }) {
-        let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
+        let targetAddr = try await tx.address(of: host, using: client)
         let targetPort = try await PPCClient.resolvePort(
             named: appName,
             at: targetAddr,
             over: io,
-            localSocket: 0x9A
+            localSocket: client.anotherSocket(0x9A)
         )
         let session = try await PPCClient.connect(
             to: targetAddr,
             port: targetPort,
             auth: auth,
             over: io,
-            localSocket: replySocket
+            localSocket: client.socket
         )
         try await withCleanup({ await session.end() }) {
             try await body(session)

@@ -6,6 +6,7 @@
 
 import AppleTalkCore
 import Foundation
+import TestSupport
 import Testing
 
 @testable import PAPProtocol
@@ -148,17 +149,19 @@ struct EpsonStylusTests {
     }
 
     @Test("A picture is printed at its own size, or smaller when it doesn't fit")
-    func sizes() {
-        let area = ClassicPrinterType.epsonStylus.printableArea
-        // An inch of a 300 dpi page, and a whole Letter page that loses its margins.
-        let inch = RasterPage(width: 300, height: 300, dpiX: 300, dpiY: 300).sized(maxWidth: area.width, dpi: area.dpi)
-        #expect((inch.width, inch.height) == (360, 360) && inch.dpiX == 360)
-        let letter = RasterPage(width: 2550, height: 3300, dpiX: 300, dpiY: 300).sized(maxWidth: area.width, dpi: area.dpi)
-        #expect((letter.width, letter.height) == (2880, 3727))
-        // A tall photo must not run onto a second sheet.
-        let tall = RasterPage(width: 90, height: 1600, dpiX: 72, dpiY: 72)
-            .sized(maxWidth: area.width, maxHeight: area.height, dpi: area.dpi)
-        #expect((tall.width, tall.height) == (203, 3600))
+    func sizes() async {
+        await onOwnThreads {
+            let area = ClassicPrinterType.epsonStylus.printableArea
+            // An inch of a 300 dpi page, and a whole Letter page that loses its margins.
+            let inch = RasterPage(width: 300, height: 300, dpiX: 300, dpiY: 300).sized(maxWidth: area.width, dpi: area.dpi)
+            #expect((inch.width, inch.height) == (360, 360) && inch.dpiX == 360)
+            let letter = RasterPage(width: 2550, height: 3300, dpiX: 300, dpiY: 300).sized(maxWidth: area.width, dpi: area.dpi)
+            #expect((letter.width, letter.height) == (2880, 3727))
+            // A tall photo must not run onto a second sheet.
+            let tall = RasterPage(width: 90, height: 1600, dpiX: 72, dpiY: 72)
+                .sized(maxWidth: area.width, maxHeight: area.height, dpi: area.dpi)
+            #expect((tall.width, tall.height) == (203, 3600))
+        }
     }
 
     @Test("A PNG file prints with its shades, on every printer that prints dots",

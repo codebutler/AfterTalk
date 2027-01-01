@@ -626,11 +626,12 @@ final class ScriptEditorService {
                     auth: auth,
                     credentialHosts: hostsWithCredentials
                 ),
-                openAppleTalkIO: { replySocket in
-                    try await Self.openAppleTalkIO(
+                openAppleTalk: { replySocket, setup in
+                    try await PlatformBridge.openPPCClient(
                         interface: ifaceCopy,
                         useXPC: shouldUseXPC,
-                        replySocket: replySocket
+                        replySocket: replySocket,
+                        setup: setup
                     )
                 },
                 openEPPCStream: { host, port in
@@ -675,16 +676,4 @@ final class ScriptEditorService {
     }
 
     private var runGeneration: UInt64 = 0
-
-    private static func openAppleTalkIO(
-        interface: String,
-        useXPC: Bool,
-        replySocket: UInt8
-    ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
-        try await PlatformBridge.openRemoteAppleScriptDatagramIO(
-            interface: interface,
-            useXPC: useXPC,
-            replySocket: replySocket
-        )
-    }
 }
