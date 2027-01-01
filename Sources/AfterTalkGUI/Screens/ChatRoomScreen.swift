@@ -163,7 +163,7 @@ struct ChatRoomScreen: Screen {
                     window.askAboutLink(to: computer)
                 }
                 Separator()
-                MenuItem("\(isBlocked ? "Unblock" : "Block") \(EmojiNames.spellOut(computer.name))") { [self] in
+                MenuItem("\(isBlocked ? "Unblock" : "Block") \(EmojiPictures.readable(computer.name))") { [self] in
                     service.setBlocked(!isBlocked, computer.id, name: computer.name)
                 }
             }

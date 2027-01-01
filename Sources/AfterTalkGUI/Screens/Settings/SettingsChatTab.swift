@@ -42,7 +42,7 @@ extension SettingsScreen {
                 emptyText: "No blocked computers"
             ) { i in
                 PlainListIcon(SystemIconTextures.shared.monitor16)
-                Text(TextFit.line(EmojiNames.spellOut(blocks[i].name), font: AppFonts.genevaList, maxWidth: width - 40))
+                Text(TextFit.line(EmojiPictures.readable(blocks[i].name), font: AppFonts.genevaList, maxWidth: width - 40))
             }
             let index = Int(chat.selectedBlock)
             ListButtonBar(id: "chat_blocked", width: width, remove: .init("Unblock", enabled: blocks.indices.contains(index)) { [self] in
