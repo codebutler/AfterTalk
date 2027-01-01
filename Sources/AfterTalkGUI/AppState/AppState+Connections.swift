@@ -460,13 +460,13 @@ extension AppState: LoginHost {
         resolverService.cancel()
         pingService.stop()
         packetMonitor.stop()
-        // Before the servers, which can use up the time. It saves what was said since the last time, which nobody else
-        // may have. The task of `p2pService.stop` needs the main actor, which doesn't come back to it any more.
-        // The browser has no Lobby.
+        disconnectServers()
+        // After the servers, so that copies are cancelled first. It saves what was said since the last time, which nobody
+        // else may have, and has its own time to do it. The task of `p2pService.stop` needs the main actor, which doesn't
+        // come back to it any more. The browser has no Lobby.
         #if !os(WASI)
         if let lobby { PlatformBridge.drainShutdownCleanup(waitingUpTo: .milliseconds(1500)) { await lobby.stop() } }
         #endif
-        disconnectServers()
     }
 
     /// The part of ``disconnectAll()`` for the servers whose volumes are open here.
