@@ -365,6 +365,13 @@ class Mac:
         if self.modem:
             with self.dir.joinpath("prefs").open("a") as prefs:
                 prefs.write(f"seriala {self.modem}\n")
+        self._start_display()
+        self._spawn([self.emulator, "--config", str(self.dir / "prefs")], "emulator")
+        # With no window manager, SDL takes the keyboard focus itself once its window is up.
+        move = ["xdotool", "getwindowfocus", "windowmove", "0", "0"]
+        wait_until("the emulator window", lambda: self._x(move, check=False).returncode == 0, 30)
+
+    def _start_display(self) -> None:
         # Only processes that can read this cookie may use the display.
         authority = self.dir / "xauthority"
         authority.touch(mode=0o600)
@@ -372,10 +379,6 @@ class Mac:
         self._spawn(["Xvfb", self.display, "-screen", "0", f"{self.width}x{self.height}x24", "-noreset",
                      "-auth", str(authority)], "xvfb")
         wait_until("Xvfb", lambda: self._x(["xdotool", "getdisplaygeometry"], check=False).returncode == 0, 15)
-        self._spawn([self.emulator, "--config", str(self.dir / "prefs")], "emulator")
-        # With no window manager, SDL takes the keyboard focus itself once its window is up.
-        move = ["xdotool", "getwindowfocus", "windowmove", "0", "0"]
-        wait_until("the emulator window", lambda: self._x(move, check=False).returncode == 0, 30)
 
     def _spawn(self, argv: Sequence[str], name: str) -> None:
         env = {**self._env, "HOME": str(self.dir)}

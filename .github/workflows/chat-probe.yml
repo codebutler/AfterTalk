@@ -1,0 +1,76 @@
+# Temporary: runs only on this branch.
+name: Chat probe
+permissions:
+  contents: read
+on:
+  push:
+    branches: [claude/project-thread-9v6pde]
+concurrency:
+  group: chat-probe
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build the Mac program
+        run: |
+          docker run --rm -v "$PWD/classic:/src" -w /src ghcr.io/autc04/retro68@sha256:a7e05b23e227259da6f7eed99d54b39b4595fffe26a29ba91916350ca6d2dba3 bash -c '
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/m68k-apple-macos/cmake/retro68.toolchain.cmake &&
+            cmake --build build --verbose'
+          ls -la classic/build
+      - id: aft
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: aft-bin
+          key: aft-linux-swift-6.4.4-${{ hashFiles('Package.swift', 'Package.resolved', 'Packages/**', 'Sources/**') }}
+      - if: steps.aft.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src swift:6.4.4-noble swift build --product aft --static-swift-stdlib --disable-index-store
+          mkdir -p aft-bin
+          sudo cp -rL .build/debug/aft aft-bin/
+          sudo find .build/debug/ -maxdepth 1 -name '*.resources' -exec cp -r {} aft-bin/ \;
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: sheepshaver
+          key: sheepshaver-1087827042c35d83b0098dd44c6bb04d92791519
+      - name: Get Snow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v1.6.0 -R twvd/snow --json assets --jq '.assets[] | "\(.name) \(.size) \(.digest)"'
+          gh release download v1.6.0 -R twvd/snow -p '*inux*x*64*' -D snow-dl || gh release download v1.6.0 -R twvd/snow -p '*inux*' -D snow-dl
+          mkdir snow
+          for f in snow-dl/*; do case "$f" in *.zip) unzip -o "$f" -d snow;; *.tar.gz|*.tgz) tar xzf "$f" -C snow;; *) cp "$f" snow/;; esac; done
+          find snow -type f | head; chmod +x $(find snow -name snowemu)
+          mv $(find snow -name snowemu | head -1) snowemu
+      - run: tar --zstd -cf probe-bin.tar.zst aft-bin sheepshaver snowemu classic/build/ChatProbe.bin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: probe-bin
+          path: probe-bin.tar.zst
+          compression-level: 0
+  probe:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - args: --minutes 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: probe-bin
+      - run: |
+          tar -xf probe-bin.tar.zst
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends basilisk2 hfsutils xvfb xdotool imagemagick nftables \
+            libsdl2-2.0-0 xfonts-base libasound2t64 libgl1 libglx-mesa0 libegl1 libegl-mesa0 libgbm1 libxcursor1 libxi6 \
+            libxrandr2 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libvulkan1 mesa-vulkan-drivers
+          sudo cp sheepshaver/SheepShaver snowemu /usr/local/bin/
+          sudo sysctl vm.mmap_min_addr=0
+      - run: sudo python3 -u scripts/vm-lab/live_chat_probe.py --aft aft-bin/aft --probe classic/build/ChatProbe.bin ${{ matrix.args }}
