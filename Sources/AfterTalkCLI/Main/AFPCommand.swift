@@ -69,7 +69,7 @@ struct GlobalOptions: ParsableArguments {
         // Start privacy-preserving crash reporting once (strictly idempotent,
         // complete no-op when unconfigured, in DEBUG/CI, or opted out).
         CrashReportingService.shared.startIfAllowed(
-            config: .forComponent(.cli)
+            config: .forComponent(.cli, appVersion: AfterTalkVersionResolver.resolve(probe: .current()).versionString)
         )
     }
 

@@ -404,6 +404,21 @@ struct AirPrintAdvertisementTests {
         )
         #expect(dwBusy.state == 4)
     }
+
+    @Test("Names in a printer's status text are not taken for its condition", arguments: [
+        ("%%[ job: James; document: Letter; status: busy; source: AppleTalk ]%%", 4, "none"),
+        ("job: Al; document: Jam recipes; status: busy", 4, "none"),
+        ("job: Al; document: Paper out; cover open; status: idle", 3, "none"),
+        ("job: Busy Bee; status: idle", 3, "none"),
+        ("job: Al; status: PrinterError: paper jam; source: AppleTalk", 5, "media-jam-error"),
+        ("%%[ PrinterError: out of paper ]%%", 5, "media-empty-error"),
+        ("Paper jammed", 5, "media-jam-error"),
+    ])
+    func statusTextNames(text: String, state: Int, reason: String) {
+        let status = AirPrintBridge.mapPAPStatusToIPP(rawStatus: Data(text.utf8), textStatus: text, printerType: .laserWriter)
+        #expect(Int(status.state) == state)
+        #expect(status.reasons.contains(reason) || (reason == "none" && !status.reasons.contains { $0.hasSuffix("-error") }))
+    }
 }
 
 // MARK: - 5. End-to-End HTTP/1.1 IPP 2.0 Loopback Integration Tests

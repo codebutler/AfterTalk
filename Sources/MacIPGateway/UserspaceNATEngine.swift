@@ -957,6 +957,10 @@ public actor UserspaceNATEngine: MacIPUplink {
             // Leave SO_REUSEADDR disabled when binding ephemeral port `0` so concurrent NAT UDP
             // flows never collide on the same Linux ephemeral port (`udp_lib_get_port()`).
             let channel = try await DatagramBootstrap(group: eventLoopGroup)
+                // SwiftNIO reads 2048 bytes by default, and the rest of a longer datagram would be lost.
+                .channelOption(
+                    ChannelOptions.recvAllocator, value: FixedSizeRecvByteBufferAllocator(capacity: 65_535)
+                )
                 .channelInitializer { ch in
                     ch.pipeline.addHandler(handler)
                 }

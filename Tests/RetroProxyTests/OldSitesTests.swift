@@ -114,4 +114,23 @@ struct RetroMarkupTests {
         let wrapper = tag == "summary" ? "b" : "i"
         #expect(result.contains("<p><\(wrapper)><span>cap</span> <a href=\"#\">go</a><div>s</div></\(wrapper)></p>"))
     }
+
+    @Test("Addresses and form values keep their meaning, and only visible text is simplified")
+    func charactersInAttributes() {
+        let page = """
+        <html><body><a href="/wiki/A\u{2013}B?q=\u{E9}#n\u{E9}" title="it\u{2019}s">A\u{2013}B \u{A9}</a>
+        <img src="/caf\u{E9}.gif" alt="\u{201C}x\u{201D}">
+        <form><input type="hidden" name="t" value="a\u{2014}b"><textarea name="u">c\u{2014}d</textarea>
+        <select name="s"><option>e\u{2014}f</option></select></form></body></html>
+        """
+        let result = HTMLRewriter.simplifyHTMLForRetroBrowser(page, pageURL: "http://site.example/")
+        #expect(result.contains("/wiki/A%E2%80%93B?q=%C3%A9#n&#233;\""), "\(result)")
+        #expect(result.contains("title=\"it's\""))
+        #expect(result.contains(">A-B &copy;</a>"))
+        #expect(result.contains("/caf%C3%A9.gif"))
+        #expect(result.contains("alt=\"&quot;x&quot;\""))
+        #expect(result.contains("value=\"a&#8212;b\""))
+        #expect(result.contains(">c&#8212;d</textarea>"))
+        #expect(result.contains("value=\"e&#8212;f\"") && result.contains("e--f"))
+    }
 }

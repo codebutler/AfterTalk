@@ -32,6 +32,10 @@ private let logger = Logger(label: "com.codebutler.aftertalk.host")
 /// 2nd Ed.*, Ch. 4 p. 4-7 & Ch. 5), which may be long after the start. The host therefore asks the
 /// transport for its address again for every datagram.
 ///
+/// On Ethernet a router can also come up after the host. The host then asks it for the zone, without which
+/// lookups for a named zone cannot be answered, and moves to an address in the network range of the cable,
+/// which stations behind the router can reach (Ch. 4 p. 4-8 & Ch. 8 p. 8-9).
+///
 /// A host can be started again after `stop()`. Sockets do not survive that.
 public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendable {
     public struct Options: Sendable {
@@ -50,6 +54,8 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         public var servicesQueue = 512
         /// Names on all sockets together.
         public var names = 256
+        /// End the host when its last socket closes, for one that a single server runs on.
+        public var stopsWithLastSocket = false
 
         public init(ownsTransport: Bool = true, address: AppleTalkAddress? = nil) {
             self.ownsTransport = ownsTransport
@@ -92,6 +98,21 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     private var services: DatagramQueue?
     private var tasks: [Task<Void, Never>] = []
     private var stats = AppleTalkNode.Statistics()
+    /// Asks a router that came up later for the zone, and moves into its network range.
+    private var routerFollower: Task<Void, Never>?
+    /// Sockets that only ask the network about itself. Answers to them do not mean that somebody uses this node.
+    private var probeSockets: Set<UInt8> = []
+    /// When a socket last got a datagram sent to this node alone.
+    private var lastUnicast: ContinuousClock.Instant?
+
+    /// The host moves to another address only after its sockets heard nothing for this long, because a move
+    /// ends every connection. Clients with an open session send at least every 30 s, and ASP gives up after
+    /// two minutes (*Inside AppleTalk, 2nd Ed.*, Ch. 11 p. 11-12).
+    var quietTimeBeforeMove: Duration = .seconds(150)
+    /// Seconds between two AARP Probes for the new address (Ch. 2 p. 2-15).
+    var moveProbeInterval = AppleTalkAddressAcquirer.defaultProbeIntervalSeconds
+    private var hidesNames = false
+    private var secretName: NBPName?
 
     /// - Parameters:
     ///   - io: The transport. Nothing else may read from it while the host runs.
@@ -149,6 +170,22 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         }
     }
 
+    /// Whether lookups for the names on this node stay unanswered. Its sockets go on working, so whoever
+    /// is connected already notices nothing.
+    ///
+    /// A computer with two connections to one network uses it: its servers would otherwise be listed twice.
+    var isHidden: Bool {
+        get { lock.withLock { hidesNames } }
+        set { lock.withLock { hidesNames = newValue } }
+    }
+
+    /// A name that this node answers for even while ``isHidden``, but only to a lookup that spells out its
+    /// type. So it does not show up in a list of everything on the network.
+    var mark: NBPName? {
+        get { lock.withLock { secretName } }
+        set { lock.withLock { secretName = newValue } }
+    }
+
     // MARK: - Start and stop
 
     /// Opens the transport, finds this node's address and starts reading. Callers that come meanwhile
@@ -194,6 +231,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
             lock.withLock {
                 currentAddress = address
                 learnedZone = zone
+                lastUnicast = nil
                 services = queue
                 stats = AppleTalkNode.Statistics()
                 tasks = [Task { await self.pump() }, Task { await self.runServices(queue) }]
@@ -245,7 +283,11 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
                     closeSocketsLocked()
                     tasks.forEach { $0.cancel() }
                     tasks.removeAll()
+                    let follower = routerFollower
+                    follower?.cancel()
+                    routerFollower = nil
                     let end = Task {
+                        await follower?.value
                         if self.options.ownsTransport { await self.io.close() }
                         self.lock.withLock { self.phase = .stopped }
                     }
@@ -329,9 +371,15 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
             guard sockets[socket.number] === socket else { return }
             stats.overflowed += socket.queue.dropped
             sockets[socket.number] = nil
+            probeSockets.remove(socket.number)
             names.removeAll(socket: socket.number)
         }
         socket.queue.close()
+    }
+
+    fileprivate func socketClosed() async {
+        guard options.stopsWithLastSocket, boundSockets.isEmpty else { return }
+        await stop()
     }
 
     /// Changes the names of a socket that is still bound.
@@ -361,6 +409,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
                 if let received {
                     await refreshAddress()
                     if Task.isCancelled { return }
+                    if received.destinationSocket == RTMPConstants.socket { heardRouter(received) }
                     route(received)
                     await pacer.step()
                 } else if ContinuousClock.now - began < .milliseconds(1) {
@@ -395,16 +444,71 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
     /// Takes over the address that the transport has now. An unknown part (0) does not replace a known one.
     private func refreshAddress() async {
         guard let live = await selfAddressing?.acquiredLocalAddress() else { return }
+        lock.withLock { moveLocked(to: live) }
+    }
+
+    private func moveLocked(to live: AppleTalkAddress) {
+        guard let known = currentAddress else { return }
+        let network = live.network == 0 ? known.network : live.network
+        let node = live.node == 0 ? known.node : live.node
+        guard network != known.network || node != known.node else { return }
+        logger.debug("host on \(interface) is now \(network).\(node)")
+        let address = AppleTalkAddress(network: network, node: node, socket: known.socket)
+        currentAddress = address
+        for socket in sockets.values { socket.moved(to: address) }
+    }
+
+    // MARK: - A router that comes up later
+
+    /// Looks at RTMP Data, which routers send every 10 seconds (*Inside AppleTalk, 2nd Ed.*, Ch. 5 p. 5-20).
+    /// A transport that addresses itself follows its router itself.
+    private func heardRouter(_ datagram: AppleTalkDatagram) {
+        guard selfAddressing == nil, !io.isSingleSocketBound,
+              datagram.protocolType == RTMPConstants.dataProtocolType,
+              let rtmp = RTMPParser.parseData(datagram.payload), rtmp.isExtended else { return }
         lock.withLock {
-            guard let known = currentAddress else { return }
-            let network = live.network == 0 ? known.network : live.network
-            let node = live.node == 0 ? known.node : live.node
-            guard network != known.network || node != known.node else { return }
-            logger.debug("host on \(interface) is now \(network).\(node)")
-            let address = AppleTalkAddress(network: network, node: node, socket: known.socket)
-            currentAddress = address
-            for socket in sockets.values { socket.moved(to: address) }
+            guard case .running = phase, routerFollower == nil,
+                  learnedZone == nil || shouldMoveLocked(into: rtmp.networkRange) else { return }
+            routerFollower = Task {
+                await self.follow(rtmp.networkRange)
+                self.lock.withLock { self.routerFollower = nil }
+            }
         }
+    }
+
+    /// Says that what arrives at this open socket does not keep the host from moving.
+    func isOnlyForProbes(_ socket: UInt8) {
+        lock.withLock { _ = probeSockets.insert(socket) }
+    }
+
+    private func shouldMoveLocked(into range: AppleTalkNetworkRange) -> Bool {
+        guard options.address == nil, io is LocalAppleTalkService, let currentAddress,
+              AppleTalkAddressAcquirer.startupNetworkRange.contains(currentAddress.network),
+              !range.contains(currentAddress.network) else { return false }
+        return lastUnicast.map { ContinuousClock.now - $0 >= quietTimeBeforeMove } ?? true
+    }
+
+    /// Asks for the zone, then moves. What does not work out is tried again at the next RTMP Data.
+    private func follow(_ range: AppleTalkNetworkRange) async {
+        if lock.withLock({ learnedZone == nil }), let socket = try? openSocket() {
+            isOnlyForProbes(socket.number)
+            let router = await AppleTalkZoneDiscovery.probeRouter(
+                io: socket, replySocket: socket.number, timeout: options.routerProbeTimeout
+            )
+            socket.closeNow()
+            guard !Task.isCancelled, let router, let zone = router.defaultZone, router.networkRange == range else { return }
+            if let ethernet = io as? LocalAppleTalkService {
+                await ethernet.setRouter(router, expiresAfter: AppleTalkNode.routerLifetime)
+            }
+            lock.withLock { learnedZone = zone }
+            logger.debug("host on \(interface) is in zone \(zone)")
+        }
+        guard lock.withLock({ shouldMoveLocked(into: range) }), let ethernet = io as? LocalAppleTalkService,
+              let address = try? await ethernet.acquireAddressWhileReading(in: range, probeInterval: moveProbeInterval),
+              !Task.isCancelled, lock.withLock({ shouldMoveLocked(into: range) }),
+              (try? await ethernet.setLocalAddress(network: address.network, node: address.node)) != nil
+        else { return }
+        lock.withLock { moveLocked(to: address) }
     }
 
     private func route(_ datagram: AppleTalkDatagram) {
@@ -432,6 +536,7 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
                     return nil
                 }
                 stats.routed += 1
+                if datagram.destinationNode != 0xFF, !probeSockets.contains(number) { lastUnicast = .now }
                 return socket.queue
             case .drop:
                 stats.filtered += 1
@@ -480,10 +585,17 @@ public final class AppleTalkSocketHost: AppleTalkSocketSource, @unchecked Sendab
         while !Task.isCancelled {
             guard let datagram = try? await queue.pop() else { return }
             await pacer.step()
-            let state = lock.withLock { currentAddress.map { ($0, learnedZone, names) } }
-            guard let (address, zone, names) = state else { return }
+            let state = lock.withLock { currentAddress.map { ($0, learnedZone, hidesNames ? nil : names, secretName) } }
+            guard let (address, zone, names, mark) = state else { return }
             if datagram.protocolType == DDPConstants.protocolNBP {
-                await io.answerNBPLookup(datagram, at: address, localZone: zone) { names.candidates(for: $0) }
+                await io.answerNBPLookup(datagram, at: address, localZone: zone) { request in
+                    if let mark, request.type == mark.type {
+                        return [NBPRegisteredName(
+                            object: mark.object, type: mark.type, zone: mark.zone, socket: NBPConstants.nisSocket
+                        )]
+                    }
+                    return names?.candidates(for: request) ?? []
+                }
             } else if let reply = AEPResponder.makeReply(for: datagram, localAddress: address) {
                 // Most transports answer echoes themselves and do not pass them on.
                 try? await io.sendReply(
@@ -552,7 +664,10 @@ public final class AppleTalkHostSocket: AppleTalkServerSocket, AppleTalkSelfAddr
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {}
 
     /// Releases the socket and its names. Safe to call more than once.
-    public func close() async { closeNow() }
+    public func close() async {
+        closeNow()
+        await host.socketClosed()
+    }
 
     public func closeNow() { host.release(self) }
 

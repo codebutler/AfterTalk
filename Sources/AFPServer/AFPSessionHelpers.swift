@@ -235,48 +235,17 @@ struct AFPPathname: Equatable {
     }
 }
 
-/// Failed logins per client endpoint (AppleTalk `(net, node)` or TCP/DSI IP address),
-/// shared by every session of a server: a station that keeps guessing passwords is locked
-/// out for a while without affecting other TCP/AppleTalk clients.
-final class AFPLoginThrottle: @unchecked Sendable {
-    static let maxFailuresPerClient = 10
-    static let window: Duration = .seconds(300)
-    private let lock = PlatformLock()
-    private var failures: [String: (count: Int, since: ContinuousClock.Instant)] = [:]
-
+extension LoginThrottle {
+    /// The key of an AppleTalk station: one computer has one node number, and any number of sockets.
     static func key(for address: AppleTalkAddress?) -> String {
         guard let address else { return "at:0.0" }
         return "at:\(address.network).\(address.node)"
     }
 
-    func isLockedOut(_ clientKey: String) -> Bool {
-        lock.withLock {
-            guard let entry = failures[clientKey] else { return false }
-            if ContinuousClock.now - entry.since > Self.window {
-                failures[clientKey] = nil
-                return false
-            }
-            return entry.count >= Self.maxFailuresPerClient
-        }
-    }
-
-    func failed(_ clientKey: String) {
-        lock.withLock {
-            if let entry = failures[clientKey], ContinuousClock.now - entry.since <= Self.window {
-                failures[clientKey] = (entry.count + 1, entry.since)
-            } else {
-                if failures.count >= 4096 { failures.removeAll() }
-                failures[clientKey] = (1, .now)
-            }
-        }
-    }
-
-    /// Convenience overload for AppleTalk addresses.
     func isLockedOut(_ address: AppleTalkAddress?) -> Bool {
         isLockedOut(Self.key(for: address))
     }
 
-    /// Convenience overload for AppleTalk addresses.
     func failed(_ address: AppleTalkAddress?) {
         failed(Self.key(for: address))
     }

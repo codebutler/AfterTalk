@@ -47,37 +47,6 @@ struct P2PResourceLimitTests {
     private let noPrinting = PortForwardingPolicy.trustedPeer(allowAppleShare: true, allowPrinting: false, allowLocalLANBridge: true)
     private let printing = PortForwardingPolicy.trustedPeer(allowAppleShare: true, allowPrinting: true, allowLocalLANBridge: true)
 
-    private func request(userBytes: [UInt8], data: [UInt8] = []) -> DDPDatagram {
-        DDPDatagram(
-            source: AppleTalkAddress(network: 200, node: 10, socket: 0x81),
-            destination: AppleTalkAddress(network: 300, node: 5, socket: 0x90),
-            protocolType: DDPConstants.protocolATP,
-            payload: Data([0x60, 0xFF, 0, 7] + userBytes + data)
-        )
-    }
-
-    @Test("Without the printing permission a peer cannot contact a printer it knows the address of")
-    func papContact() {
-        let openConn = request(userBytes: [0x2A, 1, 0, 0], data: [0x82, 8, 0, 0])
-        let sendStatus = request(userBytes: [0, 8, 0, 0])
-        for packet in [openConn, sendStatus] {
-            #expect(!P2PPacketPolicyFilter.shouldAcceptInbound(packet, policy: noPrinting))
-            #expect(P2PPacketPolicyFilter.shouldAcceptInbound(packet, policy: printing))
-        }
-        // ASP on session 1 and 8, whose ID is where PAP has its function: OpenSess, CloseSess,
-        // Tickle, and a four-byte command (FPCloseVol) with sequence number 0.
-        let fileSharing = [
-            request(userBytes: [4, 0x83, 1, 0]),
-            request(userBytes: [1, 1, 0, 0]),
-            request(userBytes: [5, 1, 0, 0]),
-            request(userBytes: [2, 8, 0, 0], data: [18, 0]),
-            request(userBytes: [2, 1, 0, 0], data: [2, 0, 0, 1]),
-        ]
-        for packet in fileSharing {
-            #expect(P2PPacketPolicyFilter.shouldAcceptInbound(packet, policy: noPrinting))
-        }
-    }
-
     @Test("Services that a peer may not use are left out of the answers to a lookup for all types")
     func printersHiddenInReplies() throws {
         func tuple(_ type: String, _ node: UInt8) -> NBPTuple {

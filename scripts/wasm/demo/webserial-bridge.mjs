@@ -631,6 +631,24 @@ function describeSerialPort(port, fallbackLabel) {
   return fallbackLabel;
 }
 
+/** How long a new adapter may take to accept the first bytes. */
+const FIRST_WRITE_LIMIT_MS = 3000;
+/** How long closing waits for bytes that are still being sent, and for the port itself. */
+const CLOSE_LIMIT_MS = 1000;
+
+/** Waits for `promise`, but at most `ms`. Resolves to whether it ended in time. */
+async function endsWithin(promise, ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise((resolve) => { timer = setTimeout(resolve, ms, false); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 class ManagedSerialPort {
   constructor({
     mode,
@@ -747,6 +765,17 @@ class ManagedSerialPort {
     return task;
   }
 
+  /**
+   * Sends the first bytes. With hardware flow control nothing leaves until the device raises CTS,
+   * which the wrong adapter, or one without power, never does.
+   */
+  async writeFirst(bytes) {
+    if (await endsWithin(this.write(bytes), FIRST_WRITE_LIMIT_MS)) return;
+    throw new Error(
+      `${this.label} does not accept data. Check that it is the right adapter and that it has power.`,
+    );
+  }
+
   async close(reason = 'Closed') {
     if (this.isClosing) return;
     this.isClosing = true;
@@ -766,11 +795,17 @@ class ManagedSerialPort {
     const writer = this.writer;
     this.writer = null;
     if (writer) {
-      try { await writer.close(); } catch {}
+      // Closing waits for what is still being sent, which may never end. Aborting drops it (Web
+      // Serial API, §4.5 "writable").
+      try {
+        if (!await endsWithin(writer.close(), CLOSE_LIMIT_MS)) {
+          await endsWithin(writer.abort(), CLOSE_LIMIT_MS);
+        }
+      } catch {}
       try { writer.releaseLock(); } catch {}
     }
 
-    try { await this.port?.close?.(); } catch {}
+    try { await endsWithin(Promise.resolve(this.port?.close?.()), CLOSE_LIMIT_MS); } catch {}
 
     if (wasOpen) {
       try { this.onDisconnect?.(reason); } catch {}
@@ -803,6 +838,8 @@ export class WebSerialBridge {
     this.tashTalkPortId = options.tashTalkPortId || 'tashtalk-webserial';
     this.onStateChange = options.onStateChange || null;
 
+    this._lastArapPort = null;
+    this._arapClosing = null;
     this.arapSession = null;
     this.tashTalkSession = null;
     this.tashTalkDecoder = new TashTalkRXDecoder();
@@ -839,22 +876,31 @@ export class WebSerialBridge {
    * @param {number} [options.baudRate=57600]
    * @param {boolean} [options.hardwareFlowControl=true]
    * @param {object|null} [options.port=null] Optional pre-selected `SerialPort`
+   * @param {boolean} [options.again=false] Takes the port that was open last, without asking the user
    * @param {Array} [options.filters] Optional WebSerial USB filters
    */
   async openArap({
     baudRate = ARAP_DEFAULT_BAUD_RATE,
     hardwareFlowControl = true,
     port = null,
+    again = false,
     filters = [],
   } = {}) {
+    if (again) {
+      port = this._lastArapPort;
+      if (!port) throw new Error('No serial port was open before.');
+    }
     const provider = this._resolveProvider();
     if (!port && !isWebSerialSupported(provider)) {
       throw new Error('Dial-In over WebSerial requires a Chromium-based browser (Chrome, Edge, Brave).');
     }
 
-    await this.closeArap('Reopening serial port');
+    await this.closeArap('Reopening serial port', { quietly: true });
+    // A port that is still closing can't be opened.
+    await this._arapClosing;
 
     const chosenPort = port || await provider.requestPort(filters.length > 0 ? { filters } : {});
+    this._lastArapPort = chosenPort;
     const session = new ManagedSerialPort({
       mode: 'arap',
       serialProvider: provider,
@@ -874,7 +920,7 @@ export class WebSerialBridge {
         if (this.arapSession === session) {
           this.arapSession = null;
         }
-        this.onArapDisconnect?.(reason);
+        if (!session.closesQuietly) this.onArapDisconnect?.(reason);
         this._emitState();
       },
     });
@@ -910,17 +956,21 @@ export class WebSerialBridge {
   /**
    * Closes the active ARAP WebSerial port cleanly without throwing.
    * @param {string} [reason='Closed']
+   * @param {boolean} [options.quietly=false] Leaves out `onArapDisconnect`, for a caller that knows. The notice comes
+   *   when the port has closed, and would then be taken for the end of the next call.
    */
-  async closeArap(reason = 'Closed') {
+  async closeArap(reason = 'Closed', { quietly = false } = {}) {
     const session = this.arapSession;
     if (!session) return;
+    session.closesQuietly = quietly;
     this.arapSession = null;
     if (!session._accounted) {
       session._accounted = true;
       this._arapRxBytesClosed += session.rxBytes;
       this._arapTxBytesClosed += session.txBytes;
     }
-    await session.close(reason);
+    this._arapClosing = session.close(reason);
+    await this._arapClosing;
     this._emitState();
   }
 
@@ -1000,8 +1050,8 @@ export class WebSerialBridge {
     try {
       await session.open();
       // 1. Send 1024x 0x00 NOP resync + empty 0x02 node-ID bitmap per TashTalk protocol.md.
-      await session.write(encodeTashTalkReset());
-      await session.write(encodeTashTalkSetNodeIDs([]));
+      await session.writeFirst(encodeTashTalkReset());
+      await session.writeFirst(encodeTashTalkSetNodeIDs([]));
       // 2. Attach bridge port directly onto `L2EthernetSwitch`.
       if (this.ethSwitch) {
         this._detachSwitch = this.ethSwitch.attach(this.tashTalkPortId, (ethFrame) => {
@@ -1048,7 +1098,7 @@ export class WebSerialBridge {
     const session = this.tashTalkSession;
     if (!session) return;
     // Best-effort clear 256-bit node-ID bitmap before releasing the port.
-    try { await session.write(encodeTashTalkSetNodeIDs([])); } catch {}
+    try { await endsWithin(session.write(encodeTashTalkSetNodeIDs([])), CLOSE_LIMIT_MS); } catch {}
     this._cleanupTashTalkState(session);
     await session.close(reason);
     this._emitState();

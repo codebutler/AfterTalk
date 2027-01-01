@@ -210,12 +210,12 @@ public indirect enum ObjectRefNode: Equatable, Sendable {
     case filtered(base: ObjectRefNode, predicate: WhosePredicate)
 
     /// True when this node selects elements (not a singular property or root) and may therefore
-    /// accept a `whose` / `where` filter clause (`formTest = 'test'`).
+    /// accept a `whose` / `where` filter clause (`formTest = 'test'`). A filtered node takes no second one.
     public var isElementCollection: Bool {
         switch self {
-        case .elementOrdinal, .elementIndex, .elementName, .elementID, .elementRange, .filtered:
+        case .elementOrdinal, .elementIndex, .elementName, .elementID, .elementRange:
             return true
-        case .root, .containerExpr, .property:
+        case .root, .containerExpr, .property, .filtered:
             return false
         }
     }

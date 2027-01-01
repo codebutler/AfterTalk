@@ -320,6 +320,7 @@ extension P2PManager {
             isPublicGuest: session.isBridgedAsGuest,
             policy: policy,
             link: portLink,
+            serviceGate: service.serviceGates.gate(forPeer: peerKey),
             localPeerID: identity.peerID,
             localDisplayName: config.displayName,
             localZoneName: resolvedLocalZoneName(),

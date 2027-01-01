@@ -455,6 +455,9 @@ struct AFPQuirkGuardsTests {
         #expect(mangled.count <= 31)
         #expect(mangled.hasSuffix(".txt"))
         #expect(AFPLongNameMangler.parseMangledCNID(from: mangled) == nodeID)
+        #expect(AFPLongNameMangler.nodeID(forMangledName: mangled) { $0 == nodeID ? longHostName : nil } == nodeID)
+        // A name that only looks mangled belongs to no item.
+        #expect(AFPLongNameMangler.nodeID(forMangledName: mangled) { _ in "Other.txt" } == nil)
 
         // 3. Look up the file by its mangled AFP 2.x name (FPGetFileDirParms)
         var getParms = Data([0x22, 0x00])

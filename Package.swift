@@ -280,6 +280,7 @@ var packageTargets: [Target] = [
             .product(name: "SwiftSoup", package: "SwiftSoup", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOTLS", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
         ]
     ),
@@ -878,6 +879,7 @@ if enableGUI {
         "PPCToolbox",
         "AppleScriptEngine",
         "TimeServer",
+        "AfterTalkChat",
         "ARAPServer",
         "NetBootServer",
         "RetroProxy",

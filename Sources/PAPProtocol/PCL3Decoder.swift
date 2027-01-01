@@ -292,7 +292,11 @@ public struct PCL3Decoder: Sendable {
             planeBuffers = Array(repeating: [], count: 4)
         }
 
+        /// Whether the last line feed ejected a full page and nothing has been printed since.
+        var pageEndedByItself = false
+
         func commitPage() throws {
+            pageEndedByItself = false
             if beginMarking(), let page = currentPage {
                 committedPages += 1
                 currentPage = nil
@@ -306,6 +310,19 @@ public struct PCL3Decoder: Sendable {
             rasterXOffset = 0
             resetSeedRows()
             resetPlaneBuffers()
+        }
+
+        /// Moves down one line, or to the next page when this one is full.
+        func lineFeed() throws {
+            cursorY = clampAddNonNegative(cursorY, max(1, Int((Double(dpi) / linesPerInch).rounded())))
+            let top = Int((options.marginTopInches * Double(dpi)).rounded())
+            if cursorY >= geometry.height - top && pageHasInk() {
+                try commitPage()
+                pageEndedByItself = true
+            } else if cursorY >= geometry.height {
+                // A page of blank lines is not printed, but the text after it starts at the top again.
+                cursorY = top
+            }
         }
 
         func reconfigureBlankPageIfEmpty() {
@@ -645,13 +662,14 @@ public struct PCL3Decoder: Sendable {
                     cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
                     extractedChars.append(0x0A)
                 case 0x0A: // LF
-                    cursorY += max(1, Int((Double(dpi) / linesPerInch).rounded()))
-                    if cursorY >= geometry.height - Int((options.marginTopInches * Double(dpi)).rounded())
-                        && pageHasInk() {
-                        try commitPage()
-                    }
+                    try lineFeed()
                 case 0x0C: // FF (Form Feed / page eject)
-                    if pageHasInk() || committedPages > 0 {
+                    if pageEndedByItself && !pageHasInk() {
+                        // The text filled its page exactly, and this ends the same page.
+                        pageEndedByItself = false
+                        cursorX = Int((options.marginLeftInches * Double(dpi)).rounded())
+                        cursorY = Int((options.marginTopInches * Double(dpi)).rounded())
+                    } else if pageHasInk() || committedPages > 0 {
                         try commitPage()
                     }
                     extractedChars.append(0x0A)
@@ -669,7 +687,7 @@ public struct PCL3Decoder: Sendable {
                         let leftX = Int((options.marginLeftInches * Double(dpi)).rounded())
                         if clampAddNonNegative(cursorX, charAdvance) > geometry.width - leftX {
                             cursorX = leftX
-                            cursorY = clampAddNonNegative(cursorY, max(1, Int((Double(dpi) / linesPerInch).rounded())))
+                            try lineFeed()
                         }
                         let scaleX = max(1, charAdvance / 8)
                         let scaleY = max(1, dpi / 72)

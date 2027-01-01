@@ -600,8 +600,10 @@ public struct HTTPRequestReader: Sendable {
     /// Adds received bytes and returns the request once it is complete.
     public mutating func feed(_ bytes: Data) throws -> HTTPRequest? {
         if case .chunked(let request, var parser) = state {
+            // `parser` must be the only owner of the body, or adding to it copies everything received so far.
+            state = .head
+            defer { state = .chunked(request, parser) }
             let response = try parser.feed(bytes)
-            state = .chunked(request, parser)
             return response.map { Self.request(request, body: $0.body) }
         }
 

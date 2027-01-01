@@ -3,7 +3,7 @@
 
 #if !os(WASI)
 
-import AfterTalkChat
+public import AfterTalkChat
 import AFPSession
 import Foundation
 
@@ -32,22 +32,39 @@ final class ChatService: ManagedService {
     }
 
     func perform(_ action: ServiceAction) async throws -> DaemonValue? {
-        switch action.name {
+        try await ChatRoomActions.perform(action.name, action.params, on: server).map(answer)
+    }
+}
+
+/// The actions of any chat room, also of the one that the desktop app opened.
+public enum ChatRoomActions {
+    /// Carries out one action.
+    ///
+    /// - Parameter visitor: Who writes a message when nobody at this computer is in the room.
+    /// - Returns: The answer without the ID of the service, or `nil` for an unknown action.
+    public static func perform(
+        _ name: String, _ params: [String: DaemonValue], on server: ChatServer, visitor: String? = nil
+    ) async throws -> [String: DaemonValue]? {
+        switch name {
         case "list_messages":
-            let after = try DaemonServiceConfigParser.optionalInteger(action.params["after"], "after") as UInt32? ?? 0
-            let limit = try DaemonServiceConfigParser.integer(action.params["limit"], "limit", default: 100, in: 1...500)
+            let after = try DaemonServiceConfigParser.optionalInteger(params["after"], "after") as UInt32? ?? 0
+            let limit = try DaemonServiceConfigParser.integer(params["limit"], "limit", default: 100, in: 1...500)
             let lines = await server.snapshot().lines.filter { $0.id > after }.suffix(limit)
-            return answer(["messages": .array(lines.map(DaemonServiceSnapshots.encodeChatLine))])
+            return ["messages": .array(lines.map(DaemonServiceSnapshots.encodeChatLine))]
         case "send_message":
-            guard let text = action.params["text"]?.stringValue else {
+            guard let text = params["text"]?.stringValue else {
                 throw DaemonError.invalidArgument("'text' is required for send_message.")
             }
             do {
-                try await server.post(text)
+                if let visitor {
+                    try await server.post(text, visitingAs: visitor)
+                } else {
+                    try await server.post(text)
+                }
             } catch let error as ChatServerError {
                 throw DaemonError.invalidArgument(error.localizedDescription)
             }
-            return answer(["sent": .bool(true)])
+            return ["sent": .bool(true)]
         default: return nil
         }
     }

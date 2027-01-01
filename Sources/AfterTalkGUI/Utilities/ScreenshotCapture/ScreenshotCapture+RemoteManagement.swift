@@ -133,19 +133,30 @@ extension ScreenshotCapture {
             await snap("add-admin-key-modal-\(suffix).png", in: outputDir, focusedOnly: true)
             rm.showAddAdminKeyModal = false
 
-            // 2. Main Window in Remote-Client Mode ("AfterTalk — Studio Pi" + PlatinumBanner + Hub card)
+            // 2. Main window with the services of a remote host ("AfterTalk — Studio Pi")
             appState.showSettings = false
             appState.remoteHost.attachSession(
                 savedHost: studioPi,
                 connectionState: .connected,
-                capabilities: studioPiCaps
+                capabilities: studioPiCaps,
+                remoteServices: [
+                    DaemonServiceSummary(id: "files", kind: .afpServer, state: .running, details: ["server_name": .string("Studio Pi")]),
+                    DaemonServiceSummary(id: "netboot", kind: .netboot, state: .stopped),
+                    DaemonServiceSummary(id: "printing", kind: .printServer, state: .failed, lastError: "Port 515 is already in use."),
+                    DaemonServiceSummary(id: "proxy", kind: .retroProxy, state: .running),
+                    DaemonServiceSummary(id: "time", kind: .timeServer, state: .running),
+                ]
             )
+            appState.remoteHost.selectedServiceID = "files"
             appState.mainWindowViewMode = .map
             appState.isMainWindowCompact = false
             appState.showMainWindow = true
             SetWindowFocus.now(AfterTalkWindowID.main)
             await waitFrames(400)
             await snap("remote-client-main-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.remoteHost.connectionLost()
+            await waitFrames(150)
+            await snap("remote-client-lost-\(suffix).png", in: outputDir, focusedOnly: true)
 
             // 3a. Switch Host dialog (clean Saved Hosts list + Add.../Remove/Close/Connect)
             appState.showMainWindow = false

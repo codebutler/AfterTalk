@@ -1034,6 +1034,8 @@ targets:
         product: NIOCore
       - package: swift-nio
         product: NIOPosix
+      - package: swift-nio
+        product: NIOTLS
       - package: swift-nio-ssl
         product: NIOSSL
   Utilities:

@@ -135,6 +135,40 @@ struct AfterTalkMCPTests {
         await backend.shutdown()
     }
 
+    @Test("A client that may not connect to other computers can still read the state of this one")
+    func connectionsNotAllowed() async throws {
+        var config = MCPConfiguration(mode: .standalone, enabledProfiles: MCPProfile.defaultStandalone, readOnly: true, allowedLocalRoots: [])
+        config.allowsConnections = false
+        let backend = StandaloneMCPBackend(configuration: config)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "Watcher", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+
+        let target: [String: Value] = ["host": .string("127.0.0.1"), "target": .string("127.0.0.1:9")]
+        for name in ["afp_connect", "talk_probe", "talk_discover", "ana_screenshot", "ppc_list_ports", "time_query"] {
+            let answer = try await client.callTool(name: name, arguments: target)
+            #expect(answer.isError == true)
+            #expect("\(answer.content)".contains("connects to other computers"), "\(name): \(answer.content)")
+        }
+        for (params, isLocal) in [([:], true), (["destination": .string("/tmp")], false)] as [([String: Value], Bool)] {
+            let answer = try await client.callTool(
+                name: "service_action",
+                arguments: ["service_id": .string("none"), "action": .string("list_jobs"), "params": .object(params)]
+            )
+            #expect("\(answer.content)".contains("connects to other computers") != isLocal, "\(answer.content)")
+        }
+        for name in ["service_list", "talk_packets", "talk_list_interfaces"] {
+            #expect(try await client.callTool(name: name, arguments: [:]).isError != true, "\(name)")
+        }
+
+        eventTask.cancel()
+        await client.disconnect()
+        await server.stop()
+        await backend.shutdown()
+    }
+
     @Test("Read-only mode blocks mutating tools")
     func testReadOnlyEnforcement() async throws {
         let config = MCPConfiguration(

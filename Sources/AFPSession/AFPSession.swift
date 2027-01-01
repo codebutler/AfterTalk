@@ -529,6 +529,22 @@ public actor AFPSession {
         )
     }
 
+    /// Reads up to `length` bytes of a fork from `offset`, less only where the fork ends.
+    public func readFork(
+        _ path: String, in directoryID: UInt32? = nil, resourceFork: Bool = false, offset: Int64, length: Int64
+    ) async throws -> Data {
+        let (volume, _) = try requireVolume()
+        guard length > 0 else { return Data() }
+        return try await Self.readFork(
+            client: client,
+            volumeID: volume.volumeID,
+            directoryID: directoryID ?? currentDirectoryID,
+            path: path,
+            resourceFork: resourceFork,
+            range: offset..<offset + length
+        )
+    }
+
     /// Download only the resource fork of a file
     public func downloadResourceFork(_ path: String, in directoryID: UInt32? = nil) async throws -> Data {
         let (volume, _) = try requireVolume()
@@ -972,6 +988,26 @@ public actor AFPSession {
         onProgress: ((Int64) -> Void)? = nil
     ) async throws -> Data {
         guard size > 0 else { return Data() }
+        let data = try await readFork(
+            client: client, volumeID: volumeID, directoryID: directoryID, path: path, resourceFork: resourceFork,
+            range: 0..<size, onProgress: onProgress
+        )
+        guard data.count == size else {
+            throw AFPSessionError.incompleteTransfer(path, expected: size, transferred: Int64(data.count))
+        }
+        return data
+    }
+
+    /// Reads `range` of a fork, up to where the fork ends.
+    private static func readFork(
+        client: AFPClient,
+        volumeID: UInt16,
+        directoryID: UInt32,
+        path: String,
+        resourceFork: Bool,
+        range: Range<Int64>,
+        onProgress: ((Int64) -> Void)? = nil
+    ) async throws -> Data {
         let forkRef = try await client.openFork(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -982,16 +1018,14 @@ public actor AFPSession {
         do {
             // The size is the server's word, so nothing is reserved for it.
             var data = Data()
-            var offset: Int64 = 0
-            while offset < size {
-                let wanted = Int32(min(65536, size - offset))
+            var offset = range.lowerBound
+            while offset < range.upperBound {
+                let wanted = Int32(min(65536, range.upperBound - offset))
                 let chunk = try await client.readExt(forkRefNum: forkRef, offset: offset, length: wanted)
-                guard !chunk.isEmpty else {
-                    throw AFPSessionError.incompleteTransfer(path, expected: size, transferred: offset)
-                }
+                guard !chunk.isEmpty else { break }
                 data.append(chunk)
                 offset += Int64(chunk.count)
-                onProgress?(offset)
+                onProgress?(Int64(data.count))
             }
             try? await client.closeFork(forkRef)
             return data

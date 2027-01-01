@@ -357,6 +357,20 @@ public enum AFPLongNameMangler {
         return bytes.count >= maxLongNameBytes - 1 || macName.contains("?") ? nodeID : nil
     }
 
+    /// The ID of the item that a client means by the mangled name `macName`, or `nil` if it is no such name.
+    ///
+    /// `hostMacName` gives the full name of the item with an ID in the folder where the client looks. A name counts
+    /// only if ``mangledName(for:nodeID:encoding:)`` makes exactly it for that item, so a file whose own name
+    /// looks like `name#1F.txt` is not taken for another one (Netatalk #3574).
+    public static func nodeID(
+        forMangledName macName: String,
+        encoding: MacScriptEncoding = .macRoman,
+        hostMacName: (UInt32) -> String?
+    ) -> UInt32? {
+        guard let nodeID = parseMangledCNID(from: macName), let full = hostMacName(nodeID) else { return nil }
+        return encoding.equal(mangledName(for: full, nodeID: nodeID, encoding: encoding), macName) ? nodeID : nil
+    }
+
     /// Return `true` when an `FPMoveAndRename` request is a pure move (not an intentional user
     /// rename) of an item whose AFP 2.x wire name was CNID-mangled (`Netatalk #3574`).
     public static func isMangledMoveWithoutRename(

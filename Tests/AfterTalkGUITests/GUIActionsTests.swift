@@ -2,6 +2,7 @@
 // AfterTalkGUITests
 
 import AfterTalkMCP
+import Foundation
 import MCP
 import Testing
 @testable import AfterTalkGUI
@@ -23,6 +24,47 @@ struct GUIActionsTests {
         #expect(!app.showTimeActivity)
         #expect(throws: AfterTalkMCPError.self) { try run("open_window") }
         #expect(throws: AfterTalkMCPError.self) { try run("no_such_action") }
+    }
+
+    @Test("A chat window is closed by its ID, and an unknown ID closes nothing")
+    func chatWindows() throws {
+        let service = app.chatRoomService
+        let rooms = [UInt8(5), 6].map { node in
+            ChatWindow(
+                title: "Lounge",
+                room: .init(object: "Lounge", type: "", zone: "*", network: 100, node: node, socket: 128, interface: "eth0"),
+                usesHelper: false
+            )
+        }
+        service.windows = rooms
+        app.showSettings = true
+        #expect(throws: AfterTalkMCPError.self) { try run("close_window", ["window": "chat_room:none"]) }
+        _ = try run("close_window", ["window": .string("chat_room:\(rooms[1].id.uuidString)")])
+        #expect(rooms.map(\.isOpen) == [true, false])
+        #expect(app.showSettings)
+        #expect(throws: AfterTalkMCPError.self) {
+            try run("open_window", ["window": .string("chat_room:\(rooms[1].id.uuidString)")])
+        }
+    }
+
+    @Test("A second room with the same name gets a window of its own, a room that opened again does not")
+    func roomsWithOneName() {
+        let service = app.chatRoomService
+        service.nickname = "" // Each window asks for one, so nothing is sent.
+        func open(node: UInt8, interface: String) {
+            service.open(
+                .init(object: "Lounge", type: "", zone: "*", network: 100, node: node, socket: 128, interface: interface),
+                defaultInterface: "eth0", useXPC: { _ in false }
+            )
+        }
+        open(node: 5, interface: "eth0")
+        open(node: 5, interface: "eth0")
+        #expect(service.windows.count == 1)
+        open(node: 6, interface: "lt0")
+        #expect(service.windows.map(\.interface) == ["eth0", "lt0"])
+        service.windows[0].end("The room is closed.")
+        open(node: 7, interface: "eth0")
+        #expect(service.windows.map(\.room?.node) == [7, 6])
     }
 
     @Test("A Network Map node is found by its title, and an unknown one is an error")
