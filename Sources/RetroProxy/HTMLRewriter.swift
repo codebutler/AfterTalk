@@ -30,12 +30,29 @@ public struct HTTPSAuthorityKey: Hashable, Sendable {
     public let host: String
     /// Effective TCP port carried on the rewritten `http://` URL (e.g. `80`, `443`, `8443`).
     public let port: UInt16
+    /// The path that a form is sent to with `https://`, without its query. Empty if any form on this authority may be
+    /// meant, such as after `<base href="https://...">`. `nil` for a link, picture or other address that no form uses.
+    public let formPath: String?
 
     /// Creates a normalized authority key.
-    public init(host: String, port: UInt16) {
+    public init(host: String, port: UInt16, formPath: String? = nil) {
         self.host = host.lowercased()
         self.port = port
+        self.formPath = formPath
     }
+
+    /// The key for a form that is sent to `endpoint`.
+    ///
+    /// Browsers may write a path with dots, percent signs or other characters in another way than the page did, so
+    /// such a path stands for every form on the authority.
+    init(formAt endpoint: HTTPTargetEndpoint) {
+        let path = String(endpoint.pathAndQuery.prefix { $0 != "?" && $0 != "#" })
+        let isPlain = path.utf8.allSatisfy { $0 > 0x20 && $0 < 0x7F && $0 != UInt8(ascii: "%") } && !path.contains("/.")
+        self.init(host: endpoint.host, port: endpoint.port, formPath: isPlain ? path : "")
+    }
+
+    /// The same authority without a form.
+    var withoutForm: HTTPSAuthorityKey { HTTPSAuthorityKey(host: host, port: port) }
 }
 
 // MARK: - DOM-Based HTML & Header Rewriter
@@ -90,10 +107,9 @@ public enum HTMLRewriter {
         headers.map { (name, value) in
             let lower = name.lowercased()
             if lower == "location" {
-                let rewritten = rewriteURLValue(
-                    value,
-                    unwrapWayback: mode == .wayback,
-                    onDowngradedAuthority: onDowngradedAuthority
+                // After a 307 or 308, the browser sends a form there unchanged (RFC 9110 §15.4.8 and §15.4.9).
+                let rewritten = rewriteFormURL(
+                    value, unwrapWayback: mode == .wayback, onDowngradedAuthority: onDowngradedAuthority
                 )
                 return (name, rewritten)
             }
@@ -129,6 +145,25 @@ public enum HTMLRewriter {
     ) -> String {
         let step1 = unwrapWayback ? WaybackURLRewriter.unwrapWaybackURL(url) : url
         return downgradeHTTPSURLString(step1, onDowngradedAuthority: onDowngradedAuthority)
+    }
+
+    /// Like ``rewriteURLValue(_:unwrapWayback:onDowngradedAuthority:)`` for an address that forms are sent to, whose
+    /// authority is reported with its ``HTTPSAuthorityKey/formPath``.
+    ///
+    /// - Parameter isBase: Whether `url` is the base of a page's relative addresses, so that any form may use it.
+    private static func rewriteFormURL(
+        _ url: String, isBase: Bool = false, unwrapWayback: Bool, onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
+    ) -> String {
+        var downgraded: HTTPSAuthorityKey?
+        let rewritten = rewriteURLValue(url, unwrapWayback: unwrapWayback) { downgraded = $0 }
+        if let downgraded, let onDowngradedAuthority {
+            if !isBase, let endpoint = HTTPTargetEndpoint.parse(absoluteURL: rewritten) {
+                onDowngradedAuthority(HTTPSAuthorityKey(formAt: endpoint))
+            } else {
+                onDowngradedAuthority(HTTPSAuthorityKey(host: downgraded.host, port: downgraded.port, formPath: ""))
+            }
+        }
+        return rewritten
     }
 
     /// Downgrades a single `https://` URL string (case-insensitive per RFC 3986 §3.1) to `http://`.
@@ -298,8 +333,9 @@ public enum HTMLRewriter {
             if let baseEl = try doc.head()?.select("base[href]").first() {
                 let rawBase = try baseEl.attr("href").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !rawBase.isEmpty {
-                    preservedBaseHref = percentEncodeNonASCII(rewriteURLValue(
+                    preservedBaseHref = percentEncodeNonASCII(rewriteFormURL(
                         rawBase,
+                        isBase: true,
                         unwrapWayback: false,
                         onDowngradedAuthority: onDowngradedAuthority
                     ))
@@ -686,11 +722,15 @@ public enum HTMLRewriter {
             for attrName in singleURLAttributes {
                 if el.hasAttr(attrName) {
                     let oldVal = try el.attr(attrName)
-                    let newVal = rewriteURLValue(
-                        oldVal,
-                        unwrapWayback: unwrapWayback,
-                        onDowngradedAuthority: onDowngradedAuthority
-                    )
+                    let isBase = attrName == "href" && el.tagName().lowercased() == "base"
+                    let newVal = isBase || attrName == "action" || attrName == "formaction"
+                        ? rewriteFormURL(
+                            oldVal, isBase: isBase, unwrapWayback: unwrapWayback,
+                            onDowngradedAuthority: onDowngradedAuthority
+                        )
+                        : rewriteURLValue(
+                            oldVal, unwrapWayback: unwrapWayback, onDowngradedAuthority: onDowngradedAuthority
+                        )
                     if newVal != oldVal {
                         try el.attr(attrName, newVal)
                     }

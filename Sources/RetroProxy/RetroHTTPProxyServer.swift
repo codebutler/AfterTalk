@@ -117,6 +117,8 @@ public actor RetroHTTPProxyServer {
     /// Hosts that a page or redirect named with `https://`, which the proxy changed to `http://`. HTTPS is tried
     /// first. Any page can name any host, so this says nothing about whether HTTPS works there.
     private var linkedHTTPSAuthorities: Set<HTTPSAuthorityKey> = []
+    /// Where pages send forms with `https://`. These are never sent in the clear. Other forms of the same site may be.
+    private var httpsForms: Set<HTTPSAuthorityKey> = []
     /// Hosts with port that recently took no HTTPS connection, and pages whose HTTPS site sent the client back to HTTP, with
     /// the time until which that is believed. Without this, every request to a host that ignores port 443 would
     /// first wait for the connect timeout.
@@ -300,7 +302,16 @@ public actor RetroHTTPProxyServer {
     /// Remember that `authority` was linked with `https://`.
     func rememberHTTPSLink(to authority: HTTPSAuthorityKey) {
         if linkedHTTPSAuthorities.count >= 4096 { linkedHTTPSAuthorities.removeAll(keepingCapacity: true) }
-        linkedHTTPSAuthorities.insert(authority)
+        linkedHTTPSAuthorities.insert(authority.withoutForm)
+        guard authority.formPath != nil else { return }
+        if httpsForms.count >= 4096 { httpsForms.removeAll(keepingCapacity: true) }
+        httpsForms.insert(authority)
+    }
+
+    /// Whether a page or redirect named `endpoint` with `https://` as the place to send a form to.
+    private func isHTTPSForm(_ endpoint: HTTPTargetEndpoint) -> Bool {
+        httpsForms.contains(HTTPSAuthorityKey(formAt: endpoint))
+            || httpsForms.contains(HTTPSAuthorityKey(host: endpoint.host, port: endpoint.port, formPath: ""))
     }
 
     /// Whether the host has answered over HTTPS.
@@ -401,6 +412,8 @@ public actor RetroHTTPProxyServer {
         // Other requests may have side effects, so they are never sent twice.
         let isRepeatable = request.method == "GET" || request.method == "HEAD"
 
+        let isHTTPSForm = !isRepeatable && isHTTPSForm(originalEndpoint)
+
         // Select initial upstream scheme/destination based on active mode and authority cache.
         let initialEndpoint: HTTPTargetEndpoint
         var allowPlainHTTPFallback = false
@@ -424,12 +437,12 @@ public actor RetroHTTPProxyServer {
             // No plaintext fallback: the host uses HTTPS, so its cookies and
             // passwords must not go out in the clear because someone blocks or fakes port 443.
         } else if originalEndpoint.scheme == "http",
-                  linkedHTTPSAuthorities.contains(
+                  isHTTPSForm || linkedHTTPSAuthorities.contains(
                       HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port)
                   ),
                   // A form that a page sends with `https://` is never sent in the clear, also not after a page of the
                   // site was fetched that way.
-                  !isPlainHTTP(originalEndpoint, trustsFailedConnections: isRepeatable) {
+                  !isPlainHTTP(originalEndpoint, trustsFailedConnections: !isHTTPSForm) {
             initialEndpoint = originalEndpoint.withScheme("https", port: tlsPort)
             allowPlainHTTPFallback = true
             isLinked = true
@@ -483,7 +496,7 @@ public actor RetroHTTPProxyServer {
                 // Without a connection nothing was sent, so any request may be tried again. But a form that a page
                 // sends with `https://` must not go out in the clear.
                 if allowPlainHTTPFallback, let failure = Self.httpsSetupFailure(error),
-                   isRepeatable || (failure == .connection && !isLinked) {
+                   isRepeatable || (failure == .connection && !isHTTPSForm) {
                     currentEndpoint = originalEndpoint
                     // The client asked for plain HTTP, and many old sites answer on port 443
                     // with a certificate for another name. But a bad certificate may also

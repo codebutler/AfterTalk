@@ -733,7 +733,7 @@ struct RewriterTests {
         #expect(retroDoc.contains("<h2 id=\"intro\">"))
         #expect(!retroDoc.contains("class=\"big\""))
         #expect(retroDoc.unicodeScalars.allSatisfy { $0.value <= 0x7F })
-        #expect(downgradedAuthorities.contains(HTTPSAuthorityKey(host: "docs.example.com", port: 8443)))
+        #expect(downgradedAuthorities.contains(HTTPSAuthorityKey(host: "docs.example.com", port: 8443, formPath: "")))
 
         // CSS @charset normalization to UTF-8
         let latinCSS = "@charset \"iso-8859-1\";\nbody { background: url(https://cdn.example.com/bg.gif); }"

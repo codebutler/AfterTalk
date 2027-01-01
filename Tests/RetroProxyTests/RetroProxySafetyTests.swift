@@ -418,7 +418,7 @@ struct RetroProxyAccessControlTests {
         try await withProxy(
             page: "<a href=\"https://127.0.0.1:1/\">other</a>", allowLocal: true, limits: { .init(httpPort: $0, httpsPort: closedPort) }
         ) { proxy, _, originPort, log, send in
-            await proxy.rememberHTTPSLink(to: HTTPSAuthorityKey(host: "127.0.0.1", port: originPort))
+            await proxy.rememberHTTPSLink(to: HTTPSAuthorityKey(host: "127.0.0.1", port: originPort, formPath: "/"))
             // A form that a page sends with https:// stays secret.
             let form = try await send("POST http://127.0.0.1:\(originPort)/ HTTP/1.0\r\nContent-Length: 6\r\n\r\nsecret")
             #expect(form.contains(" 502 "))
@@ -431,6 +431,10 @@ struct RetroProxyAccessControlTests {
             let second = try await send("POST http://127.0.0.1:\(originPort)/ HTTP/1.0\r\nContent-Length: 6\r\n\r\nsecret")
             #expect(second.contains(" 502 "))
             #expect(!log.text.contains("secret"))
+            // A form that was sent with http:// from the start still arrives.
+            let feedback = try await send("POST http://127.0.0.1:\(originPort)/feedback HTTP/1.0\r\nContent-Length: 5\r\n\r\nhello")
+            #expect(feedback.contains(" 200 "))
+            #expect(log.text.contains("hello"))
         }
     }
 

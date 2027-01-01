@@ -161,6 +161,29 @@ struct OddOldSitesTests {
         #expect(authorities == [HTTPSAuthorityKey(host: "a.example", port: 80)])
     }
 
+    @Test("The proxy remembers where forms go with https://, apart from links", arguments: [
+        (#"<a href="https://a.example/x">x</a>"#, nil),
+        (#"<form action="https://a.example/login?next=1"><input name=q></form>"#, "/login"),
+        (#"<form action="/y"><input type=submit formaction="https://a.example/z"></form>"#, "/z"),
+        (#"<form action="https://a.example/a/../b"><input name=q></form>"#, ""),
+        (#"<base href="https://a.example/dir/"><form action="y"><input name=q></form>"#, ""),
+    ] as [(String, String?)])
+    func httpsForms(body: String, path: String?) throws {
+        for mode in [RetroTransformMode.passthrough, .retro] {
+            var found: [HTTPSAuthorityKey] = []
+            _ = try RetroHTTPProxyServer.transformResponse(
+                HTTPResponse(
+                    statusCode: 200, headers: [("Content-Type", "text/html")], body: Data("<html><body>\(body)</body></html>".utf8)
+                ),
+                originalEndpoint: #require(HTTPTargetEndpoint.parse(absoluteURL: "http://a.example/")),
+                clientHTTPVersion: "HTTP/1.0", isHeadRequest: false,
+                configuration: RetroHTTPProxyConfiguration(transformMode: mode), onDowngradedAuthority: { found.append($0) }
+            )
+            #expect(found.contains(HTTPSAuthorityKey(host: "a.example", port: 80, formPath: path)), "\(mode)")
+            if path == nil { #expect(found.allSatisfy { $0.formPath == nil }) }
+        }
+    }
+
     @Test("A long comment before the page changes nothing")
     func longComment() {
         let comment = "<!-- " + String(repeating: "licence ", count: 1000) + "-->\n"
