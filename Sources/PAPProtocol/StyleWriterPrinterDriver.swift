@@ -42,17 +42,21 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
         } catch {
             throw PrintBackendError.inputReadFailed(error.localizedDescription)
         }
-        if StyleWriterPrintFile(dataFork: data) != nil { return data }
+        if StyleWriterPrintFile.pageCount(ofDataFork: data) != nil { return data }
 
         var pages = StyleWriterPrintFile()
+        #if os(WASI)
+        let image = (try? MacPNGDecoder.decode(data)).map { RasterPage(onPaper: $0, dpi: 72) }
+        #else
         // One pixel per point, or as many as the page has for a larger image.
-        let width = StyleWriterPrintFile.pageWidth * StyleWriterPrintFile.imageDPI / 72
-        #if !os(WASI)
-        if let image = PrintOutputBackend.loadRasterImage(from: data, maxWidth: width) {
+        let image = PrintOutputBackend.loadRasterImage(
+            from: data, maxWidth: StyleWriterPrintFile.pageWidth * StyleWriterPrintFile.imageDPI / 72
+        )
+        #endif
+        if let image {
             try pages.appendImage(image, isSheet: false, color: color)
             return pages.job(title: file.lastPathComponent)
         }
-        #endif
         try PrintOutputBackend.requirePlainText(data, fileExtension: file.pathExtension.lowercased())
         guard !["ps", "eps"].contains(file.pathExtension.lowercased()),
               !data.starts(with: Data("%!".utf8)), !data.starts(with: Data("\u{04}%!".utf8)) else {
@@ -110,8 +114,13 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
         do {
             let session = try await client.open()
             let result = try await body(client, session)
-            // The work is done. A Mac that is slow to say goodbye doesn't change that.
+            // The work is done. A Mac that is slow to say goodbye doesn't change that, and isn't waited for.
+            let deadline = Task {
+                try await Task.sleep(for: .seconds(5))
+                await client.close()
+            }
             try? await client.closeSession(jobToken: session.jobToken)
+            deadline.cancel()
             await client.close()
             return result
         } catch {

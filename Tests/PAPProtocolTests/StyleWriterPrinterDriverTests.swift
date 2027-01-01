@@ -106,6 +106,15 @@ import Utilities
         }
     }
 
+    @Test("A tab stops at the right edge, and the text goes on in the next line")
+    func tabs() throws {
+        var file = StyleWriterPrintFile()
+        try file.appendText(String(repeating: "x", count: 88) + "\tend")
+        let page = try #require(file.pages.first)
+        #expect(page.range(of: Data([90]) + Data(String(repeating: "x", count: 88).utf8) + Data("  ".utf8)) != nil)
+        #expect(page.range(of: Data([3]) + Data("end".utf8)) != nil)
+    }
+
     @Test("The resource fork names the document and its owner")
     func resources() {
         let fork = StyleWriterPrintFile.resourceFork(title: "Caf\u{E9} menu", user: "Ada", pages: 3)

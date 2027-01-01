@@ -17,7 +17,7 @@
 //     - `0x04`/`0x05` `FUN_0000045a`: Authenticate (`jobToken` + 33B username + 33B XOR-scrambled password)
 //     - `0x06`/`0x07` `FUN_00000622`: Query Printer Capability
 //     - `0x08`/`0x09` `FUN_000007ae`: Query Installed Fonts
-//     - `0x0A`/`0x0B` `FUN_00001398`: Get Status
+//     - `0x0A`/`0x0B` `FUN_00001398`: Create Spool File (returns the `spoolToken` that `0x0C` and `0x0E` take)
 //     - `0x0C`/`0x0D` `FUN_00001508`: Commit / Cancel Job (`cancelFlag == 0` commits dual-fork spool)
 //     - `0x0E`/`0x0F` `FUN_000016e6` (`192a`/`1b74`): Write a fork of the spool file (`0x200`-byte ADSP chunks).
 //       Flag 0 is the data fork, 1 the resource fork (recorded from `StyleWriter II` 1.2)
@@ -96,18 +96,18 @@ public enum GrayShareOpcode: UInt8, Sendable, Equatable, CaseIterable {
     case queryFontsRequest = 0x08
     /// `0x09`: Query installed fonts reply (`[(fontID:i16, index:u16)]` per font).
     case queryFontsReply = 0x09
-    /// `0x0A` (`FUN_00001398`): Get printer status request (`[jobToken:u32]`).
-    case getStatusRequest = 0x0A
-    /// `0x0B`: Get printer status reply (`[status:u32]`).
-    case getStatusReply = 0x0B
-    /// `0x0C` (`FUN_00001508`): Commit or cancel spool job request (`[jobToken:u32][cancelFlag:u16]`).
+    /// `0x0A` (`FUN_00001398`): Create spool file request (`[jobToken:u32]`).
+    case createSpoolFileRequest = 0x0A
+    /// `0x0B`: Create spool file reply (`[spoolToken:u32]`).
+    case createSpoolFileReply = 0x0B
+    /// `0x0C` (`FUN_00001508`): Commit or cancel spool job request (`[spoolToken:u32][cancelFlag:u16]`).
     case commitJobRequest = 0x0C
     /// `0x0D`: Commit or cancel spool job reply (empty payload).
     case commitJobReply = 0x0D
-    /// `0x0E` (`FUN_000016e6`/`192a`/`1b74`): Write spool data fork request (`[jobToken:u32][flag:u8][pad:u8][byteCount:u32][data...]`).
-    case writeDataForkRequest = 0x0E
-    /// `0x0F`: Write spool data fork reply (empty payload).
-    case writeDataForkReply = 0x0F
+    /// `0x0E` (`FUN_000016e6`/`192a`/`1b74`): Write spool file fork request, flag 0 for the data fork and 1 for the resource fork (`[spoolToken:u32][flag:u8][pad:u8][byteCount:u32][data...]`).
+    case writeForkRequest = 0x0E
+    /// `0x0F`: Write spool file fork reply (empty payload).
+    case writeForkReply = 0x0F
     /// `0x10` (`FUN_00000b16`): Get host driver resource request (`[jobToken:u32][resType:4B][resID:i16]`).
     case getDriverResourceRequest = 0x10
     /// `0x11`: Get host driver resource reply (`[byteCount:u32][rawResourceBytes...]`).
@@ -641,7 +641,7 @@ public struct GrayShareSessionHandler: Sendable {
         // Writes accumulate until commit, so bound them per session. Ending the session (`nil`)
         // discards the spool, as if the client had disconnected.
         switch opcode {
-        case .writeDataForkRequest, .sendNamedResourceRequest, .addSpoolResourceRequest:
+        case .writeForkRequest, .sendNamedResourceRequest, .addSpoolResourceRequest:
             // The 10-byte request header is counted too, so empty resources are not free.
             spooledBytes += message.count
             guard spooledBytes <= configuration.maxSpoolBytes else { return nil }
@@ -660,12 +660,12 @@ public struct GrayShareSessionHandler: Sendable {
             return handleQueryCapability(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
         case .queryFontsRequest:
             return handleQueryFonts(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
-        case .getStatusRequest:
+        case .createSpoolFileRequest:
             return handleGetStatus(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
         case .commitJobRequest:
             return handleCommitJob(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
-        case .writeDataForkRequest:
-            return handleWriteDataFork(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
+        case .writeForkRequest:
+            return handleWriteFork(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
         case .getDriverResourceRequest:
             return handleGetDriverResource(txID: reqHeader.txID, payload: payload, replyOpcode: replyOpcode)
         case .countResourceRequest:
@@ -921,12 +921,13 @@ public struct GrayShareSessionHandler: Sendable {
         )
     }
 
-    /// `0x0E` -> `0x0F` Write Spool Data Fork (`FUN_000016e6` / `192a` / `1b74`).
+    /// `0x0E` -> `0x0F` Write a Fork of the Spool File (`FUN_000016e6` / `192a` / `1b74`).
     ///
     /// Authentic `Printer Share` v1.1.3 wire layout (`FUN_000016e6` `0x8b2(..., 10, 0)`):
-    /// `[spoolJobToken: u32][modeFlag: u8][pad: u8][byteCount: u32][data: byteCount bytes]`.
+    /// `[spoolToken: u32][fork: u8][pad: u8][byteCount: u32][data: byteCount bytes]`, where fork 0 is the data fork and
+    /// 1 the resource fork.
     /// Also accepts compact `[spoolJobToken: u32][rawBytes...]` if `byteCount` header is absent.
-    private mutating func handleWriteDataFork(txID: UInt32, payload: Data, replyOpcode: GrayShareOpcode) -> DispatchResult {
+    private mutating func handleWriteFork(txID: UInt32, payload: Data, replyOpcode: GrayShareOpcode) -> DispatchResult {
         guard payload.count >= 4 else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.invalidSpoolJob)
         }
@@ -1493,7 +1494,7 @@ public actor GrayShareClient {
     public func createSpoolFile(jobToken: UInt32) async throws -> UInt32 {
         var payload = Data(capacity: 4)
         appendBE32(jobToken, to: &payload)
-        let (hdr, body) = try await rpc(opcode: .getStatusRequest, payload: payload)
+        let (hdr, body) = try await rpc(opcode: .createSpoolFileRequest, payload: payload)
         guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
         guard body.count >= 4 else { throw GrayShareClientError.malformedReply }
         return readBE32(body, at: body.startIndex)
@@ -1513,7 +1514,7 @@ public actor GrayShareClient {
         header.append(fork.rawValue)
         header.append(0)
         appendBE32(UInt32(data.count), to: &header)
-        let (hdr, _) = try await rpc(opcode: .writeDataForkRequest, payload: header + data) { sent in
+        let (hdr, _) = try await rpc(opcode: .writeForkRequest, payload: header + data) { sent in
             progress?(max(0, sent - header.count))
         }
         guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }

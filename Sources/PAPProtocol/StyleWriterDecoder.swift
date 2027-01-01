@@ -155,11 +155,11 @@ public struct StyleWriterDecoder: Sendable {
             )
         }
 
-        if let file = StyleWriterPrintFile(dataFork: data) {
+        if let pageCount = StyleWriterPrintFile.pageCount(ofDataFork: data) {
             return StyleWriterDecodeResult(
                 detectedFormat: .printFile,
                 pages: [],
-                summary: "StyleWriter print file (\(file.pages.count) page(s), \(data.count) bytes)",
+                summary: "StyleWriter print file (\(pageCount) page(s), \(data.count) bytes)",
                 rawByteCount: data.count
             )
         }

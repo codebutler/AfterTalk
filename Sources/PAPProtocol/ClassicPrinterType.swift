@@ -178,8 +178,9 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
 
     /// All NBP entity types recognized during discovery for this printer type (canonical first).
     ///
-    /// `"StyleWriterII"` (`StyleWriter II` v1.2 on System 7.5.5, seen on the network) is not one that AfterTalk's
-    /// own printer registers: that driver lists it then, but its jobs fail before they are sent.
+    /// `"StyleWriterII"` (seen on the network, from `Printer Share` 1.1.1 on System 7.5.5) is only for finding
+    /// printers. AfterTalk's own virtual StyleWriter does not register it: Apple's `StyleWriter II` 1.2 would show
+    /// that printer in the Chooser, but fails to print to it.
     public var allNBPTypes: [String] {
         [nbpType] + aliasNBPTypes + (self == .styleWriter ? ["StyleWriterII"] : [])
     }

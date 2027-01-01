@@ -80,33 +80,42 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
 
     /// Splits what ``job(title:)`` makes. `nil` if it is not a StyleWriter print file.
     static func forks(of job: Data) -> (data: Data, resources: Data)? {
-        guard Self(dataFork: job) != nil else { return nil }
-        let bytes = [UInt8](job)
-        let length = bytes[2..<6].reduce(0) { $0 << 8 | Int($1) }
-        return (Data(bytes[..<length]), Data(bytes[length...]))
+        guard let pages = pageRanges(ofDataFork: job) else { return nil }
+        let length = pages.last.map { $0.upperBound + 4 } ?? headerSize
+        return (Data(job.prefix(length)), Data(job.dropFirst(length)))
     }
 
     /// Reads a data fork. Bytes after it are ignored. `nil` if it is not a StyleWriter print file.
+    public init?(dataFork: Data) {
+        guard let ranges = Self.pageRanges(ofDataFork: dataFork) else { return nil }
+        pages = ranges.map { Data(dataFork.dropFirst($0.lowerBound).prefix($0.count)) }
+    }
+
+    /// How many pages a data fork has, without copying them. `nil` if it is not a StyleWriter print file.
+    static func pageCount(ofDataFork data: Data) -> Int? {
+        pageRanges(ofDataFork: data)?.count
+    }
+
+    /// Where the pictures are in a data fork, counted from its start.
     ///
     /// The pages are found from the end, because only the offset after each page tells where it starts.
-    public init?(dataFork: Data) {
-        let bytes = [UInt8](dataFork)
-        func be32(_ at: Int) -> Int { bytes[at..<(at + 4)].reduce(0) { $0 << 8 | Int($1) } }
-        guard bytes.count >= Self.headerSize,
-              bytes[0] == 0, bytes[1] == UInt8(Self.version),
-              be32(2) <= bytes.count, be32(2) >= Self.headerSize else { return nil }
-        var end = be32(2)
-        let count = Int(bytes[10]) << 8 | Int(bytes[11])
-        var found: [Data] = []
-        while end > Self.headerSize {
-            guard end - Self.headerSize >= 8 else { return nil }
-            let start = be32(end - 4)
-            guard start >= Self.headerSize, start <= end - 8 else { return nil }
-            found.append(Data(bytes[(start + 4)..<(end - 4)]))
+    private static func pageRanges(ofDataFork data: Data) -> [Range<Int>]? {
+        func be(_ at: Int, _ count: Int) -> Int {
+            data.dropFirst(at).prefix(count).reduce(0) { $0 << 8 | Int($1) }
+        }
+        guard data.count >= headerSize, be(0, 2) == Int(version) else { return nil }
+        var end = be(2, 4)
+        guard end <= data.count, end >= headerSize else { return nil }
+        let count = be(10, 2)
+        var found: [Range<Int>] = []
+        while end > headerSize {
+            guard end - headerSize >= 8 else { return nil }
+            let start = be(end - 4, 4)
+            guard start >= headerSize, start <= end - 8 else { return nil }
+            found.append((start + 4)..<(end - 4))
             end = start
         }
-        guard found.count == count else { return nil }
-        pages = found.reversed()
+        return found.count == count ? found.reversed() : nil
     }
 
     /// The print record for one copy of all pages on US Letter paper, upright, at the driver's normal quality.
@@ -188,7 +197,9 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
                 if !line.isEmpty { try newLine() }
                 try appendPage(finishPage())
             case "\t":
-                line.append(contentsOf: [UInt8](repeating: 0x20, count: 8 - line.count % 8))
+                // Up to the next multiple of 8, but not past the right edge.
+                let width = min(8 - line.count % 8, columns - line.count)
+                line.append(contentsOf: [UInt8](repeating: 0x20, count: width))
             default:
                 for byte in MacRomanCodec.encode(String(character)).map(Array.init) ?? [0x3F] where byte >= 0x20 {
                     if line.count >= columns { try newLine() }
@@ -304,7 +315,8 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
             for x in 0..<width {
                 let at = (y * width + x) * 4
                 // Luma of ITU-R BT.601
-                row[x] = UInt8((Int(rgba[at]) * 299 + Int(rgba[at + 1]) * 587 + Int(rgba[at + 2]) * 114 + 500) / 1000)
+                let red = Int(rgba[at]) * 299, green = Int(rgba[at + 1]) * 587, blue = Int(rgba[at + 2]) * 114
+                row[x] = UInt8((red + green + blue + 500) / 1000)
             }
             appendPackedRow(row, to: &picture)
         }

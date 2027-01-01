@@ -613,8 +613,8 @@ struct ClassicPrintersTests {
         #expect(fontBody == Data([0x00, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xF9]))
 
         // Opcode 0x0A -> 0x0B: Begin / Create Spool Job (`FUN_00001398 @ 0x14b6`)
-        let (stHdr, stBody, _) = try sendRPC(.getStatusRequest, txID: 7, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
-        #expect(stHdr.opcode == GrayShareOpcode.getStatusReply.rawValue)
+        let (stHdr, stBody, _) = try sendRPC(.createSpoolFileRequest, txID: 7, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
+        #expect(stHdr.opcode == GrayShareOpcode.createSpoolFileReply.rawValue)
         #expect(stHdr.errorCode == 0)
         #expect(stBody == Data([0xAB, 0x4D, 0x00, 0x01]))
 
@@ -655,8 +655,8 @@ struct ClassicPrintersTests {
             let len = UInt32(chunk.count)
             df.append(contentsOf: [UInt8(len >> 24), UInt8((len >> 16) & 0xFF), UInt8((len >> 8) & 0xFF), UInt8(len & 0xFF)])
             df.append(chunk)
-            let (dfHdr, _, _) = try sendRPC(.writeDataForkRequest, txID: UInt32(12 + idx), payload: df)
-            #expect(dfHdr.opcode == GrayShareOpcode.writeDataForkReply.rawValue)
+            let (dfHdr, _, _) = try sendRPC(.writeForkRequest, txID: UInt32(12 + idx), payload: df)
+            #expect(dfHdr.opcode == GrayShareOpcode.writeForkReply.rawValue)
             #expect(dfHdr.errorCode == 0)
         }
 
@@ -697,8 +697,8 @@ struct ClassicPrintersTests {
         let engc = try #require(GrayShareServerConfiguration.defaultDriverResources.first(where: { $0.type == "ENGC" && $0.id == 1 }))
         #expect(engc.data.count == 54)
         // 3. GetStatus (`0x0A`) returns 4-byte non-zero spool token accepted by CommitJob (`0x0C`) with cancelFlag = 1
-        let (st2Hdr, st2Body, _) = try sendRPC(.getStatusRequest, txID: 19, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
-        #expect(st2Hdr.opcode == GrayShareOpcode.getStatusReply.rawValue)
+        let (st2Hdr, st2Body, _) = try sendRPC(.createSpoolFileRequest, txID: 19, payload: Data([0xAB, 0xCD, 0x00, 0x01]))
+        #expect(st2Hdr.opcode == GrayShareOpcode.createSpoolFileReply.rawValue)
         #expect(st2Body.count == 4)
         #expect(st2Body != Data([0x00, 0x00, 0x00, 0x00]))
         var cancelPayload = st2Body

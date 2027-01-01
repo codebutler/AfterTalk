@@ -256,13 +256,13 @@ struct PrintLimitsTests {
         let token = Data([0x47, 0x53, 0, 1])
         let write = token + Data(count: 400)
         _ = try #require(send(.openRequest, Data()))
-        #expect(send(.writeDataForkRequest, write) != nil)
-        #expect(send(.writeDataForkRequest, write) != nil)
+        #expect(send(.writeForkRequest, write) != nil)
+        #expect(send(.writeForkRequest, write) != nil)
         // Committing the job makes the space available again.
         #expect(try #require(send(.commitJobRequest, token + Data([0, 0]))?.committedJob).dataFork.count == 800)
-        #expect(send(.writeDataForkRequest, write) != nil)
-        #expect(send(.writeDataForkRequest, write) != nil)
-        #expect(send(.writeDataForkRequest, write) == nil)
+        #expect(send(.writeForkRequest, write) != nil)
+        #expect(send(.writeForkRequest, write) != nil)
+        #expect(send(.writeForkRequest, write) == nil)
     }
 
     #if !os(WASI)
