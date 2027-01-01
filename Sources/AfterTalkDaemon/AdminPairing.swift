@@ -352,17 +352,18 @@ public enum AdminPairingAuthority {
         return pairingProof(secretHash: secretHash, clientID: clientID, daemonID: daemonID, transcriptHash: offerHash)
     }
 
-    /// Whether `proof` is the ``offerProof(secretHash:clientID:daemonID:sdp:)`` of an invite that is open.
-    static func isOfferProof(
+    /// The role of the open invite whose ``offerProof(secretHash:clientID:daemonID:sdp:)`` is `proof`.
+    static func roleOfInvite(
         _ proof: Data, clientID: Data, daemonID: Data, sdp: String, in config: DaemonConfig, now: Date = Date()
-    ) -> Bool {
-        config.remoteManagement.enabled && config.remoteManagement.pendingInvites.contains { invite in
+    ) -> AdminRole? {
+        guard config.remoteManagement.enabled else { return nil }
+        return config.remoteManagement.pendingInvites.first { invite in
             guard !invite.isExpired(at: now),
                   let secretHash = Data(p2pHexString: invite.secretHashHex), secretHash.count == 32 else { return false }
             return constantTimeEqual(
                 offerProof(secretHash: secretHash, clientID: clientID, daemonID: daemonID, sdp: sdp), proof
             )
-        }
+        }?.role
     }
 
     public static func sha256Hex(_ data: Data) -> String {

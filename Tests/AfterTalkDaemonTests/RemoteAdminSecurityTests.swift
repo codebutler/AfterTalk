@@ -568,11 +568,11 @@ struct RemoteAdminHandshakeTests {
         var config = DaemonConfig(hostName: "Pi")
         let (key, invite, _) = try AdminPairingAuthority.generateInvite(daemonIdentity: daemon, hostName: "Pi")
         func isAccepted(_ secret: Data, client signer: Data = client, sdp: String = "v=0", now: Date = Date()) -> Bool {
-            AdminPairingAuthority.isOfferProof(
+            AdminPairingAuthority.roleOfInvite(
                 AdminPairingAuthority.offerProof(
                     secretHash: Data(SHA256.hash(data: secret)), clientID: signer, daemonID: daemonID, sdp: sdp
                 ), clientID: client, daemonID: daemonID, sdp: "v=0", in: config, now: now
-            )
+            ) == invite.role
         }
         #expect(!isAccepted(key.oneTimeSecret))
         config.remoteManagement.pendingInvites = [invite]

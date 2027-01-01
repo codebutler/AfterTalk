@@ -62,10 +62,10 @@ enum AdminSessionLimit {
     /// together, which leaves the rest to administrators.
     ///
     /// - Parameters:
-    ///   - role: nil for a client that has an invite but no role yet.
+    ///   - role: For a client that pairs, the role that its invite gives.
     ///   - open: The key and role of every open session.
     static func admits(
-        peerID: String, role: AdminRole?, open: [(peerID: String, role: AdminRole?)], maximum: Int
+        peerID: String, role: AdminRole, open: [(peerID: String, role: AdminRole)], maximum: Int
     ) -> Bool {
         open.count < maximum
             && open.count(where: { $0.peerID == peerID }) < maximum / 4
@@ -289,6 +289,7 @@ public actor RemoteAdminDispatcher {
     private static let maximumPendingHandshakesPerAddress = 8
     /// Most authenticated sessions at once.
     private static let maximumSessions = 64
+    static let tooManySessions = "Too many admin sessions are open on this daemon."
 
     /// Makes a place for a connection that has not authenticated yet. When all are taken, the oldest
     /// connection of the address that holds the most is closed: a client that means to sign in needs a
@@ -324,19 +325,28 @@ public actor RemoteAdminDispatcher {
 
     /// Records an authenticated session. Returns `nil` when too many are open.
     ///
-    /// - Parameter close: Closes the connection and with it every tunnel inside it.
+    /// - Parameters:
+    ///   - hasPaired: Whether the client paired in this handshake. ``handlePairing(clientID:clientLabel:pairingProof:transcriptHash:)``
+    ///     has then checked the limit. Its invite is used up, so it is not refused here.
+    ///   - close: Closes the connection and with it every tunnel inside it.
     func registerSession(
         peerID: String,
         role: AdminRole,
+        hasPaired: Bool,
         close: @escaping @Sendable () async -> Void
     ) -> UUID? {
-        let open = sessions.values.map { (peerID: $0.peerID, role: Optional($0.role)) }
-        guard AdminSessionLimit.admits(peerID: peerID, role: role, open: open, maximum: Self.maximumSessions) else { return nil }
+        guard hasPaired || AdminSessionLimit.admits(
+            peerID: peerID, role: role, open: openSessions, maximum: Self.maximumSessions
+        ) else { return nil }
         let id = UUID()
         sessions[id] = LiveSession(peerID: peerID, role: role, close: close)
         startRevocationWatchdog()
         Task { await recordVisit(of: peerID) }
         return id
+    }
+
+    private var openSessions: [(peerID: String, role: AdminRole)] {
+        sessions.values.map { ($0.peerID, $0.role) }
     }
 
     /// Saves when a paired key was last used (``AuthorizedAdminKey/lastSeenAt``). A client that
@@ -366,10 +376,10 @@ public actor RemoteAdminDispatcher {
         return currentRole(of: session.peerID) == session.role
     }
 
-    /// Whether `proof` shows that an unknown client has an invite that is open, so that it could pair.
-    func holdsInvite(_ proof: Data, clientID: Data, daemonID: Data, sdp: String) async -> Bool {
+    /// The role of the open invite that `proof` shows the client to have, or nil if there is none.
+    func roleOfInvite(_ proof: Data, clientID: Data, daemonID: Data, sdp: String) async -> AdminRole? {
         await syncRemoteManagementFromDisk()
-        return AdminPairingAuthority.isOfferProof(
+        return AdminPairingAuthority.roleOfInvite(
             proof, clientID: clientID, daemonID: daemonID, sdp: sdp, in: configSnapshot
         )
     }
@@ -473,16 +483,25 @@ public actor RemoteAdminDispatcher {
 
     /// Verifies and burns a single-use invite and stores the client that proved to have it.
     ///
+    /// Keeps the invite and refuses when there is no place for the client's session.
+    ///
     /// - Parameter transcriptHash: Transcript hash of the handshake that carried the proof.
     func handlePairing(
         clientID: Data, clientLabel: String, pairingProof: Data, transcriptHash: Data
     ) async throws -> AdminPairingResult {
         let identity = daemonIdentity
+        let open = openSessions
         var result = try await editConfig { config in
-            try AdminPairingAuthority.verifyAndConsumePairing(
+            var changed = config
+            let result = try AdminPairingAuthority.verifyAndConsumePairing(
                 clientID: clientID, clientLabel: clientLabel, pairingProof: pairingProof,
-                transcriptHash: transcriptHash, daemonIdentity: identity, config: &config
+                transcriptHash: transcriptHash, daemonIdentity: identity, config: &changed
             )
+            guard AdminSessionLimit.admits(
+                peerID: clientID.p2pHexString, role: result.role, open: open, maximum: Self.maximumSessions
+            ) else { throw DaemonError.unauthorized(Self.tooManySessions) }
+            config = changed
+            return result
         }
         result.hostName = configSnapshot.hostName
         result.hostID = configSnapshot.hostID
@@ -990,9 +1009,10 @@ public actor LocalAdminControlServer {
         guard let sessionID = await dispatcher.registerSession(
             peerID: client.peerID,
             role: role,
+            hasPaired: client.hasPaired,
             close: { await transport.close() }
         ) else {
-            let rejection = AdminHandshakeAck.rejected("Too many admin sessions are open on this daemon.")
+            let rejection = AdminHandshakeAck.rejected(RemoteAdminDispatcher.tooManySessions)
             if let frame = try? CBORCodableEncoder().encode(rejection) {
                 try? await sender.send(frame)
             }

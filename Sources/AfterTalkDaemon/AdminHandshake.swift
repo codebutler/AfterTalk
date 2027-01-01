@@ -360,6 +360,8 @@ enum AdminServerHandshake {
     struct AuthenticatedClient: Sendable {
         let peerID: String
         let role: AdminRole
+        /// Whether it used an invite in this handshake.
+        let hasPaired: Bool
         let ack: AdminHandshakeAck
         let sender: AdminRecordSender
         var opener: RecordOpener
@@ -417,13 +419,14 @@ enum AdminServerHandshake {
             }
             let encrypted = AdminRecordSender(transport: transport, key: keys.send)
             sender = encrypted
+            let proof = try CBORCodableDecoder().decode(AdminHandshakeProof.self, from: proofFrame)
             let (client, ack) = try await admit(
-                CBORCodableDecoder().decode(AdminHandshakeProof.self, from: proofFrame),
-                transcriptHash: transcriptHash, dispatcher: dispatcher, daemonIdentity: daemonIdentity,
+                proof, transcriptHash: transcriptHash, dispatcher: dispatcher, daemonIdentity: daemonIdentity,
                 requiredClientID: requiredClientID
             )
             return AuthenticatedClient(
-                peerID: client.peerID, role: ack.role, ack: ack.frame, sender: encrypted, opener: opener
+                peerID: client.peerID, role: ack.role, hasPaired: proof.pairingProof != nil,
+                ack: ack.frame, sender: encrypted, opener: opener
             )
         } catch {
             if let rejection = try? CBORCodableEncoder().encode(AdminHandshakeAck.rejected(error.localizedDescription)) {

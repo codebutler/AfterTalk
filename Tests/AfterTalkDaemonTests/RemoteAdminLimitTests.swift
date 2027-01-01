@@ -103,18 +103,17 @@ struct RemoteAdminLimitTests {
 
     @Test("One key cannot take all places, and read-only keys leave some to administrators")
     func sessionLimits() {
-        func admits(_ peer: String, _ role: AdminRole?, _ open: [(peerID: String, role: AdminRole?)]) -> Bool {
+        func admits(_ peer: String, _ role: AdminRole, _ open: [(peerID: String, role: AdminRole)]) -> Bool {
             AdminSessionLimit.admits(peerID: peer, role: role, open: open, maximum: 32)
         }
-        let reader = Array(repeating: (peerID: "reader", role: AdminRole?.some(.readOnly)), count: 8)
+        let reader = Array(repeating: (peerID: "reader", role: AdminRole.readOnly), count: 8)
         #expect(admits("reader", .readOnly, Array(reader.dropLast())))
         #expect(!admits("reader", .readOnly, reader))
         #expect(admits("other", .readOnly, reader))
-        let readers = (0..<24).map { (peerID: "reader \($0)", role: $0 % 2 == 0 ? AdminRole?.some(.readOnly) : nil) }
+        let readers = (0..<24).map { (peerID: "reader \($0)", role: AdminRole.readOnly) }
         #expect(!admits("another", .readOnly, readers))
-        #expect(!admits("invited", nil, readers))
         #expect(admits("admin", .admin, readers))
-        let admins = (0..<32).map { (peerID: "admin \($0)", role: AdminRole?.some(.admin)) }
+        let admins = (0..<32).map { (peerID: "admin \($0)", role: AdminRole.admin) }
         #expect(!admits("admin", .admin, admins))
     }
 
@@ -145,6 +144,54 @@ struct RemoteAdminLimitTests {
             return
         }
         await client.close()
+        for client in held { await client.close() }
+        await server.stop()
+    }
+
+    @Test("A client that finds no place keeps its invite")
+    func pairingWithoutPlace() async throws {
+        let daemon = try NodeIdentity()
+        let readers = try (0..<3).map { _ in try NodeIdentity() }
+        var config = DaemonConfig(hostName: "Limits")
+        config.remoteManagement.authorizedAdmins = try readers.map {
+            try RemoteAdminHandshakeTests.authorizedKey(for: $0, role: .readOnly)
+        }
+        let dispatcher = RemoteAdminDispatcher(
+            supervisor: DaemonSupervisor(config: config), daemonIdentity: daemon, config: config
+        )
+        let server = LocalAdminControlServer(dispatcher: dispatcher, daemonIdentity: daemon)
+        let port = try await server.start()
+        func pair(_ invite: String) async throws -> RemoteAdminClient {
+            try await LocalAdminControlClientConnector.connectAndPair(
+                host: "127.0.0.1", port: port, clientIdentity: try NodeIdentity(), clientLabel: "New",
+                pairingKey: try AdminPairingKey.parse(invite)
+            ).client
+        }
+        // All places that keys without the administrator role may have.
+        var held: [RemoteAdminClient] = []
+        for reader in readers {
+            for _ in 0..<16 {
+                held.append(try await LocalAdminControlClientConnector.connectAuthenticated(
+                    host: "127.0.0.1", port: port, clientIdentity: reader, daemonPeerID: daemon.peerID
+                ).client)
+            }
+        }
+        let invite = try await dispatcher.createInvite(role: .readOnly, label: "Reader").adminKey
+        await #expect(throws: (any Error).self) { try await pair(invite) }
+        let after = await dispatcher.currentConfig().remoteManagement
+        #expect(after.pendingInvites.count == 1)
+        #expect(after.authorizedAdmins.count == 3)
+
+        held.append(try await pair(try await dispatcher.createInvite(role: .admin, label: "Owner").adminKey))
+        await held.removeFirst().close()
+        var paired: RemoteAdminClient?
+        // The daemon takes a moment to see that the session has ended.
+        for _ in 0..<50 where paired == nil {
+            paired = try? await pair(invite)
+            if paired == nil { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        #expect(paired != nil)
+        await paired?.close()
         for client in held { await client.close() }
         await server.stop()
     }

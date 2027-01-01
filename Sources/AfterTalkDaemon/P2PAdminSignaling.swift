@@ -188,7 +188,7 @@ public actor P2PAdminSignalingServer {
     private var offers = AdminOfferLog()
     private var activeTransports: [String: WebRTCDataChannelTransport] = [:]
     /// The client of each of them, with its role if it has one yet.
-    private var sessionClients: [String: (peerID: String, role: AdminRole?)] = [:]
+    private var sessionClients: [String: (peerID: String, role: AdminRole)] = [:]
     private var sessionTasks: [String: Task<Void, Never>] = [:]
     private var isStopped = false
 
@@ -277,16 +277,17 @@ public actor P2PAdminSignalingServer {
         _ offer: AdminSignal, from sender: NodePublicKeys, hash: Data, topic: String
     ) async {
         // The signature proves that the sender holds these keys, so its role can be looked up. Anyone
-        // can make up keys, so an unknown client has to show that it has an invite.
-        let role = await dispatcher.roleForPeer(sender.peerID)
-        if role == nil {
-            guard let proof = offer.inviteProof,
-                  await dispatcher.holdsInvite(
-                      proof, clientID: sender.id, daemonID: daemonIdentity.keys.publicKeys.id, sdp: offer.sdp
-                  ) else {
-                p2pAdminLogger.info("Ignored a WebRTC offer from an unknown client without an open invite.")
-                return
-            }
+        // can make up keys, so an unknown client has to show that it has an invite. A known client that
+        // pairs again gets the role of the invite.
+        var role = await dispatcher.roleForPeer(sender.peerID)
+        if let proof = offer.inviteProof, let invited = await dispatcher.roleOfInvite(
+            proof, clientID: sender.id, daemonID: daemonIdentity.keys.publicKeys.id, sdp: offer.sdp
+        ) {
+            role = invited
+        }
+        guard let role else {
+            p2pAdminLogger.info("Ignored a WebRTC offer from an unknown client without an open invite.")
+            return
         }
         guard !isStopped, AdminSessionLimit.admits(
             peerID: sender.peerID, role: role, open: Array(sessionClients.values), maximum: Self.maximumSessions

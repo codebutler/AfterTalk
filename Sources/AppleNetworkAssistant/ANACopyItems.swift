@@ -594,11 +594,17 @@ public struct ANACopyItem: Sendable, Equatable {
 
         // Check for standalone AppleDouble sidecar file (`._*`) or sibling AppleDouble sidecar.
         var dataFork = rawData
-        // On Linux, all of these read the sidecar.
         let sidecarURL = url.deletingLastPathComponent().appendingPathComponent("._" + url.lastPathComponent)
         let mayReadSidecar = mayRead(sidecarURL.path)
-        var resourceFork = mayReadSidecar ? MetadataPreserver.readResourceFork(at: url.path) ?? Data() : Data()
-        var finderInfo = mayReadSidecar ? MetadataPreserver.getFinderInfo(at: url.path) : nil
+        #if os(macOS)
+        // The file itself holds both.
+        let mayReadMetadata = true
+        #else
+        // ``MetadataPreserver`` reads the sidecar.
+        let mayReadMetadata = mayReadSidecar
+        #endif
+        var resourceFork = mayReadMetadata ? MetadataPreserver.readResourceFork(at: url.path) ?? Data() : Data()
+        var finderInfo = mayReadMetadata ? MetadataPreserver.getFinderInfo(at: url.path) : nil
 
         if mayReadSidecar, resourceFork.isEmpty || finderInfo == nil {
             if let adRaw = try? Data(contentsOf: sidecarURL),

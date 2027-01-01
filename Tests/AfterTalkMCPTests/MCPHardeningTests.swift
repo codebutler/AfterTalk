@@ -28,7 +28,7 @@ import PPCToolbox
 import Utilities
 @testable import AfterTalkMCP
 
-/// A volume whose every folder holds one folder, "Dir". Its ID is `step` above that of the folder around it,
+/// A volume whose every folder holds a file, "Note", and then a folder, "Dir". Its ID is `step` above that of the folder around it,
 /// so that with 0 it is the same folder.
 private actor EndlessVolume: AFPServerVolume {
     nonisolated let name = "V"
@@ -43,7 +43,11 @@ private actor EndlessVolume: AFPServerVolume {
     func getVolumeInfo() async -> VolumeInfo { VolumeInfo() }
     func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
         listings += 1
-        return [try await getFileDirParams(directoryID: directoryID, path: "Dir")]
+        var note = ServerFileInfo()
+        note.name = "Note"
+        note.nodeID = 90
+        note.parentDirectoryID = directoryID
+        return [note, try await getFileDirParams(directoryID: directoryID, path: "Dir")]
     }
     func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
         var info = ServerFileInfo()
