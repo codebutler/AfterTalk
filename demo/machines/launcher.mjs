@@ -10,10 +10,7 @@ import {
   computeResizedMachineBox,
   selectMainAfterTalkRect,
 } from '../ui/desktop-layout.mjs';
-
-function isLoopbackHost(hostname) {
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
-}
+import { isLoopbackHost } from '../link-options.mjs';
 
 /**
  * Finds where the emulator engines, ROMs and disk images come from.
