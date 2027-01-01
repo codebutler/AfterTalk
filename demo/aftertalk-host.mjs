@@ -90,17 +90,19 @@ async function decodeIconToRGBA(url) {
 
 async function fetchAssets(assetRoot, setStatus) {
   setStatus?.('Loading Charcoal & Geneva fonts and Classic Mac icons...');
-  const [charcoalRes, genevaRes, manifestRes] = await Promise.all([
+  const [charcoalRes, genevaRes, emojiRes, manifestRes] = await Promise.all([
     fetch(`${assetRoot}Fonts/Charcoal.ttf`),
     fetch(`${assetRoot}Fonts/Geneva.ttf`),
+    fetch(`${assetRoot}Fonts/Emoji.pictures`),
     fetch(`${assetRoot}icons-manifest.json`),
   ]);
-  if (!charcoalRes.ok || !genevaRes.ok || !manifestRes.ok) {
+  if (!charcoalRes.ok || !genevaRes.ok || !emojiRes.ok || !manifestRes.ok) {
     throw new Error('Failed to load bundled AfterTalk font or icon assets.');
   }
-  const [charcoalBytes, genevaBytes, iconNames] = await Promise.all([
+  const [charcoalBytes, genevaBytes, emojiBytes, iconNames] = await Promise.all([
     charcoalRes.arrayBuffer().then((b) => new Uint8Array(b)),
     genevaRes.arrayBuffer().then((b) => new Uint8Array(b)),
+    emojiRes.arrayBuffer().then((b) => new Uint8Array(b)),
     manifestRes.json(),
   ]);
   const icons = await Promise.all(
@@ -113,6 +115,7 @@ async function fetchAssets(assetRoot, setStatus) {
     fonts: [
       { path: 'Fonts/Charcoal.ttf', bytes: charcoalBytes },
       { path: 'Fonts/Geneva.ttf', bytes: genevaBytes },
+      { path: 'Fonts/Emoji.pictures', bytes: emojiBytes },
     ],
     icons,
   };
