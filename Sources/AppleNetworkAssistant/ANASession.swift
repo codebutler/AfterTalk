@@ -642,10 +642,15 @@ public actor ANASession {
         // Reports. The workstation repeats one until it gets `0x0000 [echoed opcode][0x00]`, the
         // 3-byte reply that Network Assistant 4.0 sends.
         if datagram.handlerID == ANAOpcodes.systemInfoReportReply || datagram.handlerID == ANAOpcodes.hardDiskReportReply {
-            receivedReports[datagram.handlerID] = datagram.payload
             let reply = ANAWireCodec.makeRPCReplyDatagram(echoedOpcode: datagram.handlerID, body: Data([0]))
             let xport = self.transport
-            Task { try? await xport.send(reply) }
+            Task {
+                // Hand over the report only after this, or the caller could log out and quit before the reply is sent.
+                // The workstation would then wait for it and refuse `0x23 sub=1` with `0x1D` in the meantime
+                // (`docs/reverse-engineering/01-ana-ard.md` §5.1).
+                try? await xport.send(reply)
+                receivedReports[datagram.handlerID] = datagram.payload
+            }
             return
         }
 

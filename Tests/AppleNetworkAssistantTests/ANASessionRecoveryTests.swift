@@ -41,8 +41,19 @@ private actor ScriptedWorkstation: ANADatagramTransport {
     }
 
     func send(_ datagram: ANADatagram) async throws {
+        // Replies take a moment to leave, so a session that doesn't wait for them closes first.
+        if datagram.handlerID == ANAOpcodes.rpcReply { try? await Task.sleep(for: .milliseconds(100)) }
+        guard !isClosed else { return }
         sent.append((datagram, .now))
         switch datagram.handlerID {
+        case ANAOpcodes.statusPoll:
+            inbound.append(ANADatagram(handlerID: ANAOpcodes.statusReply, payload: Data(count: ANAConstants.statusReplySize)))
+        case ANAOpcodes.systemInfoReport:
+            acknowledge(datagram)
+            inbound.append(ANADatagram(handlerID: ANAOpcodes.systemInfoReportReply, payload: Data(count: ANAConstants.systemInfoReplySize)))
+        case ANAOpcodes.hardDiskReport:
+            acknowledge(datagram)
+            inbound.append(ANADatagram(handlerID: ANAOpcodes.hardDiskReportReply, payload: Data(count: 6)))
         case ANAOpcodes.screenControl:
             guard let control = try? ANAWireCodec.decodeScreenControl(datagram.payload) else { return }
             if control.subcommandRaw == ANAScreenShareSubcommand.queryDisplay.rawValue {
@@ -332,6 +343,19 @@ struct ANASessionRecoveryTests {
         #expect(times.count == 5)
         #expect(zip(times, times.dropFirst()).allSatisfy { $1 - $0 >= .milliseconds(39) })
         await session.disconnect()
+    }
+
+    /// A Mac whose report nobody acknowledged keeps sending it and refuses to share its screen (issue 680).
+    @Test("Every report is acknowledged before the session ends")
+    func reportsAreAcknowledged() async throws {
+        let workstation = ScriptedWorkstation()
+        let session = await session(workstation)
+        _ = try await session.fetchInventory()
+        await session.disconnect()
+        let replies = await workstation.sent.map(\.datagram).filter { $0.handlerID == ANAOpcodes.rpcReply }.map(\.payload)
+        #expect(replies == [ANAOpcodes.systemInfoReportReply, ANAOpcodes.hardDiskReportReply].map {
+            ANAWireCodec.makeRPCReplyDatagram(echoedOpcode: $0, body: Data([0])).payload
+        })
     }
 
     @Test("A Mac that refuses reports still has an inventory with its status")
