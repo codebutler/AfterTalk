@@ -216,7 +216,7 @@ public enum AirPrintJobRenderer {
                 title: title,
                 colorMode: colorMode
             )
-        case .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus:
+        case .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter6500:
             return try renderForRasterPrinter(
                 documentData: documentData,
                 format: format,
@@ -312,7 +312,7 @@ public enum AirPrintJobRenderer {
                 wire = VintagePrinterEncoder.encodeTextForImageWriterII(text)
             case .imageWriterLQ:
                 wire = VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
-            case .deskWriter:
+            case .deskWriter, .colorStyleWriter6500:
                 wire = VintagePrinterEncoder.encodeTextForDeskWriter(text)
             case .epsonStylus:
                 wire = ESCP2Encoder.encodeText(text)
@@ -331,13 +331,22 @@ public enum AirPrintJobRenderer {
         // A picture has no paper size, so it must also fit on one page.
         let isPicture = format == .png || format == .jpeg
         // A sheet loses the edges that the printer can't reach. At the bottom, rows beyond them would move on to the
-        // next sheet: a Stylus needs 9 points above and 40 below (`model_0.xml`, Stylus Color, Gutenprint 5.3.4).
+        // next sheet.
+        func paper(for page: RasterPage) -> PCLPaper? {
+            // A landscape page is on its side: its long edge names the paper.
+            isPicture ? nil : PCLPaper(
+                holding: max(Double(page.height) / Double(page.dpiY), Double(page.width) / Double(page.dpiX))
+            )
+        }
         func height(of page: RasterPage) -> Int {
             if isPicture { return area.height }
-            guard targetPrinterType == .epsonStylus else { return .max }
+            guard let edges = targetPrinterType.sheetEdges else { return .max }
             // A page shorter than Letter paper, such as a label, goes on a Letter sheet and keeps its size.
+            guard targetPrinterType == .epsonStylus else {
+                return Int((paper(for: page) ?? .letter).height * Double(area.dpi)) - edges
+            }
             let sheet = max(11 * area.dpi, page.height * area.dpi / page.dpiY)
-            let rows = sheet - area.dpi * (9 + 40) / 72
+            let rows = sheet - edges
             // Whole bands, so that the last one doesn't reach past the edge either.
             return rows / ESCP2Encoder.bandHeight * ESCP2Encoder.bandHeight
         }
@@ -360,6 +369,10 @@ public enum AirPrintJobRenderer {
                 encoded = VintagePrinterEncoder.encodeImageForImageWriterLQ(
                     dithered,
                     colorMode: colorMode
+                )
+            case .colorStyleWriter6500:
+                encoded = VintagePrinterEncoder.encodeImageForColorStyleWriter6500(
+                    dithered, color: colorMode, paper: paper(for: page)
                 )
             case .deskWriter:
                 encoded = VintagePrinterEncoder.encodeImageForDeskWriter(

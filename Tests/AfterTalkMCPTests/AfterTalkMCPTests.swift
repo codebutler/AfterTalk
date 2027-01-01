@@ -159,6 +159,9 @@ struct AfterTalkMCPTests {
             )
             #expect("\(answer.content)".contains("connects to other computers") != isLocal, "\(answer.content)")
         }
+        // The Lobby is off here, which is another error.
+        let lobby = try await client.callTool(name: "p2p_lobby_messages", arguments: [:])
+        #expect(!"\(lobby.content)".contains("connects to other computers"), "\(lobby.content)")
         for name in ["service_list", "talk_packets", "talk_list_interfaces"] {
             #expect(try await client.callTool(name: name, arguments: [:]).isError != true, "\(name)")
         }

@@ -42,7 +42,7 @@ final class CableMembers: @unchecked Sendable {
 
     private func askRouter() async {
         // With a socket of its own, because the server reads from the other one.
-        guard case .shared(let source) = link, !source.hasSingleSocket,
+        guard case .shared(let source) = link,
               let socket = try? await source.bindSocket(nil) else { return }
         let router = await AppleTalkZoneDiscovery.probeRouter(io: socket, replySocket: socket.boundAddress.socket)
         await socket.close()
@@ -53,7 +53,7 @@ final class CableMembers: @unchecked Sendable {
 extension AppleTalkServerSocket {
     /// Registers a name that only Macs on the same cable find.
     func registerNBPName(object: String, type: String, zone: String, for members: CableMembers) throws {
-        let name = NBPRegisteredName(object: object, type: type, zone: zone, socket: boundAddress.socket)
+        let name = NBPRegisteredName(object: object, type: type, zone: zone, socket: boundAddress.socket, isForCableOnly: true)
         try answerNBPLookups { request in
             name.matches(object: request.object, type: request.type) && members.contains(request.network) ? [name] : []
         }

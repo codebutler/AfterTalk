@@ -35,7 +35,8 @@ public enum MCPToolRegistrar {
         private static func staysOnThisComputer(_ tool: Tool) -> Bool {
             tool.annotations.openWorldHint == false || [
                 "afp_ls", "afp_stat", "afp_read_file", "mac_metadata", "mac_list_resources", "mac_read_resource",
-                "mac_get_icon", "mac_unpack_archive", "mac_decode_media", "p2p_status", "talk_sniff",
+                "mac_get_icon", "mac_unpack_archive", "mac_decode_media", "p2p_status", "p2p_lobby_messages",
+                "talk_sniff",
             ].contains(tool.name)
         }
 

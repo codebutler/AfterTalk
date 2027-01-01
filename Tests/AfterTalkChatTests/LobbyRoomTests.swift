@@ -1,7 +1,7 @@
 // LobbyRoomTests.swift
 // AfterTalkChatTests
 
-import AppleTalkCore
+@testable import AppleTalkCore
 import Foundation
 import Testing
 import TestSupport
@@ -69,6 +69,32 @@ private struct Computer {
         let id = UUID(), (a, b) = (a.lobby, b.lobby)
         await a.connect(id) { await b.receive($0, from: id) }
         await b.connect(id) { await a.receive($0, from: id) }
+    }
+}
+
+/// A connection to a cable with the networks 100 to 105, whose router answers GetNetInfo.
+private actor RoutedCable: AppleTalkSelfAddressingIO {
+    nonisolated let isNonExtendedLocalTalk = false
+    nonisolated let isSingleSocketBound: Bool
+    private nonisolated let queue = DatagramQueue(capacity: 16)
+
+    init(isSingleSocketBound: Bool) { self.isSingleSocketBound = isSingleSocketBound }
+    func open(interface: String, promiscuous: Bool) {}
+    func close() { queue.close() }
+    func acquiredLocalAddress() -> AppleTalkAddress? { AppleTalkAddress(network: 100, node: 9, socket: 0) }
+    func setLocalAddress(network: UInt16, node: UInt8) {}
+    func readDDP() async throws -> AppleTalkDatagram? { try await queue.pop() }
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) {
+        guard protocolType == ZIPConstants.ddpProtocolType, payload.first == 5 else { return }
+        queue.push(AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 1, sourceSocket: 6, destinationNet: 100, destinationNode: 9,
+            destinationSocket: sourceSocket, protocolType: ZIPConstants.ddpProtocolType,
+            payload: ZIPBuilder.getNetInfoReply(
+                flags: ZIPConstants.flagZoneInvalid | ZIPConstants.flagOnlyOneZone,
+                networkRange: AppleTalkNetworkRange(start: 100, end: 105), requestedZoneName: "",
+                multicastAddress: [9, 0, 7, 0, 0, 1], defaultZoneName: "Ether"
+            )
+        ))
     }
 }
 
@@ -186,6 +212,20 @@ struct LobbyRoomTests {
         #expect(await eventually { await link.sent(type: DDPConstants.protocolNBP).map(\.destination.network) == [1] })
         #expect(await link.sent(type: DDPConstants.protocolATP).map(\.destination.network) == [1])
         await server.stop()
+    }
+
+    @Test("Every network number of the cable counts, which the router tells", arguments: [false, true])
+    func cableRange(eachSocketNeedsConnection: Bool) async throws {
+        let network = eachSocketNeedsConnection
+            ? AppleTalkNetwork(interface: "a", openingEachSocket: { _ in RoutedCable(isSingleSocketBound: true) })
+            : AppleTalkNetwork(interface: "a", io: RoutedCable(isSingleSocketBound: false))
+        try await network.start(mark: NBPName(object: "1", type: "Mark", zone: "*"))
+        let socket = try await network.bindSocket(205)
+        let members = CableMembers(of: socket, link: .shared(network))
+        #expect(members.contains(100) && !members.contains(103))
+        #expect(await eventually { members.contains(103) })
+        #expect(!members.contains(106))
+        await network.stop()
     }
 
     @Test("Names of guests fit and can't be taken")
