@@ -219,7 +219,9 @@ struct AFPBackupTests {
         let listedAfter1 = await AFPBackupEngine.listSnapshots(in: destRoot.path)
         #expect(listedAfter1.count == 1)
         #expect(listedAfter1[0].id == snap1.id)
-        #expect(listedAfter1[0].entries.count == 2)
+        // The list leaves out the file records, which the next run reads from the snapshot itself.
+        #expect(listedAfter1[0] == snap1.withoutEntries())
+        #expect(try manifestOnDisk(snap1).count == 2)
 
         // 2. Dry-run when nothing changed -> 0 copied, 2 skipped, no new snapshot created
         let tDry = t1.addingTimeInterval(30)
@@ -620,12 +622,13 @@ struct AFPBackupTests {
     // MARK: - Several Jobs, Failures & Name Collisions
 
     private func makeManifest(
-        in destination: URL, id: String, jobID: String, status: AFPBackupSnapshotStatus, completedAt: Date
+        in destination: URL, id: String, jobID: String, status: AFPBackupSnapshotStatus, completedAt: Date,
+        server: String = "Quadra"
     ) throws -> AFPBackupSnapshotManifest {
         let folder = destination.appendingPathComponent(id, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let manifest = AFPBackupSnapshotManifest(
-            id: id, jobID: jobID, jobName: jobID, serverName: "Quadra", volumeName: "HD", remoteSubpath: "/",
+            id: id, jobID: jobID, jobName: jobID, serverName: server, volumeName: "HD", remoteSubpath: "/",
             contentSubdirectory: "HD", snapshotPath: folder.path, previousSnapshotID: nil,
             startedAt: completedAt, completedAt: completedAt, durationSeconds: 0, status: status,
             filesCopied: 1, filesSkipped: 0, directoriesCreated: 0, bytesTransferred: 0, totalLogicalBytes: 0,
@@ -646,12 +649,47 @@ struct AFPBackupTests {
         _ = try makeManifest(in: dest, id: "2025-10-02_000000", jobID: "mine", status: .completed, completedAt: start + 1)
         let partial = try makeManifest(in: dest, id: "2025-10-03_000000", jobID: "mine", status: .completedWithErrors, completedAt: start + 2)
 
-        AFPBackupEngine.pruneOldSnapshotsSync(in: dest.path, keep: 1, newest: partial)
+        AFPBackupEngine.pruneOldSnapshotsSync(AFPBackupEngine.listSnapshotsSync(in: dest.path), keep: 1, newest: partial)
         #expect(AFPBackupEngine.listSnapshotsSync(in: dest.path).count == 3)
 
         let clean = try makeManifest(in: dest, id: "2025-10-04_000000", jobID: "mine", status: .completed, completedAt: start + 3)
-        AFPBackupEngine.pruneOldSnapshotsSync(in: dest.path, keep: 1, newest: clean)
+        AFPBackupEngine.pruneOldSnapshotsSync(AFPBackupEngine.listSnapshotsSync(in: dest.path), keep: 1, newest: clean)
         #expect(Set(AFPBackupEngine.listSnapshotsSync(in: dest.path).map(\.id)) == ["2025-10-01_000000", clean.id])
+    }
+
+    @Test("What the user keeps under the name \"latest\" stays", arguments: ["folder", "file", "link", "ours", "nothing"])
+    func latestLink(existing: String) throws {
+        let dest = try makeTempDir("latest")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let fm = FileManager.default, latest = dest.appendingPathComponent("latest")
+        switch existing {
+        case "folder":
+            try fm.createDirectory(at: latest, withIntermediateDirectories: false)
+            try Data("thesis".utf8).write(to: latest.appendingPathComponent("Thesis"))
+        case "file": try Data("thesis".utf8).write(to: latest)
+        case "link": try fm.createSymbolicLink(atPath: latest.path, withDestinationPath: "My photos")
+        case "ours": try fm.createSymbolicLink(atPath: latest.path, withDestinationPath: "2025-10-01_000000-1")
+        default: break
+        }
+        AFPBackupEngine.pointLatestLinkSync(in: dest.path, to: "2025-10-02_000000")
+        switch existing {
+        case "folder": #expect(try Data(contentsOf: latest.appendingPathComponent("Thesis")) == Data("thesis".utf8))
+        case "file": #expect(try Data(contentsOf: latest) == Data("thesis".utf8))
+        default:
+            #expect(try fm.destinationOfSymbolicLink(atPath: latest.path) == (existing == "link" ? "My photos" : "2025-10-02_000000"))
+        }
+    }
+
+    @Test("A failed run is only replaced by a later one of the same disk")
+    func failedRunOfAnotherDisk() throws {
+        let dest = try makeTempDir("failed")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let start = Date(timeIntervalSince1970: 1_760_000_000)
+        _ = try makeManifest(in: dest, id: "2025-10-01_000000", jobID: "mine", status: .failed, completedAt: start, server: "SE/30")
+        _ = try makeManifest(in: dest, id: "2025-10-02_000000", jobID: "mine", status: .failed, completedAt: start + 1)
+        let newest = try makeManifest(in: dest, id: "2025-10-03_000000", jobID: "mine", status: .completed, completedAt: start + 2)
+        AFPBackupEngine.removeSupersededFailedSnapshotsSync(AFPBackupEngine.listSnapshotsSync(in: dest.path), newest: newest)
+        #expect(Set(AFPBackupEngine.listSnapshotsSync(in: dest.path).map(\.id)) == ["2025-10-01_000000", newest.id])
     }
 
     @Test("Only staging folders that are older than a week are removed")

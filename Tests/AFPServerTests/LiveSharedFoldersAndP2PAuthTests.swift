@@ -391,8 +391,8 @@ struct LiveSharedFoldersAndP2PAuthTests {
         #expect(config.advertisedUAMs(for: publicOrigin).contains("No User Authent"))
 
         let server = try await AFPServerCore(config: config, volumes: [pubVol, privVol])
-        let lanInfoData = await server.buildServerInfo(forTCP: false, tcpPort: nil, origin: .localLAN)
-        let p2pInfoData = await server.buildServerInfo(forTCP: false, tcpPort: nil, origin: trustedOrigin)
+        let lanInfoData = server.buildServerInfo(forTCP: false, tcpPort: nil, origin: .localLAN)
+        let p2pInfoData = server.buildServerInfo(forTCP: false, tcpPort: nil, origin: trustedOrigin)
         let lanInfo = try AFPServerInfo(data: lanInfoData)
         let p2pInfo = try AFPServerInfo(data: p2pInfoData)
         #expect(!lanInfo.uamList.contains("No User Authent"))

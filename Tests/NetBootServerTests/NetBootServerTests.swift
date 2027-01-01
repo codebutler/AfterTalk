@@ -1111,10 +1111,14 @@ struct NetBootIntegrationTests {
 
         let firstImage = try #require(snap.images.first)
 
+        // A second server on the same port is refused, and does not take requests away from this one.
+        let rival = TFTPServer(configuration: TFTPServerConfiguration(host: "127.0.0.1", port: tftpPort, rootDirectory: tmpRoot))
+        await #expect(throws: (any Error).self) { _ = try await rival.start() }
+
         // 1. Send real UDP BSDP SELECT packet with sub-option 5 replyPort to an ephemeral client UDP socket
         let mac = try #require(NetBootMACAddress(string: "00:0a:95:12:34:56"))
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let replyData: Data = try await withCheckedThrowingContinuation { continuation in
+        func ask(_ type: BSDPMessageType) async throws -> Data { try await withCheckedThrowingContinuation { continuation in
             let box = LoopbackUDPBox(continuation)
             let handler = LoopbackUDPReceiver(box: box)
             DatagramBootstrap(group: group)
@@ -1137,11 +1141,11 @@ struct NetBootIntegrationTests {
                                 DHCPRawOption(
                                     code: .vendorSpecificInformation,
                                     value: BSDPOptions(
-                                        messageType: .select,
+                                        messageType: type,
                                         version: BOOTPConstants.bsdpVersion1_1,
                                         serverIdentifier: serverIP,
                                         replyPort: clientPort,
-                                        selectedBootImageID: firstImage.id
+                                        selectedBootImageID: type == .select ? firstImage.id : nil
                                     ).encode()
                                 ),
                             ]
@@ -1159,7 +1163,11 @@ struct NetBootIntegrationTests {
                         box.setTimeoutTask(timeout)
                     }
                 }
-        }
+        } }
+        // Asking for the list of images makes nothing on disk.
+        #expect(try BOOTPPacket.parse(await ask(.list)).op == .bootReply)
+        #expect(!FileManager.default.fileExists(atPath: tmpRoot.appendingPathComponent("NetBootClients/client-000a95123456").path))
+        let replyData = try await ask(.select)
         try? await group.shutdownGracefully()
 
         let bsdpReply = try BOOTPPacket.parse(replyData)

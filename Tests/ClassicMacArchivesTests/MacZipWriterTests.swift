@@ -46,6 +46,15 @@ struct MacZipWriterTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["out.zip"])
     }
 
+    @Test("A Mac name with a slash or backslash stays one file", arguments: [
+        ("Report 9/1/99", "Report 9:1:99"), ("A\\B", "A-B"), ("/", ":"), ("..", "Untitled"), ("", "Untitled"),
+    ])
+    func macNames(name: String, stored: String) throws {
+        let entry = MacZipEntry(file: ClassicMacFile(filename: name, dataFork: Data("x".utf8)))
+        let parsed = try MacZipArchive.parse(MacZipArchive.encode([entry])).entries
+        #expect(parsed.map(\.pathComponents) == [[stored]])
+    }
+
     @Test("Each entry reaches the sink before the next one is read")
     func writesIncrementally() throws {
         var received = 0

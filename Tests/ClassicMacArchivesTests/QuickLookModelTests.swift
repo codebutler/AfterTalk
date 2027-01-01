@@ -193,6 +193,10 @@ struct QuickLookModelTests {
 
         // Plain text vs binary heuristic
         #expect(QuickLookClassifier.looksLikePlainText(Data("Hello, Classic Mac!\r\nSecond line.\n".utf8)))
+        // The sample of 4,096 bytes ends at each of the three places in a character.
+        for start in ["", "a", "ab"] {
+            #expect(QuickLookClassifier.looksLikePlainText(Data((start + String(repeating: "\u{65E5}", count: 2_000)).utf8)))
+        }
         #expect(!QuickLookClassifier.looksLikePlainText(Data([0x00, 0x01, 0x02, 0x03, 0xFF, 0xFE])))
         #expect(QuickLookClassifier.refineCategory(
             initial: .binaryFallback,

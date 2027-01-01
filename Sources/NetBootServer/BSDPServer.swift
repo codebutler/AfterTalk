@@ -311,18 +311,15 @@ public actor BSDPServer {
             }
         }
 
-        // Enable SO_BROADCAST so broadcast DHCPINFORM/BOOTP replies work cleanly, and enable
-        // SO_REUSEADDR only for explicit non-zero ports (e.g. UDP 67) so ephemeral `port == 0`
-        // test sockets remain exclusively owned on Linux (`udp_lib_get_port()`).
-        var bootstrap = DatagramBootstrap(group: group)
+        // Enable SO_BROADCAST so broadcast DHCPINFORM/BOOTP replies work cleanly.
+        // No SO_REUSEADDR: Linux would let a second program bind the same UDP port, and hand it all the packets that
+        // belong to the first, such as the lease renewals of a DHCP server.
+        let bootstrap = DatagramBootstrap(group: group)
             .channelOption(ChannelOptions.socketOption(.so_broadcast), value: 1)
             .channelOption(ChannelOptions.receivePacketInfo, value: true)
             .channelInitializer { channel in
                 channel.pipeline.addHandler(handler)
             }
-        if configuration.port != 0 {
-            bootstrap = bootstrap.channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-        }
 
         do {
             let bound = try await bootstrap.bind(
@@ -413,7 +410,7 @@ public actor BSDPServer {
         }
 
         // Pre-provision the per-client shadow image asynchronously before entering the synchronous responder
-        // when this is a BSDP SELECT or eligible NetBoot 1.0 request.
+        // when its answer will name one (a BSDP SELECT or an eligible NetBoot 1.0 request).
         let gen = lifecycleGeneration
         var precomputedShadow: NetBootShadowReplyInfo? = nil
         if let targetImage = resolveImageForPreProvision(request: request) {
@@ -539,7 +536,6 @@ public actor BSDPServer {
         await onEvent?(.replied(record))
     }
 
-    /// Determine whether an incoming packet will need a per-client shadow image provisioned.
     /// Sends a broadcast on the interface that the request came in on. The kernel would send it on the network
     /// of the default route, which need not be the one the Mac is on.
     private static func broadcast(
@@ -564,35 +560,18 @@ public actor BSDPServer {
         }
     }
 
+    /// The image whose per-client shadow image the answer to a request will name, or nil if there will be no answer or
+    /// one that needs none, such as the list of images. Found by answering with a copy of the responder, so that
+    /// nothing is made on disk for a Mac that then gets no answer.
     private func resolveImageForPreProvision(request: BOOTPPacket) -> NetBootAdvertisedImage? {
-        if request.dhcpMessageType == .inform,
-           let vc = request.vendorClassIdentifier,
-           let client = BSDPVendorClass.parse(vc),
-           let opt43 = request.optionValue(.vendorSpecificInformation),
-           let bsdp = try? BSDPOptions.parse(opt43),
-           bsdp.messageType == .select {
-            if let targetServer = bsdp.serverIdentifier, targetServer != responder.serverIP {
-                return nil
-            }
-            if let requestedID = bsdp.selectedBootImageID {
-                return responder.images.first(where: { $0.id == requestedID })
-            }
-            return responder.images.defaultImage(for: client.architecture)
-        }
-
-        if responder.netBoot1.isEnabled {
-            let vc = request.vendorClassIdentifier
-            let isMacNC = vc.map {
-                $0.lowercased() == BOOTPConstants.macNCVendorClass
-                    || $0.hasPrefix(BOOTPConstants.bsdpVendorClassPrefix)
-            } ?? false
-            // Top-level DHCP option 230 (`DHCP_TAG_SERVER_VERS`) per `Mac OS ROM` `FUN_0020c980`.
-            let hasMacNCTag230 = request.optionValue(.serverVersion) != nil
-            if isMacNC || hasMacNCTag230 {
-                return responder.images.defaultImage(for: "ppc")
-            }
-        }
-        return nil
+        var trial = responder
+        var needed: NetBootAdvertisedImage?
+        let answer = trial.handleRequest(request, shadowProvider: { _, image in
+            needed = image
+            return NetBootShadowReplyInfo(
+                sharedVolumeName: "", shadowVolumeName: "", shadowFileRelativePath: "", machineName: "")
+        })
+        return answer == nil ? nil : needed
     }
 
     private static func classifyBindError(_ error: any Error, port: UInt16) -> BSDPServerError {

@@ -281,6 +281,21 @@ public struct InstallChannelProbe: Sendable {
         )
     }
 
+    /// The AppImage that this program was started from, if it was.
+    public var appImagePath: String? {
+        Self.appImagePath(executable: executablePath, environment: environment)
+    }
+
+    /// The `.AppImage` file that `executable` lies in. The AppImage runtime passes its path in `APPIMAGE`. Programs that
+    /// an AppImage starts inherit that variable, so it only counts for one in the same mount (`APPDIR`).
+    public static func appImagePath(executable: String, environment: [String: String]) -> String? {
+        guard let image = environment["APPIMAGE"], image.hasPrefix("/"),
+              let mount = environment["APPDIR"], !mount.isEmpty else { return nil }
+        // The executable's path can have its links resolved, such as a linked /tmp.
+        let mounts = [mount, URL(fileURLWithPath: mount).resolvingSymlinksInPath().path]
+        return mounts.contains { executable.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") } ? image : nil
+    }
+
     /// The enclosing `.app` bundle for packaged macOS builds, whether the running executable is
     /// the GUI (`Bundle.main`) or the bundled CLI at `AfterTalk.app/Contents/MacOS/aft`.
     public var enclosingAppBundlePath: String? {
@@ -372,8 +387,7 @@ public enum InstallChannelDetector {
     }
 
     private static func detectLinux(_ probe: InstallChannelProbe) -> InstallChannelDetection {
-        // The AppImage runtime exports $APPIMAGE (absolute path of the .AppImage file).
-        if let appImage = probe.environment["APPIMAGE"], !appImage.isEmpty {
+        if let appImage = probe.appImagePath {
             return InstallChannelDetection(channel: .linuxAppImage, reason: "APPIMAGE=\(appImage)")
         }
 

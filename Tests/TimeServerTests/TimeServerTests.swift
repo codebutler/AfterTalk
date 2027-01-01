@@ -637,6 +637,18 @@ private actor ScriptedTimeIO: AppleTalkDatagramIO {
 
 @Suite("TimeLord client")
 struct TimeLordClientSenderTests {
+    @Test("A second time server on the same port is refused")
+    func portInUse() async throws {
+        let first = SNTPServer(configuration: SNTPServerConfiguration(host: "127.0.0.1", port: 0))
+        let port = try await first.start()
+        let second = SNTPServer(configuration: SNTPServerConfiguration(host: "127.0.0.1", port: port))
+        await #expect(throws: (any Error).self) { _ = try await second.start() }
+        await first.stop()
+        // The port is free again at once.
+        _ = try await second.start()
+        await second.stop()
+    }
+
     @Test("Only the server that was asked can set the time")
     func senderIsChecked() async throws {
         let server = AppleTalkAddress(network: 10, node: 5, socket: 200)

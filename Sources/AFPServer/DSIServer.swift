@@ -215,7 +215,7 @@ public actor DSIServer: AFPServerTransport {
     /// The actual bound TCP port (useful when `requestedPort == 0`).
     public private(set) var boundPort: UInt16 = 0
 
-    private var serverInfoPayload = Data()
+    private var serverInfo: @Sendable () -> Data = { Data() }
     private var serverChannel: (any Channel)?
     private var isRunning = false
     private var isStarting = false
@@ -256,12 +256,13 @@ public actor DSIServer: AFPServerTransport {
         self.sessionContinuation = cont
     }
 
-    public func setServerInfo(_ payload: Data) {
-        self.serverInfoPayload = payload
+    /// Sets what builds the reply to `DSIGetStatus`, each time a client asks.
+    public func setServerInfo(_ build: @escaping @Sendable () -> Data) {
+        serverInfo = build
     }
 
     public func handleGetStatus() async throws -> Data {
-        serverInfoPayload
+        serverInfo()
     }
 
     public var sessionIDs: [UInt8] {

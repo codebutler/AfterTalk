@@ -77,9 +77,10 @@ public struct MacZipEntry: Equatable, Sendable {
 
     /// Convenience initializer wrapping a ``ClassicMacFile`` at `pathComponents`.
     ///
-    /// If `pathComponents` is empty, uses `[file.filename]`.
+    /// If `pathComponents` is empty, uses the file's name. "/" and "\" are ordinary characters in Mac names, as in
+    /// "Report 9/1/99", and separate folders in an archive. So "/" becomes ":", as macOS shows it, and "\" a "-".
     public init(pathComponents: [String] = [], file: ClassicMacFile) {
-        let resolvedPath = pathComponents.isEmpty ? [file.filename] : pathComponents
+        let resolvedPath = pathComponents.isEmpty ? [Self.component(named: file.filename)] : pathComponents
         self.init(
             pathComponents: resolvedPath,
             isDirectory: false,
@@ -90,6 +91,12 @@ public struct MacZipEntry: Equatable, Sendable {
             modificationDate: file.modificationDate,
             hasAppleDoubleMetadata: !file.resourceFork.isEmpty || file.finderInfo.data.contains(where: { $0 != 0 })
         )
+    }
+
+    /// The path component for a Mac name.
+    public static func component(named name: String) -> String {
+        let component = name.replacingScalars { $0 == "/" ? ":" : $0 == "\\" ? "-" : $0 == "\0" ? nil : $0 }
+        return ["", ".", ".."].contains(component) ? "Untitled" : component
     }
 
     /// Convert a file entry into a ``ClassicMacFile`` ready for AFP upload or MacBinary/local export.

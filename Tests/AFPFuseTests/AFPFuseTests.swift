@@ -1032,6 +1032,39 @@ struct MountedVolumeTests {
         await rig.tearDown()
     }
 
+    @Test("The length of a file being written is our own, whatever the server's catalog says")
+    func lengthWhileWriting() async throws {
+        let rig = try await TestFuseRig.create()
+        let file = try await rig.create("Log")
+        #expect(try await rig.write(file, at: 0, Data("hello".utf8)) == 0)
+        // A Mac's catalog has the length from before the file was opened until the file is flushed or closed.
+        let url = rig.tempDir.appendingPathComponent("Log")
+        func setLengthOnServer(_ length: UInt64) throws {
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: length)
+            try handle.close()
+        }
+        // fuse_attr_out: valid times (16 bytes), then ino, size.
+        func length() async throws -> UInt64 { try await rig.request(.getattr, node: file.node, Data(count: 16)).body.readLE64(at: 24) }
+        try setLengthOnServer(0)
+        #expect(try await length() == 5)
+        // fuse_entry_out: 40 bytes before the attributes.
+        #expect(try await rig.request(.lookup, cStringPayload("Log")).body.readLE64(at: 48) == 5)
+
+        var release = Data()
+        release.appendLE64(file.handle)
+        release.append(Data(count: 16))
+        #expect(try await rig.request(.release, node: file.node, release).error == 0)
+        try setLengthOnServer(3)
+        #expect(try await length() == 3)
+        await rig.tearDown()
+    }
+
+    @Test("A server's name can't change the options of fusermount")
+    func mountOptions() {
+        #expect(FuseMountSession.sanitizeMountOption("Mac\\,allow_other x") == "Mac__allow_other_x")
+    }
+
     @Test("fsync asks the server to write its buffers to disk")
     func fsync() async throws {
         let rig = try await TestFuseRig.create()

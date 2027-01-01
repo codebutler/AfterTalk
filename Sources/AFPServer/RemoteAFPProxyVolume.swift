@@ -1084,7 +1084,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
         let path = try await realName(of: path, in: directoryID)
 
-        let finderInfo: FinderInfo? = (params.bitmap & SettableFileDirParams.finderInfoBit != 0 && params.finderInfo.count == 32)
+        var newFinderInfo: FinderInfo? = (params.bitmap & SettableFileDirParams.finderInfoBit != 0 && params.finderInfo.count == 32)
             ? FinderInfo(data: params.finderInfo, isDirectory: false)
             : nil
         let creationDate: Date? = (params.bitmap & SettableFileDirParams.creationDateBit != 0)
@@ -1096,6 +1096,27 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         let backupDate: Date? = (params.bitmap & SettableFileDirParams.backupDateBit != 0)
             ? Self.date(fromAFPTimestamp: params.backupDate)
             : nil
+        // The upstream connection has no call for the ProDOS type of an Apple II, so it goes into the Finder info, as
+        // *Inside AppleTalk* p. 13-19 says for a server that gets only one of the two. Reading it turns it back.
+        if params.bitmap & SettableFileDirParams.proDOSInfoBit != 0, params.proDOSInfo.count == AFPProDOSInfo.wireLength {
+            guard let proDOS = AFPProDOSInfo(wireData: params.proDOSInfo) else {
+                throw AFPVolumeError(.paramErr, "invalid ProDOS info")
+            }
+            let target = try await withUpstream { client, volID in
+                let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
+                return try await client.getFileDirParams(volumeID: volID, directoryID: upDir, path: path)
+            }
+            if target.isDirectory {
+                // A folder's type is always $0F (p. 13-18).
+                guard proDOS.fileType == AFPProDOSInfo.directoryFileType, proDOS.fileTypeHigh == 0 else {
+                    throw AFPVolumeError.accessDenied
+                }
+            } else if newFinderInfo == nil {
+                let current = target.finderInfo?.data ?? Data(count: 32)
+                newFinderInfo = FinderInfo(data: proDOS.applyingToFinderInfo(current), isDirectory: false)
+            }
+        }
+        let finderInfo = newFinderInfo
         let hasCommonParams = finderInfo != nil || creationDate != nil || modificationDate != nil || backupDate != nil
         let hasAttributes = (params.bitmap & SettableFileDirParams.attributesBit) != 0
         // A Mac copying a file sets its dates while the file is open. It is still the same file, so

@@ -173,11 +173,24 @@ struct UpdateSystemTests {
     func detectLinuxChannels() {
         // 1. $APPIMAGE
         let appImageProbe = InstallChannelProbe(
-            environment: ["APPIMAGE": "/home/user/Applications/AfterTalk-1.2.0-linux-x86_64.AppImage"],
+            environment: [
+                "APPIMAGE": "/home/user/Applications/AfterTalk-1.2.0-linux-x86_64.AppImage",
+                "APPDIR": "/tmp/.mount_AfterTalk",
+            ],
             hostOS: .linux,
             executablePath: "/tmp/.mount_AfterTalk/usr/bin/AfterTalkGUI"
         )
         #expect(InstallChannelDetector.detect(appImageProbe).channel == .linuxAppImage)
+
+        // The .deb, started from a terminal or editor that is an AppImage itself
+        let insideOther = InstallChannelProbe(
+            environment: ["APPIMAGE": "/home/user/Other.AppImage", "APPDIR": "/tmp/.mount_Other"],
+            hostOS: .linux,
+            executablePath: "/usr/bin/aft",
+            directoryContents: { $0 == "/var/lib/dpkg/info" ? ["aftertalk-cli.list"] : [] }
+        )
+        #expect(InstallChannelDetector.detect(insideOther).channel == .debianAPT)
+        #expect(UpdateCheckConfiguration.current(probe: insideOther).appImagePath == nil)
 
         // 2. dpkg ownership (desktop & headless CLI)
         let debProbe = InstallChannelProbe(

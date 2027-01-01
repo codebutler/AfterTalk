@@ -634,12 +634,15 @@ extension AFPSessionHandler {
         guard isAFP20OrLater else { return r(.callNotSupported) }
 
         var reader = AFPRequestReader(payload, at: 2)
-        let uamName: String, userNameBytes: [UInt8]
+        let uamName: String
+        var userNameBytes: [UInt8]
         do {
             uamName = try reader.string()
             reader.alignEven()
             userNameBytes = try reader.pascal()
-            guard !userNameBytes.isEmpty, userNameBytes.count <= 31 else {
+            // AFP 3.0+ clients send an empty name and mean the user of the session (Netatalk, afp_changepw).
+            if userNameBytes.isEmpty, isAFP3, let username { userNameBytes = Array(username.utf8) }
+            guard !userNameBytes.isEmpty, isAFP3 || userNameBytes.count <= 31 else {
                 return r(.paramErr)
             }
             reader.alignEven()

@@ -15,21 +15,13 @@ public enum MacRomanCodec {
 
     // MARK: - Encoding
 
-    private static func normalizeNFC(_ string: String) -> String {
-        #if os(WASI)
-        return string
-        #else
-        return string.precomposedStringWithCanonicalMapping
-        #endif
-    }
-
     /// Convert a Unicode string to MacRoman data
     ///
     /// Table-driven on every platform: swift-foundation's `.macOSRoman`
     /// outside Darwin maps high bytes wrongly (é → 0xBC instead of 0x8E,
     /// measured on the Swift 6.4.2 WASI SDK).
     public static func encode(_ string: String) -> Data? {
-        let normalized = normalizeNFC(string)
+        let normalized = UnicodeCanonicalNormalizer.toNFC(string)
         var result = Data(capacity: normalized.unicodeScalars.count)
         for scalar in normalized.unicodeScalars {
             if scalar.value < 0x80 {
@@ -45,7 +37,7 @@ public enum MacRomanCodec {
 
     /// Convert a Unicode string to MacRoman, replacing unencodable characters
     public static func encodeWithReplacement(_ string: String, replacement: UInt8 = 0x3F) -> Data {
-        let normalized = normalizeNFC(string)
+        let normalized = UnicodeCanonicalNormalizer.toNFC(string)
         var result = Data(capacity: normalized.unicodeScalars.count)
         for scalar in normalized.unicodeScalars {
             if let macRoman = unicodeToMacRoman[scalar.value] {
@@ -91,7 +83,7 @@ public enum MacRomanCodec {
             return "Untitled"
         }
 
-        let normalized = normalizeNFC(name)
+        let normalized = UnicodeCanonicalNormalizer.toNFC(name)
         let maxLimit = forHFSPlus ? 255 : 31
 
         var result = ""
@@ -323,11 +315,7 @@ public enum MacRomanFastRelString {
         if let macBytes = MacRomanCodec.encode(string) {
             return macBytes.map { foldTable[Int($0)] }
         }
-        #if os(WASI)
-        let normalized = string
-        #else
-        let normalized = string.precomposedStringWithCanonicalMapping
-        #endif
+        let normalized = UnicodeCanonicalNormalizer.toNFC(string)
         var result: [UInt8] = []
         result.reserveCapacity(normalized.utf8.count)
         for scalar in normalized.unicodeScalars {

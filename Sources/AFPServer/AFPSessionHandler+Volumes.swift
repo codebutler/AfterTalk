@@ -288,7 +288,9 @@ extension AFPSessionHandler {
             //   and bit 9 (kNoExchangeFiles 0x0200, since FPExchangeFiles is not implemented).
             var attributes: UInt16
             if isAFP21 {
-                attributes = info.attributes & ~(AFPVolumeAttributes.readOnly | AFPVolumeAttributes.hasVolumePassword)
+                // Only what this server does itself. A bridged volume also reports what its own server can do, such as
+                // file IDs, extended attributes and ACLs, and there are no commands for these here.
+                attributes = 0
                 // Advertise kSupportsCatSearch (bit 3 = 0x0008; AFP Version 2.1 p. 8) on all AFP 2.1+
                 // and AFP 3.x volumes so Classic Mac Find File/Sherlock and macOS Finder use server-side
                 // FPCatSearch / FPCatSearchExt automatically.
@@ -914,6 +916,7 @@ extension AFPSessionHandler {
         if isAFP3 && bitmap & 0x8000 != 0 {
             entry.append(contentsOf: Self.unixPrivs16(
                 isDirectory: item.isDirectory,
+                permissions: item.unixMode,
                 uid: isGuest ? 0 : userID,
                 isReadOnlyVolume: isReadOnlyVolume
             ))

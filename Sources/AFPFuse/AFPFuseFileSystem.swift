@@ -140,6 +140,8 @@ public actor AFPFuseFileSystem {
     private var openDirs: [UInt64: OpenDirHandle] = [:]
     /// Dates set on files while they were open for writing, by FUSE node (``restoreDate(of:)``).
     private var datesToRestore: [UInt64: Date] = [:]
+    /// Files whose length was changed through a fork that is still open, by FUSE node (``withOwnLength(_:)``).
+    private var resizedWhileOpen: Set<UInt64> = []
 
     /// Creates a FUSE dispatcher bound to an already-connected `AFPClient` and open AFP volume.
     ///
@@ -340,6 +342,7 @@ public actor AFPFuseFileSystem {
         openForks.removeAll()
         openFileDescriptors.removeAll()
         datesToRestore.removeAll()
+        resizedWhileOpen.removeAll()
         openDirs.removeAll()
         for b in bindings where b.generation == currentGen {
             try? await client.closeFork(b.forkRefNum)
@@ -530,7 +533,7 @@ public actor AFPFuseFileSystem {
             if info.name.isEmpty {
                 info.name = afpName
             }
-            let item = AFPFuseItem(from: info, parentDirectoryID: parentAFPDirID)
+            let item = withOwnLength(AFPFuseItem(from: info, parentDirectoryID: parentAFPDirID))
             cache.upsert(item, lookedUpAs: afpName)
             let entry = makeEntryOut(for: item)
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: entry.encode())
@@ -568,13 +571,25 @@ public actor AFPFuseFileSystem {
             }
             if info.parentDirectoryID == 0 { info.parentDirectoryID = cached.parentDirectoryID }
             if info.name.isEmpty { info.name = cached.name }
-            let refreshed = AFPFuseItem(from: info, parentDirectoryID: cached.parentDirectoryID)
+            let refreshed = withOwnLength(AFPFuseItem(from: info, parentDirectoryID: cached.parentDirectoryID))
             cache.upsert(refreshed)
             let out = FuseAttrOut(attrValid: config.attrTimeoutSeconds, attr: makeAttr(for: refreshed))
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: out.encode())
         } catch {
             return encodeAFPError(error, unique: header.unique)
         }
+    }
+
+    /// An item as the server describes it, but with our own record of its length while we write to it.
+    ///
+    /// The server answers from its catalog, and a Mac brings the entry of an open file up to date only when the file is
+    /// flushed or closed (*Inside Macintosh: Files*, PBFlushFile). The kernel takes the length as the end of the file,
+    /// so with the older one a program that appends would overwrite what it has just written.
+    private func withOwnLength(_ item: AFPFuseItem) -> AFPFuseItem {
+        guard resizedWhileOpen.contains(item.fuseNodeID), let own = cache.get(fuseNodeID: item.fuseNodeID) else { return item }
+        var item = item
+        item.dataForkLength = own.dataForkLength
+        return item
     }
 
     private func refreshRootItem() async throws -> AFPFuseItem {
@@ -625,6 +640,7 @@ public actor AFPFuseFileSystem {
                         let forkRef = try await ensureValidFork(for: req.fh, requireWrite: true)
                         try await client.setForkParams(forkRef, length: newSize, resourceFork: false)
                     }
+                    resizedWhileOpen.insert(header.nodeid)
                 } else {
                     try await performWithReconnect(.mustNotRepeat) {
                         let ref = try await client.openFork(
@@ -765,7 +781,7 @@ public actor AFPFuseFileSystem {
             ]
 
             for child in children {
-                let item = AFPFuseItem(from: child, parentDirectoryID: afpDirID)
+                let item = withOwnLength(AFPFuseItem(from: child, parentDirectoryID: afpDirID))
                 cache.upsert(item)
                 let posixName = afpNameToPosix(item.name)
                 let dtype = item.isDirectory ? FuseProtocolConstants.dtDir : FuseProtocolConstants.dtReg
@@ -805,7 +821,8 @@ public actor AFPFuseFileSystem {
                 if out.count + needed > maxBytes { break }
                 let entryOut: FuseEntryOut
                 if let item = entry.item {
-                    entryOut = makeEntryOut(for: item)
+                    // The file may have been written to since the folder was read.
+                    entryOut = makeEntryOut(for: withOwnLength(item))
                 } else {
                     // "." and ".." in READDIRPLUS carry nodeid = 0 so kernel skips refcount bump
                     let dirAttr = FuseAttr(
@@ -896,10 +913,13 @@ public actor AFPFuseFileSystem {
                 return (ref, gen)
             }
 
-            if wantsTrunc, var fresh = cache.get(fuseNodeID: header.nodeid) {
-                fresh.dataForkLength = 0
-                cache.upsert(fresh)
-                item = fresh
+            if wantsTrunc {
+                resizedWhileOpen.insert(header.nodeid)
+                if var fresh = cache.get(fuseNodeID: header.nodeid) {
+                    fresh.dataForkLength = 0
+                    cache.upsert(fresh)
+                    item = fresh
+                }
             }
 
             let fh = allocateHandleID()
@@ -1039,6 +1059,7 @@ public actor AFPFuseFileSystem {
                     item.modificationDate = Date()
                     cache.upsert(item)
                 }
+                resizedWhileOpen.insert(descriptor.fuseNodeID)
             }
 
             let out = FuseWriteOut(size: UInt32(written))
@@ -1091,6 +1112,7 @@ public actor AFPFuseFileSystem {
         }
         if let nodeID = descriptor?.fuseNodeID, !openFileDescriptors.values.contains(where: { $0.writable && $0.fuseNodeID == nodeID }) {
             datesToRestore[nodeID] = nil
+            resizedWhileOpen.remove(nodeID)
         }
         return FuseOutHeader.encodeSuccess(unique: header.unique)
     }
