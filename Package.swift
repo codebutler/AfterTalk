@@ -768,7 +768,9 @@ var packageTargets: [Target] = [
     // Runs the built `aft` executable. The dependency on it makes sure that it is built first.
     .testTarget(
         name: "AfterTalkCLITests",
-        dependencies: ["TestSupport", "AfterTalkCLI", "AfterTalkClient", "AFPProtocol", "ClassicMacArchives", "Utilities"]
+        dependencies: [
+            "TestSupport", "AfterTalkCLI", "AfterTalkClient", "AFPProtocol", "AFPServer", "ClassicMacArchives", "Utilities",
+        ]
     ),
     .testTarget(
         name: "AfterTalkMCPTests",

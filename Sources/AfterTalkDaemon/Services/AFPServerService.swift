@@ -20,6 +20,7 @@ final class AFPServerService: WarningService {
     private let startSettings: DaemonValue
     /// Which peers may open which volume.
     private let audiences: LiveVolumeMetaRegistry
+    private let peers: DaemonPeers
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let parsed = try DaemonServiceConfigParser.parseAFPServer(
@@ -70,6 +71,7 @@ final class AFPServerService: WarningService {
         parts.add { await peers.withdraw(server) }
         await peers.offer(server)
         id = start.id
+        self.peers = peers
         self.audiences = audiences
         self.server = server
         self.task = task
@@ -175,11 +177,13 @@ final class AFPServerService: WarningService {
     }
 
     private func removeVolume(_ params: [String: DaemonValue]) async throws -> DaemonValue {
-        guard let volumeID = try await volume(in: params, for: "remove_volume").id else {
+        let (found, snapshot) = try await volume(in: params, for: "remove_volume")
+        guard let volumeID = found else {
             return answer(["removed": false, "ok": false])
         }
         let removed = await server.removeVolume(volumeID: volumeID)
         await Self.update(audiences, from: server)
+        if removed, let name = snapshot?.name { await peers.dropPeerAccess(to: name) }
         return answer(["volume_id": .int(Int(volumeID)), "removed": .bool(removed), "ok": .bool(removed)])
     }
 
@@ -188,24 +192,33 @@ final class AFPServerService: WarningService {
             return answer(["updated": false, "ok": false])
         }
         let newName = params["new_name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let renamed = newName.flatMap { $0.isEmpty || $0 == current.name ? nil : $0 }
+        if let renamed, await peers.isVolumeName(renamed, usedBesides: current.volumeID, of: server) {
+            throw DaemonError.invalidArgument("Another shared folder is already named '\(renamed)'.")
+        }
         let readOnly = params["read_only"]?.boolValue
         var access = current.access
         // Without an explicit `guest_write`, guests keep write access only if they have it now.
         let guestWrite = params["guest_write"]?.boolValue ?? !access.guestReadOnly
         access.guestReadOnly = (readOnly ?? current.isReadOnly) || !guestWrite
         if let audience = DaemonServiceConfigParser.peerAudience(params) { access.p2pAudience = audience }
+        let quota: UInt64?? = params.keys.contains("quota_mb")
+            ? .some(try DaemonServiceConfigParser.quotaMegabytes(params["quota_mb"])) : nil
+        let sizeCap = try DaemonServiceConfigParser.legacyVolumeCap(params["legacy_volume_cap"])
+        // Nothing can fail from here on.
+        if let renamed { await peers.copyPeerAccess(from: current.name, to: renamed) }
         let updated = await server.updateVolume(
             volumeID: current.volumeID,
-            name: newName?.isEmpty == false ? newName : nil,
+            name: renamed,
             isReadOnly: readOnly,
             access: access,
             isTimeMachineTarget: params["time_machine"]?.boolValue,
-            quotaMegabytes: params.keys.contains("quota_mb")
-                ? .some(try DaemonServiceConfigParser.quotaMegabytes(params["quota_mb"])) : nil,
-            legacyVolumeSizeCap: try DaemonServiceConfigParser.legacyVolumeCap(params["legacy_volume_cap"]),
+            quotaMegabytes: quota,
+            legacyVolumeSizeCap: sizeCap,
             autoRestoreTypeCreator: params["fix_a_fork"]?.boolValue
         )
         await Self.update(audiences, from: server)
+        if let renamed { await peers.dropPeerAccess(to: updated ? current.name : renamed) }
         return answer(["volume_id": .int(Int(current.volumeID)), "updated": .bool(updated), "ok": .bool(updated)])
     }
 

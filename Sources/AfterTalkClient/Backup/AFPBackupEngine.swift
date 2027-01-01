@@ -475,6 +475,9 @@ public enum AFPBackupEngine {
     struct LocalPathPlan: Sendable {
         private var directories: [[String]: String] = [[]: ""]
         private var taken: Set<String> = []
+        /// The first number that was not tried yet for a path that was taken. A hostile server can list many
+        /// thousand files of one name, and trying all numbers again for each would take hours.
+        private var nextNumber: [String: Int] = [:]
         /// The local paths of all folders below the root, parents first.
         private(set) var directoryPaths: [String] = []
 
@@ -495,18 +498,20 @@ public enum AFPBackupEngine {
             let parent = directories[directory] ?? ""
             let prefix = parent.isEmpty ? "" : parent + "/"
             let base = AFPBackupEngine.sanitizeLocalComponent(name, fallback: fallback)
+            let baseKey = Self.key(prefix + base)
             var candidate = base
-            var number = 2
+            var number = nextNumber[baseKey] ?? 1
             while true {
+                if number > 1 { candidate = "\(base) (\(number))" }
+                number += 1
                 let own = Self.key(prefix + candidate)
                 let sidecar = Self.key(prefix + "._" + candidate)
                 if !taken.contains(own), !taken.contains(sidecar) {
                     taken.insert(own)
                     taken.insert(sidecar)
+                    if number > 2 { nextNumber[baseKey] = number }
                     return prefix + candidate
                 }
-                candidate = "\(base) (\(number))"
-                number += 1
             }
         }
 

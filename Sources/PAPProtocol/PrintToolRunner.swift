@@ -65,14 +65,7 @@ public enum PrintToolRunner {
 
     /// Create a new directory readable only by the current user for temporary print files.
     public static func makePrivateTemporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-print-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: url,
-            withIntermediateDirectories: false,
-            attributes: [.posixPermissions: 0o700]
-        )
-        return url
+        try PrivateTemporaryFolder.make(prefix: "aftertalk-print-")
     }
 }
 

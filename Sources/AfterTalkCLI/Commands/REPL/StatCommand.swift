@@ -23,7 +23,7 @@ struct Stat: AsyncParsableCommand {
         if info.isDirectory {
             print("  Type: directory")
         } else {
-            let totalSize = info.dataForkLength + info.resourceForkLength
+            let totalSize = info.dataForkLength.saturatingAdd(info.resourceForkLength)
             print("  Size: \(totalSize) bytes (\(REPLHelpers.formatSize(totalSize)))")
             print("  Data fork: \(info.dataForkLength) bytes")
             print("  Resource fork: \(info.resourceForkLength) bytes")

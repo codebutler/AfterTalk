@@ -163,10 +163,20 @@ struct AppleDoubleSidecar {
         try handle.write(contentsOf: finderInfo)
     }
 
+    /// The value of the length field for a fork of `length` bytes. The field has 32 bits.
+    /// A fork that is going to grow must pass this before anything is written past its end.
+    static func lengthField(_ length: UInt64) throws -> UInt32 {
+        guard let value = UInt32(exactly: length) else {
+            throw AFPVolumeError(.diskFull, "resource fork too large for AppleDouble")
+        }
+        return value
+    }
+
     /// Record a new resource fork length after the fork grew or shrank.
     func setForkLength(_ length: UInt64, in handle: FileHandle) throws {
-        guard let field = forkLengthField, let value = UInt32(exactly: length) else {
-            throw AFPVolumeError(.diskFull, "resource fork too large for AppleDouble")
+        let value = try Self.lengthField(length)
+        guard let field = forkLengthField else {
+            throw AFPVolumeError(.diskFull, "AppleDouble file without a resource fork entry")
         }
         try handle.seek(toOffset: field)
         try handle.write(contentsOf: Data(value.bigEndianBytes))

@@ -1323,6 +1323,10 @@ public actor AFPFuseFileSystem {
                 out.appendLE32(0)
                 return FuseOutHeader.encodeSuccess(unique: header.unique, payload: out)
             }
+            // Linux asks for 64 KB at most, and a fork can have 2 GB: do not read what cannot be given.
+            guard item.resourceForkLength <= Int64(req.size) else {
+                return FuseOutHeader.encodeError(unique: header.unique, errno: .erange)
+            }
             do {
                 xattrData = try await performWithReconnect(.safeToRepeat) {
                     let ref = try await client.openFork(

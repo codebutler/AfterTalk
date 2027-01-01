@@ -244,6 +244,43 @@ struct PeerServicesTests {
         await pair.stop()
     }
 
+    @Test("What is set for a single peer on a folder moves with the folder's new name and ends with the folder")
+    func renamedFolder() async throws {
+        let pair = try await Pair()
+        for kind in ["p2p", "afp_server"] { try await pair.start(kind) }
+        try await pair.connect(PeerPermissions(allowAppleShare: true, allowPrinting: false))
+        var found: [String: AppleTalkAddress] = [:]
+        try await Self.poll("the peer finds the server") {
+            found = try await pair.lookUp()
+            return found["AFPServer"] != nil
+        }
+        let server = try #require(found["AFPServer"])
+        func levels() -> [String: AFPShareAccessLevel]? {
+            pair.daemonPeers.trustStore.trustedPeers.first { $0.peerID == pair.peerID }?.shareOverrides
+        }
+        func act(_ action: String, _ params: [String: DaemonValue]) async throws {
+            _ = try await pair.supervisor.serviceAction(serviceID: "afp_server", action: action, params: params)
+        }
+
+        await pair.daemonPeers.setShareOverride(peerID: pair.peerID, shareName: "Friends", level: .hidden)
+        #expect(try await pair.volumes(at: server).isEmpty)
+        // Taking another folder's name would mix up what is set for both.
+        await #expect(throws: DaemonError.self) {
+            try await act("update_volume", ["name": .string("Friends"), "new_name": .string("mine")])
+        }
+        #expect(levels() == ["Friends": .hidden])
+
+        try await act("update_volume", ["name": .string("Friends"), "new_name": .string("Family")])
+        #expect(try await pair.volumes(at: server).isEmpty)
+        #expect(levels() == ["Family": .hidden])
+        try await act("update_volume", ["name": .string("Family"), "read_only": .bool(true)])
+        #expect(levels() == ["Family": .hidden])
+
+        try await act("remove_volume", ["name": .string("Family")])
+        #expect(levels() == [:])
+        await pair.stop()
+    }
+
     @Test("A slow refresh of the peers' access does not undo a later one")
     func accessRefreshOrder() async {
         let registry = LiveVolumeMetaRegistry()

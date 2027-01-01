@@ -140,9 +140,10 @@ extension StandaloneMCPBackend {
             }
             return Data(program.utf8)
         case .text(let text):
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-\(UUID().uuidString).txt")
+            let folder = try PrintToolRunner.makePrivateTemporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let file = folder.appendingPathComponent("text.txt", isDirectory: false)
             try Data(text.utf8).write(to: file)
-            defer { try? FileManager.default.removeItem(at: file) }
             return try await driver.makeJob(from: file, for: family, color: color)
         case .file(let path):
             return try await driver.makeJob(from: URL(fileURLWithPath: path), for: family, color: color)

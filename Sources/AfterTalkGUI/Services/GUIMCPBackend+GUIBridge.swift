@@ -8,6 +8,7 @@ import Foundation
 import MCP
 import AfterTalkMCP
 import SwiftImGui
+import Utilities
 
 extension GUIMCPBackend {
 
@@ -40,9 +41,9 @@ extension GUIMCPBackend {
             }
             try? await Task.sleep(for: .milliseconds(150))
         }
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-mcp-shot-\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let folder = try PrivateTemporaryFolder.make(prefix: "aftertalk-mcp-shot-")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let tempURL = folder.appendingPathComponent("screenshot.png", isDirectory: false)
 
         let focusedOnly = (windowID != nil && !windowID!.isEmpty)
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in

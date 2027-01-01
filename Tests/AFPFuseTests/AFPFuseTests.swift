@@ -728,6 +728,14 @@ struct AFPFuseEndToEndTests {
         #expect(gfiHdr.error == 0)
         #expect(gfiBody == fiBytes)
 
+        // A resource fork that is larger than the buffer is not read: nothing is opened on the server.
+        var getSmallRsrc = Data()
+        getSmallRsrc.appendLE32(UInt32(rsrcPayload.count - 1))
+        getSmallRsrc.appendLE32(0)
+        getSmallRsrc.append(cStringPayload(AFPFuseXattrName.resourceFork))
+        let (smallRsrcHdr, _) = try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: .getxattr, unique: 90, nodeid: nodeID, payload: getSmallRsrc)))
+        #expect(smallRsrcHdr.error == -FuseErrno.erange.rawValue)
+
         // GETXATTR with undersized buffer returns -ERANGE
         var getSmall = Data()
         getSmall.appendLE32(4)

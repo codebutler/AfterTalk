@@ -2251,6 +2251,9 @@ actor LocalForkHandle: ForkHandle {
         guard !overflow else {
             throw AFPVolumeError(.paramErr, "Write offset + length overflows Int64")
         }
+        // Checked before anything is written or counted: the fork's place in the AppleDouble file is added
+        // to the offset, and bytes past the limit would stay on the disk without belonging to the fork.
+        if isSidecar { _ = try AppleDoubleSidecar.lengthField(UInt64(newEnd)) }
 
         let handle = try writingHandle()
         let currentLength = try currentFileLength(handle)

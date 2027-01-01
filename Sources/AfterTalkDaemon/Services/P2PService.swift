@@ -60,6 +60,36 @@ actor DaemonPeers {
         await attachServer()
     }
 
+    /// What peers may do. Without a manager it is only on disk, where it stays until the peers' service starts.
+    private var trustStore: TrustStore? {
+        if let manager { return manager.trustStore }
+        let saved = TrustStore.defaultStorageURL
+        return FileManager.default.fileExists(atPath: saved.path) ? TrustStore(storageURL: saved) : nil
+    }
+
+    /// Whether a volume other than `volumeID` of `server` is named `name`, on any server.
+    func isVolumeName(_ name: String, usedBesides volumeID: UInt16?, of server: AFPServerCore) async -> Bool {
+        for other in servers {
+            for volume in await other.activeVolumes() where !(other === server && volume.volumeID == volumeID) {
+                if volume.name.caseInsensitiveCompare(name) == .orderedSame { return true }
+            }
+        }
+        return false
+    }
+
+    /// Gives a volume that is being renamed what its owner set for single peers, which is kept by name. Call
+    /// ``dropPeerAccess(to:)`` for the old name after the change, so that no peer has the volume's general access
+    /// in between.
+    func copyPeerAccess(from oldName: String, to newName: String) {
+        trustStore?.copyShareOverrides(from: oldName, to: newName)
+    }
+
+    /// Forgets what was set for single peers on the volume `name`, unless a server still has one of that name.
+    func dropPeerAccess(to name: String) async {
+        for server in servers where await server.activeVolumes().contains(where: { $0.name == name }) { return }
+        trustStore?.removeShareOverrides(shareName: name)
+    }
+
     private func attachServer() async {
         await manager?.attachAFPServer(servers.last, offersToPeers: true)
     }
