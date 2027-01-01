@@ -126,7 +126,7 @@ final class ChatRoomService {
         self.snapshot = snapshot
         guard let window = windows.first(where: { $0.room == nil }), window.phase == .joined else { return }
         window.show(
-            snapshot.lines, people: snapshot.users.filter { $0.presence == .online }.map { EmojiNames.spellOut($0.nickname) }
+            snapshot.lines, people: snapshot.users.filter { $0.presence == .online }.map { EmojiPictures.readable($0.nickname) }
         )
     }
 
@@ -327,13 +327,13 @@ final class ChatRoomService {
         }
         let ada = come("Ada", nil, machine: "", system: 0, minutesAgo: 14)
         let grace = come("Grace", 42, machine: "Macintosh SE/30", system: 0x0755, minutesAgo: 12)
-        say("Hello! Is anyone else on the LAN tonight?", grace, minutesAgo: 11)
+        say("Hello! 👋 Is anyone else on the LAN tonight?", grace, minutesAgo: 11)
         say("I am, from my desk.", ada, minutesAgo: 10)
         let alan = come("Alan", 87, machine: "Quadra 650", system: 0x0810, minutesAgo: 8)
         say("waves", alan, isAction: true, minutesAgo: 8)
         say("Ada, did the new ImageWriter ribbon arrive?", alan, minutesAgo: 6)
-        say("Yes, and it prints again. I put the page in the shared folder.", ada, minutesAgo: 4)
-        say("Nice, I will copy it to the Quadra.", alan, minutesAgo: 3)
+        say("Yes, and it prints again! 🎉 I put the page in the shared folder.", ada, minutesAgo: 4)
+        say("Nice 👍🏽 I will copy it to the Quadra. 💾", alan, minutesAgo: 3)
         roomName = "Lounge"
         nickname = "Ada"
         errorMessage = ""
@@ -371,7 +371,7 @@ final class ChatRoomService {
     }
 
     private static func online(_ people: [ChatWireUser]) -> [String] {
-        people.filter { $0.presence == .online }.map { EmojiNames.spellOut($0.nickname) }
+        people.filter { $0.presence == .online }.map { EmojiPictures.readable($0.nickname) }
     }
 
     static func message(_ error: any Error) -> String {
@@ -412,6 +412,7 @@ final class ChatWindow: Identifiable {
     /// The name of this visit. The one in Settings can change meanwhile.
     var nickname = ""
     @State var nicknameDraft: String = ""
+    let emojiInput = EmojiInput()
     @State var draft: String = ""
     /// Goes up when the program changes the draft. A field with the cursor in it would ignore that, so it
     /// is replaced by a new one.

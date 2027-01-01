@@ -36,7 +36,7 @@ struct ChatTranscript: Equatable {
 
     private static func run(_ text: String, face: MacTextFace = [], color: MacRGBColor = .black) -> MacStyledTextRun {
         let plain = MacStyleRecord.defaultPlain
-        return MacStyledTextRun(text: EmojiNames.spellOut(text), style: MacStyleRecord(
+        return MacStyledTextRun(text: EmojiPictures.readable(text), style: MacStyleRecord(
             startChar: 0, lineHeight: plain.lineHeight, ascent: plain.ascent, fontID: plain.fontID, fontName: plain.fontName,
             fontCategory: plain.fontCategory, face: face, fontSize: plain.fontSize, color: color
         ))

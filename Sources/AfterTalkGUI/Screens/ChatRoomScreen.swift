@@ -79,7 +79,7 @@ struct ChatRoomScreen: Screen {
     }
 
     @UIBuilder private func field(width: Float) -> Void {
-        SetNextItemWidth(width - Self.buttonWidth - 12)
+        SetNextItemWidth(width - Self.buttonWidth - EmojiButton.size.x - 20)
         if window.focusesField, window.phase == .joined {
             SetKeyboardFocusHere()
             let _ = { window.focusesField = false }()
@@ -89,7 +89,10 @@ struct ChatRoomScreen: Screen {
             text: window.$draft,
             bufferSize: GlobalTalkChat.maxTextLength * 4
         )
+        .onAlways { [self] in window.emojiInput.edit($0) }
         .onSubmit { [self] in send() }
+        SameLine(spacing: 8)
+        EmojiButton(id: "##chat_emoji", input: window.emojiInput) { [self] in window.focusesField = true }
     }
 
     private func send() {

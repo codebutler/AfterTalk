@@ -33,6 +33,12 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("chat-room.png", in: folder, focusedOnly: true)
 
+            chat.windows.first?.emojiInput.opensPalette = true
+            await waitFrames(350)
+            await snap("chat-emoji.png", in: folder)
+            NativeWindowManager.shared.dismissAllPopups()
+            await waitFrames(150)
+
             chat.openDemoWindow(asksNickname: true)
             await waitFrames(350)
             await snap("chat-nickname.png", in: folder)

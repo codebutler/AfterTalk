@@ -218,4 +218,5 @@ See [Telemetry & Privacy](docs/REFERENCE.md#telemetry--privacy).
 **Third-party notices:**
 
 - **Dear ImGui** (`Packages/SwiftImGui/Sources/CImGui/imgui/`) — MIT License, Copyright (c) 2014–2025 Omar Cornut.
+- **Fluent emoji** (`Emoji.pictures`, the small pictures of emoji) — MIT License, Copyright (c) Microsoft Corporation, and their names from **gemoji** — MIT License, Copyright (c) 2019 GitHub, Inc. and (c) 2014 Titus Wormer. Full text in [`classic/NOTICES.txt`](classic/NOTICES.txt).
 - **Swift Package dependencies** (`Package.swift`) — `swift-argument-parser`, `swift-log`, `swift-nio`, `swift-nio-ssl`, `swift-crypto`, `SwiftSoup`, `swift-sdk`, `swift-binary-parsing`, `linenoise-swift`, and `Sparkle` (macOS DMG builds only) are governed by their respective licenses.

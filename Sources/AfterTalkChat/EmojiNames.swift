@@ -1,16 +1,54 @@
 // EmojiNames.swift
 // AfterTalkChat
 
-/// Names such as `:tada:` for emoji, where they can't be shown: on Macs with GlobalTalk Chat, whose text is MacRoman,
-/// and in AfterTalk's own windows, which have no font with them. AfterTalk Chat (`classic/chat/Glyphs.c`) has fonts for
-/// them, and the same names.
+/// Names such as `:tada:` for emoji. They stand for emoji that can't be shown, such as on Macs with GlobalTalk Chat,
+/// whose text is MacRoman, and are a way to write and to find them. AfterTalk Chat (`classic/chat/Glyphs.c`) has the
+/// same names.
 public enum EmojiNames {
-    private static let names: [UInt32: Substring] = Dictionary(
-        uniqueKeysWithValues: table.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: " ")
-            return UInt32(parts[0], radix: 16).map { ($0, parts[1]) }
+    public struct Emoji: Sendable {
+        public let scalar: Unicode.Scalar
+        /// At least one. The first is the usual one.
+        public let names: [String]
+    }
+
+    public struct Group: Sendable {
+        public let name: String
+        public let emoji: [Emoji]
+    }
+
+    private static let all: [Emoji] = table.split(separator: "\n").compactMap { line in
+        let parts = line.split(separator: " ")
+        return UInt32(parts[0], radix: 16).flatMap(Unicode.Scalar.init).map {
+            Emoji(scalar: $0, names: parts.dropFirst().map(String.init))
         }
+    }
+
+    private static let names = Dictionary(uniqueKeysWithValues: all.map { ($0.scalar, $0.names[0]) })
+
+    private static let scalars = Dictionary(
+        all.flatMap { emoji in emoji.names.map { ($0, emoji.scalar) } }, uniquingKeysWith: { first, _ in first }
     )
+
+    /// All emoji with a picture in AfterTalk, in the groups and the order of Unicode's list.
+    public static let groups: [Group] = groupRanges.map { Group(name: $0.name, emoji: Array(all[$0.lines])) }
+
+    /// The usual name of an emoji, such as `tada`.
+    public static func name(of emoji: Unicode.Scalar) -> String? { names[emoji] }
+
+    /// The emoji with this name, such as `tada`.
+    public static func emoji(named name: String) -> Unicode.Scalar? { scalars[name.lowercased()] }
+
+    /// Emoji with all words of `text` in one of their names, those that begin with it first.
+    public static func search(_ text: String) -> [Emoji] {
+        let words = text.lowercased().split(whereSeparator: { " _-:".contains($0) })
+        guard !words.isEmpty else { return [] }
+        let found = groups.flatMap(\.emoji).filter { emoji in
+            emoji.names.contains { name in words.allSatisfy { name.contains($0) } }
+        }
+        let start = words.joined(separator: "_")
+        let isFirst = { (emoji: Emoji) in emoji.names.contains { $0.hasPrefix(start) } }
+        return found.filter(isFirst) + found.filter { !isFirst($0) }
+    }
 
     /// The text with a name for each emoji. What only changes an emoji, such as the color of a hand, is left out, and
     /// a family of several emoji becomes their names. The flag of Canada is `:flag_ca:`.
@@ -33,7 +71,7 @@ public enum EmojiNames {
             switch scalar.value {
             case 0x200D, 0xFE0E, 0xFE0F, 0x20E3, 0x1F3FB...0x1F3FF, 0xE0020...0xE007F: break
             default:
-                if let name = names[scalar.value] { result.append(contentsOf: ":\(name):".unicodeScalars) }
+                if let name = names[scalar] { result.append(contentsOf: ":\(name):".unicodeScalars) }
                 else { result.append(scalar) }
             }
         }

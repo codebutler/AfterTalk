@@ -466,6 +466,7 @@ public struct PlatinumBevelButton: UIComponent {
     private let action: (() -> Void)?
     private let menuContent: (() -> Void)?
     private let menuAlignment: MenuAlignment
+    private let menuPadding: ImVec2?
     private let openTrigger: Binding<Bool>?
 
     /// Which edge of the button its menu lines up with.
@@ -541,9 +542,12 @@ public struct PlatinumBevelButton: UIComponent {
         self.action = action
         self.menuContent = nil
         self.menuAlignment = .leading
+        self.menuPadding = nil
         self.openTrigger = nil
     }
 
+    /// - Parameter menuPadding: Space between the border of the menu and what is in it, if that isn't a menu's rows,
+    ///   which reach the border.
     public init(
         _ id: String,
         label: String? = nil,
@@ -559,6 +563,7 @@ public struct PlatinumBevelButton: UIComponent {
         statusDot: StatusDot.State? = nil,
         tooltip: String? = nil,
         menuAlignment: MenuAlignment = .leading,
+        menuPadding: ImVec2? = nil,
         openTrigger: Binding<Bool>? = nil,
         @UIBuilder menu: @escaping () -> Void
     ) {
@@ -579,6 +584,7 @@ public struct PlatinumBevelButton: UIComponent {
         self.action = nil
         self.menuContent = menu
         self.menuAlignment = menuAlignment
+        self.menuPadding = menuPadding
         self.openTrigger = openTrigger
     }
 
@@ -723,10 +729,13 @@ public struct PlatinumBevelButton: UIComponent {
             if isNativeMultiWindow {
                 if popupOpen {
                     NativeWindowManager.shared.updatePopupAnchorIfNeeded(id: popupId, anchor: anchor)
-                    NativeWindowManager.shared.enqueueMenuPopup(id: popupId, anchor: anchor, content: menuContent)
+                    NativeWindowManager.shared.enqueueMenuPopup(
+                        id: popupId, anchor: anchor, padding: menuPadding, content: menuContent
+                    )
                 }
             } else {
                 ImGui.SetNextWindowPos(anchor, 0, ImVec2(menuPivot, 0))
+                if let menuPadding { CImGui_SetNextPopupPadding(menuPadding) }
                 if ImGui.BeginPopup(popupId, 0) {
                     menuContent()
                     ImGui.EndPopup()
