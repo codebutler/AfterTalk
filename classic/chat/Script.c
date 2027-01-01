@@ -133,8 +133,7 @@ static pascal OSErr SendMessage(const AppleEvent *event, AppleEvent *reply, long
     static unsigned char roman[kMaxText], text[kMaxText];
     WindowPtr window;
     Connection *connection;
-    Str63 name;
-    Str255 other;
+    Str255 name, other;
     Person person;
     DescType type;
     Size length;
@@ -142,7 +141,7 @@ static pascal OSErr SendMessage(const AppleEvent *event, AppleEvent *reply, long
     short i;
     OSErr error = AEGetParamPtr((AppleEvent *)event, kDirect, 'TEXT', &type, (Ptr)roman, kMaxText, &length);
     (void)reference;
-    if (error == noErr) error = GetText(event, kToPerson, name, 63);
+    if (error == noErr) error = GetText(event, kToPerson, name, 255);
     if (error != noErr) return error;
     error = GetRoomWindow(event, reply, kInRoom, &window);
     if (error != noErr) return error;

@@ -316,7 +316,12 @@ public struct ChatRoom: Sendable {
             switch scalar.properties.generalCategory {
             case .control, .lineSeparator, .paragraphSeparator: scalars.append(" ")
             // Among them those that reverse the direction of text (Unicode Standard Annex #9).
-            case .format where scalar != "\u{200D}": break  // The joiner belongs to emoji
+            // What nobody can see (UAX #44, Default_Ignorable_Code_Point) stays only where it changes an emoji: it joins
+            // several or chooses their look (UTS #51, section 1.4).
+            case _ where scalar.properties.isDefaultIgnorableCodePoint:
+                let isOfEmoji = scalar == "\u{200D}" || scalar == "\u{FE0F}"
+                if isOfEmoji, let last = scalars.last, last.properties.isEmoji || last == "\u{FE0F}" { scalars.append(scalar) }
+            case .format: break
             default: scalars.append(scalar)
             }
         }
@@ -329,12 +334,18 @@ public struct ChatRoom: Sendable {
         return String(trimmed(trimmed(scalars[...]).prefix(limit)))
     }
 
-    /// Whether two nicknames are the same, whatever the case of the letters. AppleTalk's own rule sees a question mark
-    /// for everything that MacRoman lacks, so it can't tell two names in Greek apart.
+    /// Whether two nicknames look the same, whatever the case of the letters. Emoji count as their names, because
+    /// that is how some programs show them. AppleTalk's own rule sees a question mark for everything that MacRoman
+    /// lacks, so it can't tell two names in Greek apart.
     private static func isSameName(_ first: String, _ second: String) -> Bool {
-        AppleTalkNameCodec.equalsCaseInsensitive(first, second)
-            && (MacRomanCodec.encode(first) != nil && MacRomanCodec.encode(second) != nil
-                || first.lowercased() == second.lowercased())
+        let names = [first, second].map { name in
+            let seen = name.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint }
+            return EmojiNames.spellOut(String(String.UnicodeScalarView(seen)))
+        }
+        if names.allSatisfy({ MacRomanCodec.encode($0) != nil }) {
+            return AppleTalkNameCodec.equalsCaseInsensitive(names[0], names[1])
+        }
+        return names[0].lowercased() == names[1].lowercased()
     }
 
     /// Takes one token from the allowance of a Mac.

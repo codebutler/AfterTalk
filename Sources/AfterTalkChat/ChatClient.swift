@@ -83,6 +83,10 @@ public actor ChatClient {
     public func send(_ text: String) async throws {
         let (text, isAction) = ChatText.parse(text)
         let clean = try ChatRoom.message(text)
+        // The names of emoji, which the room gets, are longer than the emoji.
+        guard EmojiNames.spellOut(clean).unicodeScalars.count <= GlobalTalkChat.maxTextLength else {
+            throw ChatServerError.messageTooLong
+        }
         guard let session else { throw ChatErrorCode.session }
         // Exactly once, so that a lost answer does not make the message appear twice (Ch. 9 pp. 9-6 to 9-8).
         try ChatReply.check(try await request(

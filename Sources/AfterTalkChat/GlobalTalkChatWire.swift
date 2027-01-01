@@ -265,12 +265,20 @@ public enum ChatRequest: Sendable, Equatable {
         case .message(let session, let isAction, let text):
             start(.message, session)
             let prefix = isAction && version < 5 ? "/me " : ""
-            let bytes = MacRomanCodec.encodeWithReplacement(EmojiNames.spellOut(prefix + text)).prefix(GlobalTalkChat.maxTextLength)
+            let bytes = Self.roman(prefix + text)
             if version >= 5 { data.appendUInt16BE(isAction ? 2 : 1) }
             data.appendUInt16BE(UInt16(bytes.count))
             data.append(bytes)
         }
         return data
+    }
+
+    /// A text in MacRoman, with names for emoji. These can make it longer than a message can be. An ellipsis tells
+    /// then that the end is missing.
+    static func roman(_ text: String) -> Data {
+        let bytes = MacRomanCodec.encodeWithReplacement(EmojiNames.spellOut(text))
+        guard bytes.count > GlobalTalkChat.maxTextLength else { return Data(bytes) }
+        return Data(bytes.prefix(GlobalTalkChat.maxTextLength - 1)) + [0xC9]
     }
 
     /// Reads a Pascal string from its field of 33 bytes (`Str32`). A length above 32 is cut.
@@ -334,7 +342,7 @@ public struct ChatWireLine: Sendable, Equatable {
 
     /// The line as sent. The next line follows without a filler, also at an odd offset.
     var encoded: Data {
-        let bytes = MacRomanCodec.encodeWithReplacement(EmojiNames.spellOut(text)).prefix(GlobalTalkChat.maxTextLength)
+        let bytes = ChatRequest.roman(text)
         var data = Data()
         data.appendUInt32BE(id)
         data.appendUInt32BE(time)

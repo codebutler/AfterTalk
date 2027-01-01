@@ -257,5 +257,19 @@ struct RoomProtocolTests {
         #expect(EmojiNames.spellOut("Done 🎉, 👩🏽‍💻 🇨🇦 ❤️ é") == "Done :tada:, :woman::computer: :flag_ca: :heart: é")
         let line = ChatWireLine(id: 1, time: 0, event: .message, user: 1, text: "🎉")
         #expect(line.encoded.range(of: Data(":tada:".utf8)) != nil)
+        // An ellipsis tells that the names made the line too long.
+        let long = ChatWireLine(id: 1, time: 0, event: .message, user: 1, text: String(repeating: "🎉", count: 100))
+        #expect(long.encoded.last(where: { $0 != 0 }) == 0xC9)
+    }
+
+    @Test(arguments: [("Éva 🎉", "éva 🎉"), ("Eva", "Eva\u{200D}"), ("Eva", "E\u{FE0F}va"), ("Eva 🎉", "Eva :tada:"), ("Eva 1", "Eva 1\u{FE0F}")])
+    func namesThatLookTheSameAreOnePerson(first: String, second: String) throws {
+        var room = ChatRoom()
+        for name in [first, second] { _ = try room.logIn(ChatLogin(nickname: name), from: nil, date: Date()) }
+        #expect(room.users.count == 1)
+    }
+
+    @Test func joinersStayInEmoji() {
+        #expect(ChatRoom.clean("👩🏽‍💻 ❤️\u{200D}🔥 a\u{200D}b", limit: .max) == "👩🏽‍💻 ❤️\u{200D}🔥 ab")
     }
 }

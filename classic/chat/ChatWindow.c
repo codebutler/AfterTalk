@@ -527,20 +527,24 @@ static void Copy(ConstStringPtr text) {
     PutScrap(text[0], kTextFlavor, (Ptr)text + 1);
 }
 
-static void CopySelection(TEHandle field) {
+// Returns false if nothing was copied.
+static Boolean CopySelection(TEHandle field) {
     Handle text, roman;
-    if ((*field)->selStart >= (*field)->selEnd) return;
+    OSErr error;
+    if ((*field)->selStart >= (*field)->selEnd) return false;
     if (!GetFieldTexts(field, (*field)->selStart, (*field)->selEnd, &text, &roman)) {
         SysBeep(5);
-        return;
+        return false;
     }
     ZeroScrap();
     HLock(text);
     HLock(roman);
-    PutScrap(GetHandleSize(roman), 'TEXT', *roman);
-    PutScrap(GetHandleSize(text), kTextFlavor, *text);
+    error = PutScrap(GetHandleSize(roman), 'TEXT', *roman);
+    if (error == noErr) error = PutScrap(GetHandleSize(text), kTextFlavor, *text);
     DisposeHandle(text);
     DisposeHandle(roman);
+    if (error != noErr) SysBeep(5);
+    return error == noErr;
 }
 
 // Puts words in place of the selection, as one line. Beeps and returns false if they are too long.
@@ -707,7 +711,9 @@ void InsertEmoji(WindowPtr window, short index) {
 static void Send(Chat *chat) {
     unsigned char text[kMaxText];
     long length = FieldToText(chat->input, 0, (*chat->input)->teLength, text, sizeof text), i;
-    Boolean isAction = length > 4 && text[0] == '/' && text[1] == 'm' && text[2] == 'e' && text[3] == ' ';
+    Boolean isAction;
+    if (length > 0) length = ReadNames(text, length);  // Pasted names, and those of emoji that we have no picture of
+    isAction = length > 4 && text[0] == '/' && text[1] == 'm' && text[2] == 'e' && text[3] == ' ';
     for (i = 0; i < length && text[i] == ' '; i++) {}
     if (i < length && !SendText(chat->connection, chat->person, isAction, isAction ? text + 4 : text,
                                 isAction ? length - 4 : length)) length = -1;
@@ -733,7 +739,7 @@ void TypeInChatWindow(WindowPtr window, char key) {
     if (key == '\r' || key == 3) {
         Send(chat);
     } else if (isArrow || isDelete || (unsigned char)key >= ' ') {
-        if (!isArrow && !isDelete && SpareBytes(chat->input, kMaxText) < ((unsigned char)key < 0x80 ? 1 : 3)) SysBeep(5);
+        if (!isArrow && !isDelete && SpareBytes(chat->input, kMaxText) < KeyBytes(key)) SysBeep(5);
         else TypeGlyph(chat->input, key);
     }
 }
@@ -765,8 +771,7 @@ void EditChatWindow(WindowPtr window, short item) {
     case kSelectAllItem: TESetSelect(0, 32767, field); break;
     case kCopyItem: CopySelection(field); break;
     case kCutItem:
-        CopySelection(field);
-        if (chat->writes) TEDelete(field);
+        if (CopySelection(field) && chat->writes) TEDelete(field);
         break;
     case kPasteItem: Paste(field); break;
     case kClearItem: if (chat->writes) TEDelete(field); break;

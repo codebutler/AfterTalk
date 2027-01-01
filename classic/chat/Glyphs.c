@@ -32,6 +32,7 @@ typedef struct {
 } Entry;
 
 static Handle gTable, gNames, gGroups;
+static unsigned short gPlaces[14][223];  // For each glyph of ours its place in `UTab`, from 1. Emoji, then letters
 static unsigned long gRoman[128];    // The characters from 0x80 on
 static PixMapHandle gStrip;
 
@@ -59,11 +60,27 @@ static const Entry *Find(unsigned long character) {
     return NULL;
 }
 
+static unsigned short *PlaceOf(unsigned char page, unsigned char glyph) {
+    page = (page & kLetterPage) ? (page & ~kLetterPage) + 7 : page & ~kNoPicture;
+    return page < 14 && glyph >= kFirst && glyph - kFirst < kPage ? &gPlaces[page][glyph - kFirst] : NULL;
+}
+
+// The character of a glyph in our fonts, also of an emoji without a picture.
 static unsigned long FindGlyph(unsigned char page, unsigned char glyph) {
-    const Entry *entry = (const Entry *)Load(&gTable, 'UTab');
-    const Entry *end = entry == NULL ? NULL : entry + GetHandleSize(gTable) / sizeof(Entry);
-    for (; entry < end; entry++) if (entry->glyph == glyph && entry->page == page) return entry->character >> 8;
-    return kUnknown;
+    const Entry *table = (const Entry *)Load(&gTable, 'UTab');
+    static Boolean isReady;
+    unsigned short *place;
+    if (table == NULL) return kUnknown;
+    if (!isReady) {
+        short i, count = GetHandleSize(gTable) / sizeof(Entry);
+        for (i = 0; i < count; i++) {
+            place = table[i].page == kGenevaPage ? NULL : PlaceOf(table[i].page, table[i].glyph);
+            if (place != NULL && *place == 0) *place = i + 1;
+        }
+        isReady = true;
+    }
+    place = PlaceOf(page, glyph);
+    return place == NULL || *place == 0 ? kUnknown : table[*place - 1].character >> 8;
 }
 
 static void LoadRoman(void) {
@@ -119,9 +136,13 @@ static void Write(Output *output, const unsigned char *bytes, short count) {
     output->length += count;
 }
 
+static short SizeInUTF8(unsigned long character) {
+    return character < 0x80 ? 1 : character < 0x800 ? 2 : character < 0x10000 ? 3 : 4;
+}
+
 static void WriteCharacter(Output *output, unsigned long character) {
     unsigned char bytes[4];
-    short count = character < 0x80 ? 1 : character < 0x800 ? 2 : character < 0x10000 ? 3 : 4, i;
+    short count = SizeInUTF8(character), i;
     for (i = count - 1; i > 0; i--) {
         bytes[i] = 0x80 | (character & 0x3F);
         character >>= 6;
@@ -169,8 +190,7 @@ static unsigned long FindName(const unsigned char *name, short length) {
             if (from > 1 && at[from - 1] != ' ') continue;
             for (i = 0; i < length && at[from + i] == name[i]; i++) {}
             if (i == length && (from + i > at[0] || at[from + i] == ' ')) {
-                unsigned long character = FindGlyph(index / kPage, kFirst + index % kPage);
-                return character != kUnknown ? character : FindGlyph(index / kPage | kNoPicture, kFirst + index % kPage);
+                return FindGlyph(index / kPage, kFirst + index % kPage);
             }
         }
     }
@@ -189,6 +209,34 @@ static unsigned long ReadName(const unsigned char *text, long length, short *siz
     if (i == 1 || i >= length || text[i] != ':') return kUnknown;
     *size = i + 1;
     return FindName(text + 1, i - 1);
+}
+
+// If `text` begins with the name of an emoji or a flag, writes it and returns the length of the name. Or else 0.
+static short WriteNamed(Output *output, const unsigned char *text, long length) {
+    short size;
+    unsigned long emoji;
+    if (length >= 9 && text[0] == ':' && text[1] == 'f' && text[2] == 'l' && text[3] == 'a' && text[4] == 'g' && text[5] == '_'
+        && text[6] >= 'a' && text[6] <= 'z' && text[7] >= 'a' && text[7] <= 'z' && text[8] == ':') {
+        WriteCharacter(output, 0x1F1E6 + text[6] - 'a');
+        WriteCharacter(output, 0x1F1E6 + text[7] - 'a');
+        return 9;
+    }
+    emoji = ReadName(text, length, &size);
+    if (emoji == kUnknown) return 0;
+    WriteCharacter(output, emoji);
+    return size;
+}
+
+// An emoji never needs more room than its name.
+short ReadNames(unsigned char *text, short length) {
+    Output output = {text, 0, length, false};
+    short i = 0;
+    while (i < length) {
+        short size = WriteNamed(&output, text + i, length - i);
+        if (size == 0) Write(&output, text + i++, 1);
+        else i += size;
+    }
+    return output.length;
 }
 
 // MARK: - To glyphs
@@ -283,16 +331,11 @@ void NameToRoman(ConstStringPtr name, Str255 to) { to[0] = TextToRoman(name + 1,
 
 long RomanToText(const unsigned char *roman, long length, unsigned char *to, long limit) {
     Output output = {to, 0, limit, false};
-    long i;
-    short size;
-    for (i = 0; i < length; i++) {
-        unsigned long emoji = ReadName(roman + i, length - i, &size);
-        if (emoji == kUnknown) {
-            WriteCharacter(&output, CharacterOf(kGeneva, roman[i]));
-        } else {
-            WriteCharacter(&output, emoji);
-            i += size - 1;
-        }
+    long i = 0;
+    while (i < length) {
+        short size = WriteNamed(&output, roman + i, length - i);
+        if (size == 0) WriteCharacter(&output, CharacterOf(kGeneva, roman[i++]));
+        else i += size;
     }
     return output.isFull ? -1 : output.length;
 }
@@ -328,11 +371,12 @@ long FieldToText(TEHandle field, short start, short end, unsigned char *to, long
 
 static void CountBytes(void *to, short font, const unsigned char *glyphs, short count) {
     short *bytes = to;
-    while (count-- > 0) *bytes += IsEmojiFont(font) ? 4 : font == kGeneva && *glyphs < 0x80 ? 1 : 3, glyphs++;
+    while (count-- > 0) *bytes += SizeInUTF8(CharacterOf(font, *glyphs++));
 }
 
-// Without a look in the table, as this happens at each key. Some characters need less.
-static short MostBytes(TEHandle field, short start, short end) {
+short KeyBytes(unsigned char key) { return SizeInUTF8(CharacterOf(kGeneva, key)); }
+
+static short UsedBytes(TEHandle field, short start, short end) {
     short bytes = 0;
     ReadField(field, start, end, CountBytes, &bytes);
     return bytes;
@@ -340,7 +384,7 @@ static short MostBytes(TEHandle field, short start, short end) {
 
 short SpareBytes(TEHandle field, short limit) {
     short selected = (*field)->selStart;
-    return limit - MostBytes(field, 0, selected) - MostBytes(field, (*field)->selEnd, (*field)->teLength);
+    return limit - UsedBytes(field, 0, selected) - UsedBytes(field, (*field)->selEnd, (*field)->teLength);
 }
 
 Boolean GetFieldTexts(TEHandle field, short start, short end, Handle *text, Handle *roman) {
@@ -520,7 +564,7 @@ static void DrawGlyphs(const unsigned char *glyphs, long count) {
 
 // What TextEdit calls to draw: the text in A0, from the offset in D0 on, as many characters as D1 says. All registers
 // must stay as they are (Inside Macintosh: Text, p. 2-114).
-pascal void DrawHook(void);
+void DrawHook(void);
 __asm__(
     ".text\n"
     "    .even\n"
