@@ -55,6 +55,7 @@ struct RoomDesk {
         let question: ChatServer.Question
         let after: UInt32
         let people: UInt32
+        let typing: UInt32
         let timer: Task<Void, Never>
     }
 
@@ -112,7 +113,7 @@ extension ChatServer {
     func answerRoom(_ question: Question) async {
         let packet = question.request.packet, requester = question.request.requester
         let node = ChatNode(network: requester.network, node: requester.node, link: question.network)
-        let before = room.lines.last?.id
+        let before = (room.lines.last?.id, room.sessions.filter(\.isIdle).count)
         do throws(RoomProtocol.Result) {
             switch try RoomRequest(userBytes: packet.userBytes, packet.payload) {
             case .info:
@@ -121,9 +122,10 @@ extension ChatServer {
             case .join(let nonce, let nickname, let machine):
                 let login = ChatLogin(nickname: nickname, machineName: ChatRoom.clean(machine, limit: 31))
                 try await join(RoomDesk.Client(node: node, nonce: nonce), login, question)
-            case .poll(let id, _, let after, let people, let wait):
+            case .poll(let id, _, let after, let people, let wait, let isIdle, let typing):
                 let client = try visit(id, from: node)
-                await poll(id, client, after: after, people: people, wait: wait, question)
+                room.setIdle(isIdle, in: id, now: now())
+                await poll(id, client, after: after, people: people, typing: typing, wait: wait, question)
             case .post(let id, let number, let to, let isAction, let text):
                 let client = try visit(id, from: node)
                 try await post(text, to: to, isAction: isAction, number: number, client: client, session: id, question)
@@ -140,12 +142,16 @@ extension ChatServer {
                 if let poll = takeRoomPoll(id) { abandon(poll.question) }
                 room.logOut(id, date: clock())
                 await answer(Data(), to: question)
+            case .typing(let id, let to, let isTyping):
+                _ = try visit(id, from: node)
+                await answer(Data(), to: question)
+                await setTyping(isTyping, to: to, in: id)
             }
         } catch {
             await reply(Data(), userBytes: error.userBytes, to: question)
         }
-        // Someone said something, left, or came: the first request after the join lets them in.
-        if room.lines.last?.id != before { await publish() }
+        // Someone said something, left, or came: the first request after the join lets them in. Or they are idle now.
+        if (room.lines.last?.id, room.sessions.filter(\.isIdle).count) != before { await publish() }
     }
 
     private func answer(_ data: Data, to question: Question) async {
@@ -214,6 +220,7 @@ extension ChatServer {
             visit.lastNumber = number
             visit.lastEvent = room.lastNumber
             desk.visits[client] = visit
+            endTyping(session)
             if to != 0 { await publishToRoom() }
         }
         var data = Data()
@@ -222,7 +229,7 @@ extension ChatServer {
     }
 
     /// The program that gets a message to this person, if it is in the room.
-    private func addressee(_ person: UInt32) -> RoomDesk.Client? {
+    func addressee(_ person: UInt32) -> RoomDesk.Client? {
         desk.visits.first { _, visit in
             visit.person == person && room.sessions.contains { $0.id == visit.session }
         }?.key
@@ -230,13 +237,13 @@ extension ChatServer {
 
     // MARK: - News
 
-    private func poll(_ session: UInt32, _ client: RoomDesk.Client, after: UInt32, people: UInt32, wait: UInt8, _ question: Question) async {
+    private func poll(_ session: UInt32, _ client: RoomDesk.Client, after: UInt32, people: UInt32, typing: UInt32, wait: UInt8, _ question: Question) async {
         // The Mac's driver repeats a request every few seconds. That must not start the wait again.
         if desk.polls[session]?.question.request.id == question.request.id { return }
         // The Mac has given up on its last request.
         if let old = takeRoomPoll(session) { abandon(old.question) }
         desk.update(self.people(for: nil))
-        guard wait > 0, !hasNews(for: client, after: after, people: people) else {
+        guard wait > 0, !hasNews(for: client, in: session, after: after, people: people, typing: typing) else {
             return await sendNews(to: session, after: after, question)
         }
         let time = Duration.seconds(min(wait, RoomProtocol.longestWait)), id = question.request.id
@@ -244,12 +251,14 @@ extension ChatServer {
             do { try await sleep(time) } catch { return }
             await self?.roomPollTimedOut(session, id)
         }
-        desk.polls[session] = RoomDesk.Poll(question: question, after: after, people: people, timer: timer)
+        desk.polls[session] = RoomDesk.Poll(question: question, after: after, people: people, typing: typing, timer: timer)
     }
 
-    private func hasNews(for client: RoomDesk.Client, after: UInt32, people: UInt32) -> Bool {
+    private func hasNews(
+        for client: RoomDesk.Client, in session: UInt32, after: UInt32, people: UInt32, typing: UInt32
+    ) -> Bool {
         people != desk.peopleVersion || (room.lines.last?.id ?? 0) > after
-            || !desk.letters(for: client, after: after).isEmpty
+            || !desk.letters(for: client, after: after).isEmpty || self.typing(for: session).mark != typing
     }
 
     private func roomPollTimedOut(_ session: UInt32, _ request: ATPRequest.ID) async {
@@ -265,6 +274,7 @@ extension ChatServer {
 
     /// What happened after an event, as far as `client` may know of it.
     private func events(for client: RoomDesk.Client?, user: UInt32?, after: UInt32) -> [RoomEvent] {
+        let nickname = user.flatMap { room.user($0)?.nickname } ?? ""
         var events = room.lines(after: after).map { line in
             let kind: RoomEvent.Kind = switch line.event {
             case .message: .message
@@ -273,8 +283,10 @@ extension ChatServer {
             case .presence(.offline): .left
             case .presence(.timedOut): .lost
             }
+            let isMine = line.user == user
             return RoomEvent(
-                number: line.id, time: macTime(line.date), kind: kind, isMine: line.user == user, from: line.user,
+                number: line.id, time: macTime(line.date), kind: kind, isMine: isMine,
+                mentionsMe: !isMine && !ChatMention.ranges(of: nickname, at: computerName, in: line.text).isEmpty, from: line.user,
                 nickname: line.nickname, text: line.text
             )
         }
@@ -295,7 +307,10 @@ extension ChatServer {
         let user = room.sessions.first { $0.id == session }?.user
         let events = events(for: desk.client(of: session), user: user, after: after)
         await answer(
-            RoomAnswer.news(run: desk.run, people: desk.peopleVersion, events: events, limit: question.replySize),
+            RoomAnswer.news(
+                run: desk.run, people: desk.peopleVersion, events: events, typing: typing(for: session),
+                limit: question.replySize
+            ),
             to: question
         )
     }
@@ -309,7 +324,7 @@ extension ChatServer {
                 guard let poll = takeRoomPoll(session) else { continue }
                 await reply(Data(), userBytes: RoomProtocol.Result.session.userBytes, to: poll.question)
             } else if let client = desk.client(of: session),
-                      hasNews(for: client, after: poll.after, people: poll.people), let poll = takeRoomPoll(session) {
+                      hasNews(for: client, in: session, after: poll.after, people: poll.people, typing: poll.typing), let poll = takeRoomPoll(session) {
                 await sendNews(to: session, after: poll.after, poll.question)
             }
         }
@@ -332,12 +347,14 @@ extension ChatServer {
                     continue
                 }
                 people.append(RoomPerson(
-                    id: visit.person, level: 1, isMe: open.id == session, takesDirectMessages: true,
+                    id: visit.person, level: 1, isMe: open.id == session, takesDirectMessages: true, isIdle: open.isIdle,
                     name: user.nickname, machine: machine(of: open)
                 ))
             }
             if let other = others.last {
-                people.append(RoomPerson(id: user.id, level: 1, name: user.nickname, machine: machine(of: other)))
+                people.append(RoomPerson(
+                    id: user.id, level: 1, isIdle: others.allSatisfy(\.isIdle), name: user.nickname, machine: machine(of: other)
+                ))
             }
             return people.sorted { $0.id < $1.id }
         }
@@ -347,7 +364,10 @@ extension ChatServer {
             .map { computer, users in
                 // One can't write to them alone.
                 (computer.name, users.map { user in
-                    RoomPerson(id: user.id, level: 1, name: user.guest?.name ?? "", machine: user.guest?.machine ?? "")
+                    RoomPerson(
+                        id: user.id, level: 1, isIdle: user.isIdle, name: user.guest?.name ?? "",
+                        machine: user.guest?.machine ?? ""
+                    )
                 })
             }
         return [(computerName, people)] + others

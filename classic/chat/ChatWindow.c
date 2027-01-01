@@ -32,6 +32,7 @@ typedef struct Chat {
     WindowPtr window;
     Connection *connection;
     long person;                 // 0 for the room
+    Str255 title;                // The name of the room or the person, in MacRoman
     TEHandle transcript, input;
     Boolean isUnread;            // A direct message came while the window was not in front
     Boolean isFromOther;         // Another person's message opened it
@@ -159,6 +160,7 @@ static Chat *OpenChat(Connection *connection, long person, ConstStringPtr title,
     }
     chat->connection = connection;
     chat->person = person;
+    CopyString(chat->title, title, 255);
     chat->writes = true;
     SetPort(chat->window);
     TextFont(kGeneva);
@@ -348,6 +350,8 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     ChatLine line;
     Str255 words;
     Boolean isTalk = event->kind == kEventMessage || event->kind == kEventAction;
+    // What calls the person by name is easy to find.
+    Style face = event->flags & kEventMentionsMe ? bold : normal;
 
     if (chat == NULL && person != 0 && isTalk) {
         // What the person wrote in a window that is closed by now.
@@ -372,12 +376,12 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
         // There is no window for it: too many are open, or memory is short.
         if (person != chat->person) AddString(&line, "\p (only to you)", bold);
         AddString(&line, "\p: ", bold);
-        AddWords(&line, event->text, event->length, normal);
+        AddWords(&line, event->text, event->length, face);
         break;
     case kEventAction:
         AddString(&line, event->name, italic);
         AddString(&line, "\p ", italic);
-        AddWords(&line, event->text, event->length, italic);
+        AddWords(&line, event->text, event->length, italic | face);
         break;
     case kEventCame: case kEventLeft: case kEventLost:
         AddGray(&line, event->name);
@@ -397,6 +401,9 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
             chat->isUnread = true;
         }
         Notify();
+        if ((event->flags & kEventMentionsMe) && !gInBackground && gSettings.playsSound && chat->window != FrontWindow()) {
+            SysBeep(5);
+        }
         Speak(event);
     }
 }
@@ -414,6 +421,19 @@ void ShowNote(Connection *connection, long person, ConstStringPtr text) {
 void ShowPeople(Connection *connection) {
     Chat *chat = FindChat(connection, 0);
     if (chat != NULL) UpdatePeopleList(chat->people);
+}
+
+void ShowTyping(Connection *connection, long person) {
+    Chat *chat = FindChat(connection, 0);
+    if (chat != NULL) UpdatePerson(chat->people, person);
+    chat = FindChat(connection, person);
+    if (chat != NULL) {
+        // There is no list in this window.
+        Str255 title;
+        CopyString(title, chat->title, 255);
+        if (IsTyping(connection, person, true)) AppendString(title, "\p (typing)", 255);
+        SetWTitle(chat->window, title);
+    }
 }
 
 // MARK: - Direct conversations
@@ -505,6 +525,9 @@ void ActivateChatWindow(WindowPtr window, Boolean active) {
     InvalRect(&box);
 }
 
+// Tells the others that the person is writing, or has deleted it all.
+static void NoteTyping(Chat *chat) { SayTyping(chat->connection, chat->person, (*chat->input)->teLength > 0); }
+
 static Boolean IsLink(short offset, TEHandle transcript) {
     TextStyle style;
     short height, ascent;
@@ -530,7 +553,7 @@ static Boolean GetLinkAt(Chat *chat, short offset, StringPtr link) {
 // A Control-click. This is `PopUpMenuSelect` of the Menu Manager and not the Contextual Menu Manager of Mac OS 8, so
 // that it works on every system.
 enum { kContextMenu = 200 };
-typedef enum { kNoChoice, kOpenLink, kCopyLink, kMessagePerson, kCopyPerson, kEditChoice } ContextChoice;  // Edit items follow
+typedef enum { kNoChoice, kOpenLink, kCopyLink, kMessagePerson, kMentionPerson, kCopyPerson, kEditChoice } ContextChoice;  // Edit items follow
 
 static void Offer(MenuHandle menu, unsigned char *choices, ContextChoice choice, ConstStringPtr text, Boolean isEnabled) {
     short item = CountMItems(menu) + 1;
@@ -586,6 +609,21 @@ static Boolean InsertInto(TEHandle field, Handle words, Boolean isText) {
     return true;
 }
 
+// Calls a person by name in the message, as `@name`.
+static void Mention(Chat *chat, ConstStringPtr name) {
+    Str255 text;
+    CopyString(text, "\p@", 255);
+    AppendString(text, name, 255);
+    AppendString(text, "\p ", 255);
+    if (text[0] > SpareBytes(chat->input, kMaxText)) {
+        SysBeep(5);
+        return;
+    }
+    FocusText(chat, true);
+    InsertText(chat->input, text + 1, text[0]);
+    NoteTyping(chat);
+}
+
 static void Paste(TEHandle field) {
     Handle words = NewHandle(0);
     long offset;
@@ -629,6 +667,7 @@ static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
     if ((menu = NewMenu(kContextMenu, "\p")) == NULL) return;
     if (person.name[0] != 0) {
         Offer(menu, choices, kMessagePerson, "\pSend Direct Message", CanOpenDirect(chat->window));
+        Offer(menu, choices, kMentionPerson, "\pMention in Message", person.id != 0 && (person.flags & kPersonIsMe) == 0);
         Offer(menu, choices, kCopyPerson, "\pCopy Name", true);
     } else {
         TEHandle text = chat->writes ? chat->input : chat->transcript;
@@ -660,6 +699,7 @@ static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
     case kOpenLink: OpenLink(link + 1, link[0]); break;
     case kCopyLink: Copy(link); break;
     case kMessagePerson: OpenDirectWindow(chat->window); break;
+    case kMentionPerson: Mention(chat, person.name); break;
     case kCopyPerson: Copy(person.name); break;
     default: EditChatWindow(chat->window, choices[choice & 0xFFFF] - kEditChoice);
     }
@@ -726,6 +766,7 @@ void InsertEmoji(WindowPtr window, short index) {
     chat->writes = true;             // The window comes to the front now
     if (length > SpareBytes(chat->input, kMaxText)) SysBeep(5);
     else InsertText(chat->input, text, length);
+    NoteTyping(chat);
 }
 
 // Sends what is in the input. `/me waves` is an action, as in other chat programs.
@@ -764,6 +805,7 @@ void TypeInChatWindow(WindowPtr window, char key) {
         if (!isArrow && !isDelete && SpareBytes(chat->input, kMaxText) < KeyBytes(key)) SysBeep(5);
         else if (key == kForwardDelete) DeleteForward(chat->input);
         else TypeGlyph(chat->input, key);
+        if (!isArrow) NoteTyping(chat);
     }
 }
 
@@ -781,7 +823,9 @@ Boolean DropInChatWindow(WindowPtr window, Handle words, Boolean isText, Point w
     else if (!chat->writes) FocusText(chat, true);
     offset = TEGetOffset(where, chat->input);
     TESetSelect(offset, offset, chat->input);
-    return InsertInto(chat->input, words, isText);
+    if (!InsertInto(chat->input, words, isText)) return false;
+    NoteTyping(chat);
+    return true;
 }
 
 void EditChatWindow(WindowPtr window, short item) {
@@ -799,6 +843,7 @@ void EditChatWindow(WindowPtr window, short item) {
     case kPasteItem: Paste(field); break;
     case kClearItem: if (chat->writes) TEDelete(field); break;
     }
+    if (chat->writes && item != kSelectAllItem && item != kCopyItem) NoteTyping(chat);
 }
 
 static void LayOutAgain(Chat *chat) {

@@ -54,6 +54,15 @@ final class ChatRoomService {
     /// Whether a computer in the Lobby is a trusted peer.
     var isPeer: (Data) -> Bool = { _ in false }
 
+    /// Tells a linked peer that the user is writing to it, or not any more.
+    var sendTyping: (Bool, Data) async -> Void = { _, _ in }
+    /// Whether the user is in a window now.
+    var isInFront: (ChatWindow) -> Bool = { _ in false }
+
+    /// Who has not used the mouse or keyboard for this long is idle.
+    static let idleTime: TimeInterval = 300
+    private var lastInput = ContinuousClock.now
+
     /// The messages to one person, once Peer Sharing has run.
     var mail: LobbyMail?
     var mailWatch: Task<Void, Never>?
@@ -68,6 +77,48 @@ final class ChatRoomService {
 
     func persistConfig() {
         Self.settings.save(self)
+    }
+
+    // MARK: - What the user does
+
+    /// Call it in each frame.
+    func noteInput() {
+        if UI.hasUserInput { lastInput = .now }
+    }
+
+    private var isIdle: Bool {
+        PlatformBridge.secondsSinceInput.map { $0 >= Self.idleTime } ?? (.now - lastInput >= .seconds(Self.idleTime))
+    }
+
+    /// Tells the others when the user changes what is in the message field. Not in the Lobby, where strangers
+    /// would see it, and not in rooms of other computers, which GlobalTalk Chat's protocol gives no way to tell.
+    func noteTyping(in window: ChatWindow) {
+        guard window.phase == .joined, window.draft != window.notedDraft else { return }
+        window.notedDraft = window.draft
+        let isTyping = !window.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let told = window.toldTyping {
+            // The others forget it after twice that time.
+            if isTyping, .now - told < ChatServer.typingTime / 2 { return }
+        } else if !isTyping {
+            return
+        }
+        window.toldTyping = isTyping ? .now : nil
+        switch window.place {
+        case .own: if let server { Task { await server.setTyping(isTyping) } }
+        case .person(let person):
+            if person.address.guest == nil { Task { [sendTyping] in await sendTyping(isTyping, person.address.node) } }
+        case .lobby, .network: break
+        }
+    }
+
+    /// Tells the user when someone calls them by name in a room whose window they are not in.
+    private func alertMentions(in window: ChatWindow) {
+        let lines = window.takeMentions()
+        guard let last = lines.last, !isInFront(window) else { return }
+        PlatformBridge.postBackgroundNotification(
+            title: EmojiPictures.readable("\(last.nickname) in \(window.title)"), body: EmojiPictures.readable(last.text),
+            alsoInFront: true
+        )
     }
 
     /// Why the room can't be opened with the current settings. `nil` if it can.
@@ -121,7 +172,10 @@ final class ChatRoomService {
             isStarting = false
             isRunning = true
             show(snapshot)
-            await run.poll { await server.snapshot() } show: { self.show($0) }
+            await run.poll {
+                await server.setIdle(self.isIdle)
+                return await server.snapshot()
+            } show: { self.show($0) }
         } ended: { [self] error in
             showStopped()
             errorMessage = error.map(Self.message) ?? ""
@@ -147,9 +201,13 @@ final class ChatRoomService {
     private func show(_ snapshot: ChatServerSnapshot) {
         self.snapshot = snapshot
         guard let window = windows.first(where: \.isOwn), window.phase == .joined else { return }
+        window.typing = snapshot.typing
         window.show(
-            snapshot.lines, people: Self.online(snapshot.users.map { ($0.nickname, $0.presence) })
+            snapshot.lines, people: ChatPersonRow.list(
+                snapshot.users.filter { $0.presence == .online }.map { ($0.nickname, $0.isIdle) }, user: window.nickname
+            )
         )
+        alertMentions(in: window)
     }
 
     private func showStopped() {
@@ -276,11 +334,12 @@ final class ChatRoomService {
             try run.checkWanted()
             window.chat = chat
             window.phase = .joined
-            window.show([], people: Self.online(people.map { ($0.nickname, $0.presence) }))
+            window.show([], people: Self.online(people.map { ($0.nickname, $0.presence) }, user: nickname))
             for try await line in lines {
                 let people = await chat.users
                 try run.checkWanted()
-                window.add(line, people: Self.online(people.map { ($0.nickname, $0.presence) }))
+                window.add(line, people: Self.online(people.map { ($0.nickname, $0.presence) }, user: nickname))
+                alertMentions(in: window)
             }
         } ended: { error in
             window.end(error.map(Self.message) ?? "The room is closed.")
@@ -322,12 +381,15 @@ final class ChatRoomService {
                             try await room.enter(as: nickname)
                             try run.checkWanted()
                         }
+                        await room.setIdle(isIdle)
                         let (now, nodes) = (await room.snapshot, await room.lobby.nodes)
                         try run.checkWanted()
                         if let now {
                             window.chat = room
                             window.phase = .joined
+                            window.computerName = nodes.first(where: \.isSelf)?.name
                             window.show(now.lines, people: ChatPersonRow.tree(nodes, known: knownCorrespondents))
+                            alertMentions(in: window)
                         }
                     } else {
                         try run.checkWanted()
@@ -361,6 +423,8 @@ final class ChatRoomService {
         // A conversation that someone else began did not ask for it yet.
         if window.correspondent != nil, !Self.isUsable(nickname: window.nickname) { return join(window) }
         window.draft = ""
+        // The message itself ends it for the others.
+        (window.notedDraft, window.toldTyping) = ("", nil)
         // A new field: the old one may hold the text and write it back, if Return also made it active.
         window.fieldVersion += 1
         window.notice = ""
@@ -380,6 +444,7 @@ final class ChatRoomService {
                 // Give the text back, unless the next message is being written.
                 if window.draft.isEmpty {
                     window.draft = text
+                    window.notedDraft = text
                     window.fieldVersion += 1
                     window.focusesField = true
                 }
@@ -433,6 +498,8 @@ final class ChatRoomService {
         say("Ada, did the new ImageWriter ribbon arrive?", alan, minutesAgo: 6)
         say("Yes, and it prints again! 🎉 I put the page in the shared folder.", ada, minutesAgo: 4)
         say("Nice 👍🏽 I will copy it to the Quadra. 💾", alan, minutesAgo: 3)
+        say("@Ada can you print one for me too?", grace, minutesAgo: 2)
+        room.setIdle(true, in: alan)
         roomName = "Lounge"
         nickname = "Ada"
         errorMessage = ""
@@ -441,7 +508,7 @@ final class ChatRoomService {
         show(ChatServerSnapshot(
             configuration: configuration, room: room, nickname: nickname,
             networks: [AppleTalkServedNetwork(interface: interface, address: AppleTalkAddress(network: 65280, node: 12, socket: 130))],
-            startedAt: now, messageCount: messages
+            startedAt: now, messageCount: messages, typing: ["Grace"]
         ))
     }
 
@@ -458,15 +525,15 @@ final class ChatRoomService {
 
     /// Opens the window of the Lobby with people at three computers in it.
     func openDemoLobby() {
-        func node(_ id: UInt8, _ name: String, _ people: [LobbyPerson]) -> LobbyNode {
-            LobbyNode(id: Data([id]), name: name, isSelf: id == 0, people: people)
+        func node(_ id: UInt8, _ name: String, _ people: [LobbyPerson], idle: Set<LobbyPerson> = []) -> LobbyNode {
+            LobbyNode(id: Data([id]), name: name, isSelf: id == 0, people: people, idle: idle)
         }
         let nodes = [
             node(0, "Workshop", [LobbyPerson(name: "Ada"), LobbyPerson(name: "Grace", computer: "Macintosh SE/30")]),
             node(1, "Basement", [
                 LobbyPerson(name: "Alan"), LobbyPerson(name: "Joan", computer: "Quadra 650"),
                 LobbyPerson(name: "Edsger", computer: "PowerBook 180"),
-            ]),
+            ], idle: [LobbyPerson(name: "Joan", computer: "Quadra 650")]),
             node(2, "Studio", [LobbyPerson(name: "Radia")]),
         ]
         let now = Date()
@@ -513,6 +580,7 @@ final class ChatRoomService {
             line(4, "Ada", "Sure. Ask me to link, then you find it in your Chooser."),
             line(5, "Radia", "looks for the button", isAction: true),
         ], people: [])
+        window.typing = ["Radia"]
         windows = [window]
         focus(window)
     }
@@ -540,8 +608,9 @@ final class ChatRoomService {
         return !(window?.isLobby == true && AppleTalkNameCodec.equalsCaseInsensitive(name, LobbyRoom.name))
     }
 
-    private static func online(_ people: [(name: String, presence: ChatPresence)]) -> [ChatPersonRow] {
-        ChatPersonRow.list(people.filter { $0.presence == .online }.map { EmojiPictures.readable($0.name) })
+    /// The people of a room with GlobalTalk Chat's protocol, which can't say who is idle.
+    private static func online(_ people: [(name: String, presence: ChatPresence)], user: String) -> [ChatPersonRow] {
+        ChatPersonRow.list(people.filter { $0.presence == .online }.map { ($0.name, false) }, user: user)
     }
 
     static func message(_ error: any Error) -> String {
@@ -598,7 +667,9 @@ final class ChatWindow: Identifiable {
     fileprivate var chat: (any ChatVisit)?
 
     @State var isOpen: Bool = true
-    @State var phase: Phase = .joining
+    @State var phase: Phase = .joining {
+        didSet { if phase != .joined { (joinedAt, typing) = (nil, []) } }
+    }
     @State var status: String = ""
     @State var notice: String = ""
     /// The name of this visit. The one in Settings can change meanwhile.
@@ -606,6 +677,16 @@ final class ChatWindow: Identifiable {
     @State var nicknameDraft: String = ""
     let emojiInput = EmojiInput()
     @State var draft: String = ""
+    /// The draft as ``ChatRoomService/noteTyping(in:)`` last saw it, and when it told the others.
+    var notedDraft = ""
+    var toldTyping: ContinuousClock.Instant?
+    /// Who is writing something now.
+    @State var typing: [String] = []
+    /// The name of this computer in the Lobby.
+    var computerName: String?
+    /// The last line that was looked at for the user's name.
+    private var checkedLine: UInt32 = 0
+    private var joinedAt: ContinuousClock.Instant?
     /// Goes up when the program changes the draft. A field with the cursor in it would ignore that, so it
     /// is replaced by a new one.
     var fieldVersion = 0
@@ -674,10 +755,42 @@ final class ChatWindow: Identifiable {
         if self.people != people { self.people = people }
         guard lines != self.lines else { return }
         self.lines = lines
-        transcript = ChatTranscript(lines, note: note)
-        shownNote = note
+        makeTranscript()
         scrollsToEnd = true
     }
+
+    private func makeTranscript() {
+        shownNote = lastLine
+        transcript = ChatTranscript(lines, note: lastLine, nickname: nickname, computer: computerName)
+    }
+
+    /// The new lines that call the user by name. Without what was said before they came.
+    func takeMentions() -> [ChatLine] {
+        let now = ContinuousClock.now, joined = joinedAt ?? now
+        joinedAt = joined
+        let new = lines.filter { $0.id > checkedLine }
+        // The numbers start again when the room does.
+        checkedLine = lines.last?.id ?? 0
+        guard now - joined >= .seconds(3) else { return [] }
+        return new.filter { line in
+            // Peers can send old lines of the Lobby at any time.
+            line.nickname != nickname && !line.text.isEmpty && !(isLobby && Date().timeIntervalSince(line.date) > 600)
+                && !ChatMention.ranges(of: nickname, at: computerName, in: line.text).isEmpty
+        }
+    }
+
+    /// Who is writing, as the last line of the conversation.
+    private var typingLine: String {
+        let names = typing.map(EmojiPictures.readable)
+        return switch names.count {
+        case 0: ""
+        case 1: "\(names[0]) is typing..."
+        case 2: "\(names[0]) and \(names[1]) are typing..."
+        default: "Several people are typing..."
+        }
+    }
+
+    private var lastLine: String { note.isEmpty ? typingLine : note }
 
     /// What the last line of the conversation says about this window, such as why a message was not sent.
     var note: String {
@@ -691,12 +804,12 @@ final class ChatWindow: Identifiable {
         }
     }
 
-    /// Shows a note that changed since the last frame.
-    func updateTranscript() {
-        guard note != shownNote else { return }
-        shownNote = note
-        transcript = ChatTranscript(lines, note: note)
-        scrollsToEnd = true
+    /// Shows a note that changed since the last frame. Who is typing does not move the text for someone who reads
+    /// further up.
+    func updateTranscript(isAtEnd: Bool) {
+        guard lastLine != shownNote else { return }
+        makeTranscript()
+        if isAtEnd || !note.isEmpty { scrollsToEnd = true }
     }
 
     func add(_ line: ChatLine, people: [ChatPersonRow]) {

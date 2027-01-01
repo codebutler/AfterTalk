@@ -187,6 +187,26 @@ struct P2PLobbyTests {
         for node in nodes { await node.stop() }
     }
 
+    @Test("A linked peer sees who is writing to it, and nobody else does")
+    func typing() async throws {
+        let (nodes, ids) = try await strangers()
+        let (anna, ben) = (ids[0].lobbyKeys.author, ids[1].lobbyKeys.author)
+        #expect(await eventually { nodes[1].trustStore.trustedPeers.contains { $0.lobbyID == anna } })
+        #expect(await eventually { nodes[0].trustStore.trustedPeers.contains { $0.lobbyID == ben } })
+        await nodes[0].sendLobbyTyping(true, toNode: ben)
+        #expect(await eventually { await nodes[1].lobbyMail.typing == [anna] })
+        try await nodes[0].sendLobbyMessage("Done", toNodeNamed: "Ben", as: "Anna")
+        #expect(await eventually { await nodes[1].lobbyMail.typing.isEmpty })
+        await nodes[0].sendLobbyTyping(true, toNode: ids[2].lobbyKeys.author)
+        await nodes[0].sendLobbyTyping(true, toNode: ben)
+        #expect(await eventually { await nodes[1].lobbyMail.typing == [anna] })
+        await nodes[1].lobbyMail.setBlocked(true, anna, name: "Anna")
+        await nodes[1].lobbyMail.setTyping(true, from: anna)
+        #expect(await nodes[1].lobbyMail.typing.isEmpty)
+        #expect(await nodes[2].lobbyMail.typing.isEmpty)
+        for node in nodes { await node.stop() }
+    }
+
     @Test("Who blocks a computer hears nothing from it, and the others still do")
     func blocking() async throws {
         let (nodes, _) = try await strangers()
