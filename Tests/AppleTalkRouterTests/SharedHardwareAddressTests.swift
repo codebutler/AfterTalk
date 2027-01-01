@@ -49,7 +49,7 @@ struct RouterNeighborTests {
         try await router.start()
 
         let server = Self.program(on: studio), near = studio.node(7), far = workshop.node(8)
-        let address = try await server.start(networkRange: 100...105)
+        _ = try await server.start(networkRange: 100...105)
         #expect(try await server.discoverRouterAndZones(probeTimeout: .seconds(10)).myZone == "Studio")
         let socket = try await server.openSocket()
         try socket.registerNBPName(object: "SameHost", type: "Test", zone: "*")
