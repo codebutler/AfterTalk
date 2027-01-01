@@ -177,7 +177,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     private var ownPresenceTime: Int64 = 0
     private var nextPresence: UInt32 = 1
     private var clockCorrection: Int64 = 0
-    /// Whether it comes from more than one peer.
+    /// Whether more than one peer agreed to it, since this computer's clock was last set.
     private var isCorrectionConfirmed = false
     private var comparedAt: Int64 = 0
     private var allowancesAt: Int64 = 0
@@ -195,7 +195,6 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         allowancesAt = comparedAt
         guard let saved else { return }
         clockCorrection = min(max(saved.clockCorrection, -Self.year), Self.year)
-        isCorrectionConfirmed = clockCorrection != 0
         for key in saved.keys { if let author = keys.author(of: key) { publicKeys[author] = key } }
         if saved.dropped.time <= time(now) + Self.milliseconds(limits.clockTolerance) { dropped = saved.dropped }
         // A file is as little to be trusted as a peer, except that its order is ours.
@@ -220,7 +219,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         let authors = Set((records + waiting).map(\.stamp.run.author)).sorted { $0.lexicographicallyPrecedes($1) }
         return Saved(
             lines: records, waiting: waiting, keys: authors.compactMap { publicKeys[$0] },
-            dropped: dropped, clockCorrection: isCorrectionConfirmed ? clockCorrection : 0
+            dropped: dropped, clockCorrection: clockCorrection
         )
     }
     /// The links on which the peer has the Lobby turned on too.
@@ -237,24 +236,19 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
     /// that two nodes with different clocks don't both change theirs.
     private mutating func correctClock() {
         let peers = links.values.filter { $0.peer != nil }.map(\.clockDifference)
-        // Without peers the last correction stays if more than one peer agreed to it.
-        guard !peers.isEmpty else {
-            if !isCorrectionConfirmed { clockCorrection = 0 }
-            return
-        }
+        // Without peers the last correction stays. The lines that are here were judged by it.
+        guard !peers.isEmpty else { return }
         let clocks = (peers + [0]).sorted()
-        let middle = clocks[clocks.count / 2]
+        var middle = clocks[clocks.count / 2]
         if peers.count == 1 {
-            // It is still what several peers said.
-            if isCorrectionConfirmed, abs(peers[0] - clockCorrection) <= 60_000 { return }
-            // One peer alone may be wrong. Further ahead, the others would refuse what this node says.
+            // One alone may be wrong, so it doesn't change what several said. And it doesn't count if it is so
+            // far ahead that the others would refuse what this node says.
+            if isCorrectionConfirmed { return }
             let limit = Self.milliseconds(limits.waitingTime) - 2 * Self.milliseconds(limits.clockTolerance)
-            isCorrectionConfirmed = false
-            clockCorrection = (60_001...max(limit, 60_001)).contains(middle) ? middle : 0
-        } else {
-            isCorrectionConfirmed = true
-            clockCorrection = abs(middle) > 60_000 ? middle : 0
+            if middle > limit { middle = 0 }
         }
+        isCorrectionConfirmed = peers.count > 1
+        clockCorrection = abs(middle) > 60_000 ? middle : 0
     }
 
     // MARK: - Speaking
@@ -312,10 +306,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         return state
     }
 
-    public mutating func close(_ link: Link) {
-        links[link] = nil
-        correctClock()
-    }
+    public mutating func close(_ link: Link) { links[link] = nil }
 
     /// Takes in what a peer sent.
     public mutating func receive(_ message: LobbyMessage, from link: Link, now date: Date) -> News {
@@ -384,10 +375,10 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
                 if publicKeys[record.stamp.run.author] == nil {
                     isMissingKeys = true
                 } else {
-                    let replaces = lines.count >= limits.lines && !stamps.contains(record.stamp)
+                    let replaces = lines.count >= limits.lines && !has(record.stamp)
                     take(record, date, &news)
-                    // Otherwise one peer could replace the whole conversation at once.
-                    if replaces, stamps.contains(record.stamp) { state.allowance -= Double(limits.replacementCost - 1) }
+                    // Otherwise one peer could replace the whole conversation at once. What waits does it later.
+                    if replaces, has(record.stamp) { state.allowance -= Double(limits.replacementCost - 1) }
                 }
             }
             // This node has forgotten the keys since it got them. Start over to get them again.
@@ -427,6 +418,9 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
             }
         }
     }
+
+    /// Whether the line is here, shown or waiting.
+    private func has(_ stamp: LobbyStamp) -> Bool { stamps.contains(stamp) || waiting.contains { $0.stamp == stamp } }
 
     private func isAuthentic(_ record: LobbyRecord) -> Bool {
         guard let publicKeys = publicKeys[record.stamp.run.author] else { return false }
@@ -521,6 +515,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         let uncorrected = Self.milliseconds(date)
         // Someone set the clock, or the computer slept. Starting over compares the clocks again.
         if !(-1_000...120_000).contains(uncorrected - allowancesAt) {
+            isCorrectionConfirmed = false
             for (link, state) in links where state.peer != nil { links[link] = newState(allowance: state.allowance) }
         }
         var news = News()

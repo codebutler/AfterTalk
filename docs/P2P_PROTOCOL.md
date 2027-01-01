@@ -1062,7 +1062,7 @@ Integers are big-endian. Nodes pass on both as they are.
 - The lines with the **2,000** highest stamps, of the last **7 days**. Which ones are dropped depends on the stamps only, so nodes that have received the same lines keep the same ones. For the age, a node takes its own clock or the corrected one (below), whichever is behind, because a dropped line never comes back.
 - A line that it still has, or that is older than the last one dropped, is refused. This stops loops and repetitions without a hop count.
 - A line more than **10 minutes** ahead of the node's clock waits until its time has come, and is neither shown nor passed on before. An answer to it has a later time and so waits as well. A line more than a day ahead is refused.
-- A node compares its clock with those of its peers (`hello`) and uses the middle of all, its own included, if that is more than a minute away. Of two it takes the one ahead, but only up to about a day, and only while that peer is linked: one peer alone may be wrong. What several peers agreed on stays without them. If its clock was set, it starts the exchange again with a new `hello`.
+- A node compares its clock with those of its peers (`hello`) and uses the middle of all, its own included, if that is more than a minute away. Of two it takes the one ahead, but not if that is more than about a day, because one peer alone may be wrong. Nor does one alone change what several agreed on. Without peers, the last correction stays. If its clock was set, it starts the exchange again with a new `hello`.
 
 ### 11.4 Messages
 

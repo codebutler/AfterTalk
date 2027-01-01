@@ -194,27 +194,36 @@ struct LobbyMeshTests {
         #expect(nodes.texts(1).last == "9 19")
     }
 
-    @Test("One peer alone corrects the clock by less than a day, and only while it is there")
+    @Test("One peer alone corrects the clock by less than a day, and not what several agreed on")
     func onePeersClock() throws {
-        func correction(_ hours: Double, peers: Int, thenAlone: Bool = false) -> Duration? {
-            let now = Date(timeIntervalSince1970: 1_800_000_000)
-            var mesh = Mesh(keys: SimulatedKeys(1), run: 1, now: now)
-            for peer in 0..<peers {
-                mesh.open(peer, now: now)
-                let time = Mesh.milliseconds(now + hours * 3_600)
-                _ = mesh.receive(.hello(version: 1, session: 9, answering: nil, time: time), from: peer, now: now)
-            }
-            if thenAlone {
-                for peer in 0..<peers { mesh.close(peer) }
-                mesh = Mesh(keys: SimulatedKeys(1), run: 2, saved: mesh.saved, now: now)
-            }
-            return mesh.clockProblem
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func hello(_ mesh: inout Mesh, _ peer: Int, hours: Double) {
+            mesh.open(peer, now: now)
+            let time = Mesh.milliseconds(now + hours * 3_600)
+            _ = mesh.receive(.hello(version: 1, session: 9, answering: nil, time: time), from: peer, now: now)
         }
-        #expect(correction(3, peers: 1) == .seconds(3 * 3_600))
-        #expect(correction(30, peers: 1) == nil)
-        #expect(correction(3, peers: 1, thenAlone: true) == nil)
-        #expect(correction(30, peers: 2) == .seconds(30 * 3_600))
-        #expect(correction(30, peers: 2, thenAlone: true) == .seconds(30 * 3_600))
+        var mesh = Mesh(keys: SimulatedKeys(1), run: 1, now: now)
+        hello(&mesh, 1, hours: 30)
+        #expect(mesh.clockProblem == nil)
+        mesh.close(1)
+        hello(&mesh, 2, hours: 3)
+        #expect(mesh.clockProblem == .seconds(3 * 3_600))
+        mesh.close(2)
+        #expect(mesh.clockProblem == .seconds(3 * 3_600))
+
+        // Two that agree may say more than a day, or that this clock is ahead. One of them alone changes nothing.
+        mesh = Mesh(keys: SimulatedKeys(1), run: 2, now: now)
+        hello(&mesh, 1, hours: -30)
+        hello(&mesh, 2, hours: -30.1)
+        #expect(mesh.clockProblem == .seconds(-30 * 3_600))
+        mesh.close(1)
+        _ = mesh.receive(.received(0), from: 2, now: now)
+        hello(&mesh, 2, hours: 3)
+        #expect(mesh.clockProblem == .seconds(-30 * 3_600))
+        // After this clock was set, it counts again.
+        _ = mesh.tick(now: now - 3_600)
+        hello(&mesh, 2, hours: 3)
+        #expect(mesh.clockProblem == .seconds(3 * 3_600))
     }
 
     @Test("A line from a clock that is ahead waits, and an answer to it too")
