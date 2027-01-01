@@ -62,7 +62,9 @@ public struct AirPrintBridgedPrinterConfig: Codable, Equatable, Hashable, Sendab
         let cleanZone = Self.trimWhitespace(zone)
         self.zone = cleanZone.isEmpty ? "*" : cleanZone
         self.address = Self.trimWhitespace(address)
-        self.colorSupported = colorSupported ?? Self.defaultColorSupport(for: printerType)
+        // Of the StyleWriters that a Mac shares, this model prints in black only.
+        let isBlackOnly = self.appleTalkTarget.lowercased().hasSuffix(":stylewriterii")
+        self.colorSupported = colorSupported ?? (!isBlackOnly && Self.defaultColorSupport(for: printerType))
         self.enabled = enabled
         let requestedSlug = id.map { Self.makeSlug($0) } ?? ""
         self.id = requestedSlug.isEmpty ? Self.makeSlug(effectiveName) : requestedSlug

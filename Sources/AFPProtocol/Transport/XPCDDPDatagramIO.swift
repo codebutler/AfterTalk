@@ -180,7 +180,8 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
             destinationNode: localAddress?.node ?? 0,
             destinationSocket: localAddress?.socket ?? 0,
             protocolType: datagram.protocolType,
-            payload: datagram.payload
+            payload: datagram.payload,
+            linkSource: datagram.linkSource
         )
     }
 
@@ -205,7 +206,8 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
             destinationNode: 0,
             destinationSocket: 0,
             protocolType: packet.ddpType,
-            payload: packet.data
+            payload: packet.data,
+            linkSource: packet.linkSource.map { Array($0) }
         )
     }
 }

@@ -3,6 +3,7 @@
 
 #if !os(WASI)
 
+import AFPSession
 import AfterTalkClient
 import Foundation
 
@@ -15,7 +16,11 @@ final class BackupService: ManagedService {
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let config = start.config
-        let manager = AFPBackupManager(configURL: Self.settingsFile(config))
+        let sessionOpener = try Self.makeSessionOpener(
+            useXPC: start.options.useXPC,
+            receiveInterface: start.defaultReceiveInterface
+        )
+        let manager = AFPBackupManager(configURL: Self.settingsFile(config), sessionOpener: sessionOpener)
         // Read all jobs before saving the first, so a mistake in one leaves the saved jobs alone.
         let jobs = try (config["jobs"]?.arrayValue ?? []).compactMap(\.objectValue).map {
             try DaemonServiceConfigParser.parseBackupJob($0, secrets: start.secrets)
@@ -31,6 +36,19 @@ final class BackupService: ManagedService {
         }
         id = start.id
         self.manager = manager
+    }
+
+    /// Creates a backup session opener routed through the daemon's configured runtime mode
+    /// (standalone direct network vs macOS XPC `AfterTalkHelper`).
+    static func makeSessionOpener(
+        useXPC: Bool,
+        receiveInterface: String? = nil
+    ) throws -> AFPBackupSessionOpener {
+        let factory = try makeServiceFactory(
+            mode: useXPC ? .xpc : .standalone,
+            receiveInterface: receiveInterface
+        )
+        return AFPBackupManager.sessionOpener(factory: factory)
     }
 
     /// Where the jobs are saved, or nil to keep them in memory.

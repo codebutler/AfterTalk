@@ -35,6 +35,9 @@ public enum AppleTalkAddressAcquirer {
     ///   - maxCandidateAttempts: Maximum distinct `(network, node)` candidates attempted on conflict.
     ///   - networkRange: Candidate network range (default: ``startupNetworkRange`` = `0xFF00...0xFFFE`,
     ///     matching `OTLib$ddp` `FUN_10007d44`).
+    ///   - isAddressAvailable: Optional local reservation predicate returning `false` for `(network, node)`
+    ///     pairs already claimed by another co-located node on the same interface (e.g., concurrent
+    ///     `AfterTalkHelper` XPC bindings).
     /// - Returns: Acquired ``AppleTalkAddress`` with `socket == 0`.
     /// - Throws: ``AppleTalkIOError/addressAcquisitionFailed`` if every candidate collides.
     public static func acquire(
@@ -43,7 +46,8 @@ public enum AppleTalkAddressAcquirer {
         probeCount: Int = defaultProbeCount,
         probeIntervalSeconds: Double = defaultProbeIntervalSeconds,
         maxCandidateAttempts: Int = 10,
-        networkRange: ClosedRange<UInt16> = startupNetworkRange
+        networkRange: ClosedRange<UInt16> = startupNetworkRange,
+        isAddressAvailable: (@Sendable (_ network: UInt16, _ node: UInt8) -> Bool)? = nil
     ) async throws -> AppleTalkAddress {
         guard let frameIO = io as? any AppleTalkFrameIO else {
             return AppleTalkAddress(network: 0, node: 1, socket: 0)
@@ -65,8 +69,12 @@ public enum AppleTalkAddressAcquirer {
 
         for _ in 0..<attempts {
             try Task.checkCancellation()
-            let network = UInt16.random(in: networkRange)
-            let node = randomNodeID()
+            guard let (network, node) = pickCandidateAddress(
+                in: networkRange,
+                isAddressAvailable: isAddressAvailable
+            ) else {
+                throw AppleTalkIOError.addressAcquisitionFailed
+            }
             let protocolAddress = [UInt8(0), UInt8(network >> 8), UInt8(network & 0xFF), node]
             let probe = AARPHelper.buildProbe(sourceMac: sourceMac, sourceProto: protocolAddress)
             let frame = EtherTalkFramer.buildAARPFrame(
@@ -95,6 +103,34 @@ public enum AppleTalkAddressAcquirer {
             }
         }
         throw AppleTalkIOError.addressAcquisitionFailed
+    }
+
+    /// Selects a candidate `(network, node)` inside `networkRange` that satisfies `isAddressAvailable`.
+    /// Samples randomly first, then falls back to scanning node IDs `1...253` on a chosen network so
+    /// small single-network routed cables find an unreserved node deterministically.
+    private static func pickCandidateAddress(
+        in networkRange: ClosedRange<UInt16>,
+        isAddressAvailable: (@Sendable (_ network: UInt16, _ node: UInt8) -> Bool)?
+    ) -> (UInt16, UInt8)? {
+        guard let isAddressAvailable else {
+            return (UInt16.random(in: networkRange), randomNodeID())
+        }
+        for _ in 0..<64 {
+            let network = UInt16.random(in: networkRange)
+            let node = randomNodeID()
+            if isAddressAvailable(network, node) {
+                return (network, node)
+            }
+        }
+        let network = UInt16.random(in: networkRange)
+        let startNode = Int(randomNodeID())
+        for offset in 0..<253 {
+            let candidate = UInt8(((startNode - 1 + offset) % 253) + 1)
+            if isAddressAvailable(network, candidate) {
+                return (network, candidate)
+            }
+        }
+        return nil
     }
 
     private static func waitForAARPConflict(
