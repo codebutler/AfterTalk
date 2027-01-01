@@ -24,6 +24,8 @@ from live_mac import Mac, Network, Server, log, print_screenshots  # noqa: E402
 from live_mcp_chat import MCP  # noqa: E402
 from live_tests import APPLE_MENU, ASSISTANT_HOST, MAC_OS_81, boot_to_desktop  # noqa: E402
 
+PASSWORD = "swordfish"
+
 
 def drive(mcp: MCP, room: Server, mac: Mac, program: Path, wire: Dict[str, Any]) -> None:
     ana = {**wire, "credentials": {"mode": "password", "password": "xyzzy"}, "target": ASSISTANT_HOST}
@@ -32,8 +34,7 @@ def drive(mcp: MCP, room: Server, mac: Mac, program: Path, wire: Dict[str, Any])
     mcp.call("ana_input", ana, action="type", text="Ada")
     mcp.call("ana_input", ana, action="key", key="return", capture_screenshot=True, settle_ms=4000)
     room.wait_for("Ada joined", 30)
-    mcp.call("ppc_list_ports", {**wire, "target": "Quadra 650"}, must=False)
-    # Exploring
+    # Only somebody at the Mac can turn on Program Linking.
     mac.click(600, 400)
     time.sleep(2)
     mac.choose_menu(APPLE_MENU, MAC_OS_81.control_panels_item, "control-panels")
@@ -42,7 +43,35 @@ def drive(mcp: MCP, room: Server, mac: Mac, program: Path, wire: Dict[str, Any])
     time.sleep(2)
     mac.key("alt+o")
     time.sleep(8)
+    mac.click(280, 197, 2)
+    mac.key("alt+a")
+    mac.type(PASSWORD)
+    mac.click(175, 379)
+    time.sleep(20)
     mac.screenshot("sharing")
+    linking = {**wire, "credentials": {"mode": "password", "username": "Owner", "password": PASSWORD}}
+    there = {**linking, "target": ASSISTANT_HOST}
+    mcp.call("ppc_list_ports", there, must=False)
+    mcp.call("ppc_get_dictionary", there, port_name=NAME, must=False)
+
+    def run(line: str) -> str:
+        script = f'tell application "{NAME}"\n{line}\nend tell'
+        return mcp.call("applescript_run", linking, script=script, default_target=ASSISTANT_HOST, must=False)
+
+    run("list rooms")
+    run("list people")
+    run('send message "Hello from a script"')
+    run(f'send message "Hello again" in room "{ROOM}"')
+    time.sleep(3)
+    run("read transcript")
+    run('leave room "No such room"')
+    run("leave room")
+    run(f'join room "{ROOM}" nickname "Ada L"')
+    run("list people")
+    run("quit")
+    mac.screenshot("scripted")
+    for line in ("Ada: Hello from a script", "Ada: Hello again", "Ada left", "Ada L joined", "Ada L left"):
+        room.wait_for(line, 15)
 
 
 def main() -> int:

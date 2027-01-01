@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 import traceback
+import wave
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -111,6 +112,19 @@ def show_menu(mac: Mac, x: int, y: int, name: str) -> None:
     time.sleep(1)
 
 
+def save_sound(raw: bytes, to: Path) -> int:
+    """Save 16-bit stereo sound at 44,100 Hz as a small WAV file. Returns how loud it gets, up to 32,767."""
+    frames = [frame[0] for frame in struct.iter_unpack(">hh", raw[:len(raw) // 4 * 4])][::4]
+    with wave.open(str(to), "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(1)
+        file.setframerate(11025)
+        file.writeframes(bytes((level >> 8) + 128 for level in frames))
+    loudest = max((abs(level) for level in frames), default=0)
+    log(f"{to.name}: {len(frames) / 11025:.1f} s of sound, loudest {loudest}")
+    return loudest
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--aft", type=Path, required=True)
@@ -138,6 +152,8 @@ def main() -> int:
             for index, name in enumerate(names):
                 kind = SnowMac if PEOPLE[name] == "system-6.0.8" else Mac
                 macs[name] = kind(PEOPLE[name], network, work, ROOT / "assets", shots, 70 + index)
+                if name == "Edsger":
+                    macs[name].sound = macs[name].dir / "sound.raw"
                 macs[name].prepare()
                 install(macs[name], program)
                 macs[name].boot()
@@ -181,18 +197,28 @@ def main() -> int:
                 time.sleep(3)
                 for name in away:
                     macs[name].screenshot("background-later")
-                    macs[name].click(150, 200)
+                    if name == "Edsger":
+                        macs[name].click(40, 468)  # Our module in the Control Strip
+                        time.sleep(3)
+                    else:
+                        macs[name].click(150, 200)
                     time.sleep(1)
                     say(macs[name], "I am back", room, f"{name}: I am back")
                     macs[name].screenshot("back")
                 # Messages read aloud, where the Mac can speak: the last item of the Chat menu.
-                for name in away:
-                    macs[name].choose_menu((128, 10), (150, 97), "speak")
+                # The 8.1 disk has no Speech Manager, and there the menu must not have it.
+                heard = macs["Edsger"].sound
+                macs["Edsger"].choose_menu((128, 10), (150, 82), "speak")
+                time.sleep(5)
+                before = heard.stat().st_size if heard.exists() else 0
                 for text in ("This is a test", "And one more [[volm 0]] test"):
                     say(macs["Grace"], text, room, f"Grace: {text}")
-                time.sleep(10)
-                for name in away:
-                    macs[name].screenshot("spoken")
+                time.sleep(12)
+                spoken = heard.read_bytes()[before:] if heard.exists() else b""
+                if save_sound(spoken, shots / "spoken.wav") < 500:
+                    log("PROBLEM Edsger: nothing was spoken")
+                    ok = False
+                macs["Edsger"].screenshot("spoken")
                 # A word of the conversation, dragged into the field to write in.
                 for name in away:
                     mac = macs[name]
@@ -247,7 +273,7 @@ def main() -> int:
             room.stop()
     print("--- The last lines of the room\n" + "\n".join(line[:300] for line in room.text().splitlines()[-40:]))
     if args.print_screenshots:
-        print_screenshots(sorted(shots.glob("*.png")))
+        print_screenshots(sorted(shots.glob("*.png")) + sorted(shots.glob("*.wav")))
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

@@ -317,6 +317,8 @@ class Mac:
         self._cache = cache_dir
         self._processes: List[subprocess.Popen] = []
         self._shot = 0
+        # Set before `prepare` to keep what the Mac plays, as raw samples.
+        self.sound: Optional[Path] = None
         self._env = {**os.environ, "DISPLAY": self.display, "SDL_VIDEODRIVER": "x11", "SDL_AUDIODRIVER": "dummy",
                      "XAUTHORITY": str(self.dir / "xauthority")}
 
@@ -324,6 +326,8 @@ class Mac:
 
     def prepare(self) -> None:
         """Copy the pristine disk and write the emulator's configuration."""
+        if self.sound is not None:
+            self._env.update(SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILE=str(self.sound))
         shutil.rmtree(self.dir, ignore_errors=True)
         self.dir.mkdir(parents=True)
         self.shots_dir.mkdir(parents=True, exist_ok=True)
@@ -357,7 +361,7 @@ class Mac:
             f"etherconfig {hook}",
             "frameskip 1",
             "nocdrom true",
-            "nosound true",
+            f"nosound {'true' if self.sound is None else 'false'}",
             "nogui true",
             "keyboardtype 5",
             "swap_opt_cmd true",

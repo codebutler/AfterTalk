@@ -120,7 +120,11 @@ void OpenLink(const unsigned char *text, short length) {
         CloseInternetConfig(config);
     }
     if (error != noErr) {
-        Tell("\pThe web page could not be opened.", "\p Choose a web browser in the Internet control panel or in "
-             "Internet Config, and try again.");
+        Str255 more;
+        NumToString(error, link);
+        CopyString(more, "\p Choose a web browser in the Internet control panel or in Internet Config. (Error ", 255);
+        AppendString(more, link, 255);
+        AppendString(more, "\p)", 255);
+        Tell("\pThe web page could not be opened.", more);
     }
 }

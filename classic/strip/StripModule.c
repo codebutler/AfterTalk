@@ -32,6 +32,7 @@ typedef struct {
     Handle icon;
     StripShare *share;
     short shown;  // The number that is drawn
+    Boolean isWide;
 } Module;
 
 // _SBGetDetachIconSuite: the module's file is closed after the start, so the icons must not depend on it.
@@ -145,7 +146,7 @@ static long Width(const Module *module) {
     Str15 text;
     if (module->shown == 0) return kIconSize;
     NumberText(module, text);
-    return kIconSize + kGap + StringWidth(text);
+    return kIconSize + kGap + StringWidth(text) + module->isWide;
 }
 
 static void Draw(const Module *module, const Rect *all) {
@@ -200,7 +201,9 @@ pascal long ChatStrip(long message, Module **handle, const Rect *all, GrafPtr po
     case kTickle:
         if (module->shown != module->share->unread) {
             module->shown = module->share->unread;
-            answer = kResize;  // Asks for the width and draws again
+            // The Control Strip only draws again if the width is another one: 2 is as wide as 3.
+            module->isWide = !module->isWide;
+            answer = kResize;
         }
         break;
     case kDraw: Draw(module, all); break;
