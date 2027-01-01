@@ -74,6 +74,7 @@ struct EmojiButton: Screen {
         ) {
             EmojiPalette(input: input) { emoji in
                 input.insert(emoji)
+                input.search = ""
                 CloseCurrentPopup.now()
                 onPick()
             }
@@ -106,6 +107,7 @@ private struct EmojiPalette: Screen {
             }
         )
         SetNextItemWidth(Self.gridSize.x)
+        if UI.isWindowAppearing { SetKeyboardFocusHere() }
         InputTextWithHint("##emoji_search", hint: "Search", text: input.$search)
             .onSubmit { if isSearch, let first = shown.first { pick(first.scalar) } }
         let pointed = Box<EmojiNames.Emoji>()
