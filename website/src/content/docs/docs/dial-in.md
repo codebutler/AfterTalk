@@ -3,7 +3,7 @@ title: Dial-In & MacIP
 description: Connect a vintage Mac by serial cable or modem, or give a Mac that has only AppleTalk access to the internet.
 ---
 
-AfterTalk gives Macs without Ethernet — or Macs on AppleTalk-only networks — full network and internet connectivity in two ways: **Dial-In** (ARAP 1.0/2.0 and PPP over serial, modem, or TCP) and **MacIP** (IPv4 over AppleTalk with zero-root userspace NAT).
+AfterTalk can bring old Macs onto your network and the internet in two ways. With **Dial-In**, a Mac calls AfterTalk through its modem or serial port. With **MacIP**, a Mac that is already on your AppleTalk network gets an internet connection through it.
 
 ## Dial-In (ARAP & PPP)
 
@@ -52,18 +52,41 @@ See [`aft talk dialin`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--di
 
 ## MacIP
 
-**MacIP** carries IPv4 over AppleTalk (DDP type `22`), giving LocalTalk-only Macs (such as a Mac Plus, SE, or PowerBook connected via TashTalk) or AppleTalk-only Ethernet Macs an IP address and internet access without root privileges or kernel `tun`/`tap` devices.
+Some Macs have AppleTalk but no internet connection of their own, such as a Mac Plus, SE or PowerBook on a LocalTalk cable. **MacIP** gives them an IP address and access to the internet through AfterTalk. By default, they share this computer’s connection.
 
 ### Start the gateway
 
 1. Open **Settings → MacIP**.
-2. Keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
-3. Click **Start**. The gateway runs on every network that AfterTalk uses: Ethernet, LocalTalk over UDP, and TashTalk. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac. Only AfterTalk’s own services are reachable there (their standard ports, and the ports set in Settings when the gateway starts), not other services on your computer. Under `aft daemon`, the ports of its own file sharing, printing, and Retro Proxy services count, and `"additional_host_ports": [8080]` in the `macip` or `arap` (dial-in) service adds others.
+2. Leave **Subnet** at `192.168.199.0/24`, or enter another private range that your network doesn’t use. Enter a **DNS** server, such as `1.1.1.1`.
+3. Click **Start**. Macs on all your AppleTalk networks can now use it.
+
+Macs reach AfterTalk itself at `192.168.199.1`. Use that address for [Retro Proxy](/AfterTalk/docs/retro-proxy/) or for file sharing over TCP/IP. Other programs on your computer can’t be reached there. To open more ports with `aft daemon`, add for example `"additional_host_ports": [8080]` to its `macip` or `arap` (dial-in) service.
 
 ![MacIP settings in AfterTalk with the gateway running](/AfterTalk/gui/light/06-macip.png)
 ![MacIP settings in AfterTalk with the gateway running](/AfterTalk/gui/dark/06-macip.png)
 
 *MacIP settings in AfterTalk*
+
+### Connect directly to your network
+
+Macs that share this computer’s connection are hidden behind it, so other computers can’t reach them. If you want to open a Mac’s Personal Web Sharing page from another computer, for example, choose **Connect directly to the network**. Each Mac then gets an address in your own network.
+
+![MacIP settings with a direct connection to the network](/AfterTalk/gui/light/06b-macip-direct.png)
+![MacIP settings with a direct connection to the network](/AfterTalk/gui/dark/06b-macip-direct.png)
+
+*MacIP settings for a direct connection*
+
+Your router normally gives out the addresses. To choose them yourself, enter a range that nothing else uses, such as `192.168.1.200-192.168.1.220`. On a Mac, this needs the AfterTalk helper. On Linux, run AfterTalk as root.
+
+Some things to know:
+
+- Most Wi-Fi networks should work, but guest networks and those that keep their devices apart may not. Use a cable there, or share this computer’s connection.
+- The computer that runs AfterTalk can’t open connections to the Macs. Other computers in your network can.
+- Computers on the internet can’t open connections to the Macs. See [Protection for old Macs](/AfterTalk/docs/routing/#protection-for-old-macs).
+
+```bash
+sudo aft macip start --direct
+```
 
 ### Set up the Mac
 

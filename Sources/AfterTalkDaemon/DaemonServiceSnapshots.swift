@@ -381,6 +381,9 @@ public enum DaemonServiceSnapshots {
         dict["is_running"] = .bool(snap.isRunning)
         dict["gateway_name"] = .string(snap.gatewayName)
         dict["networks"] = encodeNetworks(snap.networks)
+        dict["mode"] = .string(snap.directInterface == nil ? "shared" : "direct")
+        if let interface = snap.directInterface { dict["lan_interface"] = .string(interface) }
+        if let problem = snap.problem { dict["problem"] = .string(problem) }
         dict["subnet"] = .string(snap.subnet.description)
         dict["gateway_ip"] = .string(snap.gatewayIP.description)
         dict["dns_server"] = .string(snap.dnsServer.description)

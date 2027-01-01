@@ -10,6 +10,7 @@ import AFPSession
 import AppleTalkCore
 import Logging
 import MacIPGateway
+import Shared
 
 // MARK: - MacIPGatewayService Native Backend
 
@@ -20,20 +21,22 @@ extension MacIPGatewayService {
 
         let config: MacIPGatewayConfiguration
         do {
+            let range = connectsDirectly ? try MacIPDirectSettings.bounds(ofRange: directRange) : nil
             config = try MacIPGatewayConfiguration.build(
                 gatewayName: computerName(),
                 zone: zone,
-                subnetCIDR: subnetCIDR,
+                subnetCIDR: connectsDirectly ? nil : subnetCIDR,
                 gatewayIP: gatewayIPOverride.isEmpty ? nil : gatewayIPOverride,
-                poolStart: poolStart.isEmpty ? nil : poolStart,
-                poolEnd: poolEnd.isEmpty ? nil : poolEnd,
-                dnsServer: dnsServer,
+                poolStart: connectsDirectly ? range?.start : poolStart.isEmpty ? nil : poolStart,
+                poolEnd: connectsDirectly ? range?.end : poolEnd.isEmpty ? nil : poolEnd,
+                dnsServer: connectsDirectly ? nil : dnsServer,
                 secondaryDNSServer: secondaryDNSServer.isEmpty ? nil : secondaryDNSServer,
                 socket: socket,
                 mtu: mtu,
                 leaseDuration: leaseDuration,
                 enableICMPProxy: enableICMPProxy,
-                serviceTCPPorts: hostPortsProvider?() ?? []
+                serviceTCPPorts: hostPortsProvider?() ?? [],
+                direct: connectsDirectly
             )
         } catch {
             errorMessage = error.localizedDescription
@@ -44,12 +47,15 @@ extension MacIPGatewayService {
         autoStart = true
         persistConfig()
 
-        run(gatewayIP: config.gatewayIP, startingStatus: "Starting \"\(config.gatewayName)\"...") { [self] run in
-            let gateway = MacIPGateways(on: networks, configuration: config)
+        run(gatewayIP: config.direct == nil ? config.gatewayIP : nil, startingStatus: "Starting \"\(config.gatewayName)\"...") { [self] run in
+            let gateway = MacIPGateways(on: networks, configuration: config, openPort: { interface in
+                let useXPC = await MainActor.run { self.usesHelper?(interface) ?? false }
+                return try await LANPorts.open(interface, mode: RuntimeMode(useXPC: useXPC))
+            })
             run.onStop { await gateway.stop() }
             try await gateway.start()
             try run.checkWanted()
-            showStarted(gatewayIP: config.gatewayIP) { await gateway.snapshot() }
+            showStarted(gatewayIP: await gateway.snapshot().gatewayIP) { await gateway.snapshot() }
             await run.poll { await gateway.snapshot() } show: { applySnapshot($0) }
         }
     }

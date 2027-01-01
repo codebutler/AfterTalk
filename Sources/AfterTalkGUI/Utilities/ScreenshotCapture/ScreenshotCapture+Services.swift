@@ -716,6 +716,9 @@ extension ScreenshotCapture {
 
         let savedSubnet = appState.macIPGatewayService.subnetCIDR
         let savedDNS = appState.macIPGatewayService.dnsServer
+        let savedDirect = appState.macIPGatewayService.connectsDirectly
+        let savedRange = appState.macIPGatewayService.directRange
+        appState.macIPGatewayService.connectsDirectly = false
         let savedProxyPort = appState.retroProxyService.httpPort
         appState.retroProxyService.httpPort = "\(RetroProxyDefaults.httpPort)"
 
@@ -732,6 +735,13 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("macip-settings-off.png", in: outputDir, focusedOnly: true)
 
+        appState.macIPGatewayService.connectsDirectly = true
+        appState.macIPGatewayService.directRange = ""
+        await waitFrames(300)
+        await snap("macip-settings-direct.png", in: outputDir, focusedOnly: true)
+
+        appState.macIPGatewayService.connectsDirectly = savedDirect
+        appState.macIPGatewayService.directRange = savedRange
         appState.macIPGatewayService.subnetCIDR = savedSubnet
         appState.macIPGatewayService.dnsServer = savedDNS
         appState.retroProxyService.httpPort = savedProxyPort

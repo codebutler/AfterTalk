@@ -4,6 +4,7 @@
 import Testing
 import Foundation
 import AppleTalkCore
+import Utilities
 @testable import NetBootServer
 
 /// Minimal in-memory `AppleTalkDatagramIO` that hands over the given datagrams.

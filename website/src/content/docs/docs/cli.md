@@ -360,12 +360,14 @@ aft proxy serve --port 1984 --transform retro \
 
 ## `aft macip` — MacIP Gateway
 
-Give LocalTalk or AppleTalk-only Macs IPv4 internet access using zero-root userspace NAT.
+Give LocalTalk or AppleTalk-only Macs IPv4 internet access using zero-root userspace NAT, or connect them directly to your network.
 
 - **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <computer name>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable, 1-65535; lets clients reach a service on a non-standard port of this computer).
+- **Directly on your network**: `--direct` gives Macs addresses from your network's DHCP server, or from `--pool-start` to `--pool-end`. It needs root, or `--mode xpc` on macOS, and can't be combined with `--subnet` or `--gateway-ip`. `--lan-interface <iface>` picks the Ethernet or Wi-Fi interface (default: the one this computer uses for the internet). See [Connect directly to your network](/AfterTalk/docs/dial-in/#connect-directly-to-your-network).
 
 ```bash
 aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
+sudo aft macip start --direct
 ```
 
 ---

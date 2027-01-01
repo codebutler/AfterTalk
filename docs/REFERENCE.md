@@ -61,7 +61,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **Serverless P2P Trusted Peers (`Sources/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and standard WebRTC DataChannels (`libdatachannel` native + browser `RTCPeerConnection` interoperability, with STUN/TURN support). Includes persistent hybrid post-quantum identities (ML-DSA-65 + Ed25519 signatures, ML-KEM-768 + X25519 key exchange, own AES-256-GCM encryption of all traffic; `aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic safe `.softSeed` local AppleTalk LAN bridging for bridged peers, automatic network-range collision remapping (`40000–64999`), always-on low-latency game DDP prioritization, per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
 - **Built-in AppleTalk Phase 1 ↔ Phase 2 Transition Router (`Sources/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk (Phase 2 802.3 LLC/SNAP + optional Phase 1 Ethernet II `0x809B` DDP / `0x80F3` AARP), zero-root **UDP Ethernet (QEMU)** (`udp-eth` raw L2 Ethernet over IPv4 UDP), LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, **ARAP Dial-In**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with LocalTalk ports for end nodes and for other routers, bidirectional Phase 1 ↔ Phase 2 route/NBP translation, and strict exterior-to-exterior isolation (no Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP transit)
 - **ARAP & PPP Dial-In / Serial Server (`Sources/ARAPServer`, `aft talk arap` / `aft talk dialin`)** - Unified AppleTalk Remote Access Protocol (ARAP 1.0/2.0 over Apple `OTLib$AR2` `SOH ESC STX` + CRC-16-IBM & DES mutual auth) and Point-to-Point Protocol (PPP RFC 1662 async HDLC framing with 16-bit CCITT FCS, RFC 1661 LCP, RFC 1334 PAP, RFC 1994 CHAP-MD5, RFC 1332/1877 IPCP IPv4/DNS assignment wired directly into `MacIPGateway`'s `UserspaceNATEngine`) with automatic protocol detection (`Auto`, `ARAP`, or `PPP`), regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP)
-- **MacIP Gateway (`Sources/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
+- **MacIP Gateway (`Sources/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk, or directly on your network with addresses from its DHCP server
 - **Retro HTTP Proxy & TLS Bridge (`Sources/RetroProxy`, `aft proxy`)** - HTTP/1.0–1.1 proxy with `passthrough`, `retro` (HTML/CSS rewriting and WebP/AVIF/PNG to JPEG/GIF image transcoding), and `wayback` modes for Internet Explorer 4/5 & Netscape, plus a plaintext-to-TLS/STARTTLS bridge (`irc`, `imaps`, `pop3s`, `smtps`, `smtp-starttls`, `nntps`)
 - **Chat Rooms (`Sources/AfterTalkChat`, `aft chat`)** - A chat room on this computer that Macs with System 6 to Mac OS 9 join over AppleTalk, with our own [AfterTalk Chat](../classic/README.md) (`ATP`, NBP `AfterTalk Room`) or with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat) (`ATP`, NBP `GlobalTalk Chat ATP 2`), and a client for such rooms
 - **Network Time Server (`Sources/TimeServer`, `aft time`)** - AppleTalk **TimeLord** (`ATP` socket `204`, NBP `TimeLord`) for System 6–8.1 / Apple IIgs and local RFC 4330 **SNTP/NTP** responder (`UDP 123`) for Mac OS 8.5–9
@@ -436,6 +436,7 @@ In AfterTalk, configure router ports in **Settings → Router** and monitor live
 | `broadcast_echo` | Echo requests to a whole network, lookups answered to one |
 | `ping_of_death` | IP fragments that end beyond 65,535 bytes (CVE-1999-0128) |
 | `syn_flood` | More than 100 new TCP connections to one Mac in a second |
+| `unsolicited_from_internet` | MacIP connected directly to the network: new TCP connections, UDP, and pings from an internet address that the Mac did not contact in the last 10 minutes |
 
 ### Apple Network Assistant (`aft ana`)
 
@@ -567,7 +568,22 @@ aft macip start --interface ltoudp --name "Studio"
 
 # Also let clients reach a Retro Proxy on a non-standard port (repeatable)
 aft macip start --interface ltoudp --host-port 8080
+
+# Connect Macs directly to your network, with addresses from its DHCP server...
+sudo aft macip start --direct
+# ...or from a range that nothing else uses
+sudo aft macip start --direct --pool-start 192.168.1.200 --pool-end 192.168.1.220
 ```
+
+**Directly on your network (`--direct`)**: each Mac gets an address of the local network instead of sharing this computer's. AfterTalk asks the network's DHCP server (RFC 2131) for one for each Mac, or takes one from `--pool-start` to `--pool-end` after checking that nothing answers for it (RFC 5227). It answers ARP requests for these addresses with this computer's own hardware address, so it also works over most Wi-Fi networks, and it changes no network settings. An address that a Mac was set to by hand works too, if it is free.
+
+- **Rights:** root on Linux. On macOS the AfterTalk helper (`--mode xpc`, and the desktop app by itself) or `sudo`.
+- **Interface:** the one this computer uses for the internet, or `--lan-interface <name>`. AfterTalk follows when this computer moves to another network.
+- **The gateway's address** is this computer's address, where Macs reach AfterTalk's own services, as below.
+- **Limits:** other computers can open connections to the Macs, but this computer itself can't. Macs receive no broadcasts or multicasts from the network. Guest networks, and access points that isolate their clients, may not let the packets through. A DHCP server that runs on this same computer can't be used: set a range.
+- **Firewall:** the checks of `PacketFirewall` apply, and the internet can't open connections to the Macs, even without address translation (`unsolicited_from_internet`).
+
+In `aft daemon` and MCP, the `macip` service takes `"mode": "direct"`, and optionally `pool_start`, `pool_end`, and `lan_interface`.
 
 In AfterTalk, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Leases…** button in the Settings header). MacIP clients can also point their browser's HTTP proxy directly at `<gatewayIP>:<proxyPort>` (for example, `192.168.199.1:1984`) — as well as host-local AFP (`:548`) and LPR (`:515`) — because the userspace NAT engine maps virtual `gatewayIP` traffic to host loopback (`127.0.0.1`). The gateway only passes traffic to the standard ports of AfterTalk's own services on the host (LPR `515`, AFP `548`, Retro Proxy `1984`, Program Linking `3031`, the TLS Bridge presets, and UDP `123` / `427`); other host ports, and loopback or link-local addresses, are refused.
 
