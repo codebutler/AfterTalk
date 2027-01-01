@@ -560,7 +560,7 @@ aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
 
 # Or on one network only
 aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1
-aft macip start --interface ltoudp --name "AfterTalk MacIP"
+aft macip start --interface ltoudp --name "Studio"
 
 # Also let clients reach a Retro Proxy on a non-standard port (repeatable)
 aft macip start --interface ltoudp --host-port 8080

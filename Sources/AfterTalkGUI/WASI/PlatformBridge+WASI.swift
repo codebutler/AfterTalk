@@ -160,10 +160,6 @@ extension PlatformBridge {
         "10.0.2.1"
     }
 
-    static func localSystemDisplayName() -> String {
-        ""
-    }
-
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
         _ = useXPC
         if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),

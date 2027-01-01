@@ -4,6 +4,7 @@
 // Pure, platform-aware defaults and helper formatting for AfterTalk's
 // first-time Setup Assistant (shared across GUI, CLI, and MCP tests).
 
+import AppleTalkCore
 public import Foundation
 
 /// Resolution result for the default local folder shared by AppleShare.
@@ -40,7 +41,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
     // File Sharing (AppleShare)
     public var enableFileSharing: Bool
-    public var fileSharingServerName: String
     public var sharedFolderPath: String
     public var sharedVolumeName: String
     public var sharedFolderExists: Bool
@@ -50,7 +50,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
     // Virtual Classic AppleTalk Printers
     public var enablePrinting: Bool
-    public var printerBaseName: String
     public var enableLaserWriter: Bool
     public var enableImageWriterII: Bool
     public var enableImageWriterLQ: Bool
@@ -99,7 +98,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         routerRangeStart: String = "100",
         routerRangeEnd: String = "105",
         enableFileSharing: Bool = true,
-        fileSharingServerName: String = "AfterTalk",
         sharedFolderPath: String = "",
         sharedVolumeName: String = "Public",
         sharedFolderExists: Bool = false,
@@ -107,7 +105,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         fileSharingReadOnly: Bool = false,
         fileSharingEnableTCP: Bool = true,
         enablePrinting: Bool = true,
-        printerBaseName: String = "AfterTalk",
         enableLaserWriter: Bool = true,
         enableImageWriterII: Bool = true,
         enableImageWriterLQ: Bool = true,
@@ -145,7 +142,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         self.routerRangeStart = routerRangeStart
         self.routerRangeEnd = routerRangeEnd
         self.enableFileSharing = enableFileSharing
-        self.fileSharingServerName = fileSharingServerName
         self.sharedFolderPath = sharedFolderPath
         self.sharedVolumeName = sharedVolumeName
         self.sharedFolderExists = sharedFolderExists
@@ -153,7 +149,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         self.fileSharingReadOnly = fileSharingReadOnly
         self.fileSharingEnableTCP = fileSharingEnableTCP
         self.enablePrinting = enablePrinting
-        self.printerBaseName = printerBaseName
         self.enableLaserWriter = enableLaserWriter
         self.enableImageWriterII = enableImageWriterII
         self.enableImageWriterLQ = enableImageWriterLQ
@@ -254,14 +249,6 @@ public enum SetupWizardDefaults {
             .path
     }
 
-    /// Clean, AppleShare-friendly default server name derived from the host computer name.
-    public static func defaultServerName(hostName: String?) -> String {
-        let trimmed = (hostName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "AfterTalk" }
-        // Classic AppleTalk NBP object names are capped at 32 bytes.
-        return String(trimmed.prefix(31))
-    }
-
     /// Build a fully pre-populated `SetupWizardDraft` with recommended first-time defaults.
     public static func makeRecommendedDraft(
         hostName: String?,
@@ -273,7 +260,6 @@ public enum SetupWizardDefaults {
             return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
         }
     ) -> SetupWizardDraft {
-        let serverName = defaultServerName(hostName: hostName)
         let shared = resolveDefaultSharedFolder(
             homeDirectory: homeDirectory,
             platform: platform,
@@ -291,7 +277,6 @@ public enum SetupWizardDefaults {
             routerRangeStart: "100",
             routerRangeEnd: "105",
             enableFileSharing: true,
-            fileSharingServerName: serverName,
             sharedFolderPath: shared.path,
             sharedVolumeName: shared.volumeName,
             sharedFolderExists: shared.existsOnDisk,
@@ -299,7 +284,6 @@ public enum SetupWizardDefaults {
             fileSharingReadOnly: false,
             fileSharingEnableTCP: true,
             enablePrinting: true,
-            printerBaseName: "AfterTalk",
             enableLaserWriter: true,
             enableImageWriterII: true,
             enableImageWriterLQ: true,
@@ -315,7 +299,7 @@ public enum SetupWizardDefaults {
             proxyTranscodeImages: true,
             enableTLSBridge: false,
             enableP2P: true,
-            p2pDisplayName: serverName,
+            p2pDisplayName: ComputerName.fitted(hostName ?? ""),
             p2pZoneName: "AfterTalk",
             p2pVisibilityIndex: 1, // Discoverable
             enableMCP: true,

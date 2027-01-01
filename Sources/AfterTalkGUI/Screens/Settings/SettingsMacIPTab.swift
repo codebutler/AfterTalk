@@ -61,7 +61,7 @@ extension SettingsScreen {
     @UIBuilder func renderMacIPBody(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Gateway Name:", "Subnet:"],
+            labels: ["Subnet:"],
             startX: 0,
             gap: 10
         )
@@ -69,15 +69,6 @@ extension SettingsScreen {
 
         PlatinumGroupBox("Gateway Configuration", width: width) { [self] in
             BeginDisabled(macip.isRunning || macip.isStarting) { [self] in
-                let nameBinding = Binding<String>(
-                    get: { macip.gatewayName },
-                    set: { macip.gatewayName = $0; macip.persistConfig() }
-                )
-                Text("Gateway Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(fieldWidth)
-                InputText("##macip_name", text: nameBinding)
-
                 let dnsLabelW = UI.calcTextSize("DNS:").x
                 let gap: Float = 12
                 let avail = max(140, fieldWidth - gap - dnsLabelW - 6)
