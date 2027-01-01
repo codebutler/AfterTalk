@@ -153,7 +153,7 @@ extension SettingsScreen {
         Text("DNS:").alignTextToFramePadding()
         SameLine(spacing: 6)
         SetNextItemWidth(dnsW)
-        InputText("##macip_dns", text: dnsBinding, hint: "Automatic")
+        InputTextWithHint("##macip_dns", hint: "Automatic", text: dnsBinding)
             .tooltip("Leave this empty to use this computer's DNS server, also when it changes.", allowWhenDisabled: true)
     }
 }
