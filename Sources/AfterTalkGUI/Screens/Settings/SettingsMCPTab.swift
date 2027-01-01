@@ -35,7 +35,7 @@ extension SettingsScreen {
         let control: SettingsServiceControl
 
         let pendingCount = mcp.pendingApprovals.count
-        let approvedCount = mcp.approvedClients.count
+        let approvedCount = mcp.admittedClientCount
 
         if mcp.isListening {
             title = "MCP Server is on."
@@ -191,8 +191,8 @@ extension SettingsScreen {
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), statusCol)
 
                         TableNextColumn()
-                        let once = row.isSingleConnection ? ", for this connection only" : ""
-                        Text(row.program.isEmpty ? row.transportDescription : "Started by \(row.program)\(once)")
+                        let startedBy = row.isSingleConnection ? "For this connection only, started by" : "Started by"
+                        Text(row.program.isEmpty ? row.transportDescription : "\(startedBy) \(row.program)")
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
@@ -242,8 +242,10 @@ extension SettingsScreen {
 
                         TableNextColumn()
                         let approvedOn = "Approved \(Self.mcpDateTimeFormatter.string(from: row.approvedAt))"
-                        let scope = row.isSingleConnection ? "for this connection only" : approvedOn.lowercased()
-                        Text(row.program.map { "Started by \($0), \(scope)" } ?? approvedOn)
+                        let details = row.isSingleConnection
+                            ? row.program.map { "For this connection only, started by \($0)" }
+                            : row.program.map { "Started by \($0), \(approvedOn.lowercased())" }
+                        Text(details ?? approvedOn)
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()

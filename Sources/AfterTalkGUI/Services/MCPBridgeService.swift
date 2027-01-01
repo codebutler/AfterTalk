@@ -50,6 +50,8 @@ final class MCPBridgeService {
 
     var selectedPending: PendingMCPApproval? { pendingApprovals.first { $0.id == selectedPendingID } }
     var selectedApproved: ApprovedMCPClient? { approvedClients.first { $0.id == selectedApprovedID } }
+    /// Approved clients that can connect, leaving out records that have to be approved again.
+    var admittedClientCount: Int { approvedClients.filter { !$0.needsApprovalAgain }.count }
     @State var socketPathCopied: Bool = false
     private(set) var startInvocationCount: Int = 0
 
@@ -289,7 +291,7 @@ extension MCPBridgeService {
             let pendingPart = pendingApprovals.isEmpty
                 ? ""
                 : ", \(PlatinumForm.plural(pendingApprovals.count, "pending approval"))"
-            subtitle = "\(statusMessage), \(PlatinumForm.plural(approvedClients.count, "approved client"))\(pendingPart)"
+            subtitle = "\(statusMessage), \(PlatinumForm.plural(admittedClientCount, "approved client"))\(pendingPart)"
         } else {
             subtitle = "Start the MCP server here or in Settings > MCP."
         }

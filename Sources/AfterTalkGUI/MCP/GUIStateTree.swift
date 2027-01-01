@@ -343,7 +343,7 @@ struct GUIStateTree {
             "read_only": .bool(app.mcpService.readOnly),
             "socket_path": .string(app.mcpService.socketPath),
             "pending_approvals": .int(app.mcpService.pendingApprovals.count),
-            "approved_clients": .int(app.mcpService.approvedClients.count),
+            "approved_clients": .int(app.mcpService.admittedClientCount),
         ])
     }
 }
