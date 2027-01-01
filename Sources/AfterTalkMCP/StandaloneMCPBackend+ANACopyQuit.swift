@@ -11,7 +11,7 @@ public import AfterTalkDaemon
 import AfterTalkClient
 import Foundation
 public import MCP
-public import AppleNetworkAssistant
+import AppleNetworkAssistant
 
 extension StandaloneMCPBackend {
 
