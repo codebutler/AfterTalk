@@ -23,23 +23,20 @@ struct AFPServerClock: Equatable, Sendable {
 
     private let difference: Difference
 
-    /// A clock that shows the right time in UTC, as file servers on Unix have it.
-    static let utc = AFPServerClock(difference: .fixed(0))
-
-    private init(difference: Difference) {
-        self.difference = difference
-    }
-
     /// - Parameters:
     ///   - serverTime: What the server's clock showed, read as if it were UTC.
     ///   - now: The time at that moment.
+    ///   - machineType: The kind of computer that the server says it is in `FPGetSrvrInfo`.
     ///   - timeZone: This computer's time zone.
-    init(serverTime: Date, now: Date, timeZone: TimeZone = .current) {
+    init(serverTime: Date, now: Date, machineType: String, timeZone: TimeZone = .current) {
         // Time zones differ by whole quarters of an hour. The rest is the time the answer took and a clock
         // that is a little off. It would give the same file another date in every session.
         let quarter: TimeInterval = 15 * 60
         let ahead = (serverTime.timeIntervalSince(now) / quarter).rounded() * quarter
-        if ahead != 0, ahead == TimeInterval(timeZone.secondsFromGMT(for: now)) {
+        // In London in winter, local time and UTC are the same. Only the kind of computer tells which one
+        // the server keeps: classic Macs call themselves "Macintosh", servers on Unix don't.
+        let canBeLocal = ahead != 0 || machineType.hasPrefix("Macintosh")
+        if canBeLocal, ahead == TimeInterval(timeZone.secondsFromGMT(for: now)) {
             // A date from the other half of the year gets the difference to UTC that applied then, so it reads the
             // same as on the Mac.
             difference = .localTime(timeZone)

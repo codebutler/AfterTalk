@@ -992,6 +992,8 @@ public actor AFPServerCore {
     private var stopped = false
     /// False after a `stop(grace:)` that `cancelShutdown(message:)` ended.
     public var isStopped: Bool { stopped }
+    /// Whether new logins are refused because the server stops in a few minutes.
+    var isGoingDown: Bool { shared.isGoingDown }
     private var graceWaiter: CheckedContinuation<Void, Never>?
     private var graceCut = false
     /// Callers of ``stop(grace:message:)``. They go on when the server has stopped, or when

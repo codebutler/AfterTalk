@@ -332,6 +332,14 @@ struct MacResourceDecodersTests {
         #expect(decodedCicn.rgba[3] == 0)     // top-left masked out
         #expect(decodedCicn.rgba[7] == 255)   // (1,0) opaque
         #expect(decodedCicn.rgba[6] == 0xFF)  // blue channel from entry 1
+        // The upper bits of a row size are flags.
+        var flagged = cicn
+        flagged[54] |= 0x80
+        flagged[68] |= 0x80
+        #expect(MacCicnResource.decode(flagged)?.rgba == decodedCicn.rgba)
+        var tooHigh = cicn
+        tooHigh[60] = 0x40 // bottom of the mask
+        #expect(MacCicnResource.decode(tooHigh) == nil)
         let cicnPNG = try #require(decodedCicn.toPNG())
         #expect((try MacPNGDecoder.decode(cicnPNG)).width == 16)
 
@@ -456,6 +464,19 @@ struct MacResourceDecodersTests {
         #expect(Mac68KTrapTable.name(for: 0xA600) == "_Open,ASYNC,IMMED")
         #expect(Mac68KTrapTable.name(for: 0xA260) == "_HFSDispatch")
         #expect(Mac68KTrapTable.name(for: 0x4E75) == nil)
+    }
+
+    @Test("A MacsBug symbol with its length in the first byte is a symbol, not code")
+    func shortMacsBugSymbol() {
+        var code = Data()
+        for word: UInt16 in [0x0000, 0x0001, 0x4E56, 0x0000, 0x4E5E, 0x4E75] { be16(&code, word) }
+        code.append(0x84)
+        code.append(contentsOf: "Main".utf8)
+        code.append(contentsOf: [0x00, 0x00, 0x00])
+        be16(&code, 0x4E71)
+        let segment = Mac68KDisassembler.disassemble(code, resourceType: "CODE", resourceID: 1)
+        #expect(segment.instructions.contains { $0.comment == "MacsBug symbol" && $0.operands == "\"Main\"" })
+        #expect(segment.instructions.contains { $0.mnemonic == "NOP" })
     }
 
     @Test("68K disassembler handles CODE 0 Jump Table, CODE 1 segment + MacsBug, and DRVR header")

@@ -1151,7 +1151,8 @@ public actor AFPClient {
         // One reading counts for the whole session: a file's date must not change while it is open.
         if serverClock == nil {
             serverClock = AFPServerClock(
-                serverTime: result.serverTime, now: asked.addingTimeInterval(answered.timeIntervalSince(asked) / 2)
+                serverTime: result.serverTime, now: asked.addingTimeInterval(answered.timeIntervalSince(asked) / 2),
+                machineType: machineType
             )
         }
         #endif
