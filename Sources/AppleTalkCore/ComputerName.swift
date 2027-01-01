@@ -1,7 +1,10 @@
 // ComputerName.swift
 // AppleTalkCore
 
+// Full Foundation would make the embedded web build too big.
+#if !os(WASI)
 import Foundation
+#endif
 #if os(macOS)
 import SystemConfiguration
 #endif
@@ -44,15 +47,18 @@ public enum ComputerName {
 
     /// `name` without spaces around it and cut to ``maxBytes``, or ``fallback`` if nothing is left.
     public static func fitted(_ name: String) -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cut = NBPNameMatcher.fitted(trimmed, maxBytes: maxBytes).trimmingCharacters(in: .whitespaces)
+        let cut = trimmed(NBPNameMatcher.fitted(trimmed(name), maxBytes: maxBytes))
         return cut.isEmpty ? fallback : cut
     }
 
     /// `name` followed by a space and `word`. Cuts the name, not the word, if both don't fit in `maxBytes`.
     public static func adding(_ word: String, to name: String, maxBytes: Int = Self.maxBytes) -> String {
         let room = max(0, maxBytes - word.utf8.count - 1)
-        let cut = NBPNameMatcher.fitted(name, maxBytes: room).trimmingCharacters(in: .whitespaces)
+        let cut = trimmed(NBPNameMatcher.fitted(name, maxBytes: room))
         return cut.isEmpty ? word : "\(cut) \(word)"
+    }
+
+    private static func trimmed(_ text: String) -> String {
+        String(text.drop(while: \.isWhitespace).reversed().drop(while: \.isWhitespace).reversed())
     }
 }
