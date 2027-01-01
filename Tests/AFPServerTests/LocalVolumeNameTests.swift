@@ -36,16 +36,54 @@ struct LocalVolumeNameTests {
         }
     }
 
+    @Test("Names in a folder that a browser shares are ones that Chromium accepts, and come back as they were")
+    func browserFolderNames() throws {
+        let written = [
+            ".Notes": "%2eNotes", "Notes 1/2": "Notes 1%2f2", "Icon\r": "Icon%0d", "What?": "What%3f", "end.": "end%2e",
+            " a ": "%20a%20", "~a~": "%7ea%7e", "a~b": "a~b", "100%": "100%", "Save%20As": "Save%20As", "%2eNotes": "%252eNotes",
+            "%252E": "%25252E", "Part%2FSerial": "Part%252FSerial", "a%2Fb": "a%252Fb", "a%20": "a%2520", "%20.": "%2520%2e", "%25.": "%25%2e", "%": "%",
+            "caf\u{e9}.txt": "caf\u{e9}.txt", ".DS_Store": "%2eDS_Store", "._a": "%2e_a", "...": "%2e.%2e",
+        ]
+        for (macName, hostName) in written {
+            #expect(try AFPBrowserFolderName.element(macName) == hostName)
+            #expect(AFPBrowserFolderName.macName(hostName) == macName)
+        }
+        #expect(["a:b", "%2e", "%2e%2e"].map(AFPBrowserFolderName.macName) == ["a/b", "%2e", "%2e%2e"])
+        // Names from programs on the host stay what they are.
+        for name in ["a%00b", "Save%20As", "100%"] { #expect(AFPBrowserFolderName.macName(name) == name) }
+        // A disk may take both spellings of a code for one file, which then needs one Mac name.
+        #expect(["Part%2FSerial", "%2ENotes"].map(AFPBrowserFolderName.macName) == ["Part/Serial", ".Notes"])
+        let pairs = ["%2e", "%252e", "Part%2fA", "Part:A", ".env", "b"]
+        #expect(AFPHostName.listed(pairs, macName: AFPBrowserFolderName.macName, hostName: AFPBrowserFolderName.hostName)
+            == ["%252e", "Part%2fA", "b"])
+        #expect(AFPHostName.listed([":2fNotes", ":2f2fNotes", ":2EA", "e\u{301}", "\u{e9}"])
+            == [":2f2fNotes", ":2EA", "e\u{301}", "\u{e9}"])
+        for name in ["", ".", "..", "a:b", "a\0"] {
+            #expect(throws: AFPVolumeError.self) { try AFPBrowserFolderName.element(name) }
+        }
+    }
+
+    @Test("A folder that holds only a folder called .DS_Store is not empty")
+    func hiddenSubfolder() async throws {
+        try await withVolume { volume, root in
+            let inner = root.appendingPathComponent("Archive/.DS_Store")
+            try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: inner.appendingPathComponent("notes.txt"))
+            await #expect(throws: AFPVolumeError.self) { try await volume.delete(directoryID: 2, path: "Archive") }
+            #expect(FileManager.default.fileExists(atPath: inner.appendingPathComponent("notes.txt").path))
+        }
+    }
+
     @Test("Names that start with a period are kept, listed and apart from hidden host files")
     func periodNames() async throws {
         for name in [".Notes", "/2eNotes", "/2fx", "/2Ex", "/2F2e", "/2f2Fa", "/2", "a/b", ".DS_Store", ".\u{301}x", "plain"] {
-            #expect(LocalFilesystemVolume.macName(LocalFilesystemVolume.hostName(name)) == name)
+            #expect(AFPHostName.macName(AFPHostName.hostName(name)) == name)
         }
         // A disk that ignores case must not take one for the other.
-        #expect(LocalFilesystemVolume.hostName("/2ENotes").lowercased() != LocalFilesystemVolume.hostName(".Notes").lowercased())
+        #expect(AFPHostName.hostName("/2ENotes").lowercased() != AFPHostName.hostName(".Notes").lowercased())
         // Host names that are no code of ours keep their own name, and a name listed twice would hide a file.
-        #expect(LocalFilesystemVolume.macName(":2fNotes") == "/2fNotes")
-        #expect([":2E", ":2e."].map(LocalFilesystemVolume.macName) == ["/2E", "/2e."])
+        #expect(AFPHostName.macName(":2fNotes") == "/2fNotes")
+        #expect([":2E", ":2e."].map(AFPHostName.macName) == ["/2E", "/2e."])
         try await withVolume { volume, root in
             for name in [":Notes", ":2fNotes", ":2eDup", ":2EDup"] {
                 try Data(name.utf8).write(to: root.appendingPathComponent(name))
