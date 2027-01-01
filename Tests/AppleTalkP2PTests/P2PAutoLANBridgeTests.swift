@@ -1178,16 +1178,22 @@ struct P2PAutoLANBridgeTests {
             id: 0x42,
             address: AppleTalkAddress(network: localMacAT.network, node: localMacAT.node, socket: 0x26)
         )
-        try await localMacService.sendDDP(
-            destination: AppleTalkAddress(network: routerAddr.network, node: routerAddr.node, socket: NBPConstants.nisSocket),
-            sourceSocket: 0x26,
-            protocolType: DDPConstants.protocolNBP,
-            payload: brRq
-        )
 
+        // Like a Mac, ask again until an answer comes: DDP "provides only a best-effort delivery
+        // service" (Inside AppleTalk 2nd Ed., ch. 4), so one lost packet must not fail the test.
+        var nextLookup = ContinuousClock.now
         var discoveredPeerB: AppleTalkAddress?
         let nbpDeadline = ContinuousClock.now + patience
         while ContinuousClock.now < nbpDeadline && discoveredPeerB == nil {
+            if ContinuousClock.now >= nextLookup {
+                try await localMacService.sendDDP(
+                    destination: AppleTalkAddress(network: routerAddr.network, node: routerAddr.node, socket: NBPConstants.nisSocket),
+                    sourceSocket: 0x26,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: brRq
+                )
+                nextLookup = ContinuousClock.now + .seconds(2)
+            }
             let nextPkt = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
                 group.addTask { try await localMacService.readDDP() }
                 group.addTask {
