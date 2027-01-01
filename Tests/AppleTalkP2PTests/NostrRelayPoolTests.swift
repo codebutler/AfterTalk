@@ -169,6 +169,43 @@ struct NostrRelayPoolTests {
         for server in servers { try await server.close().get() }
     }
 
+    /// Ends each subscription at once, and reports it.
+    private final class ClosingRelay: ChannelInboundHandler {
+        typealias InboundIn = WebSocketFrame
+        typealias OutboundOut = WebSocketFrame
+        private let onSubscribe: @Sendable (String) -> Void
+        init(onSubscribe: @escaping @Sendable (String) -> Void) { self.onSubscribe = onSubscribe }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            let text = String(buffer: unwrapInboundIn(data).unmaskedData)
+            guard let request = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any],
+                  request.first as? String == "REQ", let id = request[1] as? String else { return }
+            onSubscribe(id)
+            // Twice: the second must not lead to another subscription.
+            for _ in 0..<2 {
+                let end = ByteBuffer(string: "\n [\n                     \"CLOSED\", \"\(id)\",\"error: too many subscriptions\"]")
+                context.write(wrapOutboundOut(WebSocketFrame(fin: true, opcode: .text, data: end)), promise: nil)
+            }
+            context.flush()
+        }
+    }
+
+    @Test("A subscription that a relay ends is opened again, with growing pauses")
+    func closedSubscription() async throws {
+        let (opened, reported) = AsyncStream.makeStream(of: String.self)
+        let relay = try await QuietRelay.start { ClosingRelay { reported.yield($0) } }
+        let port = try #require(relay.localAddress?.port)
+        let pool = NostrRelayPool(relayURLs: ["ws://127.0.0.1:\(port)/"], resubscribePause: .milliseconds(50))
+        await pool.start()
+        let start = ContinuousClock.now
+        await pool.subscribe(topicTag: "a-topic", since: nil)
+        var subscriptions = opened.makeAsyncIterator()
+        for _ in 0..<4 { #expect(await subscriptions.next() == "aft-a-topic") }
+        #expect(ContinuousClock.now - start >= .milliseconds(50 + 100 + 200))
+        await pool.stop()
+        try await relay.close().get()
+    }
+
     /// Sends a number of text messages as soon as something arrives.
     private final class FloodingRelay: ChannelInboundHandler {
         typealias InboundIn = WebSocketFrame

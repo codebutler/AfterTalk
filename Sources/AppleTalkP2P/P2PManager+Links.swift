@@ -18,8 +18,13 @@ extension P2PManager {
     /// ICE consent checks (RFC 7675) report the others as failed within about 30 seconds, and
     /// `recoverLinks` then replaces those too.
     public func restartAllTransports() async {
-        linkFailures.removeAll()
+        retryFailedLinksNow()
         await recoverLinks(grace: .zero)
+    }
+
+    /// Forgets the pauses between attempts, as something has changed that can make the next one succeed.
+    func retryFailedLinksNow() {
+        linkFailures = linkFailures.mapValues { _ in LinkFailure(nextAttempt: .now) }
     }
 
     /// Looks after links that are not up: replaces failed trusted ones and those whose offer
@@ -35,6 +40,10 @@ extension P2PManager {
         // keep its place among the few there are for guests.
         for (key, guest) in publicGuests where activeSessions[key] == nil && pendingWebRTCTransports[key] == nil {
             if ContinuousClock.now - guest.admittedAt > guestTimeout { await endSession(peerID: key) }
+        }
+        // Nor has a trusted peer for which no offer could be made, for example with a wrong TURN server.
+        for (key, failure) in linkFailures where activeSessions[key] == nil && pendingWebRTCTransports[key] == nil {
+            if isRunning, ContinuousClock.now >= failure.nextAttempt { await offerAgain(to: key, after: failure) }
         }
         for key in Array(activeSessions.keys) {
             guard isRunning, let session = activeSessions[key] else { continue }
@@ -242,6 +251,9 @@ extension P2PManager {
             await transport.close()
             if pendingWebRTCTransports[key]?.nonce == sessionNonce {
                 pendingWebRTCTransports.removeValue(forKey: key)
+                if !isPublicGuest, linkFailures[key] == nil {
+                    linkFailures[key] = LinkFailure(nextAttempt: .now + Self.linkFailureGrace)
+                }
             }
         }
     }
@@ -275,24 +287,6 @@ extension P2PManager {
         !trustStore.isBlocked(key) && (isPublicGuest ? publicGuests[key] != nil : trustStore.isTrusted(key))
     }
 
-    /// Waits until no other session of the peer is being set up.
-    private func beginActivation(of key: String) async {
-        guard activatingPeers[key] != nil else {
-            activatingPeers[key] = []
-            return
-        }
-        // `endActivation` hands over directly, so the peer stays marked in between.
-        await withCheckedContinuation { activatingPeers[key]?.append($0) }
-    }
-
-    private func endActivation(of key: String) {
-        if activatingPeers[key]?.isEmpty == false {
-            activatingPeers[key]?.removeFirst().resume()
-        } else {
-            activatingPeers.removeValue(forKey: key)
-        }
-    }
-
     /// Makes `link` the session of a peer: attaches it to the service and, if allowed, the router.
     func activateSession(
         peerID: String,
@@ -306,8 +300,22 @@ extension P2PManager {
         // other one starts. The service, the router and the origin table know a peer only by its
         // ID, so tearing down the first link would detach the second: connected, but deaf.
         let generation = currentGeneration(of: key)
-        await beginActivation(of: key)
-        defer { endActivation(of: key) }
+        await taking(.activation(peerID: key)) {
+            await setUpSession(
+                peerID: key, displayName: displayName, isPublicGuest: isPublicGuest,
+                sessionNonce: sessionNonce, link: link, generation: generation
+            )
+        }
+    }
+
+    private func setUpSession(
+        peerID key: String,
+        displayName: String,
+        isPublicGuest: Bool,
+        sessionNonce: String,
+        link: any PeerChannelLink,
+        generation: SessionGeneration
+    ) async {
         func isStillWanted() -> Bool {
             isCurrent(generation, for: key) && mayLink(to: key, isPublicGuest: isPublicGuest)
                 // A newer offer, ours or the peer's, has replaced this link.
@@ -425,14 +433,14 @@ extension P2PManager {
     /// Sends `.peerConnected` once per session, as soon as its link carries data.
     func announceLinkIfUp(peerID key: String) async {
         guard let session = activeSessions[key], !session.isAnnounced,
-              await session.linkFanout.connectionState().isConnected,
+              case let state = await session.linkFanout.connectionState(), state.isConnected,
               activeSessions[key]?.sessionNonce == session.sessionNonce,
               activeSessions[key]?.isAnnounced == false else { return }
         activeSessions[key]?.isAnnounced = true
         await joinLobby(peerID: key)
-        notifCont.yield(.peerConnected(
-            peerID: key, displayName: session.displayName, relayed: session.linkFanout.isRelayed
-        ))
+        // The path that was found. `isRelayed` of the link says only whether another one was allowed.
+        let relayed = if case .connectedRelayed = state { true } else { false }
+        notifCont.yield(.peerConnected(peerID: key, displayName: session.displayName, relayed: relayed))
         notifCont.yield(.snapshotChanged)
     }
 
@@ -481,7 +489,7 @@ extension P2PManager {
         if let link = session.lobbyLink { await lobby.disconnect(link) }
         await datagramService.detachPeer(peerID: session.peerID)
         if let port = session.routerPort {
-            await detachPeerRouterPort(portID: port.id)
+            await detachPeerRouterPort(port)
         }
         await session.serviceLink.close()
         await session.linkFanout.close()
