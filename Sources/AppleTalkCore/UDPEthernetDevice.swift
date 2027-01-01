@@ -23,9 +23,9 @@ public import FoundationEssentials
 public import Foundation
 import Dispatch
 import Logging
-import Utilities
 import NIOConcurrencyHelpers
 #endif
+import Utilities
 
 #if canImport(Darwin)
 import Darwin
@@ -113,7 +113,7 @@ public struct UDPEthernetSpec: Equatable, Hashable, Sendable {
 
     /// Returns `true` when `value` uses the `udp://` or `udp-eth://` scheme.
     public static func isUDPEthernetInterface(_ value: String) -> Bool {
-        let lower = trimWhitespace(value).lowercased()
+        let lower = value.trimmingWhitespace().lowercased()
         return lower.hasPrefix(interfacePrefix) || lower.hasPrefix(aliasPrefix)
     }
 
@@ -125,7 +125,7 @@ public struct UDPEthernetSpec: Equatable, Hashable, Sendable {
     /// - Parameter raw: Full URI or bare endpoint specification string.
     /// - Returns: A parsed ``UDPEthernetSpec``, or `nil` if malformed.
     public static func resolve(_ raw: String) -> UDPEthernetSpec? {
-        let trimmed = trimWhitespace(raw)
+        let trimmed = raw.trimmingWhitespace()
         guard !trimmed.isEmpty else { return nil }
         if isUDPEthernetInterface(trimmed) {
             return parse(trimmed)
@@ -141,7 +141,7 @@ public struct UDPEthernetSpec: Equatable, Hashable, Sendable {
     /// - Parameter raw: Interface specification string.
     /// - Returns: A parsed ``UDPEthernetSpec``, or `nil` if malformed.
     public static func parse(_ raw: String) -> UDPEthernetSpec? {
-        let trimmed = trimWhitespace(raw)
+        let trimmed = raw.trimmingWhitespace()
         let lower = trimmed.lowercased()
         let bodyWithQuery: String
         if lower.hasPrefix(interfacePrefix) {
@@ -341,17 +341,6 @@ public struct UDPEthernetSpec: Equatable, Hashable, Sendable {
         // Reject multicast/broadcast MACs (IEEE 802 I/G bit must be 0).
         guard (bytes[0] & 0x01) == 0 else { return nil }
         return bytes
-    }
-
-    private static func trimWhitespace(_ s: String) -> String {
-        var slice = Substring(s)
-        while let first = slice.first, first.isWhitespace || first.isNewline {
-            slice = slice.dropFirst()
-        }
-        while let last = slice.last, last.isWhitespace || last.isNewline {
-            slice = slice.dropLast()
-        }
-        return String(slice)
     }
 }
 

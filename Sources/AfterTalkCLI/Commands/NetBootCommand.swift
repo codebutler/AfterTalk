@@ -437,25 +437,11 @@ struct NetBootCommand: AsyncParsableCommand {
             }
             defer { watching.cancel() }
             await CLIServerTelemetry.withHeartbeat {
-                await waitForNetBootShutdownSignal()
+                await ShutdownSignal(endsOnSecondSignal: false).wait()
             }
             print("\nShutting down NetBoot Server...")
             fflush(nil)
             await coordinator.stop()
-        }
-
-        private func waitForNetBootShutdownSignal() async {
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-                let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-                signal(SIGINT, SIG_IGN)
-                signal(SIGTERM, SIG_IGN)
-                let box = NetBootSignalOnceBox(cont, sources: [sigInt, sigTerm])
-                sigInt.setEventHandler { box.resume() }
-                sigTerm.setEventHandler { box.resume() }
-                sigInt.resume()
-                sigTerm.resume()
-            }
         }
     }
 }
@@ -469,28 +455,4 @@ private func expandNetBootUserPath(_ path: String) -> String {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(suffix).path
     }
     return path
-}
-
-private final class NetBootSignalOnceBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Void, Never>?
-    private var sources: [any DispatchSourceSignal]
-
-    init(_ continuation: CheckedContinuation<Void, Never>, sources: [any DispatchSourceSignal]) {
-        self.continuation = continuation
-        self.sources = sources
-    }
-
-    func resume() {
-        let cont: CheckedContinuation<Void, Never>?
-        let srcs: [any DispatchSourceSignal]
-        lock.lock()
-        cont = continuation
-        continuation = nil
-        srcs = sources
-        sources = []
-        lock.unlock()
-        for src in srcs { src.cancel() }
-        cont?.resume()
-    }
 }

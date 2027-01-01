@@ -97,20 +97,8 @@ public struct NetBootIPv4: Sendable, Hashable, Equatable, CustomStringConvertibl
 
     /// Parse a dotted-quad IPv4 string (e.g. `"192.168.1.10"`) without regexes (WASI-safe).
     public init?(string: String) {
-        let trimmed = trimASCIIWhitespace(string)
-        let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return nil }
-        var octets: [UInt8] = []
-        octets.reserveCapacity(4)
-        for part in parts {
-            guard !part.isEmpty, part.count <= 3,
-                  part.allSatisfy({ $0 >= "0" && $0 <= "9" }),
-                  let val = UInt8(part) else {
-                return nil
-            }
-            octets.append(val)
-        }
-        self.init(octets[0], octets[1], octets[2], octets[3])
+        guard let address = IPv4Text.parse(string.trimmingASCIIWhitespace()) else { return nil }
+        self.init(rawValue: address)
     }
 
     /// Parse 4 bytes in network byte order.
@@ -128,7 +116,7 @@ public struct NetBootIPv4: Sendable, Hashable, Equatable, CustomStringConvertibl
     public var bytes: [UInt8] { [a, b, c, d] }
 
     /// Dotted-quad decimal string (e.g. `"192.168.1.10"`).
-    public var description: String { "\(a).\(b).\(c).\(d)" }
+    public var description: String { IPv4Text.format(rawValue) }
 
     /// Create a contiguous IPv4 subnet mask from a CIDR prefix length (`0...32`, e.g. `24` -> `255.255.255.0`).
     public init?(cidrPrefixLength: Int) {
@@ -159,7 +147,7 @@ public struct NetBootMACAddress: Sendable, Hashable, Equatable, CustomStringConv
 
     /// Parse a colon- or hyphen-delimited hexadecimal MAC address (e.g. `"00:0a:95:11:22:33"`), WASI-safe.
     public init?(string: String) {
-        let trimmed = trimASCIIWhitespace(string)
+        let trimmed = string.trimmingASCIIWhitespace()
         let separator: Character = trimmed.contains("-") ? "-" : ":"
         let parts = trimmed.split(separator: separator, omittingEmptySubsequences: false)
         guard parts.count == 6 else { return nil }
@@ -194,21 +182,6 @@ public struct NetBootMACAddress: Sendable, Hashable, Equatable, CustomStringConv
         let digits: [Character] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
         return String([digits[Int(value >> 4)], digits[Int(value & 0x0F)]])
     }
-}
-
-/// Pure-Swift, WASI-safe ASCII whitespace trimmer (avoids Foundation `NSString.trimmingCharacters`).
-private func trimASCIIWhitespace(_ input: String) -> Substring {
-    func isWS(_ c: Character) -> Bool {
-        c == " " || c == "\t" || c == "\n" || c == "\r"
-    }
-    var sub = input[...]
-    while let first = sub.first, isWS(first) {
-        sub = sub.dropFirst()
-    }
-    while let last = sub.last, isWS(last) {
-        sub = sub.dropLast()
-    }
-    return sub
 }
 
 // MARK: - BOOTP / DHCP Packet Definitions

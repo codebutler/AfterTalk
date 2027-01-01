@@ -2722,66 +2722,6 @@ extension TimbuktuFrame {
     /// using pure-Swift RFC 1950/1951 stored zlib blocks so screenshot export works identically
     /// on macOS, Linux, and WASI without CoreGraphics/AppKit dependencies.
     public func toPNG() -> Data {
-        var out = Data()
-        // 8-byte PNG signature
-        out.append(contentsOf: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-
-        // IHDR: width, height, bitDepth=8, colorType=6 (RGBA), comp=0, filter=0, interlace=0
-        var ihdr = [UInt8](repeating: 0, count: 13)
-        TimbuktuWire.writeU32BE(UInt32(width), into: &ihdr, at: 0)
-        TimbuktuWire.writeU32BE(UInt32(height), into: &ihdr, at: 4)
-        ihdr[8] = 8
-        ihdr[9] = 6
-        appendPNGChunk(type: "IHDR", payload: Data(ihdr), to: &out)
-
-        // Raw scanlines: 1 filter byte (0x00 = None) + width * 4 RGBA bytes per row
-        let rowStride = width * 4
-        var raw = Data(capacity: height * (1 + rowStride))
-        for y in 0..<height {
-            raw.append(0x00)
-            let start = rgba.startIndex + y * rowStride
-            let end = min(rgba.endIndex, start + rowStride)
-            if start < end {
-                raw.append(rgba[start..<end])
-            }
-        }
-
-        // RFC 1950 zlib stream with RFC 1951 stored deflate blocks (max 65535 B/block)
-        var zlib = Data()
-        zlib.append(contentsOf: [0x78, 0x01]) // CMF=8/32K, FLG=01 (valid FCHECK)
-        var pos = 0
-        while pos < raw.count {
-            let chunkLen = min(65535, raw.count - pos)
-            let isFinal = (pos + chunkLen) >= raw.count
-            zlib.append(isFinal ? 0x01 : 0x00)
-            let len16 = UInt16(chunkLen)
-            let nlen16 = ~len16
-            zlib.append(UInt8(len16 & 0xFF))
-            zlib.append(UInt8((len16 >> 8) & 0xFF))
-            zlib.append(UInt8(nlen16 & 0xFF))
-            zlib.append(UInt8((nlen16 >> 8) & 0xFF))
-            zlib.append(raw[pos..<(pos + chunkLen)])
-            pos += chunkLen
-        }
-        let adler = adler32(raw)
-        var adlerBytes = [UInt8](repeating: 0, count: 4)
-        TimbuktuWire.writeU32BE(adler, into: &adlerBytes, at: 0)
-        zlib.append(contentsOf: adlerBytes)
-
-        appendPNGChunk(type: "IDAT", payload: zlib, to: &out)
-        appendPNGChunk(type: "IEND", payload: Data(), to: &out)
-        return out
-    }
-
-    private func appendPNGChunk(type: String, payload: Data, to out: inout Data) {
-        let typeBytes = Array(type.utf8)
-        var lenBytes = [UInt8](repeating: 0, count: 4)
-        TimbuktuWire.writeU32BE(UInt32(payload.count), into: &lenBytes, at: 0)
-        out.append(contentsOf: lenBytes)
-        out.append(contentsOf: typeBytes)
-        out.append(payload)
-        var crcBytes = [UInt8](repeating: 0, count: 4)
-        TimbuktuWire.writeU32BE(CRC32.pngChunk(type: typeBytes, data: payload), into: &crcBytes, at: 0)
-        out.append(contentsOf: crcBytes)
+        PNGWriter.png(width: width, height: height, rgba: [UInt8](rgba))
     }
 }
