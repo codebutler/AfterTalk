@@ -182,11 +182,6 @@ struct PeerFileServerTests {
         // Detaching ends the session, and the server still serves the local network.
         #expect(await server.sessions().count == 1)
         await bob.attachAFPServer(nil)
-        // The session has ended by now. The server takes it off its list in that session's own task, just after.
-        let end = ContinuousClock.now + .seconds(30)
-        while await !server.sessions().isEmpty, ContinuousClock.now < end {
-            try await Task.sleep(for: .milliseconds(20))
-        }
         #expect(await server.sessions().isEmpty)
         #expect(try await lookUpServers(from: aliceNode).isEmpty)
         await client.disconnect()
