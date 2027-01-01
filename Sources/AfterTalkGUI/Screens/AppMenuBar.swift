@@ -392,10 +392,10 @@ struct AppMenuBar {
             MenuBarItem("Printing Settings...") {
                 appState.openPrintingSettingsWindow()
             }
-            MenuBarItem("MacIP Gateway Settings...") {
+            MenuBarItem("MacIP Settings...") {
                 appState.openMacIPSettingsWindow()
             }
-            MenuBarItem("Network Time Settings...") {
+            MenuBarItem("Time Settings...") {
                 appState.openTimeSettingsWindow()
             }
             MenuBarItem("Time Activity...") {

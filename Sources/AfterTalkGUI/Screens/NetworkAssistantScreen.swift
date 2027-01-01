@@ -38,7 +38,7 @@ struct ANAActionModals: Screen {
     @UIBuilder var body: Void {
         renderConnectIPModal()
         let machine = ana.dialogMachine
-        let computerName = machine?.endpoint.name ?? "Classic Mac"
+        let computerName = machine?.endpoint.name ?? "Vintage Mac"
         ANAMessageModal(
             name: "Send Message###ana_send_message_modal",
             trigger: ana.$showSendMessageModal,
@@ -121,7 +121,7 @@ struct ANAActionModals: Screen {
             let isEPPC = (ana.connectIPProtocol == 1)
             let isTimbuktu = (ana.connectIPProtocol == 2)
 
-            Text("Add a Classic Mac workstation by IP address or hostname:")
+            Text("Add a vintage Mac by IP address or hostname:")
             Spacing()
 
             Text("Protocol:").alignTextToFramePadding()
@@ -219,7 +219,7 @@ struct ANAActionModals: Screen {
             let action = ana.actionToConfirm
             return Alert(
                 icon: .caution,
-                message: action.question(computerName: machine?.endpoint.name ?? "Classic Mac"),
+                message: action.question(computerName: machine?.endpoint.name ?? "Vintage Mac"),
                 detail: action.consequence,
                 action: Alert.Action(title: action.title, isEnabled: machine != nil) { [self] in
                     guard let machine else { return }
@@ -284,7 +284,7 @@ struct ANARemoteScreenView: Screen {
             }
 
             let machine = ana.machines.first(where: { $0.id == window.machineID })
-            let ppcHost = appState.matchingPPCHost(forComputerName: window.computerName)
+            let ppcHost = appState.matchingPPCHost(for: window)
             let icons = SystemIconTextures.shared
             let contentOrigin = UI.cursorPos
             let stripHeight = RemoteToolbarMetrics.sunkenStripHeight
@@ -326,7 +326,7 @@ struct ANARemoteScreenView: Screen {
                     icon: window.isScreenLocked ? icons.remoteLock16 : icons.remoteUnlock16,
                     enabled: machine != nil,
                     toggled: window.isScreenLocked,
-                    tooltip: window.isScreenLocked ? "Unlock Screen Curtain" : "Lock Screen Curtain…"
+                    tooltip: window.isScreenLocked ? "Unlock Screen Curtain" : "Lock Screen Curtain..."
                 ) { [self] in
                     guard let m = machine else { return }
                     if window.isScreenLocked {

@@ -77,6 +77,8 @@ AfterTalk can make AppleTalk printers available to iPhones, iPads, Macs, Linux a
 
 Now choose **Print** in any app on your phone or computer, and pick the printer by name.
 
+If the printer isn't listed, add it by address. Use the IP address or the `.local` name of the computer that runs AfterTalk, for example `ipp://192.168.1.20:8631/printers/laserwriter`. The page at `http://192.168.1.20:8631` lists the address of each printer.
+
 ## LaserWriter Utility (PAP)
 
 Like Apple’s program of the same name, AfterTalk’s **LaserWriter Utility** lets you look after a PostScript printer. Open it from **Utilities** in the toolbar, or right-click a LaserWriter in **Chooser → Printers**.

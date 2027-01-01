@@ -398,7 +398,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 
 | Subcommand | Description | Key flags / arguments |
 | --- | --- | --- |
-| `aft p2p id` | Print your Peer Code (`aft1…`), invite URI, and fingerprint | — |
+| `aft p2p id` | Print your Peer Code (`aft1…`), invite URI, and fingerprint | `--seed-hex <64-hex>` (the identity of `p2p run --seed-hex`) |
 | `aft p2p invite` | Generate a single-use auto-approve invite link | `--apple-share` / `--no-apple-share`, `--printing`, `--bridge`, `--name <name>`, `--expires-hours <168>` |
 | `aft p2p trust <ref>` | Send a signed Trust Request to a Peer Code or Invite URI | `--note <text>`, `--name <name>`, `--zone <AfterTalk>` |
 | `aft p2p approve <peer>` | Approve a pending incoming request | `--printing`, `--bridge` |
@@ -409,7 +409,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p directory` | Browse peers advertising on the public directory, including which ones run an incompatible version of AfterTalk | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt) |
-| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--lobby-name <name>`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
+| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve-peer <aft1...>` (repeatable), `--auto-approve` (loopback `--relay` only, never with `--bridge-lan`), `--trust <aft1...>` (repeatable), `--lobby-name <name>`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
 
 ---
 
@@ -449,7 +449,7 @@ See [Chat Rooms](/AfterTalk/docs/chat/) for how to join from a vintage Mac.
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft netboot serve` | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <computer name + NetBoot>`, `--afp-user <netboot>`, `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
+| `aft netboot serve` | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <computer name + NetBoot>`, `--allow-mac <MAC>` (repeatable), `--afp-user <netboot>` and `--afp-password-stdin` (or `AFTERTALK_PASSWORD`), both only with `--no-afp`, `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <A2BOOT>`, `--a2-guest` / `--no-a2-guest`, `--a2-afp-user <user>`, `--a2-afp-password-stdin` (or `AFTERTALK_APPLE2_PASSWORD`) |
 | `aft netboot list` | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files | `--images-dir <dir>` (required) |
 | `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files | `--clients-dir <dir>` (required) |
 

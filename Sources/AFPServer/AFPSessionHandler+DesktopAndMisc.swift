@@ -277,18 +277,15 @@ extension AFPSessionHandler {
         switch function {
         case 1:
             if mapID == 0 { return .success(Data([0])) }
-            let users = await allUsers()
-            // Guard against 32-bit WASI `Int(UInt32)` overflow (e.g., macOS querying UID 0xFFFFFFFE / -2).
-            guard mapID >= 2, let index = Int(exactly: mapID - 2), index < users.count else { return r(.itemNotFound) }
-            let name = MacRomanCodec.encodeWithReplacement(users[index].username).prefix(31)
+            guard let username = await mappableUsername(forUserID: mapID) else { return r(.itemNotFound) }
+            let name = MacRomanCodec.encodeWithReplacement(username).prefix(31)
             return .success(Data([UInt8(name.count)]) + name)
         case 2:
             return mapID == 0 ? .success(Data([0])) : r(.itemNotFound)
         case 3 where isAFP3:
             if mapID == 0 { return .success(Data(UInt16(0).bigEndianBytes)) }
-            let users = await allUsers()
-            guard mapID >= 2, let index = Int(exactly: mapID - 2), index < users.count else { return r(.itemNotFound) }
-            let utf8 = Array(users[index].username.utf8.prefix(Int(UInt16.max)))
+            guard let username = await mappableUsername(forUserID: mapID) else { return r(.itemNotFound) }
+            let utf8 = Array(username.utf8.prefix(Int(UInt16.max)))
             var out = Data(UInt16(utf8.count).bigEndianBytes)
             out.append(contentsOf: utf8)
             return .success(out)
@@ -310,30 +307,67 @@ extension AFPSessionHandler {
         case 1 where isAFP3:
             guard let len = try? reader.u16(), let name = try? reader.take(Int(len)) else { return r(.paramErr) }
             if name.isEmpty { return .success(Data(UInt32(0).bigEndianBytes)) }
-            let users = await allUsers()
-            guard let user = await findUser(name, isUTF8: true),
-                  let index = users.firstIndex(where: { MacRomanFastRelString.equal($0.username, user.username) }) else {
-                return r(.itemNotFound)
-            }
-            return .success(Data((UInt32(index) + 2).bigEndianBytes))
+            guard let uid = await mappableUserID(forName: name, isUTF8: true) else { return r(.itemNotFound) }
+            return .success(Data(uid.bigEndianBytes))
         case 2 where isAFP3:
             guard let len = try? reader.u16(), let name = try? reader.take(Int(len)) else { return r(.paramErr) }
             return name.isEmpty ? .success(Data(UInt32(0).bigEndianBytes)) : r(.itemNotFound)
         case 3:
             guard let name = try? reader.pascal() else { return r(.paramErr) }
             if name.isEmpty { return .success(Data(UInt32(0).bigEndianBytes)) }
-            let users = await allUsers()
-            guard let user = await findUser(name),
-                  let index = users.firstIndex(where: { MacRomanFastRelString.equal($0.username, user.username) }) else {
-                return r(.itemNotFound)
-            }
-            return .success(Data((UInt32(index) + 2).bigEndianBytes))
+            guard let uid = await mappableUserID(forName: name) else { return r(.itemNotFound) }
+            return .success(Data(uid.bigEndianBytes))
         case 4:
             guard let name = try? reader.pascal() else { return r(.paramErr) }
             return name.isEmpty ? .success(Data(UInt32(0).bigEndianBytes)) : r(.itemNotFound)
         default:
             return r(.paramErr)
         }
+    }
+
+    /// Whether this session may map any registered user's ID or name (`FPMapID` / `FPMapName`).
+    ///
+    /// Only a registered user logged in from the local LAN gets the classic AppleShare
+    /// behavior of resolving every account. Guests (including every verified P2P peer,
+    /// which is always offered `"No User Authent"`) and non-LAN sessions would otherwise
+    /// enumerate all account names by walking UIDs `2, 3, …`, undoing the login path's
+    /// refusal to tell known and unknown usernames apart (``loginFailed()``).
+    var mayMapAllUsers: Bool {
+        guard !isGuest, case .localLAN = resolvedSessionOrigin else { return false }
+        return true
+    }
+
+    /// Username for a non-zero AFP user ID (`0` is the guest, `1` the administrator, registered
+    /// users start at `2`), or `nil` when it is unknown or this session may not see it.
+    /// Restricted sessions (see ``mayMapAllUsers``) only resolve their own user ID.
+    func mappableUsername(forUserID mapID: UInt32) async -> String? {
+        guard mayMapAllUsers else {
+            guard !isGuest, mapID == userID, let username else { return nil }
+            return username
+        }
+        let users = await allUsers()
+        // Guard against 32-bit WASI `Int(UInt32)` overflow (e.g., macOS querying UID 0xFFFFFFFE / -2).
+        guard mapID >= 2, let index = Int(exactly: mapID - 2), index < users.count else { return nil }
+        return users[index].username
+    }
+
+    /// AFP user ID for a non-empty MacRoman (or UTF-8) username, or `nil` when it is unknown or
+    /// this session may not see it. Restricted sessions (see ``mayMapAllUsers``) only resolve
+    /// their own username, so `FPMapName` cannot confirm whether a guessed account exists.
+    func mappableUserID(forName name: [UInt8], isUTF8: Bool = false) async -> UInt32? {
+        guard mayMapAllUsers else {
+            guard !isGuest, let username else { return nil }
+            let wanted = isUTF8
+                ? String(decoding: name, as: UTF8.self)
+                : MacRomanCodec.decode(name) ?? String(decoding: name, as: UTF8.self)
+            return MacRomanFastRelString.equal(wanted, username) ? userID : nil
+        }
+        let users = await allUsers()
+        guard let user = await findUser(name, isUTF8: isUTF8),
+              let index = users.firstIndex(where: { MacRomanFastRelString.equal($0.username, user.username) }) else {
+            return nil
+        }
+        return UInt32(index) + 2
     }
 
     // MARK: - Shared File Parameter Encoding

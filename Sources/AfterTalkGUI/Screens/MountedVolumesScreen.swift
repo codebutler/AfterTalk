@@ -74,7 +74,7 @@ struct MountedVolumesScreen: Screen {
                         TableNextColumn()
                         Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
                         SameLine(spacing: 5)
-                        let roSuffix = vol.isReadOnly ? " (Read-Only)" : ""
+                        let roSuffix = vol.isReadOnly ? " (Read-only)" : ""
                         let selFlags = ImGuiSelectableFlags(
                             ImGuiSelectableFlags_SpanAllColumns.rawValue |
                             ImGuiSelectableFlags_AllowOverlap.rawValue

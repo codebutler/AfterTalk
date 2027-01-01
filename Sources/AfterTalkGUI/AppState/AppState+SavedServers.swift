@@ -201,7 +201,7 @@ extension AppState {
                 return
             }
             guard let peerHost = saved.interface, !peerHost.isEmpty else {
-                showError(title: "Invalid AURP Peer", message: "Missing AURP peer host for \(saved.name).")
+                showError(title: "Invalid Remote Router", message: "The address of the remote router is missing for \(saved.name).")
                 return
             }
             let peerPort = saved.port > 0 ? saved.port : AURPConstants.defaultPort

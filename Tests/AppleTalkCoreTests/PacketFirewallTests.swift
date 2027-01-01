@@ -170,15 +170,38 @@ struct PacketFirewallTests {
     @Test("Many new connections in a second are a flood, for the Mac they go to alone")
     func synFlood() {
         let firewall = PacketFirewall(), start = ContinuousClock.now
-        func open(_ last: UInt8, flags: UInt8 = 2, after seconds: Double = 0) -> PacketFirewallRule? {
-            firewall.violation(inIPv4: Data(ip(6, to: [10, 0, 0, last], tcp(flags: flags))), now: start + .seconds(seconds))
+        func open(
+            _ last: UInt8, from sender: UInt8 = 1, flags: UInt8 = 2, after seconds: Double = 0
+        ) -> PacketFirewallRule? {
+            var packet = ip(6, to: [10, 0, 0, last], tcp(flags: flags))
+            packet[15] = sender
+            return firewall.violation(inIPv4: Data(packet), now: start + .seconds(seconds))
         }
-        for _ in 0..<PacketFirewall.maxNewConnectionsPerSecond { #expect(open(2) == nil) }
+        for _ in 0..<PacketFirewall.maxNewConnectionsPerSender { #expect(open(2) == nil) }
         #expect(open(2) == .synFlood)
+        // One sender does not use up what the Mac takes from all of them.
+        for _ in 0..<500 { _ = open(2) }
+        for sender in [UInt8](100...149) { #expect(open(2, from: sender) == nil) }
+        #expect(open(2, from: 160) == .synFlood)
         #expect(open(2, flags: 0x12) == nil)
         #expect(open(2, flags: 0x10) == nil)
         #expect(open(3) == nil)
         #expect(open(2, after: 1) == nil)
+    }
+
+    @Test("Connections to many other addresses do not make the firewall forget a flood")
+    func synFloodWithDecoys() {
+        let firewall = PacketFirewall(), now = ContinuousClock.now
+        func open(_ address: Int) -> PacketFirewallRule? {
+            firewall.violation(
+                inIPv4: Data(ip(6, to: [10, UInt8(address >> 16), UInt8(address >> 8 & 0xFF), UInt8(address & 0xFF)], tcp(flags: 2))),
+                now: now
+            )
+        }
+        for _ in 0...PacketFirewall.maxNewConnectionsPerSender { _ = open(2) }
+        for decoy in 0..<(PacketFirewall.maxCounted + 300) { _ = open(1000 + decoy) }
+        #expect(open(2) == .synFlood)
+        #expect(open(100_000) == .synFlood)
     }
 
     @Test("No broken datagram crashes the check, of any type and length")

@@ -274,19 +274,26 @@ class Lab:
         relay.wait_for("listening", 15)
         return relay_url
 
+    def peer_id(self, seed: str) -> str:
+        """The Peer ID of the `aft p2p run --seed-hex` identity with this seed."""
+        output = subprocess.run([str(self.aft), "p2p", "id", "--seed-hex", seed], capture_output=True, text=True, check=True, timeout=30).stdout
+        return next(line.split(":", 1)[1].strip() for line in output.splitlines() if line.startswith("Peer ID (hex):"))
+
     def start_peers(self) -> Dict[str, Server]:
         """Bridge the Mac's network to two friends who connect at the same moment."""
         relay_url = self.start_relay()
 
         def start(name: str, *options: str) -> Server:
             peer = Server(name, [
-                str(self.aft), "--log-level", "debug", "p2p", "run", "--relay", relay_url, "--no-stun", "--auto-approve", "--bridge-lan",
+                str(self.aft), "--log-level", "debug", "p2p", "run", "--relay", relay_url, "--no-stun",
                 "--status-json", "--name", f"{name}'s Mac", "--zone", name, *options,
             ], self.dir / f"{name.lower()}.log")
             self.servers.append(peer)
             return peer
 
-        alice = start("Alice", "--seed-hex", "a1" * 32, "--interface", self.network.add_host_port("p2p"))
+        # Alice lets only her friends into her network, as `--bridge-lan` never goes with approving everyone.
+        approved = [option for seed in FRIENDS.values() for option in ("--auto-approve-peer", self.peer_id(seed))]
+        alice = start("Alice", "--seed-hex", "a1" * 32, "--interface", self.network.add_host_port("p2p"), "--bridge-lan", *approved)
         alice.wait_for('"event":"ready"', 30)
         ready = next(line for line in alice.text().splitlines() if '"event":"ready"' in line)
         code = json.loads(ready)["peerCode"]
