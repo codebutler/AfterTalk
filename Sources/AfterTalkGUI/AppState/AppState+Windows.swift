@@ -191,6 +191,7 @@ extension AppState {
         case .diskImageContentViewer(let disk): "###dimg_text_\(disk.id)"
         case .diskImageResourceViewer(let disk): "###dimg_rsrc_\(disk.id)"
         case .getInfo(let entry): "###getinfo_\(entry.windowID)"
+        case .dialog(let id, _): id
         case .networkMapInspector, .serverAddress, .changePassword, .anaPassword, .timbuktuLogin,
              .timbuktuFlashNote, .connectionInfo, .errorAlert,
              .cleartextPassword, .closeDuringTransfer, .widgetGallery, .about, .updateDialog, nil:
@@ -264,6 +265,9 @@ extension AppState {
             hideMainWindow()
         case .networkMapInspector:
             closeNetworkMapInspector()
+        case .dialog(_, let close):
+            close()
+            _focusedWindow = nil
         case .customizeToolbar:
             showCustomizeToolbar = false
             _focusedWindow = nil

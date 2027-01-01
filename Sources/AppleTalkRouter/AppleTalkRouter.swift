@@ -341,6 +341,8 @@ public actor AppleTalkRouter {
         if onlyIfFree {
             let detachGen = portDetachGenerations[port.id] ?? 0
             await waitForProbes(overlapping: port)
+            // A tunnel may lead to the same network, which is known only when its peer has answered.
+            for active in Array(activePorts.values) { await active.port.waitForFirstRoutes() }
             guard isRunning, lifecycleGeneration == gen, (portDetachGenerations[port.id] ?? 0) == detachGen else {
                 throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
             }
@@ -935,8 +937,7 @@ public actor AppleTalkRouter {
 
         // Another router on the cable, such as one that connects to GlobalTalk, passes on traffic from
         // networks that are as foreign as those behind a tunnel.
-        if !ingress.port.config.kind.isFirewalled,
-           let sourceRoute = routingTable.lookup(network: ddp.source.network), sourceRoute.distance > 0,
+        if !ingress.port.config.kind.isFirewalled, !isFromCable(ddp, of: ingress),
            isBlocked(packet, ingress: ingress) { return }
 
         // 5. Directly connected destination (distance == 0)
@@ -1070,10 +1071,9 @@ public actor AppleTalkRouter {
     private func isBlocked(_ packet: IncomingRouterPacket, ingress: ActivePort) -> Bool {
         let datagram = packet.datagram
         // A tunnel's sender, or the address that gets the answers to its name lookup, cannot be on a cable
-        // here. Network 0 means "this cable" to a Mac (Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-21).
+        // here.
         let isForged = ingress.port.config.kind.isExterior && (
-            datagram.source.network == 0
-                || isOnCableHere(datagram.source.network)
+            isOnCableHere(datagram.source.network)
                 || Self.nbpRequestorNetwork(in: datagram).map(isOnCableHere) == true
         )
         guard let rule = isForged ? .forgedSender : firewall.violation(in: datagram) else { return false }
@@ -1083,8 +1083,22 @@ public actor AppleTalkRouter {
         return true
     }
 
+    /// Whether a station of the cable at `ingress` sent `datagram` itself. Each router on the way counts a hop
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-17).
+    private func isFromCable(_ datagram: DDPDatagram, of ingress: ActivePort) -> Bool {
+        let network = datagram.source.network
+        return datagram.hopCount == 0
+            && (Self.isNeverRouted(network) || ingress.networkRange?.contains(network) == true)
+    }
+
+    /// Whether `network` means "this cable" to every node: 0 (*Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-21), and
+    /// the startup range (p. 4-8).
+    private static func isNeverRouted(_ network: UInt16) -> Bool {
+        network == 0 || (0xFF00...0xFFFE).contains(network)
+    }
+
     private func isOnCableHere(_ network: UInt16) -> Bool {
-        routingTable.lookup(network: network).map(isDirectlyConnectedLocalRoute) ?? false
+        Self.isNeverRouted(network) || routingTable.lookup(network: network).map(isDirectlyConnectedLocalRoute) ?? false
     }
 
     /// Returns `true` iff `entry` represents a directly connected local segment on a non-exterior

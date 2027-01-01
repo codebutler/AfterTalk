@@ -32,6 +32,36 @@ struct AppMenuBarTests {
         #expect(Set(shortcuts).count == shortcuts.count)
     }
 
+    @Test("The key of a menu item finds it, also in a submenu, while it can be used")
+    func shortcuts() throws {
+        var isOn = false
+        var ran: [String] = []
+        let menus: [any MenuBarElement] = [
+            MenuBarMenu("File") {
+                MenuBarMenu("More") {
+                    MenuBarItem("Close", shortcut: "w", isEnabled: { isOn }) { ran.append("Close") }
+                }
+                MenuBarItem("Up", shortcut: .upArrow) { ran.append("Up") }
+            },
+        ]
+        #expect(MenuBarItem.enabled(for: "w", in: menus)?.title == nil)
+        isOn = true
+        try #require(MenuBarItem.enabled(for: "w", in: menus)).action()
+        try #require(MenuBarItem.enabled(for: .upArrow, in: menus)).action()
+        #expect(MenuBarItem.enabled(for: "k", in: menus)?.title == nil)
+        #expect(ran == ["Close", "Up"])
+
+        let chooser = MenuBarItem.enabled(for: "k", in: AppMenuBar.menus(for: app))
+        #expect(chooser?.title == "Connect to Server...")
+    }
+
+    @Test("Shortcuts are named after the keys of the computer")
+    func shortcutText() {
+        #expect(ShortcutText.shown("Cmd+K", usesControl: true) == "Ctrl+K")
+        #expect(ShortcutText.shown("Cmd+Delete", usesControl: true) == "Ctrl+Backspace")
+        #expect(ShortcutText.shown("Cmd+K", usesControl: false) == "Cmd+K")
+    }
+
     @Test("Commands that change files are off for a read-only volume", arguments: [false, true])
     func readOnly(isReadOnly: Bool) throws {
         let session = BrowserSession(

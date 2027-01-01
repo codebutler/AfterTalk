@@ -108,10 +108,12 @@ struct RouterFirewallTests {
     func forgedSender() async throws {
         let result = try await run([
             lookup(from: local), lookup(from: AppleTalkAddress(network: 0, node: 9, socket: 0x81)), lookup(from: outside, asking: local),
+            lookup(from: AppleTalkAddress(network: 0xFF00, node: 9, socket: 0x81)),
+            lookup(from: outside, asking: AppleTalkAddress(network: 0, node: 9, socket: 0x81)),
         ], on: .aurp)
         #expect(result.arrived.isEmpty)
         #expect(Set(result.blocked) == [.forgedSender])
-        #expect(result.stats.firewallDrops == 3)
+        #expect(result.stats.firewallDrops == 5)
     }
 
     @Test("A tunnel cannot change a Mac's router or zone")
@@ -136,5 +138,19 @@ struct RouterFirewallTests {
         let result = try await run([broken], on: kind, network: 200)
         #expect(result.arrived.isEmpty == (kind == .arap))
         #expect(result.blocked == (kind == .arap ? [.malformedNBP] : []))
+    }
+
+    @Test("What another router on a cable passes on is checked")
+    func otherRouterOnCable() async throws {
+        func broken(_ network: UInt16, hops: UInt8) -> DDPDatagram {
+            DDPDatagram(
+                source: AppleTalkAddress(network: network, node: 9, socket: 0x81), destination: Self.mac,
+                protocolType: DDPConstants.protocolNBP, payload: Data([0x21]), hopCount: hops
+            )
+        }
+        let result = try await run([broken(200, hops: 1), broken(400, hops: 0), broken(400, hops: 2)], on: .etherTalk, network: 200)
+        #expect(result.arrived.isEmpty)
+        #expect(Set(result.blocked) == [.malformedNBP])
+        #expect(result.stats.firewallDrops == 3)
     }
 }

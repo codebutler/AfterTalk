@@ -358,7 +358,7 @@ struct ChooserBodyView: Screen {
                     TextDisabled("Looking for file servers...")
                 } else {
                     TextDisabled("No file servers have been found.")
-                    TextDisabled("Click Connect or press Cmd+K to connect directly.")
+                    TextDisabled("Click Connect or press \(ShortcutText.shown("Cmd+K")) to connect directly.")
                 }
             } else {
                 // Authentic Mac OS 9 Chooser LDEF 0: Charcoal system font for server rows,

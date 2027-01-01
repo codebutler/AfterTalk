@@ -2,7 +2,7 @@
 // AfterTalkGUI
 //
 // In-app AppleTalk network utilities:
-// - Shared transport configuration (EtherTalk, LToUDP, AURP) for all AppleTalk Tools tabs
+// - Shared transport configuration (EtherTalk, LToUDP, AURP, TashTalk, peers) for all AppleTalk Tools tabs
 // - NBP service lookup (`aft talk discover`: object/type/zone filter + continuous watch)
 // - Router & zone discovery (`aft talk zones`: RTMP/ZIP zone list, local-only option)
 // - NBP name + AARP MAC resolution (`aft talk resolve`)
@@ -20,18 +20,23 @@ enum AppleTalkToolTransportMode: Int32, CaseIterable {
     case etherTalk = 0
     case ltoUDP = 1
     case aurp = 2
+    case tashTalk = 3
+    case peers = 4
 
     var label: String {
         switch self {
         case .etherTalk: return "EtherTalk"
         case .ltoUDP: return "LToUDP"
         case .aurp: return "AURP"
+        case .tashTalk: return "TashTalk"
+        case .peers: return "Peers"
         }
     }
 
-    /// Transports the tools can use. Browsers have no UDP multicast sockets for LToUDP.
+    /// Transports the tools can use. Browsers have no UDP multicast sockets for LToUDP, and reach the
+    /// other links through their one built-in network.
     static func available(on labels: MountPlatformLabels) -> [AppleTalkToolTransportMode] {
-        allCases.filter { $0 != .ltoUDP || labels.supportsLToUDP }
+        labels.supportsLToUDP ? allCases : [.etherTalk, .aurp]
     }
 }
 
@@ -43,6 +48,26 @@ enum AppleTalkToolTransportSpec {
     case etherTalk(interface: String, useXPC: Bool)
     case ltoUDP(group: String, port: UInt16)
     case aurp(peerHost: String, peerPort: UInt16, localPort: UInt16)
+    case tashTalk(device: String)
+    /// The links to peers, or to the one peer that the interface names.
+    case peers(interface: String)
+
+    /// The network that an interface name stands for, such as `en0`, `ltoudp://…`, `aurp://…`,
+    /// `tashtalk://…` or `p2p:…`.
+    init(interface: String, useXPC: Bool) {
+        let name = interface.lowercased()
+        if PeerAppleTalkNode.isPeerInterface(interface) {
+            self = .peers(interface: interface)
+        } else if name.hasPrefix(LToUDPConstants.interfacePrefix), let parsed = LToUDPConstants.parseSpec(interface) {
+            self = .ltoUDP(group: parsed.group, port: parsed.port)
+        } else if name.hasPrefix(AURPConstants.interfacePrefix), let parsed = AURPConstants.parseSpec(interface) {
+            self = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: parsed.localPort)
+        } else if TashTalkConstants.isTashTalkInterface(interface), let device = TashTalkConstants.parseSpec(interface) {
+            self = .tashTalk(device: device)
+        } else {
+            self = .etherTalk(interface: interface, useXPC: useXPC)
+        }
+    }
 
     var interfaceSpec: String {
         switch self {
@@ -52,6 +77,10 @@ enum AppleTalkToolTransportSpec {
             return LToUDPConstants.interfaceString(group: group, port: port)
         case .aurp(let peerHost, let peerPort, let localPort):
             return AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        case .tashTalk(let device):
+            return TashTalkConstants.interfaceString(device: device)
+        case .peers(let interface):
+            return interface
         }
     }
 
@@ -64,6 +93,10 @@ enum AppleTalkToolTransportSpec {
             return "LToUDP \(group):\(port)"
         case .aurp(let peerHost, let peerPort, _):
             return "AURP \(peerHost):\(peerPort)"
+        case .tashTalk(let device):
+            return "TashTalk \(TashTalkConstants.shortDeviceName(for: device))"
+        case .peers:
+            return "Peer Sharing"
         }
     }
 
@@ -75,6 +108,10 @@ enum AppleTalkToolTransportSpec {
             return .ltoUDP(group: group, port: port)
         case .aurp(let peerHost, let peerPort, let localPort):
             return .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        case .tashTalk(let device):
+            return .tashTalk(device: device)
+        case .peers(let interface):
+            return .etherTalk(interface: interface)
         }
     }
 
@@ -87,7 +124,7 @@ enum AppleTalkToolTransportSpec {
 final class AppleTalkResolverService {
     @State var selectedTabIndex: Int32 = 0
 
-    // MARK: - Shared Transport Selection (EtherTalk / LToUDP / AURP)
+    // MARK: - Shared Transport Selection
 
     @State var transportMode: Int32 = AppleTalkToolTransportMode.etherTalk.rawValue
     @State var ltoUDPGroup: String = LToUDPConstants.defaultMulticastGroup
@@ -95,9 +132,40 @@ final class AppleTalkResolverService {
     @State var aurpPeerHost: String = ""
     @State var aurpPeerPort: String = "\(AURPConstants.defaultPort)"
     @State var aurpLocalPort: String = "\(AURPConstants.defaultPort)"
+    @State var tashTalkDevice: String = ""
+    /// ``PeerAppleTalkNode/interface`` for all peers, or the name of one peer.
+    @State var peerInterface: String = PeerAppleTalkNode.interface
 
     var activeTransportMode: AppleTalkToolTransportMode {
         AppleTalkToolTransportMode(rawValue: transportMode) ?? .etherTalk
+    }
+
+    /// Sets the transport to the network that `interface` names.
+    func selectNetwork(of interface: String) {
+        switch AppleTalkToolTransportSpec(interface: interface, useXPC: false) {
+        case .etherTalk:
+            transportMode = AppleTalkToolTransportMode.etherTalk.rawValue
+            selectedInterface = interface
+        case .ltoUDP(let group, let port):
+            transportMode = AppleTalkToolTransportMode.ltoUDP.rawValue
+            ltoUDPGroup = group
+            ltoUDPPort = "\(port)"
+        case .aurp(let peerHost, let peerPort, let localPort):
+            transportMode = AppleTalkToolTransportMode.aurp.rawValue
+            aurpPeerHost = peerHost
+            aurpPeerPort = "\(peerPort)"
+            aurpLocalPort = "\(localPort)"
+        case .tashTalk(let device):
+            transportMode = AppleTalkToolTransportMode.tashTalk.rawValue
+            tashTalkDevice = device
+        case .peers(let interface):
+            #if os(WASI)
+            transportMode = AppleTalkToolTransportMode.etherTalk.rawValue
+            #else
+            transportMode = AppleTalkToolTransportMode.peers.rawValue
+            #endif
+            peerInterface = interface
+        }
     }
 
     func buildTransportSpec(
@@ -158,6 +226,19 @@ final class AppleTalkResolverService {
                 return .failure(AppleTalkToolTransportError(message: "Enter a valid AURP local UDP port (1–65535)."))
             }
             return .success(.aurp(peerHost: host, peerPort: peerPort, localPort: localPort))
+
+        case .tashTalk:
+            let device = tashTalkDevice.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !device.isEmpty else {
+                return .failure(AppleTalkToolTransportError(message: "Enter the serial device of the TashTalk adapter."))
+            }
+            return .success(.tashTalk(device: device))
+
+        case .peers:
+            guard PeerAppleTalkNode.host != nil else {
+                return .failure(AppleTalkToolTransportError(message: "Peer Sharing is not running."))
+            }
+            return .success(.peers(interface: peerInterface))
         }
     }
 

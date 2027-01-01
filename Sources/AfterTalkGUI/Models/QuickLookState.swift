@@ -539,7 +539,8 @@ final class QuickLookController {
 
         // 5. Standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF)
         let detectedImgFmt = QuickLookClassifier.detectStandardImageFormat(data)
-        if case .rasterImage = category,
+        let isRasterImage = if case .rasterImage = category { true } else { detectedImgFmt != nil }
+        if isRasterImage,
            let (rgba, w, h) = await PlatformBridge.decodeImageAsync(data),
            !Task.isCancelled, gen == loadGeneration,
            let texID = Self.uploadRGBATexture(rgba, width: w, height: h) {
@@ -549,21 +550,6 @@ final class QuickLookController {
                 height: h,
                 rgba: rgba,
                 formatLabel: detectedImgFmt ?? "Image",
-                totalBytes: item.dataForkLength
-            ))
-            return
-        }
-        guard !Task.isCancelled, gen == loadGeneration else { return }
-        if let imgFmt = detectedImgFmt,
-           let (rgba, w, h) = await PlatformBridge.decodeImageAsync(data),
-           !Task.isCancelled, gen == loadGeneration,
-           let texID = Self.uploadRGBATexture(rgba, width: w, height: h) {
-            content = .image(QuickLookImagePreview(
-                textureID: texID,
-                width: w,
-                height: h,
-                rgba: rgba,
-                formatLabel: imgFmt,
                 totalBytes: item.dataForkLength
             ))
             return
@@ -639,7 +625,10 @@ final class QuickLookController {
         guard !Task.isCancelled, gen == loadGeneration else { return }
 
         // 9. Classic Mac Fallback Info Card for unknown/binary files
-        content = .fallbackInfo(QuickLookFallbackInfo(item: item, wherePath: wherePath, note: nil))
+        content = .fallbackInfo(QuickLookFallbackInfo(
+            item: item, wherePath: wherePath,
+            note: isRasterImage ? "This picture can't be shown. It is damaged, too large or of an unknown kind." : nil
+        ))
     }
 
     // MARK: - Synthetic / QA Direct Loaders
@@ -898,13 +887,12 @@ final class QuickLookController {
         return data.count
     }
 
+    /// Makes a texture of a picture. One that is too large for a texture is made smaller.
     static func uploadRGBATexture(_ rgba: [UInt8], width: Int, height: Int) -> ImTextureID? {
-        guard width > 0, height > 0, width <= 4096, height <= 4096,
-              rgba.count >= width * height * 4 else {
-            return nil
-        }
-        let texID = rgba.withUnsafeBufferPointer { ptr in
-            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(width), Int32(height))
+        guard width > 0, height > 0, rgba.count >= width * height * 4 else { return nil }
+        let fitting = PreviewImageSize.fitTexture(rgba, width: width, height: height)
+        let texID = fitting.rgba.withUnsafeBufferPointer { ptr in
+            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(fitting.width), Int32(fitting.height))
         }
         return texID != ImTextureID_Invalid ? texID : nil
     }

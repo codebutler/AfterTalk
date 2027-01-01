@@ -44,6 +44,9 @@ final class NetworkLinks {
 
     /// The user changed what is browsed or how.
     var onChange: ((_ scopeChanged: Bool) -> Void)?
+    /// An interface came or went since the first look.
+    var onInterfacesChanged: (() -> Void)?
+    private var hasLookedForInterfaces = false
 
     private let defaults: UserDefaults
 
@@ -86,8 +89,11 @@ final class NetworkLinks {
 
     /// Takes over a new list of Ethernet interfaces.
     func useInterfaces(_ found: [String]) {
+        let hasChanged = hasLookedForInterfaces && interfaces != found
+        hasLookedForInterfaces = true
         if interfaces != found { interfaces = found }
         if !interfaces.contains(defaultInterface) { defaultInterface = preferredInterface }
+        if hasChanged { onInterfacesChanged?() }
     }
 
     /// The system's own interface if it is on, or else the first one that is.

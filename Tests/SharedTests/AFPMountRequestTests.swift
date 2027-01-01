@@ -4,7 +4,7 @@
 // The address that the Finder extension gets, as `AFPFileSystem.loadResource` reads it.
 
 import Foundation
-import Shared
+@testable import Shared
 import Testing
 
 @Suite("Mounting a volume in the Finder")
@@ -23,6 +23,36 @@ struct AFPMountRequestTests {
         )
         #expect(etherTalk.url.absoluteString == "aft+at://en0/65280.12.250/Disk")
         #expect(etherTalk.keychainKey == "65280.12.250")
+    }
+
+    @Test("An address names a permission of its own to send the password unencrypted")
+    func approvalName() throws {
+        for readOnly in [false, true] {
+            var request = try AFPMountRequest(
+                network: .tcp(host: "fd00::5", port: 548), address: nil, volumeName: "A B", username: "Anna",
+                readOnly: readOnly
+            )
+            #expect(AFPMountRequest.approval(in: request.url) == nil)
+            var other = request
+            request.allowCleartextPassword()
+            other.allowCleartextPassword()
+            let url = try #require(URL(string: request.url.absoluteString))
+            #expect(AFPMountRequest.approval(in: url) == request.approval)
+            #expect(request.approval != nil)
+            #expect(request.approval != other.approval)
+            #expect(url.query?.hasPrefix("readonly=1&") == readOnly)
+            #expect(url.pathComponents == ["/", "A B"])
+        }
+    }
+
+    @Test("The permission is for one server, and ends by itself")
+    func approvalEnds() throws {
+        let now = Date()
+        let saved = try #require(AFPMountApproval(AFPMountApproval(serverKey: "fd00::5:548", now: now).text))
+        #expect(saved.isValid(for: "fd00::5:548", now: now.addingTimeInterval(60)))
+        #expect(!saved.isValid(for: "10.0.0.7:548", now: now))
+        #expect(!saved.isValid(for: "fd00::5:548", now: now.addingTimeInterval(400)))
+        #expect(AFPMountApproval("1") == nil)
     }
 
     @Test("The extension gets the host back as it was given", arguments: [

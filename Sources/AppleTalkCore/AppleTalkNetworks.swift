@@ -78,6 +78,8 @@ public actor AppleTalkNetworks {
         /// What runs here, with how to stop it.
         var servers: [Int: (server: any Sendable, joining: Joining)] = [:]
         var problems: [Int: (error: any Error, retryAt: Int)] = [:]
+        /// The names that each server registered when it started, with whether another computer has the same.
+        var names: [Int: [NBPName: NameCheck]] = [:]
         /// The step that is going on now, which a stop cancels.
         var cancelStep: (service: Int?, cancel: () -> Void)?
         var task: Task<Void, Never>?
@@ -107,6 +109,12 @@ public actor AppleTalkNetworks {
         }
     }
 
+    private enum NameCheck: Equatable {
+        case due(wasTaken: Bool), unique, taken
+        /// Also while it is checked again, so that the warning does not come and go.
+        var isTaken: Bool { self == .taken || self == .due(wasTaken: true) }
+    }
+
     private let find: @Sendable () async -> [String]
     private let make: @Sendable (_ interface: String) async throws -> AppleTalkNetwork
     private let systemNumber: @Sendable (_ interface: String) -> UInt32
@@ -125,13 +133,14 @@ public actor AppleTalkNetworks {
     private var watching: Task<Void, Never>?
     private var comparing: Task<Void, Never>?
     private var compareAgain = false
+    private var isComparing = false
     private var finds = (started: 0, applied: 0)
     private var waiters: [(isDone: (isolated AppleTalkNetworks) -> Bool, continuation: CheckedContinuation<Void, Never>)] = []
 
     /// How often to look for interfaces, and for servers that could not start.
     static let watchInterval = Duration.seconds(5)
     /// Rounds of ``watchInterval`` between two comparisons of the networks.
-    private static let compareEvery = 6
+    static let compareEvery = 6
 
     /// - Parameters:
     ///   - find: The interfaces to use now, the preferred one first. Asked again every few seconds.
@@ -198,7 +207,10 @@ public actor AppleTalkNetworks {
                     do { try await sleep(Self.watchInterval) } catch { return }
                     round += 1
                     await self?.refresh()
-                    if round % Self.compareEvery == 0 { await self?.startComparing() }
+                    if round % Self.compareEvery == 0 {
+                        await self?.checkTakenNamesAgain()
+                        await self?.startComparing()
+                    }
                 }
             }
         }
@@ -237,8 +249,16 @@ public actor AppleTalkNetworks {
             AppleTalkNetworkPlace(
                 interface: member.interface, server: member.servers[service]?.server,
                 problem: member.openError ?? member.problems[service]?.error,
-                sameNetworkAs: members.first { $0.order == member.hiddenBehind }?.interface
+                sameNetworkAs: members.first { $0.order == member.hiddenBehind }?.interface,
+                takenName: member.names[service]?.filter(\.value.isTaken).map(\.key.object).min()
             )
+        }
+    }
+
+    /// Returns when it is known which of the networks that are open now are the same.
+    fileprivate func waitUntilCompared() async {
+        await wait { networks in
+            !(networks.compareAgain || networks.isComparing) || networks.members.filter { $0.network != nil }.count < 2
         }
     }
 
@@ -373,6 +393,7 @@ public actor AppleTalkNetworks {
         }
         for service in member.servers.keys.sorted().reversed() { await leave(service, member: member) }
         member.problems = [:]
+        member.names = [:]
     }
 
     private func isDue(_ service: Int, on member: Member) -> Bool {
@@ -381,11 +402,17 @@ public actor AppleTalkNetworks {
 
     private func join(_ service: Int, network: AppleTalkNetwork, member: Member) async {
         guard let joining = services[service] else { return }
+        let namesBefore = Set(network.registeredNames)
         let start = Task { try await joining.start(network) }
         member.cancelStep = (service, { start.cancel() })
         switch await start.result {
         case .success(let server):
             member.servers[service] = (server, joining)
+            let names = network.registeredNames.filter { !namesBefore.contains($0) }
+            if !names.isEmpty {
+                member.names[service] = Dictionary(names.map { ($0, .due(wasTaken: false)) }) { first, _ in first }
+                startChecking()
+            }
             if member.problems.removeValue(forKey: service) != nil { startComparing() }
             member.cancelStep = nil
             settled()
@@ -409,6 +436,7 @@ public actor AppleTalkNetworks {
         guard let (server, joining) = member.servers[service] else { return }
         await joining.stop(server)
         member.servers[service] = nil
+        member.names[service] = nil
         settled()
         await joining.changed(.stopped(interface: member.interface))
     }
@@ -418,14 +446,70 @@ public actor AppleTalkNetworks {
     /// Compares the networks soon, once at a time.
     private func startComparing() {
         compareAgain = true
+        startChecking()
+    }
+
+    /// Does what is to be found out about the networks, one after the other, because it all uses one socket.
+    private func startChecking() {
         guard comparing == nil else { return }
         comparing = Task {
-            while self.compareAgain {
-                self.compareAgain = false
-                await self.compare()
+            while true {
+                if self.compareAgain {
+                    self.compareAgain = false
+                    self.isComparing = true
+                    await self.compare()
+                    self.isComparing = false
+                    self.settled()
+                } else if let (member, service, name) = self.nextName() {
+                    await self.check(name, of: service, on: member)
+                } else {
+                    break
+                }
             }
             self.comparing = nil
         }
+    }
+
+    // MARK: - Names that another computer has too
+
+    /// The other computer may have another name by now.
+    private func checkTakenNamesAgain() {
+        for member in members {
+            for service in member.names.keys {
+                member.names[service] = member.names[service]?.mapValues { $0 == .taken ? .due(wasTaken: true) : $0 }
+            }
+        }
+    }
+
+    private func nextName() -> (Member, service: Int, NBPName)? {
+        for member in members where member.network != nil {
+            for (service, names) in member.names {
+                if let name = names.first(where: { $0.value == .due(wasTaken: false) || $0.value == .due(wasTaken: true) })?.key { return (member, service, name) }
+            }
+        }
+        return nil
+    }
+
+    /// Looks whether another computer has `name`: two servers with one name can't be told apart in the Chooser.
+    ///
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 7 ("Name registration") refuses the name then. This server keeps running with
+    /// it, because Macs that know its address, and those of other networks, can use it all the same. The user is told.
+    private func check(_ name: NBPName, of service: Int, on member: Member) async {
+        guard let network = member.network else { return }
+        // An address can change meanwhile. The networks that are closing may still answer.
+        var own = ownAddresses
+        let others = await network.nodes(named: name)
+        own.formUnion(ownAddresses)
+        guard member.names[service]?[name] != nil else { return }
+        let isTaken = others.contains { !own.contains($0) }
+        if isTaken {
+            logger.warning("Another computer on \(member.interface) is also called '\(name.object)' (\(name.type))")
+        }
+        member.names[service]?[name] = isTaken ? .taken : .unique
+    }
+
+    private var ownAddresses: Set<AppleTalkAddress> {
+        Set((members + leaving).compactMap(\.network).flatMap(\.ownAddresses))
     }
 
     /// Finds out which networks are the same, and lets only the first of them answer name lookups.
@@ -497,6 +581,8 @@ public struct AppleTalkNetworkPlace<Server: Sendable>: Sendable {
     public let problem: (any Error)?
     /// The interface through which Macs on this network find the server already.
     public let sameNetworkAs: String?
+    /// The server's name, if another computer on this network has it too.
+    public var takenName: String?
 }
 
 /// A network that a server runs on, or should, as shown to people.
@@ -508,18 +594,27 @@ public struct AppleTalkServedNetwork: Sendable, Equatable {
     public var problem: String?
     /// The interface through which Macs on this network find the server already.
     public var sameNetworkAs: String?
+    /// What is wrong although the server runs there.
+    public var warning: String?
 
-    public init(interface: String, address: AppleTalkAddress?, problem: String? = nil, sameNetworkAs: String? = nil) {
+    public init(
+        interface: String, address: AppleTalkAddress?, problem: String? = nil, sameNetworkAs: String? = nil,
+        warning: String? = nil
+    ) {
         self.interface = interface
         self.address = address
         self.problem = problem
         self.sameNetworkAs = sameNetworkAs
+        self.warning = warning
     }
 
     public init<Server>(_ place: AppleTalkNetworkPlace<Server>, address: AppleTalkAddress?) {
         self.init(
             interface: place.interface, address: address, problem: place.problem.map(appleTalkNetworkProblem),
-            sameNetworkAs: place.sameNetworkAs
+            sameNetworkAs: place.sameNetworkAs,
+            warning: place.takenName.map {
+                "Another computer is also called “\($0)”, so Macs can't tell the two apart. Change the name of one of them."
+            }
         )
     }
 
@@ -628,7 +723,7 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
             return await networks.places(of: id).map { place in
                 AppleTalkNetworkPlace(
                     interface: place.interface, server: place.server as? Server, problem: place.problem,
-                    sameNetworkAs: place.sameNetworkAs
+                    sameNetworkAs: place.sameNetworkAs, takenName: place.takenName
                 )
             }
         }
@@ -638,6 +733,10 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
     public var servers: [Server] {
         get async { await places.compactMap(\.server) }
     }
+
+    /// Returns when it is known which networks are the same, which takes a second or two after ``start()``. Before
+    /// that, ``serversByNetwork`` can have two servers for one network.
+    public func waitUntilCompared() async { await networks.waitUntilCompared() }
 
     /// The servers that run now, only one for a network that is reached through several interfaces.
     public var serversByNetwork: [Server] {

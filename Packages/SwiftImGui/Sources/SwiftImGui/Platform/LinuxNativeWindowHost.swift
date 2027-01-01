@@ -15,6 +15,8 @@ final class LinuxNativeWindowHandle: NativeWindowHandle {
     var isHovered: Bool = false
     /// The last size change the app asked for, until it can no longer be undone.
     var recentResize: RecentResize?
+    /// When the window was last opened, in SDL ticks.
+    var lastOpening: UInt64 = 0
 
     init(
         key: String,
@@ -201,6 +203,8 @@ final class LinuxNativeWindowHost: NativeWindowHost {
     /// Routes an SDL3 event to the owning window's `ImGuiContext` and updates focus/resize/close/popup state.
     /// Returns `true` if the application should quit.
     func processEvent(_ event: inout SDL_Event) -> Bool {
+        if isStoppedByModal(event) || runMenuItem(for: event) { return false }
+
         switch event.type {
         case SDL_EVENT_QUIT.rawValue:
             return true
@@ -224,6 +228,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
                    !NativeWindowManager.shared.isMenuOrComboPopup(windowKey: handle.key) {
                     NativeWindowManager.shared.dismissAllPopups(recordForToggleSuppression: true)
                 }
+                NativeWindowManager.shared.focusModal(blocking: handle.key)
             }
 
         case SDL_EVENT_WINDOW_FOCUS_LOST.rawValue:
@@ -381,6 +386,38 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         }
         ImGui.SetCurrentContext(prevCtx)
         return false
+    }
+
+    /// Whether this is a click, a key or the wheel for a window that waits for its dialog. Not every
+    /// compositor keeps them away, so they bring the dialog to the front and go no further.
+    private func isStoppedByModal(_ event: SDL_Event) -> Bool {
+        switch event.type {
+        case SDL_EVENT_MOUSE_BUTTON_DOWN.rawValue, SDL_EVENT_KEY_DOWN.rawValue:
+            guard let handle = handlesByWindowID[extractWindowID(from: event)] else { return false }
+            return NativeWindowManager.shared.focusModal(blocking: handle.key)
+        case SDL_EVENT_MOUSE_WHEEL.rawValue, SDL_EVENT_TEXT_INPUT.rawValue, SDL_EVENT_TEXT_EDITING.rawValue:
+            guard let handle = handlesByWindowID[extractWindowID(from: event)] else { return false }
+            return NativeWindowManager.shared.isBlockedByModal(windowKey: handle.key)
+        default:
+            return false
+        }
+    }
+
+    /// Runs the menu item whose key was pressed together with Ctrl, if it can be used now.
+    private func runMenuItem(for event: SDL_Event) -> Bool {
+        guard event.type == SDL_EVENT_KEY_DOWN.rawValue, !event.key.repeat,
+              !NativeWindowManager.shared.hasOpenMenuOrComboPopup,
+              let shortcut = MenuBarShortcut(keycode: event.key.key, modifiers: event.key.mod),
+              !Application.forwardsControlKeys() else { return false }
+        // Text fields have these keys already.
+        if UI.isWantTextInput, ["a", "c", "v", "x", "z"].contains(shortcut) { return false }
+        if shortcut == "q" {
+            Application.quit()
+            return true
+        }
+        guard let item = MenuBarItem.enabled(for: shortcut, in: Application.menus) else { return false }
+        item.action()
+        return true
     }
 
     private func extractWindowID(from event: SDL_Event) -> SDL_WindowID {
@@ -751,6 +788,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
     func showWindow(_ handle: NativeWindowHandle, focus: Bool) {
         guard let linux = handle as? LinuxNativeWindowHandle else { return }
         _ = SDL_ShowWindow(linux.sdlWindow)
+        linux.lastOpening = SDL_GetTicks()
         if focus && !linux.isTooltip {
             _ = SDL_RaiseWindow(linux.sdlWindow)
             focusedWindowKey = linux.key
@@ -765,7 +803,29 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         _ = SDL_RaiseWindow(linux.sdlWindow)
         focusedWindowKey = linux.key
         hasAnyFocusedWindow = true
+        reopenDialog(linux)
     }
+
+    /// Opens a dialog again to get it in front of the window that waits for it.
+    ///
+    /// On Wayland a program can only ask for the focus (`xdg_activation_v1`). Sway by default just marks the
+    /// window as urgent, and the dialog would stay hidden. A window that opens is always put in front.
+    /// SDL can't tell if this is needed: it reports the focus of the waiting window as the dialog's.
+    private func reopenDialog(_ linux: LinuxNativeWindowHandle) {
+        let now = SDL_GetTicks()
+        // Closing it gives the focus to the window behind, which asks for the dialog again.
+        guard linux.isModalWindow, Self.hidesDialogs, now >= linux.lastOpening + 500 else { return }
+        linux.lastOpening = now
+        _ = SDL_HideWindow(linux.sdlWindow)
+        _ = SDL_ShowWindow(linux.sdlWindow)
+    }
+
+    /// Whether a click on a window can put it in front of its own dialog. GNOME and KDE don't let it.
+    private static let hidesDialogs: Bool = {
+        guard let driver = SDL_GetCurrentVideoDriver(), String(cString: driver) == "wayland" else { return false }
+        let desktop = ProcessInfo.processInfo.environment["XDG_CURRENT_DESKTOP"]?.uppercased() ?? ""
+        return !desktop.contains("GNOME") && !desktop.contains("KDE")
+    }()
 
     func setWindowPosition(_ handle: NativeWindowHandle, x: Float, y: Float) {
         guard let linux = handle as? LinuxNativeWindowHandle else { return }
@@ -822,4 +882,22 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         _ = SDL_SetWindowMaximumSize(sdlWindow, constraints.maxWidth, constraints.maxHeight)
     }
 }
+
+extension MenuBarShortcut {
+    /// The shortcut for a key that is pressed with Ctrl and no other modifier.
+    /// - Parameters:
+    ///   - keycode: An `SDL_Keycode`, which for a key that types a character is that character.
+    ///   - modifiers: The `SDL_Keymod` bits: 0x003 Shift, 0x0C0 Ctrl, 0x300 Alt, 0xC00 Super. The others are
+    ///     Caps Lock and the like.
+    init?(keycode: UInt32, modifiers: UInt16) {
+        guard modifiers & 0x0C0 != 0, modifiers & (0x003 | 0x300 | 0xC00) == 0 else { return nil }
+        switch keycode {
+        case 0x4000_0052: self = .upArrow
+        case 0x08: self = .delete
+        case 0x21...0x7E: self = .key(String(UnicodeScalar(UInt8(keycode))))
+        default: return nil
+        }
+    }
+}
+
 #endif

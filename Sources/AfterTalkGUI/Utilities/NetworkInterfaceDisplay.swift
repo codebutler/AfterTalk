@@ -122,10 +122,12 @@ enum NetworkInterfaceDisplay {
         networks.contains { $0.address != nil } ? "Active \(summary(of: networks))" : "Waiting for a network"
     }
 
-    /// Why a service does not run on some of the networks, or "".
+    /// Why a service does not run on some of the networks, and what is wrong on others, or "".
     static func problems(of networks: [AppleTalkServedNetwork]) -> String {
         networks.compactMap { network in
-            network.problem.map { "\(label(for: network.interface)): \(PlatinumForm.friendlyError($0))" }
+            (network.problem.map(PlatinumForm.friendlyError) ?? network.warning).map {
+                "\(label(for: network.interface)): \($0)"
+            }
         }.joined(separator: "\n")
     }
 
