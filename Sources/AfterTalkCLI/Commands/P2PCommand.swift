@@ -984,19 +984,20 @@ struct P2PCommand: AsyncParsableCommand {
                     printAtOnce("[\(time)] " + (line.isAction ? "* \(name) \(line.text)" : "\(name): \(line.text)"))
                 }
             }
-            @Sendable func showMessage(_ message: LobbyMessageToOne) {
+            @Sendable func showMessage(_ message: LobbyMessageToOne) async {
                 guard message.guest == nil else { return }
+                let isPeer = await manager.isLobbyPeer(message.correspondent.node)
                 if statusJson {
                     emitJSON([
                         "event": "lobby_message", "name": message.name, "node": message.node, "text": message.text,
-                        "isAction": message.isAction, "isOwn": message.isOwn,
+                        "isAction": message.isAction, "isOwn": message.isOwn, "isPeer": isPeer,
                     ])
                 } else {
                     let time = message.date.formatted(date: .omitted, time: .shortened)
                     let person = LobbyPerson(name: message.name).isUser(of: message.node) ? message.node : "\(message.name)/\(message.node)"
                     let writer = message.isOwn ? "You" : person
                     printAtOnce(
-                        "[\(time)] (\(message.isOwn ? "only to \(person)" : "only to you")) "
+                        "[\(time)] (\(message.isOwn ? "only to \(person)\(isPeer ? "" : ", not a peer")" : "only to you")) "
                             + (message.isAction ? "* \(writer) \(message.text)" : "\(writer): \(message.text)")
                     )
                 }
@@ -1008,10 +1009,10 @@ struct P2PCommand: AsyncParsableCommand {
             let updates = await lobby.updates()
             for line in await lobby.lines.suffix(20) { show(line) }
             let mail = await manager.lobbyMail.updates()
-            for message in await manager.lobbyMail.messages.suffix(20) { showMessage(message) }
+            for message in await manager.lobbyMail.messages.suffix(20) { await showMessage(message) }
             return [
                 Task {
-                    for await case .message(let message) in mail { showMessage(message) }
+                    for await case .message(let message) in mail { await showMessage(message) }
                 },
                 Task {
                     for await update in updates {

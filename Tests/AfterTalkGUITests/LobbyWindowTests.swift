@@ -212,7 +212,7 @@ struct LobbyWindowTests {
         let peer = try #require(try b.window.people.first { $0.computer?.name == "Den 6" }?.computer?.id)
         b.chat.isPeer = { $0 == peer }
         for (i, stranger) in strangers.enumerated() {
-            try await poll("Radia is there") { try stranger.window.people.contains { $0.computer?.name == "Studio" } }
+            try await poll("Studio is there") { try stranger.window.people.contains { $0.computer?.name == "Studio" } }
             let radia = try #require(try stranger.window.people.first { $0.computer?.name == "Studio" }?.correspondent)
             try await stranger.chat.send("Buy this", to: radia, as: stranger.chat.nickname)
             try await poll("It arrives") { b.chat.messages.count == i + 1 }
@@ -221,6 +221,33 @@ struct LobbyWindowTests {
         #expect(try b.window.note.hasPrefix("Den 5 wrote to you."))
         await b.stop()
         for stranger in strangers { await stranger.stop() }
+    }
+
+    @Test("One computer opens one window, whatever names it uses, and there are few notifications")
+    func manyNames() async throws {
+        let (a, b) = (try Computer("Workshop"), try Computer("Studio"))
+        let id = UUID(), (toA, toB) = (a.lobby, b.lobby)
+        for computer in [a, b] { await computer.start() }
+        await a.lobby.connect(id) { await toB.receive($0, from: id) }
+        await b.lobby.connect(id) { await toA.receive($0, from: id) }
+        b.chat.isPeer = { _ in true }
+        for computer in [a, b] { computer.chat.openLobby() }
+        try await poll("Studio is there") { try a.window.people.contains { $0.computer?.name == "Studio" } }
+        let studio = try #require(try a.window.people.first { $0.computer?.name == "Studio" }?.computer?.id)
+        for number in 0..<8 {
+            try await a.mail.send(
+                "Hi", to: LobbyPerson(name: "Studio"), at: studio, named: "Studio",
+                as: LobbyPerson(name: "Ada \(number)", computer: "Quadra \(number)")
+            )
+        }
+        try await poll("All have arrived") { b.chat.messages.count == 8 }
+        try await poll("A note in the Lobby") { try b.window.notice.hasSuffix("Double-click the name to read it.") }
+        #expect(b.chat.windows.count == 2)
+        let now = ContinuousClock.now + .seconds(120)
+        #expect((0..<10).filter { _ in b.chat.mayNotify(of: .message, now: now) }.count == ChatRoomService.maxNotificationsPerMinute)
+        #expect(b.chat.mayNotify(of: .mention, now: now))
+        #expect(b.chat.mayNotify(of: .message, now: now + .seconds(61)))
+        for computer in [a, b] { await computer.stop() }
     }
 
     @Test("People are under their AfterTalk computers, also someone who is alone there")
@@ -248,6 +275,28 @@ struct LobbyWindowTests {
         #expect(later.map(\.name) == ["Den, away", "Edsger, Macintosh", "Studio, away"])
         #expect(later.map(\.correspondent) == [known[0], nil, known[1]])
         #expect(later[0].computer?.isHere == false && later[2].computer?.isHere == false)
+
+        // Who wrote and left is there once, and can be blocked.
+        func writer(_ id: UInt8, _ name: String, _ person: LobbyPerson) -> LobbyWriter {
+            LobbyWriter(id: Data([id]), name: name, person: person, date: Date())
+        }
+        let written = ChatPersonRow.tree([den], known: known, writers: [
+            writer(2, "Den", .init(name: "Den")), writer(3, "Studio", .init(name: "Studio")),
+            writer(4, "Cellar", .init(name: "Cellar")), writer(5, "Attic", .init(name: "Joan", computer: "Quadra 650")),
+        ])
+        #expect(written.map(\.name) == later.map(\.name) + ["Cellar, away", "Attic, away", "Joan, Quadra 650"])
+        #expect(written.suffix(3).map { $0.computer?.name } == ["Cellar", "Attic", "Attic"])
+        #expect(written.suffix(3).map { $0.correspondent?.name } == ["Cellar", nil, nil])
+        // After a Mac has written, the one who uses AfterTalk there can still get a message.
+        for (user, others) in [("Cellar", []), ("Ben", ["Ben"])] {
+            let both = ChatPersonRow.tree([], writers: [
+                LobbyWriter(
+                    id: Data([4]), name: "Cellar", person: .init(name: "Joan", computer: "Quadra"), user: .init(name: user), date: Date()
+                ),
+            ])
+            #expect(both.map(\.name) == ["Cellar, away"] + others + ["Joan, Quadra"])
+            #expect(both.map(\.correspondent?.name) == [user] + others + [nil])
+        }
     }
 
     @Test("The Chooser lists the Lobby first, unless it is turned off")
