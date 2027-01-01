@@ -435,7 +435,7 @@ struct AppStatePartsTests {
     @Test("NetBoot stores an address only if the user entered one")
     func netBootAddress() throws {
         try withDefaults { defaults in
-            func afterRelaunch(_ service: NetBootSharingService) -> NetBootSharingService {
+            @MainActor func afterRelaunch(_ service: NetBootSharingService) -> NetBootSharingService {
                 NetBootSharingService.settings.save(service, to: defaults)
                 let next = NetBootSharingService(persistsSettings: false)
                 NetBootSharingService.settings.load(into: next, from: defaults)
