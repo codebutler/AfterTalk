@@ -187,8 +187,21 @@ public actor LobbyService {
         let (stream, continuation) = AsyncStream.makeStream(of: LobbyMessage.self)
         links[id] = continuation
         Task { [weak self] in
+            var hasFailed = false
             for await message in stream {
-                do { try await send(message) } catch { await self?.sendingFailed(on: id) }
+                switch message {
+                // The exchange starts again.
+                case .hello(_, _, answering: nil, _): hasFailed = false
+                case .leave: break
+                // A line must not arrive before one that was lost. The peer would keep that order.
+                default: if hasFailed { continue }
+                }
+                do {
+                    try await send(message)
+                } catch {
+                    hasFailed = true
+                    await self?.sendingFailed(on: id)
+                }
             }
         }
         mesh?.open(id, now: Date())

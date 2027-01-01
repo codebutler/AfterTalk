@@ -558,3 +558,37 @@ test('a device that never accepts data gives an error, and its port can be close
     })(),
   ]);
 });
+
+test('the TashTalk bridge tells Macs with the same node number on different networks apart', () => {
+  const sentToEther = [];
+  const sentToLocalTalk = [];
+  const bridge = new TashTalkEtherTalkBridge({
+    sendEtherTalk: (f) => sentToEther.push(f), sendLLAP: (f) => sentToLocalTalk.push(f),
+  });
+  const peerMac = [0x02, 0, 0, 0, 0, 9];
+  const snap = (oui, pid, payload) => Uint8Array.from([
+    0x09, 0, 7, 0xff, 0xff, 0xff, ...peerMac, 0, 8 + payload.length, 0xaa, 0xaa, 3, ...oui, pid >> 8, pid & 0xff, ...payload,
+  ]);
+  const passes = (net, node) => bridge.handleEtherTalkFromSwitch(snap([8, 0, 7], 0x809b, [
+    0, 14, 0, 0, 0xff, 0, net >> 8, net & 0xff, 5, node, 4, 4, 4, 1,
+  ]));
+  const aarp = (func, srcNet, srcNode, dstNet, dstNode) => bridge.handleEtherTalkFromSwitch(snap([0, 0, 0], 0x80f3, [
+    0, 1, 0x80, 0x9b, 6, 4, 0, func, ...peerMac, 0, srcNet >> 8, srcNet & 0xff, srcNode, 0, 0, 0, 0, 0, 0,
+    0, dstNet >> 8, dstNet & 0xff, dstNode,
+  ]));
+  bridge.handleLLAPFromTashTalk({
+    destinationNode: 20, sourceNode: 5, lapType: LLAP_TYPE_DDP_SHORT, payload: Uint8Array.from([0, 6, 2, 2, 4, 1]),
+  });
+  sentToEther.length = 0;
+
+  assert.equal(passes(0xff00, 5), false, 'its own packets are not sent back');
+  assert.equal(passes(3, 5), true);
+  assert.equal(passes(65300, 5), true);
+  assert.equal(sentToLocalTalk.length, 2);
+
+  assert.equal(aarp(1, 65300, 9, 3, 5), false, 'another Mac has this address');
+  assert.equal(aarp(1, 65300, 9, 0xff00, 5), true);
+  assert.equal(sentToEther.length, 1);
+  aarp(1, 65301, 5, 65300, 9);
+  assert.equal(bridge.bridgeNetwork, 65300, 'the LocalTalk Mac must not move to a taken address');
+});

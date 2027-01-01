@@ -8,6 +8,7 @@ import platform
 import re
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -412,11 +413,40 @@ _SWIFT_TESTING_CASE_RE = re.compile(
     r"(?P<outcome>passed|failed|skipped)" + _SWIFT_TESTING_END
 )
 
+_XCTEST_STARTED_RE = re.compile(
+    r"Test Case '(?:-\[(?:[^.\s]+\.)?(?P<suite>[^\s\]]+)\s+(?P<method>[^\]]+)\]"
+    r"|(?P<suite2>[A-Za-z0-9_]+)\.(?P<method2>[A-Za-z0-9_]+))' started"
+)
+_SWIFT_TESTING_RUN_RE = re.compile(r"^\s*\S+\s+Test run (?:(started)\.|with \d+ tests?\b.*\b(?:passed|failed) after )")
+_XCTEST_RUN_RE = re.compile(r"^Test Suite '[^']+' (started|passed|failed) at ")
+_SWIFTPM_CRASH_RE = re.compile(r"^error: .*unexpected signal", re.IGNORECASE)
+
+
+def swift_test_log_is_complete(log_text: str) -> bool:
+    """Whether every test run in a `swift test` log reached its end. False for a crash or a failed build."""
+    swift_testing = xctest = 0
+    found_run = False
+    for line in log_text.splitlines():
+        if _SWIFTPM_CRASH_RE.search(line):
+            return False
+        if m := _SWIFT_TESTING_RUN_RE.search(line):
+            found_run = True
+            swift_testing += 1 if m.group(1) else -1
+        elif m := _XCTEST_RUN_RE.search(line):
+            found_run = True
+            xctest += 1 if m.group(1) == "started" else -1
+    return found_run and swift_testing <= 0 and xctest <= 0
+
 
 def parse_swift_test_log(log_text: str) -> Dict[str, Dict[str, Any]]:
-    """Parse XCTest and Swift Testing log output into per-suite aggregates."""
+    """Parse XCTest and Swift Testing log output into per-suite aggregates.
+
+    A suite or XCTest case that started and never finished counts as failed: the process died in it.
+    """
     suites: Dict[str, Dict[str, Any]] = {}
     current_swift_suite = "SwiftTesting"
+    open_suites: Counter[str] = Counter()
+    open_cases: Dict[Tuple[str, str], str] = {}
 
     def ensure_suite(suite_name: str) -> Dict[str, Any]:
         return suites.setdefault(
@@ -441,10 +471,17 @@ def parse_swift_test_log(log_text: str) -> Dict[str, Dict[str, Any]]:
             agg["failureLines"].append(raw_line.strip())
         else:
             agg["skipped"] += 1
+        open_cases.pop((suite_name, case_name), None)
         agg["durationMs"] = round(agg["durationMs"] + secs * 1000.0, 2)
         agg["cases"].append({"name": case_name, "outcome": outcome, "durationMs": round(secs * 1000.0, 2)})
 
     for line in log_text.splitlines():
+        m0 = _XCTEST_STARTED_RE.search(line)
+        if m0:
+            case = (m0.group("suite") or m0.group("suite2"), m0.group("method") or m0.group("method2"))
+            open_cases[case] = line.strip()
+            continue
+
         m = _XCTEST_CASE_RE.search(line)
         if m:
             record(m.group("suite"), m.group("method"), m.group("outcome"), float(m.group("secs")), line)
@@ -462,7 +499,9 @@ def parse_swift_test_log(log_text: str) -> Dict[str, Dict[str, Any]]:
             if suite_name:
                 if state == "started":
                     current_swift_suite = suite_name
+                    open_suites[suite_name] += 1
                 elif state in ("passed", "failed"):
+                    open_suites[suite_name] -= 1
                     agg = ensure_suite(suite_name)
                     secs = float(ms.group("secs")) if ms.group("secs") else 0.0
                     if state == "passed":
@@ -486,6 +525,16 @@ def parse_swift_test_log(log_text: str) -> Dict[str, Dict[str, Any]]:
             secs = float(mc.group("secs")) if mc.group("secs") else 0.0
             case_name = mc.group("name").strip("\"'")
             record(current_swift_suite, case_name, mc.group("outcome"), secs, line)
+
+    for suite_name, count in open_suites.items():
+        if count > 0:
+            agg = ensure_suite(suite_name)
+            agg["failed"] += 1
+            agg["failureLines"].append(f'Suite "{suite_name}" started and never finished.')
+    for (suite_name, _), started_line in open_cases.items():
+        agg = ensure_suite(suite_name)
+        agg["failed"] += 1
+        agg["failureLines"].append(f"Never finished: {started_line}")
 
     return suites
 
@@ -572,4 +621,5 @@ def import_swift_test_log(
         "target": target,
         "parsedSuites": len(suites),
         "updatedTests": updated_tests,
+        "complete": swift_test_log_is_complete(log_text),
     }

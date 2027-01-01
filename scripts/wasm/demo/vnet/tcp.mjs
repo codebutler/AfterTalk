@@ -97,6 +97,7 @@ export class VirtualTCPConnection {
     this.sndUna = this.iss; // oldest unacknowledged sequence number
     this.sndNxt = this.iss; // next sequence number to send
     this.rcvNxt = 0;        // next expected sequence number from peer
+    this.peerIss = null;    // sequence number of the SYN that opened a passive connection
     this.peerWindow = 65535;
     this.localWindow = 65535;
     this.inFlightBytes = 0;
@@ -148,22 +149,32 @@ export class VirtualTCPConnection {
    * @param {object} tcp Parsed incoming SYN TCP header
    */
   accept(tcp) {
+    this.peerIss = tcp.seq >>> 0;
     this.rcvNxt = seqAdd(tcp.seq, 1);
     this.peerWindow = tcp.winsize;
     this.sndUna = this.iss;
     this.sndNxt = seqAdd(this.iss, 1);
     this.state = TCP_STATE_SYN_RECEIVED;
 
+    this._sendSynAck();
+    // Mark ready for upper layer immediately on SYN-ACK (same low-latency
+    // contract as Yore/v86 so guests that send data right after ACK flow cleanly).
+    this.state = TCP_STATE_ESTABLISHED;
+  }
+
+  _sendSynAck() {
     this._sendSegment({
       syn: true,
       ack: true,
       seq: this.iss,
-      ackn: this.rcvNxt,
+      ackn: seqAdd(this.peerIss, 1),
       options: { mss: this.mss },
     });
-    // Mark ready for upper layer immediately on SYN-ACK (same low-latency
-    // contract as Yore/v86 so guests that send data right after ACK flow cleanly).
-    this.state = TCP_STATE_ESTABLISHED;
+  }
+
+  /** Whether `tcp` is the SYN that opened this connection, sent again because its answer came late. */
+  isRepeatedSyn(tcp) {
+    return this.peerIss !== null && tcp.syn && !tcp.ack && seqDiff(tcp.seq, this.peerIss) === 0;
   }
 
   /**
@@ -210,9 +221,11 @@ export class VirtualTCPConnection {
       return;
     }
 
-    // Ignore duplicate SYNs on an established session (re-ACK)
+    // A repeated SYN gets the same answer as the first until the peer has acknowledged that, and then
+    // only an ACK (RFC 793 §3.4 and §3.9).
     if (tcp.syn) {
-      this._sendSegment({ ack: true, seq: this.sndNxt, ackn: this.rcvNxt });
+      if (this.isRepeatedSyn(tcp) && this.sndUna === this.iss) this._sendSynAck();
+      else this._sendSegment({ ack: true, seq: this.sndNxt, ackn: this.rcvNxt });
       return;
     }
 

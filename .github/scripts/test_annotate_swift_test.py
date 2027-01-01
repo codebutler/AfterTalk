@@ -228,6 +228,22 @@ class SwiftTestingParsingTests(unittest.TestCase):
         self.assertIn("`Tests/PAPProtocolTests/PAPProtocolTests.swift:1002:9`", summary)
         self.assertIn("120 tests across 12 suites, **3 issue(s)** in 3.456s", summary)
 
+    def test_summaries_of_several_test_targets_are_added_up(self) -> None:
+        log = """\
+✔ Test run with 42 tests in 5 suites passed after 0.812 seconds.
+✘ Test run with 10 tests in 2 suites failed after 1.100 seconds with 3 issues.
+✔ Test run with 8 tests in 1 suite passed after 0.100 seconds.
+"""
+        parser = mod.OutputParser(make_index())
+        for line in log.splitlines():
+            parser.feed_line(line)
+        diags = parser.finalize(1, "Linux Tests")
+        summary = mod.render_step_summary(
+            title="Linux Tests", exit_code=1, stats=parser.stats, diagnostics=diags
+        )
+        self.assertIn("60 tests across 8 suites, **3 issue(s)** in 2.012s", summary)
+        self.assertIs(parser.stats.swift_testing_passed_flag, False)
+
     def test_swift_testing_passing_summary_is_concise(self) -> None:
         log = """\
 ◇ Test run started.

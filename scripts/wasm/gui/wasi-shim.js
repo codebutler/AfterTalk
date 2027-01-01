@@ -140,6 +140,22 @@ export function createWasiShim(options = {}) {
     return out;
   }
 
+  /**
+   * Gives a file another length, filled with zeros. Growing leaves room behind the end for the next writes:
+   * `node.data` shows the used part of a larger buffer, which is zero after that part.
+   */
+  function resizeData(node, size) {
+    const old = node.data || new Uint8Array(0);
+    if (size > old.length && size <= old.buffer.byteLength) {
+      node.data = new Uint8Array(old.buffer, 0, size);
+      return;
+    }
+    const spare = size > old.length ? Math.min(old.length, 16 * 1024 * 1024) : 0;
+    const data = new Uint8Array(new ArrayBuffer(size + spare), 0, size);
+    data.set(old.subarray(0, size));
+    node.data = data;
+  }
+
   function view() {
     return new DataView(memory.buffer);
   }
@@ -312,10 +328,7 @@ export function createWasiShim(options = {}) {
       if (!entry) return ERRNO_BADF;
       const node = vfs.get(entry.path);
       if (!node || node.type !== 'file') return ERRNO_INVAL;
-      const newSize = Number(size);
-      const next = new Uint8Array(newSize);
-      if (node.data) next.set(node.data.subarray(0, Math.min(node.data.length, newSize)));
-      node.data = next;
+      resizeData(node, Number(size));
       node.mtime = nowNs();
       emitPut(entry.path, node);
       return ERRNO_SUCCESS;
@@ -444,12 +457,7 @@ export function createWasiShim(options = {}) {
         const len = dv.getUint32(iovsPtr + i * 8 + 4, true);
         const slice = mem.subarray(ptr, ptr + len);
         const end = entry.offset + len;
-        const cur = node.data || new Uint8Array(0);
-        if (end > cur.length) {
-          const grown = new Uint8Array(end);
-          grown.set(cur);
-          node.data = grown;
-        }
+        if (!node.data || end > node.data.length) resizeData(node, end);
         node.data.set(slice, entry.offset);
         entry.offset = end;
         total += len;
@@ -474,18 +482,19 @@ export function createWasiShim(options = {}) {
       const startIdx = Number(cookie);
       for (let i = startIdx; i < children.length; i++) {
         const nameBytes = encoder.encode(children[i].name);
-        const recSize = 24 + nameBytes.length;
-        if (pos + recSize > bufLen) {
-          // Fill remaining bytes up to bufLen to signal truncation per WASI spec
-          pos = bufLen;
-          break;
-        }
-        dv.setBigUint64(bufPtr + pos + 0, BigInt(i + 1), true); // d_next
-        dv.setBigUint64(bufPtr + pos + 8, BigInt(i + 2), true); // d_ino
-        dv.setUint32(bufPtr + pos + 16, nameBytes.length, true); // d_namlen
-        dv.setUint8(bufPtr + pos + 20, children[i].node.type === 'dir' ? FILETYPE_DIRECTORY : FILETYPE_REGULAR_FILE);
-        mem.set(nameBytes, bufPtr + pos + 24);
-        pos += recSize;
+        const record = new Uint8Array(24 + nameBytes.length);
+        const header = new DataView(record.buffer);
+        header.setBigUint64(0, BigInt(i + 1), true); // d_next
+        header.setBigUint64(8, BigInt(i + 2), true); // d_ino
+        header.setUint32(16, nameBytes.length, true); // d_namlen
+        header.setUint8(20, children[i].node.type === 'dir' ? FILETYPE_DIRECTORY : FILETYPE_REGULAR_FILE);
+        record.set(nameBytes, 24);
+        // WASI preview 1: a buffer filled to its end means that there is more, so the last entry may be cut off.
+        // wasi-libc reads the length of the name from the part that fits.
+        const fits = record.subarray(0, bufLen - pos);
+        mem.set(fits, bufPtr + pos);
+        pos += fits.length;
+        if (pos === bufLen) break;
       }
       dv.setUint32(bufUsedPtr, pos, true);
       return ERRNO_SUCCESS;

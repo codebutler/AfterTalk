@@ -867,6 +867,11 @@ final class FileSharingService {
     /// How the server was last started, for ``restart(on:)``.
     private var allowedEphemeralPort = false
 
+    /// The port to listen on. 0 lets the system choose one, which only tests may ask for.
+    var parsedTCPPort: UInt16 {
+        UInt16(tcpPort.trimmingCharacters(in: .whitespaces)) ?? AFPServerConfig.Defaults.tcpPort
+    }
+
     /// - Parameter networks: The AppleTalk networks to serve. AFP over TCP listens on every address.
     func start(on networks: AppleTalkNetworks, allowEphemeralPort: Bool = false) {
         guard !isRunning, !isStarting else { return }
@@ -879,7 +884,6 @@ final class FileSharingService {
             return
         }
 
-        let parsedTCPPort = UInt16(tcpPort.trimmingCharacters(in: .whitespaces)) ?? AFPServerConfig.Defaults.tcpPort
         if enableTCP && parsedTCPPort == 0 && !allowEphemeralPort {
             errorMessage = "Enter a valid TCP port (1–65535)."
             return
