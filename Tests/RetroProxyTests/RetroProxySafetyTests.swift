@@ -10,6 +10,7 @@ import Glibc
 #elseif canImport(Darwin)
 import Darwin
 #endif
+import Synchronization
 import TestSupport
 import SwiftSoup
 import Testing
@@ -892,6 +893,80 @@ struct RetroProxyAccessControlTests {
             #expect(try await tunnel.get().hasSuffix("220 ready\r\n"))
         }
     }
+
+    /// Starts an answer that never ends, and counts the connections that are open.
+    private final class EndlessOrigin: ChannelInboundHandler, Sendable {
+        typealias InboundIn = ByteBuffer
+        let open: Mutex<Int>
+        init() { open = Mutex(0) }
+        func channelActive(context: ChannelHandlerContext) { open.withLock { $0 += 1 } }
+        func channelInactive(context: ChannelHandlerContext) { open.withLock { $0 -= 1 } }
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            context.channel.writeAndFlush(ByteBuffer(string: "HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\nstart"), promise: nil)
+        }
+    }
+
+    @Test("When the browser closes the connection, the download ends and the connection is free again", .timeLimit(.minutes(1)))
+    func closedClientEndsDownload() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let handler = EndlessOrigin()
+        let origin = try await ServerBootstrap(group: group)
+            .childChannelInitializer { $0.pipeline.addHandler(handler) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        func wait(for count: Int) async throws {
+            while handler.open.withLock({ $0 }) != count { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        try await withProxy(allowLocal: true, limits: { _ in .init(clientConnections: 1) }) { proxy, proxyPort, _, _, _ in
+            for round in 0..<3 {
+                let client = try await ClientBootstrap(group: group).connect(host: "127.0.0.1", port: Int(proxyPort)).get()
+                try await client.writeAndFlush(
+                    ByteBuffer(string: "GET http://127.0.0.1:\(origin.localAddress!.port!)/\(round) HTTP/1.0\r\n\r\n")
+                ).get()
+                try await wait(for: 1)
+                try await client.close().get()
+                try await wait(for: 0)
+                while await proxy.stats().activeConnections > 0 { try await Task.sleep(for: .milliseconds(5)) }
+            }
+            #expect(proxy.logBuffer.snapshot().allSatisfy { !$0.isError })
+        }
+        try await origin.close().get()
+    }
+
+#if os(Linux)
+    /// A full queue of waiting connections makes Linux ignore new ones, like a server that does not answer.
+    @Test("When the browser closes while the proxy still connects, the connection is free again", .timeLimit(.minutes(1)), arguments: ["GET http://%/", "CONNECT %"])
+    func closedClientEndsConnecting(request: String) async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let origin = try await ServerBootstrap(group: group)
+            .serverChannelOption(.backlog, value: 1)
+            .serverChannelOption(.autoRead, value: false)
+            .bind(host: "127.0.0.1", port: 0).get()
+        let port = origin.localAddress!.port!
+        var waiting: [any Channel] = []
+        while let channel = try? await ClientBootstrap(group: group).connectTimeout(.milliseconds(500))
+            .connect(host: "127.0.0.1", port: port).get() {
+            waiting.append(channel)
+            try #require(waiting.count < 50)
+        }
+        try await withProxy(
+            allowLocal: true, limits: { _ in .init(clientConnections: 1) }, connectPorts: { _ in [UInt16(port)] }
+        ) { proxy, proxyPort, _, _, _ in
+            let client = try await ClientBootstrap(group: group).connect(host: "127.0.0.1", port: Int(proxyPort)).get()
+            let line = request.replacingOccurrences(of: "%", with: "127.0.0.1:\(port)")
+            try await client.writeAndFlush(ByteBuffer(string: "\(line) HTTP/1.0\r\n\r\n")).get()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(await proxy.stats().activeConnections == 1)
+            try await client.close().get()
+            let closed = ContinuousClock.now
+            while await proxy.stats().activeConnections > 0 { try await Task.sleep(for: .milliseconds(5)) }
+            // Both kinds of connection give up by themselves only after 15 seconds or more.
+            #expect(closed.duration(to: .now) < .seconds(8))
+            #expect(proxy.logBuffer.snapshot().allSatisfy { !$0.isError })
+        }
+        for channel in waiting { try await channel.close().get() }
+        try await origin.close().get()
+    }
+#endif
 
     @Test("A client that is still sending when it is refused gets the whole answer")
     func refusalSurvivesUnreadRequest() async throws {

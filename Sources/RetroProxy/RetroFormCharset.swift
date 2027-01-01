@@ -91,6 +91,14 @@ enum RetroFormCharset {
         }
     }
 
+    /// The character set that a browser uses for what it sends from a page in `name`: UTF-8 for UTF-16 and for unknown
+    /// ones (WHATWG Encoding Standard section 4.3, "get an output encoding").
+    static func outputCharset(named name: String) -> HTMLTextDecoder.Charset {
+        guard let charset = HTMLTextDecoder.Charset(name: name) else { return .utf8 }
+        if case .utf16 = charset { return .utf8 }
+        return charset
+    }
+
     /// The name of a character set that pages also call by the name of a smaller one (WHATWG Encoding
     /// Standard section 4.2). A site that reads the name must be told the one that is really used.
     private static func encodingName(of charset: HTMLTextDecoder.Charset) -> String? {
@@ -319,7 +327,7 @@ enum RetroFormCharset {
     }
 
     /// WHATWG URL section 1.3, "application/x-www-form-urlencoded percent-encode set".
-    private static func percentEncoded(_ bytes: [UInt8]) -> [UInt8] {
+    static func percentEncoded(_ bytes: [UInt8]) -> [UInt8] {
         let hex = Array("0123456789ABCDEF".utf8)
         var result: [UInt8] = []
         for byte in bytes {
