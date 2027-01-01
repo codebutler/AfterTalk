@@ -466,7 +466,7 @@ public enum PrintOutputBackend {
             let res = try StyleWriterDecoder().decode(data, limits: .streaming, onPage: output)
             isTruncated = res.isTruncated
             diagnosticNote = res.summary
-        case .laserWriter, .epsonStylus:
+        case .laserWriter, .epsonStylus, .colorStyleWriter6500:
             isTruncated = false
             diagnosticNote = nil
         }
@@ -682,7 +682,7 @@ public enum PrintOutputBackend {
     /// Prepare a local file for transmission to any classic AppleTalk printer over PAP:
     /// - `.laserWriter`: delegates to ``preparePostScript(from:)``.
     /// - `.styleWriter`: throws ``PrintBackendError/printerNotSupported(_:)``. ``StyleWriterPrinterDriver`` makes its jobs.
-    /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`, `.epsonStylus`:
+    /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`, `.epsonStylus`, `.colorStyleWriter6500`:
     ///   - Raw printer escape streams (`.iw2`, `.iwlq`, `.pcl`, `.prn`, `.raw`, or leading `ESC`) pass through verbatim.
     ///   - Raster images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.ppm`, `.tif`, `.tiff`, `.gif`) are decoded to RGBA
     ///     and encoded with ``VintagePrinterEncoder``.
@@ -721,6 +721,8 @@ public enum PrintOutputBackend {
                     return VintagePrinterEncoder.encodeImageForImageWriterII(page, colorMode: colorMode, pitch: .extended72)
                 case .imageWriterLQ:
                     return VintagePrinterEncoder.encodeImageForImageWriterLQ(page, colorMode: colorMode)
+                case .colorStyleWriter6500:
+                    return VintagePrinterEncoder.encodeImageForColorStyleWriter6500(page, color: colorMode)
                 case .deskWriter:
                     return VintagePrinterEncoder.encodeImageForDeskWriter(
                         page,
@@ -746,7 +748,7 @@ public enum PrintOutputBackend {
             return VintagePrinterEncoder.encodeTextForImageWriterII(text)
         case .imageWriterLQ:
             return VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
-        case .deskWriter:
+        case .deskWriter, .colorStyleWriter6500:
             return VintagePrinterEncoder.encodeTextForDeskWriter(text)
         case .epsonStylus:
             return ESCP2Encoder.encodeText(text)
@@ -767,6 +769,10 @@ public enum PrintOutputBackend {
     static func requirePlainText(_ data: Data, fileExtension ext: String) throws {
         if ext == "pdf" || data.starts(with: Data("%PDF-".utf8)) {
             throw PrintBackendError.unsupportedInputFormat("PDF files can only be sent to a PostScript printer")
+        }
+        // Printed as text, a PostScript file would come out as its source code.
+        if ext == "ps" || ext == "eps" || data.starts(with: Data("%!".utf8)) || data.starts(with: Data("\u{04}%!".utf8)) {
+            throw PrintBackendError.unsupportedInputFormat("PostScript files can only be sent to a PostScript printer")
         }
         let signatures: [Data] = [
             Data(RasterPageEncoder.pngSignature),

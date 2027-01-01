@@ -1064,7 +1064,7 @@ Integers are big-endian. Nodes pass on both as they are.
 - The lines with the **2,000** highest stamps, of the last **7 days**. Which ones are dropped depends on the stamps only, so nodes that have received the same lines keep the same ones. For the age, a node takes its own clock or the corrected one (below), whichever is behind, because a dropped line never comes back.
 - A line that it still has, or that is older than the last one dropped, is refused. This stops loops and repetitions without a hop count.
 - A line more than **10 minutes** ahead of the node's clock waits until its time has come, and is neither shown nor passed on before. An answer to it has a later time and so waits as well. A line more than a day ahead is refused.
-- A node compares its clock with those of its peers (`hello`) and uses the middle of all, its own included, if that is more than a minute away. Of two it takes the one ahead. If its clock was set, it starts the exchange again with a new `hello`.
+- A node compares its clock with those of its peers (`hello`) and uses the middle of all, its own included, if that is more than a minute away. Of two it takes the one ahead, but not if that is more than about a day, because one peer alone may be wrong. Nor does one alone change what several agreed on. Without peers, the last correction stays. If its clock was set, it starts the exchange again with a new `hello`.
 
 ### 11.4 Messages
 
@@ -1079,7 +1079,7 @@ Two nodes speak over an ordered, reliable channel. Messages are the JSON encodin
 | `leave` | | The Lobby was turned off |
 
 - **Order:** a node sends the lines that the peer lacks in the order in which it received them itself, old ones and new ones alike. So whoever gets a line has got what its author had seen, or gets it first, unless the sender has dropped that to make room.
-- **Flow control:** once 256 KiB of records are on the way, no more are added until `received` comes. A node delays it for a peer that sends more than 20 records a second after the first 4,000, and takes nothing more from one that doesn't wait.
+- **Flow control:** once 256 KiB of records are on the way, no more are added until `received` comes. A node delays it for a peer that sends more than 20 records a second after the first 4,000, and takes nothing more from one that doesn't wait. A line that pushes out another one counts as 4 records, a new session or a `have` as 200. Until the peer has waited, a node doesn't answer a new session and ignores further `have`.
 - **Verification:** the hash of an author's keys must be its Lobby ID, and the signature must be valid. Anything else is dropped.
 
 Nobody can be removed from the Lobby as a whole. A node that doesn't want to show someone's lines still passes them on, so that the others don't miss any.
