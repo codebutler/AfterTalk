@@ -155,7 +155,11 @@ struct ServiceReloadTests {
         _ = await supervisor.reloadConfig(config)
         #expect(await !supervisor.peers.takesName(taker))
         #expect(await supervisor.peers.takesName(AFPSharedVolumeConfig(name: "d", path: "/other")), "its new name is taken")
+        config.services[0].config["volumes"] = .array([])
+        _ = await supervisor.reloadConfig(config)
         config.services[0].config = settings
+        _ = await supervisor.reloadConfig(config)
+        #expect(await supervisor.peers.takesName(taker), "also a folder that is new in a disabled service")
         config.services[0].enabled = true
         #expect(await supervisor.reloadConfig(config).startedIDs == ["first"])
         #expect(await offered() == "first")

@@ -174,13 +174,17 @@ actor DaemonPeers {
         // It may have been started again already.
         guard servers[serviceID] == nil else { return }
         places.removeAll { $0 == serviceID }
-        guard let volumes, let known = startVolumes[serviceID] else { return }
+        guard let volumes else { return }
+        let known = startVolumes[serviceID] ?? [:]
         var kept: [String: StartVolume] = [:]
         // The settings can have new names too.
         for volume in volumes {
             let source = Self.source(of: volume)
             if volume.name.isEmpty {
-                for (name, old) in known where old.hasOwnName && old.source == source { kept[name] = old }
+                // Its own name is only known if it had no other one before. Without it, all its names may be the one.
+                let names = known.filter { $0.value.source == source }
+                let own = names.filter(\.value.hasOwnName)
+                kept.merge(own.isEmpty ? names : own) { first, _ in first }
             } else {
                 kept[volume.name] = StartVolume(volumeID: 0, source: source, hasOwnName: false)
             }
