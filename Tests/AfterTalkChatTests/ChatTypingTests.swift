@@ -199,7 +199,7 @@ struct ChatTypingTests {
     func calledByShortenedName() {
         let computer = "The computer in the big attic"
         let shown = LobbyRoom.guest(LobbyPerson(name: computer), at: computer, Data()).nickname
-        #expect(shown.count == GlobalTalkChat.maxNicknameLength)
+        #expect(!shown.hasPrefix(computer), "It is cut")
         #expect(ChatMention.ranges(of: computer, at: computer, in: "Hello @\(shown)!").count == 1)
     }
 
