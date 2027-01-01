@@ -150,6 +150,7 @@ struct AppleScriptSemanticsTests {
         (#"open file "x" in folder "A""#, #"odoc «class file» "x" of «class cfol» "A""#),
         (#"save document 1 in file "Copy""#, #"save «class docu» 1 kfil=«class file» "Copy""#),
         (#"save (document 1 in window 1) in file "Copy""#, #"save «class docu» 1 of «class cwin» 1 kfil=«class file» "Copy""#),
+        (#"make new document with data "Hello""#, #"crel kocl=«class docu» data="Hello""#),
         (#"save document 1 in file "Copy" in folder "Docs""#, #"save «class docu» 1 kfil=«class file» "Copy" of «class cfol» "Docs""#),
         // One of the matches, not all of them
         (#"delete first file of desktop whose name contains "x""#, #"delo first «class file» of every «class file» whose (...) of property «desk»"#),
@@ -212,6 +213,18 @@ struct AppleScriptSemanticsTests {
             transport: transport
         )
         #expect(describe(await transport.sent.first) == #"getd every «class file» whose (...) of «class cfol» "Docs""#)
+    }
+
+    @Test("A handler's parameter is no variable outside of it")
+    func parameterOutsideHandler() async throws {
+        let transport = RecordingTransport()
+        _ = try await AppleScriptInterpreter.run(
+            "set theRecord to {wanted:\"Report\"}\ntell application \"Finder\" of machine \"m\"\n"
+                + "get every file of desktop whose name is wanted of theRecord\nend tell\n"
+                + "on helper(wanted)\nreturn wanted\nend helper",
+            transport: transport
+        )
+        #expect(await transport.sent.count == 1)
     }
 
     @Test("A script that cannot be sent as written sends nothing", arguments: [

@@ -421,7 +421,8 @@ public actor RetroHTTPProxyServer {
         // Whether the last fetch left out cookies and passwords; a repeat of it must do the same.
         var strippedCredentials = stripCredentials
         @Sendable func fetch(
-            _ request: HTTPRequest, from endpoint: HTTPTargetEndpoint, stripCredentials: Bool
+            _ request: HTTPRequest, from endpoint: HTTPTargetEndpoint, stripCredentials: Bool,
+            acceptEncoding: String = "gzip, deflate"
         ) async throws -> HTTPResponse {
             try await Self.fetchUpstream(
                 request: request,
@@ -430,6 +431,7 @@ public actor RetroHTTPProxyServer {
                 via: via,
                 allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
                 stripCredentials: stripCredentials,
+                acceptEncoding: acceptEncoding,
                 timeoutSeconds: cfg.connectTimeoutSeconds,
                 maxBodyBytes: cfg.maxBodyBytes,
                 eventLoopGroup: eventLoopGroup
@@ -553,9 +555,11 @@ public actor RetroHTTPProxyServer {
                     var startRequest = request
                     startRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
                     startRequest.headers.append((name: "Range", value: "bytes=0-1023"))
-                    // If the start can't be read, the browser gets the part it asked for.
+                    // It has to come uncompressed to be recognized. If it can't be read, the browser gets the
+                    // part it asked for.
                     if let start = try? await fetch(
-                        startRequest, from: currentEndpoint, stripCredentials: strippedCredentials
+                        startRequest, from: currentEndpoint, stripCredentials: strippedCredentials,
+                        acceptEncoding: "identity"
                     ), (200..<300).contains(start.statusCode) {
                         isRewrittenPart = Self.rewriting(
                             of: start, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
@@ -949,6 +953,7 @@ public actor RetroHTTPProxyServer {
         via: String,
         allowInsecureTLS: Bool,
         stripCredentials: Bool,
+        acceptEncoding: String,
         timeoutSeconds: Int,
         maxBodyBytes: Int,
         eventLoopGroup: any EventLoopGroup
@@ -970,6 +975,7 @@ public actor RetroHTTPProxyServer {
         let resolver = PermittedAddressResolver(access: access, eventLoop: eventLoop)
         let requestBytes = request.serializeUpstreamRequest(
             endpoint: endpoint,
+            acceptEncoding: acceptEncoding,
             stripCredentials: stripCredentials,
             via: via
         )

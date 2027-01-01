@@ -199,8 +199,9 @@ struct RetroProxyAccessControlTests {
             let type = request.hasPrefix("get /file.zip") ? "application/zip" : "text/html"
             // Any other range asks for the end of the page.
             let isStart = request.contains("range: bytes=0-")
-            let part = isStart ? page[...] : page.suffix(6)
-            let typeLine = request.hasPrefix("get /untyped") ? "" : request.hasPrefix("get /several") && !isStart
+            // Nobody recognizes the start of a compressed page.
+            let part = isStart ? (request.contains("gzip") ? "compressed" : page[...]) : page.suffix(6)
+            let typeLine = request.hasPrefix("get /untyped") || request.hasPrefix("get /pastuntyped") ? "" : request.hasPrefix("get /several") && !isStart
                 ? "Content-Type: multipart/byteranges; boundary=x\r\n" : "Content-Type: \(type)\r\n"
             let isPastEnd = request.hasPrefix("get /past") && request.contains("\r\nrange:") && !isStart
             let reply = isPastEnd ? "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n"
@@ -272,7 +273,7 @@ struct RetroProxyAccessControlTests {
                 try await send("GET http://127.0.0.1:\(originPort)/\(path) HTTP/1.0\r\nRange: bytes=44-\r\n\r\n")
             }
             // Without a type the proxy has to look at the start of the file.
-            for path in ["page.html", "untyped", "several", "past"] {
+            for path in ["page.html", "untyped", "several", "past", "pastuntyped"] {
                 let page = try await resume(path)
                 #expect(page.contains(" 200 ") && page.contains("start of the page"), "\(path)")
                 #expect(!page.lowercased().contains("content-range") && !page.lowercased().contains("accept-ranges: bytes"))

@@ -26,8 +26,9 @@ public struct AppleScriptParser: Sendable {
     private var inNamesParameter = false
     /// Lowercase names of the handlers that the script defines.
     private let handlerNames: Set<String>
-    /// Lowercase names of the variables that the script sets, without the ones that are also properties.
-    private let variableNames: Set<String>
+    /// Lowercase names of the variables that the script sets and, inside a handler, of its parameters, without the
+    /// ones that are also properties.
+    private var variableNames: Set<String>
 
     /// Limit on constructs that enclose one another.
     ///
@@ -75,8 +76,7 @@ public struct AppleScriptParser: Sendable {
         self.variableNames = Self.assignedVariables(in: tokens)
     }
 
-    /// Finds the variables of `set <name> to`, `repeat with <name>` and `copy … to <name>`, and the parameters
-    /// of `on <handler>(<name>, …)`.
+    /// Finds the variables of `set <name> to`, `repeat with <name>` and `copy … to <name>`.
     private static func assignedVariables(in tokens: [AppleScriptToken]) -> Set<String> {
         var names: Set<String> = []
         func word(_ index: Int) -> String? { tokens.indices.contains(index) ? tokens[index].lowercasedWord : nil }
@@ -87,10 +87,12 @@ public struct AppleScriptParser: Sendable {
             let endsStatement = index + 1 == tokens.endIndex || [.newline, .eof].contains(tokens[index + 1].kind)
             let isCopy = word(index - 1) == "to" && endsStatement
             if isSet || isLoop || isCopy { names.insert(name) }
-            if word(index - 1) == "on", index + 1 < tokens.endIndex, tokens[index + 1].kind == .lparen {
-                names.formUnion(tokens[(index + 2)...].prefix { $0.kind != .rparen && $0.kind != .newline }.compactMap(\.lowercasedWord))
-            }
         }
+        return usableAsVariables(names)
+    }
+
+    /// `names` without those that mean something else in an expression.
+    private static func usableAsVariables(_ names: Set<String>) -> Set<String> {
         let resolver = AppleScriptTermResolver()
         // `length of` and `count of` are expressions, whatever variables there are.
         return names.subtracting(["length", "count"]).filter { resolver.resolvePropertyCode(named: $0) == nil }
@@ -649,8 +651,11 @@ public struct AppleScriptParser: Sendable {
         // `exit repeat` in a handler cannot leave a loop around the call or the declaration.
         let outerLoopDepth = loopDepth
         loopDepth = 0
+        let outerVariableNames = variableNames
+        variableNames.formUnion(Self.usableAsVariables(Set(params.map { $0.lowercased() })))
         let body = try parseBlock(stopWords: ["end"])
         loopDepth = outerLoopDepth
+        variableNames = outerVariableNames
         try expectWord("end", context: "to close handler '\(name)'")
         if case .word = current.kind {
             advance() // optional handler name after 'end'

@@ -195,6 +195,8 @@ struct PrintJobContentTests {
             printer.pagesWithInk(String(repeating: "Some text\n", count: $0) + "x").count == 2
         } ?? 0)
         #expect(printer.pagesWithInk(full + "\n\u{0C}Two") == [true, false, true])
+        // Blank lines at the end are no request for one.
+        #expect(printer.pagesWithInk(full + "\n\n") == [true])
         #expect(printer.pagesWithInk("One\u{0C}\u{0C}Two") == [true, false, true])
     }
 }
