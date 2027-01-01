@@ -293,6 +293,8 @@ public struct ANAScreenshotCapture: Sendable, Equatable {
     public let cursorVisible: Bool
     /// Whether the remote Screen Curtain is engaged.
     public let isScreenLocked: Bool
+    /// Whether the whole screen had arrived. Otherwise the areas that had not are gray.
+    public let isComplete: Bool
     /// Lossless 8-bit RGBA PNG bytes (`ISO/IEC 15948` / `RFC 2083`).
     public let pngData: Data
 
@@ -307,6 +309,7 @@ public struct ANAScreenshotCapture: Sendable, Equatable {
         cursorPosition: ANAQuickDrawPoint,
         cursorVisible: Bool,
         isScreenLocked: Bool,
+        isComplete: Bool = true,
         pngData: Data
     ) {
         self.width = width
@@ -319,6 +322,7 @@ public struct ANAScreenshotCapture: Sendable, Equatable {
         self.cursorPosition = cursorPosition
         self.cursorVisible = cursorVisible
         self.isScreenLocked = isScreenLocked
+        self.isComplete = isComplete
         self.pngData = pngData
     }
 }
@@ -329,9 +333,10 @@ extension ANASession {
     /// Capture a PNG screenshot from this authenticated ANA/ARD workstation session.
     ///
     /// If no opcode `0x23` screen-sharing stream is active yet (or if `controlMode == .control`
-    /// is requested while currently in `.observe`), negotiates a screen stream and waits for
-    /// incoming `0x03` tile/rect/CLUT updates until either `settleDuration` passes after the
-    /// last received frame or `timeout` elapses. When `keepObserving` is `false` (default for
+    /// is requested while currently in `.observe`), negotiates a screen stream and waits for the
+    /// whole first picture, and then until `settleDuration` passes after the last received frame.
+    /// A slow Mac can need longer than `timeout` for it: then ``ANAScreenshotCapture/isComplete`` is
+    /// `false`, or this throws if nothing has arrived at all. When `keepObserving` is `false` (default for
     /// one-shot captures), sends `0x23 sub=3` (`stopObserving`) before returning.
     ///
     /// When a screen stream is already active (persistent observe/control session), optionally
@@ -370,18 +375,21 @@ extension ANASession {
         let deadline = ContinuousClock.now + timeout
 
         while ContinuousClock.now < deadline {
+            guard !isClosed else { throw ANAClientError.sessionClosed }
+            guard isObserving else { break }
             let gen = currentFramebuffer?.generation ?? 0
             if gen != lastGen {
                 lastGen = gen
                 lastUpdateTime = ContinuousClock.now
-            } else if let lastUpdate = lastUpdateTime,
+            } else if screenPictureComplete, let lastUpdate = lastUpdateTime,
                       ContinuousClock.now - lastUpdate >= settleDuration {
                 // Burst of tile/rect packets has settled after receiving >= 1 update.
                 break
             }
-            try? await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(20))
         }
 
+        let isComplete = screenPictureComplete
         let framesApplied = Int(lastGen &- startGen)
         let tilesUpdated = max(0, totalScreenTilesApplied - startTiles)
         let snapshotFB = currentFramebuffer
@@ -390,8 +398,9 @@ extension ANASession {
             try? await stopObserving()
         }
 
-        guard let fb = snapshotFB else {
-            throw ANAClientError.timeout("No framebuffer available from remote workstation")
+        // The areas that have not arrived are gray. Without any, it would be a picture of nothing.
+        guard let fb = snapshotFB, isComplete || fb.generation > 0 else {
+            throw ANAClientError.timeout("The workstation has not sent its screen. Try again with a longer timeout")
         }
 
         let pngData: Data
@@ -427,6 +436,7 @@ extension ANASession {
             cursorPosition: fb.cursorPosition,
             cursorVisible: fb.cursorVisible,
             isScreenLocked: fb.isScreenLocked,
+            isComplete: isComplete,
             pngData: pngData
         )
     }

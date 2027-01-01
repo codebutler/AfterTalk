@@ -23,7 +23,7 @@ Devices appear by themselves as AfterTalk finds them. Press **⌘R** to scan aga
 You can drag files onto the map from Finder, your Linux file manager, or any file window in AfterTalk. What happens depends on where you drop them:
 
 - **On a Mac or file server:** AfterTalk copies the files there, with their resource forks and Finder information. If more than one disk is available, it asks which to use. If the Mac offers only Apple Network Assistant, **Copy Items** opens instead.
-- **On a printer:** The Print dialog opens for that printer. You can drop PDF, PostScript, text and image files.
+- **On a printer:** The Print dialog opens for that printer. You can drop PDF, PostScript, text and image files. If you drop several, they print one after another.
 - **On your own computer:** A disk image opens so you can browse it, and an archive such as a `.sit` or `.hqx` opens so you can look inside. While File Sharing is on, AfterTalk offers to share the disk image, and copies ordinary files into your shared folder.
 
 ![A file being dragged onto a Quadra 800 on the Network Map, with the label Upload to Quadra 800](/AfterTalk/gui/light/network-map-drop.png)

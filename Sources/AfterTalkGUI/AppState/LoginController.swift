@@ -430,8 +430,8 @@ final class LoginController {
                 try await client.changePassword(
                     username: username, oldPassword: oldPassword, newPassword: newPassword
                 )
-                try Task.checkCancellation()
                 hasChanged = true
+                try Task.checkCancellation()
                 self.password = newPassword
                 form.reset()
 

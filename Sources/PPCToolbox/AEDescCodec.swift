@@ -36,6 +36,13 @@ public enum AEDescCodecError: Error, Equatable, Sendable, LocalizedError {
     case nestingDepthExceeded(Int)
     /// Container declared an implausibly large item count relative to remaining bytes.
     case invalidItemCount(UInt32)
+    /// The text has a character that `'TEXT'` (MacRoman) can't hold. Nothing was sent.
+    case unencodableText(Character)
+
+    /// Whether the event was refused before anything was sent, because of its text.
+    public var isUnencodableText: Bool {
+        if case .unencodableText = self { true } else { false }
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -53,6 +60,8 @@ public enum AEDescCodecError: Error, Equatable, Sendable, LocalizedError {
             return "AEDesc exceeded maximum nesting depth of \(limit)"
         case .invalidItemCount(let count):
             return "Invalid AEDesc container item count: \(count)"
+        case .unencodableText(let character):
+            return "Classic Mac OS text has no character “\(character)”"
         }
     }
 }
@@ -466,7 +475,13 @@ public enum AEDescCodec {
             var d = Data(); appendBE64(&d, value.bitPattern); return d
         case .text(let string):
             // Classic Mac OS 'TEXT' descriptors carry raw MacRoman bytes with no length prefix.
-            return MacRomanCodec.encodeWithReplacement(string)
+            // A "?" in place of a character would name another file, or change what a script wrote.
+            guard let encoded = MacRomanCodec.encode(string) else {
+                throw AEDescCodecError.unencodableText(
+                    string.first { MacRomanCodec.encode(String($0)) == nil } ?? "?"
+                )
+            }
+            return encoded
         case .unicodeText(let string):
             // 'utxt' on the wire is always big-endian UTF-16 code units (verified via AEFlattenDesc).
             var out = Data()

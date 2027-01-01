@@ -385,7 +385,8 @@ public struct AppleScriptParser: Sendable {
         guard case .identifier(let word, let location) = expr, names.value.isInProgram else { return }
         let name = word.lowercased()
         let builtin = Self.builtinTerms
-        guard !Self.languageConstants.contains(name), !variableNames.contains(name), programCommands?.hasTerm(name) != true,
+        guard !name.hasPrefix("|"), !Self.languageConstants.contains(name),
+              !variableNames.contains(name), !variableNames.contains("|\(name)|"), programCommands?.hasTerm(name) != true,
               builtin.resolvePropertyCode(named: name) == nil, builtin.resolveClassCode(named: name) == nil,
               builtin.resolveEnumeratorCode(named: name) == nil, builtin.resolveVerb(named: name) == nil else { return }
         // A variable can also come from a declaration, a list, a handler or an `on error`. So any use that is not a
@@ -415,7 +416,7 @@ public struct AppleScriptParser: Sendable {
                     location: current.location
                 )
             }
-            names.append(name)
+            names.append(AppleScriptToken.bareName(name))
             advance()
             guard current.kind == .comma else { return names }
             advance()
@@ -839,7 +840,7 @@ public struct AppleScriptParser: Sendable {
                             location: current.location
                         )
                     }
-                    params.append(paramName)
+                    params.append(AppleScriptToken.bareName(paramName))
                     advance()
                     if current.kind == .comma {
                         advance()
@@ -857,7 +858,7 @@ public struct AppleScriptParser: Sendable {
             advance()
         } else if name.lowercased() == "run", case .word(let arguments) = current.kind {
             // `on run argv`: the arguments are one list, and the parentheses are left out.
-            params.append(arguments)
+            params.append(AppleScriptToken.bareName(arguments))
             advance()
         }
 
@@ -875,7 +876,7 @@ public struct AppleScriptParser: Sendable {
             advance() // optional handler name after 'end'
         }
         try expectStatementEnd()
-        return .handlerDecl(name: name, parameters: params, body: body, location: loc)
+        return .handlerDecl(name: AppleScriptToken.bareName(name), parameters: params, body: body, location: loc)
     }
 
     // MARK: - Expressions & Verb Commands
@@ -1333,8 +1334,10 @@ public struct AppleScriptParser: Sendable {
         while !stopAtPrepositions {
             let loc = current.location
             guard matchWord("as") else { break }
-            guard case .word(let typeWord) = current.kind else { break }
+            guard case .word(var typeWord) = current.kind else { break }
             advance()
+            // The one name of a type that has two words.
+            if typeWord.lowercased() == "unicode", matchWord("text") { typeWord += " text" }
             try countOperator()
             left = .coerce(expr: left, typeName: typeWord.lowercased(), location: loc)
             left = try parseConcatenation(startingWith: left, stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
@@ -1619,13 +1622,13 @@ public struct AppleScriptParser: Sendable {
             // `<word> of <container>` for any property name of the dictionary, such as `version of application`
             // or `label index of file 1`, also with a leading `the`.
             var propertyName: String?
-            if hadLeadingThe, let word = current.lowercasedWord {
+            if hadLeadingThe, let word = current.lowercasedWord, !word.hasPrefix("|") {
                 advance()
                 propertyName = word
                 baseExpr = .objectRef(.property(name: word, of: .root), location: loc)
             } else {
                 baseExpr = try parsePrimary()
-                if case .identifier(let word, _) = baseExpr { propertyName = word }
+                if case .identifier(let word, _) = baseExpr { propertyName = AppleScriptToken.bareName(word) }
             }
             if let propertyName, matchContainerWord() {
                 let containerExpr = try nested {
@@ -1802,7 +1805,7 @@ public struct AppleScriptParser: Sendable {
             )
         }
         advance()
-        return name.lowercased()
+        return AppleScriptToken.bareName(name).lowercased()
     }
 
     private func exprToContainerNode(_ expr: AppleScriptExpr) -> ObjectRefNode {
@@ -1891,7 +1894,7 @@ public struct AppleScriptParser: Sendable {
         // In `every file whose name is target in folder "Docs"` the folder belongs to the files, because a
         // variable has no container.
         let right: AppleScriptExpr
-        if let word = current.lowercasedWord, variableNames.contains(word),
+        if let word = current.lowercasedWord, word.hasPrefix("|") || variableNames.contains(word),
            checkWord("of", offset: 1) || checkWord("in", offset: 1) {
             right = try parsePrimary()
         } else {
@@ -2014,7 +2017,7 @@ public struct AppleScriptParser: Sendable {
             )
         }
         advance()
-        return .handlerCall(name: name, arguments: args, location: location)
+        return .handlerCall(name: AppleScriptToken.bareName(name), arguments: args, location: location)
     }
 
     private mutating func parseListOrRecord() throws -> AppleScriptExpr {
@@ -2036,7 +2039,7 @@ public struct AppleScriptParser: Sendable {
             while true {
                 let keyName: String
                 switch current.kind {
-                case .word(let w): keyName = w; advance()
+                case .word(let w): keyName = AppleScriptToken.bareName(w); advance()
                 case .string(let s): keyName = s; advance()
                 default:
                     throw AppleScriptError.parseError(

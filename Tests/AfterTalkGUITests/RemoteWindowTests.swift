@@ -1,6 +1,7 @@
 // RemoteWindowTests.swift
 // AfterTalkGUITests
 
+import AfterTalkClient
 import AppleTalkCore
 import Foundation
 import PPCToolbox
@@ -140,6 +141,47 @@ struct RemoteWindowTests {
         open("127.0.0.2")
         #expect(service.ports.isEmpty)
         #expect(service.targetName == "127.0.0.2")
+    }
+
+    @Test("Applications are not offered once another address is typed, before it is asked")
+    func applicationsOfTypedAddress() {
+        let service = PPCService()
+        service.transportMode = PPCTransportMode.eppcTCP.rawValue
+        service.eppcHost = "127.0.0.1"
+        service.ports = [PortInfoRec(authRequired: false, port: PPCPortRec(name: "Finder"))]
+        #expect(service.ports.count == 1)
+        service.eppcHost = "127.0.0.2"
+        #expect(service.ports.isEmpty)
+    }
+
+    @Test("The login for a Deep Probe is not kept for the next Mac")
+    func deepProbeLogin() {
+        let inspector = RemoteHostInspectorController()
+        func inspect(_ name: String) {
+            inspector.inspect(target: RemoteHostProbeTarget(id: name, title: name), useXPC: false, skipLiveProbe: true)
+        }
+        inspect("First")
+        (inspector.deepUsername, inspector.deepPassword, inspector.deepANAPassword) = ("ann", "secret", "secret")
+        inspect("First")
+        #expect(inspector.deepPassword == "secret")
+        inspect("Second")
+        #expect(inspector.deepUsername + inspector.deepPassword + inspector.deepANAPassword == "")
+    }
+
+    @Test("Files for a printer wait until the one before them is done")
+    func printQueue() async throws {
+        let printers = ChooserPrinters()
+        var errors = 0, read: [Int] = []
+        printers.onError = { _, _ in errors += 1 }
+        let printer = AfterTalkGUI.DiscoveredServer(
+            object: "Printer", type: "LaserWriter", zone: "*", network: 1, node: 2, socket: 130, interface: "no-such-interface"
+        )
+        for number in 1...3 {
+            printers.printFile(URL(fileURLWithPath: "/no/such/file-\(number).txt"), to: printer) { read.append(number) }
+        }
+        #expect(printers.isPrinting && read.isEmpty)
+        try await wait { errors == 3 }
+        #expect(read == [1, 2, 3] && !printers.isPrinting)
     }
 
     @Test("The details of one LaserWriter are not shown for another")

@@ -414,8 +414,7 @@ final class MacNativeWindowHost: NativeWindowHost {
         isPalette: Bool,
         isModal: Bool,
         parentKey: String?,
-        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>,
-        iniFilename: UnsafePointer<CChar>?
+        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>
     ) -> NativeWindowHandle? {
         let rect: NSRect
         if let initialPosition {
@@ -464,7 +463,7 @@ final class MacNativeWindowHost: NativeWindowHost {
             showsMainWindow: false,
             sharedFontAtlas: sharedFontAtlas,
             nativeWindowMode: true,
-            iniFilename: iniFilename
+            iniFilename: nil
         ) else {
             ImGui.SetCurrentContext(prevCtx)
             return nil
