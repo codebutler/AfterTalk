@@ -339,6 +339,7 @@ aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTa
 aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging
 AFTERTALK_TURN_PASSWORD=... aft p2p run --turn-server turn.example.com:3478 --turn-username alice   # TURN relay; add --relay-only to never connect directly
 aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
+aft p2p run --auto-approve-peer aft1... --bridge-lan   # approve Trust Requests from these peers only (repeatable); `--auto-approve` alone approves everyone and works only with loopback --relay test relays
 aft p2p run --lobby-name Ada                     # chat in the Lobby with everyone linked through peers ("/link Anna" asks Anna to become one,
                                                  # "/msg Anna Hello" writes to Anna alone, "/block Anna" hides what comes from there)
 aft p2p run --lobby-name Ada --no-lobby-messages-from-anyone   # only peers may write to Ada alone

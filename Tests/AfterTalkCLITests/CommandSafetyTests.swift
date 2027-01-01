@@ -74,6 +74,29 @@ struct CommandSafetyTests {
         #expect(result.exitCode == 64, "\(result)")
     }
 
+    @Test("`aft p2p run` approves every Trust Request only with relays on this computer", arguments: [
+        ["--auto-approve"],
+        ["--auto-approve", "--relay", "wss://relay.example.com"],
+        ["--auto-approve", "--relay", "ws://127.0.0.1:9", "--relay", "ws://127.0.0.1.example.com:9"],
+        ["--auto-approve", "--relay", "ws://127.0.0.1:9", "--bridge-lan"],
+        ["--auto-approve-peer", "A7F2-91C4", "--relay", "ws://127.0.0.1:9"],
+    ])
+    func blanketAutoApproval(options: [String]) async throws {
+        defer { computer.remove() }
+        let result = try await computer.aft(["p2p", "run", "--no-stun"] + options, timeout: .seconds(30))
+        #expect(result.exitCode == 64, "\(result)")
+        #expect(result.errorOutput.contains("--auto-approve"), "\(result)")
+    }
+
+    @Test("`aft p2p id --seed-hex` names the identity that `aft p2p run --seed-hex` uses")
+    func seededIdentity() async throws {
+        defer { computer.remove() }
+        let result = try await computer.aft(["p2p", "id", "--seed-hex", String(repeating: "a1", count: 32)])
+        #expect(result.exitCode == 0, "\(result)")
+        #expect(result.output.contains("Peer ID (hex):"), "\(result)")
+        #expect(!FileManager.default.fileExists(atPath: computer.home.appendingPathComponent(".config/aftertalk").path))
+    }
+
     @Test("`aft mcp --remote` explains that it takes a peer, not an address")
     func remoteAddress() async throws {
         defer { computer.remove() }
