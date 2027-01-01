@@ -155,9 +155,17 @@ public actor LobbyRoom {
     }
 
     /// Writes something as the person at this computer.
-    public func post(_ text: String, styles: ChatStyles = .plain) async throws {
+    ///
+    /// - Parameter about: The number of the line that it answers, or 0.
+    public func post(_ text: String, styles: ChatStyles = .plain, about: UInt32 = 0) async throws {
         guard let server else { throw LobbyService.Problem.isOff }
-        try await server.post(text, styles: styles)
+        try await server.post(text, styles: styles, about: about)
+    }
+
+    /// Chooses an emoji for a line as the person at this computer, or takes it back.
+    public func react(_ emoji: String, to line: UInt32) async throws {
+        guard let server else { throw LobbyService.Problem.isOff }
+        try await server.react(emoji, to: line)
     }
 
     /// Says whether the person at this computer has not touched it for a while.
@@ -193,13 +201,19 @@ public actor LobbyRoom {
             break
         case .idle: await showPeople()
         case .line(let line):
-            if case .presence = line.event { return await showPeople() }
+            guard let kind = ChatPostKind(line.event) else { return await showPeople() }
+            var about: LobbyQuote?
+            if let quote = line.about, let stamp = await server?.stamp(of: quote.line) {
+                about = LobbyQuote(to: stamp, name: quote.nickname, text: quote.text)
+            }
+            // To the note of the room, or to something that didn't get out.
+            if kind.isReaction, about == nil { return }
             // Who came only to write this is gone again.
             let person = people[line.user] ?? LobbyPerson(name: line.nickname)
             do {
-                shown.insert(try await lobby.post(
-                    line.text, styles: line.styles, as: person, isAction: line.event == .action
-                ))
+                let stamp = try await lobby.post(line.text, styles: line.styles, as: person, kind: kind, about: about)
+                shown.insert(stamp)
+                await server?.setStamp(stamp, of: line.id)
             } catch {
                 logger.warning("A message did not get into the Lobby: \(error.localizedDescription)")
             }
@@ -265,7 +279,7 @@ public actor LobbyRoom {
     private static func relayed(_ line: LobbyLine) -> ChatRelayedLine {
         ChatRelayedLine(
             author: line.isOwn ? .member(line.person.name) : .guest(guest(line.person, at: line.node, line.id.run.author)),
-            text: line.text, styles: line.styles, isAction: line.isAction, date: line.date
+            text: line.text, styles: line.styles, kind: line.kind, stamp: line.id, about: line.about, date: line.date
         )
     }
 

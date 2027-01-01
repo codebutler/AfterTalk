@@ -661,22 +661,6 @@ final class QuickLookController {
         selectHyperCardCard(index: hc.cardIndex + delta)
     }
 
-    /// Export the active HyperCard card (with composited 1-bit artwork and optional part overlays) to PNG.
-    @discardableResult
-    func exportHyperCardCardPNG(to url: URL) -> Bool {
-        guard case .hyperCard(let hc) = content else { return false }
-        let rendered = hc.stack.renderCardRGBA(
-            cardIndex: hc.cardIndex,
-            includePartOverlays: hyperCardShowPartOverlays
-        )
-        return PlatformBridge.writePNG(
-            rgba: rendered.rgba,
-            width: rendered.width,
-            height: rendered.height,
-            to: url
-        )
-    }
-
     /// Directly populate Quick Look with a QuickDraw `PICT` payload (used by QA screenshot hooks).
     func setPICT(_ data: Data, fileName: String) {
         loadTask?.cancel()
@@ -812,16 +796,6 @@ final class QuickLookController {
     }
 
     // MARK: - Actions & Cleanup
-
-    /// Export the currently previewed image (PICT or standard raster) as a PNG file.
-    @discardableResult
-    func exportImagePNG(to url: URL) -> Bool {
-        guard case .image(let img) = content,
-              !img.rgba.isEmpty, img.width > 0, img.height > 0 else {
-            return false
-        }
-        return PlatformBridge.writePNG(rgba: img.rgba, width: img.width, height: img.height, to: url)
-    }
 
     /// Close Quick Look cleanly, cancelling any in-flight read, stopping audio, and freeing textures.
     func close() {

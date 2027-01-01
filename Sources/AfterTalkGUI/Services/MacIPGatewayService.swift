@@ -32,6 +32,7 @@ final class MacIPGatewayService {
     /// The name that the gateway was last started with.
     @State var gatewayName: String = ""
     @State var subnetCIDR: String = MacIPGatewayConfiguration.Defaults.subnetCIDR
+    /// Empty: this computer's DNS server, also after it changes.
     @State var dnsServer: String = ""
     /// Macs get addresses of the local network, instead of sharing this computer's.
     @State var connectsDirectly: Bool = false
@@ -75,13 +76,7 @@ final class MacIPGatewayService {
 
 
     init() {
-        self.dnsServer = SystemDNSResolver.defaultDNSServer().description
         loadPersistedConfig()
-        #if !os(WASI) // The web demo fills an empty field with its own DNS server.
-        if self.dnsServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            self.dnsServer = SystemDNSResolver.defaultDNSServer().description
-        }
-        #endif
         if let sub = parsedSubnet {
             self.gatewayIPDisplay = sub.defaultGateway.description
         }
@@ -91,9 +86,11 @@ final class MacIPGatewayService {
         IPv4Subnet(cidr: subnetCIDR)
     }
 
-    var parsedDNS: IPv4Address? {
-        IPv4Address(dnsServer)
+    private var isDNSUsable: Bool {
+        dnsServer.allSatisfy(\.isWhitespace) || IPv4Address(dnsServer) != nil
     }
+    /// The DNS server that the running gateway uses.
+    private var dnsInUse = IPv4Address.cloudflareDNS
 
     /// The state of the running gateways.
     private(set) var liveSnapshot: (@Sendable () async -> MacIPGatewaySnapshot)?
@@ -107,14 +104,13 @@ final class MacIPGatewayService {
         guard isRunning else { return .stopped }
         let subnet = parsedSubnet ?? .defaultMacIP
         let gwIP = IPv4Address(gatewayIPDisplay) ?? subnet.defaultGateway
-        let dns = parsedDNS ?? IPv4Address(1, 1, 1, 1)
         return MacIPGatewaySnapshot(
             isRunning: true,
             gatewayName: gatewayName,
             networks: networks,
             subnet: subnet,
             gatewayIP: gwIP,
-            dnsServer: dns,
+            dnsServer: dnsInUse,
             leases: leases,
             activeTCPConnections: activeTCPConnections,
             activeUDPFlows: activeUDPFlows,
@@ -128,7 +124,7 @@ final class MacIPGatewayService {
 
     /// Whether the settings can be used.
     var canStart: Bool {
-        guard connectsDirectly else { return parsedSubnet != nil && parsedDNS != nil }
+        guard connectsDirectly else { return parsedSubnet != nil && isDNSUsable }
         do {
             _ = try MacIPDirectSettings.bounds(ofRange: directRange)
             return true
@@ -211,6 +207,7 @@ final class MacIPGatewayService {
         networks = snap.networks
         networkWarning = snap.problem ?? NetworkInterfaceDisplay.problems(of: networks)
         gatewayIPDisplay = snap.gatewayIP.description
+        dnsInUse = snap.dnsServer
         statusMessage = NetworkInterfaceDisplay.status(of: networks)
         leases = snap.leases
         activeTCPConnections = snap.activeTCPConnections
@@ -226,7 +223,7 @@ final class MacIPGatewayService {
         let now = Date()
         gatewayName = computerName()
         subnetCIDR = "192.168.199.0/24"
-        dnsServer = "1.1.1.1"
+        dnsServer = ""
         isStarting = false
         isRunning = true
         networks = interfaces.enumerated().map { index, interface in

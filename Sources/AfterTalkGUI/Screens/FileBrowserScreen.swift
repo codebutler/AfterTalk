@@ -648,6 +648,13 @@ struct FileBrowserScreen: Screen {
         MenuItem("Upload Files...", enabled: !session.isTransferring && !session.isReadOnly) { [self] in
             session.askWhatToUpload(autoDecodeArchives: appState?.autoDecodeArchivesOnUpload ?? true)
         }
+        #if os(Linux)
+        MenuItem("Upload Folder...", enabled: !session.isTransferring && !session.isReadOnly) { [self] in
+            session.askWhatToUpload(
+                folders: true, autoDecodeArchives: appState?.autoDecodeArchivesOnUpload ?? true
+            )
+        }
+        #endif
         MenuItem("Unpack Local Archive Here...", enabled: !session.isReadOnly && !session.isTransferring) { [self] in
             session.askWhatToUnpackHere()
         }

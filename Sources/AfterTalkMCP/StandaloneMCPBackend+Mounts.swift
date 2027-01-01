@@ -103,7 +103,7 @@ extension StandaloneMCPBackend {
             )
         )
         let fs = AFPFuseFileSystem(client: client, config: cfg)
-        let fuseSession = FuseMountSession(mountPoint: resolvedMP, filesystem: fs, fsName: "aft://\(managed.hostDescription)/\(volName)")
+        let fuseSession = FuseMountSession(mountPoint: resolvedMP, filesystem: fs, fsName: FuseMountSession.sourceName(host: managed.hostDescription, volume: volName))
         // One element once the volume is mounted, or the error that prevented it.
         let (mounted, mountedContinuation) = AsyncThrowingStream<Void, any Error>.makeStream()
         let task = Task<Void, Never> {

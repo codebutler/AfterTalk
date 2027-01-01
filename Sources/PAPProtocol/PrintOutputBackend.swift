@@ -27,7 +27,7 @@ import CoreGraphics
 /// Host-side destination for print jobs received via PAP (*Inside AppleTalk*, Ch. 10)
 /// or RFC 1179 LPR (`LPRServer`).
 public enum PrintOutputMode: Equatable, Sendable {
-    /// Save as PDF (for PostScript via host converter `pstopdf`/`gs`/`cupsfilter`, falling back to `.ps`;
+    /// Save as PDF (for PostScript via host converter `pstopdf`/`gs`, falling back to `.ps`;
     /// for ImageWriter II/LQ, DeskWriter PCL3, and decodable StyleWriter jobs via pure-Swift PDF 1.4 writer).
     case savePDF(directory: URL)
     /// Save rendered pages as pure-Swift PNG files (falls back to `.ps` for PostScript when no PNG rasterizer is available).
@@ -129,7 +129,7 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
 public enum PrintOutputBackend {
     /// Handle a received AppleTalk PAP print job (*Inside AppleTalk*, Ch. 10) according to `mode`
     /// and the receiving virtual printer's ``ClassicPrinterType``, running any host conversion or
-    /// CUPS spool subprocess (`pstopdf`, `gs`, `cupsfilter`, `lp`) off Swift's cooperative pool.
+    /// CUPS spool subprocess (`pstopdf`, `gs`, `lp`) off Swift's cooperative pool.
     public static func processAsync(
         job: PAPReceivedJob,
         mode: PrintOutputMode,
@@ -152,7 +152,7 @@ public enum PrintOutputBackend {
     }
 
     /// Async wrapper over ``process(data:title:receivedAt:mode:printerType:options:)`` that runs
-    /// blocking host CLI tools (`pstopdf`, `gs`, `cupsfilter`, `lp`) on a non-cooperative GCD queue.
+    /// blocking host CLI tools (`pstopdf`, `gs`, `lp`) on a non-cooperative GCD queue.
     public static func processAsync(
         data: Data,
         title: String?,
@@ -1139,7 +1139,12 @@ public enum PrintOutputBackend {
     /// Convert a PostScript file to PDF using the first available host converter:
     /// 1. macOS built-in `pstopdf`
     /// 2. Ghostscript `gs -sDEVICE=pdfwrite -dSAFER`
-    /// 3. CUPS `cupsfilter -m application/pdf`
+    ///
+    /// Conversion is kept to the converters this code drives with explicit options: `gs` via
+    /// ``PrintToolRunner/runGhostscript`` always sets `-dSAFER`, a memory ceiling, and a private
+    /// scratch `TMPDIR`. `cupsfilter` is intentionally not used here, because it would run the host
+    /// Ghostscript without those options. Where neither converter is present, conversion fails and
+    /// the caller falls back to passing the job through as `.ps`.
     ///
     /// A converter stopped by ``SubprocessRunner`` ends the search: the next one would run the
     /// same endless program.
@@ -1169,18 +1174,6 @@ public enum PrintOutputBackend {
             if let reason = result.stopReason { throw .stopped(reason) }
             if result.succeeded, hasContent(outputPDF) { return }
             failure = .failed
-        }
-
-        // 3. CUPS filter (cupsfilter) emitting PDF bytes to stdout
-        if let cupsfilter = SubprocessRunner.findExecutable("cupsfilter") {
-            let result = SubprocessRunner.run(
-                executablePath: cupsfilter,
-                arguments: ["-m", "application/pdf", inputPS.path]
-            )
-            if result.succeeded, result.stdout.starts(with: Data("%PDF-".utf8)) {
-                if (try? result.stdout.write(to: outputPDF, options: .atomic)) != nil { return }
-            }
-            // macOS always has this program, and it may lack the filter for PostScript.
         }
 
         throw failure

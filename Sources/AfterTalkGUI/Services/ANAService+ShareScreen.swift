@@ -245,7 +245,6 @@ extension ANAService {
             )
             state.statusSummary = "Sharing to \"\(machine.endpoint.name)\" (640×480, 12 frames)"
             machine.statusText = "Receiving Shared Screen"
-            statusFeedback = "Sharing screen with \(machine.endpoint.name)."
             return
         }
 
@@ -284,7 +283,6 @@ extension ANAService {
         if let activeSession {
             Task { await activeSession.stop() }
         }
-        statusFeedback = "Stopped sharing screen."
     }
 
     /// Launch the live async Share Screen streaming loop once `machine.activeSession` is authenticated.

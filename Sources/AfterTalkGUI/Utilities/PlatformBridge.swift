@@ -67,6 +67,16 @@ enum PlatformBridge {
         }
     }
 
+    /// Saves a picture as a PNG file. It is the one that was there when the user asked, whatever is shown by the
+    /// time the file is chosen.
+    static func exportPNG(title: String, defaultName: String, rgba: [UInt8], width: Int, height: Int) {
+        guard let png = MacIconParser.encodePNG(rgba: Data(rgba), width: width, height: height) else {
+            reportFileError?("The picture could not be made into a PNG file.")
+            return
+        }
+        exportFile(title: title, defaultName: defaultName, data: png)
+    }
+
     /// Shows file panel and export failures. Set by `AppState`.
     static var reportFileError: ((String) -> Void)?
 
@@ -121,7 +131,11 @@ enum PlatformBridge {
         guard content.text != nil || png != nil else {
             return isImageMissing ? "The JPEG image can't be copied here" : "Nothing that can be copied here"
         }
-        writeClipboard(text: content.text, pngImage: png)
+        let isImageStored = writeClipboard(text: content.text, pngImage: png)
+        if png != nil, !isImageStored {
+            guard let text = content.text else { return "The image can't be copied here" }
+            return "Pulled text (\(text.count) chars), the image can't be copied here"
+        }
         if isImageMissing, let text = content.text {
             return "Pulled text (\(text.count) chars), the JPEG image can't be copied here"
         }

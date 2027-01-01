@@ -580,19 +580,9 @@ struct ANARemoteScreenView: Screen {
         }
 
         // Forward Classic Mac navigation & editing keys.
-        let specialKeys: [(ImGuiKey, UInt8, UInt8)] = [
-            (ImGuiKey_Enter, ANAKeyEvent.ADBKeyCode.returnKey, 0x0D),
-            (ImGuiKey_Backspace, ANAKeyEvent.ADBKeyCode.delete, 0x08),
-            (ImGuiKey_Tab, ANAKeyEvent.ADBKeyCode.tab, 0x09),
-            (ImGuiKey_Escape, ANAKeyEvent.ADBKeyCode.escape, 0x1B),
-            (ImGuiKey_LeftArrow, ANAKeyEvent.ADBKeyCode.leftArrow, 0x1C),
-            (ImGuiKey_RightArrow, ANAKeyEvent.ADBKeyCode.rightArrow, 0x1D),
-            (ImGuiKey_UpArrow, ANAKeyEvent.ADBKeyCode.upArrow, 0x1E),
-            (ImGuiKey_DownArrow, ANAKeyEvent.ADBKeyCode.downArrow, 0x1F),
-        ]
-        for (imKey, adbCode, macChar) in specialKeys where UI.isKeyPressed(imKey, repeat: true) {
+        for special in RemoteKeyboardKeys.all where UI.isKeyPressed(special.key, repeat: true) {
             ana.forwardKeyEvent(
-                ANAKeyEvent(virtualKeyCode: adbCode, macRomanChar: macChar, action: .keyDown, modifiers: mods),
+                ANAKeyEvent(virtualKeyCode: special.code, macRomanChar: special.character, action: .keyDown, modifiers: mods),
                 to: window
             )
         }

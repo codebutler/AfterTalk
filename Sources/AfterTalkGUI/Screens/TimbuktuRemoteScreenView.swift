@@ -238,19 +238,9 @@ struct TimbuktuRemoteScreenView: Screen {
             tb.forwardInput(.key(adbKeyCode: code, character: charByte, isKeyUp: true, modifiers: mods), to: window)
         }
 
-        let specialKeys: [(ImGuiKey, UInt8, UInt8)] = [
-            (ImGuiKey_Enter, 0x24, 0x0D),
-            (ImGuiKey_Backspace, 0x33, 0x08),
-            (ImGuiKey_Tab, 0x30, 0x09),
-            (ImGuiKey_Escape, 0x35, 0x1B),
-            (ImGuiKey_LeftArrow, 0x7B, 0x1C),
-            (ImGuiKey_RightArrow, 0x7C, 0x1D),
-            (ImGuiKey_DownArrow, 0x7D, 0x1F),
-            (ImGuiKey_UpArrow, 0x7E, 0x1E),
-        ]
-        for (imKey, adbCode, macChar) in specialKeys where UI.isKeyPressed(imKey, repeat: true) {
-            tb.forwardInput(.key(adbKeyCode: adbCode, character: macChar, isKeyUp: false, modifiers: baseMods), to: window)
-            tb.forwardInput(.key(adbKeyCode: adbCode, character: macChar, isKeyUp: true, modifiers: baseMods), to: window)
+        for special in RemoteKeyboardKeys.all where UI.isKeyPressed(special.key, repeat: true) {
+            tb.forwardInput(.key(adbKeyCode: special.code, character: special.character, isKeyUp: false, modifiers: baseMods), to: window)
+            tb.forwardInput(.key(adbKeyCode: special.code, character: special.character, isKeyUp: true, modifiers: baseMods), to: window)
         }
     }
 }

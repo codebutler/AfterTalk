@@ -125,6 +125,44 @@ struct FileSharingTests {
         }
     }
 
+    @Test("`get .` saves the current folder and stays in it")
+    func currentFolder() async throws {
+        let inner = share.appendingPathComponent("A/B")
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try Data("PARENT".utf8).write(to: share.appendingPathComponent("A/Read Me"))
+        try Data("CHILD".utf8).write(to: inner.appendingPathComponent("Read Me"))
+        try await sharing {
+            for (command, copy) in [("get . Copy", "Copy"), ("get .", "B")] {
+                let result = try await connect(["--guest", "--volume", "Projects"], input: "cd A/B\n\(command)\ncat \"Read Me\"\n")
+                #expect(result.exitCode == 0, "\(result)")
+                #expect(result.output.contains("CHILD"), "\(result)")
+                let saved = computer.home.appendingPathComponent(copy).appendingPathComponent("Read Me")
+                #expect(try String(contentsOf: saved, encoding: .utf8) == "CHILD")
+            }
+        }
+    }
+
+    /// "!Logo" comes before "._!Logo" in the folder, and "Logo" comes after "._Logo".
+    @Test("A downloaded \"._Name\" is not lost when \"Name\" is saved too", arguments: ["Logo", "!Logo"])
+    func appleDoubleOnServer(name: String) async throws {
+        let sidecar = AppleDouble.build(finderInfo: nil, resourceFork: Data("only copy".utf8))
+        var image = HFSImageBuilder(volumeName: "Mixed Disk")
+        image.addFile("._\(name)", type: "????", creator: "????", dataFork: sidecar)
+        image.addFile(name, type: "TEXT", creator: "ttxt", dataFork: Data("picture".utf8))
+        let disk = computer.home.appendingPathComponent("mixed.dsk")
+        try image.build().write(to: disk)
+        try await sharing(["--image", disk.path]) {
+            let result = try await connect(["--guest", "--volume", "Mixed Disk", "--command", "get / Copy"])
+            let copy = computer.home.appendingPathComponent("Copy")
+            #expect(try Data(contentsOf: copy.appendingPathComponent(name)) == Data("picture".utf8))
+            #expect(try Data(contentsOf: copy.appendingPathComponent("._\(name)")) == sidecar)
+            #if !os(macOS)
+            // The type of `name` has no place.
+            #expect(result.exitCode != 0 && result.output.contains("without its resource fork"), "\(result)")
+            #endif
+        }
+    }
+
     @Test("A resource with a negative ID can be shown")
     func negativeResourceID() async throws {
         try Data().write(to: share.appendingPathComponent("Icons"))

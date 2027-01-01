@@ -15,7 +15,7 @@ enum {
     kVersion = 1,
     kJoin = 2, kPoll = 3, kPost = 4, kPeople = 5, kLeave = 6, kTyping = 7,
 
-    kOK = 0, kWrongVersion, kNoSession, kBadName, kTooFast, kFull, kNoText, kNoPerson, kBadRequest,
+    kOK = 0, kWrongVersion, kNoSession, kBadName, kTooFast, kFull, kNoText, kNoPerson, kBadRequest, kNoLine,
 
     kPollSeconds = 10,
     kPackets = 4,               // For news and people. Answers use only as many as a request has room for
@@ -40,7 +40,8 @@ typedef struct {
 
 typedef struct {
     long to, number;
-    Boolean isAction;
+    unsigned long about;
+    PostKind kind;
     short length;
     unsigned char text[kMaxText];
     unsigned char styles[kStylesSize];
@@ -433,6 +434,9 @@ static void Joined(Connection *connection, Reader *answer) {
     }
     if (run != connection->run) {
         // A new room, or one that started again and counts from 1.
+        short i;
+        ForgetLines(connection);
+        for (i = 0; i < connection->queued; i++) connection->queue[i].about = 0;
         connection->run = run;
         connection->newestPeople = 0;
         connection->lastEvent = start;
@@ -546,6 +550,8 @@ static void ReadNews(Connection *connection, Reader *answer) {
         GetName(answer, event.name, 63);
         event.text = GetText(answer, &event.length);
         event.styles = GetStyles(answer);
+        event.about = Get(answer, 4);
+        GetName(answer, event.quote, 63);
         if (answer->isBad) return;
         // Never twice, whatever the room sends.
         if (event.number <= connection->lastEvent) continue;
@@ -609,6 +615,7 @@ static void RunQueue(Connection *connection) {
         case kNoPerson:
             ShowNote(connection, connection->queue[0].to, "\pThis person has left, so your message was not sent.");
             break;
+        case kNoLine: ShowNote(connection, connection->queue[0].to, "\pThis message can't have that reaction."); break;
         default:
             if (result < 0) {
                 // It may have arrived or not. The same number is sent again, so it can't be posted twice.
@@ -628,7 +635,8 @@ static void RunQueue(Connection *connection) {
         Put(request, connection->session, 4);
         Put(request, next->number, 4);
         Put(request, next->to, 4);
-        Put(request, next->isAction, 1);
+        Put(request, next->about, 4);
+        Put(request, next->kind, 1);
         Put(request, next->length, 2);
         BlockMove((Ptr)next->text, (Ptr)request->end, next->length);
         request->end += next->length;
@@ -716,20 +724,21 @@ RoomState GetRoomState(const Connection *connection) {
 
 Boolean KnowsPeople(const Connection *connection) { return connection->knowsPeople; }
 
-Boolean SendText(Connection *connection, long to, Boolean isAction, const unsigned char *text, short length,
-                 const unsigned char *styles) {
+Boolean SendText(Connection *connection, long to, unsigned long about, PostKind kind, const unsigned char *text,
+                 short length, const unsigned char *styles) {
     Outgoing *last;
     if (connection->isOver || connection->queued >= kQueue) return false;
     last = &connection->queue[connection->queued++];
     last->to = to;
-    last->isAction = isAction;
+    last->about = about;
+    last->kind = kind;
     last->number = connection->nextNumber++;
     last->length = length > kMaxText ? kMaxText : length;
     BlockMove((Ptr)text, (Ptr)last->text, last->length);
     last->styles[0] = 0;
     if (styles != NULL) BlockMove((Ptr)styles, (Ptr)last->styles, 1 + 3 * styles[0]);
     // The message itself tells the room that the person has finished.
-    connection->isTyping = connection->wantsTyping = false;
+    if (kind != kPostReaction) connection->isTyping = connection->wantsTyping = false;
     return true;
 }
 

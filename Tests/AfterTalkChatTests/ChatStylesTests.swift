@@ -41,7 +41,7 @@ struct ChatStylesTests {
         let many = (0..<50).map { ChatRun("x", $0 % 2 == 0 ? .bold : .italic) }
         let text = many.map(\.text).joined()
         let kept = ChatStyles(many).moved(from: text, to: text).runs(of: text)
-        #expect(kept.count == ChatStyles.maxRuns + 1 && kept.last == ChatRun(String(repeating: "x", count: 30)))
+        #expect(kept.count == ChatStyles.maxRuns + 1 && kept.last == ChatRun(String(repeating: "x", count: 50 - ChatStyles.maxRuns)))
     }
 
     @Test func actionsKeepTheirStyles() {

@@ -290,21 +290,6 @@ final class LinuxNativeWindowHost: NativeWindowHost {
                    !NativeWindowManager.shared.isMenuOrComboPopup(windowKey: handle.key) {
                     NativeWindowManager.shared.dismissAllPopups(recordForToggleSuppression: true)
                 }
-                // Double-click in the Platinum titlebar toggles WindowShade collapse.
-                if event.button.button == UInt8(SDL_BUTTON_LEFT),
-                   event.button.clicks == 2,
-                   !handle.isPopup,
-                   handle.hitTestMetrics.hasCollapseButton {
-                    let region = PlatinumHitTest.classify(
-                        x: event.button.x,
-                        y: event.button.y,
-                        metrics: handle.hitTestMetrics
-                    )
-                    if region == .titleBar {
-                        handle.pendingCollapseToggle = true
-                        return false
-                    }
-                }
             }
 
         case SDL_EVENT_DROP_BEGIN.rawValue:
@@ -919,21 +904,21 @@ enum TypedCharacter {
     @MainActor
     static func of(scancode: UInt32, modifiers: UInt16) -> UInt32? {
         guard modifiers & (0x0C0 | 0x300 | 0xC00) == 0 else { return nil }
-        if let character = keypadCharacter(scancode: scancode, hasNumLock: modifiers & 0x1000 != 0) { return character }
+        if let character = keypadCharacter(scancode: scancode, typesDigits: modifiers & 0x1003 == 0x1000) { return character }
         return printable(SDL_GetKeyFromScancode(SDL_Scancode(scancode), modifiers, false))
     }
 
     /// SDL has keycodes of its own for the keys of the keypad. Its digits and period are for moving without
-    /// Num Lock.
-    private static func keypadCharacter(scancode: UInt32, hasNumLock: Bool) -> UInt32? {
+    /// Num Lock, and with Shift.
+    private static func keypadCharacter(scancode: UInt32, typesDigits: Bool) -> UInt32? {
         let character: Unicode.Scalar? = switch scancode {
         case 84: "/"
         case 85: "*"
         case 86: "-"
         case 87: "+"
-        case 89...97 where hasNumLock: Unicode.Scalar(0x31 + scancode - 89)
-        case 98 where hasNumLock: "0"
-        case 99 where hasNumLock: "."
+        case 89...97 where typesDigits: Unicode.Scalar(0x31 + scancode - 89)
+        case 98 where typesDigits: "0"
+        case 99 where typesDigits: "."
         default: nil
         }
         return character?.value

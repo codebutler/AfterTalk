@@ -325,6 +325,11 @@ final class AppleTalkRouterService {
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
     @State var errorMessage: String = ""
+    /// The error, or else why a tunnel can't connect.
+    var tunnelMessage: String {
+        guard errorMessage.isEmpty else { return errorMessage }
+        return snapshot.ports.first { $0.problem != nil }.map { "\($0.interface) can't connect: \($0.problem ?? "")" } ?? ""
+    }
     @State var snapshot: RouterSnapshot = .stopped
     @State var activityLog: [RouterActivityLogEntry] = []
     /// What the firewall blocked for the router, peers, MacIP and dial-in. Demos have a log of their own.
@@ -430,6 +435,8 @@ final class AppleTalkRouterService {
         }
     }
 
+    private static let tunnelExistsError = "There is already a tunnel to this remote router. Edit it to change its local port."
+
     func addAURPTunnel(peer raw: String, localPort rawLocalPort: String = "\(AURPConstants.defaultPort)") {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = AURPConstants.parseSpec(trimmed) else {
@@ -440,7 +447,7 @@ final class AppleTalkRouterService {
             ? parsed.peerHost
             : "\(parsed.peerHost):\(parsed.peerPort)"
         guard !ports.contains(where: { $0.kind == .aurp && $0.interface.caseInsensitiveCompare(normalized) == .orderedSame }) else {
-            aurpPeerDraft = ""
+            errorMessage = Self.tunnelExistsError
             return
         }
         guard let localPort = RouterPortDraft.aurpLocalPort(rawLocalPort) else {
@@ -604,22 +611,28 @@ final class AppleTalkRouterService {
             return false
         }
 
+        guard !ports.contains(where: {
+            $0.kind == .aurp && $0.id != editingAURPPortID
+                && $0.interface.caseInsensitiveCompare(normalized) == .orderedSame
+        }) else {
+            aurpModalError = Self.tunnelExistsError
+            return false
+        }
+
         if let editIdx = ports.firstIndex(where: { $0.id == editingAURPPortID }) {
             ports[editIdx].interface = normalized
             ports[editIdx].localPort = "\(localPort)"
         } else {
-            if !ports.contains(where: { $0.kind == .aurp && $0.interface.caseInsensitiveCompare(normalized) == .orderedSame }) {
-                ports.append(RouterPortDraft(
-                    kind: .aurp,
-                    interface: normalized,
-                    seedMode: .nonSeed,
-                    rangeStart: "",
-                    rangeEnd: "",
-                    zones: "",
-                    localPort: "\(localPort)"
-                ))
-                selectedAURPIndex = Int32(max(0, aurpPortIndices.count - 1))
-            }
+            ports.append(RouterPortDraft(
+                kind: .aurp,
+                interface: normalized,
+                seedMode: .nonSeed,
+                rangeStart: "",
+                rangeEnd: "",
+                zones: "",
+                localPort: "\(localPort)"
+            ))
+            selectedAURPIndex = Int32(max(0, aurpPortIndices.count - 1))
         }
         aurpModalError = ""
         errorMessage = ""

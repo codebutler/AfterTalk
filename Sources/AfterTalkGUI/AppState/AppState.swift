@@ -296,9 +296,12 @@ final class AppState {
             return front === window
         }
         p2pService.onLobbyMail = { [weak self] in await self?.chatRoomService.follow($0) }
-        p2pService.onConnectionFailure = { [weak self] title, message in
+        let showFailure: (String, String) -> Void = { [weak self] title, message in
             self?.showError(title: title, message: message)
         }
+        p2pService.onConnectionFailure = showFailure
+        anaService.onFailure = showFailure
+        timbuktuService.onFailure = showFailure
         addressDraft.tashTalkDevice = links.tashTalkDevice
         links.onChange = { [weak self] scopeChanged in
             if scopeChanged {

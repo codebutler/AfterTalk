@@ -116,7 +116,10 @@ struct Phase2TunnelAndTransferTests {
         #expect(uploadSummary.bytesTransferred == UInt64(sourceBytes.count))
         #expect(uploadSummary.sha256Hex == expectedSHA)
 
-        // 2. Download 400 KiB remote file -> local file and verify SHA-256
+        // 2. Download 400 KiB remote file -> local file and verify SHA-256. A link keeps leading to its file.
+        let linkedFile = localDownloaded.appendingPathExtension("linked")
+        try Data("old".utf8).write(to: linkedFile)
+        try FileManager.default.createSymbolicLink(at: localDownloaded, withDestinationURL: linkedFile)
         let downloadSummary = try await ChunkedFileTransfer.downloadFile(
             fromRemotePath: remoteFilePath,
             toLocalURL: localDownloaded,
@@ -125,6 +128,7 @@ struct Phase2TunnelAndTransferTests {
         #expect(downloadSummary.bytesTransferred == UInt64(sourceBytes.count))
         #expect(downloadSummary.sha256Hex == expectedSHA)
         #expect(try Data(contentsOf: localDownloaded) == sourceBytes)
+        #expect(try Data(contentsOf: linkedFile) == sourceBytes)
 
         // 3. Sandbox check: upload outside allowedBrowseRoots MUST fail
         await #expect(throws: (any Error).self) {

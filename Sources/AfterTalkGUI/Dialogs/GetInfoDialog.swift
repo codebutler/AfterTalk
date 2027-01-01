@@ -21,6 +21,8 @@ final class GetInfoEntry {
     nonisolated let id: UInt32
     var item: AFPFileInfo
     let session: BrowserSession
+    /// The server and folder the item is in. The browser window may show another folder later.
+    let location: String
     @State var isOpen: Bool = true
     @State var editName: String
     @State var editType: String
@@ -44,6 +46,7 @@ final class GetInfoEntry {
         self.id = item.nodeID
         self.item = item
         self.session = session
+        self.location = session.location(of: item)
         self.editName = item.name
         self.editType = Self.editableFourCharCode(item.finderInfo?.fileType)
         self.editCreator = Self.editableFourCharCode(item.finderInfo?.creator)
@@ -155,10 +158,7 @@ struct GetInfoDialog: Screen {
 
             Dummy(size: ImVec2(0, 6))
 
-            let whereLabel = entry.session.serverName.isEmpty
-                ? entry.session.hfsPath
-                : "\(entry.session.serverName) — \(entry.session.hfsPath)"
-            LabelValueRow("Where:", whereLabel, labelRightX: labelRightX)
+            LabelValueRow("Where:", entry.location, labelRightX: labelRightX)
 
             Dummy(size: ImVec2(0, 6))
 

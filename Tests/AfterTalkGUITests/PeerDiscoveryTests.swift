@@ -91,6 +91,7 @@ struct PeerDiscoveryTests {
             !browser.afpServers.isEmpty && browser.laserWriters.count == 2 && !browser.chatRooms.isEmpty
         }
         #expect(browser.afpServers.map(\.object) == ["Bob's Mac"])
+        #expect(browser.afpServers.map(\.zone) == ["*"])
         #expect(browser.laserWriters.map(\.object) == ["Bob's Printer", "Bob's StyleWriter"])
         #expect(browser.chatRooms.map(\.object) == ["Bob's Room"])
         // Neither the Chooser nor the Network Map uses a Workstation.

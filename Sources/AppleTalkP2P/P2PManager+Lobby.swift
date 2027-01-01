@@ -185,7 +185,7 @@ extension P2PManager {
         let sender = ChatServerConfiguration.nickname(forComputer: await lobby.nodeName)
         return try await lobbyMail.send(
             parsed.text, styles: parsed.styles, to: person, at: node.id, named: node.name, as: LobbyPerson(name: sender),
-            isAction: parsed.isAction
+            kind: parsed.isAction ? .do : .say
         )
     }
 

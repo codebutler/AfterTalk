@@ -425,6 +425,8 @@ aft router start \
   --port udp://127.0.0.1:15001:200-205:ZoneB
 ```
 
+An AURP tunnel that can't be opened doesn't stop the router. `aft router start` and **Router Activity** say why, for example that the peer's name was not found or that another program has the UDP port, and the router tries again every 15 seconds. While a peer does not answer, its name is looked up again, so that it can move to another address.
+
 In AfterTalk, configure router ports in **Settings → Router** and monitor live port telemetry, RTMP routing tables, ZIP zones, router events, and blocked packets in **Router Activity**.
 
 **Firewall (`PacketFirewall`)**: datagrams from AURP tunnels, peers, and ARAP callers, and those that another router on the cable passes on, are checked before they are forwarded. MacIP packets between two Macs and PPP packets between two callers go through the same IP checks. There is no option. Blocked datagrams are counted as `firewall` in the router's counters, and listed by reason and sender in the status of `aft router start`, in **Router Activity → Firewall**, and as `blocked` in the router status over MCP:
@@ -579,6 +581,8 @@ sudo aft macip start --direct
 sudo aft macip start --direct --pool-start 192.168.1.200 --pool-end 192.168.1.220
 ```
 
+**DNS**: without `--dns`, Macs are told to ask the gateway's address. It passes their questions (UDP and TCP port 53) to this computer's DNS server, also after that changes, for example on another network. With `--dns`, Macs ask that server themselves.
+
 **Directly on your network (`--direct`)**: each Mac gets an address of the local network instead of sharing this computer's. AfterTalk asks the network's DHCP server (RFC 2131) for one for each Mac, or takes one from `--pool-start` to `--pool-end` after checking that nothing answers for it (RFC 5227). It answers ARP requests for these addresses with this computer's own hardware address, so it also works over most Wi-Fi networks, and it changes no network settings. An address that a Mac was set to by hand works too, if it is free.
 
 - **Rights:** root on Linux. On macOS the AfterTalk helper (`--mode xpc`, and the desktop app by itself) or `sudo`.
@@ -659,6 +663,7 @@ aft chat send "Lounge" "The printer is free" --computer-name Attic --interface e
 - The desktop app shows emoji as pictures wherever it shows text, with the same 12 by 12 dots as AfterTalk Chat on a color Mac, never smoothed, and takes them in text fields. Chat windows have the same palette, with a search field, and turn a typed `:tada:` into the emoji. One picture stands for all skin colors, a flag shows as its two letters, and the 20 newest emoji show their name.
 - Who uses AfterTalk or `aft` has the computer's name as the nickname, in every room. `--computer-name` changes it for one command.
 - Messages can have bold, italic and underlined text in six colors, between AfterTalk, the Lobby and AfterTalk Chat on classic Macs: the **Style** menu, its keys, and buttons beside the text field. Black and white Macs show colored text in black. Macs with GlobalTalk Chat, rooms that they host, and `aft chat` have plain text. Claude can read and write styles with `runs` in `list_messages`, `send_message`, `p2p_lobby_messages` and `p2p_lobby_send`.
+- A right-click on a message in the desktop app has **Reply** and **React**, and AfterTalk Chat has both in its **Chat** menu and on a Control-click. A reply shows a short quote of what it answers. Reactions are shown below the message in the desktop app and as a line of text on classic Macs; the same one again takes it back. Both work in rooms, in the Lobby and in messages to one person. Claude uses `reply_to` and `react_to` in `send_message` and `p2p_lobby_send`, except in messages to one person. In a terminal they are only shown, and Macs with GlobalTalk Chat get them as text.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
 - Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the name of the computer while its user is in the room. A Mac can send five messages at once, then one each second.
 - People with AfterTalk or AfterTalk Chat see who is typing, in the room and in messages to one person, and who is idle (five minutes without mouse or keyboard). Both are live only and never saved. Nobody is told who types to the Lobby as a whole; in its messages to one person, only directly linked peers tell each other. `@nickname` mentions someone: bold for them, and an alert when the window isn't in front. In the browser and on Linux, idle counts input in AfterTalk's own windows only.
