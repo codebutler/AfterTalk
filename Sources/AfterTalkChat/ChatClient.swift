@@ -24,6 +24,9 @@ import Utilities
 /// await client.leave()
 /// ```
 public actor ChatClient {
+    /// What this client tells a room in place of a Mac model.
+    public static let machineName = "AfterTalk"
+
     private let channel: ATPRequestChannel
     private let room: AppleTalkAddress
     private let timeZone: TimeZone
@@ -60,7 +63,7 @@ public actor ChatClient {
     /// - Throws: ``ChatServerError/invalidNickname``, ``ChatErrorCode`` if the room refuses, ``ATPRequesterError/timeout`` if it does not answer.
     public func join(as nickname: String, zone: String = "") async throws -> AsyncThrowingStream<ChatLine, any Error> {
         let nickname = try ChatServerConfiguration.checked(nickname: nickname)
-        let login = ChatLogin(nickname: nickname, zone: zone, machineName: "AfterTalk")
+        let login = ChatLogin(nickname: nickname, zone: zone, machineName: Self.machineName)
         self.login = login
         try await logIn(login)
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: ChatLine.self)

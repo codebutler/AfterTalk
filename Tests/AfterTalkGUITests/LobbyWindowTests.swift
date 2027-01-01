@@ -330,7 +330,13 @@ struct LobbyWindowTests {
         ])
         #expect(chat.status(of: grace) == nil && chat.ids(for: grace) == .init(peerID: "cd", lobbyID: "ef"))
 
-        #expect(try info("Radia") === grace && chat.infos.count == 4, "It is open already")
+        window.show([], people: window.people + ChatPersonRow.tree([
+            LobbyNode(id: peer, name: "Basement", isSelf: false, people: [.init(name: "Ken", computer: ChatClient.machineName)]),
+        ]))
+        #expect(text(try info("Ken")) == ["Kind: Person", "Connected to: Basement"])
+        let ken = try #require(chat.infos.last)
+
+        #expect(try info("Radia") === ken && chat.infos.count == 5, "It is open already")
         chat.requestLink = { _, _ in throw LobbyService.Problem.hasLeft }
         chat.askToLink(from: radia)
         try await poll("It tells what went wrong") { chat.status(of: radia)?.hasPrefix("Not a trusted peer, not asked: ") == true }
