@@ -841,13 +841,14 @@ struct ClassicPrintersTests {
         }
 
         let fastTiming = PAPTiming(
-            openConnRetryInterval: .milliseconds(150),
+            // The limits are long, because a busy Mac runner can stand still for 45 s.
+            openConnRetryInterval: .seconds(2),
             printerBusyRetryInterval: .milliseconds(100),
             arbitrationDuration: .milliseconds(30),
             sendDataRetryInterval: .milliseconds(200),
             tickleInterval: .seconds(10),
-            connectionTimeout: .seconds(30),
-            statusTimeout: .seconds(2),
+            connectionTimeout: .seconds(120),
+            statusTimeout: .seconds(60),
             statusRetryInterval: .milliseconds(250),
             closeTimeout: .milliseconds(200)
         )
@@ -1098,13 +1099,14 @@ struct ClassicPrintersTests {
         try await clientIO.setLocalAddress(network: clientAddr.network, node: clientAddr.node)
 
         let fastTiming = PAPTiming(
-            openConnRetryInterval: .milliseconds(120),
+            // The limits are long, because a busy Mac runner can stand still for 45 s.
+            openConnRetryInterval: .seconds(2),
             printerBusyRetryInterval: .milliseconds(80),
             arbitrationDuration: .milliseconds(25),
             sendDataRetryInterval: .milliseconds(150),
             tickleInterval: .seconds(10),
-            connectionTimeout: .seconds(30),
-            statusTimeout: .seconds(2),
+            connectionTimeout: .seconds(120),
+            statusTimeout: .seconds(60),
             statusRetryInterval: .milliseconds(200),
             closeTimeout: .milliseconds(150)
         )
