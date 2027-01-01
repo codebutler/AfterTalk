@@ -54,10 +54,16 @@ actor DaemonPeers {
     private var retiredVolumes: [String: String] = [:]
 
     private struct StartVolume {
+        /// 0 for one that is only in the settings of a disabled service.
         let volumeID: UInt16
         /// What the volume shows, see ``DaemonPeers/source(of:)``.
         let source: String
+        /// The settings give a disk image no name, so it has the one that is in it.
+        let hasOwnName: Bool
     }
+
+    /// What the volumes of the running file servers show, by service ID and volume ID.
+    private var sources: [String: [UInt16: String]] = [:]
 
     /// The one that was added last.
     var offered: AFPServerCore? { places.last { servers[$0] != nil }.flatMap { servers[$0] } }
@@ -73,11 +79,15 @@ actor DaemonPeers {
     /// - Parameter volumes: What the service was started with, in the order of the volume IDs 1, 2, ...
     func offer(_ server: AFPServerCore, of serviceID: String, volumes: [AFPSharedVolumeConfig]) async {
         servers[serviceID] = server
+        sources[serviceID] = Dictionary(uniqueKeysWithValues: zip(UInt16(1)..., volumes.map(Self.source(of:))))
         startVolumes[serviceID] = Dictionary(
             await server.activeVolumes().compactMap { volume in
                 let index = Int(volume.volumeID) - 1
                 guard volumes.indices.contains(index) else { return nil }
-                return (volume.name, StartVolume(volumeID: volume.volumeID, source: Self.source(of: volumes[index])))
+                let settings = volumes[index]
+                return (volume.name, StartVolume(
+                    volumeID: volume.volumeID, source: Self.source(of: settings), hasOwnName: settings.name.isEmpty
+                ))
             },
             uniquingKeysWith: { first, _ in first }
         )
@@ -87,7 +97,7 @@ actor DaemonPeers {
     }
 
     func withdraw(_ server: AFPServerCore, of serviceID: String) async {
-        if servers[serviceID] === server { servers[serviceID] = nil }
+        if servers[serviceID] === server { (servers[serviceID], sources[serviceID]) = (nil, nil) }
         await attachServer()
     }
 
@@ -114,18 +124,24 @@ actor DaemonPeers {
         return false
     }
 
-    /// Whether `volume` would get the name, and so the peers, of another volume that a service was started with.
-    /// What was set for those peers stays when that volume is removed, because it comes back.
-    func takesName(_ volume: AFPSharedVolumeConfig) -> Bool {
+    /// Whether `volume` would get the name, and so the peers, of another volume that is shared now or that a service
+    /// was started with. What was set for those peers stays when that one is removed, because it comes back.
+    func takesName(_ volume: AFPSharedVolumeConfig) async -> Bool {
         let source = Self.source(of: volume)
+        for (serviceID, server) in servers {
+            for other in await server.activeVolumes() where other.name.caseInsensitiveCompare(volume.name) == .orderedSame {
+                if sources[serviceID]?[other.volumeID] != source { return true }
+            }
+        }
         return startVolumes.values.contains { volumes in
             volumes.contains { $0.key.caseInsensitiveCompare(volume.name) == .orderedSame && $0.value.source != source }
         }
     }
 
-    /// Call it before `volume` is added to a running server: if its name was that of another volume, which is gone,
-    /// that one's peers must not have the access to this one.
-    func claimName(for volume: AFPSharedVolumeConfig) async {
+    /// Call it before `volume` is added to the running server of `serviceID` with the ID `volumeID`: if its name was
+    /// that of another volume, which is gone, that one's peers must not have the access to this one.
+    func claimName(for volume: AFPSharedVolumeConfig, volumeID: UInt16, of serviceID: String) async {
+        sources[serviceID]?[volumeID] = Self.source(of: volume)
         guard let source = retiredVolumes[volume.name], source != Self.source(of: volume) else { return }
         retiredVolumes[volume.name] = nil
         await dropPeerAccess(to: volume.name)
@@ -159,12 +175,18 @@ actor DaemonPeers {
         guard servers[serviceID] == nil else { return }
         places.removeAll { $0 == serviceID }
         guard let volumes, let known = startVolumes[serviceID] else { return }
-        let kept = known.filter { name, volume in
-            // A disk image without a name in the settings gets one when it is opened.
-            volumes.contains { ($0.name.isEmpty || $0.name == name) && Self.source(of: $0) == volume.source }
+        var kept: [String: StartVolume] = [:]
+        // The settings can have new names too.
+        for volume in volumes {
+            let source = Self.source(of: volume)
+            if volume.name.isEmpty {
+                for (name, old) in known where old.hasOwnName && old.source == source { kept[name] = old }
+            } else {
+                kept[volume.name] = StartVolume(volumeID: 0, source: source, hasOwnName: false)
+            }
         }
         startVolumes[serviceID] = kept.isEmpty ? nil : kept
-        for (name, volume) in known where kept[name] == nil { retiredVolumes[name] = volume.source }
+        for (name, volume) in known where kept[name]?.source != volume.source { retiredVolumes[name] = volume.source }
     }
 
     private func attachServer() async {

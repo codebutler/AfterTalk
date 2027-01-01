@@ -154,6 +154,7 @@ struct ServiceReloadTests {
         config.services[0].config = Self.share(folder, name: "D").config
         _ = await supervisor.reloadConfig(config)
         #expect(await !supervisor.peers.takesName(taker))
+        #expect(await supervisor.peers.takesName(AFPSharedVolumeConfig(name: "d", path: "/other")), "its new name is taken")
         config.services[0].config = settings
         config.services[0].enabled = true
         #expect(await supervisor.reloadConfig(config).startedIDs == ["first"])
