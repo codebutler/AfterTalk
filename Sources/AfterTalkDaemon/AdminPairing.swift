@@ -104,7 +104,7 @@ public struct AdminPairingKey: Equatable, Hashable, Sendable {
     public static func parse(_ raw: String) throws -> AdminPairingKey {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw DaemonError.invalidArgument("Admin pairing key must not be empty.")
+            throw DaemonError.invalidArgument("Admin key must not be empty.")
         }
 
         var keyToken = trimmed
@@ -131,13 +131,13 @@ public struct AdminPairingKey: Equatable, Hashable, Sendable {
 
         guard let decoded = Bech32.decode(keyToken),
               decoded.hrp == Self.bech32HRP else {
-            throw DaemonError.invalidArgument("Invalid admin pairing key (expected 'aftadmin1...' or 'aftertalk://admin/...').")
+            throw DaemonError.invalidArgument("Invalid admin key (expected 'aftadmin1...' or 'aftertalk://admin/...').")
         }
         guard decoded.data.count == Self.payloadByteCount else {
-            throw DaemonError.invalidArgument("Invalid admin pairing key payload length (\(decoded.data.count) bytes, expected \(Self.payloadByteCount)).")
+            throw DaemonError.invalidArgument("Invalid admin key payload length (\(decoded.data.count) bytes, expected \(Self.payloadByteCount)).")
         }
         guard decoded.data[0] == Self.payloadVersion else {
-            throw DaemonError.invalidArgument("Unsupported admin pairing key version \(decoded.data[0]).")
+            throw DaemonError.invalidArgument("Unsupported admin key version \(decoded.data[0]).")
         }
         let daemonID = decoded.data.subdata(in: 1..<33)
         let secret = decoded.data.subdata(in: 33..<65)
@@ -270,7 +270,7 @@ public enum AdminPairingAuthority {
                 pairingProof
             )
         }) else {
-            throw DaemonError.unauthorized("Invalid, expired, or already-used admin pairing key.")
+            throw DaemonError.unauthorized("Invalid, expired, or already-used admin key.")
         }
 
         // 2. Burn the one-time invite immediately before granting authorization.

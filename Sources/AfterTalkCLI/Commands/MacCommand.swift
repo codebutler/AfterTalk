@@ -602,7 +602,7 @@ struct MacCommand: AsyncParsableCommand {
                 throw ValidationError("No resource fork found in '\(url.lastPathComponent)'.")
             }
             guard let allResources = ResourceFork.parse(loaded.resourceFork) else {
-                throw ValidationError("Failed to parse Classic Mac resource fork in '\(url.lastPathComponent)'.")
+                throw ValidationError("Could not parse Classic Mac resource fork in '\(url.lastPathComponent)'.")
             }
 
             let filtered = allResources.filter { res in
@@ -739,7 +739,7 @@ struct MacCommand: AsyncParsableCommand {
                 throw ValidationError("No resource fork found in '\(url.lastPathComponent)'.")
             }
             guard let allResources = ResourceFork.parse(loaded.resourceFork) else {
-                throw ValidationError("Failed to parse Classic Mac resource fork in '\(url.lastPathComponent)'.")
+                throw ValidationError("Could not parse Classic Mac resource fork in '\(url.lastPathComponent)'.")
             }
 
             let matching = allResources.filter { res in
@@ -832,7 +832,7 @@ struct MacCommand: AsyncParsableCommand {
             }
 
             guard let pngData = extracted.icon.toPNG() else {
-                throw ValidationError("Failed to encode extracted icon to PNG.")
+                throw ValidationError("Could not encode extracted icon to PNG.")
             }
 
             let outputURL: URL
@@ -878,14 +878,14 @@ struct MacCommand: AsyncParsableCommand {
             let data = try MacCommandHelpers.readFileData(at: url)
 
             guard let decoded = MacPaintDecoder.decode(data) else {
-                throw ValidationError("Failed to decode '\(url.lastPathComponent)' as a MacPaint ('PNTG') document.")
+                throw ValidationError("Could not decode '\(url.lastPathComponent)' as a MacPaint ('PNTG') document.")
             }
 
             MacCommandHelpers.printMacPaintSummary(decoded, name: url.lastPathComponent)
 
             if let output, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 guard let pngData = decoded.toPNG() else {
-                    throw ValidationError("Failed to encode MacPaint bitmap to PNG.")
+                    throw ValidationError("Could not encode MacPaint bitmap to PNG.")
                 }
                 let outputURL = MacCommandHelpers.expandURL(output)
                 try FileManager.default.createDirectory(
@@ -932,7 +932,7 @@ struct MacCommand: AsyncParsableCommand {
             let data = try MacCommandHelpers.readFileData(at: url)
 
             guard let stack = HyperCardStackDecoder.decode(data) else {
-                throw ValidationError("Failed to decode '\(url.lastPathComponent)' as a HyperCard ('STAK') stack.")
+                throw ValidationError("Could not decode '\(url.lastPathComponent)' as a HyperCard ('STAK') stack.")
             }
 
             MacCommandHelpers.printHyperCardSummary(stack, name: url.lastPathComponent)
@@ -958,7 +958,7 @@ struct MacCommand: AsyncParsableCommand {
 
                 if let exportPng, !exportPng.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     guard let pngData = stack.renderCardPNG(cardIndex: cardIdx, includePartOverlays: !noOverlays) else {
-                        throw ValidationError("Failed to render HyperCard card #\(card) to PNG.")
+                        throw ValidationError("Could not render HyperCard card #\(card) to PNG.")
                     }
                     let pngURL = MacCommandHelpers.expandURL(exportPng)
                     try FileManager.default.createDirectory(
