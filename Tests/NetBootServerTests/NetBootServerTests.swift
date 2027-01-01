@@ -1111,9 +1111,12 @@ struct NetBootIntegrationTests {
 
         let firstImage = try #require(snap.images.first)
 
-        // 1. Send real UDP BSDP SELECT packets with sub-option 5 replyPort to an ephemeral client UDP socket
-        func select(_ mac: NetBootMACAddress) async throws -> BOOTPPacket {
-            // 1. Send real UDP BSDP SELECT packet with sub-option 5 replyPort to an ephemeral client UDP socket
+        // A second server on the same port is refused, and does not take requests away from this one.
+        let rival = TFTPServer(configuration: TFTPServerConfiguration(host: "127.0.0.1", port: tftpPort, rootDirectory: tmpRoot))
+        await #expect(throws: (any Error).self) { _ = try await rival.start() }
+
+        // 1. Send real UDP BSDP packets with sub-option 5 replyPort to an ephemeral client UDP socket
+        func ask(_ type: BSDPMessageType, _ mac: NetBootMACAddress) async throws -> BOOTPPacket {
             let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
             let replyData: Data = try await withCheckedThrowingContinuation { continuation in
                 let box = LoopbackUDPBox(continuation)
@@ -1138,11 +1141,11 @@ struct NetBootIntegrationTests {
                                     DHCPRawOption(
                                         code: .vendorSpecificInformation,
                                         value: BSDPOptions(
-                                            messageType: .select,
+                                            messageType: type,
                                             version: BOOTPConstants.bsdpVersion1_1,
                                             serverIdentifier: serverIP,
                                             replyPort: clientPort,
-                                            selectedBootImageID: firstImage.id
+                                            selectedBootImageID: type == .select ? firstImage.id : nil
                                         ).encode()
                                     ),
                                 ]
@@ -1165,7 +1168,10 @@ struct NetBootIntegrationTests {
             return try BOOTPPacket.parse(replyData)
         }
         let mac = try #require(NetBootMACAddress(string: "00:0a:95:12:34:56"))
-        let bsdpReply = try await select(mac)
+        // Asking for the list of images makes nothing on disk.
+        #expect(try await ask(.list, mac).op == .bootReply)
+        #expect(!FileManager.default.fileExists(atPath: tmpRoot.appendingPathComponent("NetBootClients/client-000a95123456").path))
+        let bsdpReply = try await ask(.select, mac)
         #expect(bsdpReply.op == .bootReply)
         #expect(bsdpReply.xid == 0xCAFE_BABE)
         #expect(bsdpReply.yiaddr == .zero) // ProxyDHCP invariant!
@@ -1234,7 +1240,7 @@ struct NetBootIntegrationTests {
 
         // 5. A second client gets another login, and the first client's login cannot open its
         //    shadow image, nor reach the clients folder through the boot images volume.
-        let otherMacNC = try await select(try #require(NetBootMACAddress(string: "00:0a:95:65:43:21"))).macNCOptions
+        let otherMacNC = try await ask(.select, try #require(NetBootMACAddress(string: "00:0a:95:65:43:21"))).macNCOptions
         #expect(otherMacNC.userName == "netboot-000a95654321")
         #expect(otherMacNC.password != replyMacNC.password)
         let otherShadow = try #require(otherMacNC.shadowBootImagePath)

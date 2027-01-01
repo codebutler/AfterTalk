@@ -441,7 +441,14 @@ public enum PostScriptFontConverter {
         var inBinaryHex = false
         var hexColumn = 0
 
+        // Each byte of the file becomes at most two hex digits, and a line end after 64 of them. More only comes from
+        // chunks that share their data, or that name the data fork again and again.
+        let limit = 4 * (resourceForkData.count + (dataForkData?.count ?? 0)) + 1024
+
         for res in chunks {
+            guard output.count <= limit else {
+                throw PostScriptFontError.malformedLWFN("'POST' resources use the same data many times.")
+            }
             guard res.data.count >= 2 else {
                 throw PostScriptFontError.malformedLWFN("'POST' resource ID \(res.id) is shorter than 2-byte header.")
             }

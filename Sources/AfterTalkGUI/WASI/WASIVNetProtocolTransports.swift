@@ -54,7 +54,7 @@ final class WASITimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Sendable 
         if !leftover.isEmpty {
             let n = min(maxBytes, leftover.count)
             let chunk = Data(leftover.prefix(n))
-            leftover.removeFirst(n)
+            leftover.discardFirst(n)
             return chunk
         }
         guard !closed else { return nil }

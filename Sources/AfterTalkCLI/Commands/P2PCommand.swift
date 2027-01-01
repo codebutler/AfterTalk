@@ -853,7 +853,7 @@ struct P2PCommand: AsyncParsableCommand {
                     guard let m = metaSnap[vid] else { return nil }
                     return (m.name, m.audience, m.audience == .publicReadOnly)
                 }
-                afpConfig.sessionOriginResolver = manager.makeAFPSessionOriginResolver()
+                manager.addPeerChecks(to: &afpConfig)
                 let node = try await manager.startAppleTalkNode()
                 let socket = try node.openSocket(P2PManager.afpSocket)
                 let server = try await AFPServerCore(

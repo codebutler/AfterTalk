@@ -209,7 +209,7 @@ extension FileSharingService {
                 afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
                     metaRegistry.lookup(volumeID: vid)
                 }
-                afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
+                mgr.addPeerChecks(to: &afpConfig)
             }
 
             let core = try await AFPServerCore(

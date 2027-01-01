@@ -21,6 +21,14 @@ extension AFPSessionHandler {
     /// P2P peer ACLs, local user ACLs, and guest rules).
     func effectiveAccess(for entry: AFPServerSharedState.LiveVolumeEntry) -> AFPShareAccessLevel {
         let origin = resolvedSessionOrigin
+        let level = access(to: entry, from: origin)
+        // A computer that uses a peer's address may do what it could do with its own, and nothing that the peer may not.
+        return session.isOriginVerified ? level : level.lesser(access(to: entry, from: .localLAN))
+    }
+
+    private func access(
+        to entry: AFPServerSharedState.LiveVolumeEntry, from origin: AFPSessionOrigin
+    ) -> AFPShareAccessLevel {
         if let dynamic = config.dynamicAccessResolver?(entry.volumeID, origin, username, isGuest) {
             return (dynamic == .readWrite && entry.isReadOnly) ? .readOnly : dynamic
         }
@@ -89,7 +97,7 @@ extension AFPSessionHandler {
                 return .error(AFPResultCode.accessDenied.rawValue)
             }
             if isGuest && !access.guestAllowed {
-                if case .localLAN = resolvedSessionOrigin {
+                if case .localLAN = loginOrigin {
                     return .error(AFPResultCode.accessDenied.rawValue)
                 }
             }
@@ -288,7 +296,9 @@ extension AFPSessionHandler {
             //   and bit 9 (kNoExchangeFiles 0x0200, since FPExchangeFiles is not implemented).
             var attributes: UInt16
             if isAFP21 {
-                attributes = info.attributes & ~(AFPVolumeAttributes.readOnly | AFPVolumeAttributes.hasVolumePassword)
+                // Only what this server does itself. A bridged volume also reports what its own server can do, such as
+                // file IDs, extended attributes and ACLs, and there are no commands for these here.
+                attributes = 0
                 // Advertise kSupportsCatSearch (bit 3 = 0x0008; AFP Version 2.1 p. 8) on all AFP 2.1+
                 // and AFP 3.x volumes so Classic Mac Find File/Sherlock and macOS Finder use server-side
                 // FPCatSearch / FPCatSearchExt automatically.
@@ -914,6 +924,7 @@ extension AFPSessionHandler {
         if isAFP3 && bitmap & 0x8000 != 0 {
             entry.append(contentsOf: Self.unixPrivs16(
                 isDirectory: item.isDirectory,
+                permissions: item.unixMode,
                 uid: isGuest ? 0 : userID,
                 isReadOnlyVolume: isReadOnlyVolume
             ))

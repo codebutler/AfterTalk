@@ -509,6 +509,45 @@ public struct AFPBackupSnapshotManifest: Codable, Identifiable, Equatable, Senda
         copy.entries = []
         return copy
     }
+
+    /// A manifest read from disk without its file records, which are skipped and never take up memory.
+    struct Summary: Decodable {
+        let manifest: AFPBackupSnapshotManifest
+
+        private enum CodingKeys: String, CodingKey {
+            case schemaVersion, id, jobID, jobName, serverName, volumeName, remoteSubpath, contentSubdirectory
+            case snapshotPath, previousSnapshotID, startedAt, completedAt, durationSeconds, status, filesCopied
+            case filesSkipped, directoriesCreated, bytesTransferred, totalLogicalBytes, errors, source
+        }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            manifest = AFPBackupSnapshotManifest(
+                schemaVersion: try values.decode(Int.self, forKey: .schemaVersion),
+                id: try values.decode(String.self, forKey: .id),
+                jobID: try values.decode(String.self, forKey: .jobID),
+                jobName: try values.decode(String.self, forKey: .jobName),
+                serverName: try values.decode(String.self, forKey: .serverName),
+                volumeName: try values.decode(String.self, forKey: .volumeName),
+                remoteSubpath: try values.decode(String.self, forKey: .remoteSubpath),
+                contentSubdirectory: try values.decode(String.self, forKey: .contentSubdirectory),
+                snapshotPath: try values.decode(String.self, forKey: .snapshotPath),
+                previousSnapshotID: try values.decodeIfPresent(String.self, forKey: .previousSnapshotID),
+                startedAt: try values.decode(Date.self, forKey: .startedAt),
+                completedAt: try values.decode(Date.self, forKey: .completedAt),
+                durationSeconds: try values.decode(Double.self, forKey: .durationSeconds),
+                status: try values.decode(AFPBackupSnapshotStatus.self, forKey: .status),
+                filesCopied: try values.decode(Int.self, forKey: .filesCopied),
+                filesSkipped: try values.decode(Int.self, forKey: .filesSkipped),
+                directoriesCreated: try values.decode(Int.self, forKey: .directoriesCreated),
+                bytesTransferred: try values.decode(Int64.self, forKey: .bytesTransferred),
+                totalLogicalBytes: try values.decode(Int64.self, forKey: .totalLogicalBytes),
+                errors: try values.decode([AFPBackupFileError].self, forKey: .errors),
+                entries: [],
+                source: try values.decodeIfPresent(AFPBackupSource.self, forKey: .source)
+            )
+        }
+    }
 }
 
 // MARK: - Live Progress & Health Status

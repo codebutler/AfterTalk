@@ -121,7 +121,7 @@ jobs:
       - name: Pack the programs
         run: |
           tar --zstd -cf live-bin.tar.zst aft-bin sheepshaver snowemu classic/build/ChatProbe.bin \
-            classic/build/AfterTalkChat.bin classic/build/AfterTalkChatStrip.bin
+            classic/build/AfterTalkChat.bin classic/build/AfterTalkChat.dsk classic/build/AfterTalkChatStrip.bin
 
       - name: Upload the programs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

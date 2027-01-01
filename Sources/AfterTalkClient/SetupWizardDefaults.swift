@@ -447,9 +447,8 @@ public enum CLIPathResolver {
     /// saved. Its runtime passes its own file in `APPIMAGE`. That variable is inherited by other programs
     /// that an AppImage starts, so it only counts when this program lies in the same mount (`APPDIR`).
     public static func runningAppImage(executablePath: String, environment: [String: String]) -> RunningAppImage? {
-        guard let image = environment["APPIMAGE"], image.hasPrefix("/"),
-              let mount = environment["APPDIR"], !mount.isEmpty,
-              executablePath.hasPrefix(mount.hasSuffix("/") ? mount : mount + "/")
+        guard let image = InstallChannelProbe.appImagePath(executable: executablePath, environment: environment),
+              let mount = environment["APPDIR"]
         else { return nil }
         // The runtime names the two kinds of folder `.mount_...` and `appimage_extracted_...`.
         guard URL(fileURLWithPath: mount).lastPathComponent.hasPrefix("appimage_extracted_") else {
