@@ -1,6 +1,8 @@
 // NetBootSharingServiceTests.swift
 // AfterTalkGUITests
 
+import AFPSession
+import AppleTalkCore
 import Foundation
 import Testing
 @testable import AfterTalkGUI
@@ -30,7 +32,7 @@ struct NetBootSharingServiceTests {
         netBoot.enableApple2 = false
 
         for _ in 0..<2 {
-            netBoot.start(allowEphemeralPort: true)
+            netBoot.start(on: .all(), allowEphemeralPort: true)
             #expect(netBoot.isStarting)
             try await wait { netBoot.isRunning && netBoot.boundTFTPPort != nil }
             #expect(netBoot.boundBSDPPort ?? 0 > 0)

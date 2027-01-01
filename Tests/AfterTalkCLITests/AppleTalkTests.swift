@@ -121,13 +121,14 @@ struct AppleTalkTests {
             #expect(send.exitCode == 0, "\(send)")
 
             // The printer saves the job after it has told the sender that all of it arrived.
-            var saved: [String] = []
-            for _ in 0..<100 where saved.isEmpty {
+            // It first reserves the file name with an empty file, so wait for the content too.
+            var printed = Data()
+            for _ in 0..<100 where printed.isEmpty {
                 try await Task.sleep(for: .milliseconds(100))
-                saved = try FileManager.default.contentsOfDirectory(atPath: printouts.path)
+                if let file = try FileManager.default.contentsOfDirectory(atPath: printouts.path).first {
+                    printed = (try? Data(contentsOf: printouts.appendingPathComponent(file))) ?? Data()
+                }
             }
-            let file = try #require(saved.first)
-            let printed = try Data(contentsOf: printouts.appendingPathComponent(file))
             #expect(printed.range(of: Data("(Party) show".utf8)) != nil)
 
             // The AirPrint bridge offers the same printer to phones, and also stops cleanly.

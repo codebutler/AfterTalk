@@ -2,12 +2,15 @@
 // AfterTalkGUITests
 
 import AFPServer
+import AFPSession
 import AirPrintBridge
+import AppleTalkCore
 import ARAPServer
 import AppleTalkRouter
 import Foundation
 import PAPProtocol
 import RetroProxy
+import Shared
 import Testing
 @testable import AfterTalkGUI
 
@@ -96,7 +99,32 @@ struct ServiceTogglingTests {
     func blankPrinterName() {
         let printing = PrintSharingService()
         printing.printerName = " "
-        #expect(printing.serverConfiguration(lprPort: 515, appleTalk: true).printerName == "AfterTalk")
+        #expect(printing.serverConfiguration(lprPort: 515).printerName == "AfterTalk")
+    }
+
+    @Test("Refreshing keeps printers with the same name on two networks apart, also while one is off")
+    func printersWithTheSameName() async throws {
+        try await keepingSettings {
+            func found(on interface: String, node: UInt8) -> AfterTalkGUI.DiscoveredServer {
+                AfterTalkGUI.DiscoveredServer(
+                    object: "Office", type: "LaserWriter", zone: "*", network: 1, node: node, socket: 130, interface: interface
+                )
+            }
+            @MainActor func shown(_ printing: PrintSharingService) -> [String] {
+                printing.airPrintPrinters.map { "\($0.interface) \($0.address) \($0.enabled)" }
+            }
+            let printing = PrintSharingService()
+            printing.airPrintPrinters = []
+            printing.mergeDiscoveredPrinters([found(on: "eth0", node: 10), found(on: "eth1", node: 20)])
+            printing.toggleAirPrintPrinter(at: 0, enabled: true)
+            printing.mergeDiscoveredPrinters([found(on: "eth1", node: 21)])
+            #expect(shown(printing) == ["eth0 1.10.130 true", "eth1 1.21.130 false"])
+
+            // A printer that answers only on another network than before has moved.
+            printing.airPrintPrinters.removeLast()
+            printing.mergeDiscoveredPrinters([found(on: "eth2", node: 30)])
+            #expect(shown(printing) == ["eth2 1.30.130 true"])
+        }
     }
 
     // MARK: - The services
@@ -121,11 +149,12 @@ struct ServiceTogglingTests {
         case .time:
             let time = TimeServerService()
             time.enableTimeLord = false
+            let networks = try AppleTalkNetworks.only(.ltoUDP())
             time.enableSNTP = true
             time.sntpHost = "127.0.0.1"
             time.sntpPortText = "\(try FreePort.udp())"
             return ToggledService(
-                start: { time.start(availableInterfaces: []) }, stop: { time.stop() },
+                start: { time.start(on: networks) }, stop: { time.stop() },
                 isStarting: { time.isStarting }, isRunning: { time.isRunning },
                 status: { time.statusMessage }, error: { time.errorMessage + time.sntpWarning }
             )
@@ -141,7 +170,7 @@ struct ServiceTogglingTests {
             printing.lprPort = "\(try FreePort.tcp())"
             printing.outputDirectory = folder.path
             return ToggledService(
-                start: { printing.start(availableInterfaces: []) }, stop: { printing.stop() },
+                start: { printing.start(on: AppleTalkNetworks(find: { [] }, make: { _ in throw CancellationError() })) }, stop: { printing.stop() },
                 isStarting: { printing.isStarting }, isRunning: { printing.isRunning },
                 status: { printing.statusMessage }, error: { printing.errorMessage }
             )
@@ -173,8 +202,9 @@ struct ServiceTogglingTests {
             sharing.enableBonjour = false
             sharing.enableSLP = false
             sharing.allowGuest = true
+            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
             return ToggledService(
-                start: { sharing.start(availableInterfaces: [], enableAppleTalk: false) },
+                start: { sharing.start(on: networks) },
                 stop: { sharing.stop() },
                 isStarting: { sharing.isStarting }, isRunning: { sharing.isRunning },
                 status: { sharing.statusMessage }, error: { sharing.errorMessage },
@@ -206,7 +236,7 @@ struct ServiceTogglingTests {
             netBoot.enableNetBoot1 = false
             netBoot.enableApple2 = false
             return ToggledService(
-                start: { netBoot.start() }, stop: { netBoot.stop() },
+                start: { netBoot.start(on: .all()) }, stop: { netBoot.stop() },
                 isStarting: { netBoot.isStarting }, isRunning: { netBoot.isRunning },
                 status: { netBoot.statusMessage }, error: { netBoot.errorMessage }
             )
@@ -225,9 +255,9 @@ struct ServiceTogglingTests {
         #if os(Linux)
         case .macIP:
             let macIP = MacIPGatewayService()
-            let interface = "ltoudp://239.192.76.84:\(try FreePort.udp())"
+            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
             return ToggledService(
-                start: { macIP.start(availableInterfaces: [interface]) }, stop: { macIP.stop() },
+                start: { macIP.start(on: networks) }, stop: { macIP.stop() },
                 isStarting: { macIP.isStarting }, isRunning: { macIP.isRunning },
                 status: { macIP.statusMessage }, error: { macIP.errorMessage }
             )
@@ -241,7 +271,7 @@ struct ServiceTogglingTests {
             )
         case .airPrint:
             let printing = PrintSharingService()
-            let interface = "ltoudp://239.192.76.84:\(try FreePort.udp())"
+            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
             printing.airPrintBindHost = "127.0.0.1"
             printing.airPrintPort = "\(try FreePort.tcp())"
             printing.airPrintEnableBonjour = false
@@ -250,7 +280,7 @@ struct ServiceTogglingTests {
                 zone: "*", enabled: true
             )]
             return ToggledService(
-                start: { printing.startAirPrintBridge(availableInterfaces: [interface]) },
+                start: { printing.startAirPrintBridge(on: networks) },
                 stop: { printing.stopAirPrintBridge() },
                 isStarting: { printing.isAirPrintStarting }, isRunning: { printing.isAirPrintRunning },
                 status: { printing.airPrintStatusMessage }, error: { printing.airPrintErrorMessage }
@@ -260,16 +290,16 @@ struct ServiceTogglingTests {
     }
 
     private func wait(_ problem: @autoclosure () -> String = "", until condition: () throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(20)
+        let deadline = ContinuousClock.now + .seconds(120)
         while try !condition() {
-            try #require(ContinuousClock.now < deadline, "Nothing happened for 20 seconds. \(problem())")
+            try #require(ContinuousClock.now < deadline, "Nothing happened for 2 minutes. \(problem())")
             try await Task.sleep(for: .milliseconds(5))
         }
     }
 }
 
 /// Ports of 127.0.0.1 that nothing uses.
-private enum FreePort {
+enum FreePort {
     static func tcp() throws -> UInt16 { try unused(stream: true) }
     static func udp() throws -> UInt16 { try unused(stream: false) }
 

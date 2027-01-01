@@ -303,8 +303,9 @@ extension ScreenshotCapture {
 
         let now = Date()
         appState.macIPGatewayService.isRunning = true
-        appState.macIPGatewayService.boundInterface = tashTalkIface
-        appState.macIPGatewayService.boundAddress = "200.1.72"
+        appState.macIPGatewayService.networks = [
+            AppleTalkServedNetwork(interface: tashTalkIface, address: AppleTalkAddress(network: 200, node: 1, socket: 72)),
+        ]
         appState.macIPGatewayService.gatewayIPDisplay = "10.42.0.1"
         appState.macIPGatewayService.leases = [
             MacIPLease(

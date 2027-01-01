@@ -73,7 +73,7 @@ func aftertalk_demo_service_action(
             return true
         case "macip":
             if startFlag != 0 {
-                appState.macIPGatewayService.start(availableInterfaces: ["wasm0"], useXPC: false)
+                appState.macIPGatewayService.start(on: appState.serviceNetworks)
             } else {
                 appState.macIPGatewayService.stop()
             }
@@ -101,7 +101,7 @@ func aftertalk_demo_service_action(
             return true
         case "time":
             if startFlag != 0 {
-                appState.timeServerService.start(availableInterfaces: ["wasm0"], useXPC: false)
+                appState.timeServerService.start(on: appState.serviceNetworks)
             } else {
                 appState.timeServerService.stop()
             }
@@ -112,7 +112,7 @@ func aftertalk_demo_service_action(
         case "time-sntp":
             appState.timeServerService.enableSNTP = true
             if startFlag != 0 {
-                appState.timeServerService.start(availableInterfaces: ["wasm0"], useXPC: false)
+                appState.timeServerService.start(on: appState.serviceNetworks)
             } else {
                 appState.timeServerService.stop()
             }
@@ -123,7 +123,7 @@ func aftertalk_demo_service_action(
         case "printing-lpr":
             appState.printSharingService.enableLPR = true
             if startFlag != 0 {
-                appState.printSharingService.start(availableInterfaces: ["wasm0"], useXPC: false)
+                appState.printSharingService.start(on: appState.serviceNetworks)
             } else {
                 appState.printSharingService.stop()
             }

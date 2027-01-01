@@ -241,6 +241,102 @@ struct NBPZoneInspectorTests {
         #expect(nearest([], router) == nil)
     }
 
+    @Test("A search for one name ends when it is found, and prefers the own zone", arguments: [
+        ("Quadra", "Engineering", UInt16(100)), ("Archive Mac", "Accounting", 400),
+    ])
+    func findsOneHost(name: String, zone: String, network: UInt16) async throws {
+        let router = AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            isExtended: true,
+            defaultZone: "Engineering"
+        )
+        let io = ScriptedInspectorIO { sent in
+            guard let parsed = NBPParser.parseSingleTupleRequest(sent.payload) else { return [] }
+            let macs: [String: (UInt16, [String])] = [
+                "Accounting": (400, ["Quadra", "Archive Mac"]), "Engineering": (100, ["Quadra", "Other"]),
+            ]
+            guard let (network, names) = macs[parsed.tuple.zone] else { return [] }
+            // Another type with the same name isn't the host.
+            let tuples = names.filter { parsed.tuple.object == "=" || $0 == parsed.tuple.object }.flatMap { name in
+                ["AFPServer", "MLS 2.0"].map {
+                    NBPTuple(network: network, node: 9, socket: $0 == "MLS 2.0" ? 39 : 250, object: name, type: $0, zone: "*")
+                }
+            }
+            return [AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 1, sourceSocket: NBPConstants.nisSocket,
+                destinationNet: parsed.tuple.network, destinationNode: parsed.tuple.node,
+                destinationSocket: parsed.tuple.socket, protocolType: DDPConstants.protocolNBP,
+                payload: NBPBuilder.lookupReplyPacket(id: parsed.id, tuples: tuples)
+            )]
+        }
+        let start = ContinuousClock.now
+        let match = try await AppleTalkZoneDiscovery.findHost(
+            named: name, types: ["MLS 2.0", "Other type"], io: io,
+            localAddress: AppleTalkAddress(network: 100, node: 5, socket: 0), replySocket: 0x26, router: router,
+            zones: ["Accounting", "Engineering"], timeout: .seconds(20)
+        )
+        let elapsed = ContinuousClock.now - start
+        #expect(match?.zone == zone && match?.address == AppleTalkAddress(network: network, node: 9, socket: 39))
+        #expect(elapsed < .seconds(10))
+    }
+
+    @Test("A search finds a name in other letters, also with accents, and never one that is only as long as fits", arguments: [
+        ("quadra", "Quadra", true), ("\u{E8}cole", "\u{C8}cole", true), ("Ecole", "\u{C8}cole", false),
+        (String(repeating: "a", count: 32), String(repeating: "A", count: 32), true),
+        (String(repeating: "a", count: 33), String(repeating: "a", count: 32), false),
+    ])
+    func comparesHostNames(name: String, host: String, isFound: Bool) async throws {
+        let io = ScriptedInspectorIO { sent in
+            // A host compares names by Table D-2.
+            guard let parsed = NBPParser.parseSingleTupleRequest(sent.payload),
+                  AppleTalkNameCodec.matchesNBPField(pattern: parsed.tuple.object, value: host) else { return [] }
+            return [AppleTalkDatagram(
+                sourceNet: 0, sourceNode: 9, sourceSocket: NBPConstants.nisSocket,
+                destinationNet: parsed.tuple.network, destinationNode: parsed.tuple.node,
+                destinationSocket: parsed.tuple.socket, protocolType: DDPConstants.protocolNBP,
+                payload: NBPBuilder.lookupReplyPacket(
+                    id: parsed.id, tuples: [NBPTuple(network: 0, node: 9, socket: 39, object: host, type: "MLS 2.0", zone: "*")]
+                )
+            )]
+        }
+        let match = try await AppleTalkZoneDiscovery.findHost(
+            named: name, types: ["MLS 2.0"], io: io, localAddress: AppleTalkAddress(network: 0, node: 5, socket: 0),
+            replySocket: 0x26, router: nil, timeout: isFound ? .seconds(20) : .milliseconds(300)
+        )
+        #expect((match != nil) == isFound)
+    }
+
+    @Test("Of two hosts that match, the one with the exact name or in the own zone is used, whoever answers first", arguments: [
+        ("\u{C8}cole", ["Zoo": ["\u{E8}cole", "\u{C8}cole"]], "\u{C8}cole", "Zoo"),
+        ("Quadra", ["Accounting": ["Quadra"], "Zoo": ["Quadra"]], "Quadra", "Zoo"),
+    ])
+    func prefersTheBestHost(name: String, hosts: [String: [String]], expected: String, zone: String) async throws {
+        // A nonextended network, where GetNetInfo names no zone.
+        let router = AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 1, node: 1, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 1, end: 1), isExtended: false, defaultZone: nil
+        )
+        let io = ScriptedInspectorIO { sent in
+            guard let parsed = NBPParser.parseSingleTupleRequest(sent.payload) else { return [] }
+            return (hosts[parsed.tuple.zone] ?? []).enumerated().map { index, host in
+                AppleTalkDatagram(
+                    sourceNet: 1, sourceNode: 1, sourceSocket: NBPConstants.nisSocket,
+                    destinationNet: parsed.tuple.network, destinationNode: parsed.tuple.node,
+                    destinationSocket: parsed.tuple.socket, protocolType: DDPConstants.protocolNBP,
+                    payload: NBPBuilder.lookupReplyPacket(id: parsed.id, tuples: [
+                        NBPTuple(network: 1, node: UInt8(9 + index), socket: 39, object: host, type: "MLS 2.0", zone: "*"),
+                    ])
+                )
+            }
+        }
+        let match = try await AppleTalkZoneDiscovery.findHost(
+            named: name, types: ["MLS 2.0"], io: io, localAddress: AppleTalkAddress(network: 1, node: 5, socket: 0),
+            replySocket: 0x26, router: router, zones: ["Accounting", "Zoo"], ownZone: "Zoo", timeout: .seconds(20)
+        )
+        #expect(match?.object == expected && match?.zone == zone)
+    }
+
     @Test("Routed multi-zone lookup sends BrRq per zone and maps '*' reply zones back via NBP ID")
     func testRoutedMultiZoneAttribution() async throws {
         let router = AppleTalkRouterInfo(

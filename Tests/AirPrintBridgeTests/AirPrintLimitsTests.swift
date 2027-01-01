@@ -269,7 +269,9 @@ struct AirPrintLimitsTests {
             configuration: try AirPrintBridgeConfiguration.build(
                 bindHost: "127.0.0.1", port: 0, enableBonjour: false, printers: printers
             ),
-            io: io
+            clients: [AppleTalkClient(
+                io: io, interface: "silent", address: AppleTalkAddress(network: 65_280, node: 1, socket: 0x24)
+            )]
         )
         _ = try await bridge.start()
         func startJob(_ index: Int) -> Task<Void, any Error> {
@@ -312,7 +314,9 @@ struct AirPrintLimitsTests {
             configuration: try AirPrintBridgeConfiguration.build(
                 bindHost: "127.0.0.1", port: 0, enableBonjour: false, printers: [printer]
             ),
-            io: io
+            clients: [AppleTalkClient(
+                io: io, interface: "silent", address: AppleTalkAddress(network: 65_280, node: 1, socket: 0x24)
+            )]
         )
         _ = try await bridge.start()
         let status = Task { await bridge.probeAppleTalkPrinterStatus(printer) }

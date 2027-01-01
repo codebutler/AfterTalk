@@ -141,7 +141,7 @@ struct AppleTalkNetworksTests {
     }
 
     private func interfaces(_ service: AppleTalkNetworkService<any AppleTalkServerSocket>) async -> [String] {
-        await service.servers.map(\.interface)
+        await service.places.filter { $0.server != nil }.map(\.interface)
     }
 
     @Test("A server is on every network, and all servers share one node on each")
@@ -239,16 +239,32 @@ struct AppleTalkNetworksTests {
             if case .failed(let interface, _) = event { failures.withLock { $0.append(interface) } }
         }
         try await service.start()
-        #expect(await service.servers.map(\.server) == ["en1"])
-        #expect(await service.problems.map(\.interface) == ["en0"])
+        #expect(await service.servers == ["en1"])
+        #expect(await service.places.filter { $0.problem != nil }.map(\.interface) == ["en0"])
         for _ in 0..<6 { await networks.refresh() }
         fails.withLock { $0 = false }
         #expect(await eventually {
             await networks.refresh()
-            return await service.servers.map(\.server) == ["en0", "en1"]
+            return await service.servers == ["en0", "en1"]
         })
-        #expect(await service.problems.isEmpty)
+        #expect(await service.places.allSatisfy { $0.problem == nil })
         #expect(failures.withLock { $0 } == ["en0"])
+        await service.stop()
+    }
+
+    @Test("On a network that the user chose, a server that can't start fails, and nothing stays open")
+    func oneChosenNetwork() async throws {
+        let networks = AppleTalkNetworks(only: "office") { [cables] in
+            AppleTalkNetwork(interface: $0, io: cables.port(on: $0))
+        }
+        cables.setBroken("office", true)
+        await #expect(throws: NoSuchLuck.self) { try await files(on: networks).start() }
+        cables.setBroken("office", false)
+        await #expect(throws: NoSuchLuck.self) { try await files(on: networks, refusing: { _ in true }).start() }
+        #expect(cables.openPorts == 0)
+        let service = files(on: networks)
+        try await service.start()
+        #expect(await interfaces(service) == ["office"])
         await service.stop()
     }
 

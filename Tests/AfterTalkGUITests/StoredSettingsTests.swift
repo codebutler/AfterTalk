@@ -46,7 +46,6 @@ struct StoredSettingsTests {
               "autoStart": true,
               "dnsServer": "10.9.0.53",
               "gatewayName": "Gate",
-              "selectedInterface": "eth1",
               "subnetCIDR": "10.9.0.0/24"
             }
             """
@@ -61,7 +60,6 @@ struct StoredSettingsTests {
               "autoStart": true,
               "enableSNTP": true,
               "enableTimeLord": false,
-              "selectedInterface": "",
               "serverName": "Clock",
               "sntpPortText": "1123",
               "timeZoneModeRaw": "gmt"
@@ -96,11 +94,8 @@ struct StoredSettingsTests {
               "enableBonjour": true,
               "enableSLP": true,
               "enableTCP": false,
-              "localNode": "12",
               "loginMessage": "Hello",
-              "networkNumber": "7",
               "readOnly": true,
-              "selectedInterface": "",
               "serverName": "Files",
               "tcpPort": "5480",
               "volumes": [
@@ -129,7 +124,6 @@ struct StoredSettingsTests {
             {
               "airPrintBindHost": "0.0.0.0",
               "airPrintEnableBonjour": true,
-              "airPrintInterface": "",
               "airPrintPort": "6310",
               "airPrintPrinters": [
                 {
@@ -139,6 +133,7 @@ struct StoredSettingsTests {
                   "displayName": "Old Laser",
                   "enabled": true,
                   "id": "old-laser",
+                  "interface": "",
                   "printerType": "laserwriter",
                   "zone": "*"
                 }
@@ -158,8 +153,7 @@ struct StoredSettingsTests {
               "imageWriterGreenBar": true,
               "lprPort": "5150",
               "outputDirectory": "/srv/print",
-              "printerName": "Laser",
-              "selectedInterface": ""
+              "printerName": "Laser"
             }
             """
         )
@@ -239,7 +233,6 @@ struct StoredSettingsTests {
               "apple2AFPVolumeName": "A2",
               "apple2BootDirectory": "/home/ann/NetBoot/a2boot",
               "apple2EnableAFP": true,
-              "apple2Interface": "",
               "apple2SocketText": "9",
               "apple2Zone": "Lab",
               "autoStart": false,

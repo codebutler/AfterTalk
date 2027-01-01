@@ -43,11 +43,7 @@ extension AppState {
             }
             p2pService.onManagerReplaced = { [weak self] in
                 guard let self, fileSharingService.isRunning || fileSharingService.isStarting else { return }
-                fileSharingService.restart(
-                    availableInterfaces: links.interfaces,
-                    useXPC: shouldUseHelper(forInterface: fileSharingService.selectedInterface.isEmpty
-                        ? links.defaultInterface : fileSharingService.selectedInterface)
-                )
+                fileSharingService.restart(on: serviceNetworks)
             }
             p2pService.onReachablePeersChanged = { [weak self] in self?.reachablePeersDidChange() }
             fileSharingService.onPeerOverridesMoved = { [weak self] in self?.p2pService.refreshSnapshot() }
