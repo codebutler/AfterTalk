@@ -73,6 +73,11 @@ static void ShowRooms(ConstStringPtr selected) {
     SetPort(port);
 }
 
+// The order of names in the person's language (Inside Macintosh: Text, Chapter 5 "Text Utilities").
+static Boolean IsBefore(ConstStringPtr first, ConstStringPtr second) {
+    return IUMagString((Ptr)first + 1, (Ptr)second + 1, first[0], second[0]) < 0;
+}
+
 // Merges what a look-up found into the list. A room stays for some time without an answer, because one
 // packet can get lost.
 static void TakeResults(void) {
@@ -85,7 +90,7 @@ static void TakeResults(void) {
     gHasLooked = true;
     for (i = 0; i < gCount; i++) gRooms[i].misses++;
     for (i = 0; ATLookupResult(&gLookup, i, &address, name); i++) {
-        for (at = 0; at < gCount && RelString(gRooms[at].name, name, false, true) < 0;) at++;
+        for (at = 0; at < gCount && IsBefore(gRooms[at].name, name);) at++;
         if (at == gCount || !EqualString(gRooms[at].name, name, false, true)) {
             if (gCount == kMaxRooms) continue;
             BlockMove((Ptr)&gRooms[at], (Ptr)&gRooms[at + 1], (long)(gCount - at) * sizeof(Room));

@@ -59,16 +59,21 @@ Boolean EditText(TEHandle text, short item, Boolean isReadOnly, short limit) {
 
 // MARK: - Menus
 
+static void SetEnabled(MenuHandle menu, short item, Boolean enabled) {
+    if (enabled) EnableItem(menu, item);
+    else DisableItem(menu, item);
+}
+
 static void UpdateMenus(void) {
     WindowPtr front = FrontWindow();
     MenuHandle file = GetMenuHandle(kFileMenu), edit = GetMenuHandle(kEditMenu), chat = GetMenuHandle(kChatMenu);
     Boolean isOurs = front == NULL || IsChatWindow(front) || IsRoomList(front);
     short item;
-    (front != NULL ? EnableItem : DisableItem)(file, kCloseItem);
+    SetEnabled(file, kCloseItem, front != NULL);
     // Undo is for desk accessories only.
-    (isOurs ? DisableItem : EnableItem)(edit, kUndoItem);
-    for (item = kCutItem; item <= kSelectAllItem; item++) (front != NULL ? EnableItem : DisableItem)(edit, item);
-    (CanOpenDirect(front) ? EnableItem : DisableItem)(chat, kDirectItem);
+    SetEnabled(edit, kUndoItem, !isOurs);
+    for (item = kCutItem; item <= kSelectAllItem; item++) SetEnabled(edit, item, front != NULL);
+    SetEnabled(chat, kDirectItem, CanOpenDirect(front));
     CheckItem(chat, kPresenceItem, gSettings.showsPresence);
     CheckItem(chat, kSoundItem, gSettings.playsSound);
 }

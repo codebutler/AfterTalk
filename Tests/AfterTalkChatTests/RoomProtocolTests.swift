@@ -5,6 +5,7 @@ import AppleTalkCore
 import Foundation
 import Testing
 @testable import AfterTalkChat
+import Utilities
 
 /// A Mac with AfterTalk Chat, as far as the packets go.
 private struct Mac {
