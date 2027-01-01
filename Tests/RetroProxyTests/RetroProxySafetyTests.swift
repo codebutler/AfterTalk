@@ -200,8 +200,11 @@ struct RetroProxyAccessControlTests {
             // Any other range asks for the end of the page.
             let isStart = request.contains("range: bytes=0-")
             let part = isStart ? page[...] : page.suffix(6)
-            let typeLine = request.hasPrefix("get /untyped") ? "" : "Content-Type: \(type)\r\n"
-            let reply = greeting.isEmpty && request.contains("\r\nrange:")
+            let typeLine = request.hasPrefix("get /untyped") ? "" : request.hasPrefix("get /several") && !isStart
+                ? "Content-Type: multipart/byteranges; boundary=x\r\n" : "Content-Type: \(type)\r\n"
+            let isPastEnd = request.hasPrefix("get /past") && request.contains("\r\nrange:") && !isStart
+            let reply = isPastEnd ? "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n"
+                : greeting.isEmpty && request.contains("\r\nrange:")
                 ? "HTTP/1.1 206 Partial Content\r\n\(typeLine)Accept-Ranges: bytes\r\nContent-Range: bytes \(page.utf8.count - part.utf8.count)-\(page.utf8.count - 1)/\(page.utf8.count)\r\nContent-Length: \(part.utf8.count)\r\n\r\n\(part)"
                 : greeting.isEmpty ? "HTTP/1.1 200 OK\r\n\(typeLine)Content-Length: \(page.utf8.count)\r\n\r\n\(page)" : "echo:" + String(decoding: bytes, as: UTF8.self)
             let channel = context.channel
@@ -269,7 +272,7 @@ struct RetroProxyAccessControlTests {
                 try await send("GET http://127.0.0.1:\(originPort)/\(path) HTTP/1.0\r\nRange: bytes=44-\r\n\r\n")
             }
             // Without a type the proxy has to look at the start of the file.
-            for path in ["page.html", "untyped"] {
+            for path in ["page.html", "untyped", "several", "past"] {
                 let page = try await resume(path)
                 #expect(page.contains(" 200 ") && page.contains("start of the page"), "\(path)")
                 #expect(!page.lowercased().contains("content-range") && !page.lowercased().contains("accept-ranges: bytes"))

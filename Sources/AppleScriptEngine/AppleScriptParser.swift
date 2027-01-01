@@ -75,7 +75,8 @@ public struct AppleScriptParser: Sendable {
         self.variableNames = Self.assignedVariables(in: tokens)
     }
 
-    /// Finds the variables of `set <name> to`, `repeat with <name>` and `copy … to <name>`.
+    /// Finds the variables of `set <name> to`, `repeat with <name>` and `copy … to <name>`, and the parameters
+    /// of `on <handler>(<name>, …)`.
     private static func assignedVariables(in tokens: [AppleScriptToken]) -> Set<String> {
         var names: Set<String> = []
         func word(_ index: Int) -> String? { tokens.indices.contains(index) ? tokens[index].lowercasedWord : nil }
@@ -86,6 +87,9 @@ public struct AppleScriptParser: Sendable {
             let endsStatement = index + 1 == tokens.endIndex || [.newline, .eof].contains(tokens[index + 1].kind)
             let isCopy = word(index - 1) == "to" && endsStatement
             if isSet || isLoop || isCopy { names.insert(name) }
+            if word(index - 1) == "on", index + 1 < tokens.endIndex, tokens[index + 1].kind == .lparen {
+                names.formUnion(tokens[(index + 2)...].prefix { $0.kind != .rparen && $0.kind != .newline }.compactMap(\.lowercasedWord))
+            }
         }
         let resolver = AppleScriptTermResolver()
         // `length of` and `count of` are expressions, whatever variables there are.
@@ -838,6 +842,8 @@ public struct AppleScriptParser: Sendable {
             }
             if let label = current.lowercasedWord, Self.commandPrepositions.contains(label) {
                 advance()
+                // The destination has been named: a further `in` is the folder that holds it.
+                if label == "in" { inNamesParameter = false }
                 let val = try parseExpression(stopAtPrepositions: true)
                 params.append(CommandParameter(label: label, value: val))
                 continue

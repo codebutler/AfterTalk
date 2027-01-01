@@ -190,7 +190,11 @@ struct PrintJobContentTests {
         }
         #expect(printer.pagesWithInk("Some text\u{0C}") == [true])
         #expect(printer.pagesWithInk("Some text\u{0C}\n") == [true])
-        // An empty page in the middle was asked for.
+        // An empty page in the middle was asked for, also after a page that was full.
+        let full = String(repeating: "Some text\n", count: (55...70).first {
+            printer.pagesWithInk(String(repeating: "Some text\n", count: $0) + "x").count == 2
+        } ?? 0)
+        #expect(printer.pagesWithInk(full + "\n\u{0C}Two") == [true, false, true])
         #expect(printer.pagesWithInk("One\u{0C}\u{0C}Two") == [true, false, true])
     }
 }
