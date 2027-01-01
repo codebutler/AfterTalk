@@ -754,7 +754,6 @@ public enum AirPrintJobRenderer {
         }
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        let scale = CGFloat(dpi) / 72.0
         for pageIndex in 1...doc.numberOfPages {
             guard let pdfPage = doc.page(at: pageIndex) else { continue }
             // The MediaBox (ISO 32000-1 §7.7.3.3) comes from the document: clamp it before
@@ -762,9 +761,13 @@ public enum AirPrintJobRenderer {
             let mediaBox = pdfPage.getBoxRect(.mediaBox)
             guard mediaBox.origin.x.isFinite, mediaBox.origin.y.isFinite,
                   mediaBox.width.isFinite, mediaBox.height.isFinite else { continue }
+            // A page too large for the bitmap gets a lower resolution, the same in both directions to keep its shape.
+            let fitting = min(4096 * 72 / max(1, mediaBox.width), 5600 * 72 / max(1, mediaBox.height))
+            let pageDPI = max(1, min(dpi, Int(fitting)))
+            let scale = CGFloat(pageDPI) / 72
             let width = Int(max(1, min(4096, (mediaBox.width * scale).rounded())))
             let height = Int(max(1, min(5600, (mediaBox.height * scale).rounded())))
-            var page = RasterPage(width: width, height: height, dpiX: dpi, dpiY: dpi)
+            var page = RasterPage(width: width, height: height, dpiX: pageDPI, dpiY: pageDPI)
             let ok: Bool = unsafe withMutableBytes(&page.rgba) { buf in
                 guard let base = buf.baseAddress,
                       let ctx = unsafe CGContext(
