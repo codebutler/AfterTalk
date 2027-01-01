@@ -22,10 +22,10 @@ struct AppleTalkLinkOptions: ParsableArguments {
     @Option(name: .long, help: "LToUDP multicast group[:port] (default: 239.192.76.84:1954)")
     var ltoudpGroup: String?
 
-    @Option(name: .long, help: "AURP tunnel peer host[:port] (default port: 387)")
+    @Option(name: .long, help: "Remote router for the AURP tunnel, host[:port] (default port: 387)")
     var aurp: String?
 
-    @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
+    @Option(name: .long, help: "Local UDP port for AURP (default: 387)")
     var aurpLocalPort: UInt16?
 
     @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for the only one (e.g. /dev/cu.usbserial-... or /dev/ttyUSB0)")
@@ -109,7 +109,7 @@ struct AFPConnectionOptions: ParsableArguments {
 
 /// Who logs in to a file server.
 struct AFPLoginOptions: ParsableArguments {
-    @Option(name: .shortAndLong, help: "Username for authentication")
+    @Option(name: .shortAndLong, help: "User name for authentication")
     var user: String?
 
     @Flag(name: .long, help: "Read password from stdin (or set AFTERTALK_PASSWORD)")
@@ -122,7 +122,7 @@ struct AFPLoginOptions: ParsableArguments {
     func givenPassword() async throws -> String? {
         if passwordStdin {
             guard let password = await TerminalHelpers.readPasswordFromStdinAsync() else {
-                throw ValidationError("Failed to read password from stdin")
+                throw ValidationError("Could not read password from stdin")
             }
             return password
         }

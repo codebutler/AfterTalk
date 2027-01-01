@@ -466,6 +466,7 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
         do {
             // Ensure mode is 0600 regardless of process umask.
             _ = fchmod(fd, S_IRUSR | S_IWUSR)
+            FileOwnership.inherit(fd, at: destination.path)
             try data.withUnsafeBytes { rawBuf in
                 guard let base = rawBuf.baseAddress else { return }
                 var written = 0

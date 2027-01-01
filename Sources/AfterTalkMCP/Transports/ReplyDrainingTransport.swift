@@ -1,7 +1,8 @@
 // ReplyDrainingTransport.swift
 // AfterTalkMCP
 //
-// Keeps an MCP server running until it has answered the requests it received before its input ended.
+// Keeps an MCP server running until it has answered the requests it received before its input ended, and
+// takes new requests only as fast as the answers are read.
 
 #if !os(WASI)
 public import Foundation
@@ -19,26 +20,33 @@ final class OutstandingReplies: @unchecked Sendable {
     static let drainSeconds = 30
 
     private let lock = NSLock()
-    private var pending: Set<String> = []
+    /// The sizes of the requests without a reply, by ID. A client may use an ID twice.
+    private var pending: [String: [Int]] = [:]
     private var requestBytes = Data()
     private var replyBytes = Data()
     private var inputEnded = false
 
     /// Notes request bytes on their way to the server.
-    func sent(_ bytes: Data) {
+    /// - Returns: How many requests they held.
+    @discardableResult
+    func sent(_ bytes: Data) -> Int {
         lock.withLock {
+            var requests = 0
             for message in Self.takeMessages(from: &requestBytes, adding: bytes) {
                 // `subscriptions/listen` stays open for the whole session and has no reply to wait for.
                 if let method = message["method"] as? String, method != "subscriptions/listen",
                    let id = message["id"] {
-                    pending.insert("\(id)")
+                    // Requests of a batch share its size.
+                    pending["\(id)", default: []].append(requests == 0 ? bytes.count : 0)
+                    requests += 1
                 }
                 // A cancelled request gets no reply (Model Context Protocol, "Cancellation").
                 if message["method"] as? String == "notifications/cancelled",
                    let id = (message["params"] as? [String: Any])?["requestId"] {
-                    pending.remove("\(id)")
+                    removeLocked("\(id)")
                 }
             }
+            return requests
         }
     }
 
@@ -47,10 +55,22 @@ final class OutstandingReplies: @unchecked Sendable {
         lock.withLock {
             for message in Self.takeMessages(from: &replyBytes, adding: bytes) {
                 if message["method"] == nil, let id = message["id"] {
-                    pending.remove("\(id)")
+                    removeLocked("\(id)")
                 }
             }
             return inputEnded && pending.isEmpty
+        }
+    }
+
+    private func removeLocked(_ id: String) {
+        pending[id]?.removeLast()
+        if pending[id]?.isEmpty == true { pending[id] = nil }
+    }
+
+    /// The requests without a reply, and their bytes.
+    var outstanding: (count: Int, bytes: Int) {
+        lock.withLock {
+            pending.values.reduce(into: (0, 0)) { $0.0 += $1.count; $0.1 += $1.reduce(0, +) }
         }
     }
 
@@ -87,70 +107,117 @@ final class OutstandingReplies: @unchecked Sendable {
 /// `printf '...' | aft mcp` ends the input right after the last request, while a tool may still be
 /// connecting. The SDK cancels running requests at that point, so the reply would be lost although the
 /// tool may already have acted.
+///
+/// It also holds back further messages while too many requests or replies are in memory. The SDK reads
+/// on whatever happens to its replies, so a client that sends requests and reads no replies would
+/// otherwise fill the memory. ``base`` must hand out a message only when it is asked for one.
 public actor ReplyDrainingTransport: Transport {
     public nonisolated let logger: Logger
 
+    /// Most requests without a reply, and most messages on their way out.
+    static let maximumMessages = 32
+    /// Most bytes of each of them.
+    static let maximumBytes = 8 * 1024 * 1024
+
     private let base: any Transport
     private let replies = OutstandingReplies()
-    private let messages: AsyncThrowingStream<Data, any Error>
-    private let messagesContinuation: AsyncThrowingStream<Data, any Error>.Continuation
-    private var pump: Task<Void, Never>?
-    private var deadline: Task<Void, Never>?
+    private var input: AsyncThrowingStream<Data, any Error>.AsyncIterator?
+    /// Messages that ``send(_:options:)`` has not handed over yet, and their bytes. A reply to a cancelled request
+    /// counts only here.
+    private var sending = (count: 0, bytes: 0)
+    /// Whether nothing more is passed on.
+    private var isFinished = false
+    /// The ``nextMessage()`` that waits for a reply to be sent. There is only one.
+    private var waiter: CheckedContinuation<Void, Never>?
 
     public init(_ base: any Transport, logger: Logger = Logger(label: "com.codebutler.aftertalk.mcp.drain")) {
         self.base = base
         self.logger = logger
-        (messages, messagesContinuation) = AsyncThrowingStream.makeStream()
     }
 
     public func connect() async throws {
         try await base.connect()
-        let input = await base.receive()
-        pump = Task {
-            do {
-                for try await message in input {
-                    // Messages come without the newline that separates them on the wire.
-                    replies.sent(message + [0x0A])
-                    messagesContinuation.yield(message)
-                }
-                inputEnded()
-            } catch {
-                messagesContinuation.finish(throwing: error)
-            }
-        }
+        input = await base.receive().makeAsyncIterator()
     }
 
     public func disconnect() async {
-        pump?.cancel()
-        deadline?.cancel()
-        messagesContinuation.finish()
+        finish()
         await base.disconnect()
     }
 
     public func send(_ data: Data, options: TransportSendOptions) async throws {
+        sending = (sending.count + 1, sending.bytes + data.count)
+        defer {
+            sending = (sending.count - 1, sending.bytes - data.count)
+            wake()
+        }
         do {
             try await base.send(data, options: options)
         } catch {
+            _ = replies.received(data + [0x0A])
             // Nobody reads the replies any more.
-            if replies.hasInputEnded { messagesContinuation.finish() }
+            if replies.hasInputEnded { finish() }
             throw error
         }
-        if replies.received(data + [0x0A]) { messagesContinuation.finish() }
+        _ = replies.received(data + [0x0A])
     }
 
     public func receive() async -> AsyncThrowingStream<Data, any Error> {
-        messages
+        AsyncThrowingStream { try await self.nextMessage() }
     }
 
-    private func inputEnded() {
-        guard !replies.endInput() else {
-            messagesContinuation.finish()
-            return
+    /// The next message for the server, or nil at the end.
+    private func nextMessage() async throws -> Data? {
+        while !isFinished, isFull { await waitForReply() }
+        guard !isFinished, var iterator = input else { return nil }
+        guard let message = try await iterator.next(isolation: self) else {
+            await drain()
+            return nil
         }
-        deadline = Task {
+        input = iterator
+        // Messages come without the newline that separates them on the wire.
+        guard replies.sent(message + [0x0A]) <= Self.maximumMessages else {
+            throw AfterTalkMCPError.operationFailed("A batch may hold at most \(Self.maximumMessages) requests.")
+        }
+        return message
+    }
+
+    private var isFull: Bool {
+        let outstanding = replies.outstanding
+        return max(outstanding.count, sending.count) >= Self.maximumMessages
+            || max(outstanding.bytes, sending.bytes) >= Self.maximumBytes
+    }
+
+    /// Waits after the end of the input until the replies are in.
+    private func drain() async {
+        guard !replies.endInput() else { return }
+        let deadline = Task {
             try? await Task.sleep(for: .seconds(OutstandingReplies.drainSeconds))
-            messagesContinuation.finish()
+            finish()
         }
+        while !isFinished, replies.outstanding.count > 0 { await waitForReply() }
+        deadline.cancel()
+    }
+
+    private func waitForReply() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled { isFinished = true }
+                if isFinished { continuation.resume() } else { waiter = continuation }
+            }
+        } onCancel: {
+            Task { await self.finish() }
+        }
+    }
+
+    private func finish() {
+        isFinished = true
+        wake()
+    }
+
+    private func wake() {
+        waiter?.resume()
+        waiter = nil
     }
 }
 #endif

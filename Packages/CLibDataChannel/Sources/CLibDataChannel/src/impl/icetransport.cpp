@@ -85,6 +85,7 @@ IceTransport::IceTransport(const Configuration &config, candidate_callback candi
 	juice_set_log_level(level);
 
 	juice_config_t jconfig = {};
+	jconfig.relay_only = config.iceTransportPolicy == TransportPolicy::Relay; // AfterTalk
 	jconfig.cb_state_changed = IceTransport::StateChangeCallback;
 	jconfig.cb_candidate = IceTransport::CandidateCallback;
 	jconfig.cb_gathering_done = IceTransport::GatheringDoneCallback;

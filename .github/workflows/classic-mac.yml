@@ -3,10 +3,14 @@ name: Classic Mac tests
 permissions:
   contents: read
 
+# These take ten machines for each run, a quarter of what GitHub gives us at once, so a pull request
+# gets them only when it changes the tests or the programs for classic Macs. main always does.
+# For any other branch, start them by hand: "Run workflow" on the Actions page, or
+# gh api -X POST repos/codebutler/AfterTalk/actions/workflows/classic-mac.yml/dispatches -f ref=<branch>
 on:
   push:
     branches: [main]
-    paths: &paths
+    paths:
       - 'Sources/**'
       - 'Package.*'
       - 'Packages/**'
@@ -17,12 +21,17 @@ on:
       - 'scripts/wasm/demo/test-nostr-relay.mjs'
       - '.github/workflows/classic-mac.yml'
   pull_request:
-    paths: *paths
+    paths:
+      - 'classic/**'
+      - 'scripts/vm-lab/live_*'
+      - 'scripts/vm-lab/tashtalk_*'
+      - '.github/workflows/classic-mac.yml'
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # On main a run that has started ends, and of the merges that wait only the newest runs.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:

@@ -15,6 +15,7 @@ import {
   normalizePath,
 } from './yorefs.mjs';
 import { createYoreFSAdapter } from './sync-vfs-bridge.mjs';
+import { runAftCommand } from './aft-cli.mjs';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -200,13 +201,17 @@ function createMockAFPMCP(initialVolumes = {}) {
       const data = args.encoding === 'base64'
         ? new Uint8Array(Buffer.from(args.content || '', 'base64'))
         : enc.encode(args.content || '');
+      // As in the app: what the call does not name stays as it was, and an empty resource fork removes the old one.
+      const old = store.get(p);
+      const bytes = (text, kept) => (text === undefined ? kept || null : new Uint8Array(Buffer.from(text, 'base64')));
+      const resourceFork = bytes(args.resource_fork, old?.resourceFork);
       store.set(p, {
         type: 'file',
         data,
         fileType: 'TEXT',
         creator: 'ttxt',
-        finderInfo: args.finder_info ? new Uint8Array(Buffer.from(args.finder_info, 'base64')) : null,
-        resourceFork: args.resource_fork ? new Uint8Array(Buffer.from(args.resource_fork, 'base64')) : null,
+        finderInfo: bytes(args.finder_info, old?.finderInfo),
+        resourceFork: resourceFork?.length ? resourceFork : null,
         mtime: 1700000100,
       });
       return wrapOK({ session_id: args.session_id, path: p, bytes_written: data.byteLength });
@@ -409,18 +414,22 @@ test('YoreFS stores registered mount credentials separately from listMounts() an
     volume: 'Private Share',
     username: 'alice',
     password: 'hunter2-secret-password',
+    volumePassword: 'sesame',
     isGuest: false,
   });
+  assert.equal(mock.calls.find((call) => call.name === 'afp_connect').args.volume_password, 'sesame');
 
   // Public mount records must never serialize passwords
   const serialized = JSON.stringify(yorefs.listMounts());
   assert.equal(serialized.includes('hunter2-secret-password'), false);
+  assert.equal(serialized.includes('sesame'), false);
   assert.equal(rec.meta.hasRegisteredCredentials, true);
 
   // Internal credential lookup returns exact credentials for opening in AfterTalk Finder
   assert.deepEqual(yorefs.getMountCredentials('/Volumes/Private Share'), {
     username: 'alice',
     password: 'hunter2-secret-password',
+    volumePassword: 'sesame',
     isGuest: false,
   });
 
@@ -428,6 +437,7 @@ test('YoreFS stores registered mount credentials separately from listMounts() an
   assert.deepEqual(yorefs.getMountCredentials('/Volumes/Private Share'), {
     username: '',
     password: '',
+    volumePassword: '',
     isGuest: true,
   });
 });
@@ -484,6 +494,32 @@ test('mv keeps the source when the destination cannot hold its resource fork', a
   });
   await assert.rejects(() => yorefs.mv('/Volumes/V/App', '/Volumes/Plain/'), /resource fork/);
   assert.equal(mock.volumes.get('V').has('/App'), true);
+});
+
+test('a plain file copied over a Mac file leaves nothing of the old one', async () => {
+  const { mock, wasi, yorefs } = await mountedMock({ V: { '/App': classicApp() } });
+  wasi.writeFile('/home/aftertalk/notes', enc.encode('plain'));
+  await yorefs.cp('/home/aftertalk/notes', '/Volumes/V/App');
+  const file = mock.volumes.get('V').get('/App');
+  assert.equal(dec.decode(file.data), 'plain');
+  assert.equal(file.resourceFork, null);
+  assert.ok(!file.finderInfo?.some((byte) => byte !== 0));
+});
+
+test('aft afp get and put carry the resource fork and the Finder information', async () => {
+  const { mock, wasi, yorefs } = await mountedMock({ V: { '/App': classicApp() } });
+  const context = { yorefs, cwd: '/home/aftertalk', callMCPTool: mock.callMCPTool };
+  const aft = async (...args) => {
+    const result = await runAftCommand(['afp', ...args], context);
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+  };
+  await aft('get', 'Quadra', 'V', '/App', 'App');
+  assert.deepEqual([...wasi.getXattr('/home/aftertalk/App', 'com.apple.ResourceFork')], [1, 2, 3, 4, 5]);
+  await aft('put', 'App', 'Quadra', 'V', '/Copy');
+  const { finderInfo, resourceFork } = classicApp();
+  const copy = mock.volumes.get('V').get('/Copy');
+  assert.deepEqual([...copy.resourceFork], [...resourceFork]);
+  assert.deepEqual([...copy.finderInfo], [...finderInfo]);
 });
 
 test('a move over an existing AFP file replaces it, and keeps it when the move fails', async () => {

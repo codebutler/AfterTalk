@@ -28,57 +28,21 @@ public actor MCPBinaryTunnelTransport: Transport {
     public nonisolated let logger: Logger
 
     private let channel: BinaryTunnelChannel
-    private var receiveStream: AsyncThrowingStream<Data, any Error>
-    private var receiveContinuation: AsyncThrowingStream<Data, any Error>.Continuation
-    private var pumpTask: Task<Void, Never>?
-    private var isConnected = false
+    /// The part of the last chunk after the last line that was handed out.
+    private var rest = Data()[...]
+    private var line = Data()
 
-    /// Longest accepted JSON-RPC line. A peer that never sends a newline would otherwise fill memory.
-    static let maxLineBytes = 32 * 1024 * 1024
+    /// Longest accepted JSON-RPC line, as over HTTP. A peer that never sends a newline would otherwise fill memory.
+    static let maxLineBytes = 4 * 1024 * 1024
 
     public init(channel: BinaryTunnelChannel, logger: Logger = Logger(label: "com.codebutler.aftertalk.mcp.tunnel")) {
         self.channel = channel
         self.logger = logger
-        let (stream, cont) = AsyncThrowingStream.makeStream(of: Data.self)
-        self.receiveStream = stream
-        self.receiveContinuation = cont
     }
 
-    public func connect() async throws {
-        guard !isConnected else { return }
-        isConnected = true
-        let ch = channel
-        let cont = receiveContinuation
-        pumpTask = Task {
-            var lineBuffer = Data()
-            for await chunk in ch.incoming {
-                var rest = chunk[...]
-                while let newline = rest.firstIndex(of: 0x0A) {
-                    lineBuffer.append(rest[..<newline])
-                    rest = rest[rest.index(after: newline)...]
-                    if !lineBuffer.isEmpty {
-                        cont.yield(lineBuffer)
-                        lineBuffer = Data()
-                    }
-                }
-                lineBuffer.append(rest)
-                if lineBuffer.count > Self.maxLineBytes {
-                    cont.finish(throwing: AfterTalkMCPError.operationFailed("MCP message exceeds \(Self.maxLineBytes) bytes."))
-                    return
-                }
-            }
-            if !lineBuffer.isEmpty {
-                cont.yield(lineBuffer)
-            }
-            cont.finish()
-        }
-    }
+    public func connect() async throws {}
 
     public func disconnect() async {
-        isConnected = false
-        pumpTask?.cancel()
-        pumpTask = nil
-        receiveContinuation.finish()
         await channel.close()
     }
 
@@ -91,8 +55,42 @@ public actor MCPBinaryTunnelTransport: Transport {
         try await channel.send(framed)
     }
 
+    /// Reads from the channel only when the server asks for a message, so that the channel's flow control
+    /// stops a client that sends faster than it is served.
     public func receive() async -> AsyncThrowingStream<Data, any Error> {
-        receiveStream
+        AsyncThrowingStream { try await self.nextLine() }
+    }
+
+    /// The next line that is not empty, or nil at the end.
+    private func nextLine() async throws -> Data? {
+        while true {
+            if let newline = rest.firstIndex(of: 0x0A) {
+                line.append(rest[..<newline])
+                rest = rest[rest.index(after: newline)...]
+                try checkLineLength()
+                if !line.isEmpty { return takeLine() }
+                continue
+            }
+            line.append(rest)
+            rest = Data()[...]
+            try checkLineLength()
+            // A cancelled read ends the input as well.
+            guard let chunk = try? await channel.nextChunk() else {
+                return line.isEmpty ? nil : takeLine()
+            }
+            rest = chunk[...]
+        }
+    }
+
+    private func checkLineLength() throws {
+        guard line.count <= Self.maxLineBytes else {
+            throw AfterTalkMCPError.operationFailed("MCP message exceeds \(Self.maxLineBytes) bytes.")
+        }
+    }
+
+    private func takeLine() -> Data {
+        defer { line = Data() }
+        return line
     }
 }
 
