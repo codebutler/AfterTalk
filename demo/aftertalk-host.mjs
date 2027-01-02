@@ -5,6 +5,8 @@
 import { createYoreFSImports } from './yorefs.mjs';
 import { createWasiShim } from './wasi-shim.js';
 import { createKeyboardForwarder } from './keyboard.js';
+import { pickFiles } from './file-drop.js';
+import { createWasmWriter } from './wasm-memory.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
 import { FileSystemAccessBridge, createVirtualDirectoryHandle } from './fs-access-bridge.mjs';
 import { WebAudioANABridge } from './webaudio-ana.mjs';
@@ -123,7 +125,9 @@ async function fetchAssets(assetRoot, setStatus) {
 
 // --- Composable `aftertalk_gui` Feature Import Registrars ---
 
-function createCoreGuiImports({ renderer, audioPlayer, persistence, getMemory, getExports, readUTF8, withWasmBytes }) {
+function createCoreGuiImports({
+  renderer, audioPlayer, persistence, onSkippedFiles, getMemory, getExports, readUTF8, withWasmBytes, withWasmFile,
+}) {
   return {
     wasi_imgui_create_texture(pixelsPtr, width, height, nearest) {
       const slice = new Uint8Array(getMemory().buffer, pixelsPtr, width * height * 4);
@@ -163,59 +167,18 @@ function createCoreGuiImports({ renderer, audioPlayer, persistence, getMemory, g
     },
     wasi_gui_pick_files(reqId, multiple) {
       const id = reqId >>> 0;
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.multiple = multiple !== 0;
-      input.style.position = 'fixed';
-      input.style.left = '-9999px';
-      input.style.top = '-9999px';
-      input.style.opacity = '0';
-      input.style.pointerEvents = 'none';
-      document.body.appendChild(input);
-
-      let settled = false;
-      const cleanup = () => {
-        input.remove();
-      };
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        getExports()?.wasi_gui_file_picker_complete?.(id);
-      };
-
-      input.addEventListener('change', async () => {
-        if (settled) return;
-        settled = true;
-        const files = Array.from(input.files || []);
-        cleanup();
-        try {
-          for (const file of files) {
-            const nameBytes = encoder.encode(file.name || 'file.bin');
-            const dataBytes = new Uint8Array(await file.arrayBuffer());
-            withWasmBytes(nameBytes, (nPtr, nLen) => {
-              withWasmBytes(dataBytes, (dPtr, dLen) => {
-                getExports()?.wasi_gui_file_picker_add_file?.(id, nPtr, nLen, dPtr, dLen);
-              });
+      pickFiles({
+        multiple: multiple !== 0,
+        deliver: (name, bytes) => {
+          withWasmBytes(encoder.encode(name), (nPtr, nLen) => {
+            withWasmFile(bytes, (dPtr, dLen) => {
+              getExports().wasi_gui_file_picker_add_file(id, nPtr, nLen, dPtr, dLen);
             });
-          }
-        } catch (err) {
-          console.warn('[AfterTalk] Failed to read picked file:', err);
-        } finally {
-          getExports()?.wasi_gui_file_picker_complete?.(id);
-        }
-      }, { once: true });
-
-      input.addEventListener('cancel', () => {
-        finish();
-      }, { once: true });
-
-      try {
-        input.click();
-      } catch (err) {
-        console.warn('[AfterTalk] Browser file picker error:', err);
-        queueMicrotask(finish);
-      }
+          });
+        },
+        onDone: () => getExports().wasi_gui_file_picker_complete(id),
+        onSkipped: (skipped) => onSkippedFiles?.(skipped),
+      });
     },
     wasi_gui_decode_image(reqId, dataPtr, dataLen) {
       const id = reqId >>> 0;
@@ -877,6 +840,7 @@ export async function startAfterTalkHost({
   onEthTx,
   onPrintJobReceived,
   onPrintJobOpen,
+  onSkippedFiles,
   onAdminConnectLAN,
   onAdminConnectP2P,
   onAdminBrowsePath,
@@ -934,17 +898,7 @@ export async function startAfterTalkHost({
     return decoder.decode(new Uint8Array(memory.buffer, ptr, len));
   }
 
-  function withWasmBytes(bytes, fn) {
-    const ptr = exports.wasi_gui_alloc(Math.max(1, bytes.byteLength));
-    try {
-      if (bytes.byteLength > 0) {
-        new Uint8Array(memory.buffer, ptr, bytes.byteLength).set(bytes);
-      }
-      return fn(ptr, bytes.byteLength);
-    } finally {
-      exports.wasi_gui_free(ptr);
-    }
-  }
+  const { withWasmBytes, withWasmFile } = createWasmWriter(() => exports);
 
   const anaAudioBridge = new WebAudioANABridge({
     onCapturePCM(pcmBytes) {
@@ -981,6 +935,7 @@ export async function startAfterTalkHost({
     onEthTx,
     onPrintJobReceived,
     onPrintJobOpen,
+    onSkippedFiles,
     onYoreFSMount,
     onYoreFSUnmount,
     onYoreFSReveal,
@@ -994,6 +949,7 @@ export async function startAfterTalkHost({
     getExports: () => exports,
     readUTF8,
     withWasmBytes,
+    withWasmFile,
   };
 
   const aftertalkGuiImports = Object.assign(
@@ -1655,7 +1611,7 @@ export async function startAfterTalkHost({
       const nameBytes = encoder.encode(name);
       const dataBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
       withWasmBytes(nameBytes, (nPtr, nLen) => {
-        withWasmBytes(dataBytes, (dPtr, dLen) => {
+        withWasmFile(dataBytes, (dPtr, dLen) => {
           if (point && typeof exports.wasi_gui_drop_file_at === 'function') {
             const rect = canvas.getBoundingClientRect();
             exports.wasi_gui_drop_file_at(nPtr, nLen, dPtr, dLen, point.x - rect.left, point.y - rect.top);

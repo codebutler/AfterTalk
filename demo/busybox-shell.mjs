@@ -410,16 +410,18 @@ class LineDiscipline {
 // Strips `\x1b]1337;AT=<rc>:<cwd>\x07` and `\x1b]1337;AT_PS2\x07` from sh.wasm
 // stderr without ever passing those internal markers to Ghostty.
 
-class OscMarkerFilter {
+export class OscMarkerFilter {
   constructor({ onPs1, onPs2, onPass }) {
     this._onPs1 = onPs1;
     this._onPs2 = onPs2;
     this._onPass = onPass;
     this._buf = '';
+    // Its own, because it keeps the first half of a character until the next chunk.
+    this._decoder = new TextDecoder();
   }
 
   feed(bytes) {
-    const text = this._buf + dec.decode(bytes, { stream: true });
+    const text = this._buf + this._decoder.decode(bytes, { stream: true });
     this._buf = '';
     let i = 0;
     let out = '';
@@ -655,6 +657,8 @@ export class BusyBoxShell {
     this._escBuf = '';
     this._promptMode = 'ps1'; // 'ps1' | 'ps2'
     this._atPrompt = false;
+    /** Whether the shell waits for a new command, not for the rest of one or for input of its `read`. */
+    this._awaitsCommand = false;
     this._promptPainted = false;
     /** How many rows the cursor is below the start of the prompt. */
     this._cursorRow = 0;
@@ -859,11 +863,13 @@ export class BusyBoxShell {
         this._updateCwd(pwd);
         this._promptMode = 'ps1';
         this._atPrompt = true;
-        this._onShellReturnedToPrompt(exitCode);
+        this._awaitsCommand = true;
+        this._finishCapture(exitCode);
       },
       onPs2: () => {
         this._promptMode = 'ps2';
         this._atPrompt = true;
+        this._awaitsCommand = false;
       },
       onPass: (b) => {
         if (!this._booted) return; // Suppress BusyBox's internal startup banner
@@ -892,6 +898,7 @@ export class BusyBoxShell {
           this._rejectReady = null;
           res();
         }
+        this._drainPendingCommands();
         this._replayTypeAhead();
         return this._ashQueue.read();
       },
@@ -963,6 +970,7 @@ export class BusyBoxShell {
     if (this._exited) return;
     this._exited = true;
     this._atPrompt = false;
+    this._awaitsCommand = false;
     this._typeAhead = '';
     this._finishCapture(exitCode);
     for (const { resolve } of this._pendingCommandQueue.splice(0)) resolve({ ...SHELL_EXITED });
@@ -970,18 +978,13 @@ export class BusyBoxShell {
 
   _finishCapture(exitCode) {
     const cap = this._activeCapture;
-    if (!cap) return false;
+    if (!cap) return;
     this._activeCapture = null;
     cap.resolve({
       exitCode,
       stdout: dec.decode(concatBytes(cap.stdoutChunks)),
       stderr: dec.decode(concatBytes(cap.stderrChunks)),
     });
-    return true;
-  }
-
-  _onShellReturnedToPrompt(exitCode) {
-    if (this._finishCapture(exitCode)) this._drainPendingCommands();
   }
 
   // ── Foreground / Spawn / Fork Engine ──────────────────────────────────────
@@ -1020,7 +1023,7 @@ export class BusyBoxShell {
     }
   }
 
-  /** Stores what programs wrote. One that is still running gets errors when it closes its file. */
+  /** Stores what programs wrote. One that is still running gets errors when it writes to or closes its file. */
   async saveFiles() {
     await this._vfsAdapter.sync().catch(() => {});
   }
@@ -1672,6 +1675,7 @@ export class BusyBoxShell {
         this.historyDraft = '';
         this._remember(submitted);
         this._atPrompt = false;
+        this._awaitsCommand = false;
         this._promptPainted = false;
         this._ashQueue.push(enc.encode(submitted + '\n'));
         continue;
@@ -1943,8 +1947,9 @@ export class BusyBoxShell {
     return this.runInteractiveCommand(line, { silent: !printOutput });
   }
 
+  /** Runs the command that waits longest, once the shell is done with what it runs now. */
   _drainPendingCommands() {
-    if (this._activeCapture || this._pendingCommandQueue.length === 0) return;
+    if (!this._awaitsCommand || this._activeCapture || this._pendingCommandQueue.length === 0) return;
     const next = this._pendingCommandQueue.shift();
     const cap = {
       stdoutChunks: [],
@@ -1962,6 +1967,7 @@ export class BusyBoxShell {
     }
     this._remember(next.line);
     this._atPrompt = false;
+    this._awaitsCommand = false;
     this._promptPainted = false;
     this._ashQueue.push(enc.encode(next.line + '\n'));
   }

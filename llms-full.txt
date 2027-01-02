@@ -1481,7 +1481,7 @@ If you’d rather set up the routing yourself, clear **Automatically bridge loca
 
 ### Try it in the Web Demo
 
-The [Web Demo](https://codebutler.github.io/AfterTalk/demo/) can link up too, with another browser or with AfterTalk on a computer. Open it in two tabs of the same browser and they connect by themselves. Each demo gets its own name, such as `AfterTalk-A7F2`, and its own zone, so you can tell them apart in the Chooser. Other people can’t reach the demo’s Macs unless you trust them and turn on **Bridge Local Macs**.
+The [Web Demo](https://codebutler.github.io/AfterTalk/demo/) can link up too, with another browser or with AfterTalk on a computer. To try it alone, open the demo in one tab, then open it in a second tab with `?profile=second` added to the address. That makes the second tab a demo of its own, and the two connect by themselves. Each demo gets its own name, such as `AfterTalk-A7F2`, and its own zone, so you can tell them apart in the Chooser. Other people can’t reach the demo’s Macs unless you trust them and turn on **Bridge Local Macs**.
 
 ![Peers settings in AfterTalk with three trusted peers and their connection status](https://codebutler.github.io/AfterTalk/gui/light/09-peers.png)
 ![Peers settings in AfterTalk with three trusted peers and their connection status](https://codebutler.github.io/AfterTalk/gui/dark/09-peers.png)

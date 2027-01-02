@@ -58,6 +58,23 @@ const KEPT_FROM_PAGE = new Set([
   'Tab', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space',
 ]);
 
+/**
+ * Letters that do something in the app together with Command, or Ctrl elsewhere, and something else in a browser,
+ * such as a bookmark for D. Reloading the page and copying stay with the browser, and so do W, N and Q, which it
+ * gives to no page.
+ */
+const APP_SHORTCUTS = new Set([
+  'KeyA', 'KeyB', 'KeyD', 'KeyE', 'KeyI', 'KeyK', 'KeyO', 'KeyU', 'Comma',
+]);
+
+/** The same together with Shift: Observe and a screenshot of a Mac that is controlled. */
+const APP_SHIFT_SHORTCUTS = new Set(['KeyO', 'KeyS']);
+
+function isAppShortcut({ code, ctrlKey, shiftKey, altKey, metaKey }, isMac) {
+  if (altKey || !(isMac ? metaKey : ctrlKey)) return false;
+  return (shiftKey ? APP_SHIFT_SHORTCUTS : APP_SHORTCUTS).has(code);
+}
+
 /** Option on a Mac types characters, such as "@" on a German keyboard. Alt elsewhere does not. */
 const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '');
 
@@ -142,7 +159,8 @@ export function createKeyboardForwarder(
     keydown(e) {
       const { code, ctrlKey, shiftKey, altKey, metaKey, repeat } = e;
       const text = typedText(e, isMac);
-      if (KEPT_FROM_PAGE.has(code)) e.preventDefault();
+      // Firefox searches the page when "/" or "'" is typed outside a text field.
+      if (text !== null || KEPT_FROM_PAGE.has(code) || isAppShortcut(e, isMac)) e.preventDefault();
       inOrder(() => {
         const press = () => {
           setModifiers({ ctrlKey, shiftKey, altKey, metaKey });

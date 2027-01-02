@@ -69,7 +69,10 @@ export function createWasiShim(options = {}) {
     }
     return map.size > 0 ? map : undefined;
   };
-  /** `from` is the old path of a renamed entry. */
+  /**
+   * `from` is the old path of a renamed entry. `node.isComplete` is true for a file whose content came in one go, and
+   * false for one that a program writes piece by piece, because nothing tells when that one is finished.
+   */
   const emitPut = (path, node, from) => {
     if (onMutate) onMutate({ op: 'put', path, node, from });
   };
@@ -139,6 +142,22 @@ export function createWasiShim(options = {}) {
       out.push({ name: rest, node });
     }
     return out;
+  }
+
+  /** Why `src` can't take the place of what is at `dst`, by the rules of POSIX `rename()`, or `null`. */
+  function renameProblem(src, dst) {
+    const isFolder = vfs.get(src).type === 'dir';
+    if (isFolder && dst.startsWith(src + '/')) {
+      return { errno: ERRNO_INVAL, code: 'EINVAL', text: 'a directory cannot move into itself' };
+    }
+    const target = vfs.get(dst);
+    if (!target) return null;
+    if (target.type !== 'dir') {
+      return isFolder ? { errno: ERRNO_NOTDIR, code: 'ENOTDIR', text: 'not a directory' } : null;
+    }
+    if (!isFolder) return { errno: ERRNO_ISDIR, code: 'EISDIR', text: 'is a directory' };
+    return listChildren(dst).length > 0
+      ? { errno: ERRNO_NOTEMPTY, code: 'ENOTEMPTY', text: 'directory not empty' } : null;
   }
 
   /**
@@ -330,6 +349,7 @@ export function createWasiShim(options = {}) {
       const node = vfs.get(entry.path);
       if (!node || node.type !== 'file') return ERRNO_INVAL;
       resizeData(node, Number(size));
+      node.isComplete = false;
       node.mtime = nowNs();
       emitPut(entry.path, node);
       return ERRNO_SUCCESS;
@@ -463,6 +483,7 @@ export function createWasiShim(options = {}) {
         entry.offset = end;
         total += len;
       }
+      node.isComplete = false;
       node.mtime = nowNs();
       emitPut(entry.path, node);
       dv.setUint32(nwrittenPtr, total, true);
@@ -515,6 +536,7 @@ export function createWasiShim(options = {}) {
         if ((oflags & OFLAGS_DIRECTORY) && node.type !== 'dir') return ERRNO_NOTDIR;
         if (node.type === 'file' && (oflags & OFLAGS_TRUNC)) {
           node.data = new Uint8Array(0);
+          node.isComplete = false;
           node.mtime = nowNs();
           emitPut(fullPath, node);
         }
@@ -591,6 +613,8 @@ export function createWasiShim(options = {}) {
       const node = vfs.get(src);
       if (!node) return ERRNO_NOENT;
       if (src === dst) return ERRNO_SUCCESS;
+      const problem = renameProblem(src, dst);
+      if (problem) return problem.errno;
       ensureDir(parentDir(dst));
       if (node.type === 'dir') {
         const prefix = src + '/';
@@ -641,7 +665,8 @@ export function createWasiShim(options = {}) {
     setMutationObserver(fn) {
       onMutate = typeof fn === 'function' ? fn : null;
     },
-    writeFile(path, bytes) {
+    /** `isPartial` tells that a program still writes the file, and that the rest will follow. */
+    writeFile(path, bytes, { isPartial = false } = {}) {
       const norm = normalizePath(path);
       const existing = vfs.get(norm);
       if (existing && existing.type === 'dir') {
@@ -652,10 +677,11 @@ export function createWasiShim(options = {}) {
       ensureDir(parentDir(norm));
       if (existing && existing.type === 'file') {
         existing.data = new Uint8Array(bytes);
+        existing.isComplete = !isPartial;
         existing.mtime = nowNs();
         emitPut(norm, existing);
       } else {
-        const node = { type: 'file', data: new Uint8Array(bytes), mtime: nowNs() };
+        const node = { type: 'file', data: new Uint8Array(bytes), mtime: nowNs(), isComplete: !isPartial };
         vfs.set(norm, node);
         emitPut(norm, node);
       }
@@ -817,6 +843,12 @@ export function createWasiShim(options = {}) {
         throw err;
       }
       if (src === dst) return;
+      const problem = renameProblem(src, dst);
+      if (problem) {
+        const err = new Error(`${problem.code}: ${problem.text}, rename '${src}' -> '${dst}'`);
+        err.code = problem.code;
+        throw err;
+      }
       ensureDir(parentDir(dst), true);
       if (node.type === 'dir') {
         const prefix = src + '/';

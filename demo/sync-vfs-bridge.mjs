@@ -924,6 +924,8 @@ export function createYoreFSAdapter(yorefs) {
    * file is being stored is not lost.
    */
   const buffers = new Map();
+  /** path -> why `sync()` gave up its buffer, until the program that wrote it is told. */
+  const lost = new Map();
   /** path -> Promise of a buffer that is still being filled from the file. */
   const opening = new Map();
 
@@ -951,12 +953,21 @@ export function createYoreFSAdapter(yorefs) {
   function storeSoon(p, buffer) {
     clearTimeout(buffer.timer);
     // A failure stays in the buffer: the next close or sync tries again and reports it.
-    buffer.timer = setTimeout(() => { store(p).catch(() => {}); }, WRITE_IDLE_MS);
+    buffer.timer = setTimeout(() => { store(p, { isPartial: true }).catch(() => {}); }, WRITE_IDLE_MS);
     buffer.timer.unref?.();
+  }
+
+  /** Tells a program, once, that what was written to `p` had to be given up. */
+  function reportLoss(p) {
+    const err = lost.get(p);
+    lost.delete(p);
+    if (err) throw err;
   }
 
   /** Changes the content of `p` with `change(buffer)`. */
   async function edit(p, empty, change) {
+    if (empty) lost.delete(p);
+    else reportLoss(p);
     let buffer;
     // It may have been stored and let go while this waited for it.
     do buffer = await bufferFor(p, empty); while (buffers.get(p) !== buffer);
@@ -1028,7 +1039,7 @@ export function createYoreFSAdapter(yorefs) {
   }
 
   /** Stores the buffer of `p` and lets go of it. Keeps it when the file system refuses. */
-  async function store(p) {
+  async function store(p, { isPartial = false } = {}) {
     for (;;) {
       await opening.get(p)?.catch(() => {});
       const buffer = buffers.get(p);
@@ -1045,7 +1056,7 @@ export function createYoreFSAdapter(yorefs) {
       // Without its volume, the path would be one on another disk.
       if (yorefs.resolveMount(p).mount !== buffer.mount) throw new VfsError('EIO', p);
       const { version } = buffer;
-      buffer.storing = yorefs.writeFile(p, buffer.bytes.slice(0, buffer.size));
+      buffer.storing = yorefs.writeFile(p, buffer.bytes.slice(0, buffer.size), '/', { isPartial });
       try {
         await buffer.storing;
         buffer.storedVersion = version;
@@ -1056,13 +1067,15 @@ export function createYoreFSAdapter(yorefs) {
     }
   }
 
-  /** As `store()`, but what can't be stored is given up: the program has been told. */
-  async function storeOrDrop(p) {
+  /** As `store()`, but what can't be stored is given up, and `lost` says so. */
+  async function storeOrLose(p) {
     try {
       await store(p);
     } catch (err) {
+      const error = normalizeError(err, p);
       dropBuffer(p);
-      throw normalizeError(err, p);
+      lost.set(p, error);
+      throw error;
     }
   }
 
@@ -1188,7 +1201,10 @@ export function createYoreFSAdapter(yorefs) {
 
   /** Stores what was written to a file. Fails when the file system refuses it. */
   async function close(rawPath) {
-    await storeOrDrop(normalizePath(rawPath, '/', yorefs.home));
+    const p = normalizePath(rawPath, '/', yorefs.home);
+    await storeOrLose(p).catch(() => {});
+    // Its own failure, or that of a `sync()` before or meanwhile.
+    reportLoss(p);
   }
 
   async function mkdir(rawPath) {
@@ -1224,6 +1240,7 @@ export function createYoreFSAdapter(yorefs) {
         }
         await buffers.get(p)?.storing?.catch(() => {});
         dropBuffer(p);
+        lost.delete(p);
         await yorefs.rm(p, { recursive: false });
       } catch (err) {
         throw normalizeError(err, p);
@@ -1272,12 +1289,15 @@ export function createYoreFSAdapter(yorefs) {
     });
   }
 
-  /** Stores everything that was written. Fails with the first error, after trying all files. */
+  /**
+   * Stores everything that was written. Fails with the first error, after trying all files. A program that still
+   * has one of the failed files open learns of it at its next write or close.
+   */
   async function sync() {
     // A failed change was already reported to the program that made it.
     await Promise.allSettled(pendingChanges);
     const written = new Set([...buffers.keys(), ...opening.keys()]);
-    const results = await Promise.allSettled(Array.from(written, storeOrDrop));
+    const results = await Promise.allSettled(Array.from(written, storeOrLose));
     const failed = results.find((r) => r.status === 'rejected');
     if (failed) throw failed.reason;
   }

@@ -294,8 +294,8 @@ export async function createGhosttyTerminalHost({
       return shell.runInteractiveCommand(line);
     },
     async openAtPath(absPath) {
-      await shell.runInteractiveCommand(`cd ${shellQuote(String(absPath))} && ls -la`);
       term.focus();
+      await shell.runInteractiveCommand(`cd ${shellQuote(String(absPath))} && ls -la`);
     },
     getScreenText,
     getTranscript() {

@@ -5,7 +5,8 @@
 
 import { createWasiShim } from './wasi-shim.js';
 import { createKeyboardForwarder } from './keyboard.js';
-import { describeSkippedFiles, readDroppedFiles } from './file-drop.js';
+import { describeSkippedFiles, pickFiles, readFiles } from './file-drop.js';
+import { createWasmWriter } from './wasm-memory.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
 
 const encoder = new TextEncoder();
@@ -169,16 +170,11 @@ async function boot() {
     return decoder.decode(new Uint8Array(memory.buffer, ptr, len));
   }
 
-  function withWasmBytes(bytes, fn) {
-    const ptr = exports.wasi_gui_alloc(Math.max(1, bytes.byteLength));
-    try {
-      if (bytes.byteLength > 0) {
-        new Uint8Array(memory.buffer, ptr, bytes.byteLength).set(bytes);
-      }
-      return fn(ptr, bytes.byteLength);
-    } finally {
-      exports.wasi_gui_free(ptr);
-    }
+  const { withWasmBytes, withWasmFile } = createWasmWriter(() => exports);
+
+  function showSkippedFiles(skipped, wereDropped) {
+    const { title, body } = describeSkippedFiles(skipped, { wereDropped });
+    window.alert(`${title}\n\n${body}`);
   }
 
   const aftertalkGuiImports = {
@@ -220,59 +216,18 @@ async function boot() {
     },
     wasi_gui_pick_files(reqId, multiple) {
       const id = reqId >>> 0;
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.multiple = multiple !== 0;
-      input.style.position = 'fixed';
-      input.style.left = '-9999px';
-      input.style.top = '-9999px';
-      input.style.opacity = '0';
-      input.style.pointerEvents = 'none';
-      document.body.appendChild(input);
-
-      let settled = false;
-      const cleanup = () => {
-        input.remove();
-      };
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        exports?.wasi_gui_file_picker_complete?.(id);
-      };
-
-      input.addEventListener('change', async () => {
-        if (settled) return;
-        settled = true;
-        const files = Array.from(input.files || []);
-        cleanup();
-        try {
-          for (const file of files) {
-            const nameBytes = encoder.encode(file.name || 'file.bin');
-            const dataBytes = new Uint8Array(await file.arrayBuffer());
-            withWasmBytes(nameBytes, (nPtr, nLen) => {
-              withWasmBytes(dataBytes, (dPtr, dLen) => {
-                exports?.wasi_gui_file_picker_add_file?.(id, nPtr, nLen, dPtr, dLen);
-              });
+      pickFiles({
+        multiple: multiple !== 0,
+        deliver: (name, bytes) => {
+          withWasmBytes(encoder.encode(name), (nPtr, nLen) => {
+            withWasmFile(bytes, (dPtr, dLen) => {
+              exports.wasi_gui_file_picker_add_file(id, nPtr, nLen, dPtr, dLen);
             });
-          }
-        } catch (err) {
-          console.warn('[AfterTalk] Failed to read picked file:', err);
-        } finally {
-          exports?.wasi_gui_file_picker_complete?.(id);
-        }
-      }, { once: true });
-
-      input.addEventListener('cancel', () => {
-        finish();
-      }, { once: true });
-
-      try {
-        input.click();
-      } catch (err) {
-        console.warn('[AfterTalk] Browser file picker error:', err);
-        queueMicrotask(finish);
-      }
+          });
+        },
+        onDone: () => exports.wasi_gui_file_picker_complete(id),
+        onSkipped: (skipped) => showSkippedFiles(skipped, false),
+      });
     },
     wasi_gui_decode_image(reqId, dataPtr, dataLen) {
       const id = reqId >>> 0;
@@ -681,6 +636,9 @@ async function boot() {
     }
   });
 
+  // The system takes a touch away for a gesture of its own. No `pointerup` follows.
+  window.addEventListener('pointercancel', () => exports.wasi_gui_mouse_button(0, 0));
+
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
   canvas.addEventListener('wheel', (e) => {
@@ -709,7 +667,7 @@ async function boot() {
   function deliverDroppedFile(name, bytes, coords = null) {
     const nameBytes = encoder.encode(name);
     withWasmBytes(nameBytes, (nPtr, nLen) => {
-      withWasmBytes(bytes, (dPtr, dLen) => {
+      withWasmFile(bytes, (dPtr, dLen) => {
         if (coords && typeof exports.wasi_gui_drop_file_at === 'function') {
           exports.wasi_gui_drop_file_at(nPtr, nLen, dPtr, dLen, coords.x, coords.y);
         } else {
@@ -756,11 +714,8 @@ async function boot() {
     }
     const files = e.dataTransfer?.files;
     if (!files || files.length === 0) return;
-    const skipped = await readDroppedFiles([...files], (name, bytes) => deliverDroppedFile(name, bytes, pt));
-    if (skipped.length > 0) {
-      const { title, body } = describeSkippedFiles(skipped);
-      window.alert(`${title}\n\n${body}`);
-    }
+    const skipped = await readFiles([...files], (name, bytes) => deliverDroppedFile(name, bytes, pt));
+    if (skipped.length > 0) showSkippedFiles(skipped, true);
   });
 
   // Hide loading splash & start 60 FPS WebGL2 loop
