@@ -59,69 +59,69 @@ extension SettingsScreen {
                         columns: 4,
                         size: ImVec2(boxInnerWidth, tableH)
                     ) { [self] in
-                TableSetupColumn("Machine / Target", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
-                TableSetupColumn("Endpoint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                TableSetupColumn("Schedule", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+                        TableSetupColumn("Machine / Target", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
+                        TableSetupColumn("Endpoint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                        TableSetupColumn("Schedule", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                        TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
 
-                let rows = backups.jobStatuses
-                if rows.isEmpty {
-                    TableNextRow()
-                    TableNextColumn()
-                    TextDisabled("No backup targets configured. Click Add Target... to schedule vintage Mac backups.")
-                    TableNextColumn()
-                    TableNextColumn()
-                    TableNextColumn()
-                } else {
-                    ForEachIndex(0..<rows.count) { i in
-                        let row = rows[i]
-                        let isSelected = backups.selectedJobIndex == Int32(i)
-                        let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
-                        ListTableRow(selected: isSelected)
+                        let rows = backups.jobStatuses
+                        if rows.isEmpty {
+                            TableNextRow()
+                            TableNextColumn()
+                            TextDisabled("No backup targets configured. Click Add Target... to schedule vintage Mac backups.")
+                            TableNextColumn()
+                            TableNextColumn()
+                            TableNextColumn()
+                        } else {
+                            ForEachIndex(0..<rows.count) { i in
+                                let row = rows[i]
+                                let isSelected = backups.selectedJobIndex == Int32(i)
+                                let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
+                                ListTableRow(selected: isSelected)
 
-                        TableNextColumn()
-                        Selectable(
-                            "##bk_row_\(i)",
-                            selected: .constant(isSelected),
-                            flags: ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue |
-                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                            )
-                        ) { [self] in
-                            backups.selectJob(at: Int32(i))
+                                TableNextColumn()
+                                Selectable(
+                                    "##bk_row_\(i)",
+                                    selected: .constant(isSelected),
+                                    flags: ImGuiSelectableFlags(
+                                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                        ImGuiSelectableFlags_AllowOverlap.rawValue |
+                                        ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                                    )
+                                ) { [self] in
+                                    backups.selectJob(at: Int32(i))
+                                }
+                                .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                                .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                                .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                                .onDoubleClicked { [self] in
+                                    backups.openEditTargetModal(at: Int32(i))
+                                }
+                                SameLine(spacing: 0)
+                                let rowIcon = row.health == .overdue || row.health == .failing
+                                    ? SystemIconTextures.shared.stop16
+                                    : SystemIconTextures.shared.volume16
+                                Image(textureID: rowIcon, size: ImVec2(16, 16))
+                                SameLine(spacing: 5)
+                                Text(row.job.name)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+
+                                TableNextColumn()
+                                Text(row.job.transport.endpointDescription)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+
+                                TableNextColumn()
+                                Text(row.job.interval.displayName)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+
+                                TableNextColumn()
+                                Text(row.health.displayName)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                            }
                         }
-                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-                        .onDoubleClicked { [self] in
-                            backups.openEditTargetModal(at: Int32(i))
-                        }
-                        SameLine(spacing: 0)
-                        let rowIcon = row.health == .overdue || row.health == .failing
-                            ? SystemIconTextures.shared.stop16
-                            : SystemIconTextures.shared.volume16
-                        Image(textureID: rowIcon, size: ImVec2(16, 16))
-                        SameLine(spacing: 5)
-                        Text(row.job.name)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                        TableNextColumn()
-                        Text(row.job.transport.endpointDescription)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                        TableNextColumn()
-                        Text(row.job.interval.displayName)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                        TableNextColumn()
-                        Text(row.health.displayName)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
                     }
-                }
-            }
 
                 } footer: { [self] in
                     ListButtonBar(

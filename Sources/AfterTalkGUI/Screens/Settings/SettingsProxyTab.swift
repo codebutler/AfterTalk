@@ -71,6 +71,118 @@ extension SettingsScreen {
         let locked = proxy.isAnyRunning || proxy.isAnyStarting
 
         // Group 1: Retro HTTP Proxy
+        renderHTTPProxy(width: width, labelColX: labelColX, fieldWidth: fieldWidth, locked: locked)
+
+        Spacing()
+
+        // Group 2: Retro TLS Bridge (Mini stunnel)
+        let supportsTLSBridge = RetroProxyService.supportsTLSBridge
+
+        BottomDockedLayout("##proxy_pane", spacing: 8, minContentHeight: 170) { [self] boxAvailH in
+            PlatinumGroupBox("Retro TLS Bridge", width: width, height: boxAvailH) { [self] in
+                BeginDisabled(locked || !supportsTLSBridge) { [self] in
+                    let enableTLSBinding = Binding<Bool>(
+                        get: { supportsTLSBridge && proxy.enableTLSBridge },
+                        set: { proxy.enableTLSBridge = $0; proxy.persistConfig() }
+                    )
+                    Checkbox("Enable Retro TLS Bridge (IRC, POP3, IMAP, SMTP, Usenet)", value: enableTLSBinding)
+                }
+
+                if !supportsTLSBridge {
+                    Caption("Retro TLS Bridge requires the native macOS or Linux desktop app.", wrapped: true)
+                }
+
+                BottomDockedLayout(
+                    "##proxy_tls_box",
+                    spacing: 8,
+                    minContentHeight: 114,
+                    anchorFooterToBottom: false
+                ) { [self] tlsRulesTableH in
+                    BeginDisabled(!supportsTLSBridge || !proxy.enableTLSBridge) { [self] in
+                        ListTable(
+                            "##proxy_tls_rules",
+                            columns: 4,
+                            size: ImVec2(boxInnerWidth, tlsRulesTableH)
+                        ) { [self] in
+                            TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 30)
+                            TableSetupColumn("Local", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
+                            TableSetupColumn("Remote Endpoint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                            TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                            TableSetupScrollFreeze(cols: 0, rows: 1)
+                            TableHeadersRow()
+
+                            ForEachIndex(0..<proxy.tlsRules.count) { i in
+                                let rule = proxy.tlsRules[i]
+                                let isSelected = (proxy.selectedRuleIndex == Int32(i))
+                                let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
+                                ListTableRow(selected: isSelected)
+
+                                TableNextColumn()
+                                BeginDisabled(locked) { [self] in
+                                    let onBinding = Binding<Bool>(
+                                        get: { i < proxy.tlsRules.count ? proxy.tlsRules[i].enabled : false },
+                                        set: { proxy.toggleRuleEnabled(at: i, enabled: $0) }
+                                    )
+                                    Checkbox("##rule_on_\(i)", value: onBinding)
+                                }
+
+                                TableNextColumn()
+                                AlignTextToFramePadding()
+                                Selectable(
+                                    ":\(rule.localPort)##rule_row_\(i)",
+                                    selected: .constant(isSelected),
+                                    flags: ImGuiSelectableFlags(
+                                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                        ImGuiSelectableFlags_AllowOverlap.rawValue
+                                    )
+                                ) {
+                                    proxy.selectedRuleIndex = Int32(i)
+                                }
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                                .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                                .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                                .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+
+                                TableNextColumn()
+                                Text(rule.remoteEndpoint)
+                                    .alignTextToFramePadding()
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+
+                                TableNextColumn()
+                                Text(rule.startTLS.shortLabel)
+                                    .alignTextToFramePadding()
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                            }
+                        }
+                    }
+                } footer: { [self] in
+                    BeginDisabled(!supportsTLSBridge || !proxy.enableTLSBridge) { [self] in
+                        let canRemove = proxy.selectedRuleIndex >= 0 && Int(proxy.selectedRuleIndex) < proxy.tlsRules.count
+                        ListButtonBar(
+                            id: "tls",
+                            add: .init(enabled: !locked) { [self] in proxy.openAddRuleModal() },
+                            remove: .init(enabled: !locked && canRemove) { [self] in proxy.removeSelectedRule() }
+                        )
+                    }
+                    renderPaneError(proxy.tlsErrorMessage)
+                }
+
+                renderProxyAddRuleModal()
+            }
+        } footer: { [self] in
+            renderPaneFooter(
+                linksPrefix: "Vintage Mac software:",
+                links: [
+                    ExternalLinkItem(label: "Netscape 4", url: "https://macintoshgarden.org/apps/netscape-communicator-4x"),
+                    ExternalLinkItem(label: "Classilla", url: "https://macintoshgarden.org/apps/classilla"),
+                    ExternalLinkItem(label: "Eudora", url: "https://macintoshgarden.org/apps/eudora-pro-4"),
+                    ExternalLinkItem(label: "Ircle", url: "https://macintoshgarden.org/apps/ircle-3"),
+                ]
+            )
+        }
+    }
+
+    @UIBuilder private func renderHTTPProxy(width: Float, labelColX: Float, fieldWidth: Float, locked: Bool) -> Void {
         PlatinumGroupBox("Retro HTTP Proxy", width: width) { [self] in
             BeginDisabled(locked) { [self] in
                 let enableHTTPBinding = Binding<Bool>(
@@ -118,82 +230,7 @@ extension SettingsScreen {
                 .itemWidth(fieldWidth)
 
                 if proxy.currentTransformMode == .wayback {
-                    let maxYear = WaybackDateComponents.defaultMaxYear
-                    let parsed = WaybackDateComponents.parse(proxy.waybackDate, maxYear: maxYear)
-                    let dayItems = WaybackDateComponents.paddedDays(year: parsed.year, month: parsed.month)
-                    let dayCount = dayItems.count
-                    let yearRange = Array(WaybackDateComponents.minYear...maxYear)
-                    let yearItems = yearRange.map(String.init)
-
-                    let yearBinding = Binding<Int32>(
-                        get: { Int32(parsed.year - WaybackDateComponents.minYear) },
-                        set: { newIdx in
-                            let idx = min(max(Int(newIdx), 0), yearRange.count - 1)
-                            let updated = WaybackDateComponents(
-                                year: yearRange[idx],
-                                month: parsed.month,
-                                day: parsed.day,
-                                maxYear: maxYear
-                            )
-                            proxy.waybackDate = updated.yyyymmdd
-                            proxy.persistConfig()
-                        }
-                    )
-                    let monthBinding = Binding<Int32>(
-                        get: { Int32(parsed.month - 1) },
-                        set: { newIdx in
-                            let newMonth = min(max(Int(newIdx) + 1, 1), 12)
-                            let updated = WaybackDateComponents(
-                                year: parsed.year,
-                                month: newMonth,
-                                day: parsed.day,
-                                maxYear: maxYear
-                            )
-                            proxy.waybackDate = updated.yyyymmdd
-                            proxy.persistConfig()
-                        }
-                    )
-                    let dayBinding = Binding<Int32>(
-                        get: { Int32(parsed.day - 1) },
-                        set: { newIdx in
-                            let newDay = min(max(Int(newIdx) + 1, 1), dayCount)
-                            let updated = WaybackDateComponents(
-                                year: parsed.year,
-                                month: parsed.month,
-                                day: newDay,
-                                maxYear: maxYear
-                            )
-                            proxy.waybackDate = updated.yyyymmdd
-                            proxy.persistConfig()
-                        }
-                    )
-
-                    Text("Date Pin:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    Combo(
-                        "##proxy_wayback_year",
-                        currentItem: yearBinding,
-                        items: yearItems
-                    )
-                    .itemWidth(80)
-                    SameLine(spacing: 4)
-                    Text("-").alignTextToFramePadding()
-                    SameLine(spacing: 4)
-                    Combo(
-                        "##proxy_wayback_month",
-                        currentItem: monthBinding,
-                        items: WaybackDateComponents.paddedMonths
-                    )
-                    .itemWidth(60)
-                    SameLine(spacing: 4)
-                    Text("-").alignTextToFramePadding()
-                    SameLine(spacing: 4)
-                    Combo(
-                        "##proxy_wayback_day",
-                        currentItem: dayBinding,
-                        items: dayItems
-                    )
-                    .itemWidth(60)
+                    renderWaybackDate(labelColX: labelColX)
                 } else {
                     let upgradeBinding = Binding<Bool>(
                         get: { proxy.upgradeHTTPToHTTPS },
@@ -213,114 +250,85 @@ extension SettingsScreen {
 
             renderPaneError(proxy.httpErrorMessage)
         }
+    }
 
-        Spacing()
+    @UIBuilder private func renderWaybackDate(labelColX: Float) -> Void {
+        let maxYear = WaybackDateComponents.defaultMaxYear
+        let parsed = WaybackDateComponents.parse(proxy.waybackDate, maxYear: maxYear)
+        let dayItems = WaybackDateComponents.paddedDays(year: parsed.year, month: parsed.month)
+        let dayCount = dayItems.count
+        let yearRange = Array(WaybackDateComponents.minYear...maxYear)
+        let yearItems = yearRange.map(String.init)
 
-        // Group 2: Retro TLS Bridge (Mini stunnel)
-        let supportsTLSBridge = RetroProxyService.supportsTLSBridge
-
-        BottomDockedLayout("##proxy_pane", spacing: 8, minContentHeight: 170) { [self] boxAvailH in
-            PlatinumGroupBox("Retro TLS Bridge", width: width, height: boxAvailH) { [self] in
-                BeginDisabled(locked || !supportsTLSBridge) { [self] in
-                    let enableTLSBinding = Binding<Bool>(
-                        get: { supportsTLSBridge && proxy.enableTLSBridge },
-                        set: { proxy.enableTLSBridge = $0; proxy.persistConfig() }
-                    )
-                    Checkbox("Enable Retro TLS Bridge (IRC, POP3, IMAP, SMTP, Usenet)", value: enableTLSBinding)
-                }
-
-                if !supportsTLSBridge {
-                    Caption("Retro TLS Bridge requires the native macOS or Linux desktop app.", wrapped: true)
-                }
-
-                BottomDockedLayout(
-                    "##proxy_tls_box",
-                    spacing: 8,
-                    minContentHeight: 114,
-                    anchorFooterToBottom: false
-                ) { [self] tlsRulesTableH in
-                    BeginDisabled(!supportsTLSBridge || !proxy.enableTLSBridge) { [self] in
-                        ListTable(
-                            "##proxy_tls_rules",
-                            columns: 4,
-                            size: ImVec2(boxInnerWidth, tlsRulesTableH)
-                        ) { [self] in
-                    TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 30)
-                    TableSetupColumn("Local", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
-                    TableSetupColumn("Remote Endpoint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                    TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
-
-                    ForEachIndex(0..<proxy.tlsRules.count) { i in
-                        let rule = proxy.tlsRules[i]
-                        let isSelected = (proxy.selectedRuleIndex == Int32(i))
-                        let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
-                        ListTableRow(selected: isSelected)
-
-                        TableNextColumn()
-                        BeginDisabled(locked) { [self] in
-                            let onBinding = Binding<Bool>(
-                                get: { i < proxy.tlsRules.count ? proxy.tlsRules[i].enabled : false },
-                                set: { proxy.toggleRuleEnabled(at: i, enabled: $0) }
-                            )
-                            Checkbox("##rule_on_\(i)", value: onBinding)
-                        }
-
-                        TableNextColumn()
-                        AlignTextToFramePadding()
-                        Selectable(
-                            ":\(rule.localPort)##rule_row_\(i)",
-                            selected: .constant(isSelected),
-                            flags: ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
-                            )
-                        ) {
-                            proxy.selectedRuleIndex = Int32(i)
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-
-                        TableNextColumn()
-                        Text(rule.remoteEndpoint)
-                            .alignTextToFramePadding()
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                        TableNextColumn()
-                        Text(rule.startTLS.shortLabel)
-                            .alignTextToFramePadding()
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                        }
-                    }
-                    }
-                } footer: { [self] in
-                    BeginDisabled(!supportsTLSBridge || !proxy.enableTLSBridge) { [self] in
-                        let canRemove = proxy.selectedRuleIndex >= 0 && Int(proxy.selectedRuleIndex) < proxy.tlsRules.count
-                        ListButtonBar(
-                            id: "tls",
-                            add: .init(enabled: !locked) { [self] in proxy.openAddRuleModal() },
-                            remove: .init(enabled: !locked && canRemove) { [self] in proxy.removeSelectedRule() }
-                        )
-                    }
-                    renderPaneError(proxy.tlsErrorMessage)
-                }
-
-                renderProxyAddRuleModal()
+        let yearBinding = Binding<Int32>(
+            get: { Int32(parsed.year - WaybackDateComponents.minYear) },
+            set: { newIdx in
+                let idx = min(max(Int(newIdx), 0), yearRange.count - 1)
+                let updated = WaybackDateComponents(
+                    year: yearRange[idx],
+                    month: parsed.month,
+                    day: parsed.day,
+                    maxYear: maxYear
+                )
+                proxy.waybackDate = updated.yyyymmdd
+                proxy.persistConfig()
             }
-        } footer: { [self] in
-            renderPaneFooter(
-                linksPrefix: "Vintage Mac software:",
-                links: [
-                    ExternalLinkItem(label: "Netscape 4", url: "https://macintoshgarden.org/apps/netscape-communicator-4x"),
-                    ExternalLinkItem(label: "Classilla", url: "https://macintoshgarden.org/apps/classilla"),
-                    ExternalLinkItem(label: "Eudora", url: "https://macintoshgarden.org/apps/eudora-pro-4"),
-                    ExternalLinkItem(label: "Ircle", url: "https://macintoshgarden.org/apps/ircle-3"),
-                ]
-            )
-        }
+        )
+        let monthBinding = Binding<Int32>(
+            get: { Int32(parsed.month - 1) },
+            set: { newIdx in
+                let newMonth = min(max(Int(newIdx) + 1, 1), 12)
+                let updated = WaybackDateComponents(
+                    year: parsed.year,
+                    month: newMonth,
+                    day: parsed.day,
+                    maxYear: maxYear
+                )
+                proxy.waybackDate = updated.yyyymmdd
+                proxy.persistConfig()
+            }
+        )
+        let dayBinding = Binding<Int32>(
+            get: { Int32(parsed.day - 1) },
+            set: { newIdx in
+                let newDay = min(max(Int(newIdx) + 1, 1), dayCount)
+                let updated = WaybackDateComponents(
+                    year: parsed.year,
+                    month: parsed.month,
+                    day: newDay,
+                    maxYear: maxYear
+                )
+                proxy.waybackDate = updated.yyyymmdd
+                proxy.persistConfig()
+            }
+        )
+
+        Text("Date Pin:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: labelColX)
+        Combo(
+            "##proxy_wayback_year",
+            currentItem: yearBinding,
+            items: yearItems
+        )
+        .itemWidth(80)
+        SameLine(spacing: 4)
+        Text("-").alignTextToFramePadding()
+        SameLine(spacing: 4)
+        Combo(
+            "##proxy_wayback_month",
+            currentItem: monthBinding,
+            items: WaybackDateComponents.paddedMonths
+        )
+        .itemWidth(60)
+        SameLine(spacing: 4)
+        Text("-").alignTextToFramePadding()
+        SameLine(spacing: 4)
+        Combo(
+            "##proxy_wayback_day",
+            currentItem: dayBinding,
+            items: dayItems
+        )
+        .itemWidth(60)
     }
 
     // MARK: - Add TLS Bridge Rule Modal

@@ -172,9 +172,9 @@ struct HelperMonitorScreen: Screen {
 
     private func friendlyProtocolName(_ raw: String) -> String {
         switch raw.lowercased() {
-        case "dsi": return "TCP/IP"
-        case "ddp": return "AppleTalk"
-        default: return raw.uppercased()
+            case "dsi": return "TCP/IP"
+            case "ddp": return "AppleTalk"
+            default: return raw.uppercased()
         }
     }
 }
