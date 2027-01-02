@@ -507,45 +507,14 @@ public actor AirPrintIPPServer {
         }
         let replyVersion: IPPVersion = (request.version.major == 1) ? .v1_1 : .v2_0
 
-        // RFC 8011 §3.1.1 / §4.1.1: `request-id` MUST be in `1...2^31-1`; `0` or negative is invalid.
-        guard request.requestID > 0 else {
+        if let problem = Self.problem(with: request) {
             return IPPMessage.response(
                 version: replyVersion,
-                status: .clientErrorBadRequest,
+                status: problem.status,
                 requestID: request.requestID,
-                statusMessage: "Invalid IPP request-id \(request.requestID) (must be >= 1)"
+                statusMessage: problem.message
             )
         }
-
-        // RFC 8011 §3.1.4 / §4.1.4: first attribute group MUST be `operation-attributes-tag` (`0x01`),
-        // beginning with `attributes-charset` first and `attributes-natural-language` second.
-        guard let firstGroup = request.groups.first,
-              firstGroup.tag == .operationAttributes,
-              firstGroup.attributes.count >= 2,
-              firstGroup.attributes[0].name == "attributes-charset",
-              let charset = firstGroup.attributes[0].values.first?.stringValue?.lowercased(),
-              !charset.isEmpty,
-              firstGroup.attributes[1].name == "attributes-natural-language",
-              let naturalLanguage = firstGroup.attributes[1].values.first?.stringValue,
-              !naturalLanguage.isEmpty else {
-            return IPPMessage.response(
-                version: replyVersion,
-                status: .clientErrorBadRequest,
-                requestID: request.requestID,
-                statusMessage: "Missing or misordered required operation attributes (attributes-charset, attributes-natural-language)"
-            )
-        }
-
-        // Validate attributes-charset (RFC 8011 §3.1.4.1): accept utf-8 / us-ascii.
-        if charset != "utf-8" && charset != "us-ascii" {
-            return IPPMessage.response(
-                version: replyVersion,
-                status: .clientErrorCharsetNotSupported,
-                requestID: request.requestID,
-                statusMessage: "Unsupported charset '\(charset)'"
-            )
-        }
-
         guard let operation = request.operation else {
             return IPPMessage.response(
                 version: replyVersion,
@@ -557,8 +526,8 @@ public actor AirPrintIPPServer {
 
         // RFC 8011 §3.1.5 / §4.2: every request MUST include a target URI (`printer-uri` for printer
         // operations; `printer-uri` or `job-uri` for job operations).
-        let hasPrinterURI = !(firstGroup.stringValue(for: "printer-uri")?.isEmpty ?? true)
-        let hasJobURI = !(firstGroup.stringValue(for: "job-uri")?.isEmpty ?? true)
+        let hasPrinterURI = !(request.operationAttributes?.stringValue(for: "printer-uri")?.isEmpty ?? true)
+        let hasJobURI = !(request.operationAttributes?.stringValue(for: "job-uri")?.isEmpty ?? true)
         let allowsJobURI: Bool = {
             switch operation {
             case .sendDocument, .getJobAttributes, .cancelJob, .closeJob: return true
@@ -677,6 +646,34 @@ public actor AirPrintIPPServer {
         }
     }
 
+    /// What is wrong with a request before its operation is looked at, `nil` when nothing is.
+    private static func problem(with request: IPPMessage) -> (status: IPPStatusCode, message: String)? {
+        // RFC 8011 §3.1.1 / §4.1.1: `request-id` MUST be in `1...2^31-1`; `0` or negative is invalid.
+        guard request.requestID > 0 else {
+            return (.clientErrorBadRequest, "Invalid IPP request-id \(request.requestID) (must be >= 1)")
+        }
+
+        // RFC 8011 §3.1.4 / §4.1.4: first attribute group MUST be `operation-attributes-tag` (`0x01`),
+        // beginning with `attributes-charset` first and `attributes-natural-language` second.
+        guard let firstGroup = request.groups.first,
+              firstGroup.tag == .operationAttributes,
+              firstGroup.attributes.count >= 2,
+              firstGroup.attributes[0].name == "attributes-charset",
+              let charset = firstGroup.attributes[0].values.first?.stringValue?.lowercased(),
+              !charset.isEmpty,
+              firstGroup.attributes[1].name == "attributes-natural-language",
+              let naturalLanguage = firstGroup.attributes[1].values.first?.stringValue,
+              !naturalLanguage.isEmpty else {
+            return (.clientErrorBadRequest, "Missing or misordered required operation attributes (attributes-charset, attributes-natural-language)")
+        }
+
+        // Validate attributes-charset (RFC 8011 §3.1.4.1): accept utf-8 / us-ascii.
+        if charset != "utf-8" && charset != "us-ascii" {
+            return (.clientErrorCharsetNotSupported, "Unsupported charset '\(charset)'")
+        }
+        return nil
+    }
+
     // MARK: - Get-Printer-Attributes (RFC 8011 §3.2.5 & PWG 5100.14 AirPrint)
 
     private func handleGetPrinterAttributes(
@@ -696,6 +693,42 @@ public actor AirPrintIPPServer {
             liveStatus = .idle
         }
 
+        let attributes = descriptionAttributes(
+            of: printer, liveStatus: liveStatus, printerURI: printerURI, hostForURI: hostForURI
+        )
+            + protocolAttributes()
+            + jobOptionAttributes(of: printer)
+            + mediaAttributes(of: printer)
+            + rasterAttributes(of: printer)
+
+        // Filter by `requested-attributes` when explicitly requested (RFC 8011 §3.2.5.1).
+        let requested = Set(request.operationAttributes?.stringValues(for: "requested-attributes") ?? [])
+        let filtered: [IPPAttribute]
+        if requested.isEmpty || requested.contains("all") {
+            filtered = attributes
+        } else {
+            filtered = attributes.filter { attr in
+                if requested.contains(attr.name) { return true }
+                if requested.contains("printer-description") || requested.contains("job-template") { return true }
+                return false
+            }
+        }
+
+        return IPPMessage.response(
+            version: replyVersion,
+            status: .successfulOK,
+            requestID: request.requestID,
+            additionalGroups: [IPPAttributeGroup(tag: .printerAttributes, attributes: filtered)]
+        )
+    }
+
+    /// Name, place, supplies and state of a printer (RFC 8011 §4.4 and PWG 5100.12 §6.2).
+    private func descriptionAttributes(
+        of printer: AirPrintBridgedPrinterConfig,
+        liveStatus: AirPrintLivePrinterStatus,
+        printerURI: String,
+        hostForURI: String
+    ) -> [IPPAttribute] {
         let queuedCount = Int32(jobs.values.filter { $0.printerSlug == printer.id && !$0.state.isTerminal }.count)
         let upTime = currentUpTimeSeconds()
         let adminURL = "http://\(hostForURI)/\(printer.resourcePath)"
@@ -705,32 +738,6 @@ public actor AirPrintIPPServer {
             ? "AppleTalk \(printer.appleTalkTarget)@\(printer.zone)"
             : "AppleTalk \(printer.address) (Zone \(printer.zone))"
 
-        // PWG 5100.14 / AirPrint media-col & media-size-supported (US Letter: 215.9mm x 279.4mm =
-        // 21590 x 27940 hundredths of mm).
-        // StyleWriterPrintFile has the print record of US Letter only, with its own margins. Each is rounded up, so
-        // that nothing inside them is cut off. The other printers have 12 points on every side.
-        let sheetMargins = StyleWriterPrintFile.Model(printer.printerType)?.sheetMargins
-        let letterOnly = sheetMargins != nil
-        let margins: MediaMargins = sheetMargins.map {
-            func hundredthsOfMM(_ points: Double) -> Int32 { Int32((points * 2540 / 72).rounded(.up)) }
-            return (hundredthsOfMM($0.top), hundredthsOfMM($0.left), hundredthsOfMM($0.bottom), hundredthsOfMM($0.right))
-        } ?? (423, 423, 423, 423)
-        let letterSizeCol = makeMediaSizeCol(xDim: 21590, yDim: 27940)
-        let a4SizeCol = makeMediaSizeCol(xDim: 21000, yDim: 29700)
-        let legalSizeCol = makeMediaSizeCol(xDim: 21590, yDim: 35560)
-        let letterMediaCol = makeMediaCol(xDim: 21590, yDim: 27940, margins: margins, type: "stationery")
-        let a4MediaCol = makeMediaCol(xDim: 21000, yDim: 29700, margins: margins, type: "stationery")
-        let legalMediaCol = makeMediaCol(xDim: 21590, yDim: 35560, margins: margins, type: "stationery")
-
-
-        let pagesPerMinute: Int32 = {
-            switch printer.printerType {
-            case .laserWriter: return 8
-            case .laserWriter300: return 4
-            case .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter6500: return 4
-            case .imageWriterII, .imageWriterLQ: return 2
-            }
-        }()
         let (supplyWire, supplyDesc): (String, String) = {
             switch printer.printerType {
             case .laserWriter, .laserWriter300:
@@ -745,24 +752,7 @@ public actor AirPrintIPPServer {
         let cleanModel = printer.printerType.displayName.replacingOccurrences(of: ";", with: "")
         let deviceID = "MFG:Apple;MDL:\(cleanModel);CMD:POSTSCRIPT,URF,PWGRaster,PDF;"
 
-        let colorModesSupported: [IPPValue] = printer.colorSupported
-            ? [.keyword("monochrome"), .keyword("color"), .keyword("auto")]
-            : [.keyword("monochrome")]
-
-        let pwgRasterTypes: [IPPValue] = printer.colorSupported
-            ? [.keyword("sgray_8"), .keyword("srgb_8"), .keyword("black_1")]
-            : [.keyword("sgray_8"), .keyword("black_1")]
-
-        let urfValues: [IPPValue] = AirPrintAdvertisement
-            .urfCapabilities(colorSupported: printer.colorSupported)
-            .map { .keyword($0) }
-
-        let supportedOps: [IPPValue] = IPPOperation.allCases.map { .enum(Int32($0.rawValue)) }
-        let supportedFormats: [IPPValue] = (AirPrintAdvertisement.supportedPDLs + ["application/octet-stream"])
-            .map { .mimeMediaType($0) }
-
-        var allAttrs: [IPPAttribute] = [
-            // Required RFC 8011 §4.4 & PWG 5100.12 §6.2 printer description & status attributes
+        return [
             IPPAttribute(name: "printer-uri-supported", value: .uri(printerURI)),
             IPPAttribute(name: "uri-authentication-supported", value: .keyword("none")),
             IPPAttribute(name: "uri-security-supported", value: .keyword("none")),
@@ -791,9 +781,26 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "printer-config-change-date-time", value: .dateTime(makeIPPDateTime(from: startDate))),
             IPPAttribute(name: "printer-state-change-time", value: .integer(upTime)),
             IPPAttribute(name: "printer-state-change-date-time", value: .dateTime(makeIPPDateTime(from: lastStateChangeDate))),
-            IPPAttribute(name: "pages-per-minute", value: .integer(pagesPerMinute)),
+            IPPAttribute(name: "pages-per-minute", value: .integer(Self.pagesPerMinute(of: printer))),
+        ]
+    }
 
-            // Protocol & operation capabilities (RFC 8011, PWG 5100.12, PWG 5100.14 §5.1–§5.2)
+    private static func pagesPerMinute(of printer: AirPrintBridgedPrinterConfig) -> Int32 {
+        switch printer.printerType {
+        case .laserWriter: return 8
+        case .laserWriter300: return 4
+        case .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter6500: return 4
+        case .imageWriterII, .imageWriterLQ: return 2
+        }
+    }
+
+    /// The operations and formats of this server (RFC 8011, PWG 5100.12 and PWG 5100.14 §5.1–§5.2), the same for every printer.
+    private func protocolAttributes() -> [IPPAttribute] {
+        let supportedOps: [IPPValue] = IPPOperation.allCases.map { .enum(Int32($0.rawValue)) }
+        let supportedFormats: [IPPValue] = (AirPrintAdvertisement.supportedPDLs + ["application/octet-stream"])
+            .map { .mimeMediaType($0) }
+
+        return [
             IPPAttribute(name: "ipp-versions-supported", values: [.keyword("1.1"), .keyword("2.0")]),
             IPPAttribute(name: "ipp-features-supported", values: [.keyword("airprint-1.4"), .keyword("ipp-everywhere")]),
             IPPAttribute(name: "operations-supported", values: supportedOps),
@@ -831,8 +838,16 @@ public actor AirPrintIPPServer {
                 .keyword("printer-resolution"),
                 .keyword("sides"),
             ]),
+        ]
+    }
 
-            // Color, sides, copies, output-bin, orientation, quality, optimization & rendering intent
+    /// Color, sides, copies, output bin, orientation, quality, optimization and rendering intent.
+    private func jobOptionAttributes(of printer: AirPrintBridgedPrinterConfig) -> [IPPAttribute] {
+        let colorModesSupported: [IPPValue] = printer.colorSupported
+            ? [.keyword("monochrome"), .keyword("color"), .keyword("auto")]
+            : [.keyword("monochrome")]
+
+        return [
             IPPAttribute(name: "color-supported", value: .boolean(printer.colorSupported)),
             IPPAttribute(name: "print-color-mode-default", value: .keyword(printer.colorSupported ? "auto" : "monochrome")),
             IPPAttribute(name: "print-color-mode-supported", values: colorModesSupported),
@@ -862,8 +877,29 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "print-quality-supported", values: [.enum(3), .enum(4), .enum(5)]),
             IPPAttribute(name: "finishings-default", value: .enum(3)),
             IPPAttribute(name: "finishings-supported", value: .enum(3)),
+        ]
+    }
 
-            // Media & PWG 5100.14 media-col collections required by iOS AirPrint & macOS IPP Everywhere
+    /// Paper sizes and margins, as the PWG 5100.14 collections that iOS and macOS need.
+    private func mediaAttributes(of printer: AirPrintBridgedPrinterConfig) -> [IPPAttribute] {
+        // PWG 5100.14 / AirPrint media-col & media-size-supported (US Letter: 215.9mm x 279.4mm =
+        // 21590 x 27940 hundredths of mm).
+        // StyleWriterPrintFile has the print record of US Letter only, with its own margins. Each is rounded up, so
+        // that nothing inside them is cut off. The other printers have 12 points on every side.
+        let sheetMargins = StyleWriterPrintFile.Model(printer.printerType)?.sheetMargins
+        let letterOnly = sheetMargins != nil
+        let margins: MediaMargins = sheetMargins.map {
+            func hundredthsOfMM(_ points: Double) -> Int32 { Int32((points * 2540 / 72).rounded(.up)) }
+            return (hundredthsOfMM($0.top), hundredthsOfMM($0.left), hundredthsOfMM($0.bottom), hundredthsOfMM($0.right))
+        } ?? (423, 423, 423, 423)
+        let letterSizeCol = makeMediaSizeCol(xDim: 21590, yDim: 27940)
+        let a4SizeCol = makeMediaSizeCol(xDim: 21000, yDim: 29700)
+        let legalSizeCol = makeMediaSizeCol(xDim: 21590, yDim: 35560)
+        let letterMediaCol = makeMediaCol(xDim: 21590, yDim: 27940, margins: margins, type: "stationery")
+        let a4MediaCol = makeMediaCol(xDim: 21000, yDim: 29700, margins: margins, type: "stationery")
+        let legalMediaCol = makeMediaCol(xDim: 21590, yDim: 35560, margins: margins, type: "stationery")
+
+        return [
             IPPAttribute(name: "media-default", value: .keyword("na_letter_8.5x11in")),
             IPPAttribute(name: "media-ready", value: .keyword("na_letter_8.5x11in")),
             IPPAttribute(name: "media-supported", values: [.keyword("na_letter_8.5x11in")] + (letterOnly ? [] : [
@@ -888,8 +924,20 @@ public actor AirPrintIPPServer {
                 .keyword("media-top-margin"),
                 .keyword("media-type"),
             ]),
+        ]
+    }
 
-            // Apple URF & PWG-Raster driverless printing capabilities (PWG 5100.14 / PWG 5102.4)
+    /// What Apple Raster, PWG Raster and PDF jobs may look like (PWG 5100.14 and PWG 5102.4).
+    private func rasterAttributes(of printer: AirPrintBridgedPrinterConfig) -> [IPPAttribute] {
+        let pwgRasterTypes: [IPPValue] = printer.colorSupported
+            ? [.keyword("sgray_8"), .keyword("srgb_8"), .keyword("black_1")]
+            : [.keyword("sgray_8"), .keyword("black_1")]
+
+        let urfValues: [IPPValue] = AirPrintAdvertisement
+            .urfCapabilities(colorSupported: printer.colorSupported)
+            .map { .keyword($0) }
+
+        var attributes = [
             IPPAttribute(name: "urf-supported", values: urfValues),
             IPPAttribute(name: "pwg-raster-document-resolution-supported", value: .resolution(IPPResolution(crossFeed: 300, feed: 300))),
             IPPAttribute(name: "pwg-raster-document-type-supported", values: pwgRasterTypes),
@@ -908,28 +956,10 @@ public actor AirPrintIPPServer {
         ]
         // PWG 5100.12 §6.2: `pages-per-minute-color` MUST be included ONLY when `color-supported == true`.
         if printer.colorSupported {
-            allAttrs.append(IPPAttribute(name: "pages-per-minute-color", value: .integer(max(1, pagesPerMinute / 2))))
+            let pagesPerMinute = Self.pagesPerMinute(of: printer)
+            attributes.append(IPPAttribute(name: "pages-per-minute-color", value: .integer(max(1, pagesPerMinute / 2))))
         }
-
-        // Filter by `requested-attributes` when explicitly requested (RFC 8011 §3.2.5.1).
-        let requested = Set(request.operationAttributes?.stringValues(for: "requested-attributes") ?? [])
-        let filtered: [IPPAttribute]
-        if requested.isEmpty || requested.contains("all") {
-            filtered = allAttrs
-        } else {
-            filtered = allAttrs.filter { attr in
-                if requested.contains(attr.name) { return true }
-                if requested.contains("printer-description") || requested.contains("job-template") { return true }
-                return false
-            }
-        }
-
-        return IPPMessage.response(
-            version: replyVersion,
-            status: .successfulOK,
-            requestID: request.requestID,
-            additionalGroups: [IPPAttributeGroup(tag: .printerAttributes, attributes: filtered)]
-        )
+        return attributes
     }
 
     // MARK: - Validate-Job (RFC 8011 §3.2.3)
