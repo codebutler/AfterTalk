@@ -369,12 +369,14 @@ public enum AirPrintJobRenderer {
                 encoded = VintagePrinterEncoder.encodeImageForImageWriterII(
                     dithered,
                     colorMode: colorMode,
-                    pitch: .extended72
+                    pitch: .extended72,
+                    paper: paper(for: page)
                 )
             case .imageWriterLQ:
                 encoded = VintagePrinterEncoder.encodeImageForImageWriterLQ(
                     dithered,
-                    colorMode: colorMode
+                    colorMode: colorMode,
+                    paper: paper(for: page)
                 )
             case .colorStyleWriter4500:
                 encoded = VintagePrinterEncoder.encodeImageForColorStyleWriter4500(
@@ -387,9 +389,10 @@ public enum AirPrintJobRenderer {
             case .deskWriter:
                 encoded = VintagePrinterEncoder.encodeImageForDeskWriter(
                     dithered,
-                    colorMode: colorMode ? .kcmy : .monochrome,
+                    colorMode: colorMode ? .cmy : .monochrome,
                     compression: .tiffPackBits,
-                    dpi: area.dpi
+                    dpi: area.dpi,
+                    setup: VintagePrinterEncoder.pageSetup(paper(for: page))
                 )
             case .epsonStylus:
                 encoded = ESCP2Encoder.encodeImage(dithered, color: colorMode)

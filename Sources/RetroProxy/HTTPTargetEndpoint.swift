@@ -105,7 +105,7 @@ public struct HTTPTargetEndpoint: Sendable, Equatable {
     }
 
     /// Parses an RFC 3986 §3.2.2–3.2.3 `host[:port]` authority string, handling
-    /// bracketed IPv6 literals (`[::1]:8080`) as well as DNS names and IPv4 addresses.
+    /// bracketed IPv6 literals (`[::1]:8080`) as well as DNS names and IPv4 addresses. The port may be empty (`host:`).
     public static func parseHostPort(_ raw: String) -> (host: String, port: UInt16?) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // RFC 3986 §3.2.2 IP-literal: "[" IPv6address "]" [":" port]
@@ -122,11 +122,11 @@ public struct HTTPTargetEndpoint: Sendable, Equatable {
         }
         // Only treat the last ":" as a port delimiter when it is followed by a valid UInt16
         // and there are no earlier colons (which would indicate an unbracketed IPv6 literal).
-        if let colon = trimmed.lastIndex(of: ":"),
-           trimmed[..<colon].firstIndex(of: ":") == nil,
-           let port = UInt16(trimmed[trimmed.index(after: colon)...]) {
+        if let colon = trimmed.lastIndex(of: ":"), trimmed[..<colon].firstIndex(of: ":") == nil {
             let host = String(trimmed[..<colon])
-            return (host, port)
+            let port = trimmed[trimmed.index(after: colon)...]
+            if port.isEmpty { return (host, nil) }
+            if let port = UInt16(port) { return (host, port) }
         }
         return (trimmed, nil)
     }

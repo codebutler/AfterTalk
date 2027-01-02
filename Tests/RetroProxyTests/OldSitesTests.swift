@@ -261,6 +261,48 @@ struct OddOldSitesTests {
         #expect(await proxy.configuration.transformMode == .passthrough)
     }
 
+    @Test("SVG colors", arguments: [
+        ("rgb(100%, 50%, 0%)", [255, 128, 0, 255]), ("rgb(100% 0% 0% / 50%)", [255, 0, 0, 128]),
+        ("rgba(1, 2, 3, 1)", [1, 2, 3, 255]), ("rebeccapurple", [0x66, 0x33, 0x99, 255]),
+        ("DarkSlateGray", [0x2F, 0x4F, 0x4F, 255]), ("lightgoldenrodyellow", [0xFA, 0xFA, 0xD2, 255]),
+    ] as [(String, [Int])])
+    func svgColors(color: String, expected: [Int]) throws {
+        let svg = "<svg width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\" fill=\"\(color)\"/></svg>"
+        let scene = try #require(SVGRasterizer.parseSVGDocument(data: Data(svg.utf8), maxWidth: 640))
+        let pixel = SVGRasterizer.rasterizeSoftwareRGBA(scene: scene)[(4 * 8 + 4) * 4..<(4 * 8 + 5) * 4].map(Int.init)
+        for (got, wanted) in zip(pixel, expected) { #expect(abs(got - wanted) <= 1, "\(pixel)") }
+    }
+
+    @Test("What is in a hidden SVG group stays hidden, unless it says otherwise")
+    func svgVisibility() throws {
+        func count(_ content: String) throws -> Int {
+            let svg = "<svg width=\"8\" height=\"8\">\(content)</svg>"
+            return try #require(SVGRasterizer.parseSVGDocument(data: Data(svg.utf8), maxWidth: 640)).shapes.count
+        }
+        let rect = "<rect width=\"8\" height=\"8\"/>"
+        #expect(try count("<g visibility=\"hidden\">\(rect)<g>\(rect)</g></g>") == 0)
+        #expect(try count("<g style=\"visibility: hidden\"><rect width=\"8\" height=\"8\" visibility=\"visible\"/></g>\(rect)") == 2)
+    }
+
+    @Test("An address may have a colon without a port")
+    func emptyPort() throws {
+        for address in ["http://host.example:/a", "http://[::1]:/a"] {
+            let endpoint = try #require(HTTPTargetEndpoint.parse(absoluteURL: address))
+            #expect(endpoint.port == 80)
+            #expect(endpoint.pathAndQuery == "/a")
+            #expect(endpoint.host.hasSuffix(":") == false)
+        }
+    }
+
+    @Test("Encodings that are none don't count, and ones that the proxy can't undo are refused")
+    func contentEncodings() throws {
+        for name in ["none", "utf-8", "identity", ""] {
+            #expect(HTTPDecompressor.encodings(in: name).isEmpty)
+        }
+        #expect(HTTPDecompressor.encodings(in: "none, GZIP") == ["gzip"])
+        #expect(HTTPDecompressor.passesOn("x-compress") && !HTTPDecompressor.passesOn("br"))
+    }
+
     @Test("SVG sizes in percent refer to the picture, and symbols are not drawn")
     func svgPercent() throws {
         func scene(_ content: String) throws -> SVGRasterizer.ParsedScene {
