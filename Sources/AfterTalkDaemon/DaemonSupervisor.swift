@@ -783,11 +783,11 @@ public actor DaemonSupervisor {
             secrets: secrets ?? .owner(credentialStore: credentialStore)
         )
         let running = services[serviceID]
-        let type = running.map { type(of: $0.service) }
+        let kindOfService = running.map { type(of: $0.service) }
             ?? DaemonServiceKind(rawValue: serviceID.lowercased()).flatMap(managedServiceType(of:))
-        try refusePrivateFiles(in: request.params, for: type, from: request.secrets)
+        try refusePrivateFiles(in: request.params, for: kindOfService, from: request.secrets)
         if request.secrets.isRemote {
-            for name in type?.fileParameters ?? [] {
+            for name in kindOfService?.fileParameters ?? [] {
                 guard let path = request.params[name]?.stringValue else { continue }
                 request.params[name] = .string(try ChunkedFileTransfer.validatePath(path, config: config).path)
             }

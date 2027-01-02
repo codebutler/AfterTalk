@@ -67,8 +67,11 @@ public enum MacPNGDecoder {
     /// - Parameters:
     ///   - data: Complete PNG file bytes (`\x89PNG\r\n\x1A\n` ... `IEND`).
     ///   - maxDimension: Maximum width or height allowed (guards against decompression bombs).
+    ///   - maxPixels: Maximum width times height, checked before anything is unpacked.
     /// - Returns: A decoded ``DecodedPNGImage`` with `width * height * 4` RGBA bytes.
-    public static func decode(_ data: Data, maxDimension: Int = defaultMaxDimension) throws -> DecodedPNGImage {
+    public static func decode(
+        _ data: Data, maxDimension: Int = defaultMaxDimension, maxPixels: Int = .max
+    ) throws -> DecodedPNGImage {
         let bytes = [UInt8](data)
         // Minimum valid PNG: 8-byte signature + 25-byte IHDR + 12-byte IEND (IDAT required too).
         guard bytes.count >= 33 else {
@@ -116,7 +119,8 @@ public enum MacPNGDecoder {
                 interlaceMethod = Int(bytes[dataStart + 12])
                 guard width > 0, height > 0,
                       width <= maxDimension,
-                      height <= maxDimension else {
+                      height <= maxDimension,
+                      width <= maxPixels / height else {
                     throw MacPNGDecodeError.invalidPNG("Unsupported PNG dimensions \(width)x\(height)")
                 }
                 guard compression == 0, filter == 0, interlaceMethod == 0 || interlaceMethod == 1 else {

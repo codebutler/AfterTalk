@@ -22,6 +22,8 @@ public struct ChatPicture: Sendable, Equatable {
     public static let maxWidth = 640, maxHeight = 480
     /// Files with more are not opened.
     public static let maxFileSize = 32 << 20
+    /// How many dots a PNG file can have: 4,096 by 4,096, or as many in another shape.
+    private static let maxPixels = 1 << 24
 
     public struct Size: Sendable, Hashable {
         public let width: Int
@@ -56,8 +58,8 @@ public struct ChatPicture: Sendable, Equatable {
     public init?(file: Data) {
         guard file.count <= Self.maxFileSize else { return nil }
         if MacPNGDecoder.looksLikePNG(file) {
-            // Large enough for the screenshot of a 5K or 8K display.
-            guard let png = try? MacPNGDecoder.decode(file, maxDimension: 1 << 13) else { return nil }
+            // The screenshot of a wide display is taken too, but not more dots than in other files.
+            guard let png = try? MacPNGDecoder.decode(file, maxDimension: 1 << 15, maxPixels: Self.maxPixels) else { return nil }
             self.init(rgba: png.rgba, width: png.width, height: png.height)
         } else if MacPICTDecoder.looksLikePICT(file) {
             guard let picture = MacPICTDecoder.decode(file) else { return nil }

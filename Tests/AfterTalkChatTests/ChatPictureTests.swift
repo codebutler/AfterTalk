@@ -36,6 +36,10 @@ struct ChatPictureTests {
     @Test func aScreenshotOfA5KDisplayIsTaken() throws {
         let file = try #require(MacIconParser.encodePNG(rgba: Data(repeating: 0xFF, count: 5_120 * 16 * 4), width: 5_120, height: 16))
         #expect(ChatPicture(file: file)?.size == .init(width: 640, height: 2))
+        // One that says that it is 8K is refused before anything is unpacked.
+        var large = [UInt8](file)
+        large.replaceSubrange(16..<24, with: [0, 0, 0x1E, 0, 0, 0, 0x10, 0xE0])
+        #expect(ChatPicture(file: Data(large)) == nil)
     }
 
     @Test func whatIsTransparentIsWhite() throws {
