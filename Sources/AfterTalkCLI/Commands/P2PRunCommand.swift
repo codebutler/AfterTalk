@@ -102,8 +102,8 @@ extension P2PCommand {
         @Option(name: .long, help: "Name of this computer. Peers see it, and strangers too in the Lobby and the directory (default: the name of the system)")
         var name: String = ComputerName.system
 
-        @Option(name: .long, help: "AppleTalk zone name")
-        var zone: String = "AfterTalk"
+        @Option(name: .long, help: "AppleTalk zone of this computer and of the network it bridges, if that has no router (default: --name)")
+        var zone: String = ""
 
         @Option(name: .long, help: "Optional greeting/note for Directory card")
         var note: String = ""
@@ -229,8 +229,7 @@ extension P2PCommand {
                 powDifficulty: pow,
                 autoLANBridge: P2PAutoLANBridgeConfig(
                     enabled: autoLanBridge,
-                    interfaces: interface,
-                    fallbackZoneName: zone
+                    interfaces: interface
                 ),
                 lobbyEnabled: lobby,
                 lobbyMessagesFromAnyone: lobbyMessagesFromAnyone
@@ -366,7 +365,7 @@ extension P2PCommand {
                 "virtualNetwork": Int(identity.defaultVirtualNetwork),
                 "virtualNode": Int(identity.defaultVirtualNode),
                 "displayName": name,
-                "zoneName": zone,
+                "zoneName": P2PNodeConfig(displayName: name, zoneName: zone).zoneName,
                 "visibility": visibility.rawValue,
                 "autoLANBridge": P2PRunOutput.fields(of: bridgeStatus),
             ]

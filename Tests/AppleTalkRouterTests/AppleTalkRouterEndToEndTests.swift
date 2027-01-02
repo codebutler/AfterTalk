@@ -893,7 +893,7 @@ struct AppleTalkRouterEndToEndTests {
             interface: "eth0",
             seedMode: .softSeed,
             networkRange: AppleTalkNetworkRange(start: 100, end: 105),
-            zones: [RouterPortConfig.defaultZoneName],
+            zones: ["AfterTalk"],
             preferredNode: 1
         )
         let cfgLto = RouterPortConfig(
@@ -902,7 +902,7 @@ struct AppleTalkRouterEndToEndTests {
             interface: "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)",
             seedMode: .softSeed,
             networkRange: AppleTalkNetworkRange(start: 200, end: 200),
-            zones: [RouterPortConfig.defaultZoneName],
+            zones: ["AfterTalk"],
             preferredNode: 128
         )
         let cfgTT = RouterPortConfig(
@@ -911,7 +911,7 @@ struct AppleTalkRouterEndToEndTests {
             interface: "/dev/cu.usbserial-shared",
             seedMode: .softSeed,
             networkRange: AppleTalkNetworkRange(start: 300, end: 300),
-            zones: [RouterPortConfig.defaultZoneName],
+            zones: ["AfterTalk"],
             preferredNode: 129
         )
 

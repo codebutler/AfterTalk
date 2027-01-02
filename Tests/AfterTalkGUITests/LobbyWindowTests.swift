@@ -157,7 +157,8 @@ struct LobbyWindowTests {
         b.chat.send(from: second)
         try await poll("The answer arrives") { first.lines.map(\.text) == ["Only for you", "reads"] }
         #expect(first.lines.map(\.event) == [.message, .action])
-        #expect(second.lines.map(\.nickname) == ["Workshop", "Studio"])
+        // The sender shows its own line once the message is sent, so it can come after the one at the receiver.
+        try await poll("The sender shows it too") { second.lines.map(\.nickname) == ["Workshop", "Studio"] }
         #expect(try !a.window.lines.contains { $0.text == "Only for you" } && !b.window.lines.contains { $0.text == "reads" })
 
         second.isOpen = false

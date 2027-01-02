@@ -286,7 +286,7 @@ class Lab:
         def start(name: str, *options: str) -> Server:
             peer = Server(name, [
                 str(self.aft), "--log-level", "debug", "p2p", "run", "--relay", relay_url, "--no-stun",
-                "--status-json", "--name", f"{name}'s Mac", "--zone", name, *options,
+                "--status-json", "--name", f"{name}'s Mac", *options,  # The name is the zone as well
             ], self.dir / f"{name.lower()}.log")
             self.servers.append(peer)
             return peer

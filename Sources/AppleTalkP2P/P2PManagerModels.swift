@@ -16,7 +16,16 @@ import Utilities
 /// How this node presents itself to peers and connects to them.
 public struct P2PNodeConfig: Equatable, Sendable {
     public var displayName: String
-    public var zoneName: String
+    /// The AppleTalk zone of this node and of the network it bridges, unless that has a router with its own zones.
+    /// A blank one stands for the zone named after `displayName`.
+    public var zoneName: String {
+        get {
+            let chosen = chosenZoneName.trimmingASCIIWhitespace()
+            return chosen.isEmpty ? ComputerName.zone(of: displayName) : chosen
+        }
+        set { chosenZoneName = newValue }
+    }
+    private var chosenZoneName: String
     public var note: String
     public var visibility: PeerVisibility
     public var privacyPolicy: RequestPrivacyPolicy
@@ -43,7 +52,7 @@ public struct P2PNodeConfig: Equatable, Sendable {
 
     public init(
         displayName: String = ComputerName.system,
-        zoneName: String = "AfterTalk",
+        zoneName: String = "",
         note: String = "",
         visibility: PeerVisibility = .unlisted,
         privacyPolicy: RequestPrivacyPolicy = .directoryAndCodes,
@@ -56,7 +65,7 @@ public struct P2PNodeConfig: Equatable, Sendable {
         lobbyMessagesFromAnyone: Bool = true
     ) {
         self.displayName = displayName
-        self.zoneName = zoneName
+        chosenZoneName = zoneName
         self.note = note
         self.visibility = visibility
         self.privacyPolicy = privacyPolicy

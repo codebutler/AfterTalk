@@ -481,7 +481,7 @@ extension WASIVirtualEnvironment {
             p2pFingerprint: p2p?.snapshot.fingerprint ?? p2p?.identity?.fingerprint ?? "",
             p2pVirtualNetwork: p2p?.snapshot.virtualNetwork ?? p2p?.identity?.defaultVirtualNetwork ?? 0,
             p2pDisplayName: p2p?.computerName() ?? "",
-            p2pZoneName: p2p?.zoneName ?? "",
+            p2pZoneName: p2p?.buildNodeConfig().zoneName ?? "",
             p2pVisibility: p2p?.visibility.rawValue ?? "",
             p2pTrustedPeerCount: trustedPeers.count,
             p2pTrustedPeers: trustedPeers,
