@@ -110,12 +110,23 @@ private final class ExecutionContext {
     /// What one or more variables stand for. `set b to a` and a handler's parameter make another name for the same
     /// list or record, and only `copy` makes a second one (*AppleScript Language Guide*, Ch. 7, "Set").
     private final class Variable {
-        var value: AppleScriptValue
+        private var ownValue: AppleScriptValue
         /// In `repeat with i in x`, the place in `x` that `i` stands for, which `set contents of i` changes.
         var origin: (list: Variable, index: Int)?
 
         init(_ value: AppleScriptValue) {
-            self.value = value
+            ownValue = value
+        }
+
+        /// What the variable holds, or for a loop variable what is at its place in the list now.
+        var value: AppleScriptValue {
+            get {
+                guard let origin, case .list(let items) = origin.list.value, items.indices.contains(origin.index) else {
+                    return ownValue
+                }
+                return items[origin.index]
+            }
+            set { ownValue = newValue }
         }
     }
 

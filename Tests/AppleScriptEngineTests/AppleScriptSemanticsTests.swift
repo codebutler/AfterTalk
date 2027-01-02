@@ -105,6 +105,7 @@ struct AppleScriptSemanticsTests {
         // A loop variable stands for the item, also when its list is itself an item.
         ("{{1, 2}, {3}}", "repeat with r in x\nrepeat with c in r\nset contents of c to 0\nend repeat\nend repeat", "{{0, 0}, {0}}"),
         ("{{1, 2}, {3}}", "repeat with r in x\nset item 1 of r to 9\nend repeat", "{{9, 2}, {9}}"),
+        ("{{1, 2}}", "repeat with r in x\nset item 2 of item 1 of x to 9\nset item 1 of r to 7\nend repeat", "{{7, 9}}"),
         ("{{1, 2}, {3}}", "repeat with r in x\nset r to {5}\nset item 1 of r to 9\nend repeat", "{{1, 2}, {3}}"),
         ("{1, 2, 3}", "set n to 0\nset item (next()) of x to 9", "{9, 2, 3}"),
     ])
