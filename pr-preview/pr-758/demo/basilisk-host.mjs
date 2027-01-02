@@ -155,6 +155,8 @@ export async function startBasiliskMachine({
   const clipboardSAB = new SharedArrayBuffer(CLIPBOARD_BUFFER_SIZE);
   writeClipboardBuffer(clipboardSAB, '');
   const pramSAB = new SharedArrayBuffer(emulatorType === 'sheepshaver' ? 8192 : 256);
+  // Before the emulator starts too, since closing its window saves what is in here.
+  if (pramBytes && pramBytes.byteLength <= pramSAB.byteLength) new Uint8Array(pramSAB).set(pramBytes);
 
   const audio = createSimpleAudioBridge();
   const pixelBuf = new Uint8ClampedArray(framebufferByteLength(maxW, maxH));
