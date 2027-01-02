@@ -560,7 +560,7 @@ public struct ANACopyItem: Sendable, Equatable {
         let modDate = (attrs?[.modificationDate] as? Date) ?? Date()
 
         if isDir {
-            let entries = try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
+            let entries = try Self.names(inFolder: url.path).sorted()
             var kids: [ANACopyItem] = []
             for entry in entries {
                 if entry == ".DS_Store" { continue }
@@ -678,6 +678,26 @@ public struct ANACopyItem: Sendable, Equatable {
     }
 
     private static let logger = Logger(label: "com.codebutler.aftertalk.ana.copyitems")
+
+    /// The names of everything in a folder. On a Mac, `contentsOfDirectory` leaves out names that start with `._`.
+    private static func names(inFolder path: String) throws -> [String] {
+        #if os(macOS)
+        guard let folder = opendir(path) else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { closedir(folder) }
+        var names: [String] = []
+        while let entry = readdir(folder) {
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
+                String(decoding: bytes.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+            }
+            if name != ".", name != ".." { names.append(name) }
+        }
+        return names
+        #else
+        return try FileManager.default.contentsOfDirectory(atPath: path)
+        #endif
+    }
 
     /// What is at `url` itself, without following a link.
     private static func fileType(_ url: URL) -> FileAttributeType? {
