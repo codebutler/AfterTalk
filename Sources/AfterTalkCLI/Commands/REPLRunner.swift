@@ -156,7 +156,7 @@ enum REPLRunner {
         guard !parts.isEmpty else { return true }
 
         // Set state for commands to access
-        REPLCommands.currentState = state
+        REPLCommands.currentState.withLock { $0 = state }
 
         // Use ArgumentParser's built-in dispatch
         do {

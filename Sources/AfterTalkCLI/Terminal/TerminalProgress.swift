@@ -120,8 +120,7 @@ enum TerminalProgress {
     static func showFileProgress(
         name: String,
         current: Int64,
-        total: Int64,
-        isResourceFork: Bool = false
+        total: Int64
     ) {
         let sizeInfo = "\(formatSize(current))/\(formatSize(total))"
         let pct = percentage(current, of: total)
@@ -169,8 +168,7 @@ enum TerminalProgress {
     static func showUploadProgress(
         name: String,
         current: Int64,
-        total: Int64,
-        isResourceFork: Bool = false
+        total: Int64
     ) {
         let sizeInfo = "\(formatSize(current))/\(formatSize(total))"
         let pct = percentage(current, of: total)
@@ -179,8 +177,7 @@ enum TerminalProgress {
         // Truncate name if too long (keep last 30 chars with ellipsis)
         let displayName = Self.displayName(name, maxLength: 30)
 
-        let forkIndicator = isResourceFork ? " \(colorDim)(rsrc)\(colorReset)" : ""
-        let line = "\(colorMagenta)\(iconUpload)\(colorReset) \(displayName)\(forkIndicator) [\(colorMagenta)\(bar)\(colorReset)] \(pct) \(colorDim)\(sizeInfo)\(colorReset)"
+        let line = "\(colorMagenta)\(iconUpload)\(colorReset) \(displayName) [\(colorMagenta)\(bar)\(colorReset)] \(pct) \(colorDim)\(sizeInfo)\(colorReset)"
         printProgress(line)
     }
 
@@ -250,7 +247,7 @@ enum TerminalProgress {
     // Line 1: Current file with spinner
     // Line 2: Overall progress bar with speed
 
-    nonisolated(unsafe) private static var spinnerFrame = 0
+    private static let spinnerFrame = Locked(0)
 
     /// Format speed in bytes per second
     static func formatSpeed(_ bytesPerSecond: Double) -> String {
@@ -267,8 +264,7 @@ enum TerminalProgress {
     static func showCurrentFile(name: String) {
         let displayName = Self.displayName(name, maxLength: 40)
 
-        spinnerFrame = (spinnerFrame + 1) % iconSpinner.count
-        let spinner = iconSpinner[spinnerFrame]
+        let spinner = iconSpinner[spinnerFrame.withLock { $0 = ($0 + 1) % iconSpinner.count; return $0 }]
 
         let line = "\(cursorStart)\(clearLine)  \(colorCyan)\(spinner)\(colorReset) \(displayName)"
         print(line, terminator: "")

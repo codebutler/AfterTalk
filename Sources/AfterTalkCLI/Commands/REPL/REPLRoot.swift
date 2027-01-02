@@ -4,6 +4,7 @@
 // Root command and shared types for REPL commands
 
 import ArgumentParser
+import Utilities
 
 // MARK: - REPL Signal
 
@@ -13,11 +14,12 @@ struct REPLExit: Error {}
 // MARK: - REPL Root
 
 enum REPLCommands {
-    /// Current CLI state - set before parsing/running commands
-    nonisolated(unsafe) static var currentState: CLIState!
+    /// The session that the next command works on. Set before each command runs, because ArgumentParser makes
+    /// the commands and can't pass it to them.
+    static let currentState = Locked<CLIState?>(nil)
 
-    /// Helper to get state in subcommands
-    static var state: CLIState { currentState }
+    /// The session, for the commands.
+    static var state: CLIState { currentState.withLock { $0 }! }
 
     /// Root command for the REPL - handles subcommand dispatch via ArgumentParser
     struct Root: AsyncParsableCommand {

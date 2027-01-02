@@ -18,9 +18,10 @@ import Logging
 import AFPSession
 import AfterTalkClient
 import CrashReporting
+import Utilities
 
-private let cliLoggingBootstrapLock = NSLock()
-private nonisolated(unsafe) var isCLILoggingBootstrapped = false
+/// Logging can be set up only once in a process.
+private let isCLILoggingBootstrapped = Locked(false)
 
 // MARK: - ArgumentParser Conformance for Library Types
 
@@ -56,10 +57,10 @@ struct GlobalOptions: ParsableArguments {
     }
 
     func configureLogging() {
-        cliLoggingBootstrapLock.lock()
-        let shouldBootstrap = !isCLILoggingBootstrapped
-        isCLILoggingBootstrapped = true
-        cliLoggingBootstrapLock.unlock()
+        let shouldBootstrap = isCLILoggingBootstrapped.withLock { isBootstrapped in
+            defer { isBootstrapped = true }
+            return !isBootstrapped
+        }
 
         if shouldBootstrap {
             if logLevel.lowercased() == "none" {

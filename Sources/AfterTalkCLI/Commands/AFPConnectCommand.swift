@@ -256,9 +256,8 @@ struct AFPCommand: AsyncParsableCommand {
                 REPLRunner.completions(for: buffer, state: state)
             }
 
-            // Wrap `LineNoise` for exclusive access on `TerminalHelpers.stdinQueue` so both
-            // blocking `STDIN_FILENO` reads and Tab-completion callbacks (`CLIState.getValueSync`)
-            // run strictly off Swift's cooperative thread pool.
+            // Reading the keyboard and completing names block their thread, so both happen on
+            // `TerminalHelpers.stdinQueue`. `@unchecked`: this loop uses `ln` only between two reads.
             final class LineNoiseBox: @unchecked Sendable {
                 let ln: LineNoise
                 init(_ ln: LineNoise) { self.ln = ln }

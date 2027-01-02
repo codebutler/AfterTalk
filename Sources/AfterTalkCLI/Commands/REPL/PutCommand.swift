@@ -76,12 +76,11 @@ struct Put: AsyncParsableCommand {
                 data: data,
                 resourceFork: resourceFork,
                 finderInfo: finderInfo
-            ) { current, total, isResourceFork in
+            ) { current, total in
                 TerminalProgress.showUploadProgress(
                     name: targetName,
                     current: current,
-                    total: total,
-                    isResourceFork: isResourceFork
+                    total: total
                 )
             }
         } else {

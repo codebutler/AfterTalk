@@ -145,13 +145,11 @@ struct Get: AsyncParsableCommand {
         let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
 
         if showProgress {
-            result = try await state.downloadFileWithProgress(remotePath) { current, _, isResourceFork in
-                let combinedCurrent = isResourceFork ? sizes.dataFork.saturatingAdd(current) : current
+            result = try await state.downloadFileWithProgress(remotePath) { current, _ in
                 TerminalProgress.showFileProgress(
                     name: fileName,
-                    current: combinedCurrent,
-                    total: totalSize,
-                    isResourceFork: isResourceFork
+                    current: current,
+                    total: totalSize
                 )
             }
         } else {
@@ -404,9 +402,8 @@ struct Get: AsyncParsableCommand {
         let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
 
         if isInteractive && file.totalSize >= TerminalProgress.progressBarThreshold {
-            result = try await state.downloadFileWithProgress(AFPPath(components: [file.fileName])) { current, _, isResourceFork in
-                let combinedCurrent = isResourceFork ? file.dataSize.saturatingAdd(current) : current
-                progress.show(file, number: number, currentBytes: combinedCurrent)
+            result = try await state.downloadFileWithProgress(AFPPath(components: [file.fileName])) { current, _ in
+                progress.show(file, number: number, currentBytes: current)
             }
         } else {
             result = try await state.downloadFile(AFPPath(components: [file.fileName]))
