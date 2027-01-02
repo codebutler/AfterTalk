@@ -1073,6 +1073,9 @@ public enum AppleTalkZoneDiscovery {
     ///
     /// Each type has a packet of its own, and all have the same NBP ID, which the replies repeat
     /// (*Inside AppleTalk*, 2nd Ed., Ch. 7 p. 7-15).
+    ///
+    /// With `stopsAtFirstMatch`, an answer of the first type ends the lookup at once. After one of another type, the
+    /// better ones still get `retryInterval` to arrive.
     public static func nbpLookup(
         io: any AppleTalkDatagramIO,
         localAddress: AppleTalkAddress,
@@ -1126,7 +1129,7 @@ public enum AppleTalkZoneDiscovery {
             ]
         }
 
-        let deadline = ContinuousClock.now + timeout
+        var deadline = ContinuousClock.now + timeout
         var lastSend = ContinuousClock.now - retryInterval
         var seen = Set<String>()
         var results: [NBPTuple] = []
@@ -1178,7 +1181,10 @@ public enum AppleTalkZoneDiscovery {
                         ))
                     }
                 }
-                if stopsAtFirstMatch, !results.isEmpty { break }
+                if stopsAtFirstMatch, let best = types.first, !results.isEmpty {
+                    if results.contains(where: { NBPNameMatcher.matches(best, $0.type) }) { break }
+                    deadline = min(deadline, ContinuousClock.now + retryInterval)
+                }
             } else if ContinuousClock.now < stepDeadline {
                 try await Task.sleep(for: .milliseconds(15))
             }

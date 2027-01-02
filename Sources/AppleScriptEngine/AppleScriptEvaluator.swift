@@ -672,7 +672,7 @@ private final class ExecutionContext {
             }
             let zeroIdx = try resolveAppleScriptIndex(rawIdx, count: arr.count, at: loc)
             arr.replace(at: zeroIdx, with: value)
-            updateVariable(listVar, value: try checkedNesting(.list(arr), at: loc))
+            try updateVariable(listVar, value: checkedNesting(.list(arr), at: loc), at: loc)
 
         case .objectReference(let refNode):
             if try setContentsOfLoopItem(refNode, to: value, at: loc) { return }
@@ -710,11 +710,25 @@ private final class ExecutionContext {
     ) throws -> Bool {
         guard case .property(let property, .containerExpr(.identifier(let name, _))) = reference,
               property.lowercased() == "contents", let item = variable(name), let (list, index) = item.origin,
-              case .list(var items) = list.value, items.indices.contains(index) else { return false }
-        items.replace(at: index, with: value)
-        list.value = try checkedNesting(.list(items), at: loc)
-        item.value = value
+              case .list(let items) = list.value, items.indices.contains(index) else { return false }
+        try store(value, in: item, at: loc)
         return true
+    }
+
+    /// Changes what `variable` holds. If it stands for an item of a list, as in `repeat with row in table`, the list
+    /// changes too, and so does the list that this one is an item of.
+    private func store(_ value: AppleScriptValue, in variable: Variable, at loc: AppleScriptSourceLocation) throws {
+        var changes = [(variable, value)]
+        var origin = variable.origin
+        var part = value
+        while let (list, index) = origin, case .list(var items) = list.value, items.indices.contains(index) {
+            items.replace(at: index, with: part)
+            part = try checkedNesting(.list(items), at: loc)
+            changes.append((list, part))
+            origin = list.origin
+        }
+        // Nothing changes if the result is nested too deep.
+        for (variable, value) in changes { variable.value = value }
     }
 
     /// The name of the variable that `reference` starts from, if it holds a list or record.
@@ -776,7 +790,7 @@ private final class ExecutionContext {
             break
         }
         guard let changed = try replacing(steps[...], in: whole, with: value, at: loc) else { return false }
-        updateVariable(name, value: changed)
+        try updateVariable(name, value: changed, at: loc)
         return true
     }
 
@@ -788,7 +802,7 @@ private final class ExecutionContext {
         guard let step = steps.first else { return value }
         let rest = steps.dropFirst()
         let notFound = AppleScriptError.runtimeError(
-            message: "Can't set that part of \(container.appleScriptDescription).", number: -10006, location: loc
+            message: "Can't set that part of a list or record.", number: -10006, location: loc
         )
         switch (container, step) {
         case (.objectSpecifier, _):
@@ -2136,13 +2150,13 @@ private final class ExecutionContext {
     }
 
     /// Changes a part of the list or record in the variable `name`, which every name for it sees.
-    private func updateVariable(_ name: String, value: AppleScriptValue) {
+    private func updateVariable(_ name: String, value: AppleScriptValue, at loc: AppleScriptSourceLocation) throws {
         let key = AppleScriptToken.bareName(name).lowercased()
         if let scope = localScopes.last, !scope.globals.contains(key), scope.variables[key] == nil {
             // The script's own variable, which this handler has not declared `global`: it gets one of its own.
             setVariable(name, value: value)
         } else {
-            variable(name)?.value = value
+            if let variable = variable(name) { try store(value, in: variable, at: loc) }
         }
     }
 

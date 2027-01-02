@@ -80,9 +80,13 @@ final class MacZipUpload {
         var used = try await namesInUse(in: parentID)
         let remoteFileName = ClassicMacAFPUnpackUploader.uniqueRemoteName(base: entry.name, usedLowercased: &used)
         usedNames[parentID] = used
-        try await client.createFile(volumeID: volumeID, directoryID: parentID, name: remoteFileName)
+        // Not stopped halfway: whether the server has made the file would be unknown.
+        try await Task { [client, volumeID] in
+            try await client.createFile(volumeID: volumeID, directoryID: parentID, name: remoteFileName)
+        }.value
 
         do {
+            try Task.checkCancellation()
             for (isRes, forkData) in [(false, entry.dataFork), (true, entry.resourceFork)] where !forkData.isEmpty {
                 try await write(forkData, toResourceFork: isRes, of: remoteFileName, in: parentID)
             }

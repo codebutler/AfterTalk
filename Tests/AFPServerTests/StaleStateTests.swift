@@ -135,15 +135,20 @@ struct StaleStateTests {
         }
     }
 
-    @Test("A file that a program replaced gets a new ID, and so does what was in a replaced folder")
-    func replacedItems() async throws {
+    @Test("A file that a program replaced gets a new ID, and so does what was in a replaced folder", arguments: [false, true])
+    func replacedItems(throughFile: Bool) async throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
         let volume = LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: root)
         let folder = try await volume.createDirectory(directoryID: 2, name: "Folder")
         try await volume.createFile(directoryID: folder, name: "Letter")
         let letter = try await volume.getFileDirParams(directoryID: folder, path: "Letter").nodeID
+        // A program puts a file there, which a client deletes.
         try FileManager.default.removeItem(at: root.appendingPathComponent("Folder"))
+        if throughFile {
+            try Data().write(to: root.appendingPathComponent("Folder"))
+            try await volume.delete(directoryID: 2, path: "Folder")
+        }
 
         let newFolder = try await volume.createDirectory(directoryID: 2, name: "Folder")
         try await volume.createFile(directoryID: newFolder, name: "Letter")

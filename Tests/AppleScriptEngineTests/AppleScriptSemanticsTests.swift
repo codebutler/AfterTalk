@@ -102,6 +102,10 @@ struct AppleScriptSemanticsTests {
         ("{{1}, 2}", "set end of item 1 of x to 9", "{{1, 9}, 2}"),
         ("{1, 2}", "set beginning of x to 9", "{9, 1, 2}"),
         ("{1, 2, 3}", "repeat with i in x\nset contents of i to 0\nend repeat", "{0, 0, 0}"),
+        // A loop variable stands for the item, also when its list is itself an item.
+        ("{{1, 2}, {3}}", "repeat with r in x\nrepeat with c in r\nset contents of c to 0\nend repeat\nend repeat", "{{0, 0}, {0}}"),
+        ("{{1, 2}, {3}}", "repeat with r in x\nset item 1 of r to 9\nend repeat", "{{9, 2}, {9}}"),
+        ("{{1, 2}, {3}}", "repeat with r in x\nset r to {5}\nset item 1 of r to 9\nend repeat", "{{1, 2}, {3}}"),
         ("{1, 2, 3}", "set n to 0\nset item (next()) of x to 9", "{9, 2, 3}"),
     ])
     func setPart(value: String, statement: String, expected: String) async throws {
