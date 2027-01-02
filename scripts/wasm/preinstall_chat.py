@@ -28,6 +28,7 @@ from typing import Dict, Iterator, List, NamedTuple, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vm-lab"))
 
+from live_chat_app import named  # noqa: E402
 from live_mac import MACHINES_JSON, HFSDisk, fetch_asset, macbinary_forks  # noqa: E402
 from live_snow import hfs_partition  # noqa: E402
 
@@ -159,10 +160,12 @@ def alias_record(volume: Volume, file: CatalogFile) -> bytes:
 
 
 def install(image: Path, program: Path, has_aliases: bool, place: Tuple[int, int]) -> None:
-    _, fork = macbinary_forks(program.read_bytes())
+    renamed = image.with_name("program.bin")  # The file is called AfterTalkChat
+    renamed.write_bytes(named(program.read_bytes(), NAME))
+    _, fork = macbinary_forks(renamed.read_bytes())
     start = hfs_partition(image)
     with HFSDisk(image) as disk:
-        disk.add_macbinary(":", program)
+        disk.add_macbinary(":", renamed)
         print(disk.listing(":"))
     volume = Volume(bytearray(image.read_bytes()), start)
     now = int(time.time()) + MAC_EPOCH

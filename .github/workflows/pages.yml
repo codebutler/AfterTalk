@@ -96,7 +96,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: disk-changes
-          key: demo-disk-changes-${{ hashFiles('classic/**', 'scripts/wasm/preinstall_chat.py', 'scripts/wasm/demo/machines.json', 'scripts/vm-lab/live_mac.py', 'scripts/vm-lab/live_snow.py') }}
+          key: demo-disk-changes-${{ hashFiles('classic/**', 'scripts/wasm/preinstall_chat.py', 'scripts/wasm/demo/machines.json', 'scripts/vm-lab/live_chat_app.py', 'scripts/vm-lab/live_mac.py', 'scripts/vm-lab/live_snow.py') }}
 
       - name: Build AfterTalk Chat
         if: steps.cache.outputs.cache-hit != 'true'
