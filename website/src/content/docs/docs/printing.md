@@ -36,7 +36,7 @@ To see how a job is doing, click **Activity…** in AfterTalk’s Printing setti
 
 *Printing Activity*
 
-If a LaserWriter job is saved as a `.ps` file instead of a PDF, install Ghostscript on the computer running AfterTalk and print again. The same happens if Ghostscript needs more than two minutes or 768 MB of memory for the job.
+If a LaserWriter job is saved as a `.ps` file instead of a PDF, install Ghostscript on the computer running AfterTalk and print again. The same happens if Ghostscript needs more than two minutes or 768 MB of memory for the job. A job that is plain text, as some programs send over LPR, is saved as a `.txt` file.
 
 For ImageWriter printouts that look the part, select **Use classic green-bar tractor-feed paper for ImageWriter output**.
 

@@ -363,7 +363,7 @@ extension MacIPUplink {
 public protocol MacIPAddressSource: Sendable {
     /// The gateway is there. `isInUse` tells whether one of its Macs has an address.
     func begin(isInUse: @escaping MacIPAddressCheck) async
-    /// The DNS server that came with the addresses.
+    /// The DNS server of that network now.
     var dnsServer: IPv4Address? { get async }
     /// An address for a Mac that asks for one. May take several seconds.
     func assign(to client: AppleTalkAddress) async -> IPv4Address?

@@ -465,6 +465,50 @@ struct AirPrintLimitsTests {
         }
     }
 
+    @Test("A page of any offered size prints on one sheet", arguments: [
+        ClassicPrinterType.imageWriterII, .imageWriterLQ, .deskWriter,
+    ], [(name: "Letter", height: 11.0, paper: 2), ("Legal", 14.0, 3), ("A4", 11.69, 26)])
+    func wholeSheet(printer: ClassicPrinterType, sheet: (name: String, height: Double, paper: Int)) async throws {
+        try await onOwnThreads {
+            let isA4 = sheet.name == "A4"
+            var page = RasterPage(width: isA4 ? 595 : 612, height: isA4 ? 842 : Int(sheet.height * 72), dpiX: 72, dpiY: 72)
+            for y in 0..<page.height { page.setPixel(x: 100, y: y, color: .black) }
+            let job = try AirPrintJobRenderer.render(
+                documentData: AppleURFCodec.encode([page, page]), declaredMimeType: "image/urf", title: "T",
+                targetPrinterType: printer, colorMode: false
+            )
+            #expect(job.pageCount == 2)
+            if printer == .deskWriter {
+                #expect(job.wireData.range(of: Data("\u{1B}&l\(sheet.paper)A".utf8)) != nil)
+                let rows = String(decoding: job.wireData, as: Unicode.ASCII.self).components(separatedBy: "\u{1B}*b").count / 2
+                // pcl3 leaves 0.1 inches above and 0.57 below.
+                #expect(Double(rows) / 150 <= sheet.height - 0.66)
+                #expect(Double(rows) / 150 > sheet.height - 0.9) // Legal is made smaller to fit in the width.
+            } else {
+                let length = String(Int((sheet.height * 144).rounded()))
+                #expect(job.wireData.range(of: Data("\u{1B}H\(length.count < 4 ? "0" : "")\(length)".utf8)) != nil)
+                let model: ImageWriterModel = printer == .imageWriterLQ ? .imageWriterLQ : .imageWriterII
+                let pages = ImageWriterDecoder(options: ImageWriterDecoderOptions(model: model)).decode(job.wireData).pages
+                #expect(pages.count == 2)
+                // The line feeds leave the head above the next sheet, where the form feed would throw it out.
+                let feeds = job.wireData.split(separator: 0x0C).map { $0.filter { $0 == 0x0A }.count }
+                #expect(feeds.allSatisfy { Double($0) / 9 < sheet.height }, "\(feeds)")
+            }
+        }
+    }
+
+    @Test("A color DeskWriter gets the three inks that it has")
+    func deskWriterInks() async throws {
+        try await onOwnThreads {
+            let page = RasterPage(width: 612, height: 792, dpiX: 72, dpiY: 72)
+            let job = try AirPrintJobRenderer.render(
+                documentData: RasterPageEncoder.encodePNG(page), declaredMimeType: "image/png", title: "T",
+                targetPrinterType: .deskWriter, colorMode: true
+            )
+            #expect(job.wireData.range(of: Data("\u{1B}*r-3U".utf8)) != nil)
+        }
+    }
+
     @Test("AirPrint does not offer a printer without a driver")
     func refusesPrinterWithoutDriver() throws {
         func build(enabled: Bool) throws -> AirPrintBridgeConfiguration {

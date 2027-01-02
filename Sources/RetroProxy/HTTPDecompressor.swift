@@ -41,12 +41,17 @@ public enum HTTPDecompressionError: Error, LocalizedError, Equatable, Sendable {
 /// Unpacks the compressed body of a web server's answer (RFC 9110 §8.4).
 ///
 /// It knows `gzip`, `x-gzip`, `deflate` (with the zlib header of RFC 1950 and without, RFC 1951) and
-/// `identity`.
+/// `identity`. Names that are no encoding at all, such as `none` or `utf-8`, come from misconfigured servers and mean
+/// nothing, as in today's browsers.
 public enum HTTPDecompressor {
     /// Default safety ceiling (64 MiB) preventing zip-bomb memory exhaustion.
     public static let defaultMaxOutputBytes = 64 * 1024 * 1024
     /// Encodings on top of each other. Two can happen by mistake, when a file that is already compressed is served.
     static let maxEncodings = 2
+    /// Encodings that exist but can't be undone here (IANA "HTTP Content Coding Registry").
+    private static let unsupportedEncodings: Set<String> = [
+        "aes128gcm", "br", "compress", "x-compress", "dcb", "dcz", "exi", "pack200-gzip", "zstd",
+    ]
     /// Members of one gzip stream. Tools that write many put about 64 KB in each.
     static let maxMembers = 16_384
 
@@ -63,11 +68,7 @@ public enum HTTPDecompressor {
             return data
         }
 
-        let encodings = rawEncoding
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .filter { !$0.isEmpty && $0 != "identity" }
-
+        let encodings = encodings(in: rawEncoding)
         guard !encodings.isEmpty else { return data }
         guard encodings.count <= maxEncodings else { throw HTTPDecompressionError.tooManyLayers }
 
@@ -84,6 +85,20 @@ public enum HTTPDecompressor {
             }
         }
         return current
+    }
+
+    /// The encodings that a `Content-Encoding` header names, in the order they were applied.
+    static func encodings(in header: String) -> [String] {
+        header
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { ["gzip", "x-gzip", "deflate"].contains($0) || unsupportedEncodings.contains($0) }
+    }
+
+    /// Whether the browser gets the body as it is: `.Z` files of Unix's `compress`, which old servers mark as an encoding.
+    /// Browsers of that time know it, and no page is sent that way.
+    static func passesOn(_ header: String) -> Bool {
+        encodings(in: header).contains { $0 == "compress" || $0 == "x-compress" }
     }
 
     /// Decompresses a single or concatenated multi-member RFC 1952 gzip stream.

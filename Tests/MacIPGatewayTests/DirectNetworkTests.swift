@@ -510,6 +510,49 @@ struct DirectNetworkTests {
         #expect(await setup.network.problem == nil)
         await setup.network.stop()
     }
+
+    @Test("Another DNS server on the same network changes no address")
+    func newDNSServer() async throws {
+        let setup = try await Harness(PretendLAN(offers: [ip(100)]))
+        #expect(await setup.network.assign(to: setup.mac(9)) == ip(100))
+        setup.place.withLock { $0?.dnsServer = server }
+        await setup.network.checkNetwork()
+        #expect(setup.moves.withLock { $0 } == 0)
+        #expect(setup.network.table.holdings.count == 1)
+        #expect(await !setup.lan.isClosed)
+        #expect(await setup.network.host?.dnsServer == server)
+
+        // A new router with the address of a Mac
+        setup.place.withLock { $0?.router = ip(100) }
+        await setup.network.checkNetwork()
+        #expect(setup.moves.withLock { $0 } == 1)
+        #expect(setup.network.table.holdings.isEmpty)
+        await setup.network.stop()
+    }
+
+    @Test("A network that is stopped while it opens its port leaves nothing open")
+    func stoppedWhileOpening() async throws {
+        let lan = PretendLAN()
+        let host = LANHost(
+            interface: "lan0", hardwareAddress: ownHardware, address: ip(2),
+            subnet: try #require(IPv4Subnet(network: ip(0), prefixLength: 24)), router: ip(1), dnsServer: ip(1)
+        )
+        let (opening, started) = AsyncStream<Void>.makeStream()
+        let (stopped, goOn) = AsyncStream<Void>.makeStream()
+        let network = DirectNetwork(
+            settings: MacIPDirectSettings(), openPort: { _ in
+                started.yield()
+                for await _ in stopped { break }
+                return lan
+            }, findHost: { host }, pace: 0.1, firewallLog: PacketFirewallLog()
+        )
+        let start = Task { try await network.start { _ in } }
+        for await _ in opening { break }
+        await network.stop()
+        goOn.yield()
+        await #expect(throws: (any Error).self) { _ = try await start.value }
+        #expect(await lan.isClosed)
+    }
 }
 
 @Suite("MacIP gateway on the local network", .timeLimit(.minutes(2)))

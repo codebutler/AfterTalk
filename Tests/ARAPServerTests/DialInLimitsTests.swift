@@ -672,7 +672,22 @@ struct DialInLimitsTests {
             try await server.acceptStream(serverEnd, isTCP: true)
         }
         #expect(await server.snapshot().clients.count <= 2)
-        #expect(await server.snapshot().totalSessionsServed == 3)
+        #expect(await server.snapshot().totalSessionsServed == 0, "Nobody has called yet")
+        await server.stop()
+    }
+
+    @Test("A session counts when someone calls, not when the serial port opens", .timeLimit(.minutes(1)))
+    func servedSessions() async throws {
+        let server = ARAPServer(configuration: ARAPServerConfiguration(protocolMode: .ppp, tcpPort: 0))
+        try await server.start()
+        let (serverEnd, clientEnd) = VirtualSerialEndpoint.makePair(label: "count")
+        try await clientEnd.open()
+        try await server.acceptStream(serverEnd)
+        #expect(await server.snapshot().totalSessionsServed == 0)
+        try await clientEnd.write(Data("ATDT1\r".utf8))
+        #expect(await eventually(within: .seconds(30)) { await server.snapshot().totalSessionsServed == 1 })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await server.snapshot().totalSessionsServed == 1)
         await server.stop()
     }
 

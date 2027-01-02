@@ -166,9 +166,6 @@ public final class AFPacketDevice: RawEthernetIO, IPv4FilteringDevice, @unchecke
 
     public func writeFrame(_ frame: Data) throws {
         guard !frame.isEmpty else { return }
-        let currentFD = lock.withLock { fd }
-        guard currentFD >= 0 else { throw AFPacketError.notOpen }
-
         sentFrames.record(frame)
 
         // Build sockaddr_ll for the destination
@@ -188,20 +185,24 @@ public final class AFPacketDevice: RawEthernetIO, IPv4FilteringDevice, @unchecke
             }
         }
 
-        while true {
-            let written = unsafe frame.withUnsafeBytes { ptr -> Int in
-                guard let base = ptr.baseAddress else { return -1 }
-                return withUnsafePointer(to: &addr) { addrPtr in
-                    unsafe addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                        unsafe sendto(currentFD, base, frame.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_ll>.size))
+        // Holds the lock while it sends, which doesn't block: after a close, the number may belong to another file.
+        try lock.withLock {
+            guard fd >= 0 else { throw AFPacketError.notOpen }
+            while true {
+                let written = unsafe frame.withUnsafeBytes { ptr -> Int in
+                    guard let base = ptr.baseAddress else { return -1 }
+                    return withUnsafePointer(to: &addr) { addrPtr in
+                        unsafe addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                            unsafe sendto(fd, base, frame.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_ll>.size))
+                        }
                     }
                 }
+                if written >= 0 { return }
+                let err = errno
+                if err == EINTR { continue }
+                if err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS { return }
+                throw AFPacketError.writeFailed(err)
             }
-            if written >= 0 { return }
-            let err = errno
-            if err == EINTR { continue }
-            if err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS { return }
-            throw AFPacketError.writeFailed(err)
         }
     }
 

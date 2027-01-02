@@ -518,6 +518,8 @@ actor WASIARAPServer {
     private var activeSessions: [String: SessionHandle] = [:]
     private var clientSnapshots: [String: ARAPClientSnapshot] = [:]
     private var totalSessionsServed: UInt64 = 0
+    /// Open sessions that someone has called.
+    private var calledSessions: Set<String> = []
     private var isRunning = false
     private var serialActive = false
     private var activeSerialLabel: String?
@@ -681,6 +683,7 @@ actor WASIARAPServer {
         let sessions = Array(activeSessions.values)
         activeSessions.removeAll()
         clientSnapshots.removeAll()
+        calledSessions.removeAll()
         for session in sessions {
             await session.stop(reason: .serverDisconnect, message: "Dial-In server stopped.")
         }
@@ -714,6 +717,7 @@ actor WASIARAPServer {
             return false
         }
         clientSnapshots.removeValue(forKey: id)
+        calledSessions.remove(id)
         await session.stop(reason: .serverDisconnect, message: message)
         notifyUpdate()
         return true
@@ -742,7 +746,6 @@ actor WASIARAPServer {
                 onEnded: onClientEnded
             )
             activeSessions[sessionID] = .arap(session)
-            totalSessionsServed &+= 1
             try await session.start()
 
         case .auto:
@@ -757,7 +760,6 @@ actor WASIARAPServer {
                 onEnded: onClientEnded
             )
             activeSessions[sessionID] = .auto(session)
-            totalSessionsServed &+= 1
             try await session.start()
 
         case .ppp:
@@ -770,6 +772,10 @@ actor WASIARAPServer {
             clientSnapshots.removeValue(forKey: clientSnap.id)
         } else {
             clientSnapshots[clientSnap.id] = clientSnap
+            // On a serial port a session waits for its call from the start.
+            if clientSnap.phase != .awaitingCarrier, calledSessions.insert(clientSnap.id).inserted {
+                totalSessionsServed &+= 1
+            }
         }
         notifyUpdate()
     }
@@ -777,6 +783,7 @@ actor WASIARAPServer {
     private func recordClientEnded(_ sessionID: String) async {
         activeSessions.removeValue(forKey: sessionID)
         clientSnapshots.removeValue(forKey: sessionID)
+        calledSessions.remove(sessionID)
         notifyUpdate()
         guard sessionID == serialSessionID else { return }
         serialSessionID = nil

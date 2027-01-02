@@ -274,4 +274,21 @@ struct PrintJobContentTests {
         let decoder = ImageWriterDecoder(options: ImageWriterDecoderOptions(model: .imageWriterII, greenBarPaper: false))
         #expect(decoder.decode(Data(job.utf8), limits: .streaming) { _ in }.isTruncated)
     }
+
+    @Test("A saved job gets the name of what it holds", arguments: [
+        ("Hello\r\nWorld\n", "txt"), ("%!PS-Adobe-3.0\nshowpage\n", "ps"), ("100 100 moveto (x) show showpage\n", "ps"),
+        ("%PDF-1.4\n", "pdf"), ("\u{1B}%-12345X@PJL\n%!PS\n", "ps"),
+    ])
+    func savedName(text: String, fileExtension: String) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aft-names-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let data = Data(text.utf8)
+        let result = try PrintOutputBackend.process(
+            data: data, title: "T", receivedAt: .now, mode: .savePostScript(directory: directory), printerType: .laserWriter
+        )
+        let url = try #require(result.outputURL)
+        #expect(url.pathExtension == fileExtension)
+        #expect(try Data(contentsOf: url) == data)
+    }
 }
