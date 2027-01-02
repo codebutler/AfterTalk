@@ -168,7 +168,7 @@ extension AppState {
                 isStarting: false,
                 hasError: !m.errorMessage.isEmpty,
                 pendingBadgeCount: m.pendingApprovals.count,
-                canToggle: true
+                canToggle: m.isListening || m.canStart
             )
         }
     }

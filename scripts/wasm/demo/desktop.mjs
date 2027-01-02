@@ -925,8 +925,13 @@ export async function bootDesktop(bootOptions = {}) {
       aftertalkHost?.openMCPActivity();
       wm.focus('aftertalk');
     },
+    // Only for the demo's own tests, which serve it from this computer. The published demo doesn't have it:
+    // AI agents go through WebMCP, with its on/off switch and read-only mode.
+    callTool: location.hostname === '127.0.0.1'
+      ? (name, args, opts) => aftertalkHost.callMCPTool(name, args, { clientName: 'Demo page', ...opts })
+      : undefined,
     getWebMCP() {
-      return aftertalkHost?.webmcp || window.aftertalkMCP || null;
+      return aftertalkHost?.webmcp || null;
     },
     openARAPSettings() {
       aftertalkHost?.openARAPSettings();

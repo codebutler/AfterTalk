@@ -1114,7 +1114,7 @@ func wasi_gui_init(
             WASIVirtualEnvironment.shared.boot(appState: appState)
         }
 
-        // Attach the live pure-Swift WebMCP bridge to AppState so navigator.modelContext calls
+        // Attach the live pure-Swift WebMCP bridge to AppState so document.modelContext calls
         // dispatch straight against our live EtherTalk Phase 2 node and log to MCP Activity.
         WASIMCPBridge.shared.attach(appState: appState)
 

@@ -50,6 +50,7 @@ final class MCPBridgeService {
 
     var selectedPending: PendingMCPApproval? { pendingApprovals.first { $0.id == selectedPendingID } }
     var selectedApproved: ApprovedMCPClient? { approvedClients.first { $0.id == selectedApprovedID } }
+    var canStart: Bool { true }
     @State var socketPathCopied: Bool = false
     private(set) var startInvocationCount: Int = 0
 

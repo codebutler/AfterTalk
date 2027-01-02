@@ -1538,7 +1538,9 @@ export async function startAfterTalkHost({
         );
       });
     },
-    callMCPTool(name, args = {}, { clientName = 'WebMCP', timeoutMs = mcpTimeout(args) } = {}) {
+    // `fromAgent: true` marks a call by an AI agent of the browser, which Settings > MCP can turn off or
+    // limit to reading. All other calls are the demo's own: mounted volumes and the Terminal.
+    callMCPTool(name, args = {}, { clientName = 'WebMCP', timeoutMs = mcpTimeout(args), fromAgent = false } = {}) {
       if (typeof exports.aftertalk_mcp_call_start !== 'function'
           || typeof exports.aftertalk_mcp_call_poll !== 'function') {
         return Promise.resolve({
@@ -1552,7 +1554,7 @@ export async function startAfterTalkHost({
       const callId = withWasmBytes(nameBytes, (nPtr, nLen) =>
         withWasmBytes(argsBytes, (aPtr, aLen) =>
           withWasmBytes(clientBytes, (cPtr, cLen) =>
-            exports.aftertalk_mcp_call_start(nPtr, nLen, aPtr, aLen, cPtr, cLen),
+            exports.aftertalk_mcp_call_start(nPtr, nLen, aPtr, aLen, cPtr, cLen, fromAgent ? 0 : 1),
           ),
         ),
       );

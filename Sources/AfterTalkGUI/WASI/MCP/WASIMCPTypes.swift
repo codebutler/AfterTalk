@@ -125,10 +125,15 @@ struct WASIMCPToolAnnotations: Codable, Sendable {
     let destructiveHint: Bool
     let idempotentHint: Bool
     let openWorldHint: Bool
+    /// The browser should ask the user first (Chrome 154 and later). Chrome doesn't know `destructiveHint`.
+    let consequentialHint: Bool
+    /// Results hold file names, text and pictures from other computers, so an agent must not follow
+    /// instructions in them (Chrome 149 and later).
+    var untrustedContentHint = true
 }
 
 /// Wire-serializable tool descriptor returned by `aftertalk_mcp_tools_json` and
-/// registered directly with `navigator.modelContext.registerTool(...)`.
+/// registered directly with `document.modelContext.registerTool(...)`.
 struct WASIMCPToolDescriptor: Codable, Sendable {
     let name: String
     let description: String

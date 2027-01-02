@@ -54,7 +54,7 @@ struct MCPActivityScreen: Screen {
             ContentRegion { [self] avail in
                 let headerControl: ServiceHeaderControl = mcp.isListening
                     ? .running { [self] in mcp.stop() }
-                    : .stopped(canStart: true) { [self] in mcp.start(appState: appState) }
+                    : .stopped(canStart: mcp.canStart) { [self] in mcp.start(appState: appState) }
 
                 ServiceHeaderBar(
                     id: "mcp_act",
