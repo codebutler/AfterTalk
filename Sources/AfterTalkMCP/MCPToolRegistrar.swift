@@ -1,15 +1,8 @@
 // MCPToolRegistrar.swift
 // AfterTalkMCP
 //
-// Entry point, unified registration / authorization / activity-logging helper,
-// and shared JSON schema & argument helpers for all AfterTalkMCP tool profiles.
-//
-// Per-profile registrations live in cohesive sibling extension files:
-// - `MCPToolRegistrar+TalkAndPackets.swift`
-// - `MCPToolRegistrar+AFPAndMac.swift`
-// - `MCPToolRegistrar+PrintAndServices.swift`
-// - `MCPToolRegistrar+P2PAndMounts.swift`
-// - `MCPToolRegistrar+RemoteAndGUI.swift`
+// Registers the tools of all profiles, and checks and records every call. The tools themselves are in `Tools/`,
+// `MCPToolRegistrar+PrintAndServices.swift` and `MCPToolRegistrar+P2PAndMounts.swift`.
 
 #if !os(WASI)
 import AfterTalkDaemon
@@ -44,6 +37,21 @@ public enum MCPToolRegistrar {
         /// for administrators when the client is on another computer.
         private static func showsTraffic(_ tool: Tool) -> Bool {
             ["talk_sniff", "talk_packets"].contains(tool.name)
+        }
+
+        func add(_ handler: any MCPToolHandler) async {
+            await add(
+                handler.definition,
+                unrecorded: handler.unrecorded,
+                isMutating: { handler.isMutating($0) },
+                handler: { try await handler.call($0, context: $1) }
+            )
+        }
+
+        func add(_ handlers: [any MCPToolHandler]) async {
+            for handler in handlers {
+                await add(handler)
+            }
         }
 
         /// - Parameter unrecorded: Arguments that the list of recent calls leaves out, such as private messages.
@@ -143,8 +151,8 @@ public enum MCPToolRegistrar {
         )
 
         if profiles.contains(.core) {
-            await registerTalkAndPackets(ctx)
-            await registerAFPAndMac(ctx)
+            await ctx.add(networkTools(backend))
+            await ctx.add(fileTools(backend))
             await registerPrinting(ctx)
         }
         if profiles.contains(.services) {
@@ -157,103 +165,89 @@ public enum MCPToolRegistrar {
             await registerMounts(ctx)
         }
         if profiles.contains(.remote) {
-            await registerRemote(ctx)
+            await ctx.add(remoteControlTools(standalone))
         }
         if profiles.contains(.gui) {
-            await registerGUI(ctx)
+            await ctx.add(desktopAppTools(backend))
         }
     }
 
-    // MARK: - Shared Schema & Argument Helpers
+    // MARK: - Tools by profile
 
-    static func objSchema(properties: [String: Value], required: [String] = []) -> Value {
-        var dict: [String: Value] = [
-            "type": "object",
-            "properties": .object(properties),
+    private static func networkTools(_ backend: any AfterTalkMCPBackend) -> [any MCPToolHandler] {
+        let standalone = backend.standalone
+        return [
+            TalkListInterfacesTool(standalone: standalone),
+            TalkZonesTool(standalone: standalone),
+            TalkDiscoverTool(standalone: standalone),
+            TalkProbeTool(standalone: standalone),
+            TimeQueryTool(standalone: standalone),
+            TalkSniffTool(standalone: standalone),
+            TalkPacketsTool(backend: backend),
+            TalkDecodePacketTool(standalone: standalone),
+            AppUpdateCheckTool(standalone: standalone),
         ]
-        if !required.isEmpty {
-            dict["required"] = .array(required.map { .string($0) })
-        }
-        return .object(dict)
     }
 
-    static func transportSchema() -> Value {
-        .object([
-            "type": "object",
-            "description": "Optional TransportSpec: {type: 'tcp'|'udp'|'ethertalk'|'ltoudp'|'aurp'|'tashtalk'|'p2p'|'bonjour'|'slp', host?, port?, interface?, ltoudp_group?, aurp_peer?, serial_device?, peer_id?, local_node?}.",
-        ])
+    private static func fileTools(_ backend: any AfterTalkMCPBackend) -> [any MCPToolHandler] {
+        let standalone = backend.standalone
+        return [
+            AFPConnectTool(backend: backend),
+            AFPChangePasswordTool(standalone: standalone),
+            AFPDisconnectTool(standalone: standalone),
+            AFPVolumesTool(standalone: standalone),
+            AFPListTool(standalone: standalone),
+            AFPStatTool(standalone: standalone),
+            AFPReadFileTool(standalone: standalone),
+            AFPWriteFileTool(standalone: standalone),
+            AFPTransferTool(standalone: standalone),
+            AFPManageEntryTool(standalone: standalone),
+            MacMetadataTool(standalone: standalone),
+            MacListResourcesTool(standalone: standalone),
+            MacReadResourceTool(standalone: standalone),
+            MacGetIconTool(standalone: standalone),
+            MacEncodeArchiveTool(standalone: standalone),
+            MacUnpackArchiveTool(standalone: standalone),
+            MacDecodeMediaTool(standalone: standalone),
+        ]
     }
 
-    static func credentialSchema() -> Value {
-        .object([
-            "type": "object",
-            "description": "Optional CredentialRef: {mode: 'guest'|'saved'|'env'|'keychain'|'password', username?, password_env?, password?, volume_password_env?, allow_cleartext_password?}. allow_cleartext_password (default false) lets an AFP or Timbuktu login send the password in a form others can read if the server accepts nothing else. Prefer password_env over an inline password; mode 'env' without password_env uses AFTERTALK_PASSWORD. Environment variable names must begin with AFTERTALK_. Read-only clients cannot use stored passwords (password_env, 'env', 'saved', 'keychain'): they pass password or mode 'guest'.",
-        ])
+    private static func remoteControlTools(_ standalone: StandaloneMCPBackend) -> [any MCPToolHandler] {
+        [
+            PPCListPortsTool(standalone: standalone),
+            PPCGetDictionaryTool(standalone: standalone),
+            PPCSendEventTool(standalone: standalone),
+            PPCClipboardGetTool(standalone: standalone),
+            PPCClipboardSetTool(standalone: standalone),
+            AppleScriptRunTool(standalone: standalone),
+            ANADiscoverTool(standalone: standalone),
+            ANACommandTool(standalone: standalone),
+            ANAScreenshotTool(standalone: standalone),
+            ANAInputTool(standalone: standalone),
+            ANAShareScreenTool(standalone: standalone),
+            ANACopyItemsTool(standalone: standalone),
+            ANAQuitAppsTool(standalone: standalone),
+            ANAAnnounceAudioTool(standalone: standalone),
+            ANAChatTool(standalone: standalone),
+            TimbuktuDiscoverTool(standalone: standalone),
+            TimbuktuInfoTool(standalone: standalone),
+            TimbuktuScreenshotTool(standalone: standalone),
+            TimbuktuInputTool(standalone: standalone),
+            TimbuktuFlashNoteTool(standalone: standalone),
+            TimbuktuClipboardGetTool(standalone: standalone),
+            TimbuktuClipboardSetTool(standalone: standalone),
+        ]
     }
 
-    static func fileTargetSchema() -> Value {
-        .object([
-            "type": "object",
-            "description": "Unified FileTarget: {kind:'afp', session_id, volume?, path} | {kind:'local', path} | {kind:'disk_image', source, path} | {kind:'archive', source, path?}.",
-        ])
+    private static func desktopAppTools(_ backend: any AfterTalkMCPBackend) -> [any MCPToolHandler] {
+        [
+            GUIGetStateTool(backend: backend),
+            GUIDispatchTool(backend: backend),
+            GUIScreenshotTool(backend: backend),
+        ]
     }
 
-    /// A string that must be there. It may be empty only when `allowingEmpty` is set.
-    static func reqString(_ args: [String: Value], _ key: String, allowingEmpty: Bool = false) throws -> String {
-        guard let str = args[key]?.stringValue, allowingEmpty || !str.isEmpty else {
-            throw AfterTalkMCPError.invalidArgument("Missing required string parameter '\(key)'.")
-        }
-        return str
-    }
-
-    /// Decodes an optional object argument. Returns `nil` only when it was omitted or `null`.
-    ///
-    /// A malformed object is an error: ignoring it would, for example, sign in as guest or use the
-    /// default network instead of the requested one.
-    static func decodeOpt<T: Decodable>(_ type: T.Type, _ value: Value?) throws -> T? {
-        guard let value, !value.isNull else { return nil }
-        let decoded: T
-        do {
-            decoded = try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
-        } catch {
-            let name = T.self == TransportSpec.self ? "TransportSpec" : "\(T.self)"
-            throw AfterTalkMCPError.invalidArgument("Malformed \(name) object: \(describeDecodingError(error))")
-        }
-        if let credentials = decoded as? CredentialRef {
-            try credentials.validatePasswordSources()
-        }
-        return decoded
-    }
-
-    private static func describeDecodingError(_ error: any Error) -> String {
-        guard let error = error as? DecodingError else { return error.localizedDescription }
-        switch error {
-        case .keyNotFound(let key, _):
-            return "missing '\(key.stringValue)'."
-        case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
-            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
-            return path.isEmpty ? context.debugDescription : "'\(path)': \(context.debugDescription)"
-        @unknown default:
-            return error.localizedDescription
-        }
-    }
-
-    static func resolveFileTargetArg(_ args: [String: Value], allowRootDefault: Bool = false) throws -> FileTarget {
-        if let tVal = args["target"], let target = try decodeOpt(FileTarget.self, tVal) {
-            return target
-        }
-        if let sid = args["session_id"]?.stringValue, !sid.isEmpty {
-            let path = args["path"]?.stringValue ?? "/"
-            return .afp(sessionID: sid, volume: args["volume"]?.stringValue, path: path)
-        }
-        if let path = args["path"]?.stringValue, !path.isEmpty {
-            return .local(path: path)
-        }
-        if allowRootDefault {
-            throw AfterTalkMCPError.invalidArgument("Provide 'target' or 'session_id'.")
-        }
-        throw AfterTalkMCPError.invalidArgument("Provide 'target' (FileTarget), 'session_id' (+ optional 'path'), or local 'path'.")
-    }
+    // MARK: - Recent calls
 
     /// What the list of recent calls shows of a call's arguments.
     static func summarizeArgs(_ args: [String: Value]) -> String {
@@ -271,20 +265,6 @@ public enum MCPToolRegistrar {
         guard let target = value.objectValue, let kind = target["kind"]?.stringValue else { return nil }
         let place = [target["source"].flatMap(shownValue), target["volume"]?.stringValue, target["path"]?.stringValue]
         return ([kind] + place.compactMap { $0 }).joined(separator: ":")
-    }
-}
-
-extension Value {
-    /// Coerce any JSON numeric value (`.double` or `.int`) to `Double`.
-    ///
-    /// `JSONEncoder` serializes whole-number `Double` values such as `10.0` as `10`,
-    /// which `MCP.Value.init(from:)` decodes as `.int(10)`. Reading `.doubleValue`
-    /// directly returns `nil` for `.int`, silently discarding caller-supplied numeric
-    /// arguments (e.g. `timeout_seconds: 10.0` falling back to `3.0`).
-    var numericDoubleValue: Double? {
-        if let d = doubleValue { return d }
-        if let i = intValue { return Double(i) }
-        return nil
     }
 }
 #endif

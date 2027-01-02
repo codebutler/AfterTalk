@@ -162,13 +162,13 @@ struct MCPHardeningTests {
 
     @Test("A malformed object argument is an error; an omitted or null one is not")
     func malformedObjects() throws {
-        #expect(try MCPToolRegistrar.decodeOpt(CredentialRef.self, nil) == nil)
-        #expect(try MCPToolRegistrar.decodeOpt(CredentialRef.self, .null) == nil)
+        #expect(try decodeOpt(CredentialRef.self, nil) == nil)
+        #expect(try decodeOpt(CredentialRef.self, .null) == nil)
         #expect(throws: AfterTalkMCPError.self) {
-            _ = try MCPToolRegistrar.decodeOpt(CredentialRef.self, .object(["username": .int(5)]))
+            _ = try decodeOpt(CredentialRef.self, .object(["username": .int(5)]))
         }
         let transportError = #expect(throws: AfterTalkMCPError.self) {
-            _ = try MCPToolRegistrar.decodeOpt(TransportSpec.self, .object(["host": .string("a"), "port": .int(99_999)]))
+            _ = try decodeOpt(TransportSpec.self, .object(["host": .string("a"), "port": .int(99_999)]))
         }
         #expect(transportError?.localizedDescription.hasPrefix("Invalid argument: Malformed TransportSpec object:") == true)
         #expect(throws: AfterTalkMCPError.self) {
@@ -202,7 +202,7 @@ struct MCPHardeningTests {
         // PATH is set in every test environment, so only the name rule can refuse it.
         #expect(CredentialRef(username: "u", passwordEnv: "PATH").resolve().password == "")
         #expect(throws: AfterTalkMCPError.self) {
-            _ = try MCPToolRegistrar.decodeOpt(
+            _ = try decodeOpt(
                 CredentialRef.self,
                 .object(["username": .string("u"), "password_env": .string("PATH")])
             )
@@ -229,7 +229,7 @@ struct MCPHardeningTests {
             as [(Bool, Bool?, Bool)] {
             MCPStoredSecrets.$areAllowed.withValue(allowed) {
                 let args: [String: Value] = argument.map { ["redact_credentials": .bool($0)] } ?? [:]
-                #expect(MCPToolRegistrar.redactsCredentials(args) == masked)
+                #expect(redactsCredentials(args) == masked)
             }
         }
     }
