@@ -88,6 +88,16 @@ struct RouterPortSupportTests {
         #expect(router.ports.map(\.kind) == (platform == .web ? [.etherTalk] : [.etherTalk, .ltoUDP]))
     }
 
+    @Test("A port without a zone is in the zone named after this computer")
+    func defaultZone() throws {
+        let router = AppleTalkRouterService()
+        router.computerName = { "Attic, upstairs" }
+        let blank = RouterPortDraft(kind: .etherTalk, interface: "eth0")
+        #expect(try blank.toRouterPortConfig(index: 0, defaultZone: router.defaultZoneName).zones == ["Attic, upstairs"])
+        let named = RouterPortDraft(kind: .etherTalk, interface: "eth0", zones: "Lab, Den")
+        #expect(try named.toRouterPortConfig(index: 0, defaultZone: router.defaultZoneName).zones == ["Lab", "Den"])
+    }
+
     @Test("An edited port is saved to itself when the list changed meanwhile")
     func editedPort() async throws {
         try await keepingSettings {

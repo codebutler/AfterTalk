@@ -673,7 +673,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var isPrinterSocket: (@Sendable (UInt8) -> Bool)?
     private var onDatagramArrived: (@Sendable (_ peerID: String, DDPDatagram) -> Void)?
 
-    public init(virtualNetwork: UInt16, localNode: UInt8 = 1, localZone: String = "AfterTalk") {
+    public init(virtualNetwork: UInt16, localNode: UInt8 = 1, localZone: String = ComputerName.fallback) {
         self.localAddress = AppleTalkAddress(network: virtualNetwork, node: localNode, socket: 0)
         self.localZone = localZone
     }

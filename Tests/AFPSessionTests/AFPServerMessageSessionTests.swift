@@ -267,7 +267,7 @@ struct AFPServerMessageSessionTests {
             ioFactory: { clientIO }
         )
         let session = AFPSession(
-            config: AFPSessionConfig(transport: .etherTalk(interface: "lan")),
+            config: AFPSessionConfig(transport: .appleTalk(EtherTalkLink(interface: "lan"))),
             transport: transport
         )
 

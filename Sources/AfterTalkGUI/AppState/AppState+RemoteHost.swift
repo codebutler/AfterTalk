@@ -24,13 +24,6 @@ extension AppState {
         }
     }
 
-    /// Opens `Settings -> Remote Management`.
-    func openRemoteManagementSettingsWindow() {
-        selectedSettingsTab = SettingsPane.remoteManagement.rawValue
-        showSettings = true
-        SetWindowFocus.now(AfterTalkWindowID.settings)
-    }
-
     /// Handles an incoming `aftertalk://admin/...` deep-link invite URL (from macOS
     /// LaunchServices or browser `#key=...` hash navigation), pre-filling the 3-line
     /// pairing box and bringing the pairing UI to the front.

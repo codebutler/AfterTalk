@@ -22,7 +22,7 @@ extension SettingsScreen {
                 : "A room where Macs on your network talk to each other and to you.",
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Chat Activity") { [self] in
-                appState.openChatActivityWindow()
+                appState.openActivityWindow(of: appState.chatRoomService)
             },
             serviceControl: chat.isRunning ? .running { [self] in chat.stop() }
                 : chat.isStarting ? .starting { [self] in chat.stop() }

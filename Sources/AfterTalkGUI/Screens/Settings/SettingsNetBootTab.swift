@@ -44,7 +44,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open NetBoot Activity") { [self] in
-                appState.openNetBootActivityWindow()
+                appState.openActivityWindow(of: appState.netBootService)
             },
             serviceControl: control
         )

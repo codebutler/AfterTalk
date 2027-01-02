@@ -72,17 +72,17 @@ extension ScreenshotCapture {
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
 
-        appState.selectedSettingsTab = 9
+        appState.selectedSettingsPane = .appearance
         appState.selectedApplicationSettingsTab = 0
         await verifyIdle("Settings -> Application (General)")
         appState.selectedApplicationSettingsTab = 1
         await verifyIdle("Settings -> Application (Appearance)")
         appState.selectedApplicationSettingsTab = 0
 
-        appState.selectedSettingsTab = 1
+        appState.selectedSettingsPane = .finder
         await verifyIdle("Settings -> Finder")
 
-        appState.selectedSettingsTab = 0
+        appState.selectedSettingsPane = .appleTalk
         appState.selectedNetworkSettingsTab = 0
         await verifyIdle("Settings -> Network (Interfaces)")
         appState.selectedNetworkSettingsTab = 1
@@ -105,7 +105,7 @@ extension ScreenshotCapture {
         ]
         appState.routerService.selectedSettingsTab = 0
         for (tab, name) in servicePanes {
-            appState.selectedSettingsTab = tab
+            appState.selectedSettingsPane = SettingsPane(rawValue: tab)
             await verifyIdle(name)
             if tab == 12 {
                 appState.routerService.selectedSettingsTab = 1
@@ -116,19 +116,19 @@ extension ScreenshotCapture {
         appState.showSettings = false
 
         // 2. Service Activity windows
-        appState.showAppleShareActivity = true
+        appState.fileSharingService.activityWindow.isOpen = true
         await verifyIdle("Activity -> AppleShare")
-        appState.showAppleShareActivity = false
+        appState.fileSharingService.activityWindow.isOpen = false
 
         appState.arapService.seedDemo(active: true)
-        appState.showARAPActivity = true
+        appState.arapService.activityWindow.isOpen = true
         await verifyIdle("Activity -> Dial-In")
-        appState.showARAPActivity = false
+        appState.arapService.activityWindow.isOpen = false
         appState.arapService.clearDemo()
 
-        appState.showMCPActivity = true
+        appState.mcpService.activityWindow.isOpen = true
         await verifyIdle("Activity -> MCP")
-        appState.showMCPActivity = false
+        appState.mcpService.activityWindow.isOpen = false
 
         appState.openMCPAgentInstructions(
             commandPath: "/Applications/AfterTalk.app/Contents/MacOS/aft"
@@ -136,25 +136,25 @@ extension ScreenshotCapture {
         await verifyIdle("Window -> Agent Setup Instructions")
         appState.closeMCPAgentInstructions()
 
-        appState.showNetBootActivity = true
+        appState.netBootService.activityWindow.isOpen = true
         await verifyIdle("Activity -> NetBoot")
-        appState.showNetBootActivity = false
+        appState.netBootService.activityWindow.isOpen = false
 
-        appState.showP2PActivity = true
+        appState.p2pService.activityWindow.isOpen = true
         await verifyIdle("Activity -> Peers")
-        appState.showP2PActivity = false
+        appState.p2pService.activityWindow.isOpen = false
 
-        appState.showPrinters = true
+        appState.printSharingService.activityWindow.isOpen = true
         await verifyIdle("Activity -> Printing")
-        appState.showPrinters = false
+        appState.printSharingService.activityWindow.isOpen = false
 
-        appState.showRetroProxyLog = true
+        appState.retroProxyService.activityWindow.isOpen = true
         await verifyIdle("Activity -> Proxy")
-        appState.showRetroProxyLog = false
+        appState.retroProxyService.activityWindow.isOpen = false
 
-        appState.showRouterActivity = true
+        appState.routerService.activityWindow.isOpen = true
         await verifyIdle("Activity -> Router")
-        appState.showRouterActivity = false
+        appState.routerService.activityWindow.isOpen = false
 
         // 3. Setup Wizard
         appState.showSetupWizard = true

@@ -43,6 +43,8 @@ struct P2PActivityLogEntry: Identifiable, Sendable {
 /// Runs the connections to peers and keeps their settings.
 @MainActor
 final class P2PService {
+    let activityWindow = ActivityWindow(name: "p2p_activity", title: "Peers Activity", otherNames: ["peers_activity"])
+
     static let settings = StoredSettings<P2PService>(
         key: "AfterTalkGUI.P2PPreferences.v1",
         fields: [
@@ -71,7 +73,10 @@ final class P2PService {
     @State var isEnabled: Bool = false
     /// The name of this computer, which its peers see. Strangers too, in the Lobby and the directory.
     var computerName: () -> String = { ComputerName.system }
-    @State var zoneName: String = "AfterTalk"
+    /// The zone that the user typed, blank for ``defaultZoneName``.
+    @State var zoneName: String = ""
+    /// Everyone's own, so that the Macs of two linked peers are not mixed up in one zone.
+    var defaultZoneName: String { ComputerName.zone(of: computerName()) }
     @State var note: String = ""
     @State var visibilityIndex: Int32 = 1 // 0 = Unlisted, 1 = Discoverable, 2 = Public
     @State var privacyPolicyIndex: Int32 = 0
@@ -269,11 +274,10 @@ final class P2PService {
             password: turnAddress?.password ?? turnPassword,
             relayOnly: turnRelayOnly
         )
-        let resolvedZone = zoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AfterTalk" : zoneName
         let configuredIfaces = localInterfacesProvider?() ?? []
         return P2PNodeConfig(
             displayName: computerName(),
-            zoneName: resolvedZone,
+            zoneName: zoneName,
             note: note,
             visibility: visibility,
             privacyPolicy: privacyPolicy,
@@ -281,8 +285,7 @@ final class P2PService {
             turnServer: turn,
             autoLANBridge: P2PAutoLANBridgeConfig(
                 enabled: autoLANBridgeEnabled,
-                interfaces: P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(configuredIfaces),
-                fallbackZoneName: resolvedZone
+                interfaces: P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(configuredIfaces)
             ),
             lobbyEnabled: lobbyEnabled,
             lobbyMessagesFromAnyone: lobbyMessagesFromAnyone
@@ -680,12 +683,17 @@ final class P2PService {
         updateManager()
     }
 
-    /// Tells the peers that this computer has another name.
+    private var nameTask: Task<Void, Never>?
+
+    /// Tells the peers that this computer has another name, once the user has stopped typing it: the bridged
+    /// network can have its zone from the name, and would get a new one with every letter.
     func updateName() {
         guard let manager, !demoMode else { return }
-        // Only the name: an agent can have set up more than this service knows of.
-        let name = computerName()
-        Task { [weak self] in
+        nameTask?.cancel()
+        nameTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let name = self?.computerName() else { return }
+            // Only the name: an agent can have set up more than this service knows of.
             await manager.updateConfig { $0.displayName = name }
             self?.snapshot = await manager.snapshot()
         }

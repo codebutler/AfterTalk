@@ -182,7 +182,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
             "read_only": .bool(configuration.readOnly),
             "enabled_profiles": .array(configuration.enabledProfiles.map(\.rawValue).sorted().map { .string($0) }),
             "available_profiles": .array(MCPProfile.allCases.map(\.rawValue).map { .string($0) }),
-            "supported_transports": .array(["tcp", "ethertalk", "ltoudp", "aurp", "tashtalk", "p2p", "bonjour", "slp"].map { .string($0) }),
+            "supported_transports": .array((Shared.NetworkTransport.typeNames + ["p2p", "bonjour", "slp"]).map { .string($0) }),
             "supported_file_targets": .array(["afp", "local", "disk_image", "archive"].map { .string($0) }),
             "supported_service_kinds": .array([
                 "packet_monitor", "afp_server", "backup", "print_server", "router", "macip",

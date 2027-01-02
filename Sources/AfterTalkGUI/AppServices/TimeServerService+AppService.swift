@@ -8,7 +8,11 @@ extension ToolbarServiceButton {
     static let time = Self(id: "time", toolbarLabel: "Time", menuTitle: "Time Server")
 }
 
-extension TimeServerService: ToolbarService {
+extension SettingsPane {
+    static let time = Self(rawValue: 5)
+}
+
+extension TimeServerService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .time }
     var icon: ServiceIcon { ServiceIcon(small: \.time16, large: \.time32, largeOff: \.time32Disabled) }
     var hasError: Bool { !errorMessage.isEmpty }
@@ -25,13 +29,20 @@ extension TimeServerService: ToolbarService {
 
     func isOn(in draft: SetupWizardDraft) -> Bool { draft.enableTimeServer }
 
-    @UIBuilder func menuItems(in app: AppState) -> Void {
-        MenuItem("Time Activity...") {
-            app.openTimeActivityWindow()
-        }
-        Separator()
-        MenuItem("Time Settings...") {
-            app.openTimeSettingsWindow()
-        }
+    func activityScreen(in app: AppState) -> any Screen { TimeActivityScreen(appState: app) }
+
+    var settingsPane: SettingsPane { .time }
+    var settingsTitle: String { "Time" }
+
+    func prepareSettings(in app: AppState) {
+        if app.links.interfaces.isEmpty { app.refreshInterfaces() }
+    }
+
+    @UIBuilder func settingsHeader(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderTimeHeader(width: width)
+    }
+
+    @UIBuilder func settingsBody(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderTimeBody(width: width)
     }
 }

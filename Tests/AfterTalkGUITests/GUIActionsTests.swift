@@ -22,7 +22,7 @@ struct GUIActionsTests {
         #expect(try run("open_window", ["window": "time_activity"])["ok"] == true)
         #expect(GUIStateTree(app: app).value.objectValue?["windows"]?.objectValue?["time_activity"] == true)
         _ = try run("window.close", ["name": "Time_Activity"])
-        #expect(!app.showTimeActivity)
+        #expect(!app.timeServerService.activityWindow.isOpen)
         #expect(throws: AfterTalkMCPError.self) { try run("open_window") }
         #expect(throws: AfterTalkMCPError.self) { try run("no_such_action") }
     }
@@ -35,17 +35,17 @@ struct GUIActionsTests {
             ("check_for_updates", \.showUpdateDialog), ("network_map", \.showMainWindow), ("p2p_settings", \.showSettings),
         ] as [(String, ReferenceWritableKeyPath<AppState, Bool>)] {
             app[keyPath: isOpen] = true
-            app.showTimeActivity = true
-            app._focusedWindow = .timeActivity
+            app.timeServerService.activityWindow.isOpen = true
+            app._focusedWindow = .activity(app.timeServerService.activityWindow)
             _ = try run("close_window", ["window": .string(name)])
             #expect(!app[keyPath: isOpen], "\(name)")
-            #expect(app.showTimeActivity, "\(name) closed the front window")
+            #expect(app.timeServerService.activityWindow.isOpen, "\(name) closed the front window")
         }
         #expect(throws: AfterTalkMCPError.self) { try run("close_window", ["window": "no_such_window"]) }
         #expect(throws: AfterTalkMCPError.self) { try run("open_window", ["window": "no_such_window"]) }
-        #expect(app.showTimeActivity)
+        #expect(app.timeServerService.activityWindow.isOpen)
         _ = try run("close_window")
-        #expect(!app.showTimeActivity)
+        #expect(!app.timeServerService.activityWindow.isOpen)
     }
 
     @Test("A chat window is closed by its ID, and an unknown ID closes nothing")

@@ -2,6 +2,7 @@
 // AfterTalkGUITests
 
 import AfterTalkClient
+import SwiftImGui
 import Testing
 @testable import AfterTalkGUI
 
@@ -81,6 +82,86 @@ struct AppServiceTests {
             app.stopServicesForQuitting()
             #expect(app.services.allSatisfy { !$0.isRunning && !$0.isStarting })
             #expect(app.timeServerService.autoStart && app.netBootService.autoStart)
+        }
+    }
+
+    @Test("Every activity window opens, closes and has its own name")
+    func activityWindows() async throws {
+        try await keepingSettings {
+            let app = AppState(isInteractiveMockMode: true)
+            let windows = app.activityServices.map(\.activityWindow)
+            #expect(windows.map(\.name) == [
+                "appleshare_activity", "backup_activity", "printers", "p2p_activity", "retro_proxy_log", "router_activity",
+                "time_activity", "chat_activity", "netboot_activity", "arap_activity", "mcp_activity",
+            ])
+            let names = windows.flatMap { [$0.name] + $0.otherNames }
+            #expect(Set(names).count == names.count)
+            for service in app.activityServices {
+                let window = service.activityWindow
+                app.openActivityWindow(of: service)
+                app._focusedWindow = .activity(window)
+                #expect(app.openWindows.contains { $0.title == window.title && $0.id == app.focusedWindowID })
+                #expect(app.hasAnyUtilityWindowOpen)
+                app.closeCurrentWindow()
+                #expect(!window.isOpen && app._focusedWindow == nil)
+            }
+        }
+    }
+
+    @Test("Every page of Settings has its number, and a name of its own")
+    func settingsPages() async throws {
+        try await keepingSettings {
+            let app = AppState(isInteractiveMockMode: true)
+            let pages = app.settingsServices.map { ($0.settingsTitle, Int($0.settingsPane.rawValue)) }
+            #expect(Dictionary(uniqueKeysWithValues: pages) == [
+                "AppleShare": 2, "Printing": 3, "MacIP": 4, "Time": 5, "Proxy": 6, "NetBoot": 7, "Dial-In": 8, "MCP": 10,
+                "Peers": 11, "Router": 12, "Backups": 13, "Remote": 14, "Chat": 15,
+            ])
+            for service in app.settingsServices {
+                app.openSettingsWindow(service.settingsPane)
+                #expect(app.showSettings && app.selectedSettingsPane == service.settingsPane)
+            }
+        }
+    }
+
+    @Test("The light of a page tells whether its service runs, starts or failed")
+    func settingsStatus() async throws {
+        try await keepingSettings {
+            let app = AppState()
+            let time = app.timeServerService
+            #expect(time.settingsStatus == .inactive)
+            time.errorMessage = "No port."
+            #expect(time.settingsStatus == .error)
+            time.isStarting = true
+            #expect(time.settingsStatus == .caution)
+            time.isRunning = true
+            #expect(time.settingsStatus == .active)
+            app.printSharingService.isAirPrintRunning = true
+            #expect(app.printSharingService.settingsStatus == .active)
+            let backups = app.backupService
+            backups.isSchedulerRunning = true
+            #expect(backups.settingsStatus == .active)
+            backups.overdueCount = 2
+            #expect(backups.settingsStatus == .error && backups.pendingCount == 2)
+        }
+    }
+
+    @Test("The Network menu has the commands of all services")
+    func networkMenu() async throws {
+        try await keepingSettings {
+            let app = AppState(isInteractiveMockMode: true)
+            let items = app.networkMenuServices.flatMap { $0.networkMenuItems(in: app) }.compactMap { $0 as? MenuBarItem }
+            #expect(items.map(\.title) == [
+                "AppleShare Activity...", "Backups Settings...", "Backup Activity...", "Printing Activity...",
+                "LaserWriter Utility...", "Printing Settings...", "MacIP Settings...", "Time Settings...", "Time Activity...",
+                "Lobby", "Chat Room", "Chat Activity...", "Chat Settings...", "Retro Proxy Settings...", "Proxy Activity...",
+                "NetBoot Settings...", "NetBoot Activity...", "Dial-In Settings...", "Dial-In Activity...",
+                "Peers Settings...", "Peers Activity...", "Remote Management Settings...", "MCP Settings...", "MCP Activity...",
+                "Router Settings...", "Router Activity...",
+            ])
+            #expect(Set(app.networkMenuServices.map(\.settingsPane)) == Set(app.settingsServices.map(\.settingsPane)))
+            try #require(items.first { $0.title == "Retro Proxy Settings..." }).action()
+            #expect(app.showSettings && app.selectedSettingsPane == .proxy)
         }
     }
 }

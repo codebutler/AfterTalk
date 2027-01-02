@@ -46,8 +46,8 @@ struct P2PSharedCodeTests {
         }
     }
 
-    @Test("White space around a zone name is ignored, also a line end of CR and LF", arguments: [
-        ("\r\n Studio\t\r\n", "Studio"), (" \r\n", RouterPortConfig.defaultZoneName),
+    @Test("White space around a zone name is ignored, also a line end of CR and LF, and a blank one is the name of the computer", arguments: [
+        ("\r\n Studio\t\r\n", "Studio"), (" \r\n", "Mac"),
     ])
     func trimsZoneName(typed: String, zone: String) async throws {
         let manager = P2PManager(
@@ -55,7 +55,20 @@ struct P2PSharedCodeTests {
             trustStore: TrustStore(storageURL: nil),
             config: P2PNodeConfig(displayName: "Mac", zoneName: typed, relays: [])
         )
-        #expect(await manager.resolvedLocalZoneName() == zone)
+        #expect(await manager.currentConfig().zoneName == zone)
+    }
+
+    @Test("The zone follows the name of the computer until one is chosen")
+    func zoneFollowsName() {
+        var config = P2PNodeConfig(displayName: "Alice's Mac")
+        #expect(config.zoneName == "Alice's Mac")
+        config.displayName = "Studio"
+        #expect(config.zoneName == "Studio")
+        config.zoneName = "Lab"
+        config.displayName = "Attic"
+        #expect(config.zoneName == "Lab")
+        config.zoneName = ""
+        #expect(config.zoneName == "Attic")
     }
 
     @Test("A share that is renamed keeps its access levels, for peers and for unused invites")

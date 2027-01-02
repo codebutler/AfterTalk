@@ -419,7 +419,7 @@ extension AppState: LoginHost {
     /// Mount the active Platinum Finder browser session's volume in the host OS (FSKit on macOS, FUSE on Linux).
     func mountFocusedSessionInFinder() {
         guard fskitService.extensionStatus.isWorking else {
-            openFinderIntegrationWindow()
+            openSettingsWindow(.finder)
             showError(
                 title: mountLabels.mountUnavailableAlertTitle,
                 message: mountLabels.mountUnavailableAlertMessage

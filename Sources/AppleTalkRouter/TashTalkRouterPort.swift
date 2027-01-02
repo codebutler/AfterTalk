@@ -31,7 +31,7 @@ public actor TashTalkRouterPort: RouterPort {
     private var additionalClaimedNodes: Set<UInt8>
 
     /// The adapter, with its recovery after an unplug.
-    private let link: TashTalkLink
+    private let link: TashTalkConnection
     private let prober: LLAPNodeProber
 
     private var activeBitmap = TashTalkNodeBitmap()
@@ -53,7 +53,7 @@ public actor TashTalkRouterPort: RouterPort {
         self.id = config.id
         self.config = config
         self.additionalClaimedNodes = additionalClaimedNodes.filter { (1...254).contains($0) }
-        self.link = TashTalkLink(
+        self.link = TashTalkConnection(
             name: config.id,
             configuration: configuration,
             hotplugPolicy: hotplugPolicy ?? (config.tashTalkHotplugEnabled ? .default : .disabled),

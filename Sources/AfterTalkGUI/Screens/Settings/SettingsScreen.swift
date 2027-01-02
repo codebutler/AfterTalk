@@ -20,29 +20,6 @@ import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
 
-/// The pages of the Settings window.
-///
-/// Stable Settings pane identifiers whose raw values match `AppState.selectedSettingsTab`
-/// (preserved for MCP `gui_dispatch`, menus, toolbar shortcuts, and screenshot QA).
-enum SettingsPane: Int32 {
-    case appleTalk = 0
-    case finder = 1
-    case appleShare = 2
-    case printing = 3
-    case macIP = 4
-    case time = 5
-    case proxy = 6
-    case netBoot = 7
-    case dialIn = 8
-    case appearance = 9
-    case mcp = 10
-    case p2p = 11
-    case router = 12
-    case backups = 13
-    case remoteManagement = 14
-    case chat = 15
-}
-
 /// Companion monitor / activity window button placed consistently in the pane header.
 typealias SettingsMonitorAction = ServiceHeaderAction
 
@@ -84,27 +61,11 @@ struct SettingsScreen: Screen {
         .appleTalk,
     ]
 
-    private static let servicePanes: [SettingsPane] = [
-        .appleShare,
-        .backups,
-        .chat,
-        .dialIn,
-        .macIP,
-        .mcp,
-        .netBoot,
-        .p2p,
-        .printing,
-        .proxy,
-        .remoteManagement,
-        .router,
-        .time,
-    ]
-
     private func buildNavRows() -> [NavRow] {
         let sortedGeneral = Self.generalPanes.sorted {
             navTitle(for: $0).localizedCaseInsensitiveCompare(navTitle(for: $1)) == .orderedAscending
         }
-        let sortedServices = Self.servicePanes.sorted {
+        let sortedServices = appState.settingsServices.map(\.settingsPane).sorted {
             navTitle(for: $0).localizedCaseInsensitiveCompare(navTitle(for: $1)) == .orderedAscending
         }
         return [.sectionHeader("General")] + sortedGeneral.map(NavRow.pane)
@@ -112,7 +73,8 @@ struct SettingsScreen: Screen {
     }
 
     private var activePane: SettingsPane {
-        SettingsPane(rawValue: appState.selectedSettingsTab) ?? .appleTalk
+        let pane = appState.selectedSettingsPane
+        return Self.generalPanes.contains(pane) || appState.service(for: pane) != nil ? pane : .appleTalk
     }
 
     @UIBuilder var body: Void {
@@ -157,7 +119,7 @@ struct SettingsScreen: Screen {
             set: { newRow in
                 let idx = Int(newRow)
                 guard idx >= 0, idx < rows.count, case .pane(let pane) = rows[idx] else { return }
-                appState.selectSettingsPane(pane.rawValue)
+                appState.selectSettingsPane(pane)
             }
         )
 
@@ -213,7 +175,7 @@ struct SettingsScreen: Screen {
         let textY = (origin.y + (navRowHeight - textH) * 0.5).rounded()
         let textX = iconX + 22
         let textCol: ImU32 = UI.colorU32(UI.platinumRowTextColor(selected: isSelected))
-        let badgeCount = pendingBadgeCount(for: pane)
+        let badgeCount = appState.service(for: pane)?.pendingCount ?? 0
         let titleW = badgeCount > 0 ? UI.calcTextSize(title).x : 0
         DrawList(.window) { dl in
             title.withCString { cstr in
@@ -248,22 +210,10 @@ struct SettingsScreen: Screen {
 
     private func navTitle(for pane: SettingsPane) -> String {
         switch pane {
-        case .appleTalk: return "Network"
-        case .finder: return appState.mountLabels.settingsTabTitle
-        case .appearance: return "Application"
-        case .appleShare: return "AppleShare"
-        case .printing: return "Printing"
-        case .macIP: return "MacIP"
-        case .time: return "Time"
-        case .chat: return "Chat"
-        case .proxy: return "Proxy"
-        case .netBoot: return "NetBoot"
-        case .dialIn: return "Dial-In"
-        case .p2p: return "Peers"
-        case .router: return "Router"
-        case .mcp: return "MCP"
-        case .backups: return "Backups"
-        case .remoteManagement: return "Remote"
+        case .appleTalk: "Network"
+        case .finder: appState.mountLabels.settingsTabTitle
+        case .appearance: "Application"
+        default: appState.service(for: pane)?.settingsTitle ?? ""
         }
     }
 
@@ -273,109 +223,13 @@ struct SettingsScreen: Screen {
         case .appleTalk: return icons.appleTalk16
         case .finder: return appState.mountUIPlatform == .macOS ? icons.finder16 : icons.volume16
         case .appearance: return icons.controls16
-        case .appleShare: return icons.appleShare16
-        case .printing: return icons.laserWriter16
-        case .macIP: return icons.macip16
-        case .time: return icons.time16
-        case .chat: return icons.chat16
-        case .proxy: return icons.proxy16
-        case .netBoot: return icons.volume16
-        case .dialIn: return icons.modem16
-        case .p2p: return icons.peers16
-        case .router: return icons.router16
-        case .mcp: return icons.mcp16
-        case .backups: return icons.volume16
-        case .remoteManagement: return icons.remoteManagement16
-        }
-    }
-
-    private func pendingBadgeCount(for pane: SettingsPane) -> Int {
-        switch pane {
-        case .p2p:
-            return p2p.snapshot.pendingRequestCount
-        case .mcp:
-            return appState.mcpService.pendingApprovals.count
-        case .backups:
-            return appState.backupService.overdueCount
-        default:
-            return 0
+        default: return icons[keyPath: appState.service(for: pane)?.settingsIcon ?? \.controls16]
         }
     }
 
     private func serviceDot(for pane: SettingsPane) -> StatusDot.State? {
-        switch pane {
-        case .appleTalk:
-            return hasNetworkPaneError() ? .error : nil
-        case .finder, .appearance:
-            return nil
-        case .appleShare:
-            if sharing.isRunning { return .active }
-            if sharing.isStarting { return .caution }
-            if !sharing.errorMessage.isEmpty { return .error }
-            return .inactive
-        case .printing:
-            if printing.isAnyRunning { return .active }
-            if printing.isAnyStarting { return .caution }
-            if printing.hasAnyError { return .error }
-            return .inactive
-        case .macIP:
-            if macip.isRunning { return .active }
-            if macip.isStarting { return .caution }
-            if !macip.errorMessage.isEmpty { return .error }
-            return .inactive
-        case .time:
-            if timeServer.isRunning { return .active }
-            if timeServer.isStarting { return .caution }
-            if !timeServer.errorMessage.isEmpty { return .error }
-            return .inactive
-        case .chat:
-            if chat.isRunning { return .active }
-            if chat.isStarting { return .caution }
-            if !chat.errorMessage.isEmpty { return .error }
-            return .inactive
-        case .proxy:
-            if proxy.isAnyRunning { return .active }
-            if proxy.isAnyStarting { return .caution }
-            if proxy.hasAnyError { return .error }
-            return .inactive
-        case .netBoot:
-            if netBoot.isRunning { return .active }
-            if netBoot.isStarting { return .caution }
-            if !netBoot.errorMessage.isEmpty { return .error }
-            return .inactive
-        case .dialIn:
-            let arap = appState.arapService
-            if arap.isRunning { return .active }
-            if arap.isStarting { return .caution }
-            if !arap.errorMessage.isEmpty { return .error }
-            return .inactive
-        case .p2p:
-            if p2p.snapshot.isRunning { return .active }
-            if p2p.isStarting { return .caution }
-            if !p2p.statusError.isEmpty { return .error }
-            return .inactive
-        case .router:
-            if router.isRunning { return .active }
-            if router.isStarting { return .caution }
-            if !router.errorMessage.isEmpty { return .error }
-            return .inactive
-        case .mcp:
-            let mcp = appState.mcpService
-            if mcp.isListening { return .active }
-            if !mcp.errorMessage.isEmpty { return .error }
-            return .inactive
-        case .backups:
-            let bk = appState.backupService
-            if !bk.errorMessage.isEmpty { return .error }
-            if bk.hasAnyRunning { return .caution }
-            if bk.overdueCount > 0 { return .error }
-            if bk.isSchedulerRunning { return .active }
-            return .inactive
-        case .remoteManagement:
-            let rm = appState.remoteManagementService
-            if !rm.errorMessage.isEmpty { return .error }
-            return rm.isRunning ? .active : .inactive
-        }
+        if pane == .appleTalk { return hasNetworkPaneError() ? .error : nil }
+        return appState.service(for: pane)?.settingsStatus
     }
 
     /// Returns true when any active/enabled interface or configuration on the Network pane
@@ -426,34 +280,12 @@ struct SettingsScreen: Screen {
                     } else {
                         renderFinderBody(width: paneWidth)
                     }
-                case .appleShare:
-                    renderAppleShareBody(width: paneWidth)
-                case .printing:
-                    renderPrintingBody(width: paneWidth)
-                case .macIP:
-                    renderMacIPBody(width: paneWidth)
-                case .time:
-                    renderTimeBody(width: paneWidth)
-                case .chat:
-                    renderChatBody(width: paneWidth)
-                case .proxy:
-                    renderProxyBody(width: paneWidth)
-                case .netBoot:
-                    renderNetBootBody(width: paneWidth)
-                case .dialIn:
-                    renderARAPBody(width: paneWidth)
-                case .p2p:
-                    renderP2PBody(width: paneWidth)
-                case .router:
-                    renderRouterBody(width: paneWidth)
                 case .appearance:
                     renderAppearanceBody(width: paneWidth)
-                case .mcp:
-                    renderMCPBody(width: paneWidth)
-                case .backups:
-                    renderBackupsBody(width: paneWidth)
-                case .remoteManagement:
-                    renderRemoteManagementBody(width: paneWidth)
+                default:
+                    if let service = appState.service(for: pane) {
+                        service.settingsBody(in: self, width: paneWidth)
+                    }
                 }
             }
         }
@@ -472,34 +304,12 @@ struct SettingsScreen: Screen {
             } else {
                 renderFinderHeader(width: width)
             }
-        case .appleShare:
-            renderAppleShareHeader(width: width)
-        case .printing:
-            renderPrintingHeader(width: width)
-        case .macIP:
-            renderMacIPHeader(width: width)
-        case .time:
-            renderTimeHeader(width: width)
-        case .chat:
-            renderChatHeader(width: width)
-        case .proxy:
-            renderProxyHeader(width: width)
-        case .netBoot:
-            renderNetBootHeader(width: width)
-        case .dialIn:
-            renderARAPHeader(width: width)
-        case .p2p:
-            renderP2PHeader(width: width)
-        case .router:
-            renderRouterHeader(width: width)
         case .appearance:
             renderAppearanceHeader(width: width)
-        case .mcp:
-            renderMCPHeader(width: width)
-        case .backups:
-            renderBackupsHeader(width: width)
-        case .remoteManagement:
-            renderRemoteManagementHeader(width: width)
+        default:
+            if let service = appState.service(for: pane) {
+                service.settingsHeader(in: self, width: width)
+            }
         }
     }
 

@@ -51,7 +51,7 @@ public struct P2PAutoLANBridgeConfig: Equatable, Sendable {
     public var interfaces: [String]
 
     /// Fallback AppleTalk zone name used ONLY if a `.softSeed` port hears no existing LAN router
-    /// within the probe timeout. When empty, inherits `P2PNodeConfig.zoneName` (or `"AfterTalk"`).
+    /// within the probe timeout. When empty, inherits `P2PNodeConfig.zoneName`.
     public var fallbackZoneName: String
 
     /// Starting network number for `.softSeed` fallback ranges when the LAN has no existing router.
@@ -212,7 +212,7 @@ public enum P2PAutoLANBridgeBuilder {
     ///   - interfaces: Raw local AppleTalk interface names/specs (`en0`, `vmenet0`, `ltoudp`,
     ///     `ltoudp@239.192.76.84:1954`, `tashtalk@/dev/cu.usbserial-...`, `udp://...`).
     ///   - fallbackZone: Zone name seeded ONLY if no existing router answers during `.softSeed`
-    ///     probing (falls back to `RouterPortConfig.defaultZoneName`, `"AfterTalk"`).
+    ///     probing. A blank one stands for the zone named after this computer.
     ///   - fallbackNetworkBase: Starting AppleTalk network number for EtherTalk fallback ranges
     ///     (clamped to `1...60000`, avoiding the startup range `0xFF00...0xFFFE`).
     public static func buildSoftSeedPorts(
@@ -224,7 +224,7 @@ public enum P2PAutoLANBridgeBuilder {
         guard !normalized.isEmpty else { return [] }
 
         let cleanedZone = fallbackZone.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedZone = cleanedZone.isEmpty ? RouterPortConfig.defaultZoneName : cleanedZone
+        let resolvedZone = cleanedZone.isEmpty ? ComputerName.zone(of: ComputerName.system) : cleanedZone
 
         // Clamp fallback base inside legal seeded AppleTalk space (1...39000) so fallback ranges
         // never collide with the P2P remapper alias pool (40000...64999) or startup range (65280+).

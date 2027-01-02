@@ -49,6 +49,8 @@ struct MCPActivityEntry: Equatable, Identifiable, Sendable {
 /// shared `SettingsScreen`, `ToolbarScreen`, and `AppState` code needs zero `#if os(WASI)` guards.
 @MainActor
 final class MCPBridgeService {
+    let activityWindow = ActivityWindow(name: "mcp_activity", title: "MCP Activity")
+
     static let maxActivityEntries = 200
     static let settings = StoredSettings<MCPBridgeService>(
         key: "AfterTalkGUI.MCPPreferences.v1",
@@ -221,7 +223,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open MCP Activity") { [self] in
-                appState.openMCPActivityWindow()
+                appState.openActivityWindow(of: appState.mcpService)
             },
             serviceControl: control
         )

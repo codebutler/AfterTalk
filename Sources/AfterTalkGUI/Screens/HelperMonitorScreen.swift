@@ -70,7 +70,7 @@ struct HelperMonitorScreen: Screen {
                         }
                     default:
                         Button(buttonLabel, size: ImVec2(btnW, 0)) { [self] in
-                            appState.openFinderIntegrationWindow()
+                            appState.openSettingsWindow(.finder)
                         }
                     }
                 }

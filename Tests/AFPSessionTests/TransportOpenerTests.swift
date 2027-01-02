@@ -22,7 +22,7 @@ struct TransportOpenerTests {
         #expect(try AFPServerEndpoint.resolve(host: "10.0.0.5").transport == .tcp(host: "10.0.0.5", port: 548))
 
         let etherTalk = try AFPServerEndpoint.resolve(host: Self.macAddress, interface: "en7")
-        #expect(etherTalk.transport == .etherTalk(interface: "en7"))
+        #expect(etherTalk.transport == .appleTalk(EtherTalkLink(interface: "en7")))
         #expect(etherTalk.address == Self.mac)
         // Options left empty say nothing.
         #expect(try AFPServerEndpoint.resolve(
@@ -33,33 +33,33 @@ struct TransportOpenerTests {
     }
 
     @Test("Each AppleTalk option selects its network", arguments: [
-        (["ltoudp": "yes"], NetworkTransport.ltoUDP()),
-        (["group": "239.1.2.3"], .ltoUDP(group: "239.1.2.3")),
-        (["group": "239.1.2.3:2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
-        (["interface": "ltoudp"], .ltoUDP()),
-        (["interface": "ltoudp://239.1.2.3:2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
-        (["transport": "LToUDP"], .ltoUDP()),
+        (["ltoudp": "yes"], NetworkTransport.appleTalk(LToUDPLink())),
+        (["group": "239.1.2.3"], .appleTalk(LToUDPLink(group: "239.1.2.3"))),
+        (["group": "239.1.2.3:2000"], .appleTalk(LToUDPLink(group: "239.1.2.3", port: 2000))),
+        (["interface": "ltoudp"], .appleTalk(LToUDPLink())),
+        (["interface": "ltoudp://239.1.2.3:2000"], .appleTalk(LToUDPLink(group: "239.1.2.3", port: 2000))),
+        (["transport": "LToUDP"], .appleTalk(LToUDPLink())),
         // An Ethernet interface names no LToUDP group.
-        (["transport": "ltoudp", "interface": "en0"], .ltoUDP()),
-        (["aurp": "router.example"], .aurp(peerHost: "router.example")),
-        (["aurp": "router.example:400", "aurpPort": "401"], .aurp(peerHost: "router.example", peerPort: 400, localPort: 401)),
-        (["aurp": "aurp://router.example?localPort=402"], .aurp(peerHost: "router.example", localPort: 402)),
-        (["interface": "aurp://router.example:400"], .aurp(peerHost: "router.example", peerPort: 400)),
-        (["interface": "aurp://router.example", "aurpPort": "401"], .aurp(peerHost: "router.example", localPort: 401)),
-        (["interface": "aurp://router.example?localPort=402", "aurpPort": "387"], .aurp(peerHost: "router.example")),
-        (["groupPort": "2000", "interface": "en0"], .ltoUDP(port: 2000)),
-        (["group": "239.1.2.3", "groupPort": "2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
-        (["ltoudp": "yes", "interface": "239.1.2.3", "groupPort": "2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
-        (["interface": "ltoudp://239.1.2.3", "groupPort": "2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
-        (["ltoudp": "yes", "interface": "239.1.2.3:2000"], .ltoUDP(group: "239.1.2.3", port: 2000)),
-        (["serial": "/dev/ttyUSB0"], .tashTalk(device: "/dev/ttyUSB0")),
-        (["serial": "auto"], .tashTalk(device: TashTalkConstants.autoDeviceToken)),
+        (["transport": "ltoudp", "interface": "en0"], .appleTalk(LToUDPLink())),
+        (["aurp": "router.example"], .appleTalk(AURPLink(peerHost: "router.example"))),
+        (["aurp": "router.example:400", "aurpPort": "401"], .appleTalk(AURPLink(peerHost: "router.example", peerPort: 400, localPort: 401))),
+        (["aurp": "aurp://router.example?localPort=402"], .appleTalk(AURPLink(peerHost: "router.example", localPort: 402))),
+        (["interface": "aurp://router.example:400"], .appleTalk(AURPLink(peerHost: "router.example", peerPort: 400))),
+        (["interface": "aurp://router.example", "aurpPort": "401"], .appleTalk(AURPLink(peerHost: "router.example", localPort: 401))),
+        (["interface": "aurp://router.example?localPort=402", "aurpPort": "387"], .appleTalk(AURPLink(peerHost: "router.example"))),
+        (["groupPort": "2000", "interface": "en0"], .appleTalk(LToUDPLink(port: 2000))),
+        (["group": "239.1.2.3", "groupPort": "2000"], .appleTalk(LToUDPLink(group: "239.1.2.3", port: 2000))),
+        (["ltoudp": "yes", "interface": "239.1.2.3", "groupPort": "2000"], .appleTalk(LToUDPLink(group: "239.1.2.3", port: 2000))),
+        (["interface": "ltoudp://239.1.2.3", "groupPort": "2000"], .appleTalk(LToUDPLink(group: "239.1.2.3", port: 2000))),
+        (["ltoudp": "yes", "interface": "239.1.2.3:2000"], .appleTalk(LToUDPLink(group: "239.1.2.3", port: 2000))),
+        (["serial": "/dev/ttyUSB0"], .appleTalk(TashTalkLink(device: "/dev/ttyUSB0"))),
+        (["serial": "auto"], .appleTalk(TashTalkLink(device: TashTalkConstants.autoDeviceToken))),
         // Without a device, the adapter is looked for. The first serial port may be something else.
-        (["transport": "tashtalk"], .tashTalk(device: TashTalkConstants.autoDeviceToken)),
-        (["transport": "ethertalk", "interface": "en7"], .etherTalk(interface: "en7")),
-        (["interface": "udp://127.0.0.1:15620"], .etherTalk(interface: "udp://127.0.0.1:15620")),
+        (["transport": "tashtalk"], .appleTalk(TashTalkLink(device: TashTalkConstants.autoDeviceToken))),
+        (["transport": "ethertalk", "interface": "en7"], .appleTalk(EtherTalkLink(interface: "en7"))),
+        (["interface": "udp://127.0.0.1:15620"], .appleTalk(EtherTalkLink(interface: "udp://127.0.0.1:15620"))),
         // Options left empty, as from an unset shell variable.
-        (["interface": " en7 ", "serial": "", "group": " ", "aurp": ""], .etherTalk(interface: "en7")),
+        (["interface": " en7 ", "serial": "", "group": " ", "aurp": ""], .appleTalk(EtherTalkLink(interface: "en7"))),
     ] as [([String: String], NetworkTransport)])
     func optionsDecide(options: [String: String], expected: NetworkTransport) throws {
         let network = try AppleTalkDatagramOpener.resolveTransport(
@@ -91,11 +91,11 @@ struct TransportOpenerTests {
     }
 
     @Test("A network survives being saved as its name and interface", arguments: [
-        NetworkTransport.etherTalk(interface: "en7"),
-        .ltoUDP(group: "239.1.2.3", port: 2000),
-        .aurp(peerHost: "router.example", peerPort: 400, localPort: 401),
-        .tashTalk(device: "/dev/ttyUSB0"),
-        .tashTalk(device: TashTalkConstants.autoDeviceToken),
+        NetworkTransport.appleTalk(EtherTalkLink(interface: "en7")),
+        .appleTalk(LToUDPLink(group: "239.1.2.3", port: 2000)),
+        .appleTalk(AURPLink(peerHost: "router.example", peerPort: 400, localPort: 401)),
+        .appleTalk(TashTalkLink(device: "/dev/ttyUSB0")),
+        .appleTalk(TashTalkLink(device: TashTalkConstants.autoDeviceToken)),
     ])
     func savedSettings(network: NetworkTransport) throws {
         #expect(try AppleTalkDatagramOpener.resolveTransport(
@@ -129,7 +129,7 @@ struct TransportOpenerTests {
         #expect(throws: (any Error).self) { try AFPServerEndpoint.resolve(host: "attic.local", ltoudp: true) }
         #expect(throws: ServiceFactoryError.self) {
             _ = try makeServiceFactory(mode: .standalone)
-                .createTransport(transport: .ltoUDP(), serverAddress: nil, localNode: nil)
+                .createTransport(transport: .appleTalk(LToUDPLink()), serverAddress: nil, localNode: nil)
         }
     }
 

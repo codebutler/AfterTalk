@@ -96,19 +96,10 @@ struct AfterTalkScene: Scene {
         }
     }
 
-    /// The live monitoring windows of file sharing, printing and AppleTalk, and the tools.
+    /// The tools, such as the LaserWriter Utility.
     private func renderToolWindows() {
         if state.showMountedVolumes {
             MountedVolumesScreen(appState: state).render()
-        }
-        if state.showAppleShareActivity {
-            AppleShareActivityScreen(appState: state).render()
-        }
-        if state.showBackupActivity {
-            BackupActivityScreen(appState: state).render()
-        }
-        if state.showPrinters {
-            PrintingActivityScreen(appState: state).render()
         }
         if state.showLaserWriterUtility {
             LaserWriterUtilityScreen(appState: state).render()
@@ -124,9 +115,6 @@ struct AfterTalkScene: Scene {
                 state.packetMonitor.stop()
             }
         }
-        if state.showRouterActivity {
-            RouterActivityScreen(appState: state).render()
-        }
         if state.showProgramLinking {
             ProgramLinkingScreen(appState: state).render()
             if !state.showProgramLinking {
@@ -139,9 +127,6 @@ struct AfterTalkScene: Scene {
                 state.scriptEditorService.stop()
             }
         }
-        if state.showP2PActivity {
-            P2PActivityScreen(appState: state).render()
-        }
         #if os(macOS)
         if state.showHelperMonitor {
             HelperMonitorScreen(appState: state).render()
@@ -153,14 +138,8 @@ struct AfterTalkScene: Scene {
     }
 
     private func renderServiceActivityWindows() {
-        if state.showRetroProxyLog {
-            ProxyActivityScreen(appState: state).render()
-        }
-        if state.showTimeActivity {
-            TimeActivityScreen(appState: state).render()
-        }
-        if state.showChatActivity {
-            ChatActivityScreen(appState: state).render()
+        for service in state.activityServices where service.activityWindow.isOpen {
+            service.activityScreen(in: state).render()
         }
         for window in state.chatRoomService.windows where window.isOpen {
             ChatRoomScreen(window: window, appState: state).render()
@@ -172,15 +151,6 @@ struct AfterTalkScene: Scene {
             ChatTransferScreen(transfer: transfer, appState: state).render()
         }
         state.chatRoomService.removeClosedWindows()
-        if state.showNetBootActivity {
-            NetBootActivityScreen(appState: state).render()
-        }
-        if state.showARAPActivity {
-            ARAPActivityScreen(appState: state).render()
-        }
-        if state.showMCPActivity {
-            MCPActivityScreen(appState: state).render()
-        }
         if state.showMCPAgentInstructions {
             MCPAgentInstructionsScreen(appState: state).render()
         }

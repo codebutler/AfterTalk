@@ -895,21 +895,13 @@ public final class DaemonProtocolTunnelHandler: Sendable {
     ) async throws -> any AppleTalkDatagramIO {
         let spec = DaemonTransportSpec(type: txType, interface: iface)
         let resolvedTransport = try spec.resolveNetworkTransport().transport
-        let isUDPEthernet: Bool
-        if case .etherTalk(let resolvedInterface) = resolvedTransport,
-           UDPEthernetSpec.isUDPEthernetInterface(resolvedInterface) {
-            isUDPEthernet = true
-        } else {
-            isUDPEthernet = false
-        }
+        let isUDPEthernet = (resolvedTransport.link as? EtherTalkLink)?.isOverUDP == true
         let effectiveMode: RuntimeMode
         if isUDPEthernet {
             // Rootless udp:// and udp-eth:// Ethernet interfaces are multi-socket UDP
             // devices that do not require BPF or the single-socket macOS XPC helper.
             effectiveMode = .standalone
-        } else if supervisor.options.useXPC,
-                  case .etherTalk(let resolvedInterface) = resolvedTransport,
-                  !PeerAppleTalkNode.isPeerInterface(resolvedInterface) {
+        } else if supervisor.options.useXPC, resolvedTransport.link?.canUseHelper == true {
             throw DaemonError.operationFailed(
                 "Raw EtherTalk DDP tunnels require multi-socket and local-address control, which the single-socket macOS XPC helper does not support. Run the daemon in --mode standalone or tunnel over LToUDP, TashTalk, or AURP."
             )

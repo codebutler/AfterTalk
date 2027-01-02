@@ -619,7 +619,7 @@ struct ATPCompletionTests {
         defer { [alpha.node, cNode].forEach { $0.close() } }
         let socket = try await cNode.openSocket()
         let transport = AppleTalkTransport(serverSLS: alpha.address, socket: socket)
-        let session = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "node")), transport: transport)
+        let session = AFPSession(config: AFPSessionConfig(transport: .appleTalk(EtherTalkLink(interface: "node"))), transport: transport)
         try await session.connect()
         let openDeadline = ContinuousClock.now + .seconds(5)
         while await alpha.core.sessions().count < 1, ContinuousClock.now < openDeadline {

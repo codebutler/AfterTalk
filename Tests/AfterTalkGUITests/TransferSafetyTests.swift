@@ -104,7 +104,7 @@ struct TransferSafetyTests {
         let app = AppState()
         app.fileSharingService.volumes = []
         app.showSettings = true
-        app.selectedSettingsTab = SettingsPane.appleShare.rawValue
+        app.selectedSettingsPane = .appleShare
         let browser = BrowserSession(
             client: AFPClient(transport: DemoNoOpAFPTransport()), volumeID: 1,
             volumeName: "Macintosh HD", serverName: "Quadra", ownsVolume: false, isReadOnly: true
@@ -248,7 +248,7 @@ struct TransferSafetyTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let sharing = FileSharingService(persistsSettings: false)
-        let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
+        let networks = try AppleTalkNetworks.only(.appleTalk(LToUDPLink(port: try FreePort.udp())))
         sharing.volumes = [SharedVolumeConfig(name: "Files", path: folder.path)]
         sharing.enableTCP = true
         sharing.tcpHost = "127.0.0.1"

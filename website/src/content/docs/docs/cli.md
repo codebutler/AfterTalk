@@ -400,7 +400,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | --- | --- | --- |
 | `aft p2p id` | Print your peer code (`aft1…`), its link, and fingerprint | `--seed-hex <64-hex>` (the identity of `p2p run --seed-hex`) |
 | `aft p2p invite` | Generate a single-use auto-approve invite link | `--apple-share` / `--no-apple-share`, `--printing`, `--bridge`, `--name <name>`, `--expires-hours <168>` |
-| `aft p2p trust <ref>` | Send a signed trust request to a peer code or invite link | `--note <text>`, `--name <name>`, `--zone <AfterTalk>` |
+| `aft p2p trust <ref>` | Send a signed trust request to a peer code or invite link | `--note <text>`, `--name <name>`, `--zone <zone>` (default: `--name`) |
 | `aft p2p approve <peer>` | Approve a pending incoming request | `--printing`, `--bridge` |
 | `aft p2p ignore <peer>` / `cancel <peer>` | Dismiss an incoming or cancel an outgoing request | `<peer>` (ID prefix or fingerprint) |
 | `aft p2p permissions <peer>` | Update per-peer sharing flags | `--apple-share` / `--no-apple-share`, `--printing` / `--no-printing`, `--bridge` / `--no-bridge` |
@@ -409,7 +409,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p directory` | Browse peers advertising on the public directory, including which ones run an incompatible version of AfterTalk | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt) |
-| `aft p2p run` | Run the headless Peer Sharing daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve-peer <aft1...>` (repeatable), `--auto-approve` (loopback `--relay` only, never with `--bridge-lan`), `--trust <aft1...>` (repeatable), `--join-lobby`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
+| `aft p2p run` | Run the headless Peer Sharing daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <zone>` (default: `--name`), `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve-peer <aft1...>` (repeatable), `--auto-approve` (loopback `--relay` only, never with `--bridge-lan`), `--trust <aft1...>` (repeatable), `--join-lobby`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
 
 ---
 

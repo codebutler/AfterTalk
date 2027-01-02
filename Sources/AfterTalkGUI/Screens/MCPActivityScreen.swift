@@ -39,16 +39,16 @@ struct MCPActivityScreen: Screen {
 
     @UIBuilder var body: Void {
         let presentation = mcp.activityPresentation
-        Window("MCP Activity\(AfterTalkWindowID.mcpActivity)",
+        Window(mcp.activityWindow.titleAndID,
                style: .utility,
-               open: appState.$showMCPActivity,
+               open: mcp.activityWindow.$isOpen,
                size: presentation.size,
                sizeCondition: .firstUseEver,
                position: presentation.position,
                positionCondition: .firstUseEver,
                minSize: presentation.minSize,
                maxSize: ImVec2(1400, 1000)) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .mcpActivity }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(mcp.activityWindow) }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
             ContentRegion { [self] avail in
@@ -63,7 +63,7 @@ struct MCPActivityScreen: Screen {
                     subtitle: presentation.subtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open MCP Settings") { [self] in
-                        appState.openMCPSettingsWindow()
+                        appState.openSettingsWindow(.mcp)
                     },
                     serviceControl: headerControl
                 )

@@ -10,6 +10,12 @@ import Foundation
 import Shared
 import Utilities
 
+/// Names to choose from, as in "'tcp', 'ethertalk', or 'aurp'".
+func alternatives(_ names: [String]) -> String {
+    let quoted = names.map { "'\($0)'" }
+    return quoted.dropLast().joined(separator: ", ") + ", or " + (quoted.last ?? "")
+}
+
 extension GlobalOptions {
     /// The one network that the options name, or all networks of this computer if they name none.
     func networks(
@@ -17,10 +23,10 @@ extension GlobalOptions {
         aurp: String? = nil, aurpLocalPort: UInt16? = nil, serialDevice: String? = nil
     ) throws -> AppleTalkNetworks {
         let given = [interface, transport, ltoudpGroup, aurp, serialDevice, receiveInterface]
-        guard ltoudp || given.contains(where: { AppleTalkDatagramOpener.given($0) != nil }) else { return .all(mode: mode) }
-        if let name = AppleTalkDatagramOpener.given(transport),
-           !["ethertalk", "appletalk", "ltoudp", "tashtalk", "aurp"].contains(name.lowercased()) {
-            throw ValidationError("Unknown AppleTalk transport '\(name)'. Use 'ethertalk', 'ltoudp', 'tashtalk', or 'aurp'.")
+        guard ltoudp || given.contains(where: { AppleTalkLinkSettings.given($0) != nil }) else { return .all(mode: mode) }
+        if let name = AppleTalkLinkSettings.given(transport),
+           AppleTalkLinks.kind(typeName: name) == nil {
+            throw ValidationError("Unknown AppleTalk transport '\(name)'. Use \(alternatives(AppleTalkLinks.typeNames)).")
         }
         do {
             return try .only(

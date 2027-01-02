@@ -17,7 +17,7 @@ struct SetupWizardDefaultsTests {
 
         // Router defaults off (only enabled if user has real vintage Mac hardware)
         #expect(!draft.enableRouter)
-        #expect(draft.routerZoneName == "AfterTalk")
+        #expect(draft.routerZoneName.isEmpty)
         #expect(draft.routerSeedModeIndex == 0)
         #expect(draft.routerBridgeLToUDP)
         #expect(!draft.routerBridgeTashTalk)
@@ -51,7 +51,6 @@ struct SetupWizardDefaultsTests {
         // P2P defaults on and Discoverable (index 1)
         #expect(draft.enableP2P)
         #expect(draft.computerName == "Quadra 800")
-        #expect(draft.p2pZoneName == "AfterTalk")
         #expect(draft.p2pVisibilityIndex == 1)
 
         // Chat defaults on, with the Lobby

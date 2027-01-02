@@ -22,14 +22,14 @@ struct ChatActivityScreen: Screen {
     }()
 
     @UIBuilder var body: Void {
-        Window("Chat Activity\(AfterTalkWindowID.chatActivity)",
+        Window(chat.activityWindow.titleAndID,
                style: .utility,
-               open: appState.$showChatActivity,
+               open: chat.activityWindow.$isOpen,
                size: ImVec2(640, 320),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(500, 240),
                maxSize: ImVec2(1400, 1000)) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .chatActivity }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(chat.activityWindow) }
 
             ContentRegion { [self] avail in
                 ServiceHeaderBar(
@@ -42,7 +42,7 @@ struct ChatActivityScreen: Screen {
                         : "Open the room here or in Settings > Chat.",
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Chat Settings") { [self] in
-                        appState.openChatSettingsWindow()
+                        appState.openSettingsWindow(.chat)
                     },
                     serviceControl: chat.isRunning ? .running { [self] in chat.stop() }
                         : chat.isStarting ? .starting { [self] in chat.stop() }

@@ -3,6 +3,7 @@
 
 import Testing
 import Foundation
+import AppleTalkCore
 @testable import AFPSession
 import Shared
 
@@ -33,16 +34,12 @@ struct AFPSessionConfigTests {
     @Test("AFPSessionConfig EtherTalk initialization")
     func testEtherTalkConfig() {
         let config = AFPSessionConfig(
-            transport: .etherTalk(interface: "en0"),
+            transport: .appleTalk(EtherTalkLink(interface: "en0")),
             username: nil,
             password: nil
         )
 
-        if case .etherTalk(let interface) = config.transport {
-            #expect(interface == "en0")
-        } else {
-            Issue.record("Expected EtherTalk transport")
-        }
+        #expect(config.transport.appleTalkInterface == "en0")
 
         #expect(config.username == nil)
         #expect(config.password == nil)

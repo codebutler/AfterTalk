@@ -193,9 +193,9 @@ extension ScreenshotCapture {
             await waitFrames(250)
 
             // 1. Settings -> Printing -> Virtual Printers tab
-            appState.showPrinters = false
+            appState.printSharingService.activityWindow.isOpen = false
             printing.selectedSettingsTab = 0
-            appState.selectedSettingsTab = 3
+            appState.selectedSettingsPane = .printing
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
@@ -209,13 +209,13 @@ extension ScreenshotCapture {
 
             // 3. Printing Activity window showing Virtual Printers + AirPrint Bridge + jobs
             appState.showSettings = false
-            appState.showPrinters = true
-            SetWindowFocus.now(AfterTalkWindowID.printers)
+            appState.printSharingService.activityWindow.isOpen = true
+            SetWindowFocus.now(appState.printSharingService.activityWindow.id)
             await waitFrames(300)
             await snap("printing-activity.png", in: themeDir, focusedOnly: true)
         }
 
-        appState.showPrinters = false
+        appState.printSharingService.activityWindow.isOpen = false
         appState.showSettings = false
         await waitFrames(150)
         Application.quit()
@@ -341,14 +341,14 @@ extension ScreenshotCapture {
         appState.showMainWindow = false
 
         // 2. Dedicated Printers window populated with sample print jobs
-        appState.showPrinters = true
-        SetWindowFocus.now(AfterTalkWindowID.printers)
+        appState.printSharingService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.printSharingService.activityWindow.id)
         await waitFrames(350)
         await snap("02-printers-window.png", in: outputDir, focusedOnly: true)
-        appState.showPrinters = false
+        appState.printSharingService.activityWindow.isOpen = false
 
         // 3. Cleaned-up Settings -> Printing (with Show Printers... button)
-        appState.selectedSettingsTab = 3
+        appState.selectedSettingsPane = .printing
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
@@ -356,7 +356,7 @@ extension ScreenshotCapture {
 
         // 4. Cleaned-up Settings -> MacIP (with Show MacIP Leases... button)
         appState.macIPGatewayService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
-        appState.selectedSettingsTab = 4
+        appState.selectedSettingsPane = .macIP
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
         await snap("04-settings-macip.png", in: outputDir, focusedOnly: true)
@@ -428,7 +428,7 @@ extension ScreenshotCapture {
         printing.activePrinterSummary = ""
         printing.receivedJobs = []
         printing.selectedJobIndex = -1
-        appState.selectedSettingsTab = 3
+        appState.selectedSettingsPane = .printing
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
@@ -539,7 +539,7 @@ extension ScreenshotCapture {
         printing.boundLPRAddress = ""
         printing.receivedJobs = []
         printing.selectedJobIndex = -1
-        appState.selectedSettingsTab = 3
+        appState.selectedSettingsPane = .printing
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
@@ -599,7 +599,7 @@ extension ScreenshotCapture {
 
         // 1. Active Retro/Readability HTTP Proxy + TLS Bridge
         appState.retroProxyService.seedDemo(mode: .retro)
-        appState.selectedSettingsTab = 6
+        appState.selectedSettingsPane = .proxy
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
@@ -614,11 +614,11 @@ extension ScreenshotCapture {
         appState.showSettings = false
         appState.retroProxyService.seedDemo(mode: .retro)
         appState.retroProxyService.logFilterIndex = 0
-        appState.showRetroProxyLog = true
-        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+        appState.retroProxyService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.retroProxyService.activityWindow.id)
         await waitFrames(400)
         await snap("proxy-connection-log.png", in: outputDir, focusedOnly: true)
-        appState.showRetroProxyLog = false
+        appState.retroProxyService.activityWindow.isOpen = false
 
         // 3b. Dedicated Retro TLS Bridge view (HTTP proxy off, TLS bridge active with 5 rules)
         let savedEnableHTTP = appState.retroProxyService.enableHTTPProxy
@@ -641,7 +641,7 @@ extension ScreenshotCapture {
         appState.retroProxyService.tlsActiveSessions = 3
         appState.retroProxyService.tlsTotalSessions = 14
         appState.retroProxyService.tlsTotalBytes = 528_384
-        appState.selectedSettingsTab = 6
+        appState.selectedSettingsPane = .proxy
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(400)
@@ -689,11 +689,11 @@ extension ScreenshotCapture {
             ),
         ]
         appState.retroProxyService.logFilterIndex = 2
-        appState.showRetroProxyLog = true
-        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+        appState.retroProxyService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.retroProxyService.activityWindow.id)
         await waitFrames(400)
         await snap("proxy-tls-activity.png", in: outputDir, focusedOnly: true)
-        appState.showRetroProxyLog = false
+        appState.retroProxyService.activityWindow.isOpen = false
         appState.retroProxyService.logFilterIndex = 0
         appState.retroProxyService.enableHTTPProxy = savedEnableHTTP
 
@@ -723,7 +723,7 @@ extension ScreenshotCapture {
         appState.retroProxyService.httpPort = "\(RetroProxyDefaults.httpPort)"
 
         appState.macIPGatewayService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
-        appState.selectedSettingsTab = 4
+        appState.selectedSettingsPane = .macIP
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
@@ -761,7 +761,7 @@ extension ScreenshotCapture {
         let savedSNTP = appState.timeServerService.enableSNTP
 
         appState.timeServerService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
-        appState.selectedSettingsTab = 5
+        appState.selectedSettingsPane = .time
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
@@ -770,11 +770,11 @@ extension ScreenshotCapture {
         // Dedicated Time Activity monitor window
         appState.showSettings = false
         appState.timeServerService.activityFilterIndex = 0
-        appState.showTimeActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.timeActivity)
+        appState.timeServerService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.timeServerService.activityWindow.id)
         await waitFrames(350)
         await snap("time-activity.png", in: outputDir, focusedOnly: true)
-        appState.showTimeActivity = false
+        appState.timeServerService.activityWindow.isOpen = false
 
         appState.timeServerService.clearDemo()
         appState.timeServerService.sntpPortText = "123"
@@ -805,8 +805,8 @@ extension ScreenshotCapture {
 
         // 1. Router Activity — Ports tab
         appState.routerService.selectedTabIndex = 0
-        appState.showRouterActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
+        appState.routerService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.routerService.activityWindow.id)
         await waitFrames(450)
         await snap("router-ports.png", in: outputDir, focusedOnly: true)
 
@@ -827,11 +827,11 @@ extension ScreenshotCapture {
         appState.routerService.selectedTabIndex = 4
         await waitFrames(300)
         await snap("router-firewall.png", in: outputDir, focusedOnly: true)
-        appState.showRouterActivity = false
+        appState.routerService.activityWindow.isOpen = false
 
         // 4. Settings — Router pane showing port configuration (with UDP Ethernet QEMU port selected)
         appState.routerService.selectedPortIndex = 1
-        appState.selectedSettingsTab = 12
+        appState.selectedSettingsPane = .router
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
@@ -879,7 +879,7 @@ extension ScreenshotCapture {
                 InterfaceBrowseStatus(interface: TashTalkConstants.interfaceString(device: demoDevices[0].path), state: .browsing),
             ]
         )
-        appState.selectedSettingsTab = 0
+        appState.selectedSettingsPane = .appleTalk
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
@@ -924,7 +924,7 @@ extension ScreenshotCapture {
             )
         )
         appState.routerService.selectedPortIndex = Int32(appState.routerService.ports.count - 1)
-        appState.selectedSettingsTab = 12
+        appState.selectedSettingsPane = .router
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
@@ -958,7 +958,7 @@ extension ScreenshotCapture {
 
         // 1. macOS Settings -> Finder tab (confirm no regression on macOS)
         appState.mountUIPlatformOverride = .macOS
-        appState.selectedSettingsTab = 1
+        appState.selectedSettingsPane = .finder
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
@@ -997,7 +997,7 @@ extension ScreenshotCapture {
             ),
         ]
         appState.fskitService.selectedMountID = "/home/eric/AfterTalk/Macintosh HD"
-        appState.selectedSettingsTab = 1
+        appState.selectedSettingsPane = .finder
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
         await snap("02-settings-linux-fuse-ready.png", in: outputDir, focusedOnly: true)
@@ -1018,7 +1018,7 @@ extension ScreenshotCapture {
         // 4. Linux Settings -> Network (Advanced tab, no macOS Helper / Network Access controls)
         let savedNetworkTab = appState.selectedNetworkSettingsTab
         appState.selectedNetworkSettingsTab = 2
-        appState.selectedSettingsTab = 0
+        appState.selectedSettingsPane = .appleTalk
         await waitFrames(300)
         await snap("04-settings-linux-appletalk.png", in: outputDir, focusedOnly: true)
         appState.selectedNetworkSettingsTab = savedNetworkTab
@@ -1089,7 +1089,7 @@ extension ScreenshotCapture {
         appState.appearance.usesSystemAccent = false
         appState.appearance.omarchyThemeAccent = nil
         appState.appearance.applyScheme()
-        appState.selectedSettingsTab = 9
+        appState.selectedSettingsPane = .appearance
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)

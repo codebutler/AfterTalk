@@ -487,7 +487,7 @@ extension StandaloneMCPBackend {
         let hasAppleTalkSetting = [
             transport?.interface, transport?.ltoudpGroup, transport?.aurpPeer, transport?.serialDevice,
         ]
-            .contains { AppleTalkDatagramOpener.given($0) != nil }
+            .contains { AppleTalkLinkSettings.given($0) != nil }
         return hasAppleTalkSetting || NetworkInterfaces.isAppleTalkTarget(target) ? nil : "tcp"
     }
 

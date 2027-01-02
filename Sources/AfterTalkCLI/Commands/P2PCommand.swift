@@ -177,8 +177,8 @@ struct P2PCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Name of this computer, for its peers (default: the name of the system)")
         var name: String = ComputerName.system
 
-        @Option(name: .long, help: "Your AppleTalk zone name")
-        var zone: String = "AfterTalk"
+        @Option(name: .long, help: "Your AppleTalk zone name (default: --name)")
+        var zone: String = ""
 
         func run() async throws {
             globalOptions.configureLogging()

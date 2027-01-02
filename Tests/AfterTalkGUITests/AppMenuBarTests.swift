@@ -109,9 +109,9 @@ struct AppMenuBarTests {
 
     @Test("The Window menu lists the open windows and checks the focused one")
     func windowMenu() throws {
-        app.openTimeActivityWindow()
+        app.openActivityWindow(of: app.timeServerService)
         app.showLaserWriterUtility = true
-        app._focusedWindow = .timeActivity
+        app._focusedWindow = .activity(app.timeServerService.activityWindow)
         #expect(try item("Window > Time Activity").isChecked())
         #expect(try !item("Window > LaserWriter Utility").isChecked())
         for id: UInt32 in [1, 2] {
@@ -125,7 +125,7 @@ struct AppMenuBarTests {
         }
         let sameTitle = items(in: AppMenuBar.menus(for: app)).filter { $0.path == "Window > Read Me Info" }
         #expect(sameTitle.count == 2 && sameTitle[0].item.id != sameTitle[1].item.id)
-        app._focusedWindow = .timeActivity
+        app._focusedWindow = .activity(app.timeServerService.activityWindow)
         app.closeCurrentWindow()
         #expect(!app.openWindows.contains { $0.title == "Time Activity" })
     }

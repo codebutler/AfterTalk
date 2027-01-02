@@ -36,7 +36,7 @@ extension SettingsScreen {
             subtitle: backups.headerSubtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Backup Activity") { [self] in
-                appState.openBackupActivityWindow()
+                appState.openActivityWindow(of: appState.backupService)
             },
             serviceControl: control
         )

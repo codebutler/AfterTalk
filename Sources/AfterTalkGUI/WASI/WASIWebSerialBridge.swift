@@ -929,7 +929,7 @@ func aftertalk_serial_set_tashtalk_status(
 @_cdecl("aftertalk_open_arap_settings")
 func aftertalk_open_arap_settings() {
     MainActor.assumeIsolated {
-        WASIWebSerialBridge.appState?.openARAPSettingsWindow()
+        WASIWebSerialBridge.appState?.openSettingsWindow(.dialIn)
     }
     _ = ReactorExecutor.shared.poll(budget: 1_000)
 }

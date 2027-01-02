@@ -8,6 +8,10 @@ extension ToolbarServiceButton {
     static let macIP = Self(id: "macIP", toolbarLabel: "MacIP", menuTitle: "MacIP Gateway")
 }
 
+extension SettingsPane {
+    static let macIP = Self(rawValue: 4)
+}
+
 extension MacIPGatewayService: ToolbarService {
     var button: ToolbarServiceButton { .macIP }
     var icon: ServiceIcon { ServiceIcon(small: \.macip16, large: \.macip32, largeOff: \.macip32Disabled) }
@@ -27,7 +31,22 @@ extension MacIPGatewayService: ToolbarService {
         }
         Separator()
         MenuItem("MacIP Settings...") {
-            app.openMacIPSettingsWindow()
+            app.openSettingsWindow(.macIP)
         }
+    }
+
+    var settingsPane: SettingsPane { .macIP }
+    var settingsTitle: String { "MacIP" }
+
+    func prepareSettings(in app: AppState) {
+        if app.links.interfaces.isEmpty { app.refreshInterfaces() }
+    }
+
+    @UIBuilder func settingsHeader(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderMacIPHeader(width: width)
+    }
+
+    @UIBuilder func settingsBody(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderMacIPBody(width: width)
     }
 }

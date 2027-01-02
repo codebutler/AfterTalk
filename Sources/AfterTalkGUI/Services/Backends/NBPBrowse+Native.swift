@@ -95,8 +95,7 @@ extension NBPBrowseService {
         accessMode: NetworkAccessMode,
         helperWorking: Bool
     ) -> RuntimeMode? {
-        // LToUDP / TashTalk / AURP never require AfterTalk Helper
-        guard case .etherTalk = transport else { return .standalone }
+        guard transport.link?.canUseHelper == true else { return .standalone }
         switch accessMode {
         case .direct:
             return .standalone

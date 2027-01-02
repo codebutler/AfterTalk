@@ -8,7 +8,11 @@ extension ToolbarServiceButton {
     static let mcp = Self(id: "mcp", toolbarLabel: "MCP", menuTitle: "MCP Server")
 }
 
-extension MCPBridgeService: ToolbarService {
+extension SettingsPane {
+    static let mcp = Self(rawValue: 10)
+}
+
+extension MCPBridgeService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .mcp }
     var icon: ServiceIcon { ServiceIcon(small: \.mcp16, large: \.mcp32, largeOff: \.mcp32Disabled) }
     /// Assistants connect again by themselves, so quitting doesn't ask.
@@ -25,16 +29,37 @@ extension MCPBridgeService: ToolbarService {
 
     @UIBuilder func menuItems(in app: AppState) -> Void {
         MenuItem("MCP Activity...") {
-            app.openMCPActivityWindow()
+            app.openActivityWindow(of: self)
         }
         if pendingCount > 0 {
             MenuItem("Pending Approvals (\(pendingCount))...") {
-                app.openMCPSettingsWindow()
+                app.openSettingsWindow(.mcp)
             }
         }
         Separator()
         MenuItem("MCP Settings...") {
-            app.openMCPSettingsWindow()
+            app.openSettingsWindow(.mcp)
         }
+    }
+
+    func prepareActivityWindow(in app: AppState) {
+        Task { await refreshApprovalSnapshot() }
+    }
+
+    func activityScreen(in app: AppState) -> any Screen { MCPActivityScreen(appState: app) }
+
+    var settingsPane: SettingsPane { .mcp }
+    var settingsTitle: String { "MCP" }
+
+    func prepareSettings(in app: AppState) {
+        Task { await refreshApprovalSnapshot() }
+    }
+
+    @UIBuilder func settingsHeader(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderMCPHeader(width: width)
+    }
+
+    @UIBuilder func settingsBody(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderMCPBody(width: width)
     }
 }

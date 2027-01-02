@@ -85,12 +85,7 @@ extension TalkCommand {
                 let tx = try parent.resolveTransport()
                 let runtimeMode = parent.root.globalOptions.mode
                 let iface = tx.appleTalkInterface ?? ""
-                let fabricLabel = switch tx {
-                case .tcp, .etherTalk: "EtherTalk"
-                case .ltoUDP: "LocalTalk (LToUDP)"
-                case .tashTalk: "LocalTalk (TashTalk)"
-                case .aurp: "Router / AURP"
-                }
+                let fabricLabel = tx.link.map { type(of: $0).cableName } ?? EtherTalkLink.cableName
 
                 var net: UInt16?
                 var nd: UInt8?
