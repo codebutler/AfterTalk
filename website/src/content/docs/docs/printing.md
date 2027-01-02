@@ -13,10 +13,10 @@ On the computer running AfterTalk:
 2. In the **Settings** tab, set **Destination** to **Save as PDF**, and click **Choose…** to pick an **Output Folder**.
 3. Click **Start**.
 
-You can turn printers on and off while AfterTalk is running them. To change anything in the **Settings** tab, click **Stop** first.
+You can turn a printer on or off at any time, also while another one is printing. To change anything in the **Settings** tab, click **Stop** first.
 
-![The list of virtual printers in AfterTalk’s Printing settings, with the name that each has in the Chooser](/AfterTalk/gui/light/printing.png)
-![The list of virtual printers in AfterTalk’s Printing settings, with the name that each has in the Chooser](/AfterTalk/gui/dark/printing.png)
+![The list of virtual printers in AfterTalk’s Printing settings, each with a checkbox](/AfterTalk/gui/light/printing.png)
+![The list of virtual printers in AfterTalk’s Printing settings, each with a checkbox](/AfterTalk/gui/dark/printing.png)
 
 *Virtual printers in AfterTalk*
 
@@ -75,13 +75,13 @@ So can a Canon BJC-4550, from a Mac with Canon’s driver. In the Chooser, click
 
 AfterTalk can make AppleTalk printers available to iPhones, iPads, Macs, Linux and Windows computers on your network, with no drivers to install. It works with LaserWriter, ImageWriter, DeskWriter, EPSON Stylus and Color StyleWriter 4100, 4500 and 6500 printers.
 
-1. Open **Settings → Printing → AirPrint Bridge**.
-2. Click **Refresh** to find your printers. To add one yourself, type its name and AppleTalk address below the list and click **Add**.
-3. Check **Share** next to each printer you want to offer, and **Color** if it prints in color.
+1. Open **Settings → Printing → AirPrint**.
+2. Click **Find Printers** to look for your printers. To add one yourself, click **Add…** and type its name and AppleTalk address.
+3. Turn on each printer you want to offer. To say whether it prints in color, select it and click **Edit…**.
 4. Click **Start**.
 
-![The AirPrint Bridge settings sharing a LaserWriter, a Color ImageWriter II and a DeskWriter](/AfterTalk/gui/light/printing-airprint.png)
-![The AirPrint Bridge settings sharing a LaserWriter, a Color ImageWriter II and a DeskWriter](/AfterTalk/gui/dark/printing-airprint.png)
+![The AirPrint tab of AfterTalk’s Printing settings, sharing a LaserWriter, a Color ImageWriter II and a DeskWriter](/AfterTalk/gui/light/printing-airprint.png)
+![The AirPrint tab of AfterTalk’s Printing settings, sharing a LaserWriter, a Color ImageWriter II and a DeskWriter](/AfterTalk/gui/dark/printing-airprint.png)
 
 *Sharing vintage printers over AirPrint*
 

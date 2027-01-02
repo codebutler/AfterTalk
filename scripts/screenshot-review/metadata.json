@@ -1936,7 +1936,7 @@
     "settings-printing-airprint": {
       "slug": "settings-printing-airprint",
       "category": "Settings",
-      "title": "Settings — Printing (AirPrint Bridge)",
+      "title": "Settings — Printing (AirPrint)",
       "sources": [
         "Sources/AfterTalkGUI/Screens/Settings/SettingsPrintingTab.swift"
       ]
