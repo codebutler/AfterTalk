@@ -14,14 +14,18 @@ import Testing
 
 /// Passes everything on to a server, and holds its answer to one command until the test lets it go.
 private actor HoldingTransport: AFPTransport {
-    private let server: DirectTransport
+    private let volume: any AFPServerVolume
+    private var server: DirectTransport
     private var heldCommand: AFPCommand?
     private var arrived: CheckedContinuation<Void, Never>?
     private var held: CheckedContinuation<Void, Never>?
     private(set) var isSessionOpen = false
     private(set) var openedSessions = 0
 
-    init(volume: any AFPServerVolume) { server = DirectTransport(volume: volume) }
+    init(volume: any AFPServerVolume) {
+        self.volume = volume
+        server = DirectTransport(volume: volume)
+    }
 
     func connect() async throws {}
     func disconnect() async {
@@ -30,6 +34,7 @@ private actor HoldingTransport: AFPTransport {
     }
     func getServerStatus() async throws -> Data { try await server.getServerStatus() }
     func openSession() async throws {
+        server = DirectTransport(volume: volume)
         isSessionOpen = true
         openedSessions += 1
     }
