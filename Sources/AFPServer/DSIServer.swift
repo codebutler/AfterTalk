@@ -69,7 +69,9 @@ public actor DSIServer: AFPServerTransport {
     /// The actual bound TCP port (useful when `requestedPort == 0`).
     public private(set) var boundPort: UInt16 = 0
 
-    private var serverInfo: @Sendable () -> Data = { Data() }
+    private var serverInfo: (@Sendable () -> Data)?
+    /// Clients that asked before ``setServerInfo(_:)``.
+    private var serverInfoWaiters: [CheckedContinuation<Void, Never>] = []
     private var serverChannel: (any Channel)?
     private var isRunning = false
     private var isStarting = false
@@ -113,10 +115,21 @@ public actor DSIServer: AFPServerTransport {
     /// Sets what builds the reply to `DSIGetStatus`, each time a client asks.
     public func setServerInfo(_ build: @escaping @Sendable () -> Data) {
         serverInfo = build
+        resumeServerInfoWaiters()
     }
 
+    /// The reply to `DSIGetStatus`. The port is open a moment before the server knows its reply, which contains the
+    /// port, so an early client waits. An empty reply would look like a broken server.
     public func handleGetStatus() async throws -> Data {
-        serverInfo()
+        if serverInfo == nil, isRunning || isStarting {
+            await withCheckedContinuation { serverInfoWaiters.append($0) }
+        }
+        return serverInfo?() ?? Data()
+    }
+
+    private func resumeServerInfoWaiters() {
+        for waiter in serverInfoWaiters { waiter.resume() }
+        serverInfoWaiters.removeAll()
     }
 
     public var sessionIDs: [UInt8] {
@@ -193,6 +206,7 @@ public actor DSIServer: AFPServerTransport {
     public func stopListening() async {
         lifecycleGeneration &+= 1
         isStarting = false
+        resumeServerInfoWaiters()
         guard isRunning || serverChannel != nil else { return }
         isRunning = false
         acceptingSessions = false
