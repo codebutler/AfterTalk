@@ -744,7 +744,7 @@ public actor AirPrintIPPServer {
                 return ("type=toner;maxcapacity=100;level=100;colorantname=black;", "Black Toner")
             case .imageWriterII, .imageWriterLQ:
                 return ("type=ribbon;maxcapacity=100;level=100;colorantname=black;", "Printer Ribbon")
-            case .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter6500:
+            case .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter4500, .colorStyleWriter6500:
                 return ("type=inkCartridge;maxcapacity=100;level=100;colorantname=black;", "Black Ink")
             }
         }()
@@ -789,7 +789,7 @@ public actor AirPrintIPPServer {
         switch printer.printerType {
         case .laserWriter: return 8
         case .laserWriter300: return 4
-        case .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter6500: return 4
+        case .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter4500, .colorStyleWriter6500: return 4
         case .imageWriterII, .imageWriterLQ: return 2
         }
     }

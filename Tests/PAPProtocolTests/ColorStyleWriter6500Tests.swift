@@ -22,7 +22,7 @@ struct ColorStyleWriter6500Tests {
         #expect(!ClassicPrinterType.hostable.contains(.colorStyleWriter6500))
     }
 
-    @Test("A PostScript file is refused, not printed as its source code", arguments: [ClassicPrinterType.colorStyleWriter6500, .deskWriter])
+    @Test("A PostScript file is refused, not printed as its source code", arguments: [ClassicPrinterType.colorStyleWriter4500, .colorStyleWriter6500, .deskWriter])
     func postScript(_ printer: ClassicPrinterType) throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
         try Data("%!PS-Adobe-3.0\nshowpage\n".utf8).write(to: file)
