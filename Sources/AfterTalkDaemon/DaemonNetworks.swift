@@ -11,6 +11,7 @@ import Utilities
 /// so that several can use one serial port or tunnel.
 final class DaemonNetworks: Sendable {
     private let mode: RuntimeMode
+    /// What is open: all networks of this computer, and single ones by name.
     private struct Opened {
         var all: AppleTalkNetworks?
         var chosen: [String: AppleTalkNetworks] = [:]

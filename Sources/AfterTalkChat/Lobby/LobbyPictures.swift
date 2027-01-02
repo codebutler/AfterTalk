@@ -54,6 +54,7 @@ public enum LobbyPictureMessage: Sendable, Equatable, Codable {
 
 /// The pictures of the Lobby that one node has, and those that it is getting for its user or for a peer.
 struct LobbyPictures<Link: Hashable & Sendable>: Sendable {
+    /// How much is kept and asked for, so that nobody can keep others busy.
     struct Limits: Sendable {
         /// Only so many of the newest pictures of one author can be had at all.
         var perAuthor = 10
@@ -72,6 +73,7 @@ struct LobbyPictures<Link: Hashable & Sendable>: Sendable {
 
     typealias Message = (link: Link, message: LobbyPictureMessage)
 
+    /// A picture that is being looked for or is on its way here.
     private struct Search {
         let started: ContinuousClock.Instant
         var isForUser = false

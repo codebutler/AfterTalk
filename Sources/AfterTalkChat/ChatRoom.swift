@@ -14,6 +14,7 @@ import Utilities
 
 /// One line of a room's history.
 public struct ChatLine: Sendable, Equatable, Identifiable {
+    /// What a line in the room tells about.
     public enum Event: Sendable, Equatable {
         case message
         /// What someone does, written as `/me waves`. The text is only `waves`.
@@ -130,6 +131,7 @@ public struct ChatGuest: Sendable, Hashable {
 
 /// What someone wrote elsewhere, or earlier, for the history of a shared room.
 public struct ChatRelayedLine: Sendable, Equatable {
+    /// Who wrote a line.
     public enum Author: Sendable, Equatable {
         case guest(ChatGuest)
         /// Someone who is or was in this room itself.

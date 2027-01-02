@@ -75,6 +75,7 @@ public actor DaemonSupervisor {
 
     // MARK: - Packets
 
+    /// What the Packet Monitor has captured, and its filters.
     public struct PacketBufferSnapshot: Sendable {
         public var isCapturing: Bool
         public var interface: String
@@ -104,6 +105,7 @@ public actor DaemonSupervisor {
 
     // MARK: - Managed Services Registry
 
+    /// A service that runs, and what it needs to stop or start again.
     private struct RunningService {
         let service: any ManagedService
         /// How to stop it.
@@ -120,6 +122,7 @@ public actor DaemonSupervisor {
         /// What it was first started with, to tell whether that is what the file says. A restart keeps it.
         var request: Request
 
+        /// The kind and settings of a service, as the client or the file gave them.
         struct Request: Equatable {
             let kind: String
             let config: [String: DaemonValue]

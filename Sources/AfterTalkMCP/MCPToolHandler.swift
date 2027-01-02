@@ -17,10 +17,16 @@ protocol MCPToolHandler: Sendable {
     /// Whether a call with these arguments changes anything. Read-only clients can't make such calls.
     func isMutating(_ args: [String: Value]) -> Bool
 
+    /// Whether a call with these arguments does its work without connecting to another computer, although the tool
+    /// can also do things that do. Clients that may not connect anywhere can still make such calls.
+    func staysOnThisComputer(_ args: [String: Value]) -> Bool
+
     func call(_ args: [String: Value], context: Server.HandlerContext) async throws -> CallTool.Result
 }
 
 extension MCPToolHandler {
     var unrecorded: Set<String> { [] }
+
+    func staysOnThisComputer(_ args: [String: Value]) -> Bool { false }
 }
 #endif

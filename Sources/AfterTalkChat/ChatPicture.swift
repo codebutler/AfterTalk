@@ -25,6 +25,7 @@ public struct ChatPicture: Sendable, Equatable {
     /// How many dots a PNG file can have: 4,096 by 4,096, or as many in another shape.
     private static let maxPixels = 1 << 24
 
+    /// Width and height in dots.
     public struct Size: Sendable, Hashable {
         public let width: Int
         public let height: Int
@@ -238,6 +239,7 @@ struct ChatAlbum: Sendable {
     /// The oldest ones go first when there are more. A picture takes up to a megabyte.
     static let most = 50, maxBytes = 32 << 20
 
+    /// A picture, and what was drawn from it for Macs.
     struct Entry: Sendable {
         let picture: ChatPicture
         /// Drawn when the first Mac asks.
