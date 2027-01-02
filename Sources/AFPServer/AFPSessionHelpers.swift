@@ -16,7 +16,12 @@ import Utilities
 /// Claimed once, from any task.
 final class OnceGate: Sendable {
     private let claimed = Locked(false)
-    func claim() -> Bool { claimed.withLock { defer { $0 = true }; return !$0 } }
+    func claim() -> Bool {
+        claimed.withLock { claimed in
+            defer { claimed = true }
+            return !claimed
+        }
+    }
 }
 
 /// Reads a request block; every read past the end is ParamErr.
