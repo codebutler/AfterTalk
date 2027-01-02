@@ -1307,9 +1307,9 @@ extension AFPBackupTests {
             contentSubdirectory: "", snapshotPath: "", previousSnapshotID: nil, startedAt: Date(), completedAt: Date(),
             durationSeconds: 0, status: .completed, filesCopied: 0, filesSkipped: 0, directoriesCreated: 0,
             bytesTransferred: 0, totalLogicalBytes: 0, errors: [], entries: [])
-        #expect(config.lastSuccess(in: [snapshot]) != nil)
+        #expect(config.lastSuccess(in: [snapshot], now: Date()) != nil)
         config.sourceChangedAt = Date()
-        #expect(config.lastSuccess(in: [snapshot]) == nil)
+        #expect(config.lastSuccess(in: [snapshot], now: Date()) == nil)
     }
 
     @Test("A backup folder that disappeared is not made again on the system disk", .timeLimit(.minutes(1)), arguments: [false, true], [false, true])
