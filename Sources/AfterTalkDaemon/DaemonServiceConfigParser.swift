@@ -772,14 +772,15 @@ public enum DaemonServiceConfigParser {
 
     /// Reads a chat room: `room`, `zone`, `socket` and `transport`.
     public static func parseChat(
-        _ cfg: [String: DaemonValue]
+        _ cfg: [String: DaemonValue], computerName: String
     ) throws -> (config: ChatServerConfiguration, transportSpec: DaemonTransportSpec?) {
         do {
-            let config = try ChatServerConfiguration(
-                roomName: cfg["room"]?.stringValue ?? ChatServerConfiguration.defaultRoomName(),
+            var config = try ChatServerConfiguration(
+                roomName: cfg["room"]?.stringValue ?? ChatServerConfiguration.defaultRoomName(forComputer: computerName),
                 zone: cfg["zone"]?.stringValue ?? "*",
                 socket: try optionalInteger(cfg["socket"], "socket", in: 1...254)
             )
+            config.computerName = computerName
             return (config, try DaemonTransportSpec.decodeChecked(from: cfg["transport"]))
         } catch let error as ChatServerError {
             throw DaemonError.invalidArgument(error.localizedDescription)

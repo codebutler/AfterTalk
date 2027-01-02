@@ -240,7 +240,10 @@ public enum DaemonConfigStore {
         }
     }
 
-    /// Creates a starter `daemon.json` and initializes its companion `0600` encrypted
+    /// The services of a new `daemon.json`. All others need settings first, or connect to the internet.
+    static let starterServices = [DaemonServiceConfig(id: DaemonServiceKind.chat.rawValue, kind: .chat)]
+
+    /// Creates a starter `daemon.json`, with a chat room, and initializes its companion `0600` encrypted
     /// credential vault.
     @discardableResult
     public static func initializeDefault(
@@ -255,7 +258,8 @@ public enum DaemonConfigStore {
         }
         let config = DaemonConfig(
             hostName: hostName ?? DaemonConfig.defaultHostName(),
-            defaultInterface: defaultInterface
+            defaultInterface: defaultInterface,
+            services: starterServices
         )
         try save(config, to: url)
         let store = try credentialStore(for: config, configURL: url)

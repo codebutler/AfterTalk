@@ -75,8 +75,9 @@ struct DaemonCommand: AsyncParsableCommand {
             print("  Host Name:   \(cfg.hostName)")
             print("  Host ID:     \(cfg.hostID)")
             print("  Vault:       \(store.vaultURL.path) (mode 0600)")
+            print("  Services:    \(cfg.services.map(\.kind.displayName).joined(separator: ", "))")
             print("\nNext steps:")
-            print("  1. Add services with: aft daemon config add-service <kind> --config-json '{...}'")
+            print("  1. Add more services:  aft daemon config add-service <kind> --config-json '{...}'")
             print("  2. Start the daemon:  aft daemon run --config '\(configURL.path)'")
         }
     }

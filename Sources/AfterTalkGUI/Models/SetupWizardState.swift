@@ -30,17 +30,18 @@ enum SetupWizardStep: Int, CaseIterable {
     case printing = 4
     case retroProxy = 5
     case p2p = 6
-    case mcp = 7
-    case extras = 8
-    case summary = 9
-    case remoteHost = 10
+    case chat = 7
+    case mcp = 8
+    case extras = 9
+    case summary = 10
+    case remoteHost = 11
 
     /// Steps belonging to the normal local setup flow.
     ///
     /// A browser has no Helper, Finder Driver or command-line tool to install, so the web app has no
     /// System Integration step.
     static let localSteps: [SetupWizardStep] = [
-        .welcome, .systemNetwork, .router, .fileSharing, .printing, .retroProxy, .p2p, .mcp, .extras, .summary
+        .welcome, .systemNetwork, .router, .fileSharing, .printing, .retroProxy, .p2p, .chat, .mcp, .extras, .summary
     ].filter { $0 != .systemNetwork || !PlatformBridge.isBrowserHosted }
 
     var title: String {
@@ -52,6 +53,7 @@ enum SetupWizardStep: Int, CaseIterable {
         case .printing: return "Virtual Printers"
         case .retroProxy: return "Retro Proxy"
         case .p2p: return "Peer Sharing"
+        case .chat: return "Chat"
         case .mcp: return "AI Assistants (MCP)"
         case .extras: return "Additional Services"
         case .summary: return "Ready to Go"
@@ -62,7 +64,7 @@ enum SetupWizardStep: Int, CaseIterable {
     var helpText: String {
         switch self {
         case .welcome:
-            return "Choose whether to run services on this computer, or connect to AfterTalk on a Raspberry Pi, Linux server, or another Mac. You can switch hosts anytime from AfterTalk > Switch Host."
+            return "Choose whether to run services on this computer, or connect to AfterTalk on a Raspberry Pi, Linux server, or another Mac. You can switch hosts anytime from AfterTalk > Switch Host. Your file server, printers and chat room use the Computer Name. You can change it later in Settings > Network."
         case .systemNetwork:
             return "On macOS, the AfterTalk Helper lets AfterTalk talk directly to Macs on your Ethernet network, and the Finder Driver lets shared vintage Mac disks appear on your Desktop. On Linux, shared disks mount into ~/AfterTalk."
         case .router:
@@ -74,7 +76,9 @@ enum SetupWizardStep: Int, CaseIterable {
         case .retroProxy:
             return "Browsers on vintage Macs can't load modern secure (HTTPS) websites on their own. The Retro Proxy fetches modern websites for them on this computer and sends clean pages back to your vintage Mac."
         case .p2p:
-            return "Peer Sharing lets you securely share files and printers with trusted peers over the internet without configuring your home router. Discoverable lists you in the Directory, and anyone new must send you a trust request before connecting."
+            return "Send a friend an invite link, by mail or any chat program. They paste it in AfterTalk, in Settings > Peers > Add Peer..., and you are connected. Or paste the link or code that a friend sent you. The connection is encrypted, and you don't need to change your home router. Discoverable lists you in the Directory, and anyone new must send you a trust request before connecting."
+        case .chat:
+            return "Vintage Macs join the chat room with AfterTalk Chat (System 6 to Mac OS 9) or GlobalTalk Chat (System 7 and later). The Lobby is one room for you, your peers and their peers. You are in it only while its window is open. To chat, select Chat in the Chooser."
         case .mcp:
             return "The MCP server lets AI assistants like Claude, Codex, Cursor, and VS Code inspect your vintage Macs, transfer files, and help control AfterTalk. Click Agent Instructions... for step-by-step setup. Every new assistant requires your one-time approval in Settings > MCP."
         case .extras:
@@ -97,6 +101,7 @@ enum SetupWizardStep: Int, CaseIterable {
         case .printing: return icons.laserWriter32
         case .retroProxy: return icons.proxy32
         case .p2p: return icons.peers32
+        case .chat: return icons.chat32
         case .mcp: return icons.mcp32
         case .extras: return icons.suitcase32
         case .summary: return icons.chooser32
@@ -134,6 +139,10 @@ final class SetupWizardState {
     var mcpCommandPathOverride: String?
     @State var showHelpPopover: Bool = false
     @State var proxyCopyFeedback: String = ""
+    /// The peer code or invite link that a friend sent. The request goes out at the end.
+    @State var friendCode: String = ""
+    @State var inviteCopied: Bool = false
+    private var inviteCopiedTask: Task<Void, Never>?
     @State var statusError: String = ""
     @State var sharedFolderOriginNote: String = ""
     /// Setup was finished before, so the draft holds today's settings and finishing keeps every setting
@@ -150,6 +159,7 @@ final class SetupWizardState {
         mcpCommandPathOverride = nil
         showHelpPopover = false
         proxyCopyFeedback = ""
+        friendCode = ""
         statusError = ""
 
         if appState.links.interfaces.isEmpty {
@@ -249,14 +259,16 @@ final class SetupWizardState {
         draft.enableP2P = appState.p2pService.isEnabled
         draft.p2pVisibilityIndex = appState.p2pService.visibilityIndex
 
+        let chat = appState.chatRoomService
+        draft.enableChatRoom = chat.isRunning || chat.isStarting || chat.autoStart
+        draft.enableLobby = appState.p2pService.lobbyEnabled
+
         let mcp = appState.mcpService
         draft.enableMCP = mcp.isEnabled
         draft.mcpReadOnly = mcp.readOnly
 
         let time = appState.timeServerService
         draft.enableTimeServer = time.isRunning || time.isStarting || time.autoStart
-        let chat = appState.chatRoomService
-        draft.enableChatRoom = chat.isRunning || chat.isStarting || chat.autoStart
         let macIP = appState.macIPGatewayService
         draft.enableMacIPGateway = macIP.isRunning || macIP.isStarting || macIP.autoStart
         let arap = appState.arapService
@@ -270,6 +282,7 @@ final class SetupWizardState {
         currentStep = .welcome
         showHelpPopover = false
         proxyCopyFeedback = ""
+        friendCode = ""
         statusError = ""
         let home = platform == .macOS ? "/Users/eric" : "/home/eric"
         let res = SetupWizardDefaults.resolveDefaultSharedFolder(
@@ -349,6 +362,23 @@ final class SetupWizardState {
         proxyCopyFeedback = "Copied \(formattedProxyEndpoint) to clipboard."
     }
 
+    /// Puts an invite link for one friend on the clipboard. It works as soon as Peer Sharing runs.
+    func copyInviteLink(appState: AppState) {
+        inviteCopiedTask?.cancel()
+        inviteCopiedTask = Task { [self] in
+            guard await appState.p2pService.copyNewInviteLink(name: computerName) else { return }
+            inviteCopied = true
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { inviteCopied = false }
+        }
+    }
+
+    /// Why the code of a friend can't be used. `nil` if it can, or if there is none.
+    func friendCodeProblem(appState: AppState) -> String? {
+        guard draft.enableP2P, !friendCode.allSatisfy(\.isWhitespace) else { return nil }
+        return appState.p2pService.problem(withPeerCode: friendCode)
+    }
+
     /// Apply all choices to AppState + background services, persist settings, and start enabled services.
     func applyAndFinish(appState: AppState) {
         statusError = ""
@@ -359,6 +389,7 @@ final class SetupWizardState {
         applyPrinters(appState: appState)
         applyRetroProxy(appState: appState)
         applyPeerSharing(appState: appState)
+        applyChatRoom(appState: appState)
         applyMCPServer(appState: appState)
         applyOtherServices(appState: appState)
 
@@ -586,12 +617,25 @@ final class SetupWizardState {
         let cleanZone = draft.p2pZoneName.trimmingCharacters(in: .whitespacesAndNewlines)
         p2p.zoneName = cleanZone.isEmpty ? "AfterTalk" : cleanZone
         p2p.visibilityIndex = draft.p2pVisibilityIndex
+        p2p.lobbyEnabled = draft.enableLobby
         p2p.isEnabled = draft.enableP2P
         p2p.persistPreferences()
         if draft.enableP2P {
             p2p.start()
+            if !friendCode.allSatisfy(\.isWhitespace) {
+                p2p.addPeerCodeDraft = friendCode
+                p2p.sendTrustRequestFromDraft()
+            }
         } else {
             p2p.stop(persistStop: true)
+        }
+    }
+
+    private func applyChatRoom(appState: AppState) {
+        if draft.enableChatRoom {
+            appState.startChatRoom()
+        } else {
+            appState.chatRoomService.stop()
         }
     }
 
@@ -618,13 +662,6 @@ final class SetupWizardState {
             timeSrv.start(on: appState.serviceNetworks)
         } else if timeSrv.isRunning || timeSrv.isStarting {
             timeSrv.stop(persistStop: true)
-        }
-
-        let chat = appState.chatRoomService
-        if draft.enableChatRoom {
-            appState.startChatRoom()
-        } else {
-            chat.stop()
         }
 
         let macip = appState.macIPGatewayService

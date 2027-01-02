@@ -70,11 +70,16 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
     // AfterTalk P2P
     public var enableP2P: Bool
-    /// The name of this computer, for all services. It is asked for here, because strangers can see it too.
+    /// The name of this computer, for all services. Strangers can see it too.
     public var computerName: String
     public var p2pZoneName: String
     /// Raw index matching `PeerVisibility.allCases` (0 = Unlisted, 1 = Discoverable, 2 = Public).
     public var p2pVisibilityIndex: Int32
+
+    // Chat
+    public var enableChatRoom: Bool
+    /// Whether this computer takes part in the Lobby, the chat room of linked peers. It needs Peer Sharing.
+    public var enableLobby: Bool
 
     // MCP Server (AI Agents)
     public var enableMCP: Bool
@@ -82,7 +87,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
     // Additional Services (Extras — unchecked by default)
     public var enableTimeServer: Bool
-    public var enableChatRoom: Bool
     public var enableMacIPGateway: Bool
     public var enableARAPServer: Bool
     public var enableNetBootServer: Bool
@@ -122,10 +126,11 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         computerName: String = "AfterTalk",
         p2pZoneName: String = "AfterTalk",
         p2pVisibilityIndex: Int32 = 1,
+        enableChatRoom: Bool = true,
+        enableLobby: Bool = true,
         enableMCP: Bool = true,
         mcpReadOnly: Bool = false,
         enableTimeServer: Bool = false,
-        enableChatRoom: Bool = false,
         enableMacIPGateway: Bool = false,
         enableARAPServer: Bool = false,
         enableNetBootServer: Bool = false
@@ -164,10 +169,11 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         self.computerName = computerName
         self.p2pZoneName = p2pZoneName
         self.p2pVisibilityIndex = p2pVisibilityIndex
+        self.enableChatRoom = enableChatRoom
+        self.enableLobby = enableLobby
         self.enableMCP = enableMCP
         self.mcpReadOnly = mcpReadOnly
         self.enableTimeServer = enableTimeServer
-        self.enableChatRoom = enableChatRoom
         self.enableMacIPGateway = enableMacIPGateway
         self.enableARAPServer = enableARAPServer
         self.enableNetBootServer = enableNetBootServer
@@ -307,10 +313,11 @@ public enum SetupWizardDefaults {
             computerName: ComputerName.fitted(hostName ?? ""),
             p2pZoneName: "AfterTalk",
             p2pVisibilityIndex: 1, // Discoverable
+            enableChatRoom: true,
+            enableLobby: true,
             enableMCP: true,
             mcpReadOnly: false,
             enableTimeServer: false,
-            enableChatRoom: false,
             enableMacIPGateway: false,
             enableARAPServer: false,
             enableNetBootServer: false

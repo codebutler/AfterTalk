@@ -28,11 +28,13 @@ final class ChatRoomService {
     /// The running room. `nil` while it is closed.
     private(set) var server: ChatServer?
 
-    @State var roomName: String = ChatServerConfiguration.defaultRoomName()
+    /// What the user typed, empty for the Computer Name.
+    @State var roomName: String = ""
     var computerName: () -> String = { ComputerName.system }
     /// The name of the person at this computer, in every room.
     var nickname: String { ChatServerConfiguration.nickname(forComputer: computerName()) }
-    @State var autoStart: Bool = false
+    /// Whether the room opens with the program. It does until the user stops it.
+    @State var autoStart: Bool = true
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
@@ -143,10 +145,15 @@ final class ChatRoomService {
         )
     }
 
+    /// The name of the room while the user has not chosen one.
+    var defaultRoomName: String { ChatServerConfiguration.defaultRoomName(forComputer: computerName()) }
+    /// The name that the room opens with.
+    private var chosenRoomName: String { roomName.allSatisfy(\.isWhitespace) ? defaultRoomName : roomName }
+
     /// Why the room can't be opened with the current settings. `nil` if it can.
     var problem: String? {
         do {
-            _ = try ChatServerConfiguration(roomName: roomName)
+            _ = try ChatServerConfiguration(roomName: chosenRoomName)
             return nil
         } catch {
             return error.localizedDescription
@@ -174,7 +181,7 @@ final class ChatRoomService {
         errorMessage = ""
         var configuration: ChatServerConfiguration
         do {
-            configuration = try ChatServerConfiguration(roomName: roomName)
+            configuration = try ChatServerConfiguration(roomName: chosenRoomName)
             configuration.computerName = computerName()
         } catch {
             errorMessage = error.localizedDescription
@@ -251,7 +258,7 @@ final class ChatRoomService {
 
     /// Opens the window of this computer's room.
     func openOwnRoom() {
-        openOnly(\.isOwn) { ChatWindow(title: snapshot?.roomName ?? roomName, place: .own) }
+        openOnly(\.isOwn) { ChatWindow(title: snapshot?.roomName ?? chosenRoomName, place: .own) }
     }
 
     /// Opens the window of the Lobby, which enters it.
@@ -683,7 +690,7 @@ final class ChatRoomService {
         infos = []
         transfers = []
         showStopped()
-        roomName = ChatServerConfiguration.defaultRoomName()
+        roomName = ""
     }
 
     // MARK: - Texts

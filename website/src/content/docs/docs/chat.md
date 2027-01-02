@@ -5,18 +5,18 @@ description: Host a chat room for the vintage Macs on your network, and join in 
 
 AfterTalk can host a chat room for the vintage Macs on your network. They connect with AfterTalk Chat, our own program for System 6 through Mac OS 9, or with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases), a free program by Karl Baron for System 7 through Mac OS 9. You can join in from AfterTalk or from Terminal.
 
-## Open a room
+## Your room
 
-1. Open **Settings → Chat**.
-2. Enter a **Room Name**.
-3. Click **Start**. The room appears on every network AfterTalk uses, including any you connect later.
+AfterTalk opens a chat room for you from the start, unless you turn it off in Setup Assistant. It appears on every network AfterTalk uses, including any you connect later, and has the name of your computer.
+
+To give it another name, open **Settings → Chat**, click **Stop**, enter a **Room Name** and click **Start**.
 
 ![Chat settings in AfterTalk with the room name](/AfterTalk/gui/light/settings-chat.png)
 ![Chat settings in AfterTalk with the room name](/AfterTalk/gui/dark/settings-chat.png)
 
 *Chat settings in AfterTalk*
 
-To start chatting, click **Activity…**, then **Open Chat Window**. Others see you under your [Computer Name](/AfterTalk/docs/transports/#computer-name), here and in every other room. Closing the window takes you out of the room, but the room stays open for everyone else. It also reopens whenever you start AfterTalk, until you click **Stop**.
+To start chatting, click **Activity…**, then **Open Chat Window**. Others see you under your [Computer Name](/AfterTalk/docs/transports/#computer-name), here and in every other room. Closing the window takes you out of the room, but the room stays open for everyone else. If you don’t want a room, click **Stop** in **Settings → Chat**. It stays closed until you click **Start** again.
 
 ![A chat room in AfterTalk with messages from two vintage Macs and the list of people](/AfterTalk/gui/light/chat-room.png)
 ![A chat room in AfterTalk with messages from two vintage Macs and the list of people](/AfterTalk/gui/dark/chat-room.png)
@@ -118,10 +118,11 @@ aft chat rooms --interface en0
 aft chat join "Lounge" --interface en0
 ```
 
-To keep a room open in the background, add it to the [AfterTalk daemon](/AfterTalk/docs/remote-daemon/):
+The [AfterTalk daemon](/AfterTalk/docs/remote-daemon/) keeps a room open in the background. A new one has the name of its computer. To change the name, or to close the room for good, use one of these and restart the daemon:
 
 ```bash
 aft daemon config add-service chat --config-json '{"room":"Lounge"}'
+aft daemon config remove-service chat
 ```
 
 See [`aft chat`](/AfterTalk/docs/cli/#aft-chat--chat-rooms-for-classic-macs) in the [CLI reference](/AfterTalk/docs/cli/) for all options.
@@ -134,7 +135,7 @@ Anyone who can reach your AppleTalk network can join the room and read the conve
 
 The Lobby is a single chat room shared over the internet by [trusted peers](/AfterTalk/docs/peers/): you, your friends, their friends, and so on.
 
-1. Turn on Peer Sharing in **Settings → Peers**.
+1. The Lobby comes with [Peer Sharing](/AfterTalk/docs/peers/), which Setup Assistant turns on. If you turned it off, click **Start** in **Settings → Peers**.
 2. Select **Chat** in the Chooser and double-click **Lobby**.
 
 ![The Lobby in AfterTalk](/AfterTalk/gui/light/chat-lobby.png)
@@ -148,7 +149,7 @@ Expect to meet people you don’t know. Everyone in the Lobby can see your compu
 
 ### Pictures in the Lobby
 
-You send pictures the same way as in [your own room](#open-a-room). In the Lobby they are small, and in the colors of a vintage Mac.
+You send pictures the same way as in [your own room](#your-room). In the Lobby they are small, and in the colors of a vintage Mac.
 
 Pictures from your trusted peers show up right away. Because anyone can be in the Lobby, AfterTalk doesn’t show you pictures from other people until you ask for them: right-click the message and choose **Show Picture**. Until then, your computer doesn’t even download them.
 
