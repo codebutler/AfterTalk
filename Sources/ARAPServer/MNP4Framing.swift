@@ -644,111 +644,32 @@ public enum MNP4LPDU: Equatable, Sendable {
             guard headerLen >= 2 else {
                 throw MNP4CodecError.truncatedLPDU
             }
-            var params = MNP4LinkParameters(
-                framingMode: MNP4Constants.framingModeOctetOriented,
-                windowSize: MNP4Constants.defaultWindowSize,
-                maxInfoLength: UInt16(MNP4Constants.minimumMaxInfoLength),
-                optimizationFlags: 0,
-                protocolLevel: MNP4Constants.lrConstantParam2
-            )
-            var idx = 3
-            while idx < headerEnd {
-                guard idx + 2 <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                let pType = bytes[idx]
-                let pLen = Int(bytes[idx + 1])
-                idx += 2
-                guard idx + pLen <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                let value = Array(bytes[idx..<(idx + pLen)])
-                idx += pLen
-
-                switch pType {
-                case 0x01:
-                    // Constant Parameter 2 (protocol level)
-                    params.protocolLevel = value
-                case 0x02:
-                    // Data Phase Framing Mode (0x02 = octet-oriented)
-                    if let mode = value.first {
-                        params.framingMode = mode
-                    }
-                case 0x03:
-                    // Maximum outstanding LT frames k
-                    if let k = value.first, k >= 1 {
-                        params.windowSize = k
-                    }
-                case 0x04:
-                    // Maximum info field length N401 (little-endian 16-bit, FUN_100018cc @ 0x10001a94)
-                    if value.count >= 2 {
-                        let v = UInt16(value[0]) | (UInt16(value[1]) << 8)
-                        params.maxInfoLength = max(UInt16(MNP4Constants.minimumMaxInfoLength), v)
-                    } else if let v = value.first {
-                        params.maxInfoLength = max(UInt16(MNP4Constants.minimumMaxInfoLength), UInt16(v))
-                    }
-                case 0x08:
-                    // Data Phase Optimization bitmask (FUN_100018cc @ 0x10001b30 / 0x10001e78):
-                    // bit 0 upgrades N401=64 to 256; bit 1 enables fixed 3B LT / 4B LA headers.
-                    if let opt = value.first {
-                        params.optimizationFlags = opt
-                        if (opt & MNP4Constants.optimizationMaxInfo256) != 0 && params.maxInfoLength < 256 {
-                            params.maxInfoLength = 256
-                        }
-                    }
-                default:
-                    // Safely skip TLV 0x09 (MNP5), TLV 0x0E (V.42bis compression), and other optional TLVs
-                    // (OTLib_AR2.pef FUN_100018cc @ 0x10001d84).
-                    break
-                }
-            }
-            return .linkRequest(params)
+            return .linkRequest(linkParameters(from: try parameters(in: bytes[3..<max(3, headerEnd)])))
 
         case .linkDisconnect:
-            var reason: UInt8 = MNP4DisconnectReason.userInitiated.rawValue
-            var userCode: UInt8?
-            var idx = 2
-            while idx < headerEnd {
-                guard idx + 2 <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                let pType = bytes[idx]
-                let pLen = Int(bytes[idx + 1])
-                idx += 2
-                guard idx + pLen <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                if pType == 0x01, pLen >= 1 {
-                    reason = bytes[idx]
-                } else if pType == 0x02, pLen >= 1 {
-                    userCode = bytes[idx]
-                }
-                idx += pLen
-            }
-            return .linkDisconnect(reason: reason, userCode: userCode)
+            let values = try parameters(in: bytes[2..<headerEnd])
+            return .linkDisconnect(
+                reason: values.lastByte(of: 0x01) ?? MNP4DisconnectReason.userInitiated.rawValue,
+                userCode: values.lastByte(of: 0x02)
+            )
 
         case .linkTransfer, .linkTransferOriginator:
             // Preserve bit 7 direction flag: 0x84 = Client/Originator, 0x04 = Server/Answerer
             // (OTLib_AR2.pef FUN_100020ec).
             let isOriginator = (pduType == .linkTransferOriginator)
-            let seq: UInt8
+            let sequence: UInt8
             if headerLen == 2 {
                 // Optimized 3-byte LT header (FUN_10002838): [0x02, 0x04/0x84, N(S)]
-                seq = bytes[2]
+                sequence = bytes[2]
             } else {
                 // Standard TLV LT header: [LI, 0x04/0x84, 0x01, 0x01, N(S), ...]
-                var parsedSeq: UInt8?
-                var idx = 2
-                while idx < headerEnd {
-                    guard idx + 2 <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                    let pType = bytes[idx]
-                    let pLen = Int(bytes[idx + 1])
-                    idx += 2
-                    guard idx + pLen <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                    if pType == 0x01, pLen >= 1 {
-                        parsedSeq = bytes[idx]
-                    }
-                    idx += pLen
-                }
-                guard let s = parsedSeq else {
+                guard let value = try parameters(in: bytes[2..<headerEnd]).lastByte(of: 0x01) else {
                     throw MNP4CodecError.missingRequiredParameter("LT N(S)")
                 }
-                seq = s
+                sequence = value
             }
             let payload = headerEnd < bytes.count ? Data(bytes[headerEnd...]) : Data()
-            return .linkTransfer(sequenceNumber: seq, payload: payload, isOriginator: isOriginator)
+            return .linkTransfer(sequenceNumber: sequence, payload: payload, isOriginator: isOriginator)
 
         case .linkAcknowledgement:
             if headerLen == 3 {
@@ -756,57 +677,100 @@ public enum MNP4LPDU: Equatable, Sendable {
                 return .linkAcknowledgement(receiveSequence: bytes[2], receiveCredit: bytes[3])
             }
             // Standard TLV LA header: [LI, 0x05, 0x01, 0x01, N(R), 0x02, 0x01, N(k)]
-            var nr: UInt8?
-            var nk: UInt8 = MNP4Constants.defaultWindowSize
-            var idx = 2
-            while idx < headerEnd {
-                guard idx + 2 <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                let pType = bytes[idx]
-                let pLen = Int(bytes[idx + 1])
-                idx += 2
-                guard idx + pLen <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                if pType == 0x01, pLen >= 1 {
-                    nr = bytes[idx]
-                } else if pType == 0x02, pLen >= 1 {
-                    nk = bytes[idx]
-                }
-                idx += pLen
-            }
-            guard let receiveSeq = nr else {
+            let values = try parameters(in: bytes[2..<headerEnd])
+            guard let receiveSequence = values.lastByte(of: 0x01) else {
                 throw MNP4CodecError.missingRequiredParameter("LA N(R)")
             }
-            return .linkAcknowledgement(receiveSequence: receiveSeq, receiveCredit: nk)
+            return .linkAcknowledgement(
+                receiveSequence: receiveSequence,
+                receiveCredit: values.lastByte(of: 0x02) ?? MNP4Constants.defaultWindowSize
+            )
 
         case .linkAttention:
-            var seq: UInt8 = 0
-            var attnType: UInt8 = 0
-            var idx = 2
-            while idx < headerEnd {
-                guard idx + 2 <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                let pType = bytes[idx]
-                let pLen = Int(bytes[idx + 1])
-                idx += 2
-                guard idx + pLen <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                if pType == 0x01, pLen >= 1 { seq = bytes[idx] }
-                if pType == 0x02, pLen >= 1 { attnType = bytes[idx] }
-                idx += pLen
-            }
-            return .linkAttention(sequenceNumber: seq, attentionType: attnType)
+            let values = try parameters(in: bytes[2..<headerEnd])
+            return .linkAttention(
+                sequenceNumber: values.lastByte(of: 0x01) ?? 0,
+                attentionType: values.lastByte(of: 0x02) ?? 0
+            )
 
         case .linkAttentionAck:
-            var seq: UInt8 = 0
-            var idx = 2
-            while idx < headerEnd {
-                guard idx + 2 <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                let pType = bytes[idx]
-                let pLen = Int(bytes[idx + 1])
-                idx += 2
-                guard idx + pLen <= headerEnd else { throw MNP4CodecError.malformedTLV }
-                if pType == 0x01, pLen >= 1 { seq = bytes[idx] }
-                idx += pLen
-            }
-            return .linkAttentionAck(sequenceNumber: seq)
+            return .linkAttentionAck(sequenceNumber: try parameters(in: bytes[2..<headerEnd]).lastByte(of: 0x01) ?? 0)
         }
+    }
+
+    /// The parameters of an LPDU header: `[type 1B][length 1B][value]`, one after the other.
+    private static func parameters(in header: ArraySlice<UInt8>) throws -> [Parameter] {
+        var list: [Parameter] = []
+        var rest = header
+        while let type = rest.popFirst() {
+            guard let length = rest.popFirst(), Int(length) <= rest.count else { throw MNP4CodecError.malformedTLV }
+            list.append(Parameter(type: type, value: Array(rest.prefix(Int(length)))))
+            rest.removeFirst(Int(length))
+        }
+        return list
+    }
+
+    fileprivate struct Parameter {
+        let type: UInt8
+        let value: [UInt8]
+    }
+
+    /// What a Link Request asks for; what it leaves out keeps the smallest value.
+    private static func linkParameters(from list: [Parameter]) -> MNP4LinkParameters {
+        var params = MNP4LinkParameters(
+            framingMode: MNP4Constants.framingModeOctetOriented,
+            windowSize: MNP4Constants.defaultWindowSize,
+            maxInfoLength: UInt16(MNP4Constants.minimumMaxInfoLength),
+            optimizationFlags: 0,
+            protocolLevel: MNP4Constants.lrConstantParam2
+        )
+        for parameter in list {
+            let value = parameter.value
+            switch parameter.type {
+            case 0x01:
+                // Constant Parameter 2 (protocol level)
+                params.protocolLevel = value
+            case 0x02:
+                // Data Phase Framing Mode (0x02 = octet-oriented)
+                if let mode = value.first {
+                    params.framingMode = mode
+                }
+            case 0x03:
+                // Maximum outstanding LT frames k
+                if let k = value.first, k >= 1 {
+                    params.windowSize = k
+                }
+            case 0x04:
+                // Maximum info field length N401 (little-endian 16-bit, FUN_100018cc @ 0x10001a94)
+                if value.count >= 2 {
+                    let v = UInt16(value[0]) | (UInt16(value[1]) << 8)
+                    params.maxInfoLength = max(UInt16(MNP4Constants.minimumMaxInfoLength), v)
+                } else if let v = value.first {
+                    params.maxInfoLength = max(UInt16(MNP4Constants.minimumMaxInfoLength), UInt16(v))
+                }
+            case 0x08:
+                // Data Phase Optimization bitmask (FUN_100018cc @ 0x10001b30 / 0x10001e78):
+                // bit 0 upgrades N401=64 to 256; bit 1 enables fixed 3B LT / 4B LA headers.
+                if let opt = value.first {
+                    params.optimizationFlags = opt
+                    if (opt & MNP4Constants.optimizationMaxInfo256) != 0 && params.maxInfoLength < 256 {
+                        params.maxInfoLength = 256
+                    }
+                }
+            default:
+                // Safely skip TLV 0x09 (MNP5), TLV 0x0E (V.42bis compression), and other optional TLVs
+                // (OTLib_AR2.pef FUN_100018cc @ 0x10001d84).
+                break
+            }
+        }
+        return params
+    }
+}
+
+extension [MNP4LPDU.Parameter] {
+    /// First byte of the parameter of this type, the last one when it is there twice.
+    fileprivate func lastByte(of type: UInt8) -> UInt8? {
+        last { $0.type == type && !$0.value.isEmpty }?.value.first
     }
 }
 

@@ -1077,327 +1077,399 @@ public final class TimbuktuQDPDecoder {
             case 0x01:
                 // SysBeep(CompactU16 duration)
                 _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c)
-
-            case 0x02:
-                // 1-bit Cursor (PUP_Cache: 0x00 + data[32] + mask[32] + hotH + hotV = 67 B)
-                let blob = try readPUPBlob(payload, cursor: &c) { buf, pos in
-                    guard pos + 67 <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x02 cursor") }
-                    pos += 67
-                }
-                if blob.count >= 67 {
-                    cursor = TimbuktuCursor(
-                        imageData: Data(blob[1..<33]),
-                        maskData: Data(blob[33..<65]),
-                        hotX: Int(blob[65]),
-                        hotY: Int(blob[66]),
-                        isHidden: false
-                    )
-                }
-
-            case 0x03:
-                // Reset cursor to arrow & show
-                if let cur = cursor {
-                    cursor = TimbuktuCursor(imageData: cur.imageData, maskData: cur.maskData, hotX: cur.hotX, hotY: cur.hotY, isHidden: false)
-                }
-
-            case 0x04:
-                // Hide cursor
-                if let cur = cursor {
-                    cursor = TimbuktuCursor(imageData: cur.imageData, maskData: cur.maskData, hotX: cur.hotX, hotY: cur.hotY, isHidden: true)
-                }
-
-            case 0x05, 0x15, 0x16, 0x33:
-                try handlePixelBlockOpcode(op, payload, cursor: &c)
-                drew = true
-
-            case 0x06:
-                // Color Cursor (two PUP_Cache blobs: header + 16×16 bitmap).
-                // Read `crsrBpp` from the returned blob so `PUP_Cache` hits preserve the cached
-                // cursor's bit depth instead of reverting to 1bpp and desynchronizing the QDP stream.
-                let hdrBlob = try readPUPBlob(payload, cursor: &c) { buf, pos in
-                    guard pos + 36 <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x06 color cursor hdr") }
-                    let missBpp = Int(buf[pos + 35])
-                    pos += 36
-                    if missBpp <= 8 {
-                        _ = try self.readLocalPalette(buf, cursor: &pos)
-                    }
-                }
-                let rawCrsrBpp = hdrBlob.count >= 36 ? Int(hdrBlob[35]) : 1
-                let crsrBpp = Self.isValidBitsPerPixel(rawCrsrBpp) ? rawCrsrBpp : 1
-                let bpr = (16 * crsrBpp + 7) >> 3
-                _ = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bpr, height: 16, bpp: crsrBpp)
-
-            case 0x08:
-                ports[activePortIndex].clip = try portClip(readRegion(payload, cursor: &c))
-
-            case 0x09:
-                ports[activePortIndex].visible = try portClip(readRegion(payload, cursor: &c))
-
-            case 0x0A:
-                let oldOrigin = ports[activePortIndex].origin
-                let newOrigin = try coords.readDeltaPoint(payload, cursor: &c)
-                if newOrigin != oldOrigin, var visible = ports[activePortIndex].visible {
-                    let dv = newOrigin.v &- oldOrigin.v
-                    let dh = newOrigin.h &- oldOrigin.h
-                    visible.bounds = TimbuktuCoordCoder.Rect(
-                        top: visible.bounds.top &+ dv,
-                        left: visible.bounds.left &+ dh,
-                        bottom: visible.bounds.bottom &+ dv,
-                        right: visible.bounds.right &+ dh
-                    )
-                    visible.moved.v += Int(dv)
-                    visible.moved.h += Int(dh)
-                    ports[activePortIndex].visible = visible
-                }
-                ports[activePortIndex].origin = newOrigin
-
-            case 0x0C:
-                ports[activePortIndex].fgColor = whitePixelValue()
-            case 0x0D:
-                ports[activePortIndex].fgColor = blackPixelValue()
-            case 0x0E:
-                ports[activePortIndex].bgColor = whitePixelValue()
-            case 0x0F:
-                ports[activePortIndex].bgColor = blackPixelValue()
-
-            case 0x10:
-                ports[activePortIndex].penSize = try coords.readDeltaPoint(payload, cursor: &c)
-
-            case 0x11:
-                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x11 penMode") }
-                ports[activePortIndex].penMode = payload[c]; c += 1
-
-            case 0x12:
-                ports[activePortIndex].patAlign = try coords.readDeltaPoint(payload, cursor: &c)
-
-            case 0x13, 0x14:
-                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x13/0x14 flag") }
-                c += 1
-
-            case 0x17:
-                ports[activePortIndex].fgColor = try readScreenColor(payload, cursor: &c)
-            case 0x18:
-                ports[activePortIndex].bgColor = try readScreenColor(payload, cursor: &c)
-
-            case 0x19:
-                ports[activePortIndex].fillPat = try read8BytePattern(payload, cursor: &c)
-                ports[activePortIndex].fillPixPat = nil
-            case 0x1A...0x1E:
-                ports[activePortIndex].fillPat = Self.stdPatterns[Int(op - 0x1A)]
-                ports[activePortIndex].fillPixPat = nil
-            case 0x1F:
-                ports[activePortIndex].penPat = try read8BytePattern(payload, cursor: &c)
-                ports[activePortIndex].penPixPat = nil
-            case 0x20...0x24:
-                ports[activePortIndex].penPat = Self.stdPatterns[Int(op - 0x20)]
-                ports[activePortIndex].penPixPat = nil
-            case 0x25:
-                ports[activePortIndex].backPat = try read8BytePattern(payload, cursor: &c)
-                ports[activePortIndex].backPixPat = nil
-            case 0x26...0x2A:
-                ports[activePortIndex].backPat = Self.stdPatterns[Int(op - 0x26)]
-                ports[activePortIndex].backPixPat = nil
-
-            case 0x2B, 0x2E, 0x31, 0x32:
-                // 0x2B txFont, 0x2E txSize, 0x31 chExtra, 0x32 pnLocHFrac (CompactU16; FUN_1002c9d4/ca58/caa4/cad0)
-                _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c)
-            case 0x2C, 0x2D:
-                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated txFace/txMode") }
-                c += 1
-            case 0x2F:
-                guard c + 4 <= payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated spExtra") }
-                c += 4
-
-            case 0x30:
-                // MoveTo(DeltaPoint) (`FUN_1002d7d0`)
-                ports[activePortIndex].penLoc = try coords.readDeltaPoint(payload, cursor: &c)
-
-            case 0x34:
-                // MoveTo(DeltaPoint) + DrawChar(1 B) (`FUN_1002d904`)
-                ports[activePortIndex].penLoc = try coords.readDeltaPoint(payload, cursor: &c)
-                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x34 char") }
-                c += 1
-
-            case 0x35:
-                // MoveTo(DeltaPoint) + DrawText(PUP_Cache) (`FUN_1002d95c`)
-                ports[activePortIndex].penLoc = try coords.readDeltaPoint(payload, cursor: &c)
-                _ = try readCachedText(payload, cursor: &c)
-
-            case 0x36:
-                // MoveTo(p0) + LineTo(p1) (`FUN_1002d864`)
-                let p0 = try coords.readDeltaPoint(payload, cursor: &c)
-                let p1 = try coords.readDeltaPoint(payload, cursor: &c)
-                try drawLine(from: p0, to: p1)
-                ports[activePortIndex].penLoc = p1
-                drew = true
-
-            case 0x37:
-                ports[activePortIndex].hiliteColor = try readScreenColor(payload, cursor: &c)
-
-            case 0x38:
-                ports[activePortIndex].hiliteOneShot = true
-
-            case 0x39:
-                // Set Screen Dimensions: DeltaPoint(v = height, h = width)
-                let dims = try coords.readDeltaPoint(payload, cursor: &c)
-                let newW = max(1, Int(dims.h))
-                let newH = max(1, Int(dims.v))
-                guard newW <= Self.maxScreenDimension, newH <= Self.maxScreenDimension,
-                      newW * newH <= Self.maxScreenPixels else {
-                    throw TimbuktuError.qdpDecodeFailed("Invalid 0x39 screen dimensions \(newW)x\(newH)")
-                }
-                if newW != width || newH != height {
-                    // The pixels always fit the size: nothing may throw between these three changes.
-                    try charge(newW * newH, screenPixels: newW * newH)
-                    width = newW
-                    height = newH
-                    nativePixels = [UInt32](repeating: whitePixelValue() | Self.undrawnFlag, count: width * height)
-                }
+            case 0x02...0x04, 0x06:
+                try executeCursorCommand(op, payload, cursor: &c)
+            case 0x39, 0x3A:
+                try executeScreenCommand(op, payload, cursor: &c)
                 changedScreen = true
-
-            case 0x3A:
-                // CLUT update: repeated (idx:i16 BE, R:u16 BE, G:u16 BE, B:u16 BE) until negative byte (2B sentinel)
-                while c < payload.count {
-                    let b0 = Int8(bitPattern: payload[c])
-                    if b0 < 0 {
-                        c = min(payload.count, c + 2)
-                        break
-                    }
-                    guard c + 8 <= payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x3A CLUT entry") }
-                    let idx = Int(readI16(payload, at: c))
-                    let r16 = (UInt16(payload[c + 2]) << 8) | UInt16(payload[c + 3])
-                    let g16 = (UInt16(payload[c + 4]) << 8) | UInt16(payload[c + 5])
-                    let b16 = (UInt16(payload[c + 6]) << 8) | UInt16(payload[c + 7])
-                    c += 8
-                    if idx >= 0 && idx < 256 {
-                        clut[idx] = (UInt8(r16 >> 8), UInt8(g16 >> 8), UInt8(b16 >> 8))
-                    }
-                }
-                changedScreen = true
-
-            case 0x3E:
-                try handleCopyBits(payload, cursor: &c)
-                drew = true
-
-            case 0x40:
-                let p1 = try coords.readDeltaPoint(payload, cursor: &c)
-                try drawLine(from: ports[activePortIndex].penLoc, to: p1)
-                ports[activePortIndex].penLoc = p1
-                drew = true
-
-            case 0x41:
-                // Screen-to-screen CopyBits: [mode:u8][DeltaRect src][DeltaRect dst]
-                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x41 mode") }
-                _ = payload[c]; c += 1
-                let srcRect = try coords.readDeltaRect(payload, cursor: &c)
-                let dstRect = try coords.readDeltaRect(payload, cursor: &c)
-                try blitScreenRect(from: srcRect, to: dstRect)
-                drew = true
-
-            case 0x42:
-                // ScrollRect: [DeltaRect r][CompactU16 dh][CompactU16 dv]
-                let r = try coords.readDeltaRect(payload, cursor: &c)
-                let dh = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
-                let dv = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
-                try scrollRect(r, dh: Int(dh), dv: Int(dv))
-                drew = true
-
-            case 0x43:
-                guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x43 char") }
-                c += 1
-
-            case 0x44:
-                _ = try readCachedText(payload, cursor: &c)
-
-            case 0x45...0x49:
-                let r = try coords.readDeltaRect(payload, cursor: &c)
-                try applyShapeVerb(Int(op - 0x45), rect: r)
-                drew = true
-
-            case 0x4A...0x4E:
-                if let rgn = try readRegion(payload, cursor: &c) {
-                    try applyRegionVerb(Int(op - 0x4A), region: rgn)
-                    drew = true
-                }
-
-            case 0x4F...0x53:
-                let ovalWidth = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
-                let ovalHeight = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
-                let r = try coords.readDeltaRect(payload, cursor: &c)
-                try drawShape(
-                    .roundRect(ovalWidth: Int(ovalWidth), ovalHeight: Int(ovalHeight)), verb: Int(op - 0x4F), rect: r
-                )
-                drew = true
-
-            case 0x54...0x58:
-                let r = try coords.readDeltaRect(payload, cursor: &c)
-                try drawShape(.oval, verb: Int(op - 0x54), rect: r)
-                drew = true
-
-            case 0x59...0x5D:
-                let startAngle = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
-                let arcAngle = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
-                let r = try coords.readDeltaRect(payload, cursor: &c)
-                try drawShape(
-                    .arc(startAngle: Int(startAngle), arcAngle: Int(arcAngle)), verb: Int(op - 0x59), rect: r
-                )
-                drew = true
-
-            case 0x5E...0x62:
-                let points = try readPoly(payload, cursor: &c)
-                if op == 0x5E {
-                    for (from, to) in zip(points, points.dropFirst()) { try drawLine(from: from, to: to) }
-                } else if points.count >= 3 {
-                    let global = points.map(localToGlobal).map { (x: Int($0.h), y: Int($0.v)) }
-                    try drawShape(QuickDrawShape(polygon: global), verb: Int(op - 0x5E))
-                }
-                drew = drew || points.count >= 2
-
-            case 0x63:
-                ports[activePortIndex].clip = PortClip(bounds: try coords.readDeltaRect(payload, cursor: &c))
-
-            case 0x64:
-                ports[activePortIndex].visible = PortClip(bounds: try coords.readDeltaRect(payload, cursor: &c))
-
-            case 0x65:
-                // SaveBits Push (max depth 7)
-                let r = try coords.readDeltaRect(payload, cursor: &c)
-                let saved = try captureRect(r)
-                if saveStack.count >= 7 { saveStack.removeFirst() }
-                saveStack.append(saved)
-
-            case 0x66:
-                // SaveBits Restore & Pop
-                if let top = saveStack.popLast() {
-                    try restoreRect(top.rect, pixels: top.pixels)
-                    drew = true
-                }
-
-            case 0x67:
-                // SaveBits Discard & Pop
-                _ = saveStack.popLast()
-
-            case 0x68:
-                ports[activePortIndex].fillPixPat = try decodePixPat(payload, cursor: &c)
-            case 0x69:
-                ports[activePortIndex].penPixPat = try decodePixPat(payload, cursor: &c)
-            case 0x6A:
-                ports[activePortIndex].backPixPat = try decodePixPat(payload, cursor: &c)
-
-            case 0x70:
-                try handleCopyMask(payload, cursor: &c)
-                drew = true
-
+            case 0x2B...0x32, 0x34, 0x35, 0x43, 0x44:
+                try executeTextCommand(op, payload, cursor: &c)
+            case 0x36, 0x40, 0x45...0x62:
+                if try executeShapeCommand(op, payload, cursor: &c) { drew = true }
+            case 0x05, 0x15, 0x16, 0x33, 0x3E, 0x41, 0x42, 0x65...0x67, 0x70:
+                if try executePixelCommand(op, payload, cursor: &c) { drew = true }
             case 0x79...0x7F:
                 activePortIndex = Int(op - 0x79)
-
             default:
-                throw TimbuktuError.qdpDecodeFailed(
-                    "Unsupported QDP 0x77 inner opcode 0x\(op.hex(2)) at offset \(c - 1)"
-                )
+                try executePortCommand(op, payload, cursor: &c)
             }
         }
         return drew || changedScreen
+    }
+
+    private func unsupportedCommand(_ op: UInt8, at offset: Int) -> TimbuktuError {
+        .qdpDecodeFailed("Unsupported QDP 0x77 inner opcode 0x\(op.hex(2)) at offset \(offset)")
+    }
+
+    /// The shape of the mouse pointer, and whether it shows.
+    private func executeCursorCommand(_ op: UInt8, _ payload: [UInt8], cursor c: inout Int) throws {
+        switch op {
+        case 0x02:
+            // 1-bit Cursor (PUP_Cache: 0x00 + data[32] + mask[32] + hotH + hotV = 67 B)
+            let blob = try readPUPBlob(payload, cursor: &c) { buf, pos in
+                guard pos + 67 <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x02 cursor") }
+                pos += 67
+            }
+            if blob.count >= 67 {
+                cursor = TimbuktuCursor(
+                    imageData: Data(blob[1..<33]),
+                    maskData: Data(blob[33..<65]),
+                    hotX: Int(blob[65]),
+                    hotY: Int(blob[66]),
+                    isHidden: false
+                )
+            }
+
+        case 0x03:
+            // Reset cursor to arrow & show
+            if let cur = cursor {
+                cursor = TimbuktuCursor(imageData: cur.imageData, maskData: cur.maskData, hotX: cur.hotX, hotY: cur.hotY, isHidden: false)
+            }
+
+        case 0x04:
+            // Hide cursor
+            if let cur = cursor {
+                cursor = TimbuktuCursor(imageData: cur.imageData, maskData: cur.maskData, hotX: cur.hotX, hotY: cur.hotY, isHidden: true)
+            }
+
+        case 0x06:
+            // Color Cursor (two PUP_Cache blobs: header + 16×16 bitmap).
+            // Read `crsrBpp` from the returned blob so `PUP_Cache` hits preserve the cached
+            // cursor's bit depth instead of reverting to 1bpp and desynchronizing the QDP stream.
+            let hdrBlob = try readPUPBlob(payload, cursor: &c) { buf, pos in
+                guard pos + 36 <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x06 color cursor hdr") }
+                let missBpp = Int(buf[pos + 35])
+                pos += 36
+                if missBpp <= 8 {
+                    _ = try self.readLocalPalette(buf, cursor: &pos)
+                }
+            }
+            let rawCrsrBpp = hdrBlob.count >= 36 ? Int(hdrBlob[35]) : 1
+            let crsrBpp = Self.isValidBitsPerPixel(rawCrsrBpp) ? rawCrsrBpp : 1
+            let bpr = (16 * crsrBpp + 7) >> 3
+            _ = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bpr, height: 16, bpp: crsrBpp)
+
+        default:
+            throw unsupportedCommand(op, at: c - 1)
+        }
+    }
+
+    /// The size of the screen and its colors.
+    private func executeScreenCommand(_ op: UInt8, _ payload: [UInt8], cursor c: inout Int) throws {
+        switch op {
+        case 0x39:
+            // Set Screen Dimensions: DeltaPoint(v = height, h = width)
+            let dims = try coords.readDeltaPoint(payload, cursor: &c)
+            let newW = max(1, Int(dims.h))
+            let newH = max(1, Int(dims.v))
+            guard newW <= Self.maxScreenDimension, newH <= Self.maxScreenDimension,
+                  newW * newH <= Self.maxScreenPixels else {
+                throw TimbuktuError.qdpDecodeFailed("Invalid 0x39 screen dimensions \(newW)x\(newH)")
+            }
+            if newW != width || newH != height {
+                // The pixels always fit the size: nothing may throw between these three changes.
+                try charge(newW * newH, screenPixels: newW * newH)
+                width = newW
+                height = newH
+                nativePixels = [UInt32](repeating: whitePixelValue() | Self.undrawnFlag, count: width * height)
+            }
+
+        case 0x3A:
+            // CLUT update: repeated (idx:i16 BE, R:u16 BE, G:u16 BE, B:u16 BE) until negative byte (2B sentinel)
+            while c < payload.count {
+                let b0 = Int8(bitPattern: payload[c])
+                if b0 < 0 {
+                    c = min(payload.count, c + 2)
+                    break
+                }
+                guard c + 8 <= payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x3A CLUT entry") }
+                let idx = Int(readI16(payload, at: c))
+                let r16 = (UInt16(payload[c + 2]) << 8) | UInt16(payload[c + 3])
+                let g16 = (UInt16(payload[c + 4]) << 8) | UInt16(payload[c + 5])
+                let b16 = (UInt16(payload[c + 6]) << 8) | UInt16(payload[c + 7])
+                c += 8
+                if idx >= 0 && idx < 256 {
+                    clut[idx] = (UInt8(r16 >> 8), UInt8(g16 >> 8), UInt8(b16 >> 8))
+                }
+            }
+
+        default:
+            throw unsupportedCommand(op, at: c - 1)
+        }
+    }
+
+    /// Text and its position, which are read but not drawn.
+    private func executeTextCommand(_ op: UInt8, _ payload: [UInt8], cursor c: inout Int) throws {
+        switch op {
+        case 0x2B, 0x2E, 0x31, 0x32:
+            // 0x2B txFont, 0x2E txSize, 0x31 chExtra, 0x32 pnLocHFrac (CompactU16; FUN_1002c9d4/ca58/caa4/cad0)
+            _ = try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c)
+
+        case 0x2C, 0x2D:
+            guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated txFace/txMode") }
+            c += 1
+
+        case 0x2F:
+            guard c + 4 <= payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated spExtra") }
+            c += 4
+
+        case 0x30:
+            // MoveTo(DeltaPoint) (`FUN_1002d7d0`)
+            ports[activePortIndex].penLoc = try coords.readDeltaPoint(payload, cursor: &c)
+
+        case 0x34:
+            // MoveTo(DeltaPoint) + DrawChar(1 B) (`FUN_1002d904`)
+            ports[activePortIndex].penLoc = try coords.readDeltaPoint(payload, cursor: &c)
+            guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x34 char") }
+            c += 1
+
+        case 0x35:
+            // MoveTo(DeltaPoint) + DrawText(PUP_Cache) (`FUN_1002d95c`)
+            ports[activePortIndex].penLoc = try coords.readDeltaPoint(payload, cursor: &c)
+            _ = try readCachedText(payload, cursor: &c)
+
+        case 0x43:
+            guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x43 char") }
+            c += 1
+
+        case 0x44:
+            _ = try readCachedText(payload, cursor: &c)
+
+        default:
+            throw unsupportedCommand(op, at: c - 1)
+        }
+    }
+
+    /// The clip, origin, colors, pen and patterns that later commands draw with.
+    private func executePortCommand(_ op: UInt8, _ payload: [UInt8], cursor c: inout Int) throws {
+        switch op {
+        case 0x08:
+            ports[activePortIndex].clip = try portClip(readRegion(payload, cursor: &c))
+
+        case 0x09:
+            ports[activePortIndex].visible = try portClip(readRegion(payload, cursor: &c))
+
+        case 0x0A:
+            let oldOrigin = ports[activePortIndex].origin
+            let newOrigin = try coords.readDeltaPoint(payload, cursor: &c)
+            if newOrigin != oldOrigin, var visible = ports[activePortIndex].visible {
+                let dv = newOrigin.v &- oldOrigin.v
+                let dh = newOrigin.h &- oldOrigin.h
+                visible.bounds = TimbuktuCoordCoder.Rect(
+                    top: visible.bounds.top &+ dv,
+                    left: visible.bounds.left &+ dh,
+                    bottom: visible.bounds.bottom &+ dv,
+                    right: visible.bounds.right &+ dh
+                )
+                visible.moved.v += Int(dv)
+                visible.moved.h += Int(dh)
+                ports[activePortIndex].visible = visible
+            }
+            ports[activePortIndex].origin = newOrigin
+
+        case 0x0C:
+            ports[activePortIndex].fgColor = whitePixelValue()
+
+        case 0x0D:
+            ports[activePortIndex].fgColor = blackPixelValue()
+
+        case 0x0E:
+            ports[activePortIndex].bgColor = whitePixelValue()
+
+        case 0x0F:
+            ports[activePortIndex].bgColor = blackPixelValue()
+
+        case 0x10:
+            ports[activePortIndex].penSize = try coords.readDeltaPoint(payload, cursor: &c)
+
+        case 0x11:
+            guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x11 penMode") }
+            ports[activePortIndex].penMode = payload[c]; c += 1
+
+        case 0x12:
+            ports[activePortIndex].patAlign = try coords.readDeltaPoint(payload, cursor: &c)
+
+        case 0x13, 0x14:
+            guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x13/0x14 flag") }
+            c += 1
+
+        case 0x17:
+            ports[activePortIndex].fgColor = try readScreenColor(payload, cursor: &c)
+
+        case 0x18:
+            ports[activePortIndex].bgColor = try readScreenColor(payload, cursor: &c)
+
+        case 0x19:
+            ports[activePortIndex].fillPat = try read8BytePattern(payload, cursor: &c)
+            ports[activePortIndex].fillPixPat = nil
+
+        case 0x1A...0x1E:
+            ports[activePortIndex].fillPat = Self.stdPatterns[Int(op - 0x1A)]
+            ports[activePortIndex].fillPixPat = nil
+
+        case 0x1F:
+            ports[activePortIndex].penPat = try read8BytePattern(payload, cursor: &c)
+            ports[activePortIndex].penPixPat = nil
+
+        case 0x20...0x24:
+            ports[activePortIndex].penPat = Self.stdPatterns[Int(op - 0x20)]
+            ports[activePortIndex].penPixPat = nil
+
+        case 0x25:
+            ports[activePortIndex].backPat = try read8BytePattern(payload, cursor: &c)
+            ports[activePortIndex].backPixPat = nil
+
+        case 0x26...0x2A:
+            ports[activePortIndex].backPat = Self.stdPatterns[Int(op - 0x26)]
+            ports[activePortIndex].backPixPat = nil
+
+        case 0x37:
+            ports[activePortIndex].hiliteColor = try readScreenColor(payload, cursor: &c)
+
+        case 0x38:
+            ports[activePortIndex].hiliteOneShot = true
+
+        case 0x63:
+            ports[activePortIndex].clip = PortClip(bounds: try coords.readDeltaRect(payload, cursor: &c))
+
+        case 0x64:
+            ports[activePortIndex].visible = PortClip(bounds: try coords.readDeltaRect(payload, cursor: &c))
+
+        case 0x68:
+            ports[activePortIndex].fillPixPat = try decodePixPat(payload, cursor: &c)
+
+        case 0x69:
+            ports[activePortIndex].penPixPat = try decodePixPat(payload, cursor: &c)
+
+        case 0x6A:
+            ports[activePortIndex].backPixPat = try decodePixPat(payload, cursor: &c)
+
+        default:
+            throw unsupportedCommand(op, at: c - 1)
+        }
+    }
+
+    /// Lines and shapes. Returns whether anything was drawn.
+    private func executeShapeCommand(_ op: UInt8, _ payload: [UInt8], cursor c: inout Int) throws -> Bool {
+        switch op {
+        case 0x36:
+            // MoveTo(p0) + LineTo(p1) (`FUN_1002d864`)
+            let p0 = try coords.readDeltaPoint(payload, cursor: &c)
+            let p1 = try coords.readDeltaPoint(payload, cursor: &c)
+            try drawLine(from: p0, to: p1)
+            ports[activePortIndex].penLoc = p1
+            return true
+
+        case 0x40:
+            let p1 = try coords.readDeltaPoint(payload, cursor: &c)
+            try drawLine(from: ports[activePortIndex].penLoc, to: p1)
+            ports[activePortIndex].penLoc = p1
+            return true
+
+        case 0x45...0x49:
+            let r = try coords.readDeltaRect(payload, cursor: &c)
+            try applyShapeVerb(Int(op - 0x45), rect: r)
+            return true
+
+        case 0x4A...0x4E:
+            if let rgn = try readRegion(payload, cursor: &c) {
+                try applyRegionVerb(Int(op - 0x4A), region: rgn)
+                return true
+            }
+
+        case 0x4F...0x53:
+            let ovalWidth = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
+            let ovalHeight = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
+            let r = try coords.readDeltaRect(payload, cursor: &c)
+            try drawShape(
+                .roundRect(ovalWidth: Int(ovalWidth), ovalHeight: Int(ovalHeight)), verb: Int(op - 0x4F), rect: r
+            )
+            return true
+
+        case 0x54...0x58:
+            let r = try coords.readDeltaRect(payload, cursor: &c)
+            try drawShape(.oval, verb: Int(op - 0x54), rect: r)
+            return true
+
+        case 0x59...0x5D:
+            let startAngle = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
+            let arcAngle = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
+            let r = try coords.readDeltaRect(payload, cursor: &c)
+            try drawShape(
+                .arc(startAngle: Int(startAngle), arcAngle: Int(arcAngle)), verb: Int(op - 0x59), rect: r
+            )
+            return true
+
+        case 0x5E...0x62:
+            let points = try readPoly(payload, cursor: &c)
+            if op == 0x5E {
+                for (from, to) in zip(points, points.dropFirst()) { try drawLine(from: from, to: to) }
+            } else if points.count >= 3 {
+                let global = points.map(localToGlobal).map { (x: Int($0.h), y: Int($0.v)) }
+                try drawShape(QuickDrawShape(polygon: global), verb: Int(op - 0x5E))
+            }
+            return points.count >= 2
+
+        default:
+            throw unsupportedCommand(op, at: c - 1)
+        }
+        return false
+    }
+
+    /// Pictures, copied, scrolled and saved parts of the screen. Returns whether anything was drawn.
+    private func executePixelCommand(_ op: UInt8, _ payload: [UInt8], cursor c: inout Int) throws -> Bool {
+        switch op {
+        case 0x05, 0x15, 0x16, 0x33:
+            try handlePixelBlockOpcode(op, payload, cursor: &c)
+            return true
+
+        case 0x3E:
+            try handleCopyBits(payload, cursor: &c)
+            return true
+
+        case 0x41:
+            // Screen-to-screen CopyBits: [mode:u8][DeltaRect src][DeltaRect dst]
+            guard c < payload.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x41 mode") }
+            _ = payload[c]; c += 1
+            let srcRect = try coords.readDeltaRect(payload, cursor: &c)
+            let dstRect = try coords.readDeltaRect(payload, cursor: &c)
+            try blitScreenRect(from: srcRect, to: dstRect)
+            return true
+
+        case 0x42:
+            // ScrollRect: [DeltaRect r][CompactU16 dh][CompactU16 dv]
+            let r = try coords.readDeltaRect(payload, cursor: &c)
+            let dh = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
+            let dv = Int16(bitPattern: try TimbuktuCoordCoder.readCompactU16(payload, cursor: &c))
+            try scrollRect(r, dh: Int(dh), dv: Int(dv))
+            return true
+
+        case 0x65:
+            // SaveBits Push (max depth 7)
+            let r = try coords.readDeltaRect(payload, cursor: &c)
+            let saved = try captureRect(r)
+            if saveStack.count >= 7 { saveStack.removeFirst() }
+            saveStack.append(saved)
+
+        case 0x66:
+            // SaveBits Restore & Pop
+            if let top = saveStack.popLast() {
+                try restoreRect(top.rect, pixels: top.pixels)
+                return true
+            }
+
+        case 0x67:
+            // SaveBits Discard & Pop
+            _ = saveStack.popLast()
+
+        case 0x70:
+            try handleCopyMask(payload, cursor: &c)
+            return true
+
+        default:
+            throw unsupportedCommand(op, at: c - 1)
+        }
+        return false
     }
 
     // MARK: - Direct Framebuffer Pixel-Block Opcodes (`0x05`, `0x15`, `0x16`, `0x33`)

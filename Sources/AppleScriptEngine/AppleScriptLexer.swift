@@ -643,7 +643,18 @@ public enum AppleScriptSyntaxHighlighter {
     ) -> [AppleScriptHighlightToken] {
         guard !source.isEmpty else { return [] }
 
-        // Build dictionary single-word and multi-word lookup sets from live 'aete' dictionaries.
+        var spans: [RawHighlightSpan] = []
+        var scanner = AppleScriptLexer.Scanner(source: source, strict: false)
+        while let ch = scanner.peekChar() {
+            let start = scanner.utf8Offset
+            let (kind, lowerText) = scanSpan(startingWith: ch, &scanner)
+            spans.append(RawHighlightSpan(range: start..<scanner.utf8Offset, rawKind: kind, lowerText: lowerText))
+        }
+        return classify(spans, source: source, vocabulary: vocabulary(of: dictionaries))
+    }
+
+    /// The words and the phrases of several words that programs understand.
+    private static func vocabulary(of dictionaries: [AETEDictionary]) -> (words: Set<String>, phrases: Set<String>) {
         var dictSingle = builtinDictionarySingleWords
         var dictMulti = builtinDictionaryMultiWordPhrases
         for dict in dictionaries {
@@ -667,101 +678,96 @@ public enum AppleScriptSyntaxHighlighter {
                 }
             }
         }
+        return (dictSingle, dictMulti)
+    }
 
-        var rawSpans: [RawHighlightSpan] = []
-        var scanner = AppleScriptLexer.Scanner(source: source, strict: false)
-
-        while !scanner.isAtEnd {
-            guard let ch = scanner.peekChar() else { break }
-            let start = scanner.utf8Offset
-
-            // Whitespace or newlines
-            if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" || ch == "\r\n" || ch == "¬" {
-                scanner.advance()
-                while let next = scanner.peekChar(),
-                      next == " " || next == "\t" || next == "\n" || next == "\r" || next == "\r\n" || next == "¬" {
-                    scanner.advance()
-                }
-                rawSpans.append(RawHighlightSpan(range: start..<scanner.utf8Offset, rawKind: .plain, lowerText: ""))
-                continue
-            }
-
-            // Line comments `--` or `#`
-            if (ch == "-" && scanner.peekChar(offset: 1) == "-") || ch == "#" {
-                scanner.skipLineComment()
-                rawSpans.append(RawHighlightSpan(range: start..<scanner.utf8Offset, rawKind: .comment, lowerText: ""))
-                continue
-            }
-
-            // Nested block comments `(* ... *)`
-            if ch == "(" && scanner.peekChar(offset: 1) == "*" {
-                try? scanner.skipBlockComment()
-                rawSpans.append(RawHighlightSpan(range: start..<scanner.utf8Offset, rawKind: .comment, lowerText: ""))
-                continue
-            }
-
-            // Strings
-            if ch == "\"" {
-                _ = try? scanner.scanString()
-                rawSpans.append(RawHighlightSpan(range: start..<scanner.utf8Offset, rawKind: .string, lowerText: ""))
-                continue
-            }
-
-            // Raw chevron syntax `«...»`
-            if ch == "«" {
-                _ = try? scanner.scanChevron()
-                rawSpans.append(RawHighlightSpan(range: start..<scanner.utf8Offset, rawKind: .chevron, lowerText: ""))
-                continue
-            }
-
-            // Possessive `'s`
-            if ch == "'" && (scanner.peekChar(offset: 1) == "s" || scanner.peekChar(offset: 1) == "S") {
-                scanner.advance()
-                scanner.advance()
-                rawSpans.append(RawHighlightSpan(range: start..<scanner.utf8Offset, rawKind: .op, lowerText: "'s"))
-                continue
-            }
-
-            // Numbers
-            if ch.isASCII && ch.isNumber {
-                _ = scanner.scanNumber()
-                rawSpans.append(RawHighlightSpan(range: start..<scanner.utf8Offset, rawKind: .number, lowerText: ""))
-                continue
-            }
-
-            // Piped identifiers
-            if ch == "|" {
-                let tok = (try? scanner.scanPipedIdentifier())
-                let word = tok?.lowercasedWord ?? ""
-                rawSpans.append(RawHighlightSpan(range: start..<scanner.utf8Offset, rawKind: .word, lowerText: word))
-                continue
-            }
-
-            // Words / identifiers
-            if scanner.isIdentStart(ch) {
-                let tok = scanner.scanWord()
-                rawSpans.append(RawHighlightSpan(range: tok.utf8Range, rawKind: .word, lowerText: tok.lowercasedWord ?? ""))
-                continue
-            }
-
-            // Operators / punctuation
-            if let op = scanner.scanOperatorOrPunctuation() {
-                rawSpans.append(RawHighlightSpan(range: op.utf8Range, rawKind: .op, lowerText: ""))
-                continue
-            }
-
-            // Fallback single character
+    /// Reads one span that starts with `ch`. `lowerText` is only filled in where ``classify`` needs it.
+    private static func scanSpan(
+        startingWith ch: Character,
+        _ scanner: inout AppleScriptLexer.Scanner
+    ) -> (kind: RawHighlightKind, lowerText: String) {
+        // Whitespace or newlines
+        if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" || ch == "\r\n" || ch == "¬" {
             scanner.advance()
-            rawSpans.append(RawHighlightSpan(range: start..<scanner.utf8Offset, rawKind: .op, lowerText: ""))
+            while let next = scanner.peekChar(),
+                  next == " " || next == "\t" || next == "\n" || next == "\r" || next == "\r\n" || next == "¬" {
+                scanner.advance()
+            }
+            return (.plain, "")
         }
 
-        // Second pass: classify words (with 2- and 3-word lookahead for multi-word dictionary terms).
+        // Line comments `--` or `#`
+        if (ch == "-" && scanner.peekChar(offset: 1) == "-") || ch == "#" {
+            scanner.skipLineComment()
+            return (.comment, "")
+        }
+
+        // Nested block comments `(* ... *)`
+        if ch == "(" && scanner.peekChar(offset: 1) == "*" {
+            try? scanner.skipBlockComment()
+            return (.comment, "")
+        }
+
+        // Strings
+        if ch == "\"" {
+            _ = try? scanner.scanString()
+            return (.string, "")
+        }
+
+        // Raw chevron syntax `«...»`
+        if ch == "«" {
+            _ = try? scanner.scanChevron()
+            return (.chevron, "")
+        }
+
+        // Possessive `'s`
+        if ch == "'" && (scanner.peekChar(offset: 1) == "s" || scanner.peekChar(offset: 1) == "S") {
+            scanner.advance()
+            scanner.advance()
+            return (.op, "'s")
+        }
+
+        // Numbers
+        if ch.isASCII && ch.isNumber {
+            _ = scanner.scanNumber()
+            return (.number, "")
+        }
+
+        // Piped identifiers
+        if ch == "|" {
+            let tok = (try? scanner.scanPipedIdentifier())
+            let word = tok?.lowercasedWord ?? ""
+            return (.word, word)
+        }
+
+        // Words / identifiers
+        if scanner.isIdentStart(ch) {
+            let tok = scanner.scanWord()
+            return (.word, tok.lowercasedWord ?? "")
+        }
+
+        // Operators / punctuation
+        if scanner.scanOperatorOrPunctuation() != nil {
+            return (.op, "")
+        }
+
+        // Fallback single character
+        scanner.advance()
+        return (.op, "")
+    }
+
+    /// Gives every span its color. Words of a dictionary phrase, two or three, become one token.
+    private static func classify(
+        _ spans: [RawHighlightSpan],
+        source: String,
+        vocabulary: (words: Set<String>, phrases: Set<String>)
+    ) -> [AppleScriptHighlightToken] {
         var result: [AppleScriptHighlightToken] = []
-        result.reserveCapacity(rawSpans.count)
+        result.reserveCapacity(spans.count)
 
         var i = 0
-        while i < rawSpans.count {
-            let span = rawSpans[i]
+        while i < spans.count {
+            let span = spans[i]
             switch span.rawKind {
             case .plain:
                 result.append(AppleScriptHighlightToken(utf8Range: span.range, kind: .plain))
@@ -784,12 +790,12 @@ public enum AppleScriptSyntaxHighlighter {
             case .word:
                 // Try matching a 3-word or 2-word dictionary phrase separated only by horizontal spaces.
                 if let matchEnd = matchMultiWordPhrase(
-                    in: rawSpans,
+                    in: spans,
                     startIndex: i,
                     source: source,
-                    phrases: dictMulti
+                    phrases: vocabulary.phrases
                 ) {
-                    let combinedRange = rawSpans[i].range.lowerBound..<rawSpans[matchEnd].range.upperBound
+                    let combinedRange = spans[i].range.lowerBound..<spans[matchEnd].range.upperBound
                     result.append(AppleScriptHighlightToken(utf8Range: combinedRange, kind: .dictionaryTerm))
                     i = matchEnd + 1
                     continue
@@ -798,7 +804,7 @@ public enum AppleScriptSyntaxHighlighter {
                 let lower = span.lowerText
                 if coreKeywords.contains(lower) {
                     result.append(AppleScriptHighlightToken(utf8Range: span.range, kind: .keyword, isBold: true))
-                } else if dictSingle.contains(lower) {
+                } else if vocabulary.words.contains(lower) {
                     result.append(AppleScriptHighlightToken(utf8Range: span.range, kind: .dictionaryTerm))
                 } else {
                     result.append(AppleScriptHighlightToken(utf8Range: span.range, kind: .identifier))
@@ -806,7 +812,6 @@ public enum AppleScriptSyntaxHighlighter {
                 i += 1
             }
         }
-
         return result
     }
 

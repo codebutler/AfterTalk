@@ -1197,42 +1197,7 @@ public actor UserspaceNATEngine: MacIPUplink {
 
         // Process ACK number (handles 32-bit modular wraparound).
         if tcp.flags.contains(.ack) {
-            let ackNum = tcp.acknowledgmentNumber
-            if seqLessOrEqual(flow.serverUnackedSeq, ackNum) && seqLessOrEqual(ackNum, flow.serverNextSeq) {
-                // RFC 5681 section 2: a duplicate carries no data and leaves the window as it was.
-                let isDuplicate = tcp.payload.isEmpty && !tcp.flags.contains(.fin)
-                    && tcp.windowSize == flow.peerWindow && !flow.unacked.isEmpty
-                let previous = flow.serverUnackedSeq
-                flow.serverUnackedSeq = ackNum
-                let acknowledged = flow.unacked.prefix { seqLessOrEqual($0.endSequence, ackNum) }
-                if let newest = acknowledged.last {
-                    // After a loss, the acknowledgment also waited for data that was sent again.
-                    if flow.recoverySeq == nil, !acknowledged.contains(where: \.wasResent) {
-                        flow.noteRoundTrip(Date().timeIntervalSince(newest.sentAt))
-                    }
-                    flow.timerStart = Date() // RFC 6298 rule 5.3
-                }
-                flow.unacked.removeFirst(acknowledged.count)
-                flow.peerWindow = tcp.windowSize
-                if flow.noteAcknowledgment(from: previous, to: ackNum, isDuplicate: isDuplicate), flow.peerWindow > 0 {
-                    flow.unacked[0].wasResent = true
-                    flow.timerStart = Date()
-                    lostSegment = flow.unacked[0]
-                }
-
-                // The Mac answers, so nothing sent so far counts towards giving up on it. It may
-                // keep its window closed for as long as it likes (RFC 1122 section 4.2.2.17).
-                flow.unansweredProbes = 0
-                if !flow.unacked.isEmpty {
-                    flow.unacked[0].retries = 0
-                }
-                if flow.peerWindow > 0, flow.nextProbeAt != nil {
-                    flow.nextProbeAt = nil
-                    flow.probeInterval = Self.tcpProbeBase
-                    flow.timerStart = .distantPast
-                }
-            }
-
+            lostSegment = acknowledge(tcp, on: &flow)
             if flow.state == .synReceived && flow.unacked.isEmpty {
                 flow.state = .established
             } else if flow.state == .lastAck && flow.unacked.isEmpty {
@@ -1254,38 +1219,7 @@ public actor UserspaceNATEngine: MacIPUplink {
             )
         }
 
-        // Process inbound payload from Mac -> Host NIO channel.
-        var needAck = false
-        if !tcp.payload.isEmpty {
-            if tcp.payload.count > Int(flow.receiveWindow) {
-                // Beyond the window we offered; the Mac sends it again once there is room.
-                needAck = true
-            } else if tcp.sequenceNumber == flow.clientNextSeq {
-                flow.clientNextSeq &+= UInt32(tcp.payload.count)
-                needAck = true
-                writeToHostChannel(&flow, data: tcp.payload)
-                tcpSegmentsForwarded &+= 1
-
-                deliverOutOfOrderSegments(&flow)
-            } else if seqLess(tcp.sequenceNumber, flow.clientNextSeq) {
-                // Retransmission / overlap: handle partial new tail if any, then re-ACK.
-                let overlap = Int(flow.clientNextSeq &- tcp.sequenceNumber)
-                if overlap < tcp.payload.count {
-                    let fresh = Data(tcp.payload.dropFirst(overlap))
-                    flow.clientNextSeq &+= UInt32(fresh.count)
-                    writeToHostChannel(&flow, data: fresh)
-                    tcpSegmentsForwarded &+= 1
-                    deliverOutOfOrderSegments(&flow)
-                }
-                needAck = true
-            } else {
-                // Future out-of-order segment: buffer up to 16 segments and send dup-ACK.
-                if flow.outOfOrder.count < 16 {
-                    flow.outOfOrder[tcp.sequenceNumber] = tcp.payload
-                }
-                needAck = true
-            }
-        }
+        var needAck = receivePayload(of: tcp, on: &flow)
 
         // RFC 9293 section 3.10.7.4: anything from before the window gets an acknowledgment. That
         // answers keep-alive probes (RFC 1122 section 4.2.3.6) and a FIN whose answer was lost.
@@ -1293,26 +1227,8 @@ public actor UserspaceNATEngine: MacIPUplink {
             needAck = true
         }
 
-        // Process FIN from Mac (only once all preceding bytes have arrived).
-        if tcp.flags.contains(.fin) {
-            let finSeq = tcp.sequenceNumber &+ UInt32(tcp.payload.count)
-            if finSeq == flow.clientNextSeq {
-                flow.clientNextSeq &+= 1
-                flow.macFinReceived = true
-                needAck = true
-                if flow.hostPendingBytes == 0 {
-                    flow.channel?.close(mode: .output, promise: nil)
-                } // Otherwise `handleTCPHostWritten` does, once the data is out.
-
-                switch flow.state {
-                case .established, .synReceived:
-                    flow.state = .finWait
-                case .closeWait:
-                    flow.state = flow.unacked.isEmpty ? .closed : .lastAck
-                default:
-                    break
-                }
-            }
+        if tcp.flags.contains(.fin), receiveFIN(of: tcp, on: &flow) {
+            needAck = true
         }
 
         tcpFlows[key] = flow
@@ -1344,6 +1260,99 @@ public actor UserspaceNATEngine: MacIPUplink {
         }
 
         resumeReading(key: key)
+    }
+
+    /// Takes the acknowledgment of `tcp` into account (32-bit sequence numbers wrap around).
+    /// Returns the segment to send again when it shows that one was lost.
+    private func acknowledge(_ tcp: TCPPacket, on flow: inout TCPFlow) -> UnackedSegment? {
+        let ackNum = tcp.acknowledgmentNumber
+        guard seqLessOrEqual(flow.serverUnackedSeq, ackNum), seqLessOrEqual(ackNum, flow.serverNextSeq) else {
+            return nil
+        }
+        var lostSegment: UnackedSegment?
+        // RFC 5681 section 2: a duplicate carries no data and leaves the window as it was.
+        let isDuplicate = tcp.payload.isEmpty && !tcp.flags.contains(.fin)
+            && tcp.windowSize == flow.peerWindow && !flow.unacked.isEmpty
+        let previous = flow.serverUnackedSeq
+        flow.serverUnackedSeq = ackNum
+        let acknowledged = flow.unacked.prefix { seqLessOrEqual($0.endSequence, ackNum) }
+        if let newest = acknowledged.last {
+            // After a loss, the acknowledgment also waited for data that was sent again.
+            if flow.recoverySeq == nil, !acknowledged.contains(where: \.wasResent) {
+                flow.noteRoundTrip(Date().timeIntervalSince(newest.sentAt))
+            }
+            flow.timerStart = Date() // RFC 6298 rule 5.3
+        }
+        flow.unacked.removeFirst(acknowledged.count)
+        flow.peerWindow = tcp.windowSize
+        if flow.noteAcknowledgment(from: previous, to: ackNum, isDuplicate: isDuplicate), flow.peerWindow > 0 {
+            flow.unacked[0].wasResent = true
+            flow.timerStart = Date()
+            lostSegment = flow.unacked[0]
+        }
+
+        // The Mac answers, so nothing sent so far counts towards giving up on it. It may
+        // keep its window closed for as long as it likes (RFC 1122 section 4.2.2.17).
+        flow.unansweredProbes = 0
+        if !flow.unacked.isEmpty {
+            flow.unacked[0].retries = 0
+        }
+        if flow.peerWindow > 0, flow.nextProbeAt != nil {
+            flow.nextProbeAt = nil
+            flow.probeInterval = Self.tcpProbeBase
+            flow.timerStart = .distantPast
+        }
+        return lostSegment
+    }
+
+    /// Passes the payload of `tcp` on to the host. Returns whether it needs an acknowledgment.
+    private func receivePayload(of tcp: TCPPacket, on flow: inout TCPFlow) -> Bool {
+        guard !tcp.payload.isEmpty else { return false }
+        if tcp.payload.count > Int(flow.receiveWindow) {
+            // Beyond the window we offered; the Mac sends it again once there is room.
+        } else if tcp.sequenceNumber == flow.clientNextSeq {
+            flow.clientNextSeq &+= UInt32(tcp.payload.count)
+            writeToHostChannel(&flow, data: tcp.payload)
+            tcpSegmentsForwarded &+= 1
+
+            deliverOutOfOrderSegments(&flow)
+        } else if seqLess(tcp.sequenceNumber, flow.clientNextSeq) {
+            // Retransmission / overlap: handle partial new tail if any, then re-ACK.
+            let overlap = Int(flow.clientNextSeq &- tcp.sequenceNumber)
+            if overlap < tcp.payload.count {
+                let fresh = Data(tcp.payload.dropFirst(overlap))
+                flow.clientNextSeq &+= UInt32(fresh.count)
+                writeToHostChannel(&flow, data: fresh)
+                tcpSegmentsForwarded &+= 1
+                deliverOutOfOrderSegments(&flow)
+            }
+        } else {
+            // Future out-of-order segment: buffer up to 16 segments and send dup-ACK.
+            if flow.outOfOrder.count < 16 {
+                flow.outOfOrder[tcp.sequenceNumber] = tcp.payload
+            }
+        }
+        return true
+    }
+
+    /// Ends the Mac's side once all bytes before its FIN have arrived. Returns whether they have.
+    private func receiveFIN(of tcp: TCPPacket, on flow: inout TCPFlow) -> Bool {
+        guard tcp.sequenceNumber &+ UInt32(tcp.payload.count) == flow.clientNextSeq else { return false }
+        flow.clientNextSeq &+= 1
+        flow.macFinReceived = true
+        if flow.hostPendingBytes == 0 {
+            flow.channel?.close(mode: .output, promise: nil)
+        } // Otherwise `handleTCPHostWritten` does, once the data is out.
+
+        switch flow.state {
+        case .established, .synReceived:
+            flow.state = .finWait
+        case .closeWait:
+            flow.state = flow.unacked.isEmpty ? .closed : .lastAck
+        default:
+            break
+        }
+        return true
     }
 
     /// Reads from the host's socket again once half of the send buffer is free.

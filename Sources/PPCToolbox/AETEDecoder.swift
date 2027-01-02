@@ -375,171 +375,7 @@ public enum AETEDecoder {
         let scriptCode = Int16(bitPattern: try cursor.readBE16(context: "aete scriptCode"))
         let suiteCount = Int(try cursor.readBE16(context: "aete suiteCount"))
 
-        var suites: [AETESuite] = []
-        suites.reserveCapacity(suiteCount)
-
-        for suiteIdx in 0..<suiteCount {
-            // Suite header: pstring name + pstring description + align word
-            let suiteName = try cursor.readPascalString(context: "suite[\(suiteIdx)].name")
-            let suiteDesc = try cursor.readPascalString(context: "suite[\(suiteIdx)].description")
-            cursor.alignWord()
-
-            let suiteID = try cursor.readFourCC(context: "suite[\(suiteIdx)].id")
-            let suiteLevel = Int16(bitPattern: try cursor.readBE16(context: "suite[\(suiteIdx)].level"))
-            let suiteVersion = Int16(bitPattern: try cursor.readBE16(context: "suite[\(suiteIdx)].version"))
-
-            // 1. Events array
-            let eventCount = Int(try cursor.readBE16(context: "suite[\(suiteIdx)].eventCount"))
-            var events: [AETEEvent] = []
-            events.reserveCapacity(eventCount)
-            for evIdx in 0..<eventCount {
-                let evName = try cursor.readPascalString(context: "event[\(evIdx)].name")
-                let evDesc = try cursor.readPascalString(context: "event[\(evIdx)].description")
-                cursor.alignWord()
-
-                let evClass = try cursor.readFourCC(context: "event[\(evIdx)].class")
-                let evID = try cursor.readFourCC(context: "event[\(evIdx)].id")
-
-                let replyType = try cursor.readFourCC(context: "event[\(evIdx)].replyType")
-                let replyDesc = try cursor.readPascalString(context: "event[\(evIdx)].replyDesc")
-                cursor.alignWord()
-                let replyFlags = try cursor.readBE16(context: "event[\(evIdx)].replyFlags")
-
-                let dpType = try cursor.readFourCC(context: "event[\(evIdx)].dpType")
-                let dpDesc = try cursor.readPascalString(context: "event[\(evIdx)].dpDesc")
-                cursor.alignWord()
-                let dpFlags = try cursor.readBE16(context: "event[\(evIdx)].dpFlags")
-
-                let paramCount = Int(try cursor.readBE16(context: "event[\(evIdx)].paramCount"))
-                var params: [AETEParameter] = []
-                params.reserveCapacity(paramCount)
-                for pIdx in 0..<paramCount {
-                    let pName = try cursor.readPascalString(context: "param[\(pIdx)].name")
-                    cursor.alignWord()
-                    let pKeyword = try cursor.readFourCC(context: "param[\(pIdx)].keyword")
-                    let pType = try cursor.readFourCC(context: "param[\(pIdx)].type")
-                    let pDesc = try cursor.readPascalString(context: "param[\(pIdx)].desc")
-                    cursor.alignWord()
-                    let pFlags = try cursor.readBE16(context: "param[\(pIdx)].flags")
-                    params.append(AETEParameter(
-                        name: pName,
-                        keyword: pKeyword,
-                        type: pType,
-                        description: pDesc,
-                        flags: pFlags
-                    ))
-                }
-
-                events.append(AETEEvent(
-                    name: evName,
-                    description: evDesc,
-                    eventClass: evClass,
-                    eventID: evID,
-                    reply: AETEEventSlot(type: replyType, description: replyDesc, flags: replyFlags),
-                    directParameter: AETEEventSlot(type: dpType, description: dpDesc, flags: dpFlags),
-                    parameters: params
-                ))
-            }
-
-            // 2. Classes array
-            let classCount = Int(try cursor.readBE16(context: "suite[\(suiteIdx)].classCount"))
-            var classes: [AETEClass] = []
-            classes.reserveCapacity(classCount)
-            for cIdx in 0..<classCount {
-                let cName = try cursor.readPascalString(context: "class[\(cIdx)].name")
-                cursor.alignWord()
-                let cID = try cursor.readFourCC(context: "class[\(cIdx)].id")
-                let cDesc = try cursor.readPascalString(context: "class[\(cIdx)].desc")
-                cursor.alignWord()
-
-                let propCount = Int(try cursor.readBE16(context: "class[\(cIdx)].propCount"))
-                var properties: [AETEProperty] = []
-                properties.reserveCapacity(propCount)
-                for prIdx in 0..<propCount {
-                    let prName = try cursor.readPascalString(context: "prop[\(prIdx)].name")
-                    cursor.alignWord()
-                    let prID = try cursor.readFourCC(context: "prop[\(prIdx)].id")
-                    let prClass = try cursor.readFourCC(context: "prop[\(prIdx)].class")
-                    let prDesc = try cursor.readPascalString(context: "prop[\(prIdx)].desc")
-                    cursor.alignWord()
-                    let prFlags = try cursor.readBE16(context: "prop[\(prIdx)].flags")
-                    properties.append(AETEProperty(
-                        name: prName,
-                        propertyID: prID,
-                        propertyClass: prClass,
-                        description: prDesc,
-                        flags: prFlags
-                    ))
-                }
-
-                let elemCount = Int(try cursor.readBE16(context: "class[\(cIdx)].elemCount"))
-                var elements: [AETEElement] = []
-                elements.reserveCapacity(elemCount)
-                for eIdx in 0..<elemCount {
-                    let eClass = try cursor.readFourCC(context: "elem[\(eIdx)].class")
-                    let kfCount = Int(try cursor.readBE16(context: "elem[\(eIdx)].keyFormCount"))
-                    var keyForms: [AEFourCC] = []
-                    keyForms.reserveCapacity(kfCount)
-                    for kfIdx in 0..<kfCount {
-                        keyForms.append(try cursor.readFourCC(context: "elem[\(eIdx)].keyForm[\(kfIdx)]"))
-                    }
-                    elements.append(AETEElement(elementClass: eClass, keyForms: keyForms))
-                }
-
-                classes.append(AETEClass(
-                    name: cName,
-                    classID: cID,
-                    description: cDesc,
-                    properties: properties,
-                    elements: elements
-                ))
-            }
-
-            // 3. Comparison operators array
-            let opCount = Int(try cursor.readBE16(context: "suite[\(suiteIdx)].comparisonOpCount"))
-            var compOps: [AETEComparisonOp] = []
-            compOps.reserveCapacity(opCount)
-            for opIdx in 0..<opCount {
-                let opName = try cursor.readPascalString(context: "compOp[\(opIdx)].name")
-                cursor.alignWord()
-                let opID = try cursor.readFourCC(context: "compOp[\(opIdx)].id")
-                let opComment = try cursor.readPascalString(context: "compOp[\(opIdx)].comment")
-                cursor.alignWord()
-                compOps.append(AETEComparisonOp(name: opName, operatorID: opID, comment: opComment))
-            }
-
-            // 4. Enumerations array
-            let enumCount = Int(try cursor.readBE16(context: "suite[\(suiteIdx)].enumCount"))
-            var enumerations: [AETEEnumeration] = []
-            enumerations.reserveCapacity(enumCount)
-            for enIdx in 0..<enumCount {
-                let enID = try cursor.readFourCC(context: "enum[\(enIdx)].id")
-                let valCount = Int(try cursor.readBE16(context: "enum[\(enIdx)].count"))
-                var enumerators: [AETEEnumerator] = []
-                enumerators.reserveCapacity(valCount)
-                for vIdx in 0..<valCount {
-                    let vName = try cursor.readPascalString(context: "enumerator[\(vIdx)].name")
-                    cursor.alignWord()
-                    let vID = try cursor.readFourCC(context: "enumerator[\(vIdx)].id")
-                    let vComment = try cursor.readPascalString(context: "enumerator[\(vIdx)].comment")
-                    cursor.alignWord()
-                    enumerators.append(AETEEnumerator(name: vName, enumeratorID: vID, comment: vComment))
-                }
-                enumerations.append(AETEEnumeration(enumerationID: enID, enumerators: enumerators))
-            }
-
-            suites.append(AETESuite(
-                name: suiteName,
-                description: suiteDesc,
-                suiteID: suiteID,
-                level: suiteLevel,
-                version: suiteVersion,
-                events: events,
-                classes: classes,
-                comparisonOps: compOps,
-                enumerations: enumerations
-            ))
-        }
+        let suites = try (0..<suiteCount).map { try decodeSuite($0, &cursor) }
 
         return AETEDictionary(
             majorVersion: majorVersion,
@@ -548,6 +384,163 @@ public enum AETEDecoder {
             scriptCode: scriptCode,
             suites: suites
         )
+    }
+
+    /// One suite: its header, then its events, classes, comparison operators and enumerations.
+    private static func decodeSuite(_ index: Int, _ cursor: inout BinaryCursor) throws -> AETESuite {
+        // Suite header: pstring name + pstring description + align word
+        let suiteName = try cursor.readPascalString(context: "suite[\(index)].name")
+        let suiteDesc = try cursor.readPascalString(context: "suite[\(index)].description")
+        cursor.alignWord()
+
+        let suiteID = try cursor.readFourCC(context: "suite[\(index)].id")
+        let suiteLevel = Int16(bitPattern: try cursor.readBE16(context: "suite[\(index)].level"))
+        let suiteVersion = Int16(bitPattern: try cursor.readBE16(context: "suite[\(index)].version"))
+
+        let eventCount = Int(try cursor.readBE16(context: "suite[\(index)].eventCount"))
+        let events = try (0..<eventCount).map { try decodeEvent($0, &cursor) }
+        let classCount = Int(try cursor.readBE16(context: "suite[\(index)].classCount"))
+        let classes = try (0..<classCount).map { try decodeClass($0, &cursor) }
+        let opCount = Int(try cursor.readBE16(context: "suite[\(index)].comparisonOpCount"))
+        let compOps = try (0..<opCount).map { try decodeComparisonOp($0, &cursor) }
+        let enumCount = Int(try cursor.readBE16(context: "suite[\(index)].enumCount"))
+        let enumerations = try (0..<enumCount).map { try decodeEnumeration($0, &cursor) }
+
+        return AETESuite(
+            name: suiteName,
+            description: suiteDesc,
+            suiteID: suiteID,
+            level: suiteLevel,
+            version: suiteVersion,
+            events: events,
+            classes: classes,
+            comparisonOps: compOps,
+            enumerations: enumerations
+        )
+    }
+
+    private static func decodeEvent(_ index: Int, _ cursor: inout BinaryCursor) throws -> AETEEvent {
+        let evName = try cursor.readPascalString(context: "event[\(index)].name")
+        let evDesc = try cursor.readPascalString(context: "event[\(index)].description")
+        cursor.alignWord()
+
+        let evClass = try cursor.readFourCC(context: "event[\(index)].class")
+        let evID = try cursor.readFourCC(context: "event[\(index)].id")
+
+        let replyType = try cursor.readFourCC(context: "event[\(index)].replyType")
+        let replyDesc = try cursor.readPascalString(context: "event[\(index)].replyDesc")
+        cursor.alignWord()
+        let replyFlags = try cursor.readBE16(context: "event[\(index)].replyFlags")
+
+        let dpType = try cursor.readFourCC(context: "event[\(index)].dpType")
+        let dpDesc = try cursor.readPascalString(context: "event[\(index)].dpDesc")
+        cursor.alignWord()
+        let dpFlags = try cursor.readBE16(context: "event[\(index)].dpFlags")
+
+        let paramCount = Int(try cursor.readBE16(context: "event[\(index)].paramCount"))
+        let params = try (0..<paramCount).map { try decodeParameter($0, &cursor) }
+
+        return AETEEvent(
+            name: evName,
+            description: evDesc,
+            eventClass: evClass,
+            eventID: evID,
+            reply: AETEEventSlot(type: replyType, description: replyDesc, flags: replyFlags),
+            directParameter: AETEEventSlot(type: dpType, description: dpDesc, flags: dpFlags),
+            parameters: params
+        )
+    }
+
+    private static func decodeParameter(_ index: Int, _ cursor: inout BinaryCursor) throws -> AETEParameter {
+        let pName = try cursor.readPascalString(context: "param[\(index)].name")
+        cursor.alignWord()
+        let pKeyword = try cursor.readFourCC(context: "param[\(index)].keyword")
+        let pType = try cursor.readFourCC(context: "param[\(index)].type")
+        let pDesc = try cursor.readPascalString(context: "param[\(index)].desc")
+        cursor.alignWord()
+        let pFlags = try cursor.readBE16(context: "param[\(index)].flags")
+        return AETEParameter(
+            name: pName,
+            keyword: pKeyword,
+            type: pType,
+            description: pDesc,
+            flags: pFlags
+        )
+    }
+
+    private static func decodeClass(_ index: Int, _ cursor: inout BinaryCursor) throws -> AETEClass {
+        let cName = try cursor.readPascalString(context: "class[\(index)].name")
+        cursor.alignWord()
+        let cID = try cursor.readFourCC(context: "class[\(index)].id")
+        let cDesc = try cursor.readPascalString(context: "class[\(index)].desc")
+        cursor.alignWord()
+
+        let propCount = Int(try cursor.readBE16(context: "class[\(index)].propCount"))
+        let properties = try (0..<propCount).map { try decodeProperty($0, &cursor) }
+
+        let elemCount = Int(try cursor.readBE16(context: "class[\(index)].elemCount"))
+        let elements = try (0..<elemCount).map { try decodeElement($0, &cursor) }
+
+        return AETEClass(
+            name: cName,
+            classID: cID,
+            description: cDesc,
+            properties: properties,
+            elements: elements
+        )
+    }
+
+    private static func decodeProperty(_ index: Int, _ cursor: inout BinaryCursor) throws -> AETEProperty {
+        let prName = try cursor.readPascalString(context: "prop[\(index)].name")
+        cursor.alignWord()
+        let prID = try cursor.readFourCC(context: "prop[\(index)].id")
+        let prClass = try cursor.readFourCC(context: "prop[\(index)].class")
+        let prDesc = try cursor.readPascalString(context: "prop[\(index)].desc")
+        cursor.alignWord()
+        let prFlags = try cursor.readBE16(context: "prop[\(index)].flags")
+        return AETEProperty(
+            name: prName,
+            propertyID: prID,
+            propertyClass: prClass,
+            description: prDesc,
+            flags: prFlags
+        )
+    }
+
+    private static func decodeElement(_ index: Int, _ cursor: inout BinaryCursor) throws -> AETEElement {
+        let eClass = try cursor.readFourCC(context: "elem[\(index)].class")
+        let kfCount = Int(try cursor.readBE16(context: "elem[\(index)].keyFormCount"))
+        var keyForms: [AEFourCC] = []
+        keyForms.reserveCapacity(kfCount)
+        for kfIdx in 0..<kfCount {
+            keyForms.append(try cursor.readFourCC(context: "elem[\(index)].keyForm[\(kfIdx)]"))
+        }
+        return AETEElement(elementClass: eClass, keyForms: keyForms)
+    }
+
+    private static func decodeComparisonOp(_ index: Int, _ cursor: inout BinaryCursor) throws -> AETEComparisonOp {
+        let opName = try cursor.readPascalString(context: "compOp[\(index)].name")
+        cursor.alignWord()
+        let opID = try cursor.readFourCC(context: "compOp[\(index)].id")
+        let opComment = try cursor.readPascalString(context: "compOp[\(index)].comment")
+        cursor.alignWord()
+        return AETEComparisonOp(name: opName, operatorID: opID, comment: opComment)
+    }
+
+    private static func decodeEnumeration(_ index: Int, _ cursor: inout BinaryCursor) throws -> AETEEnumeration {
+        let enID = try cursor.readFourCC(context: "enum[\(index)].id")
+        let valCount = Int(try cursor.readBE16(context: "enum[\(index)].count"))
+        var enumerators: [AETEEnumerator] = []
+        enumerators.reserveCapacity(valCount)
+        for vIdx in 0..<valCount {
+            let vName = try cursor.readPascalString(context: "enumerator[\(vIdx)].name")
+            cursor.alignWord()
+            let vID = try cursor.readFourCC(context: "enumerator[\(vIdx)].id")
+            let vComment = try cursor.readPascalString(context: "enumerator[\(vIdx)].comment")
+            cursor.alignWord()
+            enumerators.append(AETEEnumerator(name: vName, enumeratorID: vID, comment: vComment))
+        }
+        return AETEEnumeration(enumerationID: enID, enumerators: enumerators)
     }
 
     /// Extract and decode one or more `'aete'` dictionaries from a `GetAETE` (`'ascr'`/`'gdte'`)

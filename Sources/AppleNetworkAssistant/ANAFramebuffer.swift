@@ -304,57 +304,17 @@ public enum ANATileCodec {
         cache: inout ANATileCache
     ) throws -> [ANADecodedTile] {
         var tiles: [ANADecodedTile] = []
-        var pos = 0
-        let total = data.count
-
-        @inline(__always)
-        func readU16() throws -> UInt16 {
-            guard pos + 2 <= total else {
-                throw ANAWireError.truncatedData(expected: pos + 2, available: total)
-            }
-            let val = ANAWireCodec.readBE16(data, at: pos)
-            pos += 2
-            return val
-        }
-
-        @inline(__always)
-        func readU32() throws -> UInt32 {
-            guard pos + 4 <= total else {
-                throw ANAWireError.truncatedData(expected: pos + 4, available: total)
-            }
-            let val = ANAWireCodec.readBE32(data, at: pos)
-            pos += 4
-            return val
-        }
-
-        @inline(__always)
-        func readU8() throws -> UInt8 {
-            guard pos < total else {
-                throw ANAWireError.truncatedData(expected: pos + 1, available: total)
-            }
-            let val = data[data.startIndex + pos]
-            pos += 1
-            return val
-        }
-
-        @inline(__always)
-        func expectTrailer() throws {
-            let trailer = try readU16()
-            guard trailer == ANAConstants.tileRecordTrailer else {
-                throw ANAWireError.missingTileTrailer(trailer)
-            }
-        }
-
-        while pos < total {
-            let word0 = try readU16()
+        var reader = TileReader(data: data)
+        while !reader.isAtEnd {
+            let word0 = try reader.readU16()
             let tileIndex = Int(word0 & 0x7FFF)
             let geom = try tileGeometry(tileIndex: tileIndex, screenWidth: screenWidth, screenHeight: screenHeight)
             let pixelCount = geom.width * geom.height
 
             // Fast Solid Shorthand (`word0 & 0x8000 != 0`): RGB555 color + 0xFFFF, NOT cached.
             if (word0 & 0x8000) != 0 {
-                let color = try readU16() & 0x7FFF
-                try expectTrailer()
+                let color = try reader.readU16() & 0x7FFF
+                try reader.expectTrailer()
                 tiles.append(ANADecodedTile(
                     tileIndex: tileIndex,
                     x: geom.x, y: geom.y, width: geom.width, height: geom.height,
@@ -364,13 +324,13 @@ public enum ANATileCodec {
                 continue
             }
 
-            let word1 = try readU16()
+            let word1 = try reader.readU16()
 
             // Cache Hit (`word1 & 0x8000 != 0`): cacheSlot + expectedTileIdx + 0xFFFF.
             if (word1 & 0x8000) != 0 {
                 let slot = Int(word1 & 0x7FFF)
-                _ = try readU16() // expectedTileIdx verification word always present on wire
-                try expectTrailer()
+                _ = try reader.readU16() // expectedTileIdx verification word always present on wire
+                try reader.expectTrailer()
                 let cached = try cache.lookup(slot: slot)
                 guard cached.count >= pixelCount else {
                     throw ANAWireError.invalidTileBounds("Cached tile at slot \(slot) has \(cached.count) px < \(pixelCount)")
@@ -387,8 +347,8 @@ public enum ANATileCodec {
 
             // Explicit Solid (`word1 == 1`): RGB555 color + 0xFFFF, NOT cached.
             if word1 == 1 {
-                let color = try readU16() & 0x7FFF
-                try expectTrailer()
+                let color = try reader.readU16() & 0x7FFF
+                try reader.expectTrailer()
                 tiles.append(ANADecodedTile(
                     tileIndex: tileIndex,
                     x: geom.x, y: geom.y, width: geom.width, height: geom.height,
@@ -399,10 +359,83 @@ public enum ANATileCodec {
             }
 
             // All remaining modes (`word1 == 0` or `word1 in 2...256`) carry a cacheSlot and write to cache.
-            let cacheSlot = Int(try readU16())
-            var pixels = [UInt16](repeating: 0, count: pixelCount)
-            let mode: ANADecodedTile.Mode
+            let cacheSlot = Int(try reader.readU16())
+            let (pixels, mode) = try reader.readPixels(
+                word1: word1, width: geom.width, height: geom.height, slot: cacheSlot
+            )
+            try reader.expectTrailer()
+            try cache.store(pixels, at: cacheSlot)
+            tiles.append(ANADecodedTile(
+                tileIndex: tileIndex,
+                x: geom.x, y: geom.y, width: geom.width, height: geom.height,
+                rgb555: pixels,
+                mode: mode
+            ))
+        }
 
+        return tiles
+    }
+
+    /// Reads the numbers and the pixels of a tile stream.
+    private struct TileReader {
+        private let data: Data
+        private let total: Int
+        private var pos = 0
+
+        init(data: Data) {
+            self.data = data
+            total = data.count
+        }
+
+        var isAtEnd: Bool { pos >= total }
+
+        @inline(__always)
+        mutating func readU16() throws -> UInt16 {
+            guard pos + 2 <= total else {
+                throw ANAWireError.truncatedData(expected: pos + 2, available: total)
+            }
+            let val = ANAWireCodec.readBE16(data, at: pos)
+            pos += 2
+            return val
+        }
+
+        @inline(__always)
+        mutating func readU32() throws -> UInt32 {
+            guard pos + 4 <= total else {
+                throw ANAWireError.truncatedData(expected: pos + 4, available: total)
+            }
+            let val = ANAWireCodec.readBE32(data, at: pos)
+            pos += 4
+            return val
+        }
+
+        @inline(__always)
+        mutating func readU8() throws -> UInt8 {
+            guard pos < total else {
+                throw ANAWireError.truncatedData(expected: pos + 1, available: total)
+            }
+            let val = data[data.startIndex + pos]
+            pos += 1
+            return val
+        }
+
+        @inline(__always)
+        mutating func expectTrailer() throws {
+            let trailer = try readU16()
+            guard trailer == ANAConstants.tileRecordTrailer else {
+                throw ANAWireError.missingTileTrailer(trailer)
+            }
+        }
+
+        /// The pixels of a tile that is neither solid nor cached. `word1` says how they are packed.
+        mutating func readPixels(
+            word1: UInt16,
+            width: Int,
+            height: Int,
+            slot: Int
+        ) throws -> (pixels: [UInt16], mode: ANADecodedTile.Mode) {
+            let pixelCount = width * height
+            var pixels = [UInt16](repeating: 0, count: pixelCount)
             if word1 == 0 {
                 // Bit-15 2-pixel RLE RGB555 (`Remote Desktop` `FUN_0000b8c8 @ 0x0000b8c8`).
                 var written = 0
@@ -416,30 +449,30 @@ public enum ANATileCodec {
                         written += 1
                     }
                 }
-                mode = .rawBit15RLE(slot: cacheSlot)
+                return (pixels, .rawBit15RLE(slot: slot))
             } else if word1 == 2 {
                 // 1-bpp palettized (4 B / row MSB-first even on partial right-edge tiles).
                 let p0 = try readU16() & 0x7FFF
                 let p1 = try readU16() & 0x7FFF
-                for row in 0..<geom.height {
+                for row in 0..<height {
                     let bits = try readU32()
-                    let rowBase = row * geom.width
-                    for col in 0..<geom.width {
+                    let rowBase = row * width
+                    for col in 0..<width {
                         let bit = (bits >> (31 - col)) & 1
                         pixels[rowBase + col] = (bit == 1) ? p1 : p0
                     }
                 }
-                mode = .palettized1bpp(slot: cacheSlot)
+                return (pixels, .palettized1bpp(slot: slot))
             } else if word1 <= 4 {
                 // 2-bpp palettized (8 B / row MSB-first).
                 let count = Int(word1)
                 var pal = [UInt16](repeating: 0, count: 4)
                 for i in 0..<count { pal[i] = try readU16() & 0x7FFF }
-                for row in 0..<geom.height {
+                for row in 0..<height {
                     let w0 = try readU32()
                     let w1 = try readU32()
-                    let rowBase = row * geom.width
-                    for col in 0..<geom.width {
+                    let rowBase = row * width
+                    for col in 0..<width {
                         let idx: Int
                         if col < 16 {
                             idx = Int((w0 >> (30 - 2 * col)) & 3)
@@ -449,26 +482,26 @@ public enum ANATileCodec {
                         pixels[rowBase + col] = pal[idx]
                     }
                 }
-                mode = .palettized2bpp(slot: cacheSlot, colors: count)
+                return (pixels, .palettized2bpp(slot: slot, colors: count))
             } else if word1 <= 16 {
                 // 4-bpp palettized (16 B / row MSB-first nibbles).
                 let count = Int(word1)
                 var pal = [UInt16](repeating: 0, count: 16)
                 for i in 0..<count { pal[i] = try readU16() & 0x7FFF }
-                for row in 0..<geom.height {
+                for row in 0..<height {
                     let w0 = try readU32()
                     let w1 = try readU32()
                     let w2 = try readU32()
                     let w3 = try readU32()
                     let words = [w0, w1, w2, w3]
-                    let rowBase = row * geom.width
-                    for col in 0..<geom.width {
+                    let rowBase = row * width
+                    for col in 0..<width {
                         let w = words[col >> 3]
                         let idx = Int((w >> (28 - 4 * (col & 7))) & 0x0F)
                         pixels[rowBase + col] = pal[idx]
                     }
                 }
-                mode = .palettized4bpp(slot: cacheSlot, colors: count)
+                return (pixels, .palettized4bpp(slot: slot, colors: count))
             } else if word1 <= 256 {
                 // 7-bit palette index + bit-7 repeat-2x RLE persisting across row boundaries.
                 let count = Int(word1)
@@ -485,22 +518,11 @@ public enum ANATileCodec {
                         repeatByte = 0
                     }
                 }
-                mode = .palettized7bitRLE(slot: cacheSlot, colors: count)
+                return (pixels, .palettized7bitRLE(slot: slot, colors: count))
             } else {
                 throw ANAWireError.invalidField("Invalid 32x32 tile palette count \(word1)")
             }
-
-            try expectTrailer()
-            try cache.store(pixels, at: cacheSlot)
-            tiles.append(ANADecodedTile(
-                tileIndex: tileIndex,
-                x: geom.x, y: geom.y, width: geom.width, height: geom.height,
-                rgb555: pixels,
-                mode: mode
-            ))
         }
-
-        return tiles
     }
 }
 

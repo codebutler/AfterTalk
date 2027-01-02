@@ -1259,231 +1259,206 @@ public struct NetBootProtocolResponder: Sendable {
         shadowProvider: (_ mac: NetBootMACAddress, _ image: NetBootAdvertisedImage) -> NetBootShadowReplyInfo
     ) -> NetBootResponderReply? {
         guard !images.isEmpty else { return nil }
-        guard let bsdpType = bsdp.messageType else { return nil }
-
-        // Reply port: BSDP sub-option 5 overrides UDP port 68 when present and non-zero.
-        let replyPort = (bsdp.replyPort ?? 0) > 0 ? bsdp.replyPort! : BOOTPConstants.clientPort
-        let hwLabel = vendor.systemIdentifier.map { "\(vendor.architecture)/\($0)" } ?? vendor.architecture
-
-        switch bsdpType {
+        let inform = BSDPInform(request: request, mac: mac, vendor: vendor, bsdp: bsdp)
+        switch bsdp.messageType {
         case .list:
-            // Filter images by client's requested architecture (when specified) and sub-option 11 attribute mask.
-            let matching = images.filter { img in
-                guard img.supports(vendor.architecture) else { return false }
-                if !bsdp.attributesFilterList.isEmpty {
-                    return bsdp.attributesFilterList.contains(img.id.attributesWord)
-                }
-                return true
-            }
-            guard !matching.isEmpty else { return nil }
-
-            let defaultImage = matching.first(where: \.isDefault) ?? matching[0]
-            // The default image comes first, because entries are dropped from the end below.
-            var listEntries = ([defaultImage] + matching.filter { $0.id != defaultImage.id })
-                .map { BSDPImageListEntry(imageID: $0.id, name: $0.name) }
-
-            func makeReply() -> BOOTPPacket {
-                let replyBSDP = BSDPOptions(
-                    messageType: .list,
-                    serverIdentifier: serverIP,
-                    serverPriority: serverPriority,
-                    defaultBootImageID: defaultImage.id,
-                    bootImageList: listEntries
-                )
-
-                var replyOptions: [DHCPRawOption] = [
-                    DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.ack.rawValue])),
-                    DHCPRawOption(code: .serverIdentifier, value: Data(serverIP.bytes)),
-                    DHCPRawOption(code: .vendorClassIdentifier, value: Data(BOOTPConstants.bsdpVendorClassPrefix.utf8)),
-                ]
-                // Emit Option 43 split strictly on complete sub-option boundaries so `Startup Disk 9.2.6`
-                // (`FUN_1001a174` line 77 -> `FUN_1001a278`) parses every chunk cleanly without RFC 3396 concat.
-                replyOptions.append(contentsOf: replyBSDP.encodeDHCPOptions())
-
-                // ProxyDHCP invariant: yiaddr MUST be 0.0.0.0 so we never assign an IP address!
-                return BOOTPPacket(
-                    op: .bootReply,
-                    htype: request.htype,
-                    hlen: request.hlen,
-                    hops: 0,
-                    xid: request.xid,
-                    secs: 0,
-                    flags: request.flags,
-                    ciaddr: request.ciaddr,
-                    yiaddr: .zero,
-                    siaddr: serverIP,
-                    giaddr: request.giaddr,
-                    chaddr: request.chaddr,
-                    sname: serverName,
-                    file: "",
-                    hasDHCPMagicCookie: true,
-                    options: replyOptions
-                )
-            }
-
-            var reply = makeReply()
-            // The client may limit the size of a reply, IP and UDP headers included; every client takes 576 bytes
-            // (RFC 2132 §9.10). Leave out the last images rather than send a list it can't receive.
-            if let limitBytes = request.optionValue(.maxMessageSize), limitBytes.count == 2 {
-                let announced = limitBytes.reduce(0) { $0 << 8 | Int($1) }
-                let limit = max(576, announced) - 28
-                while listEntries.count > 1, reply.encode().count > limit {
-                    listEntries.removeLast()
-                    reply = makeReply()
-                }
-            }
-
-            return NetBootResponderReply(
-                packet: reply,
-                destinationPort: replyPort,
-                shouldBroadcast: request.ciaddr == .zero || request.isBroadcastRequested,
-                kind: .bsdpList,
-                clientMAC: mac.description,
-                assignedIP: nil,
-                imageName: defaultImage.name,
-                clientHardware: hwLabel.isEmpty ? nil : hwLabel
-            )
-
+            return listImages(for: inform)
         case .select:
-            // Apple BSDP.doc: If the client included sub-option 3 (Server Identifier) naming a different
-            // BSDP server, we MUST silently ignore the SELECT so only the chosen server replies.
+            // Apple BSDP.doc: a SELECT that names another BSDP server (sub-option 3) is for that server only.
             if let targetServer = bsdp.serverIdentifier, targetServer != serverIP {
                 return nil
             }
-
             let requestedID = bsdp.selectedBootImageID
             let selected = requestedID.flatMap { id in images.first(where: { $0.id == id }) }
                 ?? images.defaultImage(for: vendor.architecture)
-
-            guard let image = selected,
-                  (requestedID == nil || image.id == requestedID) else {
-                // Unknown image ID explicitly requested from our server -> respond with BSDP FAILED (3).
-                let failBSDP = BSDPOptions(
-                    messageType: .failed,
-                    serverIdentifier: serverIP
-                )
-                let reply = BOOTPPacket(
-                    op: .bootReply,
-                    htype: request.htype,
-                    hlen: request.hlen,
-                    xid: request.xid,
-                    flags: request.flags,
-                    ciaddr: request.ciaddr,
-                    yiaddr: .zero,
-                    siaddr: serverIP,
-                    giaddr: request.giaddr,
-                    chaddr: request.chaddr,
-                    sname: serverName,
-                    file: "",
-                    hasDHCPMagicCookie: true,
-                    options: [
-                        DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.ack.rawValue])),
-                        DHCPRawOption(code: .serverIdentifier, value: Data(serverIP.bytes)),
-                        DHCPRawOption(code: .vendorClassIdentifier, value: Data(BOOTPConstants.bsdpVendorClassPrefix.utf8)),
-                        DHCPRawOption(code: .vendorSpecificInformation, value: failBSDP.encode()),
-                    ]
-                )
-                return NetBootResponderReply(
-                    packet: reply,
-                    destinationPort: replyPort,
-                    shouldBroadcast: request.ciaddr == .zero || request.isBroadcastRequested,
-                    kind: .bsdpFailed,
-                    clientMAC: mac.description,
-                    assignedIP: nil,
-                    imageName: nil,
-                    clientHardware: hwLabel.isEmpty ? nil : hwLabel
-                )
+            guard let image = selected, requestedID == nil || image.id == requestedID else {
+                return refuseSelection(of: inform)
             }
+            return confirmSelection(of: image, for: inform, shadow: shadowProvider(mac, image))
+        case .failed, nil:
+            return nil
+        }
+    }
 
-            // Provision per-client shadow allocation.
-            let shadow = shadowProvider(mac, image)
+    /// A BSDP request with what every reply to it needs.
+    private struct BSDPInform {
+        let request: BOOTPPacket
+        let mac: NetBootMACAddress
+        let vendor: BSDPVendorClass
+        let bsdp: BSDPOptions
 
-            var replyOptions: [DHCPRawOption] = [
+        /// BSDP sub-option 5 overrides UDP port 68 when it is there and not zero.
+        var replyPort: UInt16 {
+            guard let port = bsdp.replyPort, port > 0 else { return BOOTPConstants.clientPort }
+            return port
+        }
+
+        var hardware: String? {
+            let label = vendor.systemIdentifier.map { "\(vendor.architecture)/\($0)" } ?? vendor.architecture
+            return label.isEmpty ? nil : label
+        }
+    }
+
+    /// Answers a LIST with the images that fit the client's kind of Mac and its attribute filter (sub-option 11).
+    private func listImages(for inform: BSDPInform) -> NetBootResponderReply? {
+        let filter = inform.bsdp.attributesFilterList
+        let matching = images.filter { image in
+            image.supports(inform.vendor.architecture)
+                && (filter.isEmpty || filter.contains(image.id.attributesWord))
+        }
+        guard !matching.isEmpty else { return nil }
+
+        let defaultImage = matching.first(where: \.isDefault) ?? matching[0]
+        // The default image comes first, because entries are dropped from the end below.
+        var listEntries = ([defaultImage] + matching.filter { $0.id != defaultImage.id })
+            .map { BSDPImageListEntry(imageID: $0.id, name: $0.name) }
+
+        func makeReply() -> BOOTPPacket {
+            let replyBSDP = BSDPOptions(
+                messageType: .list,
+                serverIdentifier: serverIP,
+                serverPriority: serverPriority,
+                defaultBootImageID: defaultImage.id,
+                bootImageList: listEntries
+            )
+            // Emit Option 43 split strictly on complete sub-option boundaries so `Startup Disk 9.2.6`
+            // (`FUN_1001a174` line 77 -> `FUN_1001a278`) parses every chunk cleanly without RFC 3396 concat.
+            return bsdpAcknowledgement(of: inform.request, options: replyBSDP.encodeDHCPOptions())
+        }
+
+        var reply = makeReply()
+        // The client may limit the size of a reply, IP and UDP headers included; every client takes 576 bytes
+        // (RFC 2132 §9.10). Leave out the last images rather than send a list it can't receive.
+        if let limitBytes = inform.request.optionValue(.maxMessageSize), limitBytes.count == 2 {
+            let announced = limitBytes.reduce(0) { $0 << 8 | Int($1) }
+            let limit = max(576, announced) - 28
+            while listEntries.count > 1, reply.encode().count > limit {
+                listEntries.removeLast()
+                reply = makeReply()
+            }
+        }
+
+        return bsdpReply(reply, to: inform, kind: .bsdpList, imageName: defaultImage.name)
+    }
+
+    /// Answers a SELECT of an image this server doesn't have with BSDP FAILED (3).
+    private func refuseSelection(of inform: BSDPInform) -> NetBootResponderReply {
+        let failure = BSDPOptions(messageType: .failed, serverIdentifier: serverIP)
+        let reply = bsdpAcknowledgement(
+            of: inform.request,
+            options: [DHCPRawOption(code: .vendorSpecificInformation, value: failure.encode())]
+        )
+        return bsdpReply(reply, to: inform, kind: .bsdpFailed, imageName: nil)
+    }
+
+    /// Answers a SELECT with where the client finds its booter, the system disk and its shadow image.
+    private func confirmSelection(
+        of image: NetBootAdvertisedImage,
+        for inform: BSDPInform,
+        shadow: NetBootShadowReplyInfo
+    ) -> NetBootResponderReply {
+        var options: [DHCPRawOption] = []
+        if image.id.kind == .macOS9 {
+            // Classic Mac OS 9 BSDP SELECT ACK (`kind == 0`):
+            // Verified against `Mac OS ROM 9.6.1` (`MacOS_NB9_2002.elf` `FUN_0020d234` + `FUN_0020c980`):
+            // Open Firmware saves this SELECT ACK in `/chosen/bsdp-response`. `Mac OS ROM` walks
+            // `/chosen/dhcp-response` and then `/chosen/bsdp-response` at offset 240, reading ONLY
+            // top-level DHCP options `230, 232, 233, 234, [235], 237, 238, [239]`.
+            // Option 17 (`root-path`) and Option 43 sub-options `128/129/130` are Mac OS X ONLY and
+            // are explicitly ignored by `Mac OS ROM`!
+            let replyBSDP = BSDPOptions(
+                messageType: .select,
+                serverIdentifier: serverIP,
+                selectedBootImageID: image.id
+            )
+            options.append(contentsOf: replyBSDP.encodeDHCPOptions())
+            let macNCOpts = buildMacNCOptions(image: image, shadow: shadow, includeServerInfo: false)
+            options.append(contentsOf: macNCOpts.encodeOptions())
+        } else {
+            // Mac OS X (`kind == 1/2`) & Diagnostics (`kind == 3`): Option 17 `root-path` +
+            // Option 43 sub-options `128/129/130` (`shadowMountPath`, `shadowFilePath`, `machineName`).
+            let rootAFPURL = Self.makeAFPURL(
+                serverIP: serverIP,
+                port: afpPort,
+                volume: shadow.sharedVolumeName,
+                relativePath: image.systemImageRelativePath,
+                username: shadow.afpUsername,
+                password: shadow.afpPassword
+            )
+            let shadowMountAFPURL = Self.makeAFPURL(
+                serverIP: serverIP,
+                port: afpPort,
+                volume: shadow.shadowVolumeName,
+                relativePath: nil,
+                username: shadow.afpUsername,
+                password: shadow.afpPassword
+            )
+            let replyBSDP = BSDPOptions(
+                messageType: .select,
+                serverIdentifier: serverIP,
+                selectedBootImageID: image.id,
+                shadowMountPath: shadowMountAFPURL,
+                shadowFilePath: shadow.shadowFileRelativePath,
+                machineName: shadow.machineName
+            )
+            options.append(DHCPRawOption(code: .rootPath, value: Data(rootAFPURL.utf8)))
+            options.append(contentsOf: replyBSDP.encodeDHCPOptions())
+        }
+
+        let reply = bsdpAcknowledgement(
+            of: inform.request,
+            bootFile: image.booterPath(for: inform.vendor.architecture),
+            options: options
+        )
+        return bsdpReply(reply, to: inform, kind: .bsdpSelect, imageName: image.name)
+    }
+
+    /// A DHCPACK with Apple's vendor class and `options`. `siaddr` names the TFTP server and `bootFile` the booter.
+    ///
+    /// A BSDP server answers beside the real DHCP server, so `yiaddr` must stay 0.0.0.0: it never assigns an address.
+    private func bsdpAcknowledgement(
+        of request: BOOTPPacket,
+        bootFile: String = "",
+        options: [DHCPRawOption]
+    ) -> BOOTPPacket {
+        BOOTPPacket(
+            op: .bootReply,
+            htype: request.htype,
+            hlen: request.hlen,
+            xid: request.xid,
+            flags: request.flags,
+            ciaddr: request.ciaddr,
+            yiaddr: .zero,
+            siaddr: serverIP,
+            giaddr: request.giaddr,
+            chaddr: request.chaddr,
+            sname: serverName,
+            file: bootFile,
+            hasDHCPMagicCookie: true,
+            options: [
                 DHCPRawOption(code: .dhcpMessageType, value: Data([DHCPMessageType.ack.rawValue])),
                 DHCPRawOption(code: .serverIdentifier, value: Data(serverIP.bytes)),
                 DHCPRawOption(code: .vendorClassIdentifier, value: Data(BOOTPConstants.bsdpVendorClassPrefix.utf8)),
-            ]
+            ] + options
+        )
+    }
 
-            if image.id.kind == .macOS9 {
-                // Classic Mac OS 9 BSDP SELECT ACK (`kind == 0`):
-                // Verified against `Mac OS ROM 9.6.1` (`MacOS_NB9_2002.elf` `FUN_0020d234` + `FUN_0020c980`):
-                // Open Firmware saves this SELECT ACK in `/chosen/bsdp-response`. `Mac OS ROM` walks
-                // `/chosen/dhcp-response` and then `/chosen/bsdp-response` at offset 240, reading ONLY
-                // top-level DHCP options `230, 232, 233, 234, [235], 237, 238, [239]`.
-                // Option 17 (`root-path`) and Option 43 sub-options `128/129/130` are Mac OS X ONLY and
-                // are explicitly ignored by `Mac OS ROM`!
-                let replyBSDP = BSDPOptions(
-                    messageType: .select,
-                    serverIdentifier: serverIP,
-                    selectedBootImageID: image.id
-                )
-                replyOptions.append(contentsOf: replyBSDP.encodeDHCPOptions())
-                let macNCOpts = buildMacNCOptions(image: image, shadow: shadow, includeServerInfo: false)
-                replyOptions.append(contentsOf: macNCOpts.encodeOptions())
-            } else {
-                // Mac OS X (`kind == 1/2`) & Diagnostics (`kind == 3`): Option 17 `root-path` +
-                // Option 43 sub-options `128/129/130` (`shadowMountPath`, `shadowFilePath`, `machineName`).
-                let rootAFPURL = Self.makeAFPURL(
-                    serverIP: serverIP,
-                    port: afpPort,
-                    volume: shadow.sharedVolumeName,
-                    relativePath: image.systemImageRelativePath,
-                    username: shadow.afpUsername,
-                    password: shadow.afpPassword
-                )
-                let shadowMountAFPURL = Self.makeAFPURL(
-                    serverIP: serverIP,
-                    port: afpPort,
-                    volume: shadow.shadowVolumeName,
-                    relativePath: nil,
-                    username: shadow.afpUsername,
-                    password: shadow.afpPassword
-                )
-                let replyBSDP = BSDPOptions(
-                    messageType: .select,
-                    serverIdentifier: serverIP,
-                    selectedBootImageID: image.id,
-                    shadowMountPath: shadowMountAFPURL,
-                    shadowFilePath: shadow.shadowFileRelativePath,
-                    machineName: shadow.machineName
-                )
-                replyOptions.append(DHCPRawOption(code: .rootPath, value: Data(rootAFPURL.utf8)))
-                replyOptions.append(contentsOf: replyBSDP.encodeDHCPOptions())
-            }
-
-            // ProxyDHCP invariant: yiaddr MUST be 0.0.0.0; siaddr points to TFTP server, file points to booter.
-            let reply = BOOTPPacket(
-                op: .bootReply,
-                htype: request.htype,
-                hlen: request.hlen,
-                xid: request.xid,
-                flags: request.flags,
-                ciaddr: request.ciaddr,
-                yiaddr: .zero,
-                siaddr: serverIP,
-                giaddr: request.giaddr,
-                chaddr: request.chaddr,
-                sname: serverName,
-                file: image.booterPath(for: vendor.architecture),
-                hasDHCPMagicCookie: true,
-                options: replyOptions
-            )
-
-            return NetBootResponderReply(
-                packet: reply,
-                destinationPort: replyPort,
-                shouldBroadcast: request.ciaddr == .zero || request.isBroadcastRequested,
-                kind: .bsdpSelect,
-                clientMAC: mac.description,
-                assignedIP: nil,
-                imageName: image.name,
-                clientHardware: hwLabel.isEmpty ? nil : hwLabel
-            )
-
-        case .failed:
-            // Server does not respond to client FAILED messages.
-            return nil
-        }
+    private func bsdpReply(
+        _ packet: BOOTPPacket,
+        to inform: BSDPInform,
+        kind: NetBootResponderReply.Kind,
+        imageName: String?
+    ) -> NetBootResponderReply {
+        NetBootResponderReply(
+            packet: packet,
+            destinationPort: inform.replyPort,
+            shouldBroadcast: inform.request.ciaddr == .zero || inform.request.isBroadcastRequested,
+            kind: kind,
+            clientMAC: inform.mac.description,
+            assignedIP: nil,
+            imageName: imageName,
+            clientHardware: inform.hardware
+        )
     }
 
     // MARK: - Classic NetBoot 1.0 BOOTP (`macnc`) Handler

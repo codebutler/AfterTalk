@@ -310,17 +310,7 @@ public struct ATModemResponder: Sendable {
         // Authentic Apple CCL quirk: stock `Apple Personal Modem` (line 91) sends bare
         // `%C0\r` WITHOUT an `AT` prefix and expects `OK\r\n`. Accept bare `%<cmd>` lines.
         if chars.first == "%" {
-            var idx = 1
-            if idx < chars.count && chars[idx].isLetter {
-                while idx < chars.count && chars[idx].isLetter { idx += 1 }
-                _ = consumeDigits(chars, from: &idx)
-                consumeOptionalAssignmentOrQuery(chars, from: &idx)
-                if idx == chars.count {
-                    appendResultCode(.ok, to: &result.bytesToSend)
-                    return
-                }
-            }
-            appendResultCode(.error, to: &result.bytesToSend)
+            appendResultCode(isVendorCommand(chars) ? .ok : .error, to: &result.bytesToSend)
             return
         }
 
@@ -341,28 +331,7 @@ public struct ATModemResponder: Sendable {
 
             switch ch {
             case "D":
-                // Dial command (ATD / ATDT / ATDP): rest of line is dial string (V.250 §6.3.1).
-                // Stock Apple CCL quirk (61 occurrences across `Apple Personal Modem`,
-                // `Hayes Optima 288`, `US Robotics Universal`, etc.):
-                // Multi-segment dialing sends `ATD^3^7;\r` with a trailing `;` modifier
-                // (V.250 §6.3.1 "return to command state after dialling") and matches
-                // `OK\r\n` before sending the final `ATD^8^9\r` segment!
-                idx += 1
-                if idx < chars.count && (chars[idx] == "T" || chars[idx] == "P") {
-                    idx += 1
-                }
-                let rawDial = String(chars[idx...]).trimmingCharacters(in: .whitespaces)
-                if rawDial.hasSuffix(";") {
-                    // Semicolon-terminated multi-part dial prefix: stay in command state and return OK.
-                    let prefixDigits = String(rawDial.dropLast()).trimmingCharacters(in: .whitespaces)
-                    if !prefixDigits.isEmpty {
-                        lastDialedNumber = prefixDigits
-                    }
-                    shouldConnect = false
-                } else {
-                    lastDialedNumber = rawDial
-                    shouldConnect = true
-                }
+                shouldConnect = dial(String(chars[(idx + 1)...]))
                 idx = chars.count
 
             case "A":
@@ -407,54 +376,11 @@ public struct ATModemResponder: Sendable {
             case "S":
                 // S-parameter register assignment or query (ATS0=1, ATS7=60, ATS0?, V.250 §5.3.2).
                 idx += 1
-                let regNum = consumeDigits(chars, from: &idx)
-                if idx < chars.count && chars[idx] == "=" {
-                    idx += 1
-                    let regVal = consumeDigits(chars, from: &idx) ?? 0
-                    if regNum == 0 {
-                        s0AutoAnswerRings = UInt8(clamping: regVal)
-                    }
-                } else if idx < chars.count && chars[idx] == "?" {
-                    idx += 1
-                    let value = (regNum == 0) ? Int(s0AutoAnswerRings) : 0
-                    let digits = String(value)
-                    let formatted = digits.count < 3 ? String(repeating: "0", count: 3 - digits.count) + digits : digits
-                    result.bytesToSend.append(contentsOf: "\r\n\(formatted)\r\n".utf8)
-                }
+                setOrShowRegister(chars, from: &idx, result: &result)
 
             case "&", "\\", "%", "-", "@", "*", ">":
-                // Extended Hayes / vendor-specific AT modifiers audited across all 60 stock
-                // Apple CCL scripts:
-                // - `&`: `&F`, `&C1`, `&D2`, `&K0`, `&Q6`, `&M0`, `&N0`, `&U0`, `&B1`
-                // - `\`: `\N0`, `\Q3`, `\V1`, `\J0`
-                // - `%`: `%C0`, `%A2=95`, `%A4=0`, `%E1`
-                // - `-`: `-J1`, `-C1`, `-K0`
-                // - `@`: `@B0=2`, `@M0`
-                // - `*`: `*NC10`, `*H0`, `*F2`
-                // - `>`: `at>vdl` (GeoPort / Apple modem vendor commands)
                 idx += 1
-                if ch == ">" {
-                    // Consume vendor command word + optional digits/assignment (e.g. `at>vdl`).
-                    while idx < chars.count && (chars[idx].isLetter || chars[idx].isNumber) {
-                        idx += 1
-                    }
-                    consumeOptionalAssignmentOrQuery(chars, from: &idx)
-                } else if ch == "*" {
-                    // Multi-letter `*` commands (e.g. `AT*NC10`) + optional digits/assignment.
-                    while idx < chars.count && chars[idx].isLetter {
-                        idx += 1
-                    }
-                    _ = consumeDigits(chars, from: &idx)
-                    consumeOptionalAssignmentOrQuery(chars, from: &idx)
-                } else if idx < chars.count && chars[idx].isLetter {
-                    // Single-letter extended prefix (`&Q6`, `%A2=95`, `@B0=2`, `\N0`, `-J1`).
-                    idx += 1
-                    _ = consumeDigits(chars, from: &idx)
-                    consumeOptionalAssignmentOrQuery(chars, from: &idx)
-                } else if idx < chars.count && chars[idx].isNumber {
-                    _ = consumeDigits(chars, from: &idx)
-                    consumeOptionalAssignmentOrQuery(chars, from: &idx)
-                }
+                skipVendorCommand(ch, chars, from: &idx)
 
             case "+":
                 // ITU-T V.250 §5.4 extended syntax (+MS=..., +FCLASS=0, +ES=..., etc.):
@@ -484,6 +410,98 @@ public struct ATModemResponder: Sendable {
             result.connectSpeed = advertisedBaudRate
         } else {
             appendResultCode(.ok, to: &result.bytesToSend)
+        }
+    }
+
+    /// Handles the dial string of `ATD`. Returns whether to connect now.
+    ///
+    /// The rest of the line is the dial string (`ATD` / `ATDT` / `ATDP`, V.250 §6.3.1).
+    /// Stock Apple CCL quirk (61 occurrences across `Apple Personal Modem`,
+    /// `Hayes Optima 288`, `US Robotics Universal`, etc.):
+    /// Multi-segment dialing sends `ATD^3^7;\r` with a trailing `;` modifier
+    /// (V.250 §6.3.1 "return to command state after dialling") and matches
+    /// `OK\r\n` before sending the final `ATD^8^9\r` segment!
+    private mutating func dial(_ text: String) -> Bool {
+        var number = Substring(text)
+        if number.first == "T" || number.first == "P" {
+            number.removeFirst()
+        }
+        let rawDial = number.trimmingCharacters(in: .whitespaces)
+        guard rawDial.hasSuffix(";") else {
+            lastDialedNumber = rawDial
+            return true
+        }
+        let prefixDigits = String(rawDial.dropLast()).trimmingCharacters(in: .whitespaces)
+        if !prefixDigits.isEmpty {
+            lastDialedNumber = prefixDigits
+        }
+        return false
+    }
+
+    /// Whether `chars` is one whole `%` command, as Apple's scripts send it without `AT`.
+    private func isVendorCommand(_ chars: [Character]) -> Bool {
+        var idx = 1
+        guard idx < chars.count, chars[idx].isLetter else { return false }
+        while idx < chars.count && chars[idx].isLetter { idx += 1 }
+        _ = consumeDigits(chars, from: &idx)
+        consumeOptionalAssignmentOrQuery(chars, from: &idx)
+        return idx == chars.count
+    }
+
+    /// Sets (`S0=1`) or shows (`S0?`) a register. Only S0, the rings before it answers, has an effect.
+    private mutating func setOrShowRegister(
+        _ chars: [Character],
+        from idx: inout Int,
+        result: inout ATModemStepResult
+    ) {
+        let regNum = consumeDigits(chars, from: &idx)
+        if idx < chars.count && chars[idx] == "=" {
+            idx += 1
+            let regVal = consumeDigits(chars, from: &idx) ?? 0
+            if regNum == 0 {
+                s0AutoAnswerRings = UInt8(clamping: regVal)
+            }
+        } else if idx < chars.count && chars[idx] == "?" {
+            idx += 1
+            let value = (regNum == 0) ? Int(s0AutoAnswerRings) : 0
+            let digits = String(value)
+            let formatted = digits.count < 3 ? String(repeating: "0", count: 3 - digits.count) + digits : digits
+            result.bytesToSend.append(contentsOf: "\r\n\(formatted)\r\n".utf8)
+        }
+    }
+
+    /// Reads over an extended Hayes or vendor command after its `prefix`; none of them has an effect.
+    ///
+    /// Audited across all 60 stock Apple CCL scripts:
+    /// - `&`: `&F`, `&C1`, `&D2`, `&K0`, `&Q6`, `&M0`, `&N0`, `&U0`, `&B1`
+    /// - `\`: `\N0`, `\Q3`, `\V1`, `\J0`
+    /// - `%`: `%C0`, `%A2=95`, `%A4=0`, `%E1`
+    /// - `-`: `-J1`, `-C1`, `-K0`
+    /// - `@`: `@B0=2`, `@M0`
+    /// - `*`: `*NC10`, `*H0`, `*F2`
+    /// - `>`: `at>vdl` (GeoPort / Apple modem vendor commands)
+    private func skipVendorCommand(_ prefix: Character, _ chars: [Character], from idx: inout Int) {
+        if prefix == ">" {
+            // Consume vendor command word + optional digits/assignment (e.g. `at>vdl`).
+            while idx < chars.count && (chars[idx].isLetter || chars[idx].isNumber) {
+                idx += 1
+            }
+            consumeOptionalAssignmentOrQuery(chars, from: &idx)
+        } else if prefix == "*" {
+            // Multi-letter `*` commands (e.g. `AT*NC10`) + optional digits/assignment.
+            while idx < chars.count && chars[idx].isLetter {
+                idx += 1
+            }
+            _ = consumeDigits(chars, from: &idx)
+            consumeOptionalAssignmentOrQuery(chars, from: &idx)
+        } else if idx < chars.count && chars[idx].isLetter {
+            // Single-letter extended prefix (`&Q6`, `%A2=95`, `@B0=2`, `\N0`, `-J1`).
+            idx += 1
+            _ = consumeDigits(chars, from: &idx)
+            consumeOptionalAssignmentOrQuery(chars, from: &idx)
+        } else if idx < chars.count && chars[idx].isNumber {
+            _ = consumeDigits(chars, from: &idx)
+            consumeOptionalAssignmentOrQuery(chars, from: &idx)
         }
     }
 

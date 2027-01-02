@@ -548,8 +548,13 @@ public actor TFTPServer {
 
     /// Process a datagram received on the main TFTP listening port (port 69).
     private func handleIncomingDatagram(from remote: SocketAddress, data: Data) async {
-        guard isRunning, let listener, let group = eventLoopGroup else { return }
+        guard isRunning, let listener else { return }
         let clientDesc = Self.formatAddress(remote)
+        func refuse(_ filename: String, _ code: TFTPErrorCode, _ reason: String) async {
+            await rejectRequest(
+                on: listener.channel, to: remote, clientDesc: clientDesc, filename: filename, code: code, reason: reason
+            )
+        }
 
         // Only requests belong on this port (RFC 1350 §4), and an ERROR is never answered (RFC 1350 §2).
         guard let opcode = data.first.flatMap({ high in data.dropFirst().first.map { UInt16(high) << 8 | UInt16($0) } }),
@@ -562,14 +567,7 @@ public actor TFTPServer {
         do {
             packet = try TFTPPacket.parse(data)
         } catch {
-            await rejectRequest(
-                on: listener.channel,
-                to: remote,
-                clientDesc: clientDesc,
-                filename: "<malformed>",
-                code: .illegalOperation,
-                reason: "Malformed TFTP request"
-            )
+            await refuse("<malformed>", .illegalOperation, "Malformed TFTP request")
             return
         }
 
@@ -577,14 +575,7 @@ public actor TFTPServer {
         case .rrq(let filename, let mode, let options):
             // RFC 1350 §5: Classic NetBoot Open Firmware uses binary `octet` mode; also allow `netascii` read.
             guard mode == .octet || mode == .netascii else {
-                await rejectRequest(
-                    on: listener.channel,
-                    to: remote,
-                    clientDesc: clientDesc,
-                    filename: filename,
-                    code: .illegalOperation,
-                    reason: "Unsupported TFTP mode '\(mode.rawValue)'"
-                )
+                await refuse(filename, .illegalOperation, "Unsupported TFTP mode '\(mode.rawValue)'")
                 return
             }
 
@@ -593,130 +584,110 @@ public actor TFTPServer {
                 requested: filename,
                 rootDirectory: configuration.rootDirectory
             ), !isExcluded(safeURL) else {
-                await rejectRequest(
-                    on: listener.channel,
-                    to: remote,
-                    clientDesc: clientDesc,
-                    filename: filename,
-                    code: .accessViolation,
-                    reason: "Access violation (unsafe path)"
-                )
+                await refuse(filename, .accessViolation, "Access violation (unsafe path)")
                 return
             }
 
             var isDir: ObjCBool = false
             guard unsafe FileManager.default.fileExists(atPath: safeURL.path, isDirectory: &isDir),
                   !isDir.boolValue else {
-                await rejectRequest(
-                    on: listener.channel,
-                    to: remote,
-                    clientDesc: clientDesc,
-                    filename: filename,
-                    code: .fileNotFound,
-                    reason: "File not found"
-                )
+                await refuse(filename, .fileNotFound, "File not found")
                 return
             }
 
-            let key = TransferKey(clientAddress: clientDesc, filename: filename)
-            let host = remote.ipAddress ?? clientDesc
-            guard await admitTransfer(key, host: host), isRunning else { return }
-
-            let fileSize: UInt64
-            let fileHandle: FileHandle
-            do {
-                let attrs = try FileManager.default.attributesOfItem(atPath: safeURL.path)
-                fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-                fileHandle = try FileHandle(forReadingFrom: safeURL)
-            } catch {
-                await rejectRequest(
-                    on: listener.channel,
-                    to: remote,
-                    clientDesc: clientDesc,
-                    filename: filename,
-                    code: .accessViolation,
-                    reason: "Unable to open file"
-                )
-                return
-            }
-
-            // Initialize RFC 1350 / RFC 2347 transfer state machine and obtain initial OACK or DATA(1).
-            let (transfer, initialPacket) = TFTPReadTransfer.start(
-                requestedOptions: options,
-                fileSize: fileSize,
-                maxBlockSize: configuration.maxBlockSize,
-                defaultTimeoutSeconds: configuration.defaultTimeoutSeconds,
-                maxRetries: configuration.maxRetries
-            ) { offset, length in
-                TFTPTransferSessionHandler.readSlice(from: fileHandle, offset: offset, length: length)
-            }
-
-            let transferID = nextTransferID
-            nextTransferID += 1
-            let sessionHandler = TFTPTransferSessionHandler(
-                clientAddress: remote,
-                filename: filename,
-                fileHandle: fileHandle,
-                transfer: transfer
-            ) { [weak self] succeeded, bytesSent, blksize, detail in
-                Task { [weak self] in
-                    await self?.recordTransferFinished(
-                        key: key,
-                        transferID: transferID,
-                        clientDesc: clientDesc,
-                        filename: filename,
-                        blockSize: blksize,
-                        bytesSent: bytesSent,
-                        succeeded: succeeded,
-                        detail: detail
-                    )
-                }
-            }
-
-            activeTransfers[key] = ActiveTransfer(id: transferID, host: host, handler: sessionHandler, channel: nil)
-
-            // RFC 1350 §4: Bind a fresh ephemeral UDP socket (server TID) matching client IP family.
-            let bindHost = remote.protocol == .inet6 ? "::" : configuration.host
-            let tidBootstrap = DatagramBootstrap(group: group)
-                .channelInitializer { channel in
-                    channel.pipeline.addHandlers([UnanswerableSenderFilter(), sessionHandler])
-                }
-
-            do {
-                let tidChannel = try await tidBootstrap.bind(host: bindHost, port: 0).get()
-                if activeTransfers[key]?.id == transferID {
-                    activeTransfers[key]?.channel = tidChannel
-                }
-                tidChannel.eventLoop.execute {
-                    sessionHandler.startTransfer(on: tidChannel, initialPacket: initialPacket)
-                }
-            } catch {
-                try? fileHandle.close()
-                removeTransfer(key, id: transferID)
-                await rejectRequest(
-                    on: listener.channel,
-                    to: remote,
-                    clientDesc: clientDesc,
-                    filename: filename,
-                    code: .notDefined,
-                    reason: "Failed to allocate transfer socket"
-                )
+            if let failure = await startTransfer(of: safeURL, filename: filename, options: options, to: remote) {
+                await refuse(filename, failure.code, failure.reason)
             }
 
         case .wrq(let filename, _, _):
             // Security invariant: NetBoot TFTP server is strictly read-only.
-            await rejectRequest(
-                on: listener.channel,
-                to: remote,
-                clientDesc: clientDesc,
-                filename: filename,
-                code: .accessViolation,
-                reason: "Read-only TFTP server (WRQ disabled)"
-            )
+            await refuse(filename, .accessViolation, "Read-only TFTP server (WRQ disabled)")
 
         case .data, .ack, .error, .oack:
             break // Dropped above.
         }
+    }
+
+    /// Sends the file at `url` to `remote` from a socket of its own. Returns what to refuse the request with
+    /// when that isn't possible.
+    private func startTransfer(
+        of url: URL,
+        filename: String,
+        options: [TFTPOption],
+        to remote: SocketAddress
+    ) async -> (code: TFTPErrorCode, reason: String)? {
+        guard let group = eventLoopGroup else { return nil }
+        let clientDesc = Self.formatAddress(remote)
+        let key = TransferKey(clientAddress: clientDesc, filename: filename)
+        let host = remote.ipAddress ?? clientDesc
+        guard await admitTransfer(key, host: host), isRunning else { return nil }
+
+        let fileSize: UInt64
+        let fileHandle: FileHandle
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            fileHandle = try FileHandle(forReadingFrom: url)
+        } catch {
+            return (.accessViolation, "Unable to open file")
+        }
+
+        // Initialize RFC 1350 / RFC 2347 transfer state machine and obtain initial OACK or DATA(1).
+        let (transfer, initialPacket) = TFTPReadTransfer.start(
+            requestedOptions: options,
+            fileSize: fileSize,
+            maxBlockSize: configuration.maxBlockSize,
+            defaultTimeoutSeconds: configuration.defaultTimeoutSeconds,
+            maxRetries: configuration.maxRetries
+        ) { offset, length in
+            TFTPTransferSessionHandler.readSlice(from: fileHandle, offset: offset, length: length)
+        }
+
+        let transferID = nextTransferID
+        nextTransferID += 1
+        let sessionHandler = TFTPTransferSessionHandler(
+            clientAddress: remote,
+            filename: filename,
+            fileHandle: fileHandle,
+            transfer: transfer
+        ) { [weak self] succeeded, bytesSent, blksize, detail in
+            Task { [weak self] in
+                await self?.recordTransferFinished(
+                    key: key,
+                    transferID: transferID,
+                    clientDesc: clientDesc,
+                    filename: filename,
+                    blockSize: blksize,
+                    bytesSent: bytesSent,
+                    succeeded: succeeded,
+                    detail: detail
+                )
+            }
+        }
+
+        activeTransfers[key] = ActiveTransfer(id: transferID, host: host, handler: sessionHandler, channel: nil)
+
+        // RFC 1350 §4: Bind a fresh ephemeral UDP socket (server TID) matching client IP family.
+        let bindHost = remote.protocol == .inet6 ? "::" : configuration.host
+        let tidBootstrap = DatagramBootstrap(group: group)
+            .channelInitializer { channel in
+                channel.pipeline.addHandlers([UnanswerableSenderFilter(), sessionHandler])
+            }
+
+        do {
+            let tidChannel = try await tidBootstrap.bind(host: bindHost, port: 0).get()
+            if activeTransfers[key]?.id == transferID {
+                activeTransfers[key]?.channel = tidChannel
+            }
+            tidChannel.eventLoop.execute {
+                sessionHandler.startTransfer(on: tidChannel, initialPacket: initialPacket)
+            }
+        } catch {
+            try? fileHandle.close()
+            removeTransfer(key, id: transferID)
+            return (.notDefined, "Failed to allocate transfer socket")
+        }
+        return nil
     }
 
     /// Whether `file` lies in one of the excluded directories. The comparison ignores case

@@ -15,6 +15,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import Utilities
 public import PAPProtocol
 
 // MARK: - Bridged Printer Configuration
@@ -56,15 +57,15 @@ public struct AirPrintBridgedPrinterConfig: Codable, Equatable, Hashable, Sendab
         colorSupported: Bool? = nil,
         enabled: Bool = true
     ) {
-        let cleanDisplay = Self.trimWhitespace(displayName)
-        let cleanTarget = Self.trimWhitespace(appleTalkTarget)
+        let cleanDisplay = displayName.trimmingWhitespace()
+        let cleanTarget = appleTalkTarget.trimmingWhitespace()
         let effectiveName = cleanDisplay.isEmpty ? (cleanTarget.isEmpty ? printerType.displayName : cleanTarget) : cleanDisplay
         self.displayName = effectiveName
         self.appleTalkTarget = cleanTarget.isEmpty ? effectiveName : cleanTarget
         self.printerType = printerType
-        let cleanZone = Self.trimWhitespace(zone)
+        let cleanZone = zone.trimmingWhitespace()
         self.zone = cleanZone.isEmpty ? "*" : cleanZone
-        self.address = Self.trimWhitespace(address)
+        self.address = address.trimmingWhitespace()
         self.interface = interface
         // Of the StyleWriters that a Mac shares, this model prints in black only.
         let isBlackOnly = self.appleTalkTarget.lowercased().hasSuffix(":stylewriterii")
@@ -148,15 +149,6 @@ public struct AirPrintBridgedPrinterConfig: Codable, Equatable, Hashable, Sendab
             chars.append(hex[Int(b & 0x0F)])
         }
         return String(chars)
-    }
-
-    private static func trimWhitespace(_ value: String) -> String {
-        let trimmed = value.unicodeScalars
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-        return String(String.UnicodeScalarView(trimmed))
     }
 }
 
