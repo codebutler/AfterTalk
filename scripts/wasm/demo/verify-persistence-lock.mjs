@@ -92,7 +92,7 @@ async function main() {
     // Mutate state: change appearance setting (UserDefaults) AND write a real file to AfterTalk Shared over live AFP 2.2!
     const writeRes = await tab1.cdp.eval(`(async () => {
       window.afterTalkDemo.setAppearanceMode('dark');
-      const conn = await window.afterTalkDemo.callTool('afp_connect', { server: 'AfterTalk', volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
+      const conn = await window.afterTalkDemo.callTool('afp_connect', { server: window.afterTalkDemo.getAfterTalkStatus().serverName, volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
       const connJson = JSON.parse(conn.content[0].text);
       if (conn.isError || !connJson.session_id) throw new Error('afp_connect failed: ' + conn.content[0].text);
       const wr = await window.afterTalkDemo.callTool('afp_write_file', {
@@ -106,7 +106,7 @@ async function main() {
       if (wr.isError) throw new Error('afp_write_file failed: ' + wr.content[0].text);
       // Also write a file directly in ~/Shared via VFS (simulating Terminal) and verify live AFP visibility!
       await window.afterTalkDemo.yorefs.writeFile('/home/aftertalk/Shared/from-term.txt', 'from terminal\\n');
-      const conn2 = await window.afterTalkDemo.callTool('afp_connect', { server: 'AfterTalk', volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
+      const conn2 = await window.afterTalkDemo.callTool('afp_connect', { server: window.afterTalkDemo.getAfterTalkStatus().serverName, volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
       const conn2Json = JSON.parse(conn2.content[0].text);
       const liveLs = await window.afterTalkDemo.callTool('afp_ls', { session_id: conn2Json.session_id, volume: 'AfterTalk Shared', path: '/' });
       const liveRd = await window.afterTalkDemo.callTool('afp_read_file', { session_id: conn2Json.session_id, volume: 'AfterTalk Shared', path: '/from-term.txt', encoding: 'utf8' });
@@ -157,7 +157,7 @@ async function main() {
     const bridgeReload = await tab1.cdp.eval(`window.afterTalkDemo.getP2PSnapshot()`);
 
     const readBack = await tab1.cdp.eval(`(async () => {
-      const conn = await window.afterTalkDemo.callTool('afp_connect', { server: 'AfterTalk', volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
+      const conn = await window.afterTalkDemo.callTool('afp_connect', { server: window.afterTalkDemo.getAfterTalkStatus().serverName, volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
       const connJson = JSON.parse(conn.content[0].text);
       const ls = await window.afterTalkDemo.callTool('afp_ls', { session_id: connJson.session_id, volume: 'AfterTalk Shared', path: '/' });
       const rd = await window.afterTalkDemo.callTool('afp_read_file', { session_id: connJson.session_id, volume: 'AfterTalk Shared', path: '/Persisted Note.txt', encoding: 'utf8' });
@@ -265,7 +265,7 @@ async function main() {
       btnText: document.getElementById('profile-lock-action-btn')?.textContent || '',
     })`);
     const tab2FileCheck = await tab2.cdp.eval(`(async () => {
-      const conn = await window.afterTalkDemo.callTool('afp_connect', { server: 'AfterTalk', volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
+      const conn = await window.afterTalkDemo.callTool('afp_connect', { server: window.afterTalkDemo.getAfterTalkStatus().serverName, volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
       const connJson = JSON.parse(conn.content[0].text);
       const rd = await window.afterTalkDemo.callTool('afp_read_file', { session_id: connJson.session_id, volume: 'AfterTalk Shared', path: '/Persisted Note.txt', encoding: 'utf8' });
       await window.afterTalkDemo.callTool('afp_disconnect', { session_id: connJson.session_id });
@@ -309,7 +309,7 @@ async function main() {
     await sleep(600);
     const bootAfterReset = await waitForDemoReady(tab2.cdp);
     const lsAfterReset = await tab2.cdp.eval(`(async () => {
-      const conn = await window.afterTalkDemo.callTool('afp_connect', { server: 'AfterTalk', volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
+      const conn = await window.afterTalkDemo.callTool('afp_connect', { server: window.afterTalkDemo.getAfterTalkStatus().serverName, volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
       const connJson = JSON.parse(conn.content[0].text);
       const ls = await window.afterTalkDemo.callTool('afp_ls', { session_id: connJson.session_id, volume: 'AfterTalk Shared', path: '/' });
       await window.afterTalkDemo.callTool('afp_disconnect', { session_id: connJson.session_id });

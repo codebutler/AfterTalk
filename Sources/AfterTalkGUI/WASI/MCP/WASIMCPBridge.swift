@@ -184,6 +184,8 @@ final class WASIMCPBridge {
     func executeTool(
         name: String, argsJSON: String, clientName: String, caller: Caller, callID: Int32? = nil
     ) async -> WASIMCPCallResult {
+        // MCP Activity shows what agents do, not the demo's own calls.
+        let activityLog = caller == .agent ? boundAppState?.mcpService : nil
         let parsedArgs: [String: WASIJSONValue]
         if argsJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             parsedArgs = [:]
@@ -193,7 +195,7 @@ final class WASIMCPBridge {
             parsedArgs = obj
         } else {
             let err = "Invalid JSON arguments object for tool '\(name)'."
-            boundAppState?.mcpService.recordActivity(
+            activityLog?.recordActivity(
                 clientName: clientName,
                 operation: name,
                 detail: err,
@@ -226,7 +228,7 @@ final class WASIMCPBridge {
             } else {
                 result = try await dispatch(name: name, args: parsedArgs, caller: caller)
             }
-            boundAppState?.mcpService.recordActivity(
+            activityLog?.recordActivity(
                 clientName: clientName,
                 operation: name,
                 detail: summary.isEmpty ? "OK" : summary,
@@ -235,7 +237,7 @@ final class WASIMCPBridge {
             return result
         } catch {
             let msg = error.localizedDescription
-            boundAppState?.mcpService.recordActivity(
+            activityLog?.recordActivity(
                 clientName: clientName,
                 operation: name,
                 detail: summary.isEmpty ? msg : "\(summary) — \(msg)",
