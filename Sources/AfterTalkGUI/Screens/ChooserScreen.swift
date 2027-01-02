@@ -641,9 +641,11 @@ struct ChooserBodyView: Screen {
                 TableSetupColumn("People", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 52)
                 TableSetupScrollFreeze(cols: 0, rows: 1)
                 TableHeadersRow()
-                ForEachValue(rooms) { [self] room in
-                    let hasNamesake = (counts[room.displayName.lowercased()]?.count ?? 0) > 1
-                    chatRoomRow(room, hasNamesake: hasNamesake)
+                WithFont(AppFonts.charcoal) { [self] in
+                    ForEachValue(rooms) { [self] room in
+                        let hasNamesake = (counts[room.displayName.lowercased()]?.count ?? 0) > 1
+                        chatRoomRow(room, hasNamesake: hasNamesake)
+                    }
                 }
             }
         }
