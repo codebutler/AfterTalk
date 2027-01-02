@@ -88,6 +88,11 @@ public struct AFPBackupTransportConfig: Codable, Equatable, Sendable {
     public var uam: String?
     /// Optional `SavedServer.key` linking this backup job to existing Keychain credentials.
     public var savedServerKey: String?
+    /// The name of a saved AppleTalk server. Another Mac can have its address by now, so the login goes only to a
+    /// server that says this name.
+    public var serverName: String?
+    /// The AppleTalk zone of ``serverName``, or `nil` when it is not known.
+    public var serverZone: String?
 
     public init(
         transportType: String = "tcp",
@@ -96,7 +101,9 @@ public struct AFPBackupTransportConfig: Codable, Equatable, Sendable {
         interface: String? = nil,
         localNode: UInt8? = nil,
         uam: String? = nil,
-        savedServerKey: String? = nil
+        savedServerKey: String? = nil,
+        serverName: String? = nil,
+        serverZone: String? = nil
     ) {
         self.transportType = transportType
         self.host = host
@@ -105,6 +112,8 @@ public struct AFPBackupTransportConfig: Codable, Equatable, Sendable {
         self.localNode = localNode
         self.uam = uam
         self.savedServerKey = savedServerKey
+        self.serverName = serverName
+        self.serverZone = serverZone
     }
 
     /// Compact human-readable endpoint description.
@@ -171,12 +180,18 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
             volume: volumeName, folder: AFPBackupEngine.normalizeRemoteSubpath(remoteSubpath))
     }
 
+    /// How far a backup can be in the future, in seconds: clocks are corrected by a little all the time.
+    static let clockTolerance = 300.0
+
     /// When the current source was last backed up. `snapshots` are the ones of this job, which can hold an earlier
     /// source: they belong to the job ID, which an edit keeps. One that does not say what it holds counts only while
-    /// the source never changed.
-    func lastSuccess(in snapshots: [AFPBackupSnapshotManifest]) -> Date? {
+    /// the source never changed. One from the future was made while the clock was wrong, so its age is not known.
+    func lastSuccess(in snapshots: [AFPBackupSnapshotManifest], now: Date) -> Date? {
         snapshots
-            .filter { $0.status.countsAsSuccess && ($0.source.map { $0 == source } ?? (sourceChangedAt == nil)) }
+            .filter {
+                $0.completedAt <= now.addingTimeInterval(Self.clockTolerance) && $0.status.countsAsSuccess
+                    && ($0.source.map { $0 == source } ?? (sourceChangedAt == nil))
+            }
             .map(\.completedAt)
             .max()
     }
@@ -728,9 +743,9 @@ public enum AFPBackupHealthEvaluator {
         lastError: String?,
         now: Date = Date()
     ) -> AFPBackupJobStatus {
-        let sorted = snapshots.sorted { $0.completedAt > $1.completedAt }
+        let sorted = AFPBackupEngine.newestFirst(snapshots, now: now)
         let lastSnapshot = sorted.first?.withoutEntries()
-        let lastSuccessfulAt = job.lastSuccess(in: snapshots)
+        let lastSuccessfulAt = job.lastSuccess(in: snapshots, now: now)
         // A target whose source changed is due from that moment on, as a new one is from its creation.
         let waitingSince = max(job.createdAt, job.sourceChangedAt ?? .distantPast)
 
@@ -819,8 +834,8 @@ public enum AFPBackupHealthEvaluator {
             if let folder, AFPBackupEngine.normalizeRemoteSubpath(snapshot.remoteSubpath) != folder { return false }
             return true
         }
-        let newest = wanted.filter(\.status.countsAsSuccess).max { $0.completedAt < $1.completedAt }
-            ?? wanted.max { $0.completedAt < $1.completedAt }
+        let sorted = AFPBackupEngine.newestFirst(wanted, now: now)
+        let newest = sorted.first(where: \.status.countsAsSuccess) ?? sorted.first
         let job = AFPBackupJobConfig(
             name: name,
             transport: AFPBackupTransportConfig(

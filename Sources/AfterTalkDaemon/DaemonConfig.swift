@@ -363,6 +363,18 @@ public struct DaemonServiceConfig: Codable, Equatable, Hashable, Identifiable, S
         self.autoRestart = autoRestart
         self.config = config
     }
+
+    /// People write `daemon.json` by hand, so everything with a default may be left out.
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try values.decode(String.self, forKey: .id),
+            kind: try values.decode(DaemonServiceKind.self, forKey: .kind),
+            enabled: try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? true,
+            autoRestart: try values.decodeIfPresent(Bool.self, forKey: .autoRestart) ?? true,
+            config: try values.decodeIfPresent([String: DaemonValue].self, forKey: .config) ?? [:]
+        )
+    }
 }
 
 // MARK: - Secret Redaction

@@ -343,13 +343,17 @@ public enum DaemonServiceConfigParser {
         }
 
         var transportSpec = try appleTalkTransport(cfg["transport"], interface: cfg["interface"]?.stringValue)
+        // An address of its own without a type means TCP, as everywhere a transport is read.
         let isTCPOnly = transportSpec?.type?.lowercased() == "tcp"
+            || transportSpec == DaemonTransportSpec(host: transportSpec?.host, port: transportSpec?.port)
+            && transportSpec?.host.map(NetworkInterfaces.detectTransport(from:)) == "tcp"
+        let tcpSpec = isTCPOnly ? transportSpec : nil
         let enableAppleTalk = cfg["enable_appletalk"]?.boolValue ?? !isTCPOnly
         let enableTCP = cfg["enable_tcp"]?.boolValue ?? true
         if isTCPOnly { transportSpec = nil }
 
-        let tcpHost = cfg["tcp_host"]?.stringValue ?? AFPServerConfig.Defaults.tcpHost
-        let tcpPort = try integer(cfg["tcp_port"], "tcp_port", default: AFPServerConfig.Defaults.tcpPort)
+        let tcpHost = cfg["tcp_host"]?.stringValue ?? tcpSpec?.host ?? AFPServerConfig.Defaults.tcpHost
+        let tcpPort = try integer(cfg["tcp_port"], "tcp_port", default: tcpSpec?.port ?? AFPServerConfig.Defaults.tcpPort)
         let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? AFPServerConfig.Defaults.enableBonjour
         let enableSLP = cfg["enable_slp"]?.boolValue ?? AFPServerConfig.Defaults.enableSLP
         let slpPort = try integer(cfg["slp_port"], "slp_port", default: AFPServerConfig.Defaults.slpPort)

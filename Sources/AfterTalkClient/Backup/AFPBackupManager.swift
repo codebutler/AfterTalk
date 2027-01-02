@@ -56,6 +56,8 @@ public actor AFPBackupManager {
 
     private var schedulerTask: Task<Void, Never>?
     private var _isSchedulerRunning: Bool = false
+    /// Set by ``shutDown()``. No backup starts after that.
+    private var isShutDown = false
     private var observer: (@Sendable (AFPBackupManagerSnapshot) -> Void)?
 
     /// Creates a backup manager.
@@ -271,6 +273,7 @@ public actor AFPBackupManager {
     public func startScheduler() {
         guard !_isSchedulerRunning else { return }
         _isSchedulerRunning = true
+        isShutDown = false
         notifyObserver()
 
         let interval = pollInterval
@@ -301,15 +304,30 @@ public actor AFPBackupManager {
         notifyObserver()
     }
 
+    /// Stops the scheduler and every backup, and returns when they have cleaned up: an unfinished snapshot is gone
+    /// and the server knows that the session is over. For a program that is about to end.
+    public func shutDown() async {
+        isShutDown = true
+        let tasks = runningTasks.values.map(\.task)
+        stopScheduler()
+        for task in tasks { _ = await task.result }
+    }
+
     /// Checks every enabled scheduled job and triggers backups that are due.
     func runDueJobsIfNeeded(now: Date = Date()) async {
+        // A run can take hours, so the time moves on from job to job.
+        let clock = ContinuousClock()
+        let began = clock.now
+        var current: Date { now.addingTimeInterval(began.duration(to: clock.now) / .seconds(1)) }
         let candidates = jobs.filter { $0.enabled && $0.interval.intervalSeconds != nil }
         for job in candidates {
             if Task.isCancelled { break }
             guard runningTasks[job.id] == nil else { continue }
-            guard let cadence = job.interval.intervalSeconds else { continue }
+            // The list may have been changed during an earlier run.
+            guard jobs.contains(job), let cadence = job.interval.intervalSeconds else { continue }
 
-            let lastSuccess = job.lastSuccess(in: snapshotCache[job.id] ?? [])
+            let now = current
+            let lastSuccess = job.lastSuccess(in: snapshotCache[job.id] ?? [], now: now)
             let isDue: Bool
             if let lastSuccess {
                 isDue = now.timeIntervalSince(lastSuccess) >= cadence
@@ -318,26 +336,25 @@ public actor AFPBackupManager {
                 isDue = true
             }
 
-            if let retry = retries[job.id], now < retry.notBefore { continue }
+            // No wait is longer than the cadence. One that looks longer began before the clock was set back.
+            if let retry = retries[job.id], now < retry.notBefore,
+               retry.notBefore.timeIntervalSince(now) <= cadence + AFPBackupJobConfig.clockTolerance { continue }
 
             if isDue {
                 // A run can take longer than the wait after it, so that wait begins when the run ends.
-                let clock = ContinuousClock()
-                let began = clock.now
-                var ended: Date { now.addingTimeInterval(began.duration(to: clock.now) / .seconds(1)) }
                 do {
                     let manifest = try await runBackupNow(jobID: job.id)
                     if manifest.status.countsAsSuccess {
                         retries.removeValue(forKey: job.id)
                     } else if manifest.status == .cancelled {
-                        waitForNextTurn(jobID: job.id, cadence: cadence, now: ended)
+                        waitForNextTurn(jobID: job.id, cadence: cadence, now: current)
                     } else {
-                        delayRetry(jobID: job.id, cadence: cadence, now: ended)
+                        delayRetry(jobID: job.id, cadence: cadence, now: current)
                     }
                 } catch is CancellationError {
-                    waitForNextTurn(jobID: job.id, cadence: cadence, now: ended)
+                    waitForNextTurn(jobID: job.id, cadence: cadence, now: current)
                 } catch {
-                    delayRetry(jobID: job.id, cadence: cadence, now: ended)
+                    delayRetry(jobID: job.id, cadence: cadence, now: current)
                     logger.warning("Scheduled backup failed for '\(job.name)': \(error.localizedDescription)")
                 }
             }
@@ -378,6 +395,8 @@ public actor AFPBackupManager {
         guard runningTasks[jobID] == nil else {
             throw AFPBackupError.jobAlreadyRunning(job.name)
         }
+        // "Back Up All" goes on to its next job when one is stopped.
+        guard !isShutDown else { throw CancellationError() }
 
         let resolvedCreds = resolveCredentials(for: job, override: credentials)
         let opener = sessionOpener
@@ -686,7 +705,6 @@ public actor AFPBackupManager {
                 serverAddress: endpoint.address,
                 localNode: settings.localNode
             )
-            let password = credentials.password ?? ""
             let session = AFPSession(
                 config: AFPSessionConfig(
                     transport: endpoint.transport,
@@ -697,22 +715,42 @@ public actor AFPBackupManager {
                 ),
                 transport: transport
             )
-            try await session.connect()
-            do {
-                let method = settings.uam.flatMap(AFPLoginMethod.init(name:))
-                if job.isGuest || job.username.trimmingASCIIWhitespace().isEmpty || method == .guest {
-                    try await session.loginGuest()
-                } else if let method {
-                    try await session.login(method: method, username: job.username, password: password)
-                } else {
-                    try await session.login(username: job.username, password: password)
-                }
-            } catch {
-                await session.disconnect()
-                throw error
-            }
-            return session
+            return try await logIn(session, to: job, password: credentials.password)
         }
     }
     #endif
+
+    /// Connects `session` and logs in as the job says. After an error it is closed: old servers have few places.
+    public static func logIn(
+        _ session: AFPSession, to job: AFPBackupJobConfig, password: String?
+    ) async throws -> AFPSession {
+        do {
+            do {
+                try await session.connect()
+            } catch where !Task.isCancelled && !(error is CancellationError) {
+                let reason = TCPConnectFailure.reason(of: error) ?? error.localizedDescription
+                throw AFPBackupError.connectionFailed("\(job.transport.host): \(reason)")
+            }
+            if job.transport.transportType.lowercased() != "tcp", let wanted = job.transport.serverName {
+                let name = await session.serverName
+                guard name.caseInsensitiveCompare(wanted) == .orderedSame else {
+                    throw AFPBackupError.connectionFailed(
+                        "\u{201C}\(name)\u{201D} now has the address of \u{201C}\(wanted)\u{201D}. "
+                            + "Connect to \u{201C}\(wanted)\u{201D} once from the Chooser, then back up again.")
+                }
+            }
+            let method = job.transport.uam.flatMap(AFPLoginMethod.init(name:))
+            if job.isGuest || job.username.trimmingASCIIWhitespace().isEmpty || method == .guest {
+                try await session.loginGuest()
+            } else if let method {
+                try await session.login(method: method, username: job.username, password: password ?? "")
+            } else {
+                try await session.login(username: job.username, password: password ?? "")
+            }
+        } catch {
+            await session.disconnect()
+            throw error
+        }
+        return session
+    }
 }

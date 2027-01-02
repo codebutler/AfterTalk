@@ -131,10 +131,16 @@ public enum AFPBackupEngine {
             manifests.append(manifest)
         }
 
-        return manifests.sorted { lhs, rhs in
-            if lhs.completedAt != rhs.completedAt {
-                return lhs.completedAt > rhs.completedAt
-            }
+        return newestFirst(manifests, now: Date())
+    }
+
+    /// Sorts snapshots. Those from the future come last: they were made before the clock was set back.
+    static func newestFirst(_ snapshots: [AFPBackupSnapshotManifest], now: Date) -> [AFPBackupSnapshotManifest] {
+        let latest = now.addingTimeInterval(AFPBackupJobConfig.clockTolerance)
+        return snapshots.sorted { lhs, rhs in
+            let isFuture = (lhs.completedAt > latest, rhs.completedAt > latest)
+            if isFuture.0 != isFuture.1 { return isFuture.1 }
+            if lhs.completedAt != rhs.completedAt { return lhs.completedAt > rhs.completedAt }
             return lhs.id > rhs.id
         }
     }
@@ -194,7 +200,12 @@ public enum AFPBackupEngine {
         guard let baseline = snapshots.firstIndex(where: { $0.status.isUsableAsBaseline }) else {
             return snapshots.first(where: { $0.status == .failed }).map { [withEntriesSync($0)] } ?? []
         }
+        // Each run removes the earlier broken-off ones of its job, so one from the future is still the last one.
+        let latest = Date().addingTimeInterval(AFPBackupJobConfig.clockTolerance)
         let interrupted = snapshots[..<baseline].first(where: { $0.status == .failed })
+            ?? snapshots.first(where: {
+                $0.status == .failed && $0.completedAt > latest && $0.jobID == source.jobID
+            })
         return ([snapshots[baseline]] + (interrupted.map { [$0] } ?? [])).map(withEntriesSync)
     }
 
@@ -560,6 +571,11 @@ public enum AFPBackupEngine {
         private var nextNumber: [String: Int] = [:]
         /// The local paths of all folders below the root, parents first.
         private(set) var directoryPaths: [String] = []
+        /// The names and local path of each remote folder, by remote path. Filled when it is needed. Names can contain
+        /// "/", so one path can stand for several folders.
+        private var remoteFolders: [String: [(names: [String], path: String)]] = [:]
+        /// The local folders that ``keepFile(_:earlierPath:)`` made, by the path they would have without a collision.
+        private var keptFolders: [String: String] = [:]
 
         /// - Parameter directories: Remote folders as component lists, parents first.
         init(directories remote: [[String]]) {
@@ -574,10 +590,52 @@ public enum AFPBackupEngine {
             claim(name, in: directory, fallback: "_file")
         }
 
+        /// A free path for a file of an earlier snapshot whose folder could not be listed this time. It goes to where
+        /// that folder is now, and never takes the place of another file.
+        ///
+        /// - Parameter earlierPath: Its local path in the earlier snapshot.
+        mutating func keepFile(_ remotePath: String, earlierPath: String) -> String {
+            if remoteFolders.isEmpty {
+                for (components, path) in directories {
+                    remoteFolders[components.joined(separator: "/"), default: []].append((components, path))
+                }
+            }
+            var names = earlierPath.splitScalars(separator: "/").map { String($0) }
+            guard let file = names.popLast() else { return "_file" }
+            /// Whether a folder can have had the first local names of the file. A second one of a name got a number.
+            func isOnTheWay(_ folder: [String]) -> Bool {
+                folder.count <= names.count && zip(folder, names).allSatisfy { remote, local in
+                    let name = AFPBackupEngine.sanitizeLocalComponent(remote, fallback: "_dir")
+                    return local == name || local.hasPrefix(name + " (")
+                }
+            }
+            // The deepest folder on the way to the file that this run knows.
+            var rest = remotePath.utf8[...]
+            var known = (depth: 0, path: "")
+            while let slash = rest.lastIndex(of: UInt8(ascii: "/")) {
+                rest = rest[..<slash]
+                if let folder = remoteFolders[String(Substring(rest))]?.first(where: { isOnTheWay($0.names) }) {
+                    known = (folder.names.count, folder.path)
+                    break
+                }
+            }
+            var parent = known.path
+            for name in names.dropFirst(known.depth) {
+                let earlier = parent + "/" + name
+                let path = keptFolders[earlier] ?? claim(base: name, in: parent)
+                keptFolders[earlier] = path
+                parent = path
+            }
+            return claim(base: file, in: parent)
+        }
+
         private mutating func claim(_ name: String, in directory: [String], fallback: String) -> String {
-            let parent = directories[directory] ?? ""
+            claim(
+                base: AFPBackupEngine.sanitizeLocalComponent(name, fallback: fallback), in: directories[directory] ?? "")
+        }
+
+        private mutating func claim(base: String, in parent: String) -> String {
             let prefix = parent.isEmpty ? "" : parent + "/"
-            let base = AFPBackupEngine.sanitizeLocalComponent(name, fallback: fallback)
             let baseKey = Self.key(prefix + base)
             var candidate = base
             var number = nextNumber[baseKey] ?? 1

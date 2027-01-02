@@ -59,6 +59,56 @@ struct ServiceStartTests {
         #endif
     }
 
+    @Test("A service can be stopped while it starts", .timeLimit(.minutes(1)))
+    func stopWhileStarting() async throws {
+        let config = DaemonServiceConfig(id: "files", kind: .afpServer, config: [
+            "enable_appletalk": false, "tcp_host": "127.0.0.1", "tcp_port": 0, "enable_bonjour": false,
+            "enable_slp": false, "allow_guest": true,
+            "volumes": [["local_path": .string(NSTemporaryDirectory()), "name": "Work"]],
+        ])
+        var stopped = 0
+        for _ in 0..<20 {
+            let supervisor = DaemonSupervisor(config: DaemonConfig(services: [config]))
+            let start = Task { try await supervisor.startConfiguredService(serviceID: "files") }
+            var state = DaemonServiceState.stopped
+            while state == .stopped {
+                await Task.yield()
+                state = try #require(await supervisor.listServiceSummaries().first).state
+            }
+            _ = try await supervisor.stopService(serviceID: "files")
+            if state == .starting, case .failure(let error) = await start.result {
+                stopped += 1
+                #expect(error.localizedDescription.contains("stopped while it was starting"))
+            }
+            let summary = try #require(await supervisor.listServiceSummaries().first)
+            #expect(summary.state == .stopped, "it did not fail, it was stopped")
+            await supervisor.shutdown()
+        }
+        #expect(stopped > 0)
+    }
+
+    @Test("Files that a client names for a service action are checked against the daemon's own folder")
+    func actionFiles() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("own-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("daemon.json")
+        let (config, _) = try DaemonConfigStore.initializeDefault(
+            at: url, hostName: "x", defaultInterface: nil, force: true)
+        let supervisor = DaemonSupervisor(
+            config: config, options: DaemonSupervisorOptions(configURL: url, keyFiles: []))
+        let path = folder.appendingPathComponent("credentials.key").path
+        let wanted = #expect(throws: (any Error).self) {
+            _ = try ChunkedFileTransfer.validatePath(path, config: config, configURL: url)
+        }
+        let error = await #expect(throws: (any Error).self) {
+            _ = try await supervisor.serviceAction(
+                serviceID: "p2p", action: "send_message", params: ["peer": "x", "file": .string(path)],
+                secrets: .remoteClient)
+        }
+        #expect(error?.localizedDescription == wanted?.localizedDescription)
+    }
+
     @Test("A file sharing password that another service uses too can't be changed from a Mac")
     func passwordOfTwoServices() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vault-\(UUID().uuidString)")

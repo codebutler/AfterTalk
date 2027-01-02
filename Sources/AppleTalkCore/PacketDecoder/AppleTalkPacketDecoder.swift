@@ -85,6 +85,25 @@ public enum AppleTalkPacketProtocol: String, CaseIterable, Sendable, Hashable {
         }
         return (result, invalid)
     }
+
+    /// The protocols in a list of names. Each can hold several names, separated by commas.
+    /// - Throws: ``UnknownPacketProtocol`` for a name that is none of them. A filter that left it out would show
+    ///   the packets of every protocol.
+    public static func filter(named names: [String]) throws -> Set<AppleTalkPacketProtocol> {
+        let (protocols, invalid) = parseFilterList(names.joined(separator: ","))
+        guard let unknown = invalid.first else { return protocols }
+        throw UnknownPacketProtocol(name: unknown)
+    }
+}
+
+/// A packet filter names a protocol that the packet decoder does not know.
+public struct UnknownPacketProtocol: LocalizedError {
+    public let name: String
+
+    public var errorDescription: String? {
+        let known = AppleTalkPacketProtocol.allCases.map(\.rawValue).joined(separator: ", ")
+        return "Unknown protocol '\(name)'. Use \(known) or afp."
+    }
 }
 
 // MARK: - Decoded Packet Model

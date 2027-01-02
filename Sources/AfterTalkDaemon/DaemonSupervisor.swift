@@ -131,12 +131,20 @@ public actor DaemonSupervisor {
         var kind: DaemonServiceKind { type(of: service).kind }
     }
 
+    /// Someone stopped a service while it was starting, so it has not failed.
+    private struct StoppedWhileStarting: LocalizedError {
+        let id: String
+        var errorDescription: String? { "The service '\(id)' was stopped while it was starting." }
+    }
+
     private var services: [String: RunningService] = [:]
     private var failedServices: [String: (kind: DaemonServiceKind, error: String)] = [:]
     private var nextServiceNumber: Int = 1
     /// Service IDs whose start is still in progress. A start suspends many times before the
     /// service appears in ``services``, so the ID is reserved here before the first suspension.
-    private var startingServiceIDs: Set<String> = []
+    private var startingServices: [String: DaemonServiceKind] = [:]
+    /// Starting services that someone stopped. They end as soon as their start has.
+    private var stoppedStarts: Set<String> = []
     /// Waiting until a start has ended, well or not.
     private var startWaiters: [CheckedContinuation<Void, Never>] = []
     /// The last reload. The next one waits for it.
@@ -218,8 +226,7 @@ public actor DaemonSupervisor {
                 results.append(DaemonServiceStartResult(id: svc.id, kind: svc.kind, started: true))
             } catch {
                 logger.error("Failed to start configured service '\(svc.id)' (\(svc.kind.rawValue)): \(error.localizedDescription)")
-                failedServices[svc.id] = (kind: svc.kind, error: error.localizedDescription)
-                startRetries(of: svc, after: error)
+                noteFailure(of: svc, error)
                 results.append(DaemonServiceStartResult(id: svc.id, kind: svc.kind, started: false, error: error.localizedDescription))
             }
         }
@@ -238,7 +245,7 @@ public actor DaemonSupervisor {
             return status
         } catch {
             // A second start of a service that runs is refused too, and that one has not failed.
-            if services[serviceID] == nil, !startingServiceIDs.contains(serviceID) {
+            if services[serviceID] == nil, startingServices[serviceID] == nil, !(error is StoppedWhileStarting) {
                 failedServices[serviceID] = (kind: stored.kind, error: error.localizedDescription)
                 if stored.enabled { startRetries(of: stored, after: error) }
             }
@@ -275,7 +282,7 @@ public actor DaemonSupervisor {
 
         let newDefaults = networkDefaults
         // A client may be starting a service with the old settings or on the old default network.
-        while startingServiceIDs.contains(where: {
+        while startingServices.keys.contains(where: {
             oldConfigByID[$0] != nil && (!unchangedIDs.contains($0) || oldDefaults != newDefaults || isRenamed)
         }) {
             await withCheckedContinuation { startWaiters.append($0) }
@@ -340,20 +347,25 @@ public actor DaemonSupervisor {
                 }
                 continue
             }
-            guard services[svc.id] == nil, !startingServiceIDs.contains(svc.id),
+            guard services[svc.id] == nil, startingServices[svc.id] == nil,
                   !stoppedServiceIDs.contains(svc.id) else { continue }
             do {
                 _ = try await startService(kind: svc.kind.rawValue, config: svc.config, serviceID: svc.id)
                 startedIDs.append(svc.id)
             } catch {
-                failedServices[svc.id] = (kind: svc.kind, error: error.localizedDescription)
-                startRetries(of: svc, after: error)
+                noteFailure(of: svc, error)
                 failed[svc.id] = error.localizedDescription
             }
         }
 
         await onServiceChanged?("reload")
         return DaemonReloadResult(stoppedIDs: stoppedIDs.sorted(), startedIDs: startedIDs.sorted(), failed: failed)
+    }
+
+    private func noteFailure(of service: DaemonServiceConfig, _ error: any Error) {
+        guard !(error is StoppedWhileStarting) else { return }
+        failedServices[service.id] = (kind: service.kind, error: error.localizedDescription)
+        startRetries(of: service, after: error)
     }
 
     /// Tries to start `service` again later, with a growing delay, for example because its network
@@ -474,7 +486,7 @@ public actor DaemonSupervisor {
             out.append(DaemonServiceSummary(
                 id: stored.id,
                 kind: stored.kind,
-                state: startingServiceIDs.contains(stored.id) ? .starting : .stopped
+                state: startingServices[stored.id] != nil ? .starting : .stopped
             ))
         }
 
@@ -525,7 +537,7 @@ public actor DaemonSupervisor {
             sid = serviceID
         } else {
             while services["\(lowerKind)_\(nextServiceNumber)"] != nil
-                    || startingServiceIDs.contains("\(lowerKind)_\(nextServiceNumber)") {
+                    || startingServices["\(lowerKind)_\(nextServiceNumber)"] != nil {
                 nextServiceNumber += 1
             }
             sid = "\(lowerKind)_\(nextServiceNumber)"
@@ -533,20 +545,21 @@ public actor DaemonSupervisor {
         }
         // Replacing the registry entry of a running service would leave its listener open with
         // no way to stop it, so an ID that is in use is refused.
-        guard services[sid] == nil, !startingServiceIDs.contains(sid) else {
+        guard services[sid] == nil, startingServices[sid] == nil else {
             throw DaemonError.operationFailed(
                 "A service with ID '\(sid)' is already running or starting. Stop or restart it, or choose another ID."
             )
         }
-        startingServiceIDs.insert(sid)
-        defer {
-            startingServiceIDs.remove(sid)
-            for waiter in startWaiters { waiter.resume() }
-            startWaiters.removeAll()
-        }
         guard let type = managedServiceTypes.first(where: {
             $0.kind.rawValue == lowerKind || $0.otherNames.contains(lowerKind)
         }) else { throw DaemonError.unknownServiceKind(kind) }
+        startingServices[sid] = type.kind
+        defer {
+            startingServices[sid] = nil
+            stoppedStarts.remove(sid)
+            for waiter in startWaiters { waiter.resume() }
+            startWaiters.removeAll()
+        }
         let cfg = rawCfg ?? [:]
         let allowed = secrets ?? .owner(credentialStore: credentialStore)
         try refusePrivateFiles(in: cfg, for: type, from: allowed)
@@ -586,9 +599,13 @@ public actor DaemonSupervisor {
             failedServices[sid] = nil
         } catch {
             await parts.stop()
-            throw error
+            throw stoppedStarts.contains(sid) ? StoppedWhileStarting(id: sid) : error
         }
 
+        if stoppedStarts.contains(sid) {
+            _ = try? await endService(serviceID: sid)
+            throw StoppedWhileStarting(id: sid)
+        }
         if isShuttingDown {
             _ = try? await stopService(serviceID: sid, graceSeconds: 0, message: nil)
             throw DaemonError.operationFailed("Daemon supervisor is shutting down.")
@@ -715,6 +732,17 @@ public actor DaemonSupervisor {
 
         let retry = retries.removeValue(forKey: serviceID)
         retry?.cancel()
+        if services[serviceID] == nil, let kind = startingServices[serviceID] {
+            // A start can't be broken off. The service stops when it has ended.
+            stoppedStarts.insert(serviceID)
+            while startingServices[serviceID] != nil {
+                await withCheckedContinuation { startWaiters.append($0) }
+            }
+            stoppedServiceIDs.insert(serviceID)
+            failedServices[serviceID] = nil
+            await onServiceChanged?(serviceID)
+            return .object(["service_id": .string(serviceID), "kind": .string(kind.rawValue), "stopped": .bool(true)])
+        }
         guard let entry = services.removeValue(forKey: serviceID) else {
             // Nothing runs, but it would have been started again.
             guard retry != nil, let failed = failedServices.removeValue(forKey: serviceID) else {
@@ -744,6 +772,8 @@ public actor DaemonSupervisor {
         let status: DaemonValue
         do {
             status = try await startService(kind: kind, config: rawConfig, serviceID: serviceID, secrets: entry.secrets)
+        } catch let error as StoppedWhileStarting {
+            throw error
         } catch {
             // It is stopped now. Without this entry it would be gone from the list.
             failedServices[serviceID] = (kind: entry.kind, error: error.localizedDescription)
@@ -795,7 +825,9 @@ public actor DaemonSupervisor {
             }
             for name in kindOfService?.fileParameters ?? [] {
                 guard let path = request.params[name]?.stringValue else { continue }
-                request.params[name] = .string(try ChunkedFileTransfer.validatePath(path, config: config).path)
+                request.params[name] = .string(try ChunkedFileTransfer.validatePath(
+                    path, config: config, configURL: options.configURL, keyFiles: options.keyFiles
+                ).path)
             }
         }
         if let answer = try await running?.service.perform(request) { return answer }

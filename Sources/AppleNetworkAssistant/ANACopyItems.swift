@@ -560,11 +560,10 @@ public struct ANACopyItem: Sendable, Equatable {
         let modDate = (attrs?[.modificationDate] as? Date) ?? Date()
 
         if isDir {
-            let entries = try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
+            let entries = try Self.names(inFolder: url.path).sorted()
             var kids: [ANACopyItem] = []
             for entry in entries {
-                // Skip macOS Finder metadata files & AppleDouble sidecars (they attach to sibling files).
-                if entry == ".DS_Store" || entry.hasPrefix("._") { continue }
+                if entry == ".DS_Store" { continue }
                 let child = url.appendingPathComponent(entry)
                 // A link to a file is copied as that file. Links to folders could lead back here, and pipes and
                 // devices have no end, so both are left out, like links that lead nowhere.
@@ -579,6 +578,10 @@ public struct ANACopyItem: Sendable, Equatable {
                     logger.notice("Copy Items skips \(entry): it may not be read")
                     continue
                 }
+                // An AppleDouble file belongs to the file beside it. Other files and folders can have such a name too.
+                // One that can't be read is taken for an AppleDouble file, so that it doesn't stop the others.
+                if entry.hasPrefix("._"), targetType == .typeRegular,
+                   (try? startsWithAppleDoubleMagic(target)) ?? true { continue }
                 kids.append(try load(from: isLink ? target : child, name: entry, readsDataForkLater: true, mayRead: mayRead))
             }
             return ANACopyItem(
@@ -675,6 +678,32 @@ public struct ANACopyItem: Sendable, Equatable {
     }
 
     private static let logger = Logger(label: "com.codebutler.aftertalk.ana.copyitems")
+
+    /// The names of everything in a folder. On a Mac, `contentsOfDirectory` leaves out names that start with `._`.
+    private static func names(inFolder path: String) throws -> [String] {
+        #if os(macOS)
+        guard let folder = unsafe opendir(path) else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { unsafe closedir(folder) }
+        var names: [String] = []
+        while true {
+            // `readdir` gives nothing at the end and after an error. Only an error sets `errno`.
+            errno = 0
+            guard let entry = unsafe readdir(folder) else {
+                guard errno == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                return names
+            }
+            // Read in place: an entry is shorter than its type says, so a copy could read past the end.
+            let name = unsafe withUnsafeBytes(of: &entry.pointee.d_name) { bytes in
+                unsafe String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            if name != ".", name != ".." { names.append(name) }
+        }
+        #else
+        return try FileManager.default.contentsOfDirectory(atPath: path)
+        #endif
+    }
 
     /// What is at `url` itself, without following a link.
     private static func fileType(_ url: URL) -> FileAttributeType? {

@@ -624,6 +624,39 @@ public struct AEPPingReply: Equatable, Sendable {
     }
 }
 
+/// Counts ping replies as they come in, so that a run without an end doesn't have to keep them.
+public struct AEPPingTally: Equatable, Sendable {
+    private let target: AppleTalkAddress
+    private var transmitted = 0
+    private var received = 0
+    private var minRTT: Duration?
+    private var maxRTT: Duration?
+    /// A `Double`, because the sum of a long run must not overflow.
+    private var totalSeconds = 0.0
+
+    public init(target: AppleTalkAddress) {
+        self.target = target
+    }
+
+    public mutating func add(_ reply: AEPPingReply) {
+        transmitted += 1
+        guard let rtt = reply.roundTripTime else { return }
+        received += 1
+        minRTT = min(minRTT ?? rtt, rtt)
+        maxRTT = max(maxRTT ?? rtt, rtt)
+        totalSeconds += AEPPingStatistics.seconds(from: rtt)
+    }
+
+    public var statistics: AEPPingStatistics {
+        AEPPingStatistics(
+            target: target, transmitted: transmitted, received: received, minRTT: minRTT,
+            avgRTT: received == 0
+                ? nil : .nanoseconds(Int64((totalSeconds / Double(received) * 1_000_000_000.0).rounded())),
+            maxRTT: maxRTT
+        )
+    }
+}
+
 /// Aggregate statistics for an AEP ping run.
 public struct AEPPingStatistics: Equatable, Sendable {
     public let target: AppleTalkAddress
@@ -664,25 +697,9 @@ public struct AEPPingStatistics: Equatable, Sendable {
 
     /// Compute summary statistics from a list of per-packet `AEPPingReply` outcomes.
     public init(target: AppleTalkAddress, replies: [AEPPingReply]) {
-        self.target = target
-        self.transmitted = replies.count
-        let rtts = replies.compactMap(\.roundTripTime)
-        self.received = rtts.count
-        if rtts.isEmpty {
-            self.minRTT = nil
-            self.avgRTT = nil
-            self.maxRTT = nil
-        } else {
-            self.minRTT = rtts.min()
-            self.maxRTT = rtts.max()
-            // Accumulate attoseconds safely to avoid overflow even for long runs.
-            var totalSeconds: Double = 0
-            for rtt in rtts {
-                totalSeconds += Self.seconds(from: rtt)
-            }
-            let avgSeconds = totalSeconds / Double(rtts.count)
-            self.avgRTT = .nanoseconds(Int64((avgSeconds * 1_000_000_000.0).rounded()))
-        }
+        var tally = AEPPingTally(target: target)
+        for reply in replies { tally.add(reply) }
+        self = tally.statistics
     }
 
     /// Convert a `Duration` to milliseconds.
@@ -690,7 +707,7 @@ public struct AEPPingStatistics: Equatable, Sendable {
         seconds(from: duration) * 1_000.0
     }
 
-    private static func seconds(from duration: Duration) -> Double {
+    fileprivate static func seconds(from duration: Duration) -> Double {
         let c = duration.components
         return Double(c.seconds) + (Double(c.attoseconds) / 1e18)
     }

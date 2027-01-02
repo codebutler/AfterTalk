@@ -28,7 +28,7 @@ actor PacketBuffer {
         monitorID = nil
     }
 
-    func begin(interface: String, modeLabel: String, protocols: [String]?) {
+    func begin(interface: String, modeLabel: String, protocols: Set<AppleTalkPacketProtocol>) {
         snapshot.isCapturing = true
         snapshot.interface = interface
         snapshot.modeLabel = modeLabel
@@ -63,12 +63,9 @@ actor PacketBuffer {
         snapshot.selectedPacketID = id
     }
 
-    func setFilters(_ protocols: [String]?) {
-        snapshot.activeProtocolFilter = if let protocols, !protocols.isEmpty {
-            AppleTalkPacketProtocol.parseFilterList(protocols.joined(separator: ",")).protocols
-        } else {
-            []
-        }
+    /// - Parameter protocols: Empty for all.
+    func setFilters(_ protocols: Set<AppleTalkPacketProtocol>) {
+        snapshot.activeProtocolFilter = protocols
     }
 }
 
@@ -82,6 +79,7 @@ final class PacketMonitorService: ManagedService {
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
         let packets = start.packets
+        let protocols = try Self.filter(in: start.config)
         try await packets.claim(for: start.id)
         parts.add { await packets.release() }
         let network = try await start.openAppleTalk(
@@ -90,7 +88,7 @@ final class PacketMonitorService: ManagedService {
         await packets.begin(
             interface: network.interface,
             modeLabel: network.localEtherTalk != nil ? "Raw EtherTalk" : "DDP",
-            protocols: start.config["protocols"]?.arrayValue?.compactMap(\.stringValue)
+            protocols: protocols
         )
         let task = Task { [weak supervisor = start.supervisor] in
             while !Task.isCancelled {
@@ -126,6 +124,15 @@ final class PacketMonitorService: ManagedService {
         changed = start.changed
     }
 
+    private static func filter(in values: [String: DaemonValue]) throws -> Set<AppleTalkPacketProtocol> {
+        do {
+            return try AppleTalkPacketProtocol.filter(
+                named: values["protocols"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        } catch {
+            throw DaemonError.invalidArgument(error.localizedDescription)
+        }
+    }
+
     func status() async -> DaemonValue {
         DaemonServiceSnapshots.encodePacketBuffer(await packets.snapshot)
     }
@@ -143,7 +150,7 @@ final class PacketMonitorService: ManagedService {
             await packets.select(packetID)
             fields = ["selected_packet_id": packetID.map { .int(Int($0)) } ?? .null]
         case "set_filters":
-            await packets.setFilters(action.params["protocols"]?.arrayValue?.compactMap(\.stringValue))
+            await packets.setFilters(try Self.filter(in: action.params))
             let filters = await packets.snapshot.activeProtocolFilter
             fields = [
                 "action": "set_filters",

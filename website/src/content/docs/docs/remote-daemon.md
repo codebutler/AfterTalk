@@ -105,7 +105,7 @@ Revoking a key also disconnects anyone using it, within about five seconds.
 
 ## Configure services
 
-Services are set up in `daemon.json`, which you can edit directly or with `aft daemon config`.
+Services are set up in `daemon.json`, which you can edit directly or with `aft daemon config`. A service there needs at least an `id` and a `kind`. It is on unless you add `"enabled": false`.
 
 ### Who can change files
 

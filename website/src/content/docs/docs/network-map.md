@@ -20,7 +20,7 @@ Devices appear by themselves as AfterTalk finds them. Press **⌘R** to scan aga
 
 ## Drag-and-drop onto map nodes
 
-You can drag files onto the map from Finder, your Linux file manager, or any file window in AfterTalk. What happens depends on where you drop them:
+You can drag files and folders onto the map from Finder, your Linux file manager, or any file window in AfterTalk. What happens depends on where you drop them:
 
 - **On a Mac or file server:** AfterTalk copies the files there, with their resource forks and Finder information. If more than one disk is available, it asks which to use. If the Mac offers only Apple Network Assistant, **Copy Items** opens instead.
 - **On a printer:** The Print dialog opens for that printer. You can drop PDF, PostScript, text and image files. If you drop several, they print one after another.

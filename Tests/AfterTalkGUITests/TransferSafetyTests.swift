@@ -532,6 +532,46 @@ struct TransferSafetyTests {
         #expect(!service.targetModalError.isEmpty)
     }
 
+    @Test("Quitting while only a backup runs asks first")
+    func quittingDuringBackup() throws {
+        #expect(CloseDuringTransferPrompt(quittingWith: [], services: []) == nil)
+        let prompt = try #require(CloseDuringTransferPrompt(quittingWith: [], services: [], backups: ["Quadra"]))
+        #expect(prompt.message.contains("A backup is running"))
+        #expect(prompt.detail.contains("Quadra"))
+        #expect(prompt.isQuitting)
+    }
+
+    @Test("A backup of a saved AppleTalk server uses its network, name and zone")
+    func backupOfSavedTunnel() throws {
+        let saved = SavedServer(
+            name: "Quadra", transportType: "aurp", host: "5.10.250", port: 3870, interface: "192.0.2.1",
+            aurpLocalPort: 4387, isGuest: true, username: "", lastVolume: "Disk")
+        var job = AFPBackupJobConfig(
+            name: "Q", transport: AFPBackupTransportConfig(
+                transportType: "aurp", host: "5.10.250", port: 3870, savedServerKey: saved.key),
+            destinationPath: "/tmp")
+        let linked = try BackupService.linked(job, to: [saved])
+        #expect(linked.transport.interface == "aurp://192.0.2.1:3870?localPort=4387")
+        #expect(linked.transport.serverName == "Quadra")
+        // A target that now names a machine of its own doesn't get the saved login.
+        job.transport.transportType = "tcp"
+        #expect(throws: AFPBackupError.self) { try BackupService.linked(job, to: [saved]) }
+    }
+
+    @Test("A server that moved is only followed when there is one with its name in its zone")
+    func movedServer() {
+        func find(_ found: [(Int, String?)]) -> UInt8? {
+            SavedServer.currentAddress(
+                savedAs: "5.10.250", zone: "Lab",
+                among: found.map { (AppleTalkAddress(network: 5, node: UInt8($0.0), socket: 250), $0.1) })?.node
+        }
+        #expect(find([]) == nil)
+        #expect(find([(11, "Lab")]) == 11)
+        #expect(find([(11, "Attic")]) == nil)
+        #expect(find([(11, "Lab"), (12, "Lab")]) == nil)
+        #expect(find([(11, "Lab"), (10, "Lab")]) == 10)
+    }
+
     @Test("The backup dialog accepts a saved server without a port", arguments: ["ethertalk", "tashtalk"])
     func backupOfSavedServer(transport: String) {
         let service = BackupService()

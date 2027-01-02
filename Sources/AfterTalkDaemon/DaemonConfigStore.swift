@@ -161,7 +161,8 @@ public enum DaemonConfigStore {
         do {
             config = try decoder.decode(DaemonConfig.self, from: data)
         } catch {
-            throw DaemonError.invalidConfig("JSON decode failed for '\(url.path)': \(error.localizedDescription)")
+            let reason = (error as? DecodingError)?.explanation ?? error.localizedDescription
+            throw DaemonError.invalidConfig("JSON decode failed for '\(url.path)': \(reason)")
         }
         try config.validate()
         return config

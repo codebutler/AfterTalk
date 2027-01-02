@@ -500,9 +500,12 @@ struct ANACopyAndQuitTests {
         try files.createSymbolicLink(at: folder.appendingPathComponent("Gone"), withDestinationURL: folder.appendingPathComponent("missing"))
         try files.createSymbolicLink(at: folder.appendingPathComponent("Link"), withDestinationURL: folder.appendingPathComponent("One"))
         #expect(mkfifo(folder.appendingPathComponent("Pipe").path, 0o600) == 0)
+        // Only an AppleDouble file belongs to another one. A Mac can have files of its own with such a name.
+        try Data([0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00]).write(to: folder.appendingPathComponent("._One"))
+        try Data("real".utf8).write(to: folder.appendingPathComponent("._Real"))
 
         let item = try ANACopyItem.load(fromLocalPath: folder.path)
-        #expect(Set(item.children.map(\.name)) == ["One", "Link", "Sub"])
+        #expect(Set(item.children.map(\.name)) == ["One", "Link", "Sub", "._Real"])
         #expect(item.children.first { $0.name == "Sub" }?.children.isEmpty == true)
         let one = try #require(item.children.first { $0.name == "One" })
         #expect(one.dataFork.isEmpty && one.dataForkSize == 3)

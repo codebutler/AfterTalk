@@ -259,6 +259,7 @@ extension AppState: LoginHost {
             } catch is CancellationError {
                 if let openedVolumeID { await closeVolumeIfUnused(openedVolumeID, of: client) }
             } catch {
+                if let openedVolumeID { await closeVolumeIfUnused(openedVolumeID, of: client) }
                 if self.openVolumeGeneration == myOpenGen {
                     vs.error = error.localizedDescription
                     self.showError(title: "The volume \"\(volName)\" could not be opened.", message: error.localizedDescription)
@@ -477,6 +478,8 @@ extension AppState: LoginHost {
         resolverService.cancel()
         pingService.stop()
         packetMonitor.stop()
+        // An unfinished snapshot is removed, and the Mac is told that the session is over.
+        let backups = Task { [manager = backupService.manager] in await manager.shutDown() }
         let servers = Task(operation: closeServers())
         // It saves what was said since the last time, which nobody else may have. So it doesn't wait for a slow
         // server. The browser has no Lobby.
@@ -485,6 +488,7 @@ extension AppState: LoginHost {
         #endif
         return { [p2pService] in
             await servers.value
+            await backups.value
             await mounts.value
             for closing in remoteScreens { await closing.value }
             #if !os(WASI)

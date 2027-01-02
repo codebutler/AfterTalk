@@ -142,7 +142,7 @@ extension GUIMCPBackend {
             return try await startSeparateService(kind: kind, config: config, serviceID: serviceID)
         }
 
-        await MainActor.run { [monitorTransport] in
+        try await MainActor.run { [monitorTransport] in
             switch guiID {
             case "gui:file_sharing":
                 appState.fileSharingService.start(on: appState.serviceNetworks)
@@ -182,7 +182,7 @@ extension GUIMCPBackend {
 
             case "gui:packet_monitor":
                 if let protos = cfg["protocols"]?.arrayValue?.compactMap(\.stringValue) {
-                    Self.applyPacketMonitorFilters(protos, to: appState.packetMonitor)
+                    try Self.applyPacketMonitorFilters(protos, to: appState.packetMonitor)
                 }
                 if let monitorTransport { appState.packetMonitor.start(transport: monitorTransport) }
 

@@ -91,6 +91,21 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
                 releaseURL: nil
             )
 
+        case .debianAPT where detection.packageName == InstallChannelDetector.daemonPackage:
+            // Releases and the APT repository don't have this package. The others would remove its service.
+            let version = manifest?.version ?? "<version>"
+            return UpgradeInstructions(
+                channel: channel,
+                headline: "Update the daemon package",
+                detail: "This package was built from the source code. In that folder, get the new code, then build and install the package again.",
+                commands: [
+                    "git pull && swift build -c release --static-swift-stdlib --product aft",
+                    "./deploy/raspberry-pi/build-deb.sh .build/release/aft \(version) \(architecture.debianName) dist",
+                    "sudo apt install ./dist/aftertalk-daemon_\(version)_\(architecture.debianName).deb",
+                ],
+                releaseURL: releaseURL
+            )
+
         case .debianAPT:
             var commands = ["sudo apt update && sudo apt upgrade"]
             // The name comes from the update manifest and ends up in a command run as root, so only plain names.

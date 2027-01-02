@@ -6,6 +6,7 @@
 #if !os(WASI)
 import Foundation
 import MCP
+import Utilities
 
 /// A string that must be there. It may be empty only when `allowingEmpty` is set.
 func reqString(_ args: [String: Value], _ key: String, allowingEmpty: Bool = false) throws -> String {
@@ -35,16 +36,7 @@ func decodeOpt<T: Decodable>(_ type: T.Type, _ value: Value?) throws -> T? {
 }
 
 private func describeDecodingError(_ error: any Error) -> String {
-    guard let error = error as? DecodingError else { return error.localizedDescription }
-    switch error {
-    case .keyNotFound(let key, _):
-        return "missing '\(key.stringValue)'."
-    case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
-        let path = context.codingPath.map(\.stringValue).joined(separator: ".")
-        return path.isEmpty ? context.debugDescription : "'\(path)': \(context.debugDescription)"
-    @unknown default:
-        return error.localizedDescription
-    }
+    (error as? DecodingError)?.explanation ?? error.localizedDescription
 }
 
 func resolveFileTargetArg(_ args: [String: Value], allowRootDefault: Bool = false) throws -> FileTarget {

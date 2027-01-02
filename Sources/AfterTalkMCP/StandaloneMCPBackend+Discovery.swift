@@ -323,7 +323,7 @@ extension StandaloneMCPBackend {
 
         let runDeep = deep || wanted.contains("finder")
         let options = RemoteHostProbeOptions(
-            probeNBP: mode != "tcp" && (wanted.contains("resolve") || wanted.contains("afp") || wanted.contains("ana") || wanted.contains("timbuktu") || wanted.contains("ppc") || wanted.contains("pap")),
+            probeNBP: mode != "tcp" && (runDeep || wanted.contains("resolve") || wanted.contains("afp") || wanted.contains("ana") || wanted.contains("timbuktu") || wanted.contains("ppc") || wanted.contains("pap")),
             probeAARP: mode != "tcp" && wanted.contains("resolve"),
             probePing: mode != "tcp" && wanted.contains("ping"),
             probeAFP: wanted.contains("afp"),
@@ -366,7 +366,11 @@ extension StandaloneMCPBackend {
         if runDeep {
             // A saved password belongs to the saved address. With a transport from the caller it could go
             // to another machine, which is why `afp_connect` refuses that combination.
-            let savedLogin = MCPStoredSecrets.areAllowed && transport == nil ? savedMatch : nil
+            // Another Mac can have the address of an AppleTalk server by now, so that one must still have its name.
+            let isSavedServer = mode == "tcp" || hostInfo.nbpEntities.contains {
+                $0.object.caseInsensitiveCompare(savedMatch?.name ?? "") == .orderedSame
+            }
+            let savedLogin = MCPStoredSecrets.areAllowed && transport == nil && isSavedServer ? savedMatch : nil
             let creds = RemoteHostDeepProbeCredentials(
                 username: username ?? savedLogin?.username ?? "",
                 password: password ?? savedLogin?.password ?? "",
@@ -425,12 +429,13 @@ extension StandaloneMCPBackend {
         transport: TransportSpec?,
         mode: String?
     ) throws -> (target: RemoteHostProbeTarget, ioFactory: RemoteHostDatagramIOFactory) {
-        var txSpec = transport ?? TransportSpec()
+        var txSpec = transport ?? savedMatch.map(Self.transportSpec(of:)) ?? TransportSpec()
         txSpec.type = mode
         // The target is found by name or address below, so a name here must not stand for a TCP host.
         txSpec.host = nil
-        if txSpec.interface == nil, let iface = savedMatch?.interface {
-            txSpec.interface = iface
+        // For AURP, `interface` of a saved server is the remote router.
+        if transport != nil, txSpec.interface == nil, mode != "aurp", let saved = savedMatch, saved.transportType == mode {
+            txSpec.interface = saved.interface
         }
         let tx = try resolveAppleTalkTransport(txSpec)
         let runtimeMode: RuntimeMode = configuration.useXPC ? .xpc : .standalone

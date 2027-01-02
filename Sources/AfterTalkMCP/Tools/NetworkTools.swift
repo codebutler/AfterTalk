@@ -170,8 +170,8 @@ struct TimeQueryTool: MCPToolHandler {
             target: target,
             transport: transport,
             zone: args["zone"]?.stringValue,
-            port: args["port"]?.intValue.flatMap { UInt16(exactly: $0) },
-            ntpVersion: args["ntp_version"]?.intValue.flatMap { UInt8(exactly: $0) },
+            port: try MCPArgument.optionalInteger(args["port"]?.intValue, name: "port", in: 1...UInt16.max),
+            ntpVersion: try MCPArgument.optionalInteger(args["ntp_version"]?.intValue, name: "ntp_version", in: 3...4),
             localTime: args["local_time"]?.boolValue ?? true,
             timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 3.0)
         )

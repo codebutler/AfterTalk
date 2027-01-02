@@ -32,7 +32,7 @@ struct ANADiscoverTool: MCPToolHandler {
         MCPValueCodec.result(try await standalone.anaDiscover(
             transport: try decodeOpt(TransportSpec.self, args["transport"]),
             host: args["host"]?.stringValue,
-            port: args["port"]?.intValue.flatMap { UInt16(exactly: $0) },
+            port: try MCPArgument.optionalInteger(args["port"]?.intValue, name: "port", in: 1...UInt16.max),
             zone: args["zone"]?.stringValue,
             timeoutSeconds: MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 3.0)
         ))
@@ -139,7 +139,7 @@ struct ANAInputTool: MCPToolHandler {
                     "text": ["type": "string", "description": "ASCII text string to type character-by-character for action='type'."],
                     "modifiers": ["type": "array", "items": ["type": "string"], "description": "Optional Classic Mac modifiers: 'command', 'shift', 'option', 'control', 'capslock'."],
                     "capture_screenshot": ["type": "boolean", "description": "If true, wait settle_ms and return an updated inline PNG screenshot of the remote Classic Mac."],
-                    "settle_ms": ["type": "integer", "description": "Delay in milliseconds before capturing post-input screenshot (default 250)."],
+                    "settle_ms": ["type": "integer", "description": "Delay in milliseconds before capturing post-input screenshot (default 250, from 50 to 5000)."],
                     "keep_session": ["type": "boolean", "description": "Keep the ANA control session open and return ana_session_id for follow-up input/screenshots (default true)."],
                     "max_width": ["type": "integer", "description": "Optional maximum PNG width when capture_screenshot=true."],
                     "max_height": ["type": "integer", "description": "Optional maximum PNG height when capture_screenshot=true."],

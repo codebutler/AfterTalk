@@ -23,7 +23,7 @@ extension StandaloneMCPBackend {
         includeHex: Bool,
         redactCredentials: Bool
     ) async throws -> Value {
-        let allowed = Self.parseProtocolFilter(protocols)
+        let allowed = try Self.parseProtocolFilter(protocols)
         let tx = try resolveAppleTalkTransport(transport)
         let opened = try await openDatagramIO(transport: tx, replySocket: 0x20)
         var captured: [DecodedAppleTalkPacket] = []
@@ -135,7 +135,7 @@ extension StandaloneMCPBackend {
             return Self.encodePacket(match, includeDetails: true, includeHex: includeHex, redactCredentials: redactCredentials)
         }
 
-        let explicitFilter = parseProtocolFilter(protocols)
+        let explicitFilter = try parseProtocolFilter(protocols)
         let active = shownProtocols ?? (snap.activeProtocolFilter.isEmpty ? nil : snap.activeProtocolFilter)
         let allowed = explicitFilter.isEmpty ? active : explicitFilter
         let query = search?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -197,9 +197,12 @@ extension StandaloneMCPBackend {
 
     // MARK: - Formatting Helpers
 
-    private nonisolated static func parseProtocolFilter(_ list: [String]?) -> Set<AppleTalkPacketProtocol> {
-        guard let list, !list.isEmpty else { return [] }
-        return AppleTalkPacketProtocol.parseFilterList(list.joined(separator: ",")).protocols
+    private nonisolated static func parseProtocolFilter(_ list: [String]?) throws -> Set<AppleTalkPacketProtocol> {
+        do {
+            return try AppleTalkPacketProtocol.filter(named: list ?? [])
+        } catch {
+            throw AfterTalkMCPError.invalidArgument(error.localizedDescription)
+        }
     }
 
     private nonisolated static func encodePacket(

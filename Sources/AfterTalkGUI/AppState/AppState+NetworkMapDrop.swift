@@ -422,7 +422,7 @@ extension AppState {
             do {
                 for item in items {
                     guard let self else { break }
-                    let staged = try await self.stageInAppSingleFile(item: item, from: payload.source)
+                    let staged = try await self.stageInAppItem(item: item, from: payload.source)
                     files.append(NetworkMapPrintFile(
                         url: staged.url, name: item.name, size: staged.size, isTemporary: true
                     ))
@@ -618,8 +618,8 @@ extension AppState {
             return
         }
 
-        if let payload = inAppPayload, let firstItem = payload.items.first(where: { !$0.isDirectory }) {
-            stageInAppSingleFile(
+        if let payload = inAppPayload, let firstItem = payload.items.first {
+            stageInAppItem(
                 item: firstItem, from: payload.source, errorTitle: "Could Not Prepare Item"
             ) { [self] staged in
                 anaService.setCopySource(staged.url, isStaged: true)
@@ -657,7 +657,7 @@ extension AppState {
             if case .afpBrowser(let srcSession) = payload.source {
                 srcSession.openDiskImages([item], appState: self)
             } else {
-                stageInAppSingleFile(
+                stageInAppItem(
                     item: item, from: payload.source, errorTitle: "Could Not Open Disk Image"
                 ) { [self] staged in
                     let opening = openLocalDiskImage(url: staged.url)
@@ -685,7 +685,7 @@ extension AppState {
            let item = payload.items.first(where: {
                NetworkMapDroppedFileClassifier.classify(filename: $0.name, isDirectory: $0.isDirectory) == .classicArchive
            }) {
-            stageInAppSingleFile(
+            stageInAppItem(
                 item: item, from: payload.source, errorTitle: "Could Not Open Archive"
             ) { [self] staged in
                 inspectLocalClassicArchive(url: staged.url, displayName: item.name) {
@@ -848,21 +848,21 @@ extension AppState {
     private typealias StagedFile = (url: URL, size: Int64)
 
     /// Stages `item` and hands the copy to `use`, or shows the error.
-    private func stageInAppSingleFile(
+    private func stageInAppItem(
         item: AFPFileInfo, from source: ActiveDragSource, errorTitle: String,
         use: @escaping @MainActor (StagedFile) -> Void
     ) {
         Task { @MainActor in
             do {
-                use(try await stageInAppSingleFile(item: item, from: source))
+                use(try await stageInAppItem(item: item, from: source))
             } catch {
                 showError(title: errorTitle, message: PlatinumForm.friendlyError(error))
             }
         }
     }
 
-    /// Copies a file from a server or disk image into a temporary folder. ``StagedItem/remove(at:)`` removes it.
-    private func stageInAppSingleFile(item: AFPFileInfo, from source: ActiveDragSource) async throws -> StagedFile {
+    /// Copies a file or folder from a server or disk image into a temporary folder. ``StagedItem/remove(at:)`` removes it.
+    private func stageInAppItem(item: AFPFileInfo, from source: ActiveDragSource) async throws -> StagedFile {
         let tempDir = try PrivateTemporaryFolder.make(prefix: StagedItem.folderPrefix)
         // The name comes from a server or disk image and may contain "/" or "..".
         let destURL = tempDir.appendingPathComponent(
@@ -874,6 +874,11 @@ extension AppState {
                 let client = session.client
                 let volID = session.volumeID
                 try await Task.detached(priority: .userInitiated) {
+                    if item.isDirectory {
+                        return try await BrowserSession.downloadFolder(
+                            client: client, volumeID: volID, folder: item, to: destURL
+                        )
+                    }
                     try await BrowserSession.downloadSingleFile(
                         client: client,
                         volumeID: volID,
@@ -887,6 +892,14 @@ extension AppState {
             case .diskImage(let diskSession):
                 guard let hfsItem = diskSession.volume.item(nodeID: item.nodeID) else {
                     throw AFPError.afpError(code: AFPResultCode.objectNotFound.rawValue)
+                }
+                if item.isDirectory {
+                    let volume = diskSession.volume
+                    let isFromServer = diskSession.isFromServer
+                    try await Task.detached(priority: .userInitiated) {
+                        try DiskImageSession.extract([hfsItem], of: volume, into: tempDir, isFromServer: isFromServer)
+                    }.value
+                    break
                 }
                 let macFile = try diskSession.volume.extractFile(hfsItem)
                 try DiskImageSession.writeClassicMacFileLocally(macFile, to: destURL)
