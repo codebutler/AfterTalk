@@ -1,29 +1,77 @@
-name: Temporary UDP probe
+name: Temporary UDP tests
 on:
   push:
     branches: [claude/mac-udp-tests-179885126624775]
 permissions:
   contents: read
+env:
+  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "8"
 jobs:
-  probe:
+  tests:
     runs-on: macos-26
-    timeout-minutes: 5
+    timeout-minutes: 40
     steps:
-      - run: |
-          cat > p.py <<'P'
-          import socket,errno
-          def err(f):
-              try: return "sent %r" % f()
-              except OSError as e: return errno.errorcode.get(e.errno, e.errno)
-          D=[("127.0.0.1",0),("192.0.2.1",0),("8.8.8.8",0),("255.255.255.255",9999),("224.0.0.1",9),("240.0.0.1",9),("0.0.0.0",9),("127.255.255.255",9),("192.168.255.255",9),("10.0.0.0",9),("169.254.1.1",9),("192.0.2.1",9)]
-          for b in ("0.0.0.0","127.0.0.1"):
-              for d in D:
-                  s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind((b,0))
-                  print(b,d,err(lambda:s.sendto(b"x",d)),"then",err(lambda:s.sendto(b"y",("127.0.0.1",9))),"sendmsg",err(lambda:s.sendmsg([b"x"],[],0,d)))
-          s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("127.0.0.1",0))
-          import ctypes,struct
-          c=ctypes.CDLL(None,use_errno=True)
-          six=struct.pack("BBHI16sI",28,30,socket.htons(9),0,b"\0"*15+b"\1",0)
-          print("ipv6 address on ipv4 socket",c.sendto(s.fileno(),b"x",1,0,six,28),errno.errorcode.get(ctypes.get_errno()))
-          P
-          python3 p.py; ifconfig | grep -E "^[a-z]|inet "; netstat -rn -f inet | head -30
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Check Swift and Xcode versions
+        id: swift
+        run: |
+          swift --version
+          echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          xcodebuild -version
+
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
+      - name: Load main's last build
+        if: github.event_name != 'schedule'  # The nightly build starts from nothing.
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            .build/*
+            !.build/workspace-state.json
+            !.build/checkouts
+            !.build/repositories
+            !.build/arm64-apple-macosx
+            .build/arm64-apple-macosx/*
+            !.build/arm64-apple-macosx/debug
+            .build/arm64-apple-macosx/debug/*
+            !.build/arm64-apple-macosx/debug/*.xctest
+            !.build/arm64-apple-macosx/debug/aft
+            !.build/arm64-apple-macosx/debug/AfterTalkEmbed
+            !.build/arm64-apple-macosx/debug/AfterTalkGUI
+            !.build/arm64-apple-macosx/debug/AfterTalkHelper
+            !.build/arm64-apple-macosx/debug/*.dSYM
+          key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-
+
+      # Cloning the packages takes two minutes on a Mac. Both Mac jobs use these clones.
+      - name: Load the packages
+        id: packages
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          key: ${{ runner.os }}-packages-v1-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-packages-v1-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package resolve
+          python3 .github/scripts/dates_from_content.py . .build/checkouts
+
+      - name: Test CI annotator
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
+      - name: Build (products + test targets)
+        run: |
+          echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
+          trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
+          swift build --build-tests --disable-index-store
+
+      - name: Run the two targets
+        run: python3 .github/scripts/run-tests-by-target.py --only AppleTalkCoreTests MacIPGatewayTests -- swift test --skip-build
