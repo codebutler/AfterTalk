@@ -280,7 +280,7 @@ async function startAdminApp() {
     async onReady({ afterTalkGUI }) {
       guiHandle = afterTalkGUI;
       window.addEventListener('hashchange', () => {
-        const nextKey = extractHashKey();
+        const nextKey = adminKeyInHash(window.location.hash);
         if (nextKey) afterTalkGUI.setAdminPrefillKey(nextKey);
       });
       window.__AFTERTALK_ADMIN_READY__ = {
