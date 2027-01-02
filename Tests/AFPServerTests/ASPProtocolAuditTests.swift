@@ -598,11 +598,10 @@ struct ASPProtocolAuditTests {
         let cmd = try await receiveTask.value
         #expect(cmd.writeData == part0 + part1)
 
-        // TRel must have been sent to TResp.source (socket 155), NOT WSS (socket 130)
-        try #require(await io.waitForSent(count: 3))
-        let sentAfterEOM = await io.sent
-        try #require(sentAfterEOM.count >= 3)
-        let trel = sentAfterEOM[2]
+        // After the reply, TRel goes to TResp.source (socket 155), not to the WSS (socket 130)
+        try await session.sendResponse(AFPServerResponse(errorCode: 0, payload: Data()))
+        try #require(await io.waitForSent(count: 4))
+        let trel = await io.sent[3]
         try #require(trel.payload.count >= 1)
         #expect(trel.payload[0] == ATPPacketBuilder.releaseControl)
         #expect(trel.destination == AppleTalkAddress(network: 100, node: 42, socket: 155))
