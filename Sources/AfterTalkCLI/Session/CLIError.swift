@@ -8,6 +8,7 @@ import ArgumentParser
 import Foundation
 import Utilities
 
+/// Why a command failed, for the user.
 enum CLIError: Error, LocalizedError {
     case fileNotFound(String)
     case commandFailed(String)

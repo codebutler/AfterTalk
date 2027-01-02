@@ -60,6 +60,7 @@ func parseReply<T>(_ op: EmbedOp, _ body: () throws -> T) throws -> T {
     }
 }
 
+/// A shared volume whose files the host program keeps. Each operation asks the host and waits for its answer.
 public struct HostVolume: AFPServerVolume {
     public let name: String
     public let volumeID: UInt16

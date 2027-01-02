@@ -183,8 +183,12 @@ public enum DaemonConfigStore {
         label: "com.codebutler.aftertalk.daemon.config",
         qos: .userInitiated
     )
-    /// Number of config operations done, only touched on ``configQueue``.
-    nonisolated(unsafe) private static var configRevision: UInt64 = 0
+    /// Number of config operations done.
+    private static let configRevision = Locked<UInt64>(0)
+
+    private static func nextRevision() -> UInt64 {
+        configRevision.withLock { $0 += 1; return $0 }
+    }
 
     /// Loads `daemon.json`, lets `edit` change it, and saves it, all under an inter-process lock.
     ///
@@ -214,8 +218,7 @@ public enum DaemonConfigStore {
                 }
                 let value = try edit(&config)
                 try save(config, to: url)
-                configRevision += 1
-                return (config, configRevision, value)
+                return (config, nextRevision(), value)
             }
         }
     }
@@ -225,8 +228,7 @@ public enum DaemonConfigStore {
     public static func loadLatest(from url: URL) async throws -> (config: DaemonConfig, revision: UInt64) {
         try await onConfigQueue {
             let config = try load(from: url)
-            configRevision += 1
-            return (config, configRevision)
+            return (config, nextRevision())
         }
     }
 

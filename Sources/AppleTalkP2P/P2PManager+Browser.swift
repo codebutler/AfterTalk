@@ -8,6 +8,7 @@ import AFPServer
 public import AppleTalkCore
 import AppleTalkRouter
 public import Foundation
+import Utilities
 
 /// The browser part of `P2PManager`, orchestrating the full AfterTalk P2P lifecycle inside
 /// WebAssembly:
@@ -22,6 +23,7 @@ public import Foundation
 ///   enforcement separating bridged trusted/room peers from standalone Public Guests
 ///   (`docs/P2P_PROTOCOL.md` §7.2, §7.3).
 extension P2PManager {
+    /// A linked peer: who it is, its link and its port on the router.
     struct PeerSession {
         let peerID: String
         var displayName: String
@@ -47,18 +49,21 @@ extension P2PManager {
     /// Synchronous O(1) cache of standalone (non-router-bridged) peers' local
     /// AppleTalk networks so `WASIVirtualEnvironment.frameDevice`'s synchronous TX path can
     /// intercept packets targeting standalone peers without ever sending them onto `wasm0`.
-    final class StandaloneNetworkCache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var peerRanges: [String: [AppleTalkNetworkRange]] = [:]
-        /// Each peer's own network, which follows from its public key.
-        private var ownRanges: [String: AppleTalkNetworkRange] = [:]
+    final class StandaloneNetworkCache: Sendable {
+        private struct State {
+            var peerRanges: [String: [AppleTalkNetworkRange]] = [:]
+            /// Each peer's own network, which follows from its public key.
+            var ownRanges: [String: AppleTalkNetworkRange] = [:]
+        }
+
+        private let state = Locked(State())
 
         /// Replaces the ranges a peer owns; an empty list removes the peer.
         func setRanges(_ ranges: [AppleTalkNetworkRange], own: AppleTalkNetworkRange?, for peerID: String) {
-            lock.lock()
-            peerRanges[peerID.lowercased()] = ranges.isEmpty ? nil : ranges
-            ownRanges[peerID.lowercased()] = own
-            lock.unlock()
+            state.withLock { state in
+                state.peerRanges[peerID.lowercased()] = ranges.isEmpty ? nil : ranges
+                state.ownRanges[peerID.lowercased()] = own
+            }
         }
 
         func removePeer(_ peerID: String) {
@@ -66,29 +71,24 @@ extension P2PManager {
         }
 
         func removeAll() {
-            lock.lock()
-            peerRanges.removeAll()
-            ownRanges.removeAll()
-            lock.unlock()
+            state.withLock { $0 = State() }
         }
 
         var hasAnyPeers: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return !peerRanges.isEmpty
+            state.withLock { !$0.peerRanges.isEmpty }
         }
 
         func contains(network: UInt16) -> Bool {
             guard network != 0 else { return false }
-            lock.lock()
-            defer { lock.unlock() }
-            return peerRanges.values.contains { ranges in ranges.contains { $0.contains(network) } }
+            return state.withLock { state in
+                state.peerRanges.values.contains { ranges in ranges.contains { $0.contains(network) } }
+            }
         }
 
         func containsOwn(network: UInt16) -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return ownRanges.values.contains { $0.contains(network) }
+            state.withLock { state in
+                state.ownRanges.values.contains { $0.contains(network) }
+            }
         }
     }
 

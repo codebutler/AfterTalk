@@ -17,6 +17,7 @@ import NIOPosix
 import NIOHTTP1
 import NIOWebSocket
 import NIOSSL
+import Utilities
 
 private let sigLogger = Logger(label: "com.codebutler.aftertalk.p2p.signaling")
 
@@ -107,6 +108,7 @@ public extension SignalingTransport {
 /// In-memory Nostr-like pub/sub hub supporting retained inbox events (offline delivery)
 /// and ephemeral presence/signaling fan-out across multiple `P2PManager` actors in tests.
 public actor InMemorySignalingHub {
+    /// A client and the topics that it listens to.
     private struct Subscriber {
         let id: UUID
         var topics: Set<String>
@@ -170,21 +172,22 @@ public actor InMemorySignalingHub {
 ///
 /// Cancelling the task that waits for the next element ends an `AsyncStream` for good, so a node that
 /// is stopped and started again cannot go on with the old one.
-private final class SignalingEventStream: @unchecked Sendable {
-    private let lock = NSLock()
+private final class SignalingEventStream: Sendable {
+    private typealias Stream = (stream: AsyncStream<SignalingEvent>, continuation: AsyncStream<SignalingEvent>.Continuation)
+
     private let policy: AsyncStream<SignalingEvent>.Continuation.BufferingPolicy
-    private var current: (stream: AsyncStream<SignalingEvent>, continuation: AsyncStream<SignalingEvent>.Continuation)
+    private let current: Locked<Stream>
 
     init(policy: AsyncStream<SignalingEvent>.Continuation.BufferingPolicy = .unbounded) {
         self.policy = policy
-        current = AsyncStream.makeStream(of: SignalingEvent.self, bufferingPolicy: policy)
+        current = Locked(AsyncStream.makeStream(of: SignalingEvent.self, bufferingPolicy: policy))
     }
 
-    var events: AsyncStream<SignalingEvent> { lock.withLock { current.stream } }
-    var continuation: AsyncStream<SignalingEvent>.Continuation { lock.withLock { current.continuation } }
+    var events: AsyncStream<SignalingEvent> { current.withLock { $0.stream } }
+    var continuation: AsyncStream<SignalingEvent>.Continuation { current.withLock { $0.continuation } }
 
     func renew() {
-        let old = lock.withLock {
+        let old = current.withLock { current in
             defer { current = AsyncStream.makeStream(of: SignalingEvent.self, bufferingPolicy: policy) }
             return current.continuation
         }
@@ -193,20 +196,19 @@ private final class SignalingEventStream: @unchecked Sendable {
 }
 
 /// Signaling between nodes in one process, for tests.
-public final class InMemorySignalingClient: SignalingTransport, @unchecked Sendable {
+public final class InMemorySignalingClient: SignalingTransport, Sendable {
     private let hub: InMemorySignalingHub
     private let id = UUID()
     private let eventStream = SignalingEventStream()
     public var events: AsyncStream<SignalingEvent> { eventStream.events }
-    private let lock = NSLock()
-    private var started = false
+    private let started = Locked(false)
 
     public init(hub: InMemorySignalingHub) {
         self.hub = hub
     }
 
     public func start() async {
-        let shouldReg = lock.withLock { () -> Bool in
+        let shouldReg = started.withLock { started in
             if started { return false }
             started = true
             return true
@@ -217,7 +219,7 @@ public final class InMemorySignalingClient: SignalingTransport, @unchecked Senda
     }
 
     public func stop() async {
-        guard lock.withLock({ defer { started = false }; return started }) else { return }
+        guard started.withLock({ started in defer { started = false }; return started }) else { return }
         await hub.unregister(id: id)
         eventStream.renew()
     }
@@ -239,11 +241,11 @@ public final class InMemorySignalingClient: SignalingTransport, @unchecked Senda
     }
 
     public func connectedRelayCount() async -> Int {
-        lock.withLock { started ? 1 : 0 }
+        started.withLock { $0 ? 1 : 0 }
     }
 
     public func relayStatuses() async -> [SignalingRelayStatus] {
-        let isUp = lock.withLock { started }
+        let isUp = started.withLock { $0 }
         return [
             SignalingRelayStatus(
                 url: "in-memory://local",
@@ -399,6 +401,8 @@ public enum NostrEventBuilder {
 // MARK: - NostrRelayPool (Real Cross-Platform SwiftNIO WebSocket + TLS Client)
 
 /// Puts the text messages of a relay's WebSocket together from its frames (RFC 6455).
+///
+/// `@unchecked`: SwiftNIO calls a handler only on its connection's event loop, which keeps its variables safe.
 final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = WebSocketFrame
     typealias OutboundOut = WebSocketFrame
@@ -545,7 +549,8 @@ final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unc
     }
 }
 
-private final class NostrHTTPUpgradeHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+/// Sends the request that turns the connection to a relay into a WebSocket.
+private final class NostrHTTPUpgradeHandler: ChannelInboundHandler, RemovableChannelHandler, Sendable {
     typealias InboundIn = HTTPClientResponsePart
     typealias OutboundOut = HTTPClientRequestPart
 
@@ -567,6 +572,39 @@ private final class NostrHTTPUpgradeHandler: ChannelInboundHandler, RemovableCha
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {}
+}
+
+/// Where a relay's address leads, as the connection and the WebSocket request need it.
+private struct RelayEndpoint {
+    let useTLS: Bool
+    let host: String
+    let port: Int
+    let hostHeader: String
+    /// For TLS. `nil` when the address has no name.
+    let serverName: String?
+    let path: String
+
+    init?(_ urlString: String) {
+        guard let url = URL(string: urlString),
+              let host = url.host,
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "wss" || scheme == "ws") else {
+            return nil
+        }
+        self.host = host
+        useTLS = scheme == "wss"
+        let defaultPort = useTLS ? 443 : 80
+        port = url.port ?? defaultPort
+        // An IPv6 address in brackets, and the port unless it is the scheme's own (RFC 9110 §7.2).
+        let headerHost = host.contains(":") ? "[\(host)]" : host
+        hostHeader = port == defaultPort ? headerHost : "\(headerHost):\(port)"
+        // The server name extension takes names only, no IP addresses (RFC 6066 §3).
+        serverName = (try? SocketAddress(ipAddress: host, port: 0)) == nil ? host : nil
+        // The request target as it was written, with its query (RFC 6455 §3 and §4.1, RFC 3986 §2.1).
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: true)
+        let encodedPath = components?.percentEncodedPath ?? ""
+        path = (encodedPath.isEmpty ? "/" : encodedPath) + (components?.percentEncodedQuery.map { "?\($0)" } ?? "")
+    }
 }
 
 /// Cross-platform (macOS + Linux) Nostr WebSocket relay pool using SwiftNIO + NIOSSL.
@@ -803,10 +841,7 @@ public actor NostrRelayPool: SignalingTransport {
     }
 
     private func connectRelay(_ urlString: String, expectedGeneration: UInt64? = nil) async {
-        guard let url = URL(string: urlString),
-              let host = url.host,
-              let scheme = url.scheme?.lowercased(),
-              (scheme == "wss" || scheme == "ws") else {
+        guard let endpoint = RelayEndpoint(urlString) else {
             relayStatusMap[urlString] = SignalingRelayStatus(
                 url: urlString,
                 state: .failed,
@@ -814,87 +849,14 @@ public actor NostrRelayPool: SignalingTransport {
             )
             return
         }
-        let prevBeforeConnect = relayStatusMap[urlString]
-        relayStatusMap[urlString] = SignalingRelayStatus(
-            url: urlString,
-            state: .connecting,
-            lastError: nil,
-            lastConnectedAt: prevBeforeConnect?.lastConnectedAt,
-            eventsReceived: prevBeforeConnect?.eventsReceived ?? 0,
-            eventsPublished: prevBeforeConnect?.eventsPublished ?? 0
-        )
-        let useTLS = (scheme == "wss")
-        let defaultPort = useTLS ? 443 : 80
-        let port = url.port ?? defaultPort
-        // An IPv6 address in brackets, and the port unless it is the scheme's own (RFC 9110 §7.2).
-        let headerHost = host.contains(":") ? "[\(host)]" : host
-        let hostHeader = port == defaultPort ? headerHost : "\(headerHost):\(port)"
-        // The server name extension takes names only, no IP addresses (RFC 6066 §3).
-        let serverName = (try? SocketAddress(ipAddress: host, port: 0)) == nil ? host : nil
-        // The request target as it was written, with its query (RFC 6455 §3 and §4.1, RFC 3986 §2.1).
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: true)
-        let encodedPath = components?.percentEncodedPath ?? ""
-        let path = (encodedPath.isEmpty ? "/" : encodedPath) + (components?.percentEncodedQuery.map { "?\($0)" } ?? "")
+        noteRelayState(.connecting, of: urlString)
 
         let wsPromise = group.next().makePromise(of: (any Channel).self)
         // Kept so that a connection whose WebSocket upgrade fails or stalls is closed, not leaked.
         var openedChannel: (any Channel)?
         do {
-            let sslContext: NIOSSLContext?
-            if useTLS {
-                var tlsCfg = TLSConfiguration.makeHybridClientConfiguration()
-                tlsCfg.applicationProtocols = ["http/1.1"]
-                sslContext = try NIOSSLContext(configuration: tlsCfg)
-            } else {
-                sslContext = nil
-            }
-
-            let pingInterval = pingInterval
-            let bootstrap = ClientBootstrap(group: group)
-                .connectTimeout(.seconds(6))
-                .channelInitializer { [weak self] channel in
-                    let pool = self
-                    let httpHandler = NostrHTTPUpgradeHandler(hostHeader: hostHeader, path: path)
-                    let wsUpgrader = NIOWebSocketClientUpgrader(
-                        requestKey: Data((0..<16).map { _ in UInt8.random(in: 0...255) }).base64EncodedString(),
-                        maxFrameSize: NostrWSHandler.maxMessageBytes,
-                        automaticErrorHandling: true
-                    ) { ch, _ in
-                        let handler = NostrWSHandler(
-                            onText: { text in await pool?.handleRelayText(text, from: urlString) },
-                            onClose: {
-                                Task { await pool?.handleRelayClosed(urlString, channel: ch) }
-                            }
-                        )
-                        return ch.eventLoop.makeCompletedFuture {
-                            try ch.pipeline.syncOperations.addHandlers([
-                                IdleStateHandler(readTimeout: pingInterval), handler
-                            ])
-                            wsPromise.succeed(ch)
-                        }
-                    }
-
-                    let config: NIOHTTPClientUpgradeConfiguration = (
-                        upgraders: [wsUpgrader],
-                        completionHandler: { ctx in
-                            ctx.pipeline.removeHandler(httpHandler, promise: nil)
-                        }
-                    )
-
-                    do {
-                        if let sslContext {
-                            let sslHandler = try NIOSSLClientHandler(context: sslContext, serverHostname: serverName)
-                            try channel.pipeline.syncOperations.addHandler(sslHandler)
-                        }
-                        try channel.pipeline.syncOperations.addHTTPClientHandlers(withClientUpgrade: config)
-                        try channel.pipeline.syncOperations.addHandler(httpHandler)
-                        return channel.eventLoop.makeSucceededVoidFuture()
-                    } catch {
-                        return channel.eventLoop.makeFailedFuture(error)
-                    }
-                }
-
-            let rawChannel = try await bootstrap.connect(host: host, port: port).get()
+            let bootstrap = try upgradingBootstrap(to: endpoint, urlString: urlString, promise: wsPromise)
+            let rawChannel = try await bootstrap.connect(host: endpoint.host, port: endpoint.port).get()
             openedChannel = rawChannel
             guard isRunning, expectedGeneration == nil || lifecycleGeneration == expectedGeneration else {
                 try? await rawChannel.close().get()
@@ -904,15 +866,7 @@ public actor NostrRelayPool: SignalingTransport {
             rawChannel.closeFuture.whenComplete { _ in
                 wsPromise.fail(ChannelError.eof)
             }
-            let upgraded = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<any Channel, any Error>) in
-                let timer = rawChannel.eventLoop.scheduleTask(in: .seconds(6)) {
-                    wsPromise.fail(ChannelError.connectTimeout(.seconds(6)))
-                }
-                wsPromise.futureResult.whenComplete { result in
-                    timer.cancel()
-                    cont.resume(with: result)
-                }
-            }
+            let upgraded = try await Self.upgradedChannel(wsPromise, on: rawChannel)
             // The relay may have been removed, or connected by another attempt, in the meantime.
             guard isRunning, expectedGeneration == nil || lifecycleGeneration == expectedGeneration,
                   relayURLs.contains(urlString), channels[urlString]?.isActive != true else {
@@ -921,15 +875,7 @@ public actor NostrRelayPool: SignalingTransport {
             }
             channels[urlString] = upgraded
             closedSubscriptions[urlString] = nil
-            let prevConnected = relayStatusMap[urlString]
-            relayStatusMap[urlString] = SignalingRelayStatus(
-                url: urlString,
-                state: .connected,
-                lastError: nil,
-                lastConnectedAt: Date(),
-                eventsReceived: prevConnected?.eventsReceived ?? 0,
-                eventsPublished: prevConnected?.eventsPublished ?? 0
-            )
+            noteRelayState(.connected, of: urlString, connectedAt: Date())
             sigLogger.info("Connected to Nostr relay \(urlString)")
 
             for (topic, since) in subscriptions {
@@ -940,16 +886,104 @@ public actor NostrRelayPool: SignalingTransport {
             wsPromise.fail(error)
             openedChannel?.close(promise: nil)
             guard relayURLs.contains(urlString), channels[urlString]?.isActive != true else { return }
-            let prevErr = relayStatusMap[urlString]
-            relayStatusMap[urlString] = SignalingRelayStatus(
-                url: urlString,
-                state: isRunning ? .failed : .disconnected,
-                lastError: error.localizedDescription,
-                lastConnectedAt: prevErr?.lastConnectedAt,
-                eventsReceived: prevErr?.eventsReceived ?? 0,
-                eventsPublished: prevErr?.eventsPublished ?? 0
-            )
+            noteRelayState(isRunning ? .failed : .disconnected, of: urlString, error: error.localizedDescription)
             sigLogger.warning("Nostr relay \(urlString) connect failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Changes what is known about a relay's connection and keeps its counts.
+    ///
+    /// - Parameter connectedAt: When the connection was made. `nil` keeps the time of the last one.
+    private func noteRelayState(
+        _ state: SignalingRelayStatus.State,
+        of urlString: String,
+        error: String? = nil,
+        connectedAt: Date? = nil
+    ) {
+        let previous = relayStatusMap[urlString]
+        relayStatusMap[urlString] = SignalingRelayStatus(
+            url: urlString,
+            state: state,
+            lastError: error,
+            lastConnectedAt: connectedAt ?? previous?.lastConnectedAt,
+            eventsReceived: previous?.eventsReceived ?? 0,
+            eventsPublished: previous?.eventsPublished ?? 0
+        )
+    }
+
+    /// Prepares a connection that becomes a WebSocket by itself and then fulfils `promise`.
+    private func upgradingBootstrap(
+        to endpoint: RelayEndpoint,
+        urlString: String,
+        promise wsPromise: EventLoopPromise<any Channel>
+    ) throws -> ClientBootstrap {
+        let sslContext: NIOSSLContext?
+        if endpoint.useTLS {
+            var tlsCfg = TLSConfiguration.makeHybridClientConfiguration()
+            tlsCfg.applicationProtocols = ["http/1.1"]
+            sslContext = try NIOSSLContext(configuration: tlsCfg)
+        } else {
+            sslContext = nil
+        }
+
+        let pingInterval = pingInterval
+        return ClientBootstrap(group: group)
+            .connectTimeout(.seconds(6))
+            .channelInitializer { [weak self] channel in
+                let pool = self
+                let httpHandler = NostrHTTPUpgradeHandler(hostHeader: endpoint.hostHeader, path: endpoint.path)
+                let wsUpgrader = NIOWebSocketClientUpgrader(
+                    requestKey: Data((0..<16).map { _ in UInt8.random(in: 0...255) }).base64EncodedString(),
+                    maxFrameSize: NostrWSHandler.maxMessageBytes,
+                    automaticErrorHandling: true
+                ) { ch, _ in
+                    let handler = NostrWSHandler(
+                        onText: { text in await pool?.handleRelayText(text, from: urlString) },
+                        onClose: {
+                            Task { await pool?.handleRelayClosed(urlString, channel: ch) }
+                        }
+                    )
+                    return ch.eventLoop.makeCompletedFuture {
+                        try ch.pipeline.syncOperations.addHandlers([
+                            IdleStateHandler(readTimeout: pingInterval), handler
+                        ])
+                        wsPromise.succeed(ch)
+                    }
+                }
+
+                let config: NIOHTTPClientUpgradeConfiguration = (
+                    upgraders: [wsUpgrader],
+                    completionHandler: { ctx in
+                        ctx.pipeline.removeHandler(httpHandler, promise: nil)
+                    }
+                )
+
+                do {
+                    if let sslContext {
+                        let sslHandler = try NIOSSLClientHandler(context: sslContext, serverHostname: endpoint.serverName)
+                        try channel.pipeline.syncOperations.addHandler(sslHandler)
+                    }
+                    try channel.pipeline.syncOperations.addHTTPClientHandlers(withClientUpgrade: config)
+                    try channel.pipeline.syncOperations.addHandler(httpHandler)
+                    return channel.eventLoop.makeSucceededVoidFuture()
+                } catch {
+                    return channel.eventLoop.makeFailedFuture(error)
+                }
+            }
+    }
+
+    private static func upgradedChannel(
+        _ wsPromise: EventLoopPromise<any Channel>,
+        on rawChannel: any Channel
+    ) async throws -> any Channel {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<any Channel, any Error>) in
+            let timer = rawChannel.eventLoop.scheduleTask(in: .seconds(6)) {
+                wsPromise.fail(ChannelError.connectTimeout(.seconds(6)))
+            }
+            wsPromise.futureResult.whenComplete { result in
+                timer.cancel()
+                cont.resume(with: result)
+            }
         }
     }
 

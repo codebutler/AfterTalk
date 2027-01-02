@@ -442,6 +442,7 @@ public struct RecordReader: Sendable {
     }
 }
 
+/// A record ends before its fields do.
 public enum RecordError: Error, Sendable {
     case truncated
 }

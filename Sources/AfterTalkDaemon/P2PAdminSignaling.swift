@@ -87,6 +87,7 @@ struct AdminSignal: Codable, Sendable {
     /// Largest SDP accepted. Real ones are a few kilobytes.
     private static let maximumSDPLength = 64 * 1024
 
+    /// Which way the signal goes.
     enum Kind: String, Codable {
         /// Client to daemon, with the client's keys: the daemon may not know them yet.
         case offer = "admin_offer"
@@ -438,49 +439,10 @@ public enum P2PAdminSignalingClient {
                 )
             }
 
-            let hasDaemonKeys = NIOLockedValueBox(false)
-            let answerSDP: String = try await withThrowingTaskGroup(of: String.self) { group in
-                group.addTask { [inviteProof] in
-                    var daemon: NodePublicKeys?
-                    var offerHash: Data?
-                    for await event in pool.events {
-                        // 1. The daemon's keys, which belong to its ID or are ignored. Then the offer
-                        //    can be sealed to them.
-                        guard let known = daemon else {
-                            guard event.topicTag == keyCardTopic,
-                                  let keys = KeyCard.open(event.content, id: daemonID) else { continue }
-                            daemon = keys
-                            hasDaemonKeys.withLockedValue { $0 = true }
-                            let offer = try AdminSignal(kind: .offer, sdp: offerSDP, inviteProof: inviteProof)
-                                .content(from: clientIdentity, to: keys)
-                            offerHash = offer.hash
-                            try await pool.publish(topicTag: topic, content: offer.content, ephemeral: true)
-                            continue
-                        }
-                        // 2. The answer. Anyone can post to this topic, so whatever the daemon did not
-                        //    sign for this offer is skipped: it must not end the attempt before the
-                        //    real answer arrives.
-                        guard event.topicTag == topic,
-                              let (answer, _, _) = AdminSignal.open(event.content, recipient: clientIdentity, sender: known),
-                              answer.kind == .answer, answer.offerHash == offerHash else { continue }
-                        return answer.sdp
-                    }
-                    throw DaemonError.operationFailed("Nostr signaling stream ended before receiving WebRTC answer.")
-                }
-                group.addTask {
-                    try await Task.sleep(for: .seconds(max(3.0, timeoutSeconds)))
-                    guard hasDaemonKeys.withLockedValue({ $0 }) else {
-                        throw DaemonError.operationFailed("The remote daemon's keys are not on the relays. Check that the daemon is running, is up to date, and uses the same relays.")
-                    }
-                    throw DaemonError.operationFailed("Timed out waiting for a signed WebRTC answer from the remote daemon over Nostr. Check that the daemon is running, is up to date, and still has this key or invite.")
-                }
-                guard let first = try await group.next() else {
-                    throw DaemonError.operationFailed("Timed out waiting for WebRTC answer.")
-                }
-                group.cancelAll()
-                return first
-            }
-
+            let answerSDP = try await exchangeOffer(
+                offerSDP, inviteProof: inviteProof, over: pool, topic: topic, keyCardTopic: keyCardTopic,
+                daemonID: daemonID, clientIdentity: clientIdentity, timeoutSeconds: timeoutSeconds
+            )
             try await rtc.applyAnswerSDP(answerSDP)
 
             // Wait for the ordered/reliable "admin" DataChannel to open over DTLS-SCTP
@@ -505,6 +467,63 @@ public enum P2PAdminSignalingClient {
             await pool.stop()
             await rtc.close()
             throw error
+        }
+    }
+
+    /// Sends the daemon the WebRTC offer over the relays and waits for its answer.
+    ///
+    /// - Returns: The SDP of the daemon's signed answer.
+    private static func exchangeOffer(
+        _ offerSDP: String,
+        inviteProof: Data?,
+        over pool: NostrRelayPool,
+        topic: String,
+        keyCardTopic: String,
+        daemonID: Data,
+        clientIdentity: NodeIdentity,
+        timeoutSeconds: Double
+    ) async throws -> String {
+        let hasDaemonKeys = NIOLockedValueBox(false)
+        return try await withThrowingTaskGroup(of: String.self) { group in
+            group.addTask {
+                var daemon: NodePublicKeys?
+                var offerHash: Data?
+                for await event in pool.events {
+                    // 1. The daemon's keys, which belong to its ID or are ignored. Then the offer
+                    //    can be sealed to them.
+                    guard let known = daemon else {
+                        guard event.topicTag == keyCardTopic,
+                              let keys = KeyCard.open(event.content, id: daemonID) else { continue }
+                        daemon = keys
+                        hasDaemonKeys.withLockedValue { $0 = true }
+                        let offer = try AdminSignal(kind: .offer, sdp: offerSDP, inviteProof: inviteProof)
+                            .content(from: clientIdentity, to: keys)
+                        offerHash = offer.hash
+                        try await pool.publish(topicTag: topic, content: offer.content, ephemeral: true)
+                        continue
+                    }
+                    // 2. The answer. Anyone can post to this topic, so whatever the daemon did not
+                    //    sign for this offer is skipped: it must not end the attempt before the
+                    //    real answer arrives.
+                    guard event.topicTag == topic,
+                          let (answer, _, _) = AdminSignal.open(event.content, recipient: clientIdentity, sender: known),
+                          answer.kind == .answer, answer.offerHash == offerHash else { continue }
+                    return answer.sdp
+                }
+                throw DaemonError.operationFailed("Nostr signaling stream ended before receiving WebRTC answer.")
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(max(3.0, timeoutSeconds)))
+                guard hasDaemonKeys.withLockedValue({ $0 }) else {
+                    throw DaemonError.operationFailed("The remote daemon's keys are not on the relays. Check that the daemon is running, is up to date, and uses the same relays.")
+                }
+                throw DaemonError.operationFailed("Timed out waiting for a signed WebRTC answer from the remote daemon over Nostr. Check that the daemon is running, is up to date, and still has this key or invite.")
+            }
+            guard let first = try await group.next() else {
+                throw DaemonError.operationFailed("Timed out waiting for WebRTC answer.")
+            }
+            group.cancelAll()
+            return first
         }
     }
 }

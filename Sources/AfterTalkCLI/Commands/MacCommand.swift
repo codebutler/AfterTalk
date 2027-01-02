@@ -69,51 +69,14 @@ struct MacCommand: AsyncParsableCommand {
             // 2. StuffIt Classic / StuffIt 5 (.sit)
             if StuffItArchive.isStuffIt(data) {
                 let archive = try StuffItArchive.parse(data)
-                let versionLabel: String
-                switch archive.version {
-                case .classic(let ver):
-                    versionLabel = "StuffIt Classic (format v\(ver))"
-                case .stuffIt5:
-                    versionLabel = "StuffIt 5"
-                }
-                let fileCount = archive.entries.filter { !$0.isDirectory }.count
-                let dirCount = archive.entries.filter(\.isDirectory).count
-                print("Format:        \(versionLabel)")
-                print("Entries:       \(archive.entries.count) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"))")
-                for entry in archive.entries {
-                    let path = entry.relativePath.sanitizedForDisplay()
-                    if entry.isDirectory {
-                        print("  [DIR]  \(path)/")
-                    } else {
-                        let typeStr = MacCommandHelpers.formatFourCC(entry.fileType)
-                        let creatorStr = MacCommandHelpers.formatFourCC(entry.creator)
-                        let encTag = entry.isEncrypted ? " [encrypted]" : ""
-                        print("  [FILE] \(path)  \(typeStr)/\(creatorStr)  data=\(entry.dataUncompressedLength)B  rsrc=\(entry.resourceUncompressedLength)B\(encTag)")
-                    }
-                }
-                if let truncation = archive.truncation {
-                    print("Note:          \(truncation.localizedDescription)")
-                }
+                printStuffIt(archive)
                 return
             }
 
             // 2b. Lossless macOS ZIP (.zip, optionally with __MACOSX AppleDouble sidecars)
             if MacZipArchive.isZip(data) {
                 let archive = try MacZipArchive.parse(data)
-                let fileCount = archive.entries.filter { !$0.isDirectory }.count
-                let dirCount = archive.entries.filter(\.isDirectory).count
-                print("Format:        macOS ZIP (.zip)\(archive.hasMacOSXMetadata ? " [__MACOSX AppleDouble]" : "")")
-                print("Entries:       \(archive.entries.count) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"))")
-                for entry in archive.entries {
-                    let path = entry.relativePath.sanitizedForDisplay()
-                    if entry.isDirectory {
-                        print("  [DIR]  \(path)/")
-                    } else {
-                        let typeStr = entry.finderInfo.map { MacCommandHelpers.formatFourCC($0.fileType) } ?? "----"
-                        let creatorStr = entry.finderInfo.map { MacCommandHelpers.formatFourCC($0.creator) } ?? "----"
-                        print("  [FILE] \(path)  \(typeStr)/\(creatorStr)  data=\(entry.dataFork.count)B  rsrc=\(entry.resourceFork.count)B")
-                    }
-                }
+                printMacZip(archive)
                 return
             }
 
@@ -139,18 +102,7 @@ struct MacCommand: AsyncParsableCommand {
 
             // 5. AppleDouble sidecar (._filename)
             if let ad = AppleDouble.parse(data) {
-                print("Format:        AppleDouble (RFC 1740)")
-                if let fiData = ad.finderInfo, fiData.count >= 32 {
-                    let fi = FinderInfo(data: fiData)
-                    print("Type/Creator:  \(MacCommandHelpers.formatFourCC(fi.fileType)) / \(MacCommandHelpers.formatFourCC(fi.creator))")
-                    print("Finder Flags:  0x\(String(fi.finderFlags.rawValue, radix: 16, uppercase: true))")
-                }
-                if let rsrc = ad.resourceFork {
-                    let count = ResourceFork.parse(rsrc)?.count ?? 0
-                    print("Resource Fork: \(rsrc.count) bytes (\(count) resource\(count == 1 ? "" : "s"))")
-                } else {
-                    print("Resource Fork: none")
-                }
+                printAppleDouble(ad)
                 return
             }
 
@@ -177,6 +129,71 @@ struct MacCommand: AsyncParsableCommand {
             }
 
             // 7. Plain local file (report FinderInfo xattr / AppleDouble + native resource fork if present)
+            printLocalFile(data, at: url)
+        }
+
+        private func printStuffIt(_ archive: StuffItArchive) {
+            let versionLabel: String
+            switch archive.version {
+            case .classic(let ver):
+                versionLabel = "StuffIt Classic (format v\(ver))"
+            case .stuffIt5:
+                versionLabel = "StuffIt 5"
+            }
+            let fileCount = archive.entries.filter { !$0.isDirectory }.count
+            let dirCount = archive.entries.filter(\.isDirectory).count
+            print("Format:        \(versionLabel)")
+            print("Entries:       \(archive.entries.count) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"))")
+            for entry in archive.entries {
+                let path = entry.relativePath.sanitizedForDisplay()
+                if entry.isDirectory {
+                    print("  [DIR]  \(path)/")
+                } else {
+                    let typeStr = MacCommandHelpers.formatFourCC(entry.fileType)
+                    let creatorStr = MacCommandHelpers.formatFourCC(entry.creator)
+                    let encTag = entry.isEncrypted ? " [encrypted]" : ""
+                    print("  [FILE] \(path)  \(typeStr)/\(creatorStr)  data=\(entry.dataUncompressedLength)B  rsrc=\(entry.resourceUncompressedLength)B\(encTag)")
+                }
+            }
+            if let truncation = archive.truncation {
+                print("Note:          \(truncation.localizedDescription)")
+            }
+        }
+
+        private func printMacZip(_ archive: MacZipArchive) {
+            let fileCount = archive.entries.filter { !$0.isDirectory }.count
+            let dirCount = archive.entries.filter(\.isDirectory).count
+            print("Format:        macOS ZIP (.zip)\(archive.hasMacOSXMetadata ? " [__MACOSX AppleDouble]" : "")")
+            print("Entries:       \(archive.entries.count) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"))")
+            for entry in archive.entries {
+                let path = entry.relativePath.sanitizedForDisplay()
+                if entry.isDirectory {
+                    print("  [DIR]  \(path)/")
+                } else {
+                    let typeStr = entry.finderInfo.map { MacCommandHelpers.formatFourCC($0.fileType) } ?? "----"
+                    let creatorStr = entry.finderInfo.map { MacCommandHelpers.formatFourCC($0.creator) } ?? "----"
+                    print("  [FILE] \(path)  \(typeStr)/\(creatorStr)  data=\(entry.dataFork.count)B  rsrc=\(entry.resourceFork.count)B")
+                }
+            }
+        }
+
+        private func printAppleDouble(_ ad: AppleDouble.ParsedData) {
+            print("Format:        AppleDouble (RFC 1740)")
+            if let fiData = ad.finderInfo, fiData.count >= 32 {
+                let fi = FinderInfo(data: fiData)
+                print("Type/Creator:  \(MacCommandHelpers.formatFourCC(fi.fileType)) / \(MacCommandHelpers.formatFourCC(fi.creator))")
+                print("Finder Flags:  0x\(String(fi.finderFlags.rawValue, radix: 16, uppercase: true))")
+            }
+            if let rsrc = ad.resourceFork {
+                let count = ResourceFork.parse(rsrc)?.count ?? 0
+                print("Resource Fork: \(rsrc.count) bytes (\(count) resource\(count == 1 ? "" : "s"))")
+            } else {
+                print("Resource Fork: none")
+            }
+        }
+
+        /// Describes a file of this computer, with the Mac details that the system keeps beside it.
+        private func printLocalFile(_ data: Data, at url: URL) {
             let fi = MetadataPreserver.getFinderInfo(at: url.path)
             let rsrc = MetadataPreserver.readResourceFork(at: url.path)
             print("Format:        Local file")
@@ -1052,7 +1069,9 @@ struct ExtractionFolder {
     }
 }
 
+/// Reads Mac files for the `aft mac` commands.
 enum MacCommandHelpers {
+    /// A Mac file, taken out of its archive or encoding.
     struct LoadedForks {
         let displayName: String
         let dataFork: Data

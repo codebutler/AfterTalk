@@ -6,6 +6,7 @@
 import AFPServer
 import AppleTalkP2P
 import Foundation
+import Utilities
 
 /// File sharing: the AFP server and its volumes.
 final class AFPServerService: WarningService {
@@ -51,20 +52,21 @@ final class AFPServerService: WarningService {
             config: config, volumes: volumes, networks: config.enableAppleTalk ? try start.networks(parsed.transportSpec) : nil
         )
         await Self.update(audiences, from: server)
-        let startError = StartErrorBox()
+        /// Why the server did not start.
+        let startError = Locked<(any Error)?>(nil)
         let task = Task<Void, Never> {
             do {
                 try await server.start()
             } catch is CancellationError {
                 // Normal shutdown
             } catch {
-                startError.set(error)
+                startError.withLock { $0 = error }
                 await server.stop()
             }
         }
         guard await server.waitUntilListening() else {
             await task.value
-            throw startError.error ?? CancellationError()
+            throw startError.withLock { $0 } ?? CancellationError()
         }
         parts.add {
             await server.stop()
@@ -256,20 +258,6 @@ final class AFPServerService: WarningService {
                 ($0.volumeID, (name: $0.name, defaultAudience: $0.access.p2pAudience, isReadOnly: $0.isReadOnly))
             })
         }
-    }
-}
-
-/// Keeps why the server did not start until `waitUntilListening()` returns.
-private final class StartErrorBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: (any Error)?
-
-    func set(_ error: any Error) {
-        lock.withLock { stored = error }
-    }
-
-    var error: (any Error)? {
-        lock.withLock { stored }
     }
 }
 

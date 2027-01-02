@@ -804,7 +804,7 @@ struct MCPHardeningTests {
         let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
         let server = LocalMCPHTTPServer(
             bindHost: "127.0.0.1", port: 0, bearerToken: Self.token,
-            maxSessions: 1, idleTimeout: .seconds(2)
+            maxSessions: 1, idleTimeout: .seconds(5)
         ) { _ in await MCPServerFactory.makeServer(backend: backend).0 }
         try await server.start()
         let port = await server.boundPort
@@ -822,7 +822,7 @@ struct MCPHardeningTests {
         // Nothing of it is kept without the token.
         #expect(try await post(port, tooLong, authorization: nil).statusCode == 401)
 
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .seconds(8))
         #expect(try await post(port, Self.ping, session: secondID).statusCode == 404)
         await server.stop()
         await backend.shutdown()

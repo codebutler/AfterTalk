@@ -497,11 +497,13 @@ public struct CBORCodableEncoder: Sendable {
     }
 }
 
+/// Turns an `Encodable` value into a ``CBORValue``.
 private final class _CBOREncoder: Encoder {
     var codingPath: [any CodingKey]
     var userInfo: [CodingUserInfoKey: Any] = [:]
     var storage: Storage = .empty
 
+    /// What the value has written so far.
     enum Storage {
         case empty
         case single(CBORValue)
@@ -580,6 +582,7 @@ private final class _CBOREncoder: Encoder {
     }
 }
 
+/// Writes the map of the encoder's own value.
 private struct _CBORKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainerProtocol {
     let encoder: _CBOREncoder
     var codingPath: [any CodingKey] { encoder.codingPath }
@@ -635,6 +638,7 @@ private struct _CBORKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContain
     mutating func superEncoder(forKey key: Key) -> any Encoder { encoder }
 }
 
+/// Writes a map inside another value.
 private final class _CBORNestedKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingContainerProtocol {
     let parent: _CBOREncoder
     let parentKey: String
@@ -701,6 +705,7 @@ private final class _CBORNestedKeyedEncodingContainer<Key: CodingKey>: KeyedEnco
     func superEncoder(forKey key: Key) -> any Encoder { parent }
 }
 
+/// Writes an array inside another value.
 private final class _CBORNestedUnkeyedEncodingContainer: UnkeyedEncodingContainer {
     let parent: _CBOREncoder
     let parentKey: String
@@ -758,6 +763,7 @@ private final class _CBORNestedUnkeyedEncodingContainer: UnkeyedEncodingContaine
     func superEncoder() -> any Encoder { parent }
 }
 
+/// Writes the array of the encoder's own value.
 private struct _CBORUnkeyedEncodingContainer: UnkeyedEncodingContainer {
     let encoder: _CBOREncoder
     var codingPath: [any CodingKey] { encoder.codingPath }
@@ -807,6 +813,7 @@ private struct _CBORUnkeyedEncodingContainer: UnkeyedEncodingContainer {
     mutating func superEncoder() -> any Encoder { encoder }
 }
 
+/// Writes a value that is neither a map nor an array.
 private struct _CBORSingleValueEncodingContainer: SingleValueEncodingContainer {
     let encoder: _CBOREncoder
     var codingPath: [any CodingKey] { encoder.codingPath }
@@ -848,6 +855,7 @@ public struct CBORCodableDecoder: Sendable {
     }
 }
 
+/// Reads a `Decodable` value from a ``CBORValue``.
 private struct _CBORDecoder: Decoder {
     let value: CBORValue
     var codingPath: [any CodingKey]
@@ -973,6 +981,7 @@ private struct _CBORDecoder: Decoder {
     }
 }
 
+/// Reads the entries of a map.
 private struct _CBORKeyedDecodingContainer<Key: CodingKey>: KeyedDecodingContainerProtocol {
     let map: [String: CBORValue]
     let codingPath: [any CodingKey]
@@ -1079,6 +1088,7 @@ private struct _CBORKeyedDecodingContainer<Key: CodingKey>: KeyedDecodingContain
     }
 }
 
+/// Reads the items of an array in order.
 private struct _CBORUnkeyedDecodingContainer: UnkeyedDecodingContainer {
     let items: [CBORValue]
     let codingPath: [any CodingKey]
@@ -1168,6 +1178,7 @@ private struct _CBORUnkeyedDecodingContainer: UnkeyedDecodingContainer {
     }
 }
 
+/// Reads a value that is neither a map nor an array.
 private struct _CBORSingleValueDecodingContainer: SingleValueDecodingContainer {
     let value: CBORValue
     let codingPath: [any CodingKey]

@@ -7,6 +7,7 @@
 // on ingress and egress so Chooser, Zones, AFP, and PAP work with zero coordination.
 
 import Foundation
+import Utilities
 public import AppleTalkCore
 
 /// Bidirectional network-number mapping for a single remote range.
@@ -114,10 +115,13 @@ private struct ClaimedNetworks {
 }
 
 /// Manages collision-free alias ranges for a `P2PRouterPort` and rewrites DDP + NBP packets.
-public final class NetworkNumberRemapper: @unchecked Sendable {
-    private let lock = NSLock()
-    private var aliases: [NetworkRangeAlias] = []
-    private var earlierAliases: [NetworkRangeAlias] = []
+public final class NetworkNumberRemapper: Sendable {
+    private struct State {
+        var aliases: [NetworkRangeAlias] = []
+        var earlierAliases: [NetworkRangeAlias] = []
+    }
+
+    private let state = Locked(State())
 
     /// Alias allocation pool (avoids common low LAN ranges 1-9999 and startup range 65280-65534).
     public static let aliasPoolStart: UInt16 = 40000
@@ -126,12 +130,12 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
     public init() {}
 
     public var activeAliases: [NetworkRangeAlias] {
-        lock.withLock { aliases }
+        state.withLock { $0.aliases }
     }
 
     /// The mappings of the peer's last link. Its networks get the same numbers again if these are free.
     func remember(_ aliases: [NetworkRangeAlias]) {
-        lock.withLock { earlierAliases = aliases }
+        state.withLock { $0.earlierAliases = aliases }
     }
 
     /// Update mappings for a remote peer's advertised ranges given the set of currently
@@ -146,11 +150,11 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
         remoteRanges: [AppleTalkNetworkRange],
         occupiedRanges: [AppleTalkNetworkRange]
     ) -> [NetworkRangeAlias] {
-        lock.withLock {
+        state.withLock { state in
             var claimed = ClaimedNetworks(occupiedRanges)
             let wanted = Set(remoteRanges)
             var kept: [AppleTalkNetworkRange: AppleTalkNetworkRange] = [:]
-            for alias in aliases + earlierAliases
+            for alias in state.aliases + state.earlierAliases
             where wanted.contains(alias.remoteRange) && kept[alias.remoteRange] == nil && !claimed.overlaps(alias.localAliasRange) {
                 kept[alias.remoteRange] = alias.localAliasRange
                 claimed.insert(alias.localAliasRange)
@@ -175,7 +179,7 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
                 claimed.insert(local)
             }
 
-            aliases = nextAliases
+            state.aliases = nextAliases
             return nextAliases
         }
     }
@@ -183,7 +187,7 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
     /// Whether `network`, as written by the remote peer, lies in a range that has a mapping.
     /// Datagrams from any other source network must be dropped (`docs/P2P_PROTOCOL.md` §7.3).
     public func hasMapping(forRemoteNetwork network: UInt16) -> Bool {
-        lock.withLock { aliases.contains { $0.remoteRange.contains(network) } }
+        state.withLock { $0.aliases.contains { $0.remoteRange.contains(network) } }
     }
 
     /// Rewrite an inbound DDP datagram from the remote peer (`remoteRange -> localAliasRange`).
@@ -193,7 +197,7 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
     /// already names a host on our local LAN (rewritten back by the remote peer's egress remapper)
     /// and MUST remain untouched even when both LANs share the same colliding network range.
     public func rewriteIngress(_ datagram: DDPDatagram) -> DDPDatagram {
-        let current = lock.withLock { aliases.filter { !$0.isIdentity } }
+        let current = state.withLock { $0.aliases.filter { !$0.isIdentity } }
         guard !current.isEmpty else { return datagram }
 
         var changed = false
@@ -232,7 +236,7 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
     /// mapped back to the remote peer's real network range. `source` names our local LAN and MUST
     /// remain untouched so the remote peer's ingress remapper maps it into its own alias space.
     public func rewriteEgress(_ datagram: DDPDatagram) -> DDPDatagram {
-        let current = lock.withLock { aliases.filter { !$0.isIdentity } }
+        let current = state.withLock { $0.aliases.filter { !$0.isIdentity } }
         guard !current.isEmpty else { return datagram }
 
         var changed = false
@@ -340,6 +344,7 @@ struct DepartedNetworks {
     /// Most guests whose networks are kept. Then the one that left first loses them.
     static let maxGuests = 256
 
+    /// The networks of one peer that left, and when.
     private struct Entry {
         let aliases: [NetworkRangeAlias]
         let isGuest: Bool
@@ -378,16 +383,20 @@ struct DepartedNetworks {
 /// could both read the table before either route was installed and pick the same alias, and the
 /// second route then replaced the first, so one peer's zones disappeared
 /// (`docs/P2P_PROTOCOL.md` §7.1). Ports that share a router must share one registry.
-public final class NetworkAliasRegistry: @unchecked Sendable {
+public final class NetworkAliasRegistry: Sendable {
+    /// The networks that one port of the router uses.
     private struct Claim {
         /// The remapper that made the claim, so a closed port can't release its replacement's.
         let owner: ObjectIdentifier
         let aliases: [NetworkRangeAlias]
     }
 
-    private let lock = NSLock()
-    private var claims: [String: Claim] = [:]
-    private var departed = DepartedNetworks()
+    private struct State {
+        var claims: [String: Claim] = [:]
+        var departed = DepartedNetworks()
+    }
+
+    private let state = Locked(State())
 
     public init() {}
 
@@ -399,14 +408,14 @@ public final class NetworkAliasRegistry: @unchecked Sendable {
         remoteRanges: [AppleTalkNetworkRange],
         occupiedRanges: [AppleTalkNetworkRange]
     ) -> [NetworkRangeAlias] {
-        lock.withLock {
-            let claimedByOthers = claims.filter { $0.key != portID }.flatMap { $0.value.aliases.map(\.localAliasRange) }
-            remapper.remember(departed.aliases(ofPeer: portID))
+        state.withLock { state in
+            let claimedByOthers = state.claims.filter { $0.key != portID }.flatMap { $0.value.aliases.map(\.localAliasRange) }
+            remapper.remember(state.departed.aliases(ofPeer: portID))
             let aliases = remapper.updateMappings(
                 remoteRanges: remoteRanges,
-                occupiedRanges: occupiedRanges + claimedByOthers + departed.ranges(excludingPeer: portID)
+                occupiedRanges: occupiedRanges + claimedByOthers + state.departed.ranges(excludingPeer: portID)
             )
-            claims[portID] = Claim(owner: ObjectIdentifier(remapper), aliases: aliases)
+            state.claims[portID] = Claim(owner: ObjectIdentifier(remapper), aliases: aliases)
             return aliases
         }
     }
@@ -414,11 +423,11 @@ public final class NetworkAliasRegistry: @unchecked Sendable {
     /// Drops `portID`'s claim if `remapper` still owns it. Called when the port closes. No other port gets its
     /// networks for a while (``DepartedNetworks``).
     public func release(portID: String, remapper: NetworkNumberRemapper) {
-        lock.withLock {
-            guard let claim = claims[portID], claim.owner == ObjectIdentifier(remapper) else { return }
-            claims[portID] = nil
+        state.withLock { state in
+            guard let claim = state.claims[portID], claim.owner == ObjectIdentifier(remapper) else { return }
+            state.claims[portID] = nil
             // Only trusted peers have router ports.
-            departed.reserve(claim.aliases, ofPeer: portID, isGuest: false)
+            state.departed.reserve(claim.aliases, ofPeer: portID, isGuest: false)
         }
     }
 }

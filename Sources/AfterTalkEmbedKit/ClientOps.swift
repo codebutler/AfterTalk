@@ -20,6 +20,7 @@ import AFPProtocol
 import AFPSession
 import Utilities
 
+/// Carries out the requests with which a host program browses and changes a server's volumes.
 enum EmbedClientOps {
     /// The most bytes one `clientForkRead`/`clientForkWrite` moves.
     static let maxTransfer = 1 << 20

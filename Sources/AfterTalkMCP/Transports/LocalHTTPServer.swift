@@ -25,6 +25,7 @@ import Utilities
 /// Every request needs `Authorization: Bearer <token>` (RFC 6750 §2.1), also on loopback: any program or
 /// user account on this computer can open a loopback port, and the MCP tools can read and write files.
 public actor LocalMCPHTTPServer {
+    /// The MCP server of one client.
     private struct SessionEntry {
         let server: Server
         let transport: StatefulHTTPServerTransport
@@ -365,7 +366,9 @@ public actor LocalMCPHTTPServer {
     }
 }
 
-/// NIO HTTP/1.1 channel handler forwarding requests to ``LocalMCPHTTPServer``.
+/// Reads the HTTP requests of one connection and passes them to ``LocalMCPHTTPServer``.
+///
+/// `@unchecked`: SwiftNIO calls a handler only on its connection's event loop, which keeps its variables safe.
 private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart

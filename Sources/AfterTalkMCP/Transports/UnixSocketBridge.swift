@@ -21,6 +21,7 @@ import Dispatch
 public import Foundation
 public import Logging
 public import MCP
+import Utilities
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -52,19 +53,18 @@ public struct MCPBridgePreamble: Codable, Equatable, Sendable {
 ///
 /// The system reuses the number of a closed descriptor. Close it on the queue that writes to it, and
 /// check ``isClosed`` there before each write, or bytes meant for one client can reach another.
-private final class OwnedSocketFD: @unchecked Sendable {
+private final class OwnedSocketFD: Sendable {
     let fd: Int32
-    private let lock = NSLock()
-    private var closed = false
+    private let closed = Locked(false)
 
     init(_ fd: Int32) {
         self.fd = fd
     }
 
-    var isClosed: Bool { lock.withLock { closed } }
+    var isClosed: Bool { closed.withLock { $0 } }
 
     func shutdownReadWrite() {
-        lock.withLock {
+        closed.withLock { closed in
             guard !closed, fd >= 0 else { return }
             #if canImport(Darwin)
             _ = Darwin.shutdown(fd, SHUT_RDWR)
@@ -75,7 +75,7 @@ private final class OwnedSocketFD: @unchecked Sendable {
     }
 
     func closeOnce() {
-        let shouldClose = lock.withLock { () -> Bool in
+        let shouldClose = closed.withLock { closed in
             guard !closed, fd >= 0 else { return false }
             closed = true
             return true
@@ -91,21 +91,9 @@ private final class OwnedSocketFD: @unchecked Sendable {
     }
 }
 
-/// Thread-safe one-shot boolean latch for off-pool Dispatch completion synchronization.
-private final class OnceFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var triggered = false
-
-    func triggerOnce() -> Bool {
-        lock.withLock {
-            if triggered { return false }
-            triggered = true
-            return true
-        }
-    }
-}
-
-/// Mutable newline-framing state confined strictly to a `UnixSocketTransport`'s serial I/O queue.
+/// What a ``UnixSocketTransport`` has read of the next line.
+///
+/// `@unchecked`: only the transport's serial read queue uses it.
 private final class UnixSocketReaderState: @unchecked Sendable {
     var buffer = Data()
     var checkedPreamble = false
@@ -701,10 +689,14 @@ public enum UnixSocketStdioProxy {
         let outQueue = DispatchQueue(label: "com.codebutler.aftertalk.mcp.uds.proxy.out")
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let latch = OnceFlag()
+            let isFinished = Locked(false)
             let replies = OutstandingReplies()
             let finishOnce: @Sendable () -> Void = {
-                if latch.triggerOnce() {
+                let isFirst = isFinished.withLock { isFinished in
+                    defer { isFinished = true }
+                    return !isFinished
+                }
+                if isFirst {
                     // Shutdown the socket to immediately unblock the peer splice thread.
                     handle.shutdownReadWrite()
                     continuation.resume()

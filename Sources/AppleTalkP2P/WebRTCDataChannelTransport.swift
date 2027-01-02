@@ -26,11 +26,13 @@ import Logging
 internal import CLibDataChannel
 import Crypto
 public import HybridCrypto
+import Utilities
 
 private let webrtcLogger = Logger(label: "com.codebutler.aftertalk.p2p.webrtc")
 
 // MARK: - One-Time Global libdatachannel Logger Initialization
 
+/// Passes the log of libdatachannel on to ours. Done once in a process.
 private enum LibDataChannelGlobalInit {
     private static let initialized: Bool = {
         let level: rtcLogLevel = ProcessInfo.processInfo.environment["AFTERTALK_WEBRTC_DEBUG"] == "1"
@@ -58,42 +60,46 @@ private enum LibDataChannelGlobalInit {
 ///
 /// The peer decides how much it sends, and on the `"admin"` channel it has not authenticated at
 /// first, so an unread queue without a limit would let it use up the memory.
-private final class InboundBudget: @unchecked Sendable {
+private final class InboundBudget: Sendable {
     static let maxBytes = 8 * 1024 * 1024
     static let maxMessages = 4096
 
-    private let lock = NSLock()
-    private var bytes = 0
-    private var messages = 0
-    private var overflowed = false
+    private struct State {
+        var bytes = 0
+        var messages = 0
+        var overflowed = false
+    }
 
+    private let state = Locked(State())
+
+    /// What happens to a message.
     enum Outcome { case accepted, overflow, ignored }
 
     /// Counts a message. The first one over the limit reports `overflow`, and all later ones are
     /// ignored because the connection is then closing.
     func reserve(_ byteCount: Int) -> Outcome {
-        lock.withLock {
-            if overflowed { return .ignored }
-            guard messages < Self.maxMessages, bytes + byteCount <= Self.maxBytes else {
-                overflowed = true
+        state.withLock { state in
+            if state.overflowed { return .ignored }
+            guard state.messages < Self.maxMessages, state.bytes + byteCount <= Self.maxBytes else {
+                state.overflowed = true
                 return .overflow
             }
-            messages += 1
-            bytes += byteCount
+            state.messages += 1
+            state.bytes += byteCount
             return .accepted
         }
     }
 
     func release(_ byteCount: Int) {
-        lock.withLock {
-            messages -= 1
-            bytes -= byteCount
+        state.withLock {
+            $0.messages -= 1
+            $0.bytes -= byteCount
         }
     }
 
     /// Releases part of a message that stays queued.
     func release(bytes byteCount: Int) {
-        lock.withLock { bytes -= byteCount }
+        state.withLock { $0.bytes -= byteCount }
     }
 
     /// `base` with each message released as it is read.
@@ -112,9 +118,13 @@ private final class InboundBudget: @unchecked Sendable {
 
 /// Reference-counted callback bridge stored in ``WebRTCCallbackRegistry`` keyed by
 /// `libdatachannel` integer handles (`pc` / `dc`), preventing any raw pointer UAF.
-private final class WebRTCCallbackBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private weak var owner: WebRTCDataChannelTransport?
+private final class WebRTCCallbackBox: Sendable {
+    /// Holds the transport without keeping it alive.
+    private struct Owner {
+        weak var transport: WebRTCDataChannelTransport?
+    }
+
+    private let owner: Locked<Owner>
     private let eventContinuation: AsyncStream<Event>.Continuation
     let budget: InboundBudget
 
@@ -124,7 +134,7 @@ private final class WebRTCCallbackBox: @unchecked Sendable {
     /// callbacks ran. A `Task` per callback would not keep that order, and `"ctrl"` and
     /// `"admin"` are ordered channels whose messages carry no sequence number.
     init(owner: WebRTCDataChannelTransport, budget: InboundBudget) {
-        self.owner = owner
+        self.owner = Locked(Owner(transport: owner))
         self.budget = budget
         let (events, continuation) = AsyncStream.makeStream(of: Event.self)
         self.eventContinuation = continuation
@@ -141,31 +151,31 @@ private final class WebRTCCallbackBox: @unchecked Sendable {
     }
 
     func detach() {
-        lock.withLock { owner = nil }
+        owner.withLock { $0.transport = nil }
         eventContinuation.finish()
     }
 
     func transport() -> WebRTCDataChannelTransport? {
-        lock.withLock { owner }
+        owner.withLock { $0.transport }
     }
 }
 
+/// Finds the transport that a callback of libdatachannel, which knows only a number, is for.
 private enum WebRTCCallbackRegistry {
-    private static let lock = NSLock()
-    private nonisolated(unsafe) static var boxesByHandle: [Int32: WebRTCCallbackBox] = [:]
+    private static let boxesByHandle = Locked([Int32: WebRTCCallbackBox]())
 
     static func register(handle: Int32, box: WebRTCCallbackBox) {
         guard handle >= 0 else { return }
-        lock.withLock { boxesByHandle[handle] = box }
+        boxesByHandle.withLock { $0[handle] = box }
     }
 
     static func unregister(handle: Int32) {
         guard handle >= 0 else { return }
-        lock.withLock { _ = boxesByHandle.removeValue(forKey: handle) }
+        boxesByHandle.withLock { _ = $0.removeValue(forKey: handle) }
     }
 
     static func lookup(handle: Int32) -> WebRTCCallbackBox? {
-        let box: WebRTCCallbackBox? = lock.withLock { boxesByHandle[handle] }
+        let box = boxesByHandle.withLock { $0[handle] }
         return box?.transport() == nil ? nil : box
     }
 }
@@ -321,15 +331,15 @@ private func rtcOnDCMessage(dc: Int32, message: UnsafePointer<CChar>?, size: Int
 
 /// Encrypts one channel's outgoing messages. Used only on `rtcOpsQueue`, right before each message is
 /// sent, so that the order of the records is the order of sending.
-private final class ChannelSealer: @unchecked Sendable {
-    private var sealer: RecordSealer
+private final class ChannelSealer: Sendable {
+    private let sealer: Locked<RecordSealer>
 
     init(key: SymmetricKey) {
-        sealer = RecordSealer(key: key)
+        sealer = Locked(RecordSealer(key: key))
     }
 
     func seal(_ message: Data) throws -> Data {
-        try sealer.seal(message)
+        try sealer.withLock { try $0.seal(message) }
     }
 }
 

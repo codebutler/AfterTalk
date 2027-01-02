@@ -16,6 +16,7 @@ import NIOCore
 enum TunnelTCPBridge {
     typealias TCPConnection = NIOAsyncChannel<ByteBuffer, ByteBuffer>
 
+    /// The two ends that the bridge connects.
     private enum Side { case tcp, tunnel }
 
     /// Runs until the tunnel ends, or with `endsWithTCP` also when the TCP connection ends. Closes the TCP

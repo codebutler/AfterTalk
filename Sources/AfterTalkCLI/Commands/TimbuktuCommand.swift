@@ -41,11 +41,13 @@ struct TimbuktuCommand: AsyncParsableCommand {
 
     // MARK: - Shared Options
 
+    /// How the Mac is reached.
     enum TransportMode: String, ExpressibleByArgument, CaseIterable {
         case ethertalk
         case tcp
     }
 
+    /// The options that say how to reach the Mac.
     struct TransportOptions: ParsableArguments {
         @Option(name: .long, help: "Transport protocol: 'ethertalk' (AppleTalk ATP+ADSP) or 'tcp' (UDP 407 + TCP)")
         var transport: TransportMode = .ethertalk
@@ -115,6 +117,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
         }
     }
 
+    /// The options with which the user signs in.
     struct AuthOptions: ParsableArguments {
         @Option(name: [.short, .long], help: "Registered User name (omit for Guest access)")
         var user: String?

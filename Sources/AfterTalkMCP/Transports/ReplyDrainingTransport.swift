@@ -8,6 +8,7 @@
 public import Foundation
 public import Logging
 public import MCP
+import Utilities
 
 /// Counts JSON-RPC requests that have been passed on and have no reply yet.
 ///
@@ -15,35 +16,43 @@ public import MCP
 /// back until the replies are in: by ``UnixSocketStdioProxy`` for the desktop app, and by
 /// ``ReplyDrainingTransport`` for a server in this process. Messages are newline-delimited JSON-RPC 2.0 objects or batch arrays
 /// (Model Context Protocol, "Transports", stdio).
-final class OutstandingReplies: @unchecked Sendable {
+final class OutstandingReplies: Sendable {
     /// Longest wait for outstanding replies after the input ends.
     static let drainSeconds = 30
 
-    private let lock = NSLock()
-    /// The sizes of the requests without a reply, by ID. A client may use an ID twice.
-    private var pending: [String: [Int]] = [:]
-    private var requestBytes = Data()
-    private var replyBytes = Data()
-    private var inputEnded = false
+    private struct State {
+        /// The sizes of the requests without a reply, by ID. A client may use an ID twice.
+        var pending: [String: [Int]] = [:]
+        var requestBytes = Data()
+        var replyBytes = Data()
+        var inputEnded = false
+
+        mutating func remove(_ id: String) {
+            pending[id]?.removeLast()
+            if pending[id]?.isEmpty == true { pending[id] = nil }
+        }
+    }
+
+    private let state = Locked(State())
 
     /// Notes request bytes on their way to the server.
     /// - Returns: How many requests they held.
     @discardableResult
     func sent(_ bytes: Data) -> Int {
-        lock.withLock {
+        state.withLock { state in
             var requests = 0
-            for message in Self.takeMessages(from: &requestBytes, adding: bytes) {
+            for message in Self.takeMessages(from: &state.requestBytes, adding: bytes) {
                 // `subscriptions/listen` stays open for the whole session and has no reply to wait for.
                 if let method = message["method"] as? String, method != "subscriptions/listen",
                    let id = message["id"] {
                     // Requests of a batch share its size.
-                    pending["\(id)", default: []].append(requests == 0 ? bytes.count : 0)
+                    state.pending["\(id)", default: []].append(requests == 0 ? bytes.count : 0)
                     requests += 1
                 }
                 // A cancelled request gets no reply (Model Context Protocol, "Cancellation").
                 if message["method"] as? String == "notifications/cancelled",
                    let id = (message["params"] as? [String: Any])?["requestId"] {
-                    removeLocked("\(id)")
+                    state.remove("\(id)")
                 }
             }
             return requests
@@ -52,35 +61,30 @@ final class OutstandingReplies: @unchecked Sendable {
 
     /// Notes bytes that the server sent. Returns true when input has ended and nothing is outstanding.
     func received(_ bytes: Data) -> Bool {
-        lock.withLock {
-            for message in Self.takeMessages(from: &replyBytes, adding: bytes) {
+        state.withLock { state in
+            for message in Self.takeMessages(from: &state.replyBytes, adding: bytes) {
                 if message["method"] == nil, let id = message["id"] {
-                    removeLocked("\(id)")
+                    state.remove("\(id)")
                 }
             }
-            return inputEnded && pending.isEmpty
+            return state.inputEnded && state.pending.isEmpty
         }
-    }
-
-    private func removeLocked(_ id: String) {
-        pending[id]?.removeLast()
-        if pending[id]?.isEmpty == true { pending[id] = nil }
     }
 
     /// The requests without a reply, and their bytes.
     var outstanding: (count: Int, bytes: Int) {
-        lock.withLock {
-            pending.values.reduce(into: (0, 0)) { $0.0 += $1.count; $0.1 += $1.reduce(0, +) }
+        state.withLock { state in
+            state.pending.values.reduce(into: (0, 0)) { $0.0 += $1.count; $0.1 += $1.reduce(0, +) }
         }
     }
 
-    var hasInputEnded: Bool { lock.withLock { inputEnded } }
+    var hasInputEnded: Bool { state.withLock { $0.inputEnded } }
 
     /// Notes the end of input. Returns true when nothing is outstanding.
     func endInput() -> Bool {
-        lock.withLock {
-            inputEnded = true
-            return pending.isEmpty
+        state.withLock { state in
+            state.inputEnded = true
+            return state.pending.isEmpty
         }
     }
 

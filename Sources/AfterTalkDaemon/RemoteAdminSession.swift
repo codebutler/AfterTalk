@@ -298,6 +298,7 @@ public actor RemoteAdminDispatcher {
         case p2p
     }
 
+    /// A connection whose client has not proved yet who it is.
     private struct PendingHandshake {
         let id: UUID
         let origin: HandshakeOrigin
@@ -660,17 +661,7 @@ public actor RemoteAdminDispatcher {
                 return .value(val)
 
             case .browseHostPath(let path):
-                // As for downloads (`ChunkedFileTransfer.validateDownloadPath`).
-                guard role == .admin || RemoteHostPathBrowser.hasConfiguredRoots(configSnapshot) else {
-                    return .error(
-                        code: "unauthorized",
-                        message: "Browsing folders requires the 'admin' role unless 'allowed_browse_roots' is set in the daemon configuration."
-                    )
-                }
-                let listing = try RemoteHostPathBrowser.browse(
-                    path: path, config: configSnapshot, configURL: configURL, keyFiles: keyFiles
-                )
-                return .hostDirectory(listing)
+                return try browseHostPath(path, role: role)
 
             case .listAuthorizedAdmins:
                 await syncRemoteManagementFromDisk()
@@ -681,32 +672,16 @@ public actor RemoteAdminDispatcher {
                 return .adminInvite(created)
 
             case .revokeAuthorizedAdmin(let peerID):
-                let removed = try await editConfig { config in
-                    let before = config.remoteManagement.authorizedAdmins.count
-                    config.remoteManagement.authorizedAdmins.removeAll {
-                        $0.peerID.caseInsensitiveCompare(peerID) == .orderedSame
-                            || $0.fingerprint.caseInsensitiveCompare(peerID) == .orderedSame
-                    }
-                    return config.remoteManagement.authorizedAdmins.count != before
-                }
-                guard removed else {
-                    return .error(code: "not_found", message: "Authorized admin key '\(peerID)' not found.")
-                }
-                return .authorizedAdmins(configSnapshot.remoteManagement.authorizedAdmins)
+                return try await revokeAuthorizedAdmin(peerID)
 
             case .updateRemoteManagementConfig(let allowP2P, let allowMCP, let lanEnabled, let lanPort, let roots):
-                let apply: @Sendable (inout DaemonConfig) -> Void = { config in
-                    if let allowP2P { config.remoteManagement.allowP2P = allowP2P }
-                    if let allowMCP { config.remoteManagement.allowMCPTunneling = allowMCP }
-                    if let lanEnabled { config.remoteManagement.lanFallback.enabled = lanEnabled }
-                    if let lanPort { config.remoteManagement.lanFallback.port = lanPort }
-                    if let roots { config.remoteManagement.allowedBrowseRoots = roots }
+                return try await updateRemoteManagement { config in
+                    if let allowP2P { config.allowP2P = allowP2P }
+                    if let allowMCP { config.allowMCPTunneling = allowMCP }
+                    if let lanEnabled { config.lanFallback.enabled = lanEnabled }
+                    if let lanPort { config.lanFallback.port = lanPort }
+                    if let roots { config.allowedBrowseRoots = roots }
                 }
-                if configURL != nil {
-                    try await editConfig { apply(&$0) }
-                }
-                apply(&configSnapshot)
-                return .config(configSnapshot.redactedForRemoteClients())
 
             case .ping(let nonce):
                 return .pong(nonce: nonce, serverTime: Date())
@@ -714,6 +689,46 @@ public actor RemoteAdminDispatcher {
         } catch {
             return .error(code: "operation_failed", message: error.localizedDescription)
         }
+    }
+
+    private func browseHostPath(_ path: String?, role: AdminRole) throws -> DaemonResponse {
+        // As for downloads (`ChunkedFileTransfer.validateDownloadPath`).
+        guard role == .admin || RemoteHostPathBrowser.hasConfiguredRoots(configSnapshot) else {
+            return .error(
+                code: "unauthorized",
+                message: "Browsing folders requires the 'admin' role unless 'allowed_browse_roots' is set in the daemon configuration."
+            )
+        }
+        let listing = try RemoteHostPathBrowser.browse(
+            path: path, config: configSnapshot, configURL: configURL, keyFiles: keyFiles
+        )
+        return .hostDirectory(listing)
+    }
+
+    private func revokeAuthorizedAdmin(_ peerID: String) async throws -> DaemonResponse {
+        let removed = try await editConfig { config in
+            let before = config.remoteManagement.authorizedAdmins.count
+            config.remoteManagement.authorizedAdmins.removeAll {
+                $0.peerID.caseInsensitiveCompare(peerID) == .orderedSame
+                    || $0.fingerprint.caseInsensitiveCompare(peerID) == .orderedSame
+            }
+            return config.remoteManagement.authorizedAdmins.count != before
+        }
+        guard removed else {
+            return .error(code: "not_found", message: "Authorized admin key '\(peerID)' not found.")
+        }
+        return .authorizedAdmins(configSnapshot.remoteManagement.authorizedAdmins)
+    }
+
+    /// Changes the settings of remote management, in the configuration file too if there is one.
+    private func updateRemoteManagement(
+        _ change: @escaping @Sendable (inout DaemonRemoteManagementConfig) -> Void
+    ) async throws -> DaemonResponse {
+        if configURL != nil {
+            try await editConfig { change(&$0.remoteManagement) }
+        }
+        change(&configSnapshot.remoteManagement)
+        return .config(configSnapshot.redactedForRemoteClients())
     }
 }
 
@@ -1013,6 +1028,73 @@ public actor LocalAdminControlServer {
         }
     }
 
+    /// Lets the other side log in, and closes the connection when that takes longer than `timeout`.
+    ///
+    /// - Returns: `nil` when the login failed.
+    private static func authenticateInTime(
+        frames iterator: inout AsyncStream<Data>.AsyncIterator,
+        transport: any AdminFrameTransport,
+        dispatcher: RemoteAdminDispatcher,
+        daemonIdentity: NodeIdentity,
+        requiredClientID: String?,
+        timeout: Duration
+    ) async -> AdminServerHandshake.AuthenticatedClient? {
+        let origin: RemoteAdminDispatcher.HandshakeOrigin = if requiredClientID != nil {
+            .p2p
+        } else if let address = transport.remoteAddress {
+            .network(address)
+        } else {
+            .local
+        }
+        let handshakeID = await dispatcher.beginHandshake(from: origin) { await transport.close() }
+        let watchdog = Task {
+            try? await Task.sleep(for: timeout)
+            if !Task.isCancelled { await transport.close() }
+        }
+        let client = try? await AdminServerHandshake.authenticate(
+            frames: &iterator,
+            transport: transport,
+            dispatcher: dispatcher,
+            daemonIdentity: daemonIdentity,
+            requiredClientID: requiredClientID
+        )
+        watchdog.cancel()
+        await dispatcher.endHandshake(handshakeID)
+        return client
+    }
+
+    /// Makes the tunnels of one session: file transfers, AI assistants and network protocols.
+    private static func tunnelMultiplexer(
+        sender: AdminRecordSender,
+        sessionID: UUID,
+        role: AdminRole,
+        dispatcher: RemoteAdminDispatcher,
+        onOpenTunnelChannel: TunnelOpenHandler?
+    ) -> BinaryTunnelMultiplexer {
+        BinaryTunnelMultiplexer(
+            isClient: false,
+            sendRawFrame: { frame in
+                try await sender.send(frame)
+            },
+            onOpenChannel: { channel, req in
+                guard await dispatcher.isSessionAuthorized(sessionID) else {
+                    return BinaryTunnelOpenAck(ok: false, error: "This admin key was revoked.")
+                }
+                switch req.kind {
+                case .fileUpload:
+                    return await ChunkedFileTransfer.acceptUpload(channel: channel, request: req, dispatcher: dispatcher, role: role)
+                case .fileDownload:
+                    return await ChunkedFileTransfer.acceptDownload(channel: channel, request: req, dispatcher: dispatcher, role: role)
+                default:
+                    if let custom = onOpenTunnelChannel {
+                        return await custom(channel, req, role)
+                    }
+                    return BinaryTunnelOpenAck(ok: false, error: "Unsupported tunnel kind '\(req.kind.rawValue)'.")
+                }
+            }
+        )
+    }
+
     /// Runs one admin connection: handshake, then control and tunnel frames until it closes.
     ///
     /// - Parameters:
@@ -1026,34 +1108,15 @@ public actor LocalAdminControlServer {
         handshakeTimeout: Duration = .seconds(15),
         onOpenTunnelChannel: TunnelOpenHandler?
     ) async {
-        let origin: RemoteAdminDispatcher.HandshakeOrigin = if requiredClientID != nil {
-            .p2p
-        } else if let address = transport.remoteAddress {
-            .network(address)
-        } else {
-            .local
-        }
-        let handshakeID = await dispatcher.beginHandshake(from: origin) { await transport.close() }
-        let watchdog = Task {
-            try? await Task.sleep(for: handshakeTimeout)
-            if !Task.isCancelled { await transport.close() }
-        }
-
         var iterator = transport.incomingFrames.makeAsyncIterator()
-        var client: AdminServerHandshake.AuthenticatedClient
-        do {
-            client = try await AdminServerHandshake.authenticate(
-                frames: &iterator,
-                transport: transport,
-                dispatcher: dispatcher,
-                daemonIdentity: daemonIdentity,
-                requiredClientID: requiredClientID
-            )
-            watchdog.cancel()
-            await dispatcher.endHandshake(handshakeID)
-        } catch {
-            watchdog.cancel()
-            await dispatcher.endHandshake(handshakeID)
+        guard var client = await authenticateInTime(
+            frames: &iterator,
+            transport: transport,
+            dispatcher: dispatcher,
+            daemonIdentity: daemonIdentity,
+            requiredClientID: requiredClientID,
+            timeout: handshakeTimeout
+        ) else {
             await transport.close()
             return
         }
@@ -1084,29 +1147,8 @@ public actor LocalAdminControlServer {
             return
         }
 
-        // Per-session Plane 2 BinaryTunnelMultiplexer (handles file_upload, file_download, mcp, and protocol tunnels).
-        let sessionRole = role
-        let mux = BinaryTunnelMultiplexer(
-            isClient: false,
-            sendRawFrame: { frame in
-                try await sender.send(frame)
-            },
-            onOpenChannel: { channel, req in
-                guard await dispatcher.isSessionAuthorized(sessionID) else {
-                    return BinaryTunnelOpenAck(ok: false, error: "This admin key was revoked.")
-                }
-                switch req.kind {
-                case .fileUpload:
-                    return await ChunkedFileTransfer.acceptUpload(channel: channel, request: req, dispatcher: dispatcher, role: sessionRole)
-                case .fileDownload:
-                    return await ChunkedFileTransfer.acceptDownload(channel: channel, request: req, dispatcher: dispatcher, role: sessionRole)
-                default:
-                    if let custom = onOpenTunnelChannel {
-                        return await custom(channel, req, sessionRole)
-                    }
-                    return BinaryTunnelOpenAck(ok: false, error: "Unsupported tunnel kind '\(req.kind.rawValue)'.")
-                }
-            }
+        let mux = tunnelMultiplexer(
+            sender: sender, sessionID: sessionID, role: role, dispatcher: dispatcher, onOpenTunnelChannel: onOpenTunnelChannel
         )
 
         // Dispatch subsequent CBOR control frames and Plane 2 binary tunnel frames. A request can take
@@ -1226,6 +1268,9 @@ public enum LocalAdminControlClientConnector {
 
 // MARK: - SwiftNIO 4-Byte Length-Prefixed Frame Handler
 
+/// Cuts what arrives into frames, each with its length in four bytes in front.
+///
+/// `@unchecked`: SwiftNIO calls a handler only on its connection's event loop, which keeps its variables safe.
 private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 
@@ -1278,7 +1323,8 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
     }
 }
 
-final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
+/// Sends and receives the frames of remote management over a plain TCP connection.
+final class NIOAdminFrameTransport: AdminFrameTransport, Sendable {
     var remoteAddress: String? { channel.remoteAddress?.adminClientAddress }
     private let channel: any Channel
     let incomingFrames: AsyncStream<Data>

@@ -235,6 +235,7 @@ extension StandaloneMCPBackend {
 
 /// What `ana_share_screen` shows on a Mac.
 private struct SharedScreenSource: Sendable {
+    /// A still picture, or this computer's screen as it changes.
     enum Content {
         case picture(ANARGBAImage)
         case live(ANAHostCaptureTarget)

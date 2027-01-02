@@ -4,9 +4,11 @@
 #if !os(WASI)
 
 public import Foundation
+import Utilities
 
-/// Thread-safe recorder capturing received virtual printer jobs for daemon / MCP inspection.
-public final class DaemonPrintJobRecorder: @unchecked Sendable {
+/// The last 100 jobs that the daemon's printers received, newest first, for the list of print jobs.
+public final class DaemonPrintJobRecorder: Sendable {
+    /// One print job.
     public struct Entry: Codable, Sendable, Equatable {
         public let id: String
         public let title: String
@@ -32,13 +34,12 @@ public final class DaemonPrintJobRecorder: @unchecked Sendable {
         }
     }
 
-    private let lock = NSLock()
-    private var entries: [Entry] = []
+    private let entries = Locked<[Entry]>([])
 
     public init() {}
 
     public func record(title: String, source: String, byteCount: Int, outputDetail: String) {
-        lock.withLock {
+        entries.withLock { entries in
             entries.insert(
                 Entry(
                     title: title,
@@ -55,7 +56,7 @@ public final class DaemonPrintJobRecorder: @unchecked Sendable {
     }
 
     public func list() -> [Entry] {
-        lock.withLock { entries }
+        entries.withLock { $0 }
     }
 }
 

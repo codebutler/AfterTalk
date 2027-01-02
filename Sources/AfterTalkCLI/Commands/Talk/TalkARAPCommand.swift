@@ -122,14 +122,7 @@ struct DialInCLIOptions: ParsableArguments {
         parent.root.globalOptions.configureLogging()
 
         if listSerialPorts {
-            let devices = SerialPortDiscovery.availableDevices()
-            if devices.isEmpty {
-                print("No serial ports found.")
-            } else {
-                for dev in devices {
-                    print("\(dev.path)  (\(dev.displayLabel))")
-                }
-            }
+            printSerialPorts()
             return
         }
 
@@ -137,15 +130,7 @@ struct DialInCLIOptions: ParsableArguments {
             throw ValidationError("--host-port must be between 1 and 65535.")
         }
 
-        let resolvedMode: DialInProtocolMode
-        if ppp {
-            resolvedMode = .ppp
-        } else if let parsed = DialInProtocolMode.parse(`protocol`) {
-            resolvedMode = parsed
-        } else {
-            throw ValidationError("Invalid --protocol '\(`protocol`)'. Expected 'auto', 'arap', or 'ppp'.")
-        }
-
+        let resolvedMode = try resolveProtocolMode()
         guard let resolvedPPPAuth = PPPAuthMode.parse(pppAuth) else {
             throw ValidationError("Invalid --ppp-auth '\(pppAuth)'. Expected 'auto', 'pap', 'chap', or 'none'.")
         }
@@ -162,43 +147,10 @@ struct DialInCLIOptions: ParsableArguments {
         let hasSerial = !(effectiveSerial?.isEmpty ?? true)
         let enableTCP = (tcpPort != nil) || !hasSerial
 
-        // Resolve user credentials & guest access policy.
-        var accounts: [ARAPUserAccount] = []
-        if let rawUser = user?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUser.isEmpty {
-            let resolvedPassword: String
-            if passwordStdin {
-                resolvedPassword = await TerminalHelpers.readLineAsync(strippingNewline: true) ?? ""
-            } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_ARAP_PASSWORD"] {
-                resolvedPassword = envPass
-            } else {
-                throw ValidationError("Provide --password-stdin or AFTERTALK_ARAP_PASSWORD when using --user.")
-            }
-            guard !resolvedPassword.isEmpty else {
-                throw ValidationError("--user '\(rawUser)' needs a non-empty password.")
-            }
-            accounts.append(ARAPUserAccount(username: rawUser, password: resolvedPassword))
-        }
-
+        let accounts = try await resolveAccounts()
         let allowGuest = guest || accounts.isEmpty
 
-        // Parse optional bridge ports so ARAP dial-in Macs can reach local EtherTalk / UDP Ethernet / LToUDP / TashTalk networks.
-        var extraPorts: [any RouterPort] = []
-        for spec in bridgePort {
-            guard let port = Self.makeBridgePort(try RouterPortConfig.parseCLISpec(spec)) else {
-                throw ValidationError("Bridge port '\(spec)' must be an EtherTalk, UDP Ethernet, LToUDP, TashTalk, or AURP port.")
-            }
-            extraPorts.append(port)
-        }
-
-        // Without --bridge-port, the network that the options of `aft talk` name is bridged as non-seed.
-        if extraPorts.isEmpty && resolvedMode != .ppp && (parent.link.isGiven || parent.transport != nil) {
-            guard parent.transport?.lowercased() != "tcp",
-                  let config = Self.bridgePortConfig(for: try parent.resolveTransport()),
-                  let port = Self.makeBridgePort(config) else {
-                throw ValidationError("Callers can only be connected to an AppleTalk network, not to TCP. Use --transport ethertalk, ltoudp, tashtalk or aurp.")
-            }
-            extraPorts.append(port)
-        }
+        let extraPorts = try makeBridgePorts(protocolMode: resolvedMode)
 
         let serverConfig: ARAPServerConfiguration
         do {
@@ -246,15 +198,102 @@ struct DialInCLIOptions: ParsableArguments {
 
         try await server.start()
         let initial = await server.snapshot()
+        announce(
+            initial, config: serverConfig, allowGuest: allowGuest, accounts: accounts, bridgePorts: extraPorts
+        )
+
+        let monitorTask = Task { await Self.reportCallers(of: server) }
+
+        await CLIServerTelemetry.withHeartbeat {
+            await shutdown.wait()
+        }
+
+        monitorTask.cancel()
+        print("\nStopping AfterTalk Dial-In Server...")
+        let finalSnap = await server.snapshot()
+        await server.stop()
+        print("Stopped. Total sessions served: \(finalSnap.totalSessionsServed).")
+    }
+
+    private func printSerialPorts() {
+        let devices = SerialPortDiscovery.availableDevices()
+        if devices.isEmpty {
+            print("No serial ports found.")
+        } else {
+            for dev in devices {
+                print("\(dev.path)  (\(dev.displayLabel))")
+            }
+        }
+    }
+
+    private func resolveProtocolMode() throws -> DialInProtocolMode {
+        if ppp {
+            return .ppp
+        } else if let parsed = DialInProtocolMode.parse(`protocol`) {
+            return parsed
+        } else {
+            throw ValidationError("Invalid --protocol '\(`protocol`)'. Expected 'auto', 'arap', or 'ppp'.")
+        }
+    }
+
+    /// The account that `--user` names, with its password from standard input or the environment.
+    private func resolveAccounts() async throws -> [ARAPUserAccount] {
+        var accounts: [ARAPUserAccount] = []
+        if let rawUser = user?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUser.isEmpty {
+            let resolvedPassword: String
+            if passwordStdin {
+                resolvedPassword = await TerminalHelpers.readLineAsync(strippingNewline: true) ?? ""
+            } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_ARAP_PASSWORD"] {
+                resolvedPassword = envPass
+            } else {
+                throw ValidationError("Provide --password-stdin or AFTERTALK_ARAP_PASSWORD when using --user.")
+            }
+            guard !resolvedPassword.isEmpty else {
+                throw ValidationError("--user '\(rawUser)' needs a non-empty password.")
+            }
+            accounts.append(ARAPUserAccount(username: rawUser, password: resolvedPassword))
+        }
+        return accounts
+    }
+
+    /// The ports that connect callers to networks of this computer.
+    private func makeBridgePorts(protocolMode resolvedMode: DialInProtocolMode) throws -> [any RouterPort] {
+        var extraPorts: [any RouterPort] = []
+        for spec in bridgePort {
+            guard let port = Self.makeBridgePort(try RouterPortConfig.parseCLISpec(spec)) else {
+                throw ValidationError("Bridge port '\(spec)' must be an EtherTalk, UDP Ethernet, LToUDP, TashTalk, or AURP port.")
+            }
+            extraPorts.append(port)
+        }
+
+        // Without --bridge-port, the network that the options of `aft talk` name is bridged as non-seed.
+        if extraPorts.isEmpty && resolvedMode != .ppp && (parent.link.isGiven || parent.transport != nil) {
+            guard parent.transport?.lowercased() != "tcp",
+                  let config = Self.bridgePortConfig(for: try parent.resolveTransport()),
+                  let port = Self.makeBridgePort(config) else {
+                throw ValidationError("Callers can only be connected to an AppleTalk network, not to TCP. Use --transport ethertalk, ltoudp, tashtalk or aurp.")
+            }
+            extraPorts.append(port)
+        }
+        return extraPorts
+    }
+
+    private func announce(
+        _ initial: ARAPServerSnapshot,
+        config: ARAPServerConfiguration,
+        allowGuest: Bool,
+        accounts: [ARAPUserAccount],
+        bridgePorts: [any RouterPort]
+    ) {
         print("AfterTalk Dial-In Server active (Ctrl-C to stop)")
-        print("  Protocol    : \(serverConfig.protocolMode.displayLabel)")
-        print("  Server Name : \(serverConfig.serverName)")
-        if serverConfig.protocolMode != .ppp {
+        print("  Protocol    : \(config.protocolMode.displayLabel)")
+        print("  Server Name : \(config.serverName)")
+        if config.protocolMode != .ppp {
             print("  AppleTalk   : Network \(initial.network), Zone \"\(initial.zone)\"")
         }
-        if serverConfig.protocolMode != .arap {
-            let secDNS = serverConfig.pppSecondaryDNS.map { ", \($0)" } ?? ""
-            print("  PPP IPv4    : \(serverConfig.pppSubnet) (GW \(serverConfig.pppGatewayIP), Pool \(serverConfig.pppPoolRange.lowerBound)–\(serverConfig.pppPoolRange.upperBound), DNS \(serverConfig.pppPrimaryDNS)\(secDNS), Auth \(serverConfig.pppAuthMode.rawValue))")
+        if config.protocolMode != .arap {
+            let secDNS = config.pppSecondaryDNS.map { ", \($0)" } ?? ""
+            print("  PPP IPv4    : \(config.pppSubnet) (GW \(config.pppGatewayIP), Pool \(config.pppPoolRange.lowerBound)–\(config.pppPoolRange.upperBound), DNS \(config.pppPrimaryDNS)\(secDNS), Auth \(config.pppAuthMode.rawValue))")
         }
         if let dev = initial.serialDevice {
             let flow = noFlowControl ? "no flow control" : "RTS/CTS"
@@ -269,40 +308,31 @@ struct DialInCLIOptions: ParsableArguments {
             accounts.isEmpty ? nil : "User (\(accounts.map(\.username).joined(separator: ", ")))",
         ].compactMap { $0 }.joined(separator: " + ")
         print("  Auth Policy : \(authSummary)")
-        if !extraPorts.isEmpty {
-            print("  Bridged LAN : \(extraPorts.map(\.id).joined(separator: ", "))")
+        if !bridgePorts.isEmpty {
+            print("  Bridged LAN : \(bridgePorts.map(\.id).joined(separator: ", "))")
         }
         fflush(nil)
+    }
 
-        let monitorTask = Task {
-            var lastClientIDs: [String: ARAPSessionPhase] = [:]
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard !Task.isCancelled else { break }
-                let snap = await server.snapshot()
-                let current = Dictionary(uniqueKeysWithValues: snap.clients.map { ($0.id, $0.phase) })
-                if current != lastClientIDs {
-                    for client in snap.clients where lastClientIDs[client.id] != client.phase {
-                        print("  [\(client.phase.rawValue)] \(client.userDisplay) (\(client.protocolDisplay)) addr=\(client.addressDisplay) via \(client.transportDescription)")
-                    }
-                    for (oldID, _) in lastClientIDs where current[oldID] == nil {
-                        print("  [Disconnected] session \(oldID.prefix(8))")
-                    }
-                    fflush(nil)
-                    lastClientIDs = current
+    /// Prints who calls, logs in and hangs up, until the task is cancelled.
+    private static func reportCallers(of server: ARAPServer) async {
+        var lastClientIDs: [String: ARAPSessionPhase] = [:]
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { break }
+            let snap = await server.snapshot()
+            let current = Dictionary(uniqueKeysWithValues: snap.clients.map { ($0.id, $0.phase) })
+            if current != lastClientIDs {
+                for client in snap.clients where lastClientIDs[client.id] != client.phase {
+                    print("  [\(client.phase.rawValue)] \(client.userDisplay) (\(client.protocolDisplay)) addr=\(client.addressDisplay) via \(client.transportDescription)")
                 }
+                for (oldID, _) in lastClientIDs where current[oldID] == nil {
+                    print("  [Disconnected] session \(oldID.prefix(8))")
+                }
+                fflush(nil)
+                lastClientIDs = current
             }
         }
-
-        await CLIServerTelemetry.withHeartbeat {
-            await shutdown.wait()
-        }
-
-        monitorTask.cancel()
-        print("\nStopping AfterTalk Dial-In Server...")
-        let finalSnap = await server.snapshot()
-        await server.stop()
-        print("Stopped. Total sessions served: \(finalSnap.totalSessionsServed).")
     }
 
     /// The router port that connects callers to the network `transport` names. `nil` for TCP.

@@ -11,14 +11,17 @@ import Shared
 import Utilities
 import AppleTalkCore
 
-/// Manages the state of an AFP CLI session
-final class CLIState: @unchecked Sendable {
+/// The session of `aft afp connect` with what its commands need beside it, such as the names for tab completion.
+final class CLIState: Sendable {
     let session: AFPSession
 
-    // Cache for tab completion (guarded by cacheLock for concurrent REPL/tab-completion access)
-    private let cacheLock = NSLock()
-    private var cachedContents: [AFPFileInfo] = []
-    private var cacheDirectoryID: UInt32 = 0
+    /// The folder that was listed last, for tab completion.
+    private struct Listing {
+        var contents: [AFPFileInfo] = []
+        var directoryID: UInt32 = 0
+    }
+
+    private let listing = Locked(Listing())
 
     /// Initialize with a pre-configured transport
     init(transport: any AFPTransport, readOnly: Bool = false) {
@@ -190,12 +193,9 @@ final class CLIState: @unchecked Sendable {
             result = try await session.listDirectory()
         }
 
-        // Update cache for tab completion
+        // Keep the names for tab completion
         if path == nil {
-            cacheLock.withLock {
-                cachedContents = result.items
-                cacheDirectoryID = result.directoryID
-            }
+            listing.withLock { $0 = Listing(contents: result.items, directoryID: result.directoryID) }
         }
 
         return result
@@ -210,8 +210,8 @@ final class CLIState: @unchecked Sendable {
 
     // MARK: - File Transfer
 
-    /// Download progress callback: (currentBytes, totalBytes, isResourceFork)
-    typealias DownloadProgressCallback = (Int64, Int64, Bool) -> Void
+    /// Gets the bytes transferred so far and the total.
+    typealias ProgressCallback = @Sendable (Int64, Int64) -> Void
 
     func downloadFile(_ path: AFPPath) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
         let item = try await session.locate(path)
@@ -221,7 +221,7 @@ final class CLIState: @unchecked Sendable {
 
     func downloadFileWithProgress(
         _ path: AFPPath,
-        progress: @escaping DownloadProgressCallback
+        progress: @escaping ProgressCallback
     ) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
         let handler = CLIProgressHandler(callback: progress)
         let item = try await session.locate(path)
@@ -255,9 +255,6 @@ final class CLIState: @unchecked Sendable {
         return try await session.readFileHead(item.name, in: item.directoryID, length: length)
     }
 
-    /// Upload progress callback: (currentBytes, totalBytes, isResourceFork)
-    typealias UploadProgressCallback = (Int64, Int64, Bool) -> Void
-
     func uploadFile(_ localPath: String, remoteName: String, data: Data, resourceFork: Data, finderInfo: FinderInfo?) async throws {
         try await session.upload(
             data,
@@ -273,7 +270,7 @@ final class CLIState: @unchecked Sendable {
         data: Data,
         resourceFork: Data,
         finderInfo: FinderInfo?,
-        progress: @escaping UploadProgressCallback
+        progress: @escaping ProgressCallback
     ) async throws {
         let handler = CLIProgressHandler(callback: progress)
         try await session.upload(
@@ -352,10 +349,7 @@ final class CLIState: @unchecked Sendable {
 
     /// Forgets the folder contents kept for tab completion, because a command may change them.
     func forgetCompletions() {
-        cacheLock.withLock {
-            cachedContents = []
-            cacheDirectoryID = 0
-        }
+        listing.withLock { $0 = Listing() }
     }
 
     private func completeInDirectory(
@@ -415,11 +409,11 @@ final class CLIState: @unchecked Sendable {
         guard let volID else { return [] }
 
         // Use cache if available
-        if let cached: [AFPFileInfo] = cacheLock.withLock({ dirID == cacheDirectoryID ? cachedContents : nil }) {
+        if let cached: [AFPFileInfo] = listing.withLock({ dirID == $0.directoryID ? $0.contents : nil }) {
             return cached
         }
 
-        let container = ResultContainer<[AFPFileInfo]>()
+        let container = Locked<[AFPFileInfo]?>(nil)
         let semaphore = DispatchSemaphore(value: 0)
         let currentDirID = getValueSync { await self.session.directoryID }
 
@@ -427,22 +421,19 @@ final class CLIState: @unchecked Sendable {
             do {
                 let client = await session.afpClient
                 let items = try await client.enumerate(volumeID: volID, directoryID: dirID)
-                container.set(items)
+                container.withLock { $0 = items }
             } catch {
-                container.set([])
+                container.withLock { $0 = [] }
             }
             semaphore.signal()
         }
 
         _ = semaphore.wait(timeout: .now() + 2.0)
-        let result = container.get() ?? []
+        let result = container.withLock { $0 } ?? []
 
         // Cache if it's the current directory
         if dirID == currentDirID {
-            cacheLock.withLock {
-                self.cachedContents = result
-                self.cacheDirectoryID = dirID
-            }
+            listing.withLock { $0 = Listing(contents: result, directoryID: dirID) }
         }
 
         return result
@@ -450,7 +441,7 @@ final class CLIState: @unchecked Sendable {
 
     /// Synchronously get file/directory info
     private func getFileDirParamsSync(volumeID: UInt16, dirID: UInt32, name: String) -> AFPFileInfo? {
-        let container = ResultContainer<AFPFileInfo>()
+        let container = Locked<AFPFileInfo?>(nil)
         let semaphore = DispatchSemaphore(value: 0)
 
         Task.detached { [session = self.session] in
@@ -461,7 +452,7 @@ final class CLIState: @unchecked Sendable {
                     directoryID: dirID,
                     path: name
                 )
-                container.set(info)
+                container.withLock { $0 = info }
             } catch {
                 // Ignore errors
             }
@@ -469,53 +460,35 @@ final class CLIState: @unchecked Sendable {
         }
 
         _ = semaphore.wait(timeout: .now() + 2.0)
-        return container.get()
+        return container.withLock { $0 }
     }
 
     /// Helper to synchronously get a value from an async context
     private func getValueSync<T: Sendable>(_ block: @escaping @Sendable () async -> T) -> T {
-        let container = ResultContainer<T>()
+        let container = Locked<T?>(nil)
         let semaphore = DispatchSemaphore(value: 0)
 
         Task.detached {
-            container.set(await block())
+            let value = await block()
+            container.withLock { $0 = value }
             semaphore.signal()
         }
 
         semaphore.wait()
-        return container.get()!
+        return container.withLock { $0 }!
     }
 }
 
-/// Thread-safe lock-protected container for passing results from async tasks
-private final class ResultContainer<T: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: T?
+/// Passes the progress of a transfer on to a closure.
+private final class CLIProgressHandler: ProgressHandler, Sendable {
+    private let callback: CLIState.ProgressCallback
 
-    func set(_ value: T?) {
-        lock.lock()
-        storage = value
-        lock.unlock()
-    }
-
-    func get() -> T? {
-        lock.lock()
-        defer { lock.unlock() }
-        return storage
-    }
-}
-
-/// CLI progress handler that bridges ProgressHandler to simple callbacks
-private final class CLIProgressHandler: ProgressHandler, @unchecked Sendable {
-    private let callback: (Int64, Int64, Bool) -> Void
-    private var isResourceFork = false
-
-    init(callback: @escaping (Int64, Int64, Bool) -> Void) {
+    init(callback: @escaping CLIState.ProgressCallback) {
         self.callback = callback
     }
 
     func update(bytesTransferred: Int64, totalBytes: Int64?) {
-        callback(bytesTransferred, totalBytes ?? 0, isResourceFork)
+        callback(bytesTransferred, totalBytes ?? 0)
     }
 
     func complete() {}

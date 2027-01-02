@@ -62,6 +62,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
 
     // MARK: - AFP Session Pool
 
+    /// An open connection to a file server, which the tools name by `id`.
     struct ManagedAFPSession {
         let id: String
         let session: AFPSession
@@ -85,6 +86,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
 
     // MARK: - ANA / ARD Persistent Session Pool
 
+    /// An open Network Assistant connection to a Mac, which the tools name by `id`.
     struct ManagedANASession {
         let id: String
         let session: ANASession

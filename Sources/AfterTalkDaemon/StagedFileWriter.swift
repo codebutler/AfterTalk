@@ -8,21 +8,27 @@
 
 import Foundation
 import Crypto
+import Utilities
 
 /// Writes incoming bytes next to `destination` and replaces it atomically on ``commit``.
 ///
 /// Until then an existing file at `destination` is unchanged, so a transfer that breaks off
 /// never costs the owner the previous version. All file access runs on a private queue.
-final class StagedFileWriter: @unchecked Sendable {
+final class StagedFileWriter: Sendable {
     let destination: URL
     private let temporaryURL: URL
     private let queue = DispatchQueue(label: "com.codebutler.aftertalk.daemon.filetransfer.staged", qos: .utility)
 
-    // Only touched on `queue`.
-    private var handle: FileHandle?
-    private var hasher = SHA256()
-    private var byteCount: UInt64 = 0
-    private var ended = false
+    /// The open temporary file and what was written to it.
+    private struct Transfer {
+        var handle: FileHandle?
+        var hasher = SHA256()
+        var byteCount: UInt64 = 0
+        var ended = false
+    }
+
+    /// Only used on `queue`, one step after the other, so the lock never makes a thread wait.
+    private let transfer = Locked(Transfer())
 
     init(destination: URL) {
         self.destination = destination
@@ -35,7 +41,7 @@ final class StagedFileWriter: @unchecked Sendable {
     ///
     /// - Parameter expectedByteCount: Fails early when the volume has less space than this.
     func open(expectedByteCount: UInt64? = nil) async throws {
-        try await run { [self] in
+        try await run { [self] transfer in
             let fm = FileManager.default
             let directory = destination.deletingLastPathComponent()
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -47,40 +53,40 @@ final class StagedFileWriter: @unchecked Sendable {
             guard fm.createFile(atPath: temporaryURL.path, contents: nil) else {
                 throw DaemonError.operationFailed("Cannot create a temporary file in '\(directory.path)'.")
             }
-            handle = try FileHandle(forWritingTo: temporaryURL)
+            transfer.handle = try FileHandle(forWritingTo: temporaryURL)
         }
     }
 
     func write(_ data: Data) async throws {
-        try await run { [self] in
-            guard let handle, !ended else { throw DaemonError.operationFailed("File transfer already ended.") }
+        try await run { transfer in
+            guard let handle = transfer.handle, !transfer.ended else { throw DaemonError.operationFailed("File transfer already ended.") }
             try handle.write(contentsOf: data)
-            hasher.update(data: data)
-            byteCount += UInt64(data.count)
+            transfer.hasher.update(data: data)
+            transfer.byteCount += UInt64(data.count)
         }
     }
 
     /// Checks size and digest and moves the file into place. The destination is untouched when
     /// this throws.
     func commit(expectedByteCount: UInt64?, expectedSHA256: String?) async throws -> ChunkedTransferSummary {
-        try await run { [self] in
-            guard let handle, !ended else { throw DaemonError.operationFailed("File transfer already ended.") }
+        try await run { [self] transfer in
+            guard let handle = transfer.handle, !transfer.ended else { throw DaemonError.operationFailed("File transfer already ended.") }
             do {
-                let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-                if let expectedByteCount, expectedByteCount != byteCount {
-                    throw DaemonError.operationFailed("Incomplete file (expected \(expectedByteCount) bytes, got \(byteCount)).")
+                let digest = transfer.hasher.finalize().map { String(format: "%02x", $0) }.joined()
+                if let expectedByteCount, expectedByteCount != transfer.byteCount {
+                    throw DaemonError.operationFailed("Incomplete file (expected \(expectedByteCount) bytes, got \(transfer.byteCount)).")
                 }
                 if let expectedSHA256, !expectedSHA256.isEmpty, expectedSHA256.lowercased() != digest {
                     throw DaemonError.operationFailed("SHA-256 mismatch (expected \(expectedSHA256.lowercased()), got \(digest)).")
                 }
                 try handle.synchronize()
                 try handle.close()
-                self.handle = nil
+                transfer.handle = nil
                 try moveIntoPlace()
-                ended = true
-                return ChunkedTransferSummary(path: destination.path, bytesTransferred: byteCount, sha256Hex: digest)
+                transfer.ended = true
+                return ChunkedTransferSummary(path: destination.path, bytesTransferred: transfer.byteCount, sha256Hex: digest)
             } catch {
-                discardNow()
+                discard(&transfer)
                 throw error
             }
         }
@@ -88,7 +94,7 @@ final class StagedFileWriter: @unchecked Sendable {
 
     /// Deletes the temporary file. Does nothing after a successful ``commit``.
     func discard() async {
-        try? await run { [self] in discardNow() }
+        try? await run { [self] transfer in discard(&transfer) }
     }
 
     private func moveIntoPlace() throws {
@@ -105,18 +111,18 @@ final class StagedFileWriter: @unchecked Sendable {
         }
     }
 
-    private func discardNow() {
-        guard !ended else { return }
-        ended = true
-        try? handle?.close()
-        handle = nil
+    private func discard(_ transfer: inout Transfer) {
+        guard !transfer.ended else { return }
+        transfer.ended = true
+        try? transfer.handle?.close()
+        transfer.handle = nil
         try? FileManager.default.removeItem(at: temporaryURL)
     }
 
-    private func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    private func run<T: Sendable>(_ work: @escaping @Sendable (inout Transfer) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                continuation.resume(with: Result { try work() })
+            queue.async { [self] in
+                continuation.resume(with: Result { try transfer.withLock { try work(&$0) } })
             }
         }
     }

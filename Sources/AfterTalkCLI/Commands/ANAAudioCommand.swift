@@ -264,73 +264,14 @@ extension ANACommand {
                     }
                 }
 
-                var txPackets = 0
-                var txBytes = 0
-                var txSamples = 0
-                var txLevel: Float = 0
+                var sender = TalkSender(session: session, config: config)
                 var micFailure: ANAAudioHostError?
 
                 do {
                     if let txWAV {
-                        let resampled = ANAAudioCodec.resampleMono(
-                            txWAV.monoSamples,
-                            fromRate: txWAV.sampleRateHz,
-                            toRate: config.sampleRateHz
-                        )
-                        try await Task.sleep(for: .milliseconds(40))
-                        var encState = ANAAudioCodecState()
-                        let stride = config.compression.bytesPerPacketFrame
-                        let framesPerChunk = max(1, (config.maxPacketBytes / stride))
-                        let samplesPerChunk = framesPerChunk * config.compression.samplesPerPacketFrame
-                        let start = ContinuousClock.now
-                        let deadline = start + Duration.option(seconds: maxSec)
-
-                        var idx = 0
-                        while idx < resampled.count && ContinuousClock.now < deadline && !Task.isCancelled {
-                            let end = min(resampled.count, idx + samplesPerChunk)
-                            let slice = Array(resampled[idx..<end])
-                            txLevel = ANAAudioCodec.computeRMSLevel(slice)
-                            let encoded = ANAAudioCodec.encode(
-                                monoFloat: slice,
-                                compression: config.compression,
-                                state: &encState
-                            )
-                            if !encoded.isEmpty {
-                                try await session.sendAudioData(encoded, compression: config.compression)
-                                txPackets += 1
-                                txBytes += encoded.count
-                            }
-                            idx = end
-                            txSamples += slice.count
-                            let targetSec = Double(idx) / config.sampleRateHz
-                            let nextWake = start + Duration.option(seconds: targetSec)
-                            if nextWake > ContinuousClock.now {
-                                try await Task.sleep(until: nextWake, clock: .continuous)
-                            }
-                        }
+                        try await sender.send(txWAV, atMost: maxSec)
                     } else {
-                        let capture = ANAAudioCapture(sampleRateHz: config.sampleRateHz)
-                        let micStream = try capture.start()
-                        defer { capture.stop() }
-                        try await Task.sleep(for: .milliseconds(40))
-                        var encState = ANAAudioCodecState()
-                        let deadline = ContinuousClock.now + Duration.option(seconds: maxSec)
-                        for await chunk in micStream {
-                            if Task.isCancelled || ContinuousClock.now >= deadline { break }
-                            txLevel = ANAAudioCodec.computeRMSLevel(chunk)
-                            let encoded = ANAAudioCodec.encode(
-                                monoFloat: chunk,
-                                compression: config.compression,
-                                state: &encState
-                            )
-                            if !encoded.isEmpty {
-                                try await session.sendAudioData(encoded, compression: config.compression)
-                                txPackets += 1
-                                txBytes += encoded.count
-                            }
-                            txSamples += chunk.count
-                        }
-                        micFailure = capture.failure
+                        micFailure = try await sender.sendMicrophone(for: maxSec)
                     }
                 } catch {
                     rxTask.cancel()
@@ -345,12 +286,12 @@ extension ANACommand {
                     mode: ANAAudioMode.talk.rawValue,
                     codec: config.compression.cliName,
                     sampleRateHz: config.sampleRateHz,
-                    packetsSent: txPackets,
-                    bytesSent: txBytes,
+                    packetsSent: sender.packets,
+                    bytesSent: sender.bytes,
                     packetsReceived: rxSummary.packets,
                     bytesReceived: rxSummary.bytes,
-                    durationSeconds: Double(txSamples) / config.sampleRateHz,
-                    txLevel: txLevel,
+                    durationSeconds: Double(sender.samples) / config.sampleRateHz,
+                    txLevel: sender.level,
                     rxLevel: rxSummary.lastLevel
                 )
                 return (sessionStats, rxSummary.recordedSamples, micFailure ?? player?.failure)
@@ -377,6 +318,83 @@ extension ANACommand {
     }
 }
 
+/// Sends one side of a Talk session: a sound file or the microphone.
+private struct TalkSender {
+    let session: ANASession
+    let config: ANAAudioConfiguration
+    private var encoderState = ANAAudioCodecState()
+    private(set) var packets = 0
+    private(set) var bytes = 0
+    private(set) var samples = 0
+    /// How loud the last packet was.
+    private(set) var level: Float = 0
+
+    init(session: ANASession, config: ANAAudioConfiguration) {
+        self.session = session
+        self.config = config
+    }
+
+    /// Plays a sound file to the other side, at the speed at which it is heard.
+    mutating func send(_ wav: ANADecodedWAV, atMost maxSec: Double) async throws {
+        let resampled = ANAAudioCodec.resampleMono(
+            wav.monoSamples,
+            fromRate: wav.sampleRateHz,
+            toRate: config.sampleRateHz
+        )
+        try await Task.sleep(for: .milliseconds(40))
+        let stride = config.compression.bytesPerPacketFrame
+        let framesPerChunk = max(1, (config.maxPacketBytes / stride))
+        let samplesPerChunk = framesPerChunk * config.compression.samplesPerPacketFrame
+        let start = ContinuousClock.now
+        let deadline = start + Duration.option(seconds: maxSec)
+
+        var idx = 0
+        while idx < resampled.count && ContinuousClock.now < deadline && !Task.isCancelled {
+            let end = min(resampled.count, idx + samplesPerChunk)
+            let slice = Array(resampled[idx..<end])
+            try await send(slice)
+            idx = end
+            let targetSec = Double(idx) / config.sampleRateHz
+            let nextWake = start + Duration.option(seconds: targetSec)
+            if nextWake > ContinuousClock.now {
+                try await Task.sleep(until: nextWake, clock: .continuous)
+            }
+        }
+    }
+
+    /// Sends what the microphone hears.
+    ///
+    /// - Returns: Why the microphone stopped early, if it did.
+    mutating func sendMicrophone(for maxSec: Double) async throws -> ANAAudioHostError? {
+        let capture = ANAAudioCapture(sampleRateHz: config.sampleRateHz)
+        let micStream = try capture.start()
+        defer { capture.stop() }
+        try await Task.sleep(for: .milliseconds(40))
+        let deadline = ContinuousClock.now + Duration.option(seconds: maxSec)
+        for await chunk in micStream {
+            if Task.isCancelled || ContinuousClock.now >= deadline { break }
+            try await send(chunk)
+        }
+        return capture.failure
+    }
+
+    private mutating func send(_ monoSamples: [Float]) async throws {
+        level = ANAAudioCodec.computeRMSLevel(monoSamples)
+        let encoded = ANAAudioCodec.encode(
+            monoFloat: monoSamples,
+            compression: config.compression,
+            state: &encoderState
+        )
+        if !encoded.isEmpty {
+            try await session.sendAudioData(encoded, compression: config.compression)
+            packets += 1
+            bytes += encoded.count
+        }
+        samples += monoSamples.count
+    }
+}
+
+/// Plays or keeps the sound that the other side sends during a talk.
 private actor TalkRXCollector {
     private let compression: ANAAudioCompression
     private let player: ANAAudioPlayer?

@@ -5,6 +5,7 @@
 
 import Dispatch
 public import Foundation
+import Utilities
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -15,22 +16,22 @@ import Glibc
 /// https://sw.kovidgoyal.net/kitty/graphics-protocol/
 public enum KittyGraphics {
 
-    private static let cacheLock = NSLock()
-    private nonisolated(unsafe) static var _supportedCache: Bool?
+    /// The answer, once the terminal was asked.
+    private static let knownSupport = Locked<Bool?>(nil)
 
     /// Async wrapper over ``isSupported()`` that runs the fallback 100 ms `poll(2)` / `read(STDIN_FILENO)`
     /// terminal capability probe off Swift's cooperative thread pool.
     public static func isSupportedAsync() async -> Bool {
-        if let cached = cacheLock.withLock({ _supportedCache }) {
+        if let cached = knownSupport.withLock({ $0 }) {
             return cached
         }
 
         if isatty(STDOUT_FILENO) == 0 {
-            cacheLock.withLock { _supportedCache = false }
+            knownSupport.withLock { $0 = false }
             return false
         }
         if isSupportedByEnvironment() {
-            cacheLock.withLock { _supportedCache = true }
+            knownSupport.withLock { $0 = true }
             return true
         }
         let result: Bool = await withCheckedContinuation { continuation in
@@ -38,7 +39,7 @@ public enum KittyGraphics {
                 continuation.resume(returning: queryTerminalSupport())
             }
         }
-        cacheLock.withLock { _supportedCache = result }
+        knownSupport.withLock { $0 = result }
         return result
     }
 
@@ -48,12 +49,9 @@ public enum KittyGraphics {
     /// 1. Environment variables for known compatible terminals
     /// 2. Query the terminal using the graphics protocol (most reliable)
     public static func isSupported() -> Bool {
-        cacheLock.lock()
-        if let cached = _supportedCache {
-            cacheLock.unlock()
+        if let cached = knownSupport.withLock({ $0 }) {
             return cached
         }
-        cacheLock.unlock()
 
         let result: Bool
         if isatty(STDOUT_FILENO) == 0 {
@@ -64,9 +62,7 @@ public enum KittyGraphics {
             result = queryTerminalSupport()
         }
 
-        cacheLock.lock()
-        _supportedCache = result
-        cacheLock.unlock()
+        knownSupport.withLock { $0 = result }
         return result
     }
 

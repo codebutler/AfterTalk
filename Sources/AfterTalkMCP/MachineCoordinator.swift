@@ -12,6 +12,7 @@ import Foundation
 /// Serializes MCP operations per target Classic Mac key (e.g. session ID,
 /// AppleTalk address, or hostname) with optional gentle pacing.
 public actor MachineCoordinator {
+    /// The operations that wait for one Mac.
     private struct QueueState {
         var isRunning: Bool = false
         var waiters: [CheckedContinuation<Void, Never>] = []

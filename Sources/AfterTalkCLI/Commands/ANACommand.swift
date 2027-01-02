@@ -70,11 +70,13 @@ struct ANACommand: AsyncParsableCommand {
 
     // MARK: - Shared Transport & Authentication Options
 
+    /// How the Mac is reached.
     enum CLITransportMode: String, ExpressibleByArgument, CaseIterable {
         case ethertalk
         case udp
     }
 
+    /// The options that say how to reach the Mac.
     struct TransportOptions: ParsableArguments {
         @Option(name: .long, help: "Transport protocol: 'ethertalk' (AppleTalk DDP socket 0x27, NBP 'MLS 2.0') or 'udp' (IPv4 UDP port 3283)")
         var transport: CLITransportMode = .ethertalk
@@ -128,6 +130,7 @@ struct ANACommand: AsyncParsableCommand {
         }
     }
 
+    /// The options with which the user signs in.
     struct AuthOptions: ParsableArguments {
         @Option(name: [.short, .long], help: "User name for Mac OS X ARD 1.0/1.2 DHEX authentication. Leave it out for Classic Mac OS, which has no user names")
         var user: String = ""

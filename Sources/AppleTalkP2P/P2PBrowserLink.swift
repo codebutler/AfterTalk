@@ -7,6 +7,7 @@
 #if os(WASI)
 public import AppleTalkRouter
 public import Foundation
+import Utilities
 
 /// Browser/WASI peer snapshot pushed from `scripts/wasm/demo/p2p-bridge.mjs`
 /// (`NostrRelayPool` + `RTCPeerConnection` DataChannel + optional `BroadcastChannel`).
@@ -126,12 +127,15 @@ public struct WASIP2PBridgeHooks: Sendable {
 /// `PeerChannelLink` implementation bridging one browser WebRTC DataChannel (`"ddp"` + `"ctrl"`)
 /// or same-browser `BroadcastChannel` peer into WASI `PeerChannelLinkFanout`, `P2PRouterPort`,
 /// and `P2PAppleTalkService` (`docs/P2P_PROTOCOL.md` §4.2, §4.3, §5, §6).
-final class WASIBrowserPeerChannelLink: PeerChannelLink, @unchecked Sendable {
+final class WASIBrowserPeerChannelLink: PeerChannelLink, Sendable {
+    private struct State {
+        var isRelayed: Bool
+        var latencyMs: Int?
+        var isClosed = false
+    }
+
     let peerID: String
-    private let lock = NSLock()
-    private var _isRelayed: Bool
-    private var _latencyMs: Int?
-    private var _isClosed = false
+    private let state: Locked<State>
 
     let incomingDDP: AsyncStream<Data>
     let incomingControl: AsyncStream<Data>
@@ -139,13 +143,12 @@ final class WASIBrowserPeerChannelLink: PeerChannelLink, @unchecked Sendable {
     private let ctrlCont: AsyncStream<Data>.Continuation
 
     var isRelayed: Bool {
-        lock.withLock { _isRelayed }
+        state.withLock { $0.isRelayed }
     }
 
     init(peerID: String, isRelayed: Bool, latencyMs: Int?) {
         self.peerID = peerID.lowercased()
-        self._isRelayed = isRelayed
-        self._latencyMs = latencyMs
+        state = Locked(State(isRelayed: isRelayed, latencyMs: latencyMs))
         let (dStream, dCont) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(2048))
         let (cStream, cCont) = AsyncStream.makeStream(of: Data.self)
         self.incomingDDP = dStream
@@ -156,41 +159,42 @@ final class WASIBrowserPeerChannelLink: PeerChannelLink, @unchecked Sendable {
 
     /// Updates live direct/relayed and RTT telemetry pushed from `p2p-bridge.mjs`.
     func updateTelemetry(isRelayed: Bool, latencyMs: Int?) {
-        lock.withLock {
-            _isRelayed = isRelayed
-            _latencyMs = latencyMs
+        state.withLock {
+            $0.isRelayed = isRelayed
+            $0.latencyMs = latencyMs
         }
     }
 
     /// Feeds an inbound raw Long-Header DDP packet from JS into `incomingDDP`.
     func deliverDDP(_ payload: Data) {
-        let closed = lock.withLock { _isClosed }
+        let closed = state.withLock { $0.isClosed }
         guard !closed else { return }
         ddpCont.yield(payload)
     }
 
     /// Feeds an inbound UTF-8 JSON `P2PControlMessage` from JS into `incomingControl`.
     func deliverControl(_ payload: Data) {
-        let closed = lock.withLock { _isClosed }
+        let closed = state.withLock { $0.isClosed }
         guard !closed else { return }
         ctrlCont.yield(payload)
     }
 
     func connectionState() async -> PeerConnectionState {
-        lock.withLock {
-            if _isClosed { return .offline }
-            return _isRelayed ? .connectedRelayed(latencyMs: _latencyMs) : .connectedDirect(latencyMs: _latencyMs)
+        state.withLock { state in
+            if state.isClosed { return .offline }
+            return state.isRelayed
+                ? .connectedRelayed(latencyMs: state.latencyMs) : .connectedDirect(latencyMs: state.latencyMs)
         }
     }
 
     func sendDDP(_ payload: Data) async throws {
-        let closed = lock.withLock { _isClosed }
+        let closed = state.withLock { $0.isClosed }
         guard !closed else { throw PeerTransportError.closed }
         P2PManager.browserHooks?.onSendDDP(peerID, payload)
     }
 
     func sendControl(_ payload: Data) async throws {
-        let closed = lock.withLock { _isClosed }
+        let closed = state.withLock { $0.isClosed }
         guard !closed else { throw PeerTransportError.closed }
         P2PManager.browserHooks?.onSendControl(peerID, payload)
     }
@@ -198,9 +202,9 @@ final class WASIBrowserPeerChannelLink: PeerChannelLink, @unchecked Sendable {
     func restartICE() async {}
 
     func close() async {
-        let shouldFinish = lock.withLock { () -> Bool in
-            if _isClosed { return false }
-            _isClosed = true
+        let shouldFinish = state.withLock { state in
+            if state.isClosed { return false }
+            state.isClosed = true
             return true
         }
         guard shouldFinish else { return }

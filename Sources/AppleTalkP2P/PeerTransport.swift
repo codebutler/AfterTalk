@@ -12,17 +12,21 @@
 #if !os(WASI)
 
 public import Foundation
+import Utilities
 
 // MARK: - InMemoryPeerNetwork (Deterministic Zero-Network Link Factory for Unit & E2E Tests)
 
 /// A link between two peers in one process, for tests.
-public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable {
+public final class InMemoryPeerChannelLink: PeerChannelLink, Sendable {
     public let peerID: String
     public let isRelayed: Bool
-    private let lock = NSLock()
-    private weak var counterpart: InMemoryPeerChannelLink?
-    private var closed = false
-    private var state: PeerConnectionState
+    private struct State {
+        weak var counterpart: InMemoryPeerChannelLink?
+        var closed = false
+        var connection: PeerConnectionState
+    }
+
+    private let state: Locked<State>
 
     public let incomingDDP: AsyncStream<Data>
     private let ddpCont: AsyncStream<Data>.Continuation
@@ -34,7 +38,9 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
     private init(peerID: String, isRelayed: Bool, latencyMs: Int) {
         self.peerID = peerID.lowercased()
         self.isRelayed = isRelayed
-        self.state = isRelayed ? .connectedRelayed(latencyMs: latencyMs) : .connectedDirect(latencyMs: latencyMs)
+        state = Locked(State(
+            connection: isRelayed ? .connectedRelayed(latencyMs: latencyMs) : .connectedDirect(latencyMs: latencyMs)
+        ))
         let (ddpS, ddpC) = AsyncStream.makeStream(of: Data.self)
         self.incomingDDP = ddpS
         self.ddpCont = ddpC
@@ -54,29 +60,29 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
     ) -> (InMemoryPeerChannelLink, InMemoryPeerChannelLink) {
         let linkA = InMemoryPeerChannelLink(peerID: peerB, isRelayed: isRelayed, latencyMs: latencyMs)
         let linkB = InMemoryPeerChannelLink(peerID: peerA, isRelayed: isRelayed, latencyMs: latencyMs)
-        linkA.counterpart = linkB
-        linkB.counterpart = linkA
+        linkA.state.withLock { $0.counterpart = linkB }
+        linkB.state.withLock { $0.counterpart = linkA }
         return (linkA, linkB)
     }
 
     public func connectionState() async -> PeerConnectionState {
-        lock.withLock { closed ? .offline : state }
+        state.withLock { $0.closed ? .offline : $0.connection }
     }
 
     public func sendDDP(_ payload: Data) async throws {
-        let target: InMemoryPeerChannelLink? = lock.withLock { closed ? nil : counterpart }
+        let target: InMemoryPeerChannelLink? = state.withLock { $0.closed ? nil : $0.counterpart }
         guard let target else { throw PeerTransportError.closed }
         target.deliverDDP(payload)
     }
 
     public func sendControl(_ payload: Data) async throws {
-        let target: InMemoryPeerChannelLink? = lock.withLock { closed ? nil : counterpart }
+        let target: InMemoryPeerChannelLink? = state.withLock { $0.closed ? nil : $0.counterpart }
         guard let target else { throw PeerTransportError.closed }
         target.deliverControl(payload)
     }
 
     public func sendAdmin(_ payload: Data) async throws {
-        let target: InMemoryPeerChannelLink? = lock.withLock { closed ? nil : counterpart }
+        let target: InMemoryPeerChannelLink? = state.withLock { $0.closed ? nil : $0.counterpart }
         guard let target else { throw PeerTransportError.closed }
         target.deliverAdmin(payload)
     }
@@ -86,13 +92,10 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
     }
 
     public func close() async {
-        let other: InMemoryPeerChannelLink? = lock.withLock {
-            guard !closed else { return nil }
-            closed = true
-            state = .offline
-            let c = counterpart
-            counterpart = nil
-            return c
+        let other: InMemoryPeerChannelLink? = state.withLock { state in
+            guard !state.closed else { return nil }
+            defer { state = State(closed: true, connection: .offline) }
+            return state.counterpart
         }
         ddpCont.finish()
         ctrlCont.finish()
@@ -103,28 +106,24 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
     }
 
     private func peerClosed() {
-        lock.withLock {
-            closed = true
-            state = .offline
-            counterpart = nil
-        }
+        state.withLock { $0 = State(closed: true, connection: .offline) }
         ddpCont.finish()
         ctrlCont.finish()
         adminCont.finish()
     }
 
     private func deliverDDP(_ data: Data) {
-        let ok = lock.withLock { !closed }
+        let ok = state.withLock { !$0.closed }
         if ok { ddpCont.yield(data) }
     }
 
     private func deliverControl(_ data: Data) {
-        let ok = lock.withLock { !closed }
+        let ok = state.withLock { !$0.closed }
         if ok { ctrlCont.yield(data) }
     }
 
     private func deliverAdmin(_ data: Data) {
-        let ok = lock.withLock { !closed }
+        let ok = state.withLock { !$0.closed }
         if ok { adminCont.yield(data) }
     }
 }
@@ -132,6 +131,7 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, @unchecked Sendable
 /// Shared in-memory peer link rendezvous so two `P2PManager` actors in tests can
 /// establish live bidirectional `InMemoryPeerChannelLink` pairs with zero real sockets.
 public actor InMemoryPeerNetwork {
+    /// Two linked ends. Each waits for its peer to take it.
     private struct PendingPair {
         let aPeerID: String
         let bPeerID: String

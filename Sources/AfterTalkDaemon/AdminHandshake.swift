@@ -24,6 +24,7 @@ import Foundation
 import AppleTalkP2P
 import Crypto
 import HybridCrypto
+import Utilities
 
 // MARK: - Wire Frames
 
@@ -486,7 +487,7 @@ enum AdminServerHandshake {
 ///
 /// Before authentication the limit is small: anyone who can reach the port could otherwise make
 /// the daemon hold frames without end.
-final class AdminInboundBudget: @unchecked Sendable {
+final class AdminInboundBudget: Sendable {
     /// The largest handshake frame, the client's proof with its keys, is about 7 KB.
     static let handshakeLimit = 64 * 1024
     /// Room for several of the largest control frames (16 MiB).
@@ -495,52 +496,55 @@ final class AdminInboundBudget: @unchecked Sendable {
     /// What a queued frame needs besides its bytes. Otherwise empty frames would cost nothing.
     static let frameOverhead = 128
 
-    private let lock = NSLock()
-    private var limit: Int
-    private var queued = 0
-    /// Bytes that arrived before the peer authenticated; nil afterwards.
-    private var unauthenticatedBytes: Int? = 0
+    private struct State {
+        var limit: Int
+        var queued = 0
+        /// Bytes that arrived before the peer authenticated; nil afterwards.
+        var unauthenticatedBytes: Int? = 0
+    }
+
+    private let state: Locked<State>
 
     private let onAuthenticated: @Sendable () -> Void
 
     /// - Parameter onAuthenticated: Called once the peer has authenticated.
     init(limit: Int = handshakeLimit, onAuthenticated: @escaping @Sendable () -> Void = {}) {
-        self.limit = limit
+        state = Locked(State(limit: limit))
         self.onAuthenticated = onAuthenticated
     }
 
     /// Largest amount of data that may be queued now.
-    var currentLimit: Int { lock.withLock { limit } }
+    var currentLimit: Int { state.withLock { $0.limit } }
 
     /// Counts a frame that is about to be queued. Returns `false` when it exceeds the limit.
     func admit(_ byteCount: Int) -> Bool {
-        lock.withLock {
-            guard queued + byteCount + Self.frameOverhead <= limit else { return false }
-            queued += byteCount + Self.frameOverhead
+        state.withLock { state in
+            guard state.queued + byteCount + Self.frameOverhead <= state.limit else { return false }
+            state.queued += byteCount + Self.frameOverhead
             return true
         }
     }
 
     /// Releases a frame that the session has read.
     func release(_ byteCount: Int) {
-        lock.withLock { queued = max(0, queued - byteCount - Self.frameOverhead) }
+        state.withLock { $0.queued = max(0, $0.queued - byteCount - Self.frameOverhead) }
     }
 
     /// Counts bytes as they arrive, before anything puts them together to frames. Returns `false`
     /// when a peer that has not authenticated has sent more than the handshake can need.
     func admitUnframed(_ byteCount: Int) -> Bool {
-        lock.withLock {
-            guard let received = unauthenticatedBytes else { return true }
-            unauthenticatedBytes = received + byteCount
+        state.withLock { state in
+            guard let received = state.unauthenticatedBytes else { return true }
+            state.unauthenticatedBytes = received + byteCount
             return received + byteCount <= 2 * Self.handshakeLimit
         }
     }
 
     /// Raises the limit once the peer has authenticated.
     func sessionAuthenticated() {
-        lock.withLock {
-            limit = Self.sessionLimit
-            unauthenticatedBytes = nil
+        state.withLock { state in
+            state.limit = Self.sessionLimit
+            state.unauthenticatedBytes = nil
         }
         onAuthenticated()
     }
