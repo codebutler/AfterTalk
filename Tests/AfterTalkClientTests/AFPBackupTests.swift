@@ -661,6 +661,16 @@ struct AFPBackupTests {
         #expect(AFPBackupEngine.findReusableSnapshotsSync(in: dest.path, source: .init(of: newest)).map(\.id) == [
             "2025-10-03_000000", "2099-01-03_000000",
         ])
+        // Another job's can be older than the good one.
+        let source = job(port: 5480, destination: dest).source
+        let other = try makeTempDir("prune")
+        defer { try? FileManager.default.removeItem(at: other) }
+        let good = try makeManifest(
+            in: other, id: "2025-10-03_000000", jobID: "new", status: .completed, completedAt: now, source: source)
+        _ = try makeManifest(
+            in: other, id: "2099-01-03_000000", jobID: "old", status: .failed, completedAt: now.addingTimeInterval(402 * 86_400),
+            source: source)
+        #expect(AFPBackupEngine.findReusableSnapshotsSync(in: other.path, source: .init(of: good)).map(\.id) == [good.id])
     }
 
     @Test("Pruning keeps other jobs' snapshots, and a run with errors never removes a clean one")

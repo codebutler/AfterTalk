@@ -200,10 +200,12 @@ public enum AFPBackupEngine {
         guard let baseline = snapshots.firstIndex(where: { $0.status.isUsableAsBaseline }) else {
             return snapshots.first(where: { $0.status == .failed }).map { [withEntriesSync($0)] } ?? []
         }
-        // Each run removes the earlier broken-off ones, so one with a wrong date in the future is later than it looks.
+        // Each run removes the earlier broken-off ones of its job, so one from the future is still the last one.
         let latest = Date().addingTimeInterval(AFPBackupJobConfig.clockTolerance)
         let interrupted = snapshots[..<baseline].first(where: { $0.status == .failed })
-            ?? snapshots.first(where: { $0.status == .failed && $0.completedAt > latest })
+            ?? snapshots.first(where: {
+                $0.status == .failed && $0.completedAt > latest && $0.jobID == source.jobID
+            })
         return ([snapshots[baseline]] + (interrupted.map { [$0] } ?? [])).map(withEntriesSync)
     }
 
