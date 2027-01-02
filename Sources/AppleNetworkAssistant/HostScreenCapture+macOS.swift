@@ -407,6 +407,8 @@ extension ANAHostScreenCapture {
 
 /// Thread-safe bridge delivering `SCStream` GPU-scaled `CVPixelBuffer` frames onto an
 /// `AsyncThrowingStream<ANARGBAImage, any Error>` without ever touching Swift's cooperative pool.
+///
+/// `@unchecked` because `lock` guards all variables, among them the `SCStream`, which is not `Sendable`.
 private final class ANASCStreamController: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: AsyncThrowingStream<ANARGBAImage, any Error>.Continuation?

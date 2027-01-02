@@ -578,17 +578,16 @@ extension ANAHostScreenCapture {
 // MARK: - Linux Stream Controllers
 
 /// Reads a child process's error output as it arrives and keeps the last part for error messages.
-private final class ChildErrorTail: @unchecked Sendable {
+private final class ChildErrorTail: Sendable {
     private static let maximumBytes = 4096
-    private let lock = NSLock()
-    private var tail = Data()
+    private let tail = Locked(Data())
     private let done = DispatchGroup()
 
     init(reading handle: FileHandle) {
         done.enter()
         DispatchQueue(label: "com.codebutler.aftertalk.ana.linux.stderr").async { [self] in
             while case let chunk = handle.availableData, !chunk.isEmpty {
-                lock.withLock { tail = Data((tail + chunk).suffix(Self.maximumBytes)) }
+                tail.withLock { $0 = Data(($0 + chunk).suffix(Self.maximumBytes)) }
             }
             done.leave()
         }
@@ -598,66 +597,54 @@ private final class ChildErrorTail: @unchecked Sendable {
     /// Blocks, so call it on a dispatch queue only.
     func finish() -> String {
         _ = done.wait(timeout: .now() + 1)
-        return lock.withLock { String(decoding: tail, as: UTF8.self) }
+        return String(decoding: tail.withLock { $0 }, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
 /// Thread-safe stop/yield coordinator for paced `grim` / `import` PPM streaming loops.
-private final class ANALinuxLoopStreamController: @unchecked Sendable {
-    private let lock = NSLock()
-    private let stopSignal = DispatchSemaphore(value: 0)
-    private var continuation: AsyncThrowingStream<ANARGBAImage, any Error>.Continuation?
-    private var _stopped = false
-
-    var isStopped: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return _stopped
+private final class ANALinuxLoopStreamController: Sendable {
+    private struct State {
+        var continuation: AsyncThrowingStream<ANARGBAImage, any Error>.Continuation?
+        var isStopped = false
     }
 
+    private let state = Locked(State())
+    private let stopSignal = DispatchSemaphore(value: 0)
+
+    var isStopped: Bool { state.withLock { $0.isStopped } }
+
     func attach(continuation: AsyncThrowingStream<ANARGBAImage, any Error>.Continuation) {
-        lock.lock()
-        self.continuation = continuation
-        let alreadyStopped = _stopped
-        lock.unlock()
+        let alreadyStopped = state.withLock { state in
+            state.continuation = continuation
+            return state.isStopped
+        }
         if alreadyStopped {
             continuation.finish()
         }
     }
 
     func yield(_ frame: ANARGBAImage) {
-        lock.lock()
-        let cont = _stopped ? nil : continuation
-        lock.unlock()
-        cont?.yield(frame)
+        let waiting = state.withLock { $0.isStopped ? nil : $0.continuation }
+        waiting?.yield(frame)
     }
 
     func finish(throwing error: (any Error)?) {
-        lock.lock()
-        _stopped = true
-        let cont = continuation
-        continuation = nil
-        lock.unlock()
-        if let error {
-            cont?.finish(throwing: error)
-        } else {
-            cont?.finish()
+        let waiting = state.withLock { state in
+            defer { state = State(isStopped: true) }
+            return state.continuation
         }
+        waiting?.finish(throwing: error)
     }
 
     func stop() {
-        lock.lock()
-        if _stopped {
-            lock.unlock()
-            return
+        let previous = state.withLock { state in
+            defer { state = State(isStopped: true) }
+            return state
         }
-        _stopped = true
-        let cont = continuation
-        continuation = nil
-        lock.unlock()
+        guard !previous.isStopped else { return }
         stopSignal.signal()
-        cont?.finish()
+        previous.continuation?.finish()
     }
 
     /// Sleep on the dedicated non-cooperative capture queue, waking immediately on `stop()`.
@@ -668,75 +655,60 @@ private final class ANALinuxLoopStreamController: @unchecked Sendable {
 }
 
 /// Thread-safe process & stream coordinator for persistent `ffmpeg -f x11grab` raw RGBA capture.
-private final class ANALinuxProcessStreamController: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: AsyncThrowingStream<ANARGBAImage, any Error>.Continuation?
-    private var process: Process?
-    private var _stopped = false
-
-    var isStopped: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return _stopped
+private final class ANALinuxProcessStreamController: Sendable {
+    private struct State {
+        var continuation: AsyncThrowingStream<ANARGBAImage, any Error>.Continuation?
+        var process: Process?
+        var isStopped = false
     }
 
+    private let state = Locked(State())
+
+    var isStopped: Bool { state.withLock { $0.isStopped } }
+
     func attach(continuation: AsyncThrowingStream<ANARGBAImage, any Error>.Continuation) {
-        lock.lock()
-        self.continuation = continuation
-        let alreadyStopped = _stopped
-        lock.unlock()
+        let alreadyStopped = state.withLock { state in
+            state.continuation = continuation
+            return state.isStopped
+        }
         if alreadyStopped {
             continuation.finish()
         }
     }
 
     func attach(process: Process) {
-        lock.lock()
-        self.process = process
-        let alreadyStopped = _stopped
-        lock.unlock()
+        let alreadyStopped = state.withLock { state in
+            state.process = process
+            return state.isStopped
+        }
         if alreadyStopped && process.isRunning {
             process.terminate()
         }
     }
 
     func yield(_ frame: ANARGBAImage) {
-        lock.lock()
-        let cont = _stopped ? nil : continuation
-        lock.unlock()
-        cont?.yield(frame)
+        let waiting = state.withLock { $0.isStopped ? nil : $0.continuation }
+        waiting?.yield(frame)
     }
 
     func finish(throwing error: (any Error)?) {
-        lock.lock()
-        _stopped = true
-        let cont = continuation
-        continuation = nil
-        process = nil
-        lock.unlock()
-        if let error {
-            cont?.finish(throwing: error)
-        } else {
-            cont?.finish()
+        let waiting = state.withLock { state in
+            defer { state = State(isStopped: true) }
+            return state.continuation
         }
+        waiting?.finish(throwing: error)
     }
 
     func stop() {
-        lock.lock()
-        if _stopped {
-            lock.unlock()
-            return
+        let previous = state.withLock { state in
+            defer { state = State(isStopped: true) }
+            return state
         }
-        _stopped = true
-        let cont = continuation
-        continuation = nil
-        let proc = process
-        process = nil
-        lock.unlock()
-        if let proc, proc.isRunning {
-            proc.terminate()
+        guard !previous.isStopped else { return }
+        if let process = previous.process, process.isRunning {
+            process.terminate()
         }
-        cont?.finish()
+        previous.continuation?.finish()
     }
 }
 #endif // os(Linux)

@@ -156,24 +156,6 @@ public enum NetBootImageError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Thread-safe box capturing an early bind/startup error thrown by `AFPServerCore.start()`.
-private final class AFPStartupErrorBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedError: (any Error)?
-
-    func record(_ error: any Error) {
-        lock.lock()
-        storedError = error
-        lock.unlock()
-    }
-
-    var error: (any Error)? {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedError
-    }
-}
-
 // MARK: - NetBoot Image & Shadow Manager
 
 /// Scans a NetBoot images directory for `.nbi` bundles / Classic Mac image folders and
@@ -1366,28 +1348,31 @@ public struct NetBootServerSnapshot: Sendable, Equatable {
 /// A Mac OS 9 client logs in with the user name and password from DHCP tags `232`/`233` of its
 /// own BSDP reply (`.LANDisk` `.afp_login @ 0x10002840`), so no login is shared between clients.
 /// Passwords are set by the server: `FPChangePassword` is refused.
-final class NetBootClientAccounts: AFPServerUserStore, @unchecked Sendable {
+final class NetBootClientAccounts: AFPServerUserStore, Sendable {
     private struct Account {
         var user: AFPServerUser
         let volumeID: UInt16
         let directory: URL
     }
 
-    private let lock = NSLock()
-    private var accounts: [NetBootMACAddress: Account] = [:]
-    private var owners: [UInt16: NetBootMACAddress] = [:]
-    /// Volume 1 is the shared boot images.
-    private var nextVolumeID: UInt16 = 2
+    private struct State {
+        var accounts: [NetBootMACAddress: Account] = [:]
+        var owners: [UInt16: NetBootMACAddress] = [:]
+        /// Volume 1 is the shared boot images.
+        var nextVolumeID: UInt16 = 2
+    }
+
+    private let state = Locked(State())
 
     func findUser(macRomanName: [UInt8]) async -> AFPServerUser? {
         let wanted = MacRomanCodec.decode(macRomanName) ?? String(decoding: macRomanName, as: UTF8.self)
-        return lock.withLock {
-            accounts.values.first { MacRomanFastRelString.equal($0.user.username, wanted) }?.user
+        return state.withLock { state in
+            state.accounts.values.first { MacRomanFastRelString.equal($0.user.username, wanted) }?.user
         }
     }
 
     func allUsers() async -> [AFPServerUser] {
-        lock.withLock { accounts.values.map(\.user) }
+        state.withLock { state in state.accounts.values.map(\.user) }
     }
 
     func updatePassword(username: String, newPasswordBytes: [UInt8]) async throws {
@@ -1398,9 +1383,9 @@ final class NetBootClientAccounts: AFPServerUserStore, @unchecked Sendable {
     /// Access to a client volume: its owner may write, everyone else does not see it.
     /// `nil` for the other volumes, which keep their own rules.
     func access(volumeID: UInt16, username: String?, isGuest: Bool) -> AFPShareAccessLevel? {
-        lock.withLock {
-            guard let owner = owners[volumeID] else { return nil }
-            guard !isGuest, let username, let account = accounts[owner],
+        state.withLock { state in
+            guard let owner = state.owners[volumeID] else { return nil }
+            guard !isGuest, let username, let account = state.accounts[owner],
                   MacRomanFastRelString.equal(account.user.username, username) else {
                 return .hidden
             }
@@ -1410,30 +1395,30 @@ final class NetBootClientAccounts: AFPServerUserStore, @unchecked Sendable {
 
     /// Add or update the account of `mac`. Returns its volume ID and whether the volume is new.
     func register(mac: NetBootMACAddress, user: AFPServerUser, directory: URL) -> (volumeID: UInt16, isNew: Bool) {
-        lock.withLock {
-            if var existing = accounts[mac] {
+        state.withLock { state in
+            if var existing = state.accounts[mac] {
                 existing.user = user
-                accounts[mac] = existing
+                state.accounts[mac] = existing
                 return (existing.volumeID, false)
             }
-            var volumeID = nextVolumeID
-            while volumeID < 2 || owners[volumeID] != nil {
+            var volumeID = state.nextVolumeID
+            while volumeID < 2 || state.owners[volumeID] != nil {
                 volumeID = volumeID == UInt16.max ? 2 : volumeID + 1
             }
-            nextVolumeID = volumeID == UInt16.max ? 2 : volumeID + 1
-            accounts[mac] = Account(user: user, volumeID: volumeID, directory: directory)
-            owners[volumeID] = mac
+            state.nextVolumeID = volumeID == UInt16.max ? 2 : volumeID + 1
+            state.accounts[mac] = Account(user: user, volumeID: volumeID, directory: directory)
+            state.owners[volumeID] = mac
             return (volumeID, true)
         }
     }
 
     /// Forget the clients whose folders are gone, returning their volume IDs.
     func removeDeletedClients() -> [UInt16] {
-        lock.withLock {
-            let gone = accounts.filter { !FileManager.default.fileExists(atPath: $0.value.directory.path) }
+        state.withLock { state in
+            let gone = state.accounts.filter { !FileManager.default.fileExists(atPath: $0.value.directory.path) }
             for (mac, account) in gone {
-                accounts.removeValue(forKey: mac)
-                owners.removeValue(forKey: account.volumeID)
+                state.accounts.removeValue(forKey: mac)
+                state.owners.removeValue(forKey: account.volumeID)
             }
             return gone.map(\.value.volumeID)
         }
@@ -1659,18 +1644,18 @@ public actor NetBootServerCoordinator {
 
     /// Runs `core` and returns its task once it listens.
     private static func run(_ core: AFPServerCore) async throws -> Task<Void, Never> {
-        let startupError = AFPStartupErrorBox()
+        let startupError = Locked<(any Error)?>(nil)
         let task = Task {
             do {
                 try await core.start()
             } catch {
-                startupError.record(error)
+                startupError.withLock { $0 = error }
                 await core.stop()
             }
         }
         guard await core.waitUntilListening() else {
             await task.value
-            throw startupError.error ?? CancellationError()
+            throw startupError.withLock { $0 } ?? CancellationError()
         }
         return task
     }

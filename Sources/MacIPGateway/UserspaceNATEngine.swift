@@ -156,7 +156,7 @@ public struct NATStatsSnapshot: Sendable, Equatable {
 
 // MARK: - NIO Channel Handlers
 
-private final class NATUDPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class NATUDPInboundHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
 
     private let key: NATFlowKey
@@ -185,7 +185,7 @@ private final class NATUDPInboundHandler: ChannelInboundHandler, @unchecked Send
     }
 }
 
-private final class NATTCPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class NATTCPInboundHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
 
     private let onData: @Sendable (Data) -> Void
@@ -772,6 +772,7 @@ public actor UserspaceNATEngine: MacIPUplink {
         }
 
         return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+            /// `@unchecked` because only the queue of both sources touches `finished`.
             final class PingCompletionState: @unchecked Sendable {
                 var finished = false
                 let readSource: any DispatchSourceRead

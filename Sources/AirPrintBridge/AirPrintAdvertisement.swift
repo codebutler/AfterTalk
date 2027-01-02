@@ -189,6 +189,8 @@ public enum AirPrintAdvertisement {
 ///   processes without requiring `RunLoop.main`.
 /// - **Linux**: Spawns `avahi-publish-service --subtype=_universal._sub._ipp._tcp` on a
 ///   dedicated serial `DispatchQueue` when Avahi is installed, silently no-oping otherwise.
+///
+/// `@unchecked` because its variables hold C pointers or processes, and only `queue` touches them.
 @safe
 public final class AirPrintBonjourAdvertiser: @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.airprint.bonjour")

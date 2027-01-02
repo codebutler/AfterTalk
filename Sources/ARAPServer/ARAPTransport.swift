@@ -66,7 +66,7 @@ public enum DialInSessionHandle: Sendable {
 
 /// Wraps an accepted SwiftNIO TCP `Channel` as a `SerialByteStream` so ARAP and PPP
 /// sessions run identically over TCP (WiModem232 / emulator serial-over-TCP) and POSIX serial ports.
-final class NIOChannelSerialStream: SerialByteStream, @unchecked Sendable {
+final class NIOChannelSerialStream: SerialByteStream, Sendable {
     let deviceDescription: String
 
     private let channel: any Channel
@@ -131,7 +131,7 @@ final class NIOChannelSerialStream: SerialByteStream, @unchecked Sendable {
 }
 
 /// NIO `ChannelInboundHandler` bridging raw TCP `ByteBuffer` reads into `NIOChannelSerialStream`.
-final class ARAPTCPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
+final class ARAPTCPInboundHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
     private let stream: NIOChannelSerialStream
 

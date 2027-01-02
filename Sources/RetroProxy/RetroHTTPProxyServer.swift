@@ -1312,6 +1312,8 @@ extension UpstreamAccess.Refusal {
 /// or to a transparent RFC 9110 §9.3.6 `CONNECT` TCP tunnel.
 ///
 /// All state is confined to the client channel's event loop.
+///
+/// `@unchecked` because SwiftNIO calls it, and it changes its variables, only on the event loop of its channel.
 private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
@@ -1605,6 +1607,8 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
 
 /// SwiftNIO client handler transmitting a serialized HTTP/1.1 upstream request on
 /// `channelActive` and feeding received bytes into an O(n) ``IncrementalHTTPResponseParser``.
+///
+/// `@unchecked` because SwiftNIO calls it, and it changes its variables, only on the event loop of its channel.
 private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
@@ -1735,6 +1739,8 @@ private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @uncheck
 /// 2. **Graceful write drain on EOF:** On `channelInactive`, enqueues a zero-byte flush
 ///    barrier on `peer` and waits for all queued outbound writes to complete before calling
 ///    `peer.close(promise: nil)`, preventing truncated tails on slow receivers.
+///
+/// `@unchecked` because SwiftNIO calls it, and it changes its variables, only on the event loop of its channel.
 final class ProxyByteRelayHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer

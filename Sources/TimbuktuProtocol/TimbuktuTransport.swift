@@ -133,6 +133,19 @@ internal enum TimbuktuATP {
 
 // MARK: - AppleTalk Transport Provider (ATP + ADSP)
 
+/// Hands out ATP transaction IDs, which go up by one from a random start and are never 0.
+private final class TimbuktuTransactionIDs: Sendable {
+    private let upcoming = Locked(UInt16.random(in: 1...UInt16.max))
+
+    func next() -> UInt16 {
+        upcoming.withLock { upcoming in
+            let id = upcoming
+            upcoming = id == UInt16.max ? 1 : id + 1
+            return id
+        }
+    }
+}
+
 /// Native AppleTalk transport provider for Timbuktu Pro using:
 /// - **ATP** (DDP type `3`) on the host's NBP-advertised `"Timbuktu Host"` socket for
 ///   `0x0023` / `0x0020` Info Query and Session Setup transactions.
@@ -140,11 +153,10 @@ internal enum TimbuktuATP {
 ///   `0x0023 / 0x07` (or `0x0020 / 0x00`) for raw unframed service streams.
 ///
 /// WASI-compatible: relies solely on `AppleTalkCore` (`AppleTalkNode` / `ADSPConnection`).
-public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider, @unchecked Sendable {
+public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider, Sendable {
     private let node: AppleTalkNode
     private let hostAddress: AppleTalkAddress
-    private let tidLock = PlatformLock()
-    private var nextTID: UInt16 = UInt16.random(in: 1...UInt16.max)
+    private let transactionIDs = TimbuktuTransactionIDs()
 
     public var endpointDescription: String {
         "\(hostAddress.network).\(hostAddress.node).\(hostAddress.socket)"
@@ -156,21 +168,13 @@ public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider
         self.hostAddress = hostAddress
     }
 
-    private func allocateTID() -> UInt16 {
-        tidLock.withLock {
-            let current = nextTID
-            nextTID = (current == UInt16.max) ? 1 : current &+ 1
-            return current
-        }
-    }
-
     public func sendTransaction(_ payload: Data, timeout: Duration) async throws -> Data {
         guard payload.count <= TimbuktuConstants.maxTransactionPayload else {
             throw TimbuktuError.malformedPacket("ATP transaction payload \(payload.count) B exceeds 508 B limit")
         }
         let socket = try await node.openSocket()
         return try await withCleanup({ await socket.close() }) {
-            let tid = allocateTID()
+            let tid = transactionIDs.next()
             return try await TimbuktuATP.transaction(
                 payload, transactionID: tid, over: socket, to: hostAddress, from: socket.number, timeout: timeout
             )
@@ -209,12 +213,11 @@ public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider
 ///
 /// Used when a full ``AppleTalkNode`` is not available (e.g., LToUDP multicast, TashTalk
 /// serial, AURP exterior router tunnel, or sandboxed XPC helper).
-public final class TimbuktuAppleTalkIOTransportProvider: TimbuktuTransportProvider, @unchecked Sendable {
+public final class TimbuktuAppleTalkIOTransportProvider: TimbuktuTransportProvider, Sendable {
     private let io: any AppleTalkDatagramIO
     private let localSocket: UInt8
     private let hostAddress: AppleTalkAddress
-    private let tidLock = PlatformLock()
-    private var nextTID: UInt16 = UInt16.random(in: 1...UInt16.max)
+    private let transactionIDs = TimbuktuTransactionIDs()
 
     public var endpointDescription: String {
         "\(hostAddress.network).\(hostAddress.node).\(hostAddress.socket)"
@@ -230,19 +233,11 @@ public final class TimbuktuAppleTalkIOTransportProvider: TimbuktuTransportProvid
         self.hostAddress = hostAddress
     }
 
-    private func allocateTID() -> UInt16 {
-        tidLock.withLock {
-            let current = nextTID
-            nextTID = (current == UInt16.max) ? 1 : current &+ 1
-            return current
-        }
-    }
-
     public func sendTransaction(_ payload: Data, timeout: Duration) async throws -> Data {
         guard payload.count <= TimbuktuConstants.maxTransactionPayload else {
             throw TimbuktuError.malformedPacket("ATP transaction payload \(payload.count) B exceeds 508 B limit")
         }
-        let tid = allocateTID()
+        let tid = transactionIDs.next()
         return try await TimbuktuATP.transaction(
             payload, transactionID: tid, over: io, to: hostAddress, from: localSocket, timeout: timeout
         )
@@ -284,7 +279,7 @@ public final class TimbuktuAppleTalkIOTransportProvider: TimbuktuTransportProvid
 ///
 /// Verified in `AppleTalk_Transport_DropIn.pef`: Timbuktu Pro uses ADSP purely as a raw byte
 /// stream with `eom = false` and never uses ADSP out-of-band attention messages.
-public final class TimbuktuADSPStream: TimbuktuStreamTransport, @unchecked Sendable {
+public final class TimbuktuADSPStream: TimbuktuStreamTransport, Sendable {
     private let connection: ADSPConnection
     private let maxChunkSize = 4096
 
@@ -326,15 +321,27 @@ public final class TimbuktuADSPStream: TimbuktuStreamTransport, @unchecked Senda
 ///
 /// Waiters are keyed by `UUID` and support cooperative task cancellation via
 /// `withTaskCancellationHandler` so timing out a `pop()` inside a task group never hangs.
-private final class NIOInboundQueue: @unchecked Sendable {
-    private let lock = PlatformLock()
-    private var buffer: [Data] = []
-    private var waiters: [(id: UUID, cont: CheckedContinuation<Data?, any Error>)] = []
-    private var cancelledIDs: Set<UUID> = []
-    private var finished = false
-    private var terminalError: (any Error)?
-    private var bufferedBytes = 0
-    private var resumeReading: (@Sendable () -> Void)?
+private final class NIOInboundQueue: Sendable {
+    private struct State {
+        var buffer: [Data] = []
+        var waiters: [(id: UUID, cont: CheckedContinuation<Data?, any Error>)] = []
+        var cancelledIDs: Set<UUID> = []
+        var finished = false
+        var terminalError: (any Error)?
+        var bufferedBytes = 0
+        var resumeReading: (@Sendable () -> Void)?
+
+        /// Takes the first chunk. Run the returned closure after the lock is released.
+        mutating func takeFirst() -> (Data, (@Sendable () -> Void)?) {
+            let chunk = buffer.removeFirst()
+            bufferedBytes -= chunk.count
+            guard bufferedBytes < NIOInboundQueue.highWaterMark / 2, let resume = resumeReading else { return (chunk, nil) }
+            resumeReading = nil
+            return (chunk, resume)
+        }
+    }
+
+    private let state = Locked(State())
 
     /// Unread bytes above which a TCP channel stops reading until the caller has caught up.
     static let highWaterMark = 4 * 1024 * 1024
@@ -342,43 +349,34 @@ private final class NIOInboundQueue: @unchecked Sendable {
     /// Asks for `resume` once when the caller has read what is buffered.
     /// Returns `false`, without keeping it, when less than ``highWaterMark`` is buffered.
     func pauseIfFull(resume: @escaping @Sendable () -> Void) -> Bool {
-        lock.withLock {
-            guard bufferedBytes >= Self.highWaterMark else { return false }
-            resumeReading = resume
+        state.withLock { state in
+            guard state.bufferedBytes >= Self.highWaterMark else { return false }
+            state.resumeReading = resume
             return true
         }
     }
 
-    /// Takes the first chunk. Call with the lock held; run the returned closure without it.
-    private func takeFirst() -> (Data, (@Sendable () -> Void)?) {
-        let chunk = buffer.removeFirst()
-        bufferedBytes -= chunk.count
-        guard bufferedBytes < Self.highWaterMark / 2, let resume = resumeReading else { return (chunk, nil) }
-        resumeReading = nil
-        return (chunk, resume)
-    }
-
     func push(_ element: Data) {
-        let waiter: CheckedContinuation<Data?, any Error>? = lock.withLock {
-            guard !finished else { return nil }
-            if !waiters.isEmpty {
-                return waiters.removeFirst().cont
+        let waiter: CheckedContinuation<Data?, any Error>? = state.withLock { state in
+            guard !state.finished else { return nil }
+            if !state.waiters.isEmpty {
+                return state.waiters.removeFirst().cont
             }
-            buffer.append(element)
-            bufferedBytes += element.count
+            state.buffer.append(element)
+            state.bufferedBytes += element.count
             return nil
         }
         waiter?.resume(returning: element)
     }
 
     func finish(error: (any Error)? = nil) {
-        let pending: [CheckedContinuation<Data?, any Error>] = lock.withLock {
-            guard !finished else { return [] }
-            finished = true
-            terminalError = error
-            let w = waiters.map(\.cont)
-            waiters.removeAll()
-            cancelledIDs.removeAll()
+        let pending: [CheckedContinuation<Data?, any Error>] = state.withLock { state in
+            guard !state.finished else { return [] }
+            state.finished = true
+            state.terminalError = error
+            let w = state.waiters.map(\.cont)
+            state.waiters.removeAll()
+            state.cancelledIDs.removeAll()
             return w
         }
         for waiter in pending {
@@ -391,13 +389,13 @@ private final class NIOInboundQueue: @unchecked Sendable {
     }
 
     private func cancelWaiter(id: UUID) {
-        let cont: CheckedContinuation<Data?, any Error>? = lock.withLock {
-            if let idx = waiters.firstIndex(where: { $0.id == id }) {
-                return waiters.remove(at: idx).cont
+        let cont: CheckedContinuation<Data?, any Error>? = state.withLock { state in
+            if let idx = state.waiters.firstIndex(where: { $0.id == id }) {
+                return state.waiters.remove(at: idx).cont
             }
             // Cancellation arrived before the waiter registered; remember it so
             // registration fails immediately instead of parking indefinitely.
-            cancelledIDs.insert(id)
+            state.cancelledIDs.insert(id)
             return nil
         }
         cont?.resume(throwing: CancellationError())
@@ -410,13 +408,13 @@ private final class NIOInboundQueue: @unchecked Sendable {
             case error(any Error)
             case wait
         }
-        let immediate: Immediate = lock.withLock {
-            if !buffer.isEmpty {
-                let (chunk, resume) = takeFirst()
+        let immediate: Immediate = state.withLock { state in
+            if !state.buffer.isEmpty {
+                let (chunk, resume) = state.takeFirst()
                 return .value(chunk, resume)
             }
-            if finished {
-                if let err = terminalError { return .error(err) }
+            if state.finished {
+                if let err = state.terminalError { return .error(err) }
                 return .eof
             }
             return .wait
@@ -433,19 +431,19 @@ private final class NIOInboundQueue: @unchecked Sendable {
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { cont in
                     enum PostAction { case resume(Data?, (@Sendable () -> Void)?), fail(any Error), none }
-                    let action: PostAction = lock.withLock {
-                        if cancelledIDs.remove(waiterID) != nil {
+                    let action: PostAction = state.withLock { state in
+                        if state.cancelledIDs.remove(waiterID) != nil {
                             return .fail(CancellationError())
                         }
-                        if !buffer.isEmpty {
-                            let (chunk, resume) = takeFirst()
+                        if !state.buffer.isEmpty {
+                            let (chunk, resume) = state.takeFirst()
                             return .resume(chunk, resume)
                         }
-                        if finished {
-                            if let err = terminalError { return .fail(err) }
+                        if state.finished {
+                            if let err = state.terminalError { return .fail(err) }
                             return .resume(nil, nil)
                         }
-                        waiters.append((id: waiterID, cont: cont))
+                        state.waiters.append((id: waiterID, cont: cont))
                         return .none
                     }
                     switch action {
@@ -465,7 +463,7 @@ private final class NIOInboundQueue: @unchecked Sendable {
 
 /// SwiftNIO UDP channel handler collecting raw datagram payloads for Timbuktu UDP 407/1419,
 /// filtering to `expectedRemote` so stray or spoofed packets on the ephemeral port are ignored.
-private final class TimbuktuUDPHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class TimbuktuUDPHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     private let queue: NIOInboundQueue
     private let expectedRemote: SocketAddress
@@ -494,7 +492,7 @@ private final class TimbuktuUDPHandler: ChannelInboundHandler, @unchecked Sendab
 }
 
 /// SwiftNIO TCP channel handler collecting raw stream bytes for Timbuktu TCP service sessions.
-private final class TimbuktuTCPHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class TimbuktuTCPHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
     private let queue: NIOInboundQueue
 
@@ -530,7 +528,7 @@ private final class TimbuktuTCPHandler: ChannelInboundHandler, @unchecked Sendab
 /// - Streams over TCP to the dynamic port returned by `0x0023 / 0x07` (or `0x0020 / 0x00`).
 ///
 /// Uses zero blocking POSIX I/O on Swift's cooperative pool.
-public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @unchecked Sendable {
+public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, Sendable {
     public let host: String
     public let udpPort: UInt16
 
@@ -579,15 +577,11 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
         // Guard teardown with a one-shot lock so `channel.close()` and `group.shutdownGracefully()`
         // execute strictly once. Calling `channel.close().get()` a second time after `group` has
         // already shut down schedules on a dead NIO EventLoop and hangs indefinitely.
-        final class TeardownState: @unchecked Sendable {
-            let lock = PlatformLock()
-            var cleanedUp = false
-        }
-        let teardownState = TeardownState()
+        let isCleanedUp = Locked(false)
         let cleanup: @Sendable () async -> Void = {
-            let shouldClean = teardownState.lock.withLock { () -> Bool in
-                guard !teardownState.cleanedUp else { return false }
-                teardownState.cleanedUp = true
+            let shouldClean = isCleanedUp.withLock { isCleanedUp in
+                guard !isCleanedUp else { return false }
+                isCleanedUp = true
                 return true
             }
             guard shouldClean else { return }
@@ -676,14 +670,13 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
 }
 
 /// Raw unframed SwiftNIO TCP byte stream for Timbuktu Pro over IP.
-private final class TimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Sendable {
+private final class TimbuktuTCPStream: TimbuktuStreamTransport, Sendable {
     private let group: MultiThreadedEventLoopGroup
     private let channel: any Channel
     private let queue: NIOInboundQueue
-    private let closeLock = PlatformLock()
-    private var closed = false
-    private var leftover = Data()
-    private let leftoverLock = PlatformLock()
+    private let isClosed = Locked(false)
+    /// Received bytes that the last caller had no room for.
+    private let leftover = Locked(Data())
 
     init(group: MultiThreadedEventLoopGroup, channel: any Channel, queue: NIOInboundQueue) {
         self.group = group
@@ -699,7 +692,7 @@ private final class TimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Senda
     }
 
     func receive(maxBytes: Int) async throws -> Data? {
-        let cached: Data? = leftoverLock.withLock {
+        let cached: Data? = leftover.withLock { leftover in
             guard !leftover.isEmpty else { return nil }
             let n = min(maxBytes, leftover.count)
             let chunk = Data(leftover.prefix(n))
@@ -714,16 +707,14 @@ private final class TimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Senda
         }
         let head = Data(incoming.prefix(maxBytes))
         let tail = Data(incoming.dropFirst(maxBytes))
-        leftoverLock.withLock {
-            leftover.append(tail)
-        }
+        leftover.withLock { $0.append(tail) }
         return head
     }
 
     func close() async {
-        let shouldClose = closeLock.withLock { () -> Bool in
-            guard !closed else { return false }
-            closed = true
+        let shouldClose = isClosed.withLock { isClosed in
+            guard !isClosed else { return false }
+            isClosed = true
             return true
         }
         guard shouldClose else { return }
@@ -739,37 +730,40 @@ private final class TimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Senda
 
 /// Bidirectional in-memory byte stream pair for deterministic unit & loopback testing
 /// with zero sockets, zero timers, cooperative task cancellation, and WASI compatibility.
-public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked Sendable {
-    private final class Pipe: @unchecked Sendable {
+public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, Sendable {
+    private final class Pipe: Sendable {
         private struct Waiter {
             let id: UUID
             let maxBytes: Int
             let cont: CheckedContinuation<Data?, any Error>
         }
 
-        private let lock = PlatformLock()
-        private var buffer = Data()
-        private var waiters: [Waiter] = []
-        private var cancelledIDs: Set<UUID> = []
-        private var closed = false
+        private struct State {
+            var buffer = Data()
+            var waiters: [Waiter] = []
+            var cancelledIDs: Set<UUID> = []
+            var closed = false
+        }
+
+        private let state = Locked(State())
 
         func write(_ data: Data) {
             guard !data.isEmpty else { return }
             // Slice chunks for queued waiters atomically under the lock so excess bytes
             // never get re-inserted out of order relative to subsequent writes/reads.
-            let deliveries: [(CheckedContinuation<Data?, any Error>, Data)] = lock.withLock {
-                guard !closed else { return [] }
+            let deliveries: [(CheckedContinuation<Data?, any Error>, Data)] = state.withLock { state in
+                guard !state.closed else { return [] }
                 var out: [(CheckedContinuation<Data?, any Error>, Data)] = []
                 var offset = data.startIndex
-                while offset < data.endIndex && !waiters.isEmpty {
-                    let w = waiters.removeFirst()
+                while offset < data.endIndex && !state.waiters.isEmpty {
+                    let w = state.waiters.removeFirst()
                     let count = min(max(1, w.maxBytes), data.endIndex - offset)
                     let slice = Data(data[offset..<(offset + count)])
                     offset += count
                     out.append((w.cont, slice))
                 }
                 if offset < data.endIndex {
-                    buffer.append(contentsOf: data[offset..<data.endIndex])
+                    state.buffer.append(contentsOf: data[offset..<data.endIndex])
                 }
                 return out
             }
@@ -779,13 +773,13 @@ public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked S
         }
 
         private func cancelWaiter(id: UUID) {
-            let cont: CheckedContinuation<Data?, any Error>? = lock.withLock {
-                if let idx = waiters.firstIndex(where: { $0.id == id }) {
-                    return waiters.remove(at: idx).cont
+            let cont: CheckedContinuation<Data?, any Error>? = state.withLock { state in
+                if let idx = state.waiters.firstIndex(where: { $0.id == id }) {
+                    return state.waiters.remove(at: idx).cont
                 }
                 // Cancellation arrived before the waiter registered; mark it so
                 // registration resumes immediately instead of deadlocking.
-                cancelledIDs.insert(id)
+                state.cancelledIDs.insert(id)
                 return nil
             }
             cont?.resume(throwing: CancellationError())
@@ -793,14 +787,14 @@ public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked S
 
         func read(maxBytes: Int) async throws -> Data? {
             let limit = max(1, maxBytes)
-            let immediate: Data?? = lock.withLock {
-                if !buffer.isEmpty {
-                    let n = min(limit, buffer.count)
-                    let chunk = Data(buffer.prefix(n))
-                    buffer.discardFirst(n)
+            let immediate: Data?? = state.withLock { state in
+                if !state.buffer.isEmpty {
+                    let n = min(limit, state.buffer.count)
+                    let chunk = Data(state.buffer.prefix(n))
+                    state.buffer.discardFirst(n)
                     return .some(chunk)
                 }
-                if closed {
+                if state.closed {
                     return .some(nil)
                 }
                 return nil
@@ -811,20 +805,20 @@ public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked S
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, any Error>) in
                     enum Action { case value(Data?), cancelled, park }
-                    let action: Action = lock.withLock {
-                        if cancelledIDs.remove(waiterID) != nil {
+                    let action: Action = state.withLock { state in
+                        if state.cancelledIDs.remove(waiterID) != nil {
                             return .cancelled
                         }
-                        if !buffer.isEmpty {
-                            let n = min(limit, buffer.count)
-                            let chunk = Data(buffer.prefix(n))
-                            buffer.discardFirst(n)
+                        if !state.buffer.isEmpty {
+                            let n = min(limit, state.buffer.count)
+                            let chunk = Data(state.buffer.prefix(n))
+                            state.buffer.discardFirst(n)
                             return .value(chunk)
                         }
-                        if closed {
+                        if state.closed {
                             return .value(nil)
                         }
-                        waiters.append(Waiter(id: waiterID, maxBytes: limit, cont: cont))
+                        state.waiters.append(Waiter(id: waiterID, maxBytes: limit, cont: cont))
                         return .park
                     }
                     switch action {
@@ -839,12 +833,12 @@ public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked S
         }
 
         func close() {
-            let pending: [CheckedContinuation<Data?, any Error>] = lock.withLock {
-                guard !closed else { return [] }
-                closed = true
-                let w = waiters.map(\.cont)
-                waiters.removeAll()
-                cancelledIDs.removeAll()
+            let pending: [CheckedContinuation<Data?, any Error>] = state.withLock { state in
+                guard !state.closed else { return [] }
+                state.closed = true
+                let w = state.waiters.map(\.cont)
+                state.waiters.removeAll()
+                state.cancelledIDs.removeAll()
                 return w
             }
             for w in pending { w.resume(returning: nil) }

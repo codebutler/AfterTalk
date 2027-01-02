@@ -56,7 +56,7 @@ struct DirectHolding: Equatable, Sendable {
 
 /// The addresses held for Macs, and the other computers of the local network. Behind a lock, because name
 /// lookups have to be answered at once.
-final class DirectAddressTable: @unchecked Sendable {
+final class DirectAddressTable: Sendable {
     private struct Neighbor {
         var hardwareAddress: [UInt8]
         var seenAt: ContinuousClock.Instant
@@ -73,23 +73,20 @@ final class DirectAddressTable: @unchecked Sendable {
     private static let lifetime: Duration = .seconds(300)
     private static let maxNeighbors = 1024
 
-    private let lock = PlatformLock()
-    private var state = State()
-
-    private func withState<T>(_ body: (inout State) -> T) -> T { lock.withLock { body(&state) } }
+    private let state = Locked(State())
 
     // MARK: Held addresses
 
-    var holdings: [DirectHolding] { withState { Array($0.holdings.values) } }
+    var holdings: [DirectHolding] { state.withLock { Array($0.holdings.values) } }
 
-    func holding(of address: IPv4Address) -> DirectHolding? { withState { $0.holdings[address] } }
+    func holding(of address: IPv4Address) -> DirectHolding? { state.withLock { $0.holdings[address] } }
 
     func address(of client: DirectClient) -> IPv4Address? {
-        withState { $0.holdings.values.first { $0.client == client }?.address }
+        state.withLock { $0.holdings.values.first { $0.client == client }?.address }
     }
 
     func hold(_ holding: DirectHolding) {
-        withState {
+        state.withLock {
             $0.holdings[holding.address] = holding
             $0.neighbors[holding.address] = nil
         }
@@ -98,7 +95,7 @@ final class DirectAddressTable: @unchecked Sendable {
     /// Changes a holding that is still there. Returns whether it is.
     @discardableResult
     func update(_ address: IPv4Address, _ change: (inout DirectHolding) -> Void) -> Bool {
-        withState {
+        state.withLock {
             guard var holding = $0.holdings[address] else { return false }
             change(&holding)
             $0.holdings[address] = holding
@@ -107,13 +104,13 @@ final class DirectAddressTable: @unchecked Sendable {
     }
 
     @discardableResult
-    func drop(_ address: IPv4Address) -> DirectHolding? { withState { $0.holdings.removeValue(forKey: address) } }
+    func drop(_ address: IPv4Address) -> DirectHolding? { state.withLock { $0.holdings.removeValue(forKey: address) } }
 
     func drop(uplink: Int) {
-        withState { state in state.holdings = state.holdings.filter { $0.value.client.uplink != uplink } }
+        state.withLock { state in state.holdings = state.holdings.filter { $0.value.client.uplink != uplink } }
     }
 
-    func clear() { withState { $0 = State() } }
+    func clear() { state.withLock { $0 = State() } }
 
     // MARK: Other computers (RFC 826)
 
@@ -121,7 +118,7 @@ final class DirectAddressTable: @unchecked Sendable {
     func neighbor(
         _ address: IPv4Address, now: ContinuousClock.Instant = .now
     ) -> (hardwareAddress: [UInt8], isFresh: Bool)? {
-        withState {
+        state.withLock {
             guard let known = $0.neighbors[address], now - known.seenAt < Self.lifetime else { return nil }
             return (known.hardwareAddress, now - known.seenAt < Self.freshness)
         }
@@ -132,7 +129,7 @@ final class DirectAddressTable: @unchecked Sendable {
     func learn(
         _ address: IPv4Address, at hardwareAddress: [UInt8], addsNew: Bool, now: ContinuousClock.Instant = .now
     ) {
-        withState {
+        state.withLock {
             guard $0.holdings[address] == nil, addsNew || $0.neighbors[address] != nil else { return }
             if $0.neighbors[address] == nil, $0.neighbors.count >= Self.maxNeighbors,
                let oldest = $0.neighbors.min(by: { $0.value.seenAt < $1.value.seenAt })?.key {

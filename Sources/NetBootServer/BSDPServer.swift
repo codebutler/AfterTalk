@@ -190,7 +190,7 @@ public struct BSDPServerSnapshot: Sendable, Equatable {
 
 // MARK: - NIO Datagram Handler
 
-private final class BSDPDatagramHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class BSDPDatagramHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     typealias OutboundOut = AddressedEnvelope<ByteBuffer>
 

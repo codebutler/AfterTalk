@@ -1001,43 +1001,47 @@ private enum EPPCQueuePopResult {
 /// ``EPPCResponder``) sends `'LRSP'`, `'SREJ'`, or `'UREJ'` and immediately closes the
 /// TCP connection (`nlib -20987` `FUN_10008200`), `channelInactive` can never overtake
 /// `channelRead` and drop buffered reply bytes.
-internal final class EPPCInboundQueue: @unchecked Sendable {
-    private let lock = NSLock()
-    private var chunks: [Data] = []
-    /// Total bytes held in `chunks`, bounded by ``PPCConstants/maxInboundMessageBytes``.
-    private var bufferedBytes = 0
-    private var isFinished = false
-    private var terminalError: (any Error)?
-    private var waiter: (id: UInt64, continuation: CheckedContinuation<Data?, any Error>)?
-    private var nextWaiterID: UInt64 = 0
-    private var cancelledWaiterID: UInt64?
+internal final class EPPCInboundQueue: Sendable {
+    private struct State {
+        var chunks: [Data] = []
+        /// Total bytes held in `chunks`, bounded by ``PPCConstants/maxInboundMessageBytes``.
+        var bufferedBytes = 0
+        var isFinished = false
+        var terminalError: (any Error)?
+        var waiter: (id: UInt64, continuation: CheckedContinuation<Data?, any Error>)?
+        var nextWaiterID: UInt64 = 0
+        var cancelledWaiterID: UInt64?
 
-    private func withLock<T>(_ body: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body()
+        /// Removes and returns the oldest chunk. There must be one.
+        mutating func popFirstChunk() -> Data {
+            let chunk = chunks.removeFirst()
+            bufferedBytes -= chunk.count
+            return chunk
+        }
     }
+
+    private let state = Locked(State())
 
     /// Enqueue inbound TCP bytes synchronously in exact NIO `channelRead` order.
     ///
     /// A peer that sends faster than the client reads cannot grow the queue without limit: past
     /// ``PPCConstants/maxInboundMessageBytes`` the queue fails with ``PPCError/protocolError(_:)``.
     func push(_ data: Data) {
-        let pending: CheckedContinuation<Data?, any Error>? = withLock {
-            guard !isFinished else { return nil }
-            if let existing = waiter {
-                waiter = nil
+        let pending: CheckedContinuation<Data?, any Error>? = state.withLock { state in
+            guard !state.isFinished else { return nil }
+            if let existing = state.waiter {
+                state.waiter = nil
                 return existing.continuation
             }
-            guard bufferedBytes + data.count <= PPCConstants.maxInboundMessageBytes else {
-                isFinished = true
-                terminalError = PPCError.protocolError(
+            guard state.bufferedBytes + data.count <= PPCConstants.maxInboundMessageBytes else {
+                state.isFinished = true
+                state.terminalError = PPCError.protocolError(
                     "EPPC inbound buffer exceeds \(PPCConstants.maxInboundMessageBytes) bytes"
                 )
                 return nil
             }
-            chunks.append(data)
-            bufferedBytes += data.count
+            state.chunks.append(data)
+            state.bufferedBytes += data.count
             return nil
         }
         pending?.resume(returning: data)
@@ -1047,12 +1051,12 @@ internal final class EPPCInboundQueue: @unchecked Sendable {
     /// order. Any chunks already enqueued before `finish` remain buffered and are drained by
     /// ``next()`` before EOF is reported.
     func finish(throwing error: (any Error)? = nil) {
-        let pending: CheckedContinuation<Data?, any Error>? = withLock {
-            guard !isFinished else { return nil }
-            isFinished = true
-            terminalError = error
-            guard let existing = waiter else { return nil }
-            waiter = nil
+        let pending: CheckedContinuation<Data?, any Error>? = state.withLock { state in
+            guard !state.isFinished else { return nil }
+            state.isFinished = true
+            state.terminalError = error
+            guard let existing = state.waiter else { return nil }
+            state.waiter = nil
             return existing.continuation
         }
         guard let pending else { return }
@@ -1063,28 +1067,21 @@ internal final class EPPCInboundQueue: @unchecked Sendable {
         }
     }
 
-    /// Removes and returns the oldest chunk. Call only while holding `lock` and when non-empty.
-    private func popFirstChunkLocked() -> Data {
-        let chunk = chunks.removeFirst()
-        bufferedBytes -= chunk.count
-        return chunk
-    }
-
     /// Pop the next inbound chunk in FIFO order, returning `nil` only after all queued bytes
     /// have been consumed and the channel has closed cleanly.
     func next() async throws -> Data? {
-        let fast: EPPCQueuePopResult = withLock {
-            if !chunks.isEmpty {
-                return .chunk(popFirstChunkLocked())
+        let fast: EPPCQueuePopResult = state.withLock { state in
+            if !state.chunks.isEmpty {
+                return .chunk(state.popFirstChunk())
             }
-            if isFinished {
-                return .finished(terminalError)
+            if state.isFinished {
+                return .finished(state.terminalError)
             }
             if Task.isCancelled {
                 return .cancelled
             }
-            nextWaiterID &+= 1
-            return .parked(nextWaiterID)
+            state.nextWaiterID &+= 1
+            return .parked(state.nextWaiterID)
         }
         let waiterID: UInt64
         switch fast {
@@ -1101,18 +1098,18 @@ internal final class EPPCInboundQueue: @unchecked Sendable {
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, any Error>) in
-                let outcome: EPPCQueuePopResult = withLock {
-                    if !chunks.isEmpty {
-                        return .chunk(popFirstChunkLocked())
+                let outcome: EPPCQueuePopResult = state.withLock { state in
+                    if !state.chunks.isEmpty {
+                        return .chunk(state.popFirstChunk())
                     }
-                    if isFinished {
-                        return .finished(terminalError)
+                    if state.isFinished {
+                        return .finished(state.terminalError)
                     }
-                    if cancelledWaiterID == waiterID || Task.isCancelled {
-                        cancelledWaiterID = nil
+                    if state.cancelledWaiterID == waiterID || Task.isCancelled {
+                        state.cancelledWaiterID = nil
                         return .cancelled
                     }
-                    waiter = (id: waiterID, continuation: cont)
+                    state.waiter = (id: waiterID, continuation: cont)
                     return .parked(waiterID)
                 }
                 switch outcome {
@@ -1131,12 +1128,12 @@ internal final class EPPCInboundQueue: @unchecked Sendable {
                 }
             }
         } onCancel: {
-            let pending: CheckedContinuation<Data?, any Error>? = withLock {
-                if let existing = waiter, existing.id == waiterID {
-                    waiter = nil
+            let pending: CheckedContinuation<Data?, any Error>? = state.withLock { state in
+                if let existing = state.waiter, existing.id == waiterID {
+                    state.waiter = nil
                     return existing.continuation
                 }
-                cancelledWaiterID = waiterID
+                state.cancelledWaiterID = waiterID
                 return nil
             }
             pending?.resume(throwing: CancellationError())
@@ -1146,7 +1143,7 @@ internal final class EPPCInboundQueue: @unchecked Sendable {
 
 /// Simple NIO channel handler forwarding inbound bytes synchronously into an ``EPPCInboundQueue``
 /// so `channelRead`, `channelInactive`, and `errorCaught` preserve exact EventLoop FIFO ordering.
-internal final class EPPCByteCollectorHandler: ChannelInboundHandler, @unchecked Sendable {
+internal final class EPPCByteCollectorHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
 
     private let queue: EPPCInboundQueue
@@ -1175,11 +1172,10 @@ internal final class EPPCByteCollectorHandler: ChannelInboundHandler, @unchecked
 
 /// SwiftNIO-backed ``EPPCByteStream`` connecting to a Mac OS 9 `eppc://` host over TCP port 3031
 /// without blocking Swift's cooperative thread pool.
-internal final class NIOEPPCByteStream: EPPCByteStream, @unchecked Sendable {
+internal final class NIOEPPCByteStream: EPPCByteStream, Sendable {
     private let channel: any Channel
     private let inboundQueue: EPPCInboundQueue
-    private let lock = NSLock()
-    private var isClosed = false
+    private let isClosed = Locked(false)
 
     private init(
         channel: any Channel,
@@ -1215,7 +1211,7 @@ internal final class NIOEPPCByteStream: EPPCByteStream, @unchecked Sendable {
     }
 
     func close() async {
-        let shouldClose: Bool = lock.withLock {
+        let shouldClose = isClosed.withLock { isClosed in
             guard !isClosed else { return false }
             isClosed = true
             return true

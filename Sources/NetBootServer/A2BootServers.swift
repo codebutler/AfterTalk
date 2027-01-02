@@ -12,30 +12,33 @@ import Utilities
 /// 2nd Ed.*, Ch. 7 p. 7-17), so it finds the server of its own network.
 public final class A2BootServers: Sendable {
     /// What the servers of networks that are gone have done.
-    private final class Past: @unchecked Sendable {
-        private let lock = PlatformLock()
-        private var servers: UInt64 = 0
-        private var blocksServed: UInt64 = 0
-        private var bytesServed: UInt64 = 0
-        private var completedBoots: UInt64 = 0
-        private var invalidRequests: UInt64 = 0
-        private var recentActivity: [A2BootActivityRecord] = []
+    private final class Past: Sendable {
+        private struct State {
+            var servers: UInt64 = 0
+            var blocksServed: UInt64 = 0
+            var bytesServed: UInt64 = 0
+            var completedBoots: UInt64 = 0
+            var invalidRequests: UInt64 = 0
+            var recentActivity: [A2BootActivityRecord] = []
+        }
+
+        private let state = Locked(State())
 
         /// Room for the records of one more server.
         func nextActivityIDs() -> UInt64 {
-            lock.withLock {
-                servers += 1
-                return servers << 32
+            state.withLock { state in
+                state.servers += 1
+                return state.servers << 32
             }
         }
 
         func add(_ last: A2BootServerSnapshot) {
-            lock.withLock {
-                blocksServed &+= last.blocksServed
-                bytesServed &+= last.bytesServed
-                completedBoots &+= last.completedBoots
-                invalidRequests &+= last.invalidRequests
-                recentActivity = Self.newest(recentActivity + last.recentActivity)
+            state.withLock { state in
+                state.blocksServed &+= last.blocksServed
+                state.bytesServed &+= last.bytesServed
+                state.completedBoots &+= last.completedBoots
+                state.invalidRequests &+= last.invalidRequests
+                state.recentActivity = Self.newest(state.recentActivity + last.recentActivity)
             }
         }
 
@@ -43,7 +46,7 @@ public final class A2BootServers: Sendable {
             with now: [A2BootServerSnapshot], networks: [AppleTalkServedNetwork], store: A2BootBlockStore,
             configuration: A2BootConfiguration, afpRunning: Bool, afpConnectedClients: Int
         ) -> A2BootServerSnapshot {
-            lock.withLock {
+            state.withLock { state in
                 A2BootServerSnapshot(
                     isRunning: !now.isEmpty,
                     serverName: configuration.serverName,
@@ -51,13 +54,13 @@ public final class A2BootServers: Sendable {
                     networks: networks,
                     registeredNBPTypes: store.registeredNBPTypes,
                     bootFiles: store.metadata,
-                    blocksServed: now.reduce(blocksServed) { $0 &+ $1.blocksServed },
-                    bytesServed: now.reduce(bytesServed) { $0 &+ $1.bytesServed },
-                    completedBoots: now.reduce(completedBoots) { $0 &+ $1.completedBoots },
-                    invalidRequests: now.reduce(invalidRequests) { $0 &+ $1.invalidRequests },
+                    blocksServed: now.reduce(state.blocksServed) { $0 &+ $1.blocksServed },
+                    bytesServed: now.reduce(state.bytesServed) { $0 &+ $1.bytesServed },
+                    completedBoots: now.reduce(state.completedBoots) { $0 &+ $1.completedBoots },
+                    invalidRequests: now.reduce(state.invalidRequests) { $0 &+ $1.invalidRequests },
                     afpRunning: afpRunning,
                     afpConnectedClients: afpConnectedClients,
-                    recentActivity: Self.newest(recentActivity + now.flatMap(\.recentActivity))
+                    recentActivity: Self.newest(state.recentActivity + now.flatMap(\.recentActivity))
                 )
             }
         }
@@ -68,15 +71,14 @@ public final class A2BootServers: Sendable {
     }
 
     /// The boot files that every server answers with.
-    private final class Files: @unchecked Sendable {
-        private let lock = PlatformLock()
-        private var stored: A2BootBlockStore
+    private final class Files: Sendable {
+        private let stored: Locked<A2BootBlockStore>
 
-        init(_ store: A2BootBlockStore) { stored = store }
+        init(_ store: A2BootBlockStore) { stored = Locked(store) }
 
         var store: A2BootBlockStore {
-            get { lock.withLock { stored } }
-            set { lock.withLock { stored = newValue } }
+            get { stored.withLock { $0 } }
+            set { stored.withLock { $0 = newValue } }
         }
     }
 

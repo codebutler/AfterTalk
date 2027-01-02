@@ -638,12 +638,15 @@ public struct RetroProxyLogEntry: Identifiable, Sendable, Equatable {
 ///
 /// Oldest entries are evicted FIFO once `capacity` is reached so long-running daemon
 /// sessions consume strictly bounded memory.
-public final class RetroProxyLogBuffer: @unchecked Sendable {
-    private let lock = NSLock()
+public final class RetroProxyLogBuffer: Sendable {
+    private struct State {
+        var entries: [RetroProxyLogEntry] = []
+        var nextID: UInt64 = 1
+    }
+
+    private let state = Locked(State())
     private let capacity: Int
-    private var entries: [RetroProxyLogEntry] = []
-    private var nextID: UInt64 = 1
-    private var onEntry: (@Sendable (RetroProxyLogEntry) -> Void)?
+    private let onEntry: (@Sendable (RetroProxyLogEntry) -> Void)?
 
     /// Initializes a ring buffer retaining at most `capacity` entries (clamped to `>= 1`).
     ///
@@ -667,45 +670,41 @@ public final class RetroProxyLogBuffer: @unchecked Sendable {
         isError: Bool = false,
         timestamp: Date = Date()
     ) -> RetroProxyLogEntry {
-        lock.lock()
-        let entry = RetroProxyLogEntry(
-            id: nextID,
-            timestamp: timestamp,
-            kind: kind,
-            clientAddress: clientAddress,
-            // The client chooses the address in it, and the web server the status. A terminal would obey their control
-            // characters.
-            summary: summary.sanitizedForDisplay(),
-            status: status.sanitizedForDisplay(),
-            bytesTransferred: bytesTransferred,
-            isError: isError
-        )
-        nextID &+= 1
-        entries.append(entry)
-        // Enforce bounded ring capacity by evicting oldest entries from the front.
-        if entries.count > capacity {
-            entries.removeFirst(entries.count - capacity)
+        let entry = state.withLock { state in
+            let entry = RetroProxyLogEntry(
+                id: state.nextID,
+                timestamp: timestamp,
+                kind: kind,
+                clientAddress: clientAddress,
+                // The client chooses the address in it, and the web server the status. A terminal would obey their control
+                // characters.
+                summary: summary.sanitizedForDisplay(),
+                status: status.sanitizedForDisplay(),
+                bytesTransferred: bytesTransferred,
+                isError: isError
+            )
+            state.nextID &+= 1
+            state.entries.append(entry)
+            // Enforce bounded ring capacity by evicting oldest entries from the front.
+            if state.entries.count > capacity {
+                state.entries.removeFirst(state.entries.count - capacity)
+            }
+            return entry
         }
-        let callback = onEntry
-        lock.unlock()
 
         // Invoke observer outside lock so CLI logging or UI callbacks cannot deadlock.
-        callback?(entry)
+        onEntry?(entry)
         return entry
     }
 
     /// Returns a chronological snapshot (oldest to newest) of currently retained entries.
     public func snapshot() -> [RetroProxyLogEntry] {
-        lock.lock()
-        defer { lock.unlock() }
-        return entries
+        state.withLock { $0.entries }
     }
 
     /// Removes all retained log entries while preserving backing array capacity.
     public func clear() {
-        lock.lock()
-        entries.removeAll(keepingCapacity: true)
-        lock.unlock()
+        state.withLock { $0.entries.removeAll(keepingCapacity: true) }
     }
 }
 

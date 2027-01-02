@@ -58,15 +58,18 @@ public final class MacIPGateways: Sendable {
     }
 
     /// What the gateways of networks that are gone have carried.
-    private final class Past: @unchecked Sendable {
-        private let lock = PlatformLock()
-        private var packets: (rx: UInt64, tx: UInt64) = (0, 0)
-        private var bytes: (rx: UInt64, tx: UInt64) = (0, 0)
+    private final class Past: Sendable {
+        private struct State {
+            var packets: (rx: UInt64, tx: UInt64) = (0, 0)
+            var bytes: (rx: UInt64, tx: UInt64) = (0, 0)
+        }
+
+        private let state = Locked(State())
 
         func add(_ last: MacIPGatewaySnapshot) {
-            lock.withLock {
-                packets = (packets.rx &+ last.totalPacketsRx, packets.tx &+ last.totalPacketsTx)
-                bytes = (bytes.rx &+ last.totalBytesRx, bytes.tx &+ last.totalBytesTx)
+            state.withLock { state in
+                state.packets = (state.packets.rx &+ last.totalPacketsRx, state.packets.tx &+ last.totalPacketsTx)
+                state.bytes = (state.bytes.rx &+ last.totalBytesRx, state.bytes.tx &+ last.totalBytesTx)
             }
         }
 
@@ -74,7 +77,7 @@ public final class MacIPGateways: Sendable {
             with now: [MacIPGatewaySnapshot], networks: [AppleTalkServedNetwork],
             configuration: MacIPGatewayConfiguration, directInterface: String?, problem: String?
         ) -> MacIPGatewaySnapshot {
-            lock.withLock {
+            state.withLock { state in
                 MacIPGatewaySnapshot(
                     isRunning: !now.isEmpty,
                     gatewayName: configuration.gatewayName,
@@ -85,10 +88,10 @@ public final class MacIPGateways: Sendable {
                     leases: now.flatMap(\.leases),
                     activeTCPConnections: now.reduce(0) { $0 + $1.activeTCPConnections },
                     activeUDPFlows: now.reduce(0) { $0 + $1.activeUDPFlows },
-                    totalPacketsRx: now.reduce(packets.rx) { $0 &+ $1.totalPacketsRx },
-                    totalPacketsTx: now.reduce(packets.tx) { $0 &+ $1.totalPacketsTx },
-                    totalBytesRx: now.reduce(bytes.rx) { $0 &+ $1.totalBytesRx },
-                    totalBytesTx: now.reduce(bytes.tx) { $0 &+ $1.totalBytesTx },
+                    totalPacketsRx: now.reduce(state.packets.rx) { $0 &+ $1.totalPacketsRx },
+                    totalPacketsTx: now.reduce(state.packets.tx) { $0 &+ $1.totalPacketsTx },
+                    totalBytesRx: now.reduce(state.bytes.rx) { $0 &+ $1.totalBytesRx },
+                    totalBytesTx: now.reduce(state.bytes.tx) { $0 &+ $1.totalBytesTx },
                     startedAt: now.compactMap(\.startedAt).min(),
                     directInterface: directInterface,
                     problem: problem
@@ -98,16 +101,15 @@ public final class MacIPGateways: Sendable {
     }
 
     /// The configuration with the addresses of the local network that this computer is in now.
-    private final class Current: @unchecked Sendable {
-        private let lock = PlatformLock()
-        private var value: MacIPGatewayConfiguration
+    private final class Current: Sendable {
+        private let value: Locked<MacIPGatewayConfiguration>
 
-        init(_ value: MacIPGatewayConfiguration) { self.value = value }
+        init(_ value: MacIPGatewayConfiguration) { self.value = Locked(value) }
 
-        var configuration: MacIPGatewayConfiguration { lock.withLock { value } }
+        var configuration: MacIPGatewayConfiguration { value.withLock { $0 } }
 
         func move(to host: LANHost) {
-            lock.withLock {
+            value.withLock { value in
                 value.subnet = host.subnet
                 value.gatewayIP = host.address
                 value.poolRange = value.direct?.range ?? host.subnet.defaultDynamicPool

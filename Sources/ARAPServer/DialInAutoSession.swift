@@ -18,7 +18,7 @@ public import Utilities
 /// Replays buffered framing trigger bytes into `incomingBytes()` and forwards all
 /// subsequent chunks from the underlying stream, while writing outbound bytes straight
 /// to the underlying `SerialByteStream`.
-final class ForwardingSerialByteStream: SerialByteStream, @unchecked Sendable {
+final class ForwardingSerialByteStream: SerialByteStream, Sendable {
     let deviceDescription: String
 
     private let underlying: any SerialByteStream

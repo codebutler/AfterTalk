@@ -244,7 +244,7 @@ public actor RetroTLSBridgeServer {
 /// Per-accepted-client SwiftNIO handler dialing the configured upstream TLS server
 /// (either implicitly or via ``UpstreamSTARTTLSHandler``) before replacing itself
 /// with a ``ProxyByteRelayHandler``.
-private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, RemovableChannelHandler, Sendable {
     typealias InboundIn = ByteBuffer
 
     private let rule: TLSBridgeForwardRule
@@ -461,6 +461,8 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
 /// drive ``STARTTLSStateMachine`` (SMTP RFC 3207, IMAP/POP3 RFC 2595) under a strict
 /// handshake deadline, remove itself upon completion, and insert `NIOSSLClientHandler`
 /// at `.first` to initiate TLS 1.2/1.3.
+///
+/// `@unchecked` because SwiftNIO calls it, and it changes its variables, only on the event loop of its channel.
 private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
@@ -589,7 +591,7 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
 
 /// Logs whether the TLS handshake with the server worked. TCP connects before it, so a connection alone does not
 /// show that the server's certificate was accepted.
-private final class TLSHandshakeObserver: ChannelInboundHandler, @unchecked Sendable {
+private final class TLSHandshakeObserver: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
 
     private let tracker: BridgeSessionTracker
@@ -620,14 +622,17 @@ private final class TLSHandshakeObserver: ChannelInboundHandler, @unchecked Send
 
 /// Thread-safe one-shot session accounting helper ensuring each bridged TCP connection
 /// logs exactly one open and one close entry, or one failure, even when both peer channels tear down simultaneously.
-private final class BridgeSessionTracker: @unchecked Sendable {
-    private let lock = NSLock()
+private final class BridgeSessionTracker: Sendable {
+    private struct State {
+        var opened = false
+        var closed = false
+        var bytes: UInt64 = 0
+    }
+
+    private let state = Locked(State())
     private let rule: TLSBridgeForwardRule
     private let clientAddress: String
     private let bridge: RetroTLSBridgeServer
-    private var opened = false
-    private var closed = false
-    private var bytes: UInt64 = 0
 
     init(rule: TLSBridgeForwardRule, clientAddress: String, bridge: RetroTLSBridgeServer) {
         self.rule = rule
@@ -636,10 +641,12 @@ private final class BridgeSessionTracker: @unchecked Sendable {
     }
 
     func markOpened(status: String) {
-        lock.lock()
-        guard !opened && !closed else { lock.unlock(); return }
-        opened = true
-        lock.unlock()
+        let isFirst = state.withLock { state in
+            guard !state.opened && !state.closed else { return false }
+            state.opened = true
+            return true
+        }
+        guard isFirst else { return }
 
         let b = bridge
         Task { await b.sessionOpened() }
@@ -653,9 +660,7 @@ private final class BridgeSessionTracker: @unchecked Sendable {
     }
 
     func addBytes(_ count: UInt64) {
-        lock.lock()
-        bytes &+= count
-        lock.unlock()
+        state.withLock { $0.bytes &+= count }
         let b = bridge
         Task { await b.addTransferredBytes(count) }
     }
@@ -664,10 +669,12 @@ private final class BridgeSessionTracker: @unchecked Sendable {
     ///
     /// - Parameter error: What went wrong, or `nil` if the connection just ended.
     func markFailed(_ error: (any Error)?) {
-        lock.lock()
-        guard !opened && !closed else { lock.unlock(); return }
-        closed = true
-        lock.unlock()
+        let isFirst = state.withLock { state in
+            guard !state.opened && !state.closed else { return false }
+            state.closed = true
+            return true
+        }
+        guard isFirst else { return }
 
         let reason: String
         if let error {
@@ -688,11 +695,12 @@ private final class BridgeSessionTracker: @unchecked Sendable {
     }
 
     func markClosed() {
-        lock.lock()
-        guard opened && !closed else { lock.unlock(); return }
-        closed = true
-        let total = bytes
-        lock.unlock()
+        let total: UInt64? = state.withLock { state in
+            guard state.opened && !state.closed else { return nil }
+            state.closed = true
+            return state.bytes
+        }
+        guard let total else { return }
 
         let b = bridge
         Task { await b.sessionClosed() }

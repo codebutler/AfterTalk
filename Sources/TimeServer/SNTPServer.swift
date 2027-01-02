@@ -156,7 +156,7 @@ public struct SNTPServerSnapshot: Sendable, Equatable {
 
 /// SwiftNIO stateless UDP handler executing the RFC 4330 §6 / RFC 5905 §8 server fast-path
 /// directly on the NIO `EventLoop` to minimize jitter between `T2` (receive) and `T3` (transmit).
-private final class SNTPDatagramHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class SNTPDatagramHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     typealias OutboundOut = AddressedEnvelope<ByteBuffer>
 
@@ -472,25 +472,24 @@ public struct SNTPQueryResult: Sendable, Equatable {
 }
 
 /// Thread-safe one-shot bridge resuming a Swift `CheckedContinuation` from the NIO event loop.
-private final class SNTPClientReplyBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Data, any Error>?
+private final class SNTPClientReplyBox: Sendable {
+    private let continuation: Locked<CheckedContinuation<Data, any Error>?>
 
     init(_ continuation: CheckedContinuation<Data, any Error>) {
-        self.continuation = continuation
+        self.continuation = Locked(continuation)
     }
 
     func finish(with result: Result<Data, any Error>) {
-        lock.lock()
-        let cont = continuation
-        continuation = nil
-        lock.unlock()
-        cont?.resume(with: result)
+        let waiting = continuation.withLock { continuation in
+            defer { continuation = nil }
+            return continuation
+        }
+        waiting?.resume(with: result)
     }
 }
 
 /// NIO inbound handler capturing the first UDP datagram that answers our request for ``SNTPClient``.
-private final class SNTPClientHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class SNTPClientHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     private let box: SNTPClientReplyBox
     private let transmitTimestamp: NTPTimestamp

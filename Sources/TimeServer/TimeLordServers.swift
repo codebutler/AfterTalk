@@ -12,26 +12,29 @@ import Utilities
 /// TimeLord on every network: one ``TimeLordServer`` on each network that `AppleTalkNetworks` finds.
 public final class TimeLordServers: Sendable {
     /// What the servers of networks that are gone have done.
-    private final class Past: @unchecked Sendable {
-        private let lock = PlatformLock()
-        private var servers: UInt64 = 0
-        private var requestsServed: UInt64 = 0
-        private var invalidRequests: UInt64 = 0
-        private var recentSyncs: [TimeLordSyncRecord] = []
+    private final class Past: Sendable {
+        private struct State {
+            var servers: UInt64 = 0
+            var requestsServed: UInt64 = 0
+            var invalidRequests: UInt64 = 0
+            var recentSyncs: [TimeLordSyncRecord] = []
+        }
+
+        private let state = Locked(State())
 
         /// Room for the records of one more server.
         func nextSyncIDs() -> UInt64 {
-            lock.withLock {
-                servers += 1
-                return servers << 32
+            state.withLock { state in
+                state.servers += 1
+                return state.servers << 32
             }
         }
 
         func add(_ last: TimeLordServerSnapshot) {
-            lock.withLock {
-                requestsServed &+= last.requestsServed
-                invalidRequests &+= last.invalidRequests
-                recentSyncs = Self.newest(recentSyncs + last.recentSyncs)
+            state.withLock { state in
+                state.requestsServed &+= last.requestsServed
+                state.invalidRequests &+= last.invalidRequests
+                state.recentSyncs = Self.newest(state.recentSyncs + last.recentSyncs)
             }
         }
 
@@ -39,15 +42,15 @@ public final class TimeLordServers: Sendable {
             with now: [TimeLordServerSnapshot], networks: [AppleTalkServedNetwork],
             configuration: TimeLordServerConfiguration
         ) -> TimeLordServerSnapshot {
-            lock.withLock {
+            state.withLock { state in
                 TimeLordServerSnapshot(
                     isRunning: !now.isEmpty,
                     serverName: configuration.serverName,
                     networks: networks,
                     timeZoneMode: configuration.timeZoneMode,
-                    requestsServed: now.reduce(requestsServed) { $0 &+ $1.requestsServed },
-                    invalidRequests: now.reduce(invalidRequests) { $0 &+ $1.invalidRequests },
-                    recentSyncs: Self.newest(recentSyncs + now.flatMap(\.recentSyncs)),
+                    requestsServed: now.reduce(state.requestsServed) { $0 &+ $1.requestsServed },
+                    invalidRequests: now.reduce(state.invalidRequests) { $0 &+ $1.invalidRequests },
+                    recentSyncs: Self.newest(state.recentSyncs + now.flatMap(\.recentSyncs)),
                     startedAt: now.compactMap(\.startedAt).min()
                 )
             }
