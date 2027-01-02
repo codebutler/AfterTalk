@@ -208,6 +208,17 @@ public actor RetroTLSBridgeServer {
         totalBytesTransferred &+= count
     }
 
+    /// Records a connection that could not be passed on.
+    fileprivate nonisolated func logFailure(_ rule: TLSBridgeForwardRule, clientAddress: String, status: String) {
+        logBuffer.append(
+            kind: .tlsBridge,
+            clientAddress: clientAddress,
+            summary: "\(rule.name) (:\(rule.localPort) -> \(rule.remoteEndpoint))",
+            status: status,
+            isError: true
+        )
+    }
+
     // MARK: - SNI Helper
 
     /// Returns a valid TLS Server Name Indication (SNI) DNS hostname per RFC 6066 §3,
@@ -249,19 +260,11 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
         let clientAddr = clientChannel.remoteAddress?.ipAddress ?? clientChannel.remoteAddress?.description ?? "unknown"
         let rule = self.rule
         let bridge = self.bridge
-        // Both connections run on one event loop, so neither can end while the other is being set up.
-        let eventLoop = context.eventLoop
 
         // The bridge sends whatever it gets to a configured server, so it serves the local network only.
         let isLocal = clientChannel.remoteAddress.map(ProxyAddressRules.isLocalClient) ?? true
         guard isLocal, bridge.connectionLimiter.acquire() else {
-            bridge.logBuffer.append(
-                kind: .tlsBridge,
-                clientAddress: clientAddr,
-                summary: "\(rule.name) (:\(rule.localPort) -> \(rule.remoteEndpoint))",
-                status: isLocal ? "Too many open connections" : "Client not on a local network",
-                isError: true
-            )
+            bridge.logFailure(rule, clientAddress: clientAddr, status: isLocal ? "Too many open connections" : "Client not on a local network")
             context.close(promise: nil)
             return
         }
@@ -275,79 +278,103 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
             }
             sslContext = try NIOSSLContext(configuration: tlsConfig)
         } catch {
-            bridge.logBuffer.append(
-                kind: .tlsBridge,
-                clientAddress: clientAddr,
-                summary: "\(rule.name) (:\(rule.localPort) -> \(rule.remoteEndpoint))",
-                status: "TLS config error",
-                isError: true
-            )
+            bridge.logFailure(rule, clientAddress: clientAddr, status: "TLS config error")
             clientChannel.close(promise: nil)
             return
         }
 
-        let sniHost = RetroTLSBridgeServer.sniHostname(for: rule.remoteHost)
-        let sessionTracker = BridgeSessionTracker(
+        let session = Session(
             rule: rule,
+            bridge: bridge,
+            clientChannel: clientChannel,
             clientAddress: clientAddr,
-            bridge: bridge
+            acceptHandler: self,
+            sslContext: sslContext,
+            sniHost: RetroTLSBridgeServer.sniHostname(for: rule.remoteHost),
+            tracker: BridgeSessionTracker(rule: rule, clientAddress: clientAddr, bridge: bridge)
         )
+        // Both connections run on one event loop, so neither can end while the other is being set up.
+        if rule.startTLS == .none {
+            session.connectWithTLS(on: context.eventLoop)
+        } else {
+            session.connectWithSTARTTLS(on: context.eventLoop)
+        }
+    }
 
-        // Belongs to the upstream channel before its handshake can end or fail. Added later, it would miss a server
-        // that greets or closes at once, and the client would wait for ever.
-        @Sendable func makeUpstreamToClient() -> ProxyByteRelayHandler {
+    /// One accepted connection on its way to the configured server.
+    private struct Session: Sendable {
+        let rule: TLSBridgeForwardRule
+        let bridge: RetroTLSBridgeServer
+        let clientChannel: any Channel
+        let clientAddress: String
+        let acceptHandler: TLSBridgeClientAcceptHandler
+        let sslContext: NIOSSLContext
+        let sniHost: String?
+        let tracker: BridgeSessionTracker
+
+        /// Belongs to the upstream channel before its handshake can end or fail. Added later, it would miss a server
+        /// that greets or closes at once, and the client would wait for ever.
+        private func makeUpstreamToClient() -> ProxyByteRelayHandler {
             ProxyByteRelayHandler(
                 peer: clientChannel,
-                onBytes: { sessionTracker.addBytes($0) },
-                onClose: { sessionTracker.markClosed() }
+                onBytes: { [tracker] in tracker.addBytes($0) },
+                onClose: { [tracker] in tracker.markClosed() }
             )
         }
 
-        if rule.startTLS == .none {
-            // Implicit TLS (RFC 8314 §3 / RFC 8143): wrap the upstream channel in NIOSSL
-            // immediately upon TCP connect.
-            let bootstrap = ClientBootstrap(group: eventLoop)
+        private func bootstrap(
+            on eventLoop: any EventLoop,
+            _ initialize: @escaping @Sendable (any Channel) -> EventLoopFuture<Void>
+        ) -> ClientBootstrap {
+            ClientBootstrap(group: eventLoop)
                 .connectTimeout(.seconds(20))
                 .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-                .channelInitializer { upstreamChannel in
-                    upstreamChannel.eventLoop.makeCompletedFuture {
-                        let sslHandler = try NIOSSLClientHandler(
-                            context: sslContext,
-                            serverHostname: sniHost
-                        )
-                        try upstreamChannel.pipeline.syncOperations.addHandlers([
-                            sslHandler, TLSHandshakeObserver(tracker: sessionTracker, status: "TLS Connected"),
-                            makeUpstreamToClient(),
-                        ])
-                    }
-                }
+                .channelInitializer(initialize)
+        }
 
+        /// Starts to pass data between the client and the server.
+        private func wire(to upstreamChannel: any Channel, greeting: Data?) {
+            TLSBridgeClientAcceptHandler.wireBidirectionalPipe(
+                clientChannel: clientChannel,
+                acceptHandler: acceptHandler,
+                upstreamChannel: upstreamChannel,
+                initialGreetingForClient: greeting,
+                idleTimeout: bridge.idleTimeout,
+                tracker: tracker
+            )
+        }
+
+        private func fail(_ status: String) {
+            bridge.logFailure(rule, clientAddress: clientAddress, status: status)
+            clientChannel.close(promise: nil)
+        }
+
+        /// Implicit TLS (RFC 8314 §3 / RFC 8143): wrap the upstream channel in NIOSSL
+        /// immediately upon TCP connect.
+        func connectWithTLS(on eventLoop: any EventLoop) {
+            let bootstrap = bootstrap(on: eventLoop) { upstreamChannel in
+                upstreamChannel.eventLoop.makeCompletedFuture {
+                    let sslHandler = try NIOSSLClientHandler(context: sslContext, serverHostname: sniHost)
+                    try upstreamChannel.pipeline.syncOperations.addHandlers([
+                        sslHandler, TLSHandshakeObserver(tracker: tracker, status: "TLS Connected"),
+                        makeUpstreamToClient(),
+                    ])
+                }
+            }
             bootstrap.connect(host: rule.remoteHost, port: Int(rule.remotePort)).whenComplete { result in
                 switch result {
                 case .success(let upstreamChannel):
-                    Self.wireBidirectionalPipe(
-                        clientChannel: clientChannel,
-                        acceptHandler: self,
-                        upstreamChannel: upstreamChannel,
-                        initialGreetingForClient: nil,
-                        idleTimeout: bridge.idleTimeout,
-                        tracker: sessionTracker
-                    )
+                    wire(to: upstreamChannel, greeting: nil)
                 case .failure(let error):
-                    bridge.logBuffer.append(
-                        kind: .tlsBridge,
-                        clientAddress: clientAddr,
-                        summary: "\(rule.name) (:\(rule.localPort) -> \(rule.remoteEndpoint))",
-                        status: "Connect failed: \(error.localizedDescription)",
-                        isError: true
-                    )
-                    clientChannel.close(promise: nil)
+                    fail("Connect failed: \(error.localizedDescription)")
                 }
             }
-        } else {
-            // Explicit STARTTLS (RFC 3207 / RFC 2595): connect plaintext, drive the
-            // protocol-specific upgrade handshake under a strict deadline, insert
-            // NIOSSLClientHandler at `.first`, and replay the initial server greeting.
+        }
+
+        /// Explicit STARTTLS (RFC 3207 / RFC 2595): connect plaintext, drive the
+        /// protocol-specific upgrade handshake under a strict deadline, insert
+        /// NIOSSLClientHandler at `.first`, and replay the initial server greeting.
+        func connectWithSTARTTLS(on eventLoop: any EventLoop) {
             let handshakeHandler = UpstreamSTARTTLSHandler(
                 rule: rule,
                 sslContext: sslContext,
@@ -357,54 +384,26 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                     // Added before the server can answer the handshake: this runs on the channel's event loop.
                     do {
                         try upstreamChannel.pipeline.syncOperations.addHandlers([
-                            TLSHandshakeObserver(
-                                tracker: sessionTracker, status: "\(rule.startTLS.shortLabel) Connected"
-                            ),
+                            TLSHandshakeObserver(tracker: tracker, status: "\(rule.startTLS.shortLabel) Connected"),
                             makeUpstreamToClient(),
                         ])
                     } catch {
-                        sessionTracker.markFailed(error)
+                        tracker.markFailed(error)
                         upstreamChannel.close(promise: nil)
                         clientChannel.close(promise: nil)
                         return
                     }
-                    Self.wireBidirectionalPipe(
-                        clientChannel: clientChannel,
-                        acceptHandler: self,
-                        upstreamChannel: upstreamChannel,
-                        initialGreetingForClient: greeting,
-                        idleTimeout: bridge.idleTimeout,
-                        tracker: sessionTracker
-                    )
+                    wire(to: upstreamChannel, greeting: greeting)
                 },
                 onFailed: { error in
-                    bridge.logBuffer.append(
-                        kind: .tlsBridge,
-                        clientAddress: clientAddr,
-                        summary: "\(rule.name) (:\(rule.localPort) -> \(rule.remoteEndpoint))",
-                        status: "STARTTLS failed: \(error.localizedDescription)",
-                        isError: true
-                    )
-                    clientChannel.close(promise: nil)
+                    fail("STARTTLS failed: \(error.localizedDescription)")
                 }
             )
-
-            let bootstrap = ClientBootstrap(group: eventLoop)
-                .connectTimeout(.seconds(20))
-                .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-                .channelInitializer { upstreamChannel in
-                    upstreamChannel.pipeline.addHandler(handshakeHandler)
-                }
-
+            let bootstrap = bootstrap(on: eventLoop) { upstreamChannel in
+                upstreamChannel.pipeline.addHandler(handshakeHandler)
+            }
             bootstrap.connect(host: rule.remoteHost, port: Int(rule.remotePort)).whenFailure { error in
-                bridge.logBuffer.append(
-                    kind: .tlsBridge,
-                    clientAddress: clientAddr,
-                    summary: "\(rule.name) (:\(rule.localPort) -> \(rule.remoteEndpoint))",
-                    status: "Connect failed: \(error.localizedDescription)",
-                    isError: true
-                )
-                clientChannel.close(promise: nil)
+                fail("Connect failed: \(error.localizedDescription)")
             }
         }
     }

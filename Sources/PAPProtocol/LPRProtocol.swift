@@ -603,222 +603,170 @@ public struct LPRSessionStateMachine: Sendable {
         buffer.append(chunk)
 
         var actions: [LPRSessionAction] = []
+        while !isClosed, advance(&actions) {}
+        return actions
+    }
 
-        loop: while !isClosed {
-            switch phase {
-            case .awaitingCommand:
-                // RFC 1179 §5 commands are delimited by ASCII LF (0x0A).
-                guard let line = extractLine() else {
-                    if buffer.count > maxCommandLineBytes {
-                        phase = .closed
-                        actions.append(.sendNak)
-                        actions.append(.closeConnection)
-                    }
-                    break loop
-                }
-                guard let command = LPRDaemonCommand.parse(line) else {
-                    phase = .closed
-                    actions.append(.sendNak)
-                    actions.append(.closeConnection)
-                    break loop
-                }
-                switch command {
-                case .printWaitingJobs:
-                    // RFC 1179 §5.1: jobs are processed immediately on receipt, so acknowledge and close.
-                    phase = .closed
-                    actions.append(.sendAck)
-                    actions.append(.closeConnection)
-                    break loop
+    /// Processes the next command, subcommand or piece of a file. Returns false when it takes more bytes to go on.
+    private mutating func advance(_ actions: inout [LPRSessionAction]) -> Bool {
+        switch phase {
+        case .awaitingCommand:
+            return receiveCommand(&actions)
 
-                case .receiveJob(let queue):
-                    // RFC 1179 §5.2: acknowledge with 0x00 and enter the §6 subcommand loop.
-                    activeQueue = queue
-                    phase = .awaitingSubcommand(queue: queue)
-                    actions.append(.sendAck)
+        case .awaitingSubcommand(let queue):
+            return receiveSubcommand(queue: queue, &actions)
 
-                case .sendQueueStateShort(let queue, let list):
-                    // RFC 1179 §5.3: reply with short status text (no leading 0x00 ACK) then close.
-                    phase = .closed
-                    actions.append(.sendQueueStatus(queue: queue, long: false, list: list))
-                    actions.append(.closeConnection)
-                    break loop
+        case .receivingControlFile(let queue, let fileName, let expectedBytes, var received):
+            // RFC 1179 §6.2: read exactly `expectedBytes` octets of control file content.
+            // Drop the reference held by `phase`, so appending does not copy the whole file.
+            phase = .awaitingSubcommand(queue: queue)
+            switch receiveFile(into: &received, expectedBytes: expectedBytes) {
+            case .incomplete:
+                phase = .receivingControlFile(queue: queue, fileName: fileName, expectedBytes: expectedBytes, received: received)
+                return false
+            case .badTerminator:
+                return refuse(&actions)
+            case .complete:
+                guard addControlFile(received) else { return refuse(&actions) }
+                actions.append(.sendAck)
+                return true
+            }
 
-                case .sendQueueStateLong(let queue, let list):
-                    // RFC 1179 §5.4: reply with long status text (no leading 0x00 ACK) then close.
-                    phase = .closed
-                    actions.append(.sendQueueStatus(queue: queue, long: true, list: list))
-                    actions.append(.closeConnection)
-                    break loop
+        case .receivingDataFileFixed(let queue, let fileName, let expectedBytes, var received):
+            // RFC 1179 §6.3: read exactly `expectedBytes` octets of print data.
+            // Drop the reference held by `phase`, so appending does not copy the whole file.
+            phase = .awaitingSubcommand(queue: queue)
+            switch receiveFile(into: &received, expectedBytes: expectedBytes) {
+            case .incomplete:
+                phase = .receivingDataFileFixed(queue: queue, fileName: fileName, expectedBytes: expectedBytes, received: received)
+                return false
+            case .badTerminator:
+                return refuse(&actions)
+            case .complete:
+                dataFiles.append(ReceivedDataFile(name: fileName, data: received))
+                actions.append(.sendAck)
+                return true
+            }
 
-                case .removeJobs:
-                    // RFC 1179 §5.5: virtual printer holds no queued backlog, so acknowledge and close.
-                    phase = .closed
-                    actions.append(.sendAck)
-                    actions.append(.closeConnection)
-                    break loop
-                }
+        case .receivingDataFileUntilEOF(let queue, let fileName, var received):
+            // Apple LaserWriter 8.5.1+ 0-length streaming mode: accumulate all bytes until EOF,
+            // enforcing `maxDataFileBytes` to prevent unbounded memory growth.
+            guard !buffer.isEmpty else { return false }
+            if completedDataBytes + received.count + buffer.count > maxDataFileBytes {
+                buffer.removeAll()
+                return refuse(&actions)
+            }
+            // Drop the reference held by `phase`, so appending does not copy the whole file.
+            phase = .awaitingSubcommand(queue: queue)
+            received.append(buffer)
+            buffer.removeAll(keepingCapacity: true)
+            phase = .receivingDataFileUntilEOF(queue: queue, fileName: fileName, received: received)
+            return false
 
-            case .awaitingSubcommand(let queue):
-                // RFC 1179 §6 subcommands are delimited by ASCII LF (0x0A).
-                guard let line = extractLine() else {
-                    if buffer.count > maxCommandLineBytes {
-                        phase = .closed
-                        actions.append(.sendNak)
-                        actions.append(.closeConnection)
-                    }
-                    break loop
-                }
-                guard let sub = LPRReceiveSubcommand.parse(line) else {
-                    phase = .closed
-                    actions.append(.sendNak)
-                    actions.append(.closeConnection)
-                    break loop
-                }
-                switch sub {
-                case .abortJob:
-                    // RFC 1179 §6.1: discard all control and data files received for this job, then ACK.
-                    controlFiles.removeAll()
-                    dataFiles.removeAll()
-                    actions.append(.sendAck)
+        case .closed:
+            return false
+        }
+    }
 
-                case .receiveControlFile(let count, let name):
-                    // RFC 1179 §6.2: reject oversized control files with NAK; otherwise ACK and read body.
-                    guard count <= maxControlFileBytes else {
-                        phase = .closed
-                        actions.append(.sendNak)
-                        actions.append(.closeConnection)
-                        break loop
-                    }
-                    var storage = Data()
-                    storage.reserveCapacity(min(count, 65_536))
-                    phase = .receivingControlFile(queue: queue, fileName: name, expectedBytes: count, received: storage)
-                    actions.append(.sendAck)
+    /// Answers with a negative acknowledgement and ends the session.
+    private mutating func refuse(_ actions: inout [LPRSessionAction]) -> Bool {
+        phase = .closed
+        actions.append(.sendNak)
+        actions.append(.closeConnection)
+        return false
+    }
 
-                case .receiveDataFile(let count, let name):
-                    // RFC 1179 §6.3: reject oversized data files with NAK; otherwise ACK and read body.
-                    // Earlier files stay in memory until TCP EOF, so they count as well.
-                    guard count <= maxDataFileBytes - completedDataBytes,
-                          dataFiles.count < Self.maxDataFileCount else {
-                        phase = .closed
-                        actions.append(.sendNak)
-                        actions.append(.closeConnection)
-                        break loop
-                    }
-                    if count == 0 {
-                        // Apple LaserWriter 8.5.1+ / Mac OS 8.1–9 LPR streaming quirk:
-                        // count == 0 means the client does not know the final PostScript size ahead
-                        // of time and will stream bytes until TCP write half-close (EOF).
-                        phase = .receivingDataFileUntilEOF(queue: queue, fileName: name, received: Data())
-                    } else {
-                        var storage = Data()
-                        storage.reserveCapacity(min(count, 65_536))
-                        phase = .receivingDataFileFixed(queue: queue, fileName: name, expectedBytes: count, received: storage)
-                    }
-                    actions.append(.sendAck)
-                }
+    /// Handles one of the five commands that open a connection.
+    private mutating func receiveCommand(_ actions: inout [LPRSessionAction]) -> Bool {
+        // RFC 1179 §5 commands are delimited by ASCII LF (0x0A).
+        guard let line = extractLine() else {
+            return buffer.count > maxCommandLineBytes ? refuse(&actions) : false
+        }
+        guard let command = LPRDaemonCommand.parse(line) else { return refuse(&actions) }
+        switch command {
+        case .receiveJob(let queue):
+            // RFC 1179 §5.2: acknowledge with 0x00 and enter the §6 subcommand loop.
+            activeQueue = queue
+            phase = .awaitingSubcommand(queue: queue)
+            actions.append(.sendAck)
+            return true
 
-            case .receivingControlFile(let queue, let fileName, let expectedBytes, var received):
-                // RFC 1179 §6.2: read exactly `expectedBytes` octets of control file content.
-                // Drop the reference held by `phase`, so appending does not copy the whole file.
-                phase = .awaitingSubcommand(queue: queue)
-                if received.count < expectedBytes {
-                    let needed = expectedBytes - received.count
-                    let available = min(needed, buffer.count)
-                    if available == 0 {
-                        phase = .receivingControlFile(queue: queue, fileName: fileName, expectedBytes: expectedBytes, received: received)
-                        break loop
-                    }
-                    received.append(buffer.prefix(available))
-                    buffer.discardFirst(available)
-                }
-                if received.count == expectedBytes {
-                    // RFC 1179 §6.2: client MUST follow the file body with a single 0x00 octet.
-                    guard let terminator = buffer.first else {
-                        phase = .receivingControlFile(queue: queue, fileName: fileName, expectedBytes: expectedBytes, received: received)
-                        break loop
-                    }
-                    buffer.discardFirst(1)
-                    guard terminator == LPRConstants.ackByte else {
-                        phase = .closed
-                        actions.append(.sendNak)
-                        actions.append(.closeConnection)
-                        break loop
-                    }
-                    guard addControlFile(received) else {
-                        phase = .closed
-                        actions.append(.sendNak)
-                        actions.append(.closeConnection)
-                        break loop
-                    }
-                    phase = .awaitingSubcommand(queue: queue)
-                    actions.append(.sendAck)
-                } else {
-                    phase = .receivingControlFile(queue: queue, fileName: fileName, expectedBytes: expectedBytes, received: received)
-                    break loop
-                }
+        case .printWaitingJobs, .removeJobs:
+            // RFC 1179 §5.1 and §5.5: jobs are processed immediately on receipt and nothing is queued,
+            // so acknowledge and close.
+            actions.append(.sendAck)
 
-            case .receivingDataFileFixed(let queue, let fileName, let expectedBytes, var received):
-                // RFC 1179 §6.3: read exactly `expectedBytes` octets of print data.
-                // Drop the reference held by `phase`, so appending does not copy the whole file.
-                phase = .awaitingSubcommand(queue: queue)
-                if received.count < expectedBytes {
-                    let needed = expectedBytes - received.count
-                    let available = min(needed, buffer.count)
-                    if available == 0 {
-                        phase = .receivingDataFileFixed(queue: queue, fileName: fileName, expectedBytes: expectedBytes, received: received)
-                        break loop
-                    }
-                    received.append(buffer.prefix(available))
-                    buffer.discardFirst(available)
-                }
-                if received.count == expectedBytes {
-                    // RFC 1179 §6.3: client MUST follow the data body with a single 0x00 octet.
-                    guard let terminator = buffer.first else {
-                        phase = .receivingDataFileFixed(queue: queue, fileName: fileName, expectedBytes: expectedBytes, received: received)
-                        break loop
-                    }
-                    buffer.discardFirst(1)
-                    guard terminator == LPRConstants.ackByte else {
-                        phase = .closed
-                        actions.append(.sendNak)
-                        actions.append(.closeConnection)
-                        break loop
-                    }
-                    dataFiles.append(ReceivedDataFile(name: fileName, data: received))
-                    phase = .awaitingSubcommand(queue: queue)
-                    actions.append(.sendAck)
-                } else {
-                    phase = .receivingDataFileFixed(queue: queue, fileName: fileName, expectedBytes: expectedBytes, received: received)
-                    break loop
-                }
+        case .sendQueueStateShort(let queue, let list):
+            // RFC 1179 §5.3: reply with short status text (no leading 0x00 ACK) then close.
+            actions.append(.sendQueueStatus(queue: queue, long: false, list: list))
 
-            case .receivingDataFileUntilEOF(let queue, let fileName, var received):
-                // Apple LaserWriter 8.5.1+ 0-length streaming mode: accumulate all bytes until EOF,
-                // enforcing `maxDataFileBytes` to prevent unbounded memory growth.
-                guard !buffer.isEmpty else {
-                    phase = .receivingDataFileUntilEOF(queue: queue, fileName: fileName, received: received)
-                    break loop
-                }
-                if completedDataBytes + received.count + buffer.count > maxDataFileBytes {
-                    buffer.removeAll()
-                    phase = .closed
-                    actions.append(.sendNak)
-                    actions.append(.closeConnection)
-                    break loop
-                }
-                // Drop the reference held by `phase`, so appending does not copy the whole file.
-                phase = .awaitingSubcommand(queue: queue)
-                received.append(buffer)
-                buffer.removeAll(keepingCapacity: true)
-                phase = .receivingDataFileUntilEOF(queue: queue, fileName: fileName, received: received)
-                break loop
+        case .sendQueueStateLong(let queue, let list):
+            // RFC 1179 §5.4: reply with long status text (no leading 0x00 ACK) then close.
+            actions.append(.sendQueueStatus(queue: queue, long: true, list: list))
+        }
+        phase = .closed
+        actions.append(.closeConnection)
+        return false
+    }
 
-            case .closed:
-                break loop
+    /// Handles one of the three subcommands of "receive a printer job".
+    private mutating func receiveSubcommand(queue: String, _ actions: inout [LPRSessionAction]) -> Bool {
+        // RFC 1179 §6 subcommands are delimited by ASCII LF (0x0A).
+        guard let line = extractLine() else {
+            return buffer.count > maxCommandLineBytes ? refuse(&actions) : false
+        }
+        guard let subcommand = LPRReceiveSubcommand.parse(line) else { return refuse(&actions) }
+        switch subcommand {
+        case .abortJob:
+            // RFC 1179 §6.1: discard all control and data files received for this job, then ACK.
+            controlFiles.removeAll()
+            dataFiles.removeAll()
+
+        case .receiveControlFile(let count, let name):
+            // RFC 1179 §6.2: reject oversized control files with NAK; otherwise ACK and read body.
+            guard count <= maxControlFileBytes else { return refuse(&actions) }
+            var storage = Data()
+            storage.reserveCapacity(min(count, 65_536))
+            phase = .receivingControlFile(queue: queue, fileName: name, expectedBytes: count, received: storage)
+
+        case .receiveDataFile(let count, let name):
+            // RFC 1179 §6.3: reject oversized data files with NAK; otherwise ACK and read body.
+            // Earlier files stay in memory until TCP EOF, so they count as well.
+            guard count <= maxDataFileBytes - completedDataBytes,
+                  dataFiles.count < Self.maxDataFileCount else { return refuse(&actions) }
+            if count == 0 {
+                // Apple LaserWriter 8.5.1+ / Mac OS 8.1–9 LPR streaming quirk:
+                // count == 0 means the client does not know the final PostScript size ahead
+                // of time and will stream bytes until TCP write half-close (EOF).
+                phase = .receivingDataFileUntilEOF(queue: queue, fileName: name, received: Data())
+            } else {
+                var storage = Data()
+                storage.reserveCapacity(min(count, 65_536))
+                phase = .receivingDataFileFixed(queue: queue, fileName: name, expectedBytes: count, received: storage)
             }
         }
+        actions.append(.sendAck)
+        return true
+    }
 
-        return actions
+    /// How far a file of known length has arrived.
+    private enum FileProgress {
+        case incomplete
+        case complete
+        case badTerminator
+    }
+
+    /// Moves what has arrived of a file from the buffer to `received`, and then the 0x00 octet that the client
+    /// must send after it (RFC 1179 §6.2 and §6.3).
+    private mutating func receiveFile(into received: inout Data, expectedBytes: Int) -> FileProgress {
+        let available = min(expectedBytes - received.count, buffer.count)
+        if available > 0 {
+            received.append(buffer.prefix(available))
+            buffer.discardFirst(available)
+        }
+        guard received.count == expectedBytes, let terminator = buffer.first else { return .incomplete }
+        buffer.discardFirst(1)
+        return terminator == LPRConstants.ackByte ? .complete : .badTerminator
     }
 
     /// Complete a fixed-length RFC 1179 §6.2/§6.3 transfer that went idle within the Classic Mac

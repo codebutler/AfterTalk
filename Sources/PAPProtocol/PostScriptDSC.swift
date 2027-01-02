@@ -451,49 +451,7 @@ public struct PostScriptQueryResponder: Sendable {
             return "\(profile.product)\r\(profile.version)\r\(profile.revision)\r"
 
         case "%%?BeginFeatureQuery":
-            // Ch. 14 p. 14-37: Feature Query returns the PPD feature value or `<default>`.
-            // `PSUtilsLib.pef` `@0x10009329` emits dynamic PPD queries with a `*?` prefix
-            // (`%%?BeginFeatureQuery: *?^p\r`), so strip the optional `?` immediately after `*`.
-            let rawFeature = firstToken(in: args)
-            let feature: String
-            if rawFeature.hasPrefix("*?") {
-                feature = "*" + rawFeature.dropFirst(2)
-            } else {
-                feature = rawFeature
-            }
-            let wantsQuotes = body.contains("(\")print") || body.contains("(\"\\()print")
-            let quote: (String) -> String = { wantsQuotes ? "\"\($0)\"" : $0 }
-            switch feature {
-            case "*LanguageLevel":
-                return "\(quote("\(profile.languageLevel)"))\r"
-            case "*ColorDevice":
-                if body.contains("(True)") {
-                    return "\(profile.colorDevice ? "True" : "False")\r"
-                }
-                return "\(profile.colorDevice ? "true" : "false")\r"
-            case "*Separations":
-                // `PrintingLib` `PS_-8127`: `%%?BeginFeatureQuery: *?Separations` prints `(True)` or `(False)`.
-                return "False\r"
-            case "*TTRasterizer":
-                return "\(profile.ttRasterizer)\r"
-            case "*FreeVM", "*VMOption":
-                return "\(quote("\(profile.freeVM)"))\r"
-            case "*Resolution":
-                // `PrintingLib` `STR# 1014` query #3 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
-                return "\(profile.resolution)\r"
-            case "*InstalledMemory":
-                // `PrintingLib` `STR# 1014` query #4 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
-                return "\(profile.installedMemory)\r"
-            case "*Duplex":
-                // `PrintingLib` `STR# 1014` query #10 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
-                return "\(profile.duplex)\r"
-            case "*Product":
-                return "\(quote("(\(profile.product))"))\r"
-            case "*PSVersion":
-                return "\(quote("(\(profile.version)) \(profile.revision)"))\r"
-            default:
-                return defaultLine(defaultResponse)
-            }
+            return answerFeatureQuery(args: args, body: body, defaultResponse: defaultResponse)
 
         case "%%?BeginFontListQuery":
             // Ch. 14 p. 14-38: Font List Query returns one font name per line, terminated by `*\r`.
@@ -544,6 +502,52 @@ public struct PostScriptQueryResponder: Sendable {
 
         default:
             // Ch. 14 pp. 14-35–14-36: unrecognized queries MUST return `<default>` from `%%?End...: <default>`.
+            return defaultLine(defaultResponse)
+        }
+    }
+
+    /// Ch. 14 p. 14-37: Feature Query returns the PPD feature value or `<default>`.
+    private func answerFeatureQuery(args: String, body: String, defaultResponse: String) -> String {
+        // `PSUtilsLib.pef` `@0x10009329` emits dynamic PPD queries with a `*?` prefix
+        // (`%%?BeginFeatureQuery: *?^p\r`), so strip the optional `?` immediately after `*`.
+        let rawFeature = firstToken(in: args)
+        let feature: String
+        if rawFeature.hasPrefix("*?") {
+            feature = "*" + rawFeature.dropFirst(2)
+        } else {
+            feature = rawFeature
+        }
+        let wantsQuotes = body.contains("(\")print") || body.contains("(\"\\()print")
+        let quote: (String) -> String = { wantsQuotes ? "\"\($0)\"" : $0 }
+        switch feature {
+        case "*LanguageLevel":
+            return "\(quote("\(profile.languageLevel)"))\r"
+        case "*ColorDevice":
+            if body.contains("(True)") {
+                return "\(profile.colorDevice ? "True" : "False")\r"
+            }
+            return "\(profile.colorDevice ? "true" : "false")\r"
+        case "*Separations":
+            // `PrintingLib` `PS_-8127`: `%%?BeginFeatureQuery: *?Separations` prints `(True)` or `(False)`.
+            return "False\r"
+        case "*TTRasterizer":
+            return "\(profile.ttRasterizer)\r"
+        case "*FreeVM", "*VMOption":
+            return "\(quote("\(profile.freeVM)"))\r"
+        case "*Resolution":
+            // `PrintingLib` `STR# 1014` query #3 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
+            return "\(profile.resolution)\r"
+        case "*InstalledMemory":
+            // `PrintingLib` `STR# 1014` query #4 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
+            return "\(profile.installedMemory)\r"
+        case "*Duplex":
+            // `PrintingLib` `STR# 1014` query #10 (`PCFSharedLibPPC.pef` `FUN_1000381c`).
+            return "\(profile.duplex)\r"
+        case "*Product":
+            return "\(quote("(\(profile.product))"))\r"
+        case "*PSVersion":
+            return "\(quote("(\(profile.version)) \(profile.revision)"))\r"
+        default:
             return defaultLine(defaultResponse)
         }
     }
