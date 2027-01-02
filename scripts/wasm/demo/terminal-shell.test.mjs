@@ -697,7 +697,8 @@ test('a folder where a file belongs gives an ordinary error', async () => {
     assert.notEqual(tail.exitCode, 0);
     assert.match(tail.stderr, /^tail: .*Is a directory\n$/);
 
-    for (const command of ['mv file missing/', 'cp file missing/', 'touch missing/', 'echo x > missing/', 'cat file/']) {
+    for (const command of ['mv file missing/', 'cp file missing/', 'touch missing/', 'touch missing/.', 'echo x > missing/',
+      'cat file/', 'touch file/.']) {
       const failed = await run(command);
       assert.notEqual(failed.exitCode, 0, command);
       assert.equal(wasi.stat('/home/aftertalk/missing'), null, command);

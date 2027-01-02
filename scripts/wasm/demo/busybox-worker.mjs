@@ -193,7 +193,7 @@ export function joinVfs(base, rel) {
 
 /** Whether `rel` can only be a folder: POSIX resolves a path that ends in a slash as if "." followed (4.13). */
 function namesFolder(rel) {
-  return rel.endsWith('/');
+  return ['', '.', '..'].includes(rel.split('/').at(-1));
 }
 
 function parentOf(p) {
