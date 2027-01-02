@@ -398,11 +398,11 @@ export class DemoPersistenceStore {
   /**
    * Records a VFS mutation emitted by `wasi-shim.js` and schedules a debounced
    * IndexedDB commit.
-   * @param {{ op: 'put'|'delete', path: string, from?: string, isWhole?: boolean, node?: { type: string, data?: Uint8Array, mtime?: bigint|string|number, xattrs?: Map<string, Uint8Array>|Record<string, Uint8Array> } }} event
+   * @param {{ op: 'put'|'delete', path: string, from?: string, isReplaced?: boolean, node?: { type: string, data?: Uint8Array, mtime?: bigint|string|number, xattrs?: Map<string, Uint8Array>|Record<string, Uint8Array> } }} event
    */
   recordVfsMutation(event) {
     if (this._resetting || !event || !shouldPersistPath(event.path)) return;
-    const { op, path, node, from, isWhole } = event;
+    const { op, path, node, from, isReplaced } = event;
     if (op === 'delete') {
       this._dirtyPuts.delete(path);
       this._dirtyDeletes.add(path);
@@ -413,7 +413,7 @@ export class DemoPersistenceStore {
       const stored = this._stored.get(path);
       if (stored) {
         // Started again or replaced, so what is stored is a complete older version.
-        if (isWhole || stored.node !== node || (node.data?.length ?? 0) < stored.size) this._stored.delete(path);
+        if (isReplaced || stored.node !== node || (node.data?.length ?? 0) < stored.size) this._stored.delete(path);
         else if (performance.now() - stored.time < STILL_WRITTEN_MS) this._cutOff.add(path);
       }
       if (from) {

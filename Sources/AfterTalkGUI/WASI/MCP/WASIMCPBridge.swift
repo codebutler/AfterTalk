@@ -207,23 +207,14 @@ final class WASIMCPBridge {
         let summary = Self.summarizeArgs(parsedArgs)
 
         do {
-            if caller == .agent, let mcp = boundAppState?.mcpService {
-                guard mcp.isListening else {
-                    throw WASIMCPError.disabled
-                }
-                if let id = Self.afpSessionIDs(parsedArgs).first(where: { afpSessions[$0]?.caller == .page }) {
-                    throw WASIMCPError.sessionNotFound(id)
-                }
-                if mcp.readOnly && Self.isMutatingCall(tool: name, args: parsedArgs) {
-                    throw WASIMCPError.readOnlyMode(name)
-                }
-            }
-
+            try checkAllowed(name, args: parsedArgs, caller: caller)
             let result: WASIMCPCallResult
             if let sessionID = Self.exclusiveSessionID(tool: name, args: parsedArgs) {
                 await waitForSession(sessionID)
                 defer { releaseSession(sessionID) }
                 if let callID, abandonedCalls.contains(callID) { throw CancellationError() }
+                // The user may have turned this off while the call waited.
+                try checkAllowed(name, args: parsedArgs, caller: caller)
                 result = try await dispatch(name: name, args: parsedArgs, caller: caller)
             } else {
                 result = try await dispatch(name: name, args: parsedArgs, caller: caller)
@@ -245,6 +236,16 @@ final class WASIMCPBridge {
             )
             return .failure(msg)
         }
+    }
+
+    /// Throws when the settings don't let an agent make this call, or when it names a session of the page.
+    private func checkAllowed(_ tool: String, args: [String: WASIJSONValue], caller: Caller) throws {
+        guard caller == .agent, let mcp = boundAppState?.mcpService else { return }
+        guard mcp.isListening else { throw WASIMCPError.disabled }
+        if let id = Self.afpSessionIDs(args).first(where: { afpSessions[$0]?.caller == .page }) {
+            throw WASIMCPError.sessionNotFound(id)
+        }
+        if mcp.readOnly && Self.isMutatingCall(tool: tool, args: args) { throw WASIMCPError.readOnlyMode(tool) }
     }
 
     // MARK: - One Call at a Time per Session
