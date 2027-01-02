@@ -7,6 +7,7 @@
 import Foundation
 import SwiftImGui
 import AFPProtocol
+import AfterTalkClient
 import AppleTalkCore
 import Shared
 
@@ -65,15 +66,6 @@ final class ChangePasswordForm {
         promptNote = ""
         isWorking = false
         isOpen = false
-    }
-}
-
-/// Another AppleTalk server has the address of a saved one.
-private struct SavedServerReplaced: LocalizedError {
-    let savedName: String
-    let name: String
-    var errorDescription: String? {
-        "\u{201C}\(name)\u{201D} now has the address of \u{201C}\(savedName)\u{201D}. Choose the server from the list in the Chooser."
     }
 }
 

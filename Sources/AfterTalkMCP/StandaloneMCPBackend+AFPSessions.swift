@@ -135,6 +135,7 @@ extension StandaloneMCPBackend {
         try await session.connect()
 
         do {
+            try await savedRecord?.requireName(session.serverName)
             let explicitMethod = try uam.map { try Self.parseAFPLoginMethod($0) }
             let login = try Self.afpLogin(credentials, savedServer: savedRecord)
             if login.isGuest {
@@ -246,6 +247,19 @@ extension StandaloneMCPBackend {
         return (network, transport)
     }
 
+    /// Connects without a login, to see that the saved server still has its address.
+    func checkSavedServer(_ savedServer: String?) async throws {
+        guard let savedServer, !savedServer.isEmpty,
+              case let (spec, saved?) = try resolveAFPTargetSpec(savedServer: savedServer, transport: nil),
+              AppleTalkLinks.kind(typeName: saved.transportType) != nil else { return }
+        let (network, transport) = try makeAFPTransport(spec)
+        let session = AFPSession(config: AFPSessionConfig(transport: network, readOnly: true), transport: transport)
+        try await session.connect()
+        let name = await session.serverName
+        await session.disconnect()
+        try saved.requireName(name)
+    }
+
     public func changeAFPPassword(
         savedServer: String?,
         transport: TransportSpec?,
@@ -267,7 +281,7 @@ extension StandaloneMCPBackend {
         let oldPassword = try MCPCredentialEnvironment.value(named: oldKey, argument: "old_password_env")
         let newPassword = try MCPCredentialEnvironment.value(named: newKey, argument: "new_password_env")
 
-        let (effectiveSpec, _) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
+        let (effectiveSpec, savedRecord) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
         let (netTransport, afpTransport) = try makeAFPTransport(effectiveSpec)
 
         let session = AFPSession(
@@ -276,6 +290,7 @@ extension StandaloneMCPBackend {
         )
         try await session.connect()
         do {
+            try await savedRecord?.requireName(session.serverName)
             // Login may either succeed normally or return `-5041/-5042/-5045` (restricted password-change state).
             do {
                 try await Self.explainingCleartextRefusal(repeatWith: "uam 'cleartext'") {

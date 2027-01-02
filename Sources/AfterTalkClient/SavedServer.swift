@@ -9,6 +9,21 @@
 public import AppleTalkCore
 public import Foundation
 
+/// Another server has the address of a saved one.
+public struct SavedServerReplaced: LocalizedError {
+    public let savedName: String
+    public let name: String
+
+    public init(savedName: String, name: String) {
+        self.savedName = savedName
+        self.name = name
+    }
+
+    public var errorDescription: String? {
+        "\u{201C}\(name)\u{201D} now has the address of \u{201C}\(savedName)\u{201D}. Choose the server from the list in the Chooser."
+    }
+}
+
 /// A saved server connection with credentials
 public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
     public var id: String { key }
@@ -113,6 +128,17 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
 }
 
 extension SavedServer {
+    /// Refuses a server that has another name than this one. Call it before sending the login: AppleTalk node
+    /// numbers are given out again, so another Mac can have the saved address by now.
+    ///
+    /// - Parameter announced: The name that the server at the saved address gives.
+    public func requireName(_ announced: String) throws {
+        guard AppleTalkLinks.kind(typeName: transportType) != nil else { return }
+        if announced.caseInsensitiveCompare(name) != .orderedSame {
+            throw SavedServerReplaced(savedName: name, name: announced)
+        }
+    }
+
     /// The list of saved servers that the desktop app keeps.
     public static var appListURL: URL {
         SavedPasswordStore.applicationSupportDirectory().appendingPathComponent("servers.json")

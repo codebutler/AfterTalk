@@ -92,6 +92,15 @@ import Testing
             volumePassword: "", lastConnected: Date())
     }
 
+    @Test("Another Mac at the saved AppleTalk address is refused before the login")
+    func replacedServer() throws {
+        let saved = server(name: "Mac7", transport: "ltoudp", host: "0.12.250")
+        try saved.requireName("mac7")
+        #expect(throws: SavedServerReplaced.self) { try saved.requireName("Quadra") }
+        // A TCP address is the user's own, and its entry may be named after the address.
+        try server(name: "10.0.0.5", transport: "tcp", host: "10.0.0.5").requireName("Quadra")
+    }
+
     @Test("A named server shows its name and how to reach it")
     func namedServer() {
         let label = server(name: "Mac7", transport: "ethertalk", host: "65280.226.251").listLabel
