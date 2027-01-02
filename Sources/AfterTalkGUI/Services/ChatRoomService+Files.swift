@@ -70,7 +70,7 @@ struct ChatFile: Equatable {
 extension ChatRoomService {
     /// Whether the person of a window can get files: they must be a trusted peer, and not at a Mac behind it.
     func canSendFiles(in window: ChatWindow) -> Bool {
-        guard let person = window.correspondent, person.address.guest == nil else { return false }
+        guard !PlatformBridge.isBrowserHosted, let person = window.correspondent, person.address.guest == nil else { return false }
         return isPeer(person.address.node) && !isBlocked(person.address.node)
     }
 

@@ -800,26 +800,23 @@ struct SetupWizardScreen: Screen {
             Caption("Vintage Macs join it with AfterTalk Chat or GlobalTalk Chat.", wrapped: true)
         }
 
-        // The browser has no Lobby yet.
-        if !PlatformBridge.isBrowserHosted {
-            Spacing()
-            PlatinumGroupBox("Lobby", width: width) { [self] in
-                let hasPeers = wizard.draft.enableP2P
-                BeginDisabled(!hasPeers) { [self] in
-                    Checkbox("Show the Lobby", value: Binding(
-                        get: { hasPeers && wizard.draft.enableLobby },
-                        set: { wizard.draft.enableLobby = $0 }
-                    ))
-                }
-                Caption(
-                    hasPeers
-                        ? "A room shared over the internet with your peers, and with their peers. While its window is open, everyone "
-                            + "in it sees the name \"\(ChatServerConfiguration.nickname(forComputer: wizard.computerName))\", also "
-                            + "people you don't know. Macs on your network find the room too."
-                        : "The Lobby needs Peer Sharing. Go back one page to turn it on.",
-                    wrapped: true
-                )
+        Spacing()
+        PlatinumGroupBox("Lobby", width: width) { [self] in
+            let hasPeers = wizard.draft.enableP2P
+            BeginDisabled(!hasPeers) { [self] in
+                Checkbox("Show the Lobby", value: Binding(
+                    get: { hasPeers && wizard.draft.enableLobby },
+                    set: { wizard.draft.enableLobby = $0 }
+                ))
             }
+            Caption(
+                hasPeers
+                    ? "A room shared over the internet with your peers, and with their peers. While its window is open, everyone "
+                        + "in it sees the name \"\(ChatServerConfiguration.nickname(forComputer: wizard.computerName))\", also "
+                        + "people you don't know. Macs on your network find the room too."
+                    : "The Lobby needs Peer Sharing. Go back one page to turn it on.",
+                wrapped: true
+            )
         }
     }
 
@@ -972,7 +969,7 @@ struct SetupWizardScreen: Screen {
             let p2pDetails = d.enableP2P
                 ? "\"\(wizard.computerName)\" (\(wizard.p2pVisibility.displayLabel))"
                 : "—"
-            let hasLobby = d.enableP2P && d.enableLobby && !PlatformBridge.isBrowserHosted
+            let hasLobby = d.enableP2P && d.enableLobby
             let chatDetails = [d.enableChatRoom ? "Chat room" : nil, hasLobby ? "Lobby" : nil]
                 .compactMap { $0 }.joined(separator: ", ")
             let mcpDetails: String = {

@@ -18,9 +18,7 @@ import Logging
 #if canImport(Network) && !os(WASI)
 import Network
 #endif
-#if !os(WASI)
 public import AfterTalkChat
-#endif
 
 let p2pLogger = Logger(label: "com.codebutler.aftertalk.p2p.manager")
 
@@ -99,6 +97,20 @@ public actor P2PManager {
     /// The work that is going on, with those waiting to do the same.
     private var turns: [Turn: [CheckedContinuation<Void, Never>]] = [:]
 
+    /// The chat room that trusted peers share (section 11). On while the node runs, unless the settings
+    /// turn it off.
+    public nonisolated let lobby: LobbyService
+    /// Messages between two people in the Lobby.
+    public nonisolated let lobbyMail: LobbyMail
+    /// The Lobby for the people at this computer and on its networks. See ``openLobbyRoom(on:)``.
+    public internal(set) var lobbyRoom: LobbyRoom?
+    /// Takes what others in the Lobby send to this node alone.
+    var lobbyWatchTask: Task<Void, Never>?
+    /// The invites sent to computers in the Lobby, by Lobby ID.
+    var lobbyRequests: [Data: String] = [:]
+    /// When a Lobby ID last asked to become a trusted peer.
+    var lobbyRequestTimes: [Data: ContinuousClock.Instant] = [:]
+
     #if os(WASI)
     // MARK: Browser
 
@@ -126,6 +138,8 @@ public actor P2PManager {
         self.identity = identity
         self.trustStore = trustStore
         self.config = config
+        self.lobby = Self.makeLobby(identity: identity, trustStore: trustStore, nodeName: config.displayName)
+        self.lobbyMail = LobbyMail(lobby, storage: Self.lobbyStorage(trustStore, file: "lobby-messages.json"), peers: Self.lobbyPeers(trustStore))
         self.localInterfacesProvider = localInterfacesProvider ?? { P2PAutoLANBridgeBuilder.defaultLocalInterfaces() }
         self.autoBridgeStatus = config.autoLANBridge.enabled ? .standby : .disabled
         peerOriginTable.acceptsGuests = config.effectiveVisibility == .publicOpen
@@ -146,20 +160,7 @@ public actor P2PManager {
     public typealias AutoLANBridgeRouterFactory = @Sendable (AppleTalkRouterConfig) async throws -> AppleTalkRouter
 
     let signaling: any SignalingTransport
-    /// The chat room that trusted peers share (section 11). On while the node runs, unless the settings
-    /// turn it off.
-    public nonisolated let lobby: LobbyService
-    /// Messages between two people in the Lobby.
-    public nonisolated let lobbyMail: LobbyMail
     public nonisolated let files: PeerFiles
-    /// The Lobby for the people at this computer and on its networks. See ``openLobbyRoom(on:)``.
-    public internal(set) var lobbyRoom: LobbyRoom?
-    /// Takes what others in the Lobby send to this node alone.
-    var lobbyWatchTask: Task<Void, Never>?
-    /// The invites sent to computers in the Lobby, by Lobby ID.
-    var lobbyRequests: [Data: String] = [:]
-    /// When a Lobby ID last asked to become a trusted peer.
-    var lobbyRequestTimes: [Data: ContinuousClock.Instant] = [:]
     let inMemoryPeerNetwork: InMemoryPeerNetwork?
     let enableSTUN: Bool
     let autoLANBridgeRouterFactory: AutoLANBridgeRouterFactory

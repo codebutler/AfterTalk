@@ -1070,7 +1070,7 @@ The daemon ignores offers from unknown keys without the proof of an open invite.
 
 ## 11. The Lobby (Shared Chat Room)
 
-The Lobby is one chat room that all nodes share which are connected through any chain of Trusted Peers. Each node hosts it for its own network, keeps the newest lines and passes them on. No node is in charge, and the room goes on when one stops. Implementation: `Sources/AfterTalkChat/Lobby/` and `Sources/AppleTalkP2P/P2PManager+Lobby.swift`. Native nodes take part unless they have the Lobby turned off; the browser doesn't yet.
+The Lobby is one chat room that all nodes share which are connected through any chain of Trusted Peers. Each node hosts it for its own network, keeps the newest lines and passes them on. No node is in charge, and the room goes on when one stops. Implementation: `Sources/AfterTalkChat/Lobby/` and `Sources/AppleTalkP2P/P2PManager+Lobby.swift`. Native and browser nodes take part while Peer Sharing and the Lobby are on. The browser derives its Lobby keys in JavaScript and shares the Swift mesh and mail implementation. A local demo connection alone does not grant Lobby access.
 
 **What is passed on are chat lines, never AppleTalk packets.** The isolation rules of §7.3 stay as they are: a friend of a friend can read and write in the Lobby, and can't reach anything else. Public Guests (§2.4) take no part.
 

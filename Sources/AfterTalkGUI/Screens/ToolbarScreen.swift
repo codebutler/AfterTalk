@@ -388,6 +388,9 @@ struct MainToolbarStrip: Screen {
             MenuItem("Open Chat Room", enabled: state.isRunning) {
                 appState.chatRoomService.openOwnRoom()
             }
+            MenuItem("Open Lobby", enabled: appState.hasLobby) {
+                appState.chatRoomService.openLobby()
+            }
             MenuItem("Chat Activity...") {
                 appState.openChatActivityWindow()
             }

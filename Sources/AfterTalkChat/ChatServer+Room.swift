@@ -11,6 +11,7 @@ import Foundation
 #endif
 import AppleTalkCore
 import Logging
+import TimeServer
 import Utilities
 
 /// What a ``ChatServer`` remembers about the Macs with AfterTalk Chat.
@@ -314,7 +315,7 @@ extension ChatServer {
 
     private func post(
         _ text: String, _ styles: ChatStyles, to: UInt32, about: UInt32, kind: RoomRequest.PostKind, picture: UInt32, file: RoomFile?, number: UInt32,
-        client: RoomDesk.Client, session: UInt32, _ question: Question
+        client: RoomDesk.Client, session: UInt32, _ question: Question?
     ) async throws(RoomProtocol.Result) {
         guard var visit = desk.visits[client] else { throw .session }
         if number > visit.lastNumber {
@@ -329,8 +330,9 @@ extension ChatServer {
                         text, styles: styles, isAction: kind == .action, about: about, in: session, now: now(), date: clock()
                     )
                 } else {
-                    guard let me = room.session(session, from: client.node).flatMap({ room.user($0.user) }),
+                    guard let me = room.session(session, from: question == nil ? nil : client.node).flatMap({ room.user($0.user) }),
                           let addressee = addressee(to), addressee != client else {
+                        guard let question else { throw ChatRoom.Problem.session }
                         return await reply(Data(), userBytes: RoomProtocol.Result.person.userBytes, to: question)
                     }
                     let all = desk.letters(between: client, addressee)
@@ -376,9 +378,33 @@ extension ChatServer {
             endTyping(session)
             if to != 0 { await publishToRoom() }
         }
+        guard let question else { return }
         var data = Data()
         data.appendUInt32BE(visit.lastEvent)
         await answer(data, to: question)
+    }
+
+    /// The host sees private events only for its own current visit, never through the room snapshot.
+    public func hostNews(after: UInt32) -> RoomNews? {
+        guard let ownSession, let client = desk.client(of: ownSession) else { return nil }
+        var letters: [UInt32: [ChatLine]] = [:]
+        for event in desk.letters(for: client, after: after) {
+            let date = TimeLordEpoch.date(fromMacSeconds: event.time, mode: .local, timeZone: timeZone)
+            letters[event.isMine ? event.to : event.from, default: []].append(event.line(date: date))
+        }
+        let typing = typing(for: ownSession).writers.reduce(into: [UInt32: Bool]()) { $0[$1.person] = $1.isToMe }
+        return RoomNews(people: people(for: ownSession), lines: [], letters: letters, typing: typing)
+    }
+
+    public func sendDirect(_ text: String, styles: ChatStyles, to person: UInt32, about: UInt32, reaction: Bool) async throws {
+        guard person != 0, let ownSession, let client = desk.client(of: ownSession),
+              let visit = desk.visits[client], addressee(person) != nil else { throw RoomProtocol.Result.person }
+        let parsed = ChatText.parse(text, styles)
+        try await post(
+            parsed.text, parsed.styles, to: person, about: about,
+            kind: reaction ? .reaction : parsed.isAction ? .action : .message,
+            picture: 0, file: nil, number: visit.lastNumber + 1, client: client, session: ownSession, nil
+        )
     }
 
     /// The program that gets a message to this person, if it is in the room.

@@ -159,7 +159,8 @@ var packageTargets: [Target] = [
             .product(name: "NIOWebSocket", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
             .product(name: "CLibDataChannel", package: "CLibDataChannel", condition: .when(platforms: nonWASI)),
-        ]
+        ],
+        swiftSettings: [.enableExperimentalFeature("Extern", .when(platforms: [.wasi]))]
     ),
 
     // PAP (Printer Access Protocol), RFC 1179 LPR, PostScript DSC 2.0, and LaserWriter Utility

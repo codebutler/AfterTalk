@@ -58,7 +58,7 @@ public actor LobbyRoom {
         self.init(lobby) { ChatServer(on: networks, configuration: $0, onEvent: $1) }
     }
 
-    init(
+    public init(
         _ lobby: LobbyService,
         makeServer: @escaping @Sendable (
             ChatServerConfiguration, @escaping @Sendable (ChatServerEvent) async -> Void

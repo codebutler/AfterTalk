@@ -220,7 +220,7 @@ public actor ChatServer {
     let clock: @Sendable () -> Date
     let now: @Sendable () -> ContinuousClock.Instant
     let sleep: @Sendable (Duration) async throws -> Void
-    private let timeZone: TimeZone
+    let timeZone: TimeZone
     private let onEvent: (@Sendable (ChatServerEvent) async -> Void)?
 
     /// By number. A number is not used again, so a session never moves to another network.
@@ -489,12 +489,17 @@ public actor ChatServer {
     /// Lets the person at this computer into the room, or gives them another nickname.
     ///
     /// - Throws: ``ChatServerError/invalidNickname`` or ``ChatServerError/notRunning``.
-    public func enter(as nickname: String) async throws {
+    public func enter(as nickname: String, takesDirectMessages: Bool = false) async throws {
         let nickname = try ChatServerConfiguration.checked(nickname: nickname)
         guard startedAt != nil else { throw ChatServerError.notRunning }
         let old = ownSession
         let (session, ended) = try logInHost(as: nickname)
         ownSession = session
+        if takesDirectMessages && !room.isShared {
+            // A local visit never shares an address with an AppleTalk client (§4).
+            let client = RoomDesk.Client(node: ChatNode(network: 0, node: 0, link: -1), nonce: session)
+            desk.visits[client] = RoomDesk.Visit(person: desk.newPerson(), session: session, nickname: nickname, lastUsed: now())
+        }
         // Afterwards, so that nobody sees someone leave who keeps the nickname.
         if let old { room.logOut(old, date: clock()) }
         await dismiss(ended)

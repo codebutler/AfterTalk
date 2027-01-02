@@ -76,7 +76,6 @@ extension SettingsScreen {
 
             Spacing()
 
-        #if !os(WASI)
             PlatinumGroupBox("Lobby", width: width) { [self] in
                 Checkbox("Show the Lobby", value: Binding(
                     get: { appState.p2pService.lobbyEnabled },
@@ -95,7 +94,6 @@ extension SettingsScreen {
                 Button("Blocked Computers...") { [self] in chat.showsBlocks = true }
                 blockedComputers
             }
-        #endif
 
             renderPaneError(chat.errorMessage.isEmpty ? chat.networkWarning : chat.errorMessage)
         } footer: { [self] in

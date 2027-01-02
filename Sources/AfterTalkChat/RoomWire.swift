@@ -116,7 +116,7 @@ enum RoomRequest: Equatable {
     }
 
     /// Reads the fields of a message one after the other.
-    private struct Reader {
+    struct Reader {
         private(set) var rest: Data
 
         init(_ data: Data) { rest = data }
@@ -218,17 +218,17 @@ struct RoomEvent: Equatable {
 
 /// An entry of the list of people, as sent: person (4), level (1), flags (1), name and
 /// Mac model (each with its length byte first).
-struct RoomPerson: Equatable {
+public struct RoomPerson: Equatable, Sendable {
     /// 0 for a computer.
-    var id: UInt32
+    public internal(set) var id: UInt32
     /// How far it is indented below the computers it is behind.
-    var level: UInt8 = 0
-    var isMe = false
-    var takesDirectMessages = false
-    var isIdle = false
-    var name: String
+    public internal(set) var level: UInt8 = 0
+    public internal(set) var isMe = false
+    public internal(set) var takesDirectMessages = false
+    public internal(set) var isIdle = false
+    public internal(set) var name: String
     /// The model of the Mac. Empty for a computer, and for someone at it.
-    var machine = ""
+    public internal(set) var machine = ""
 
     var encoded: Data {
         var data = Data()

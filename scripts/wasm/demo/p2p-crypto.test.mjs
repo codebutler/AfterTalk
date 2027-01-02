@@ -87,3 +87,23 @@ test('a card with an impossible version is refused, and long texts are cut', asy
   const long = (await card({ displayName: 'n'.repeat(5000), zoneName: 'z'.repeat(5000), note: 'o'.repeat(5000) })).card;
   assert.deepEqual([long.displayName.length, long.zoneName.length, long.note.length], [48, 32, 96]);
 });
+
+test('synchronous Lobby keys interoperate with the existing hybrid message implementation', async () => {
+  const { deriveNodeSecret, lobbyCrypto, nodeKeysFromSeed, openSealedFrame, sealFrame, hybridVerify } =
+    await import('./crypto/hybrid.mjs');
+  const seed = new Uint8Array(32).fill(31);
+  const lobby = lobbyCrypto(seed);
+  const native = nodeKeysFromSeed(deriveNodeSecret(seed, 'lobby'));
+  const bytes = new TextEncoder().encode('Hello');
+  assert.deepEqual(lobby(0), native.publicKeys.bundle);
+  assert.deepEqual(lobby(2, null, lobby(0)), native.publicKeys.id);
+  const signature = lobby(3, bytes);
+  assert.ok(hybridVerify(signature, bytes, 'aftertalk.lobby.v1', native.publicKeys.signingKey));
+  assert.equal(lobby(4, bytes, lobby(0), signature)[0], 1);
+  const label = 'aftertalk.lobby-sealed.v1';
+  const sealed = await sealFrame(bytes, label, native.publicKeys);
+  assert.deepEqual(lobby(6, sealed), bytes);
+  assert.deepEqual(await openSealedFrame(lobby(5, bytes, lobby(0)), label, native), bytes);
+  sealed[sealed.length - 1] ^= 1;
+  assert.throws(() => lobby(6, sealed));
+});

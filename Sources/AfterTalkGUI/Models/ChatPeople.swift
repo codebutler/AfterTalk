@@ -65,11 +65,25 @@ struct ChatPersonRow: Equatable {
     var nickname: String?
     /// Who this is, with the model of a vintage Mac. `nil` for computers and the user.
     var person: LobbyPerson?
+    /// AfterTalk Room §4 addresses one running program, even when two use the same nickname.
+    var recipient: UInt32?
+
+    static func room(_ people: [RoomPerson]) -> [ChatPersonRow] {
+        people.filter { $0.id != 0 }.map { person in
+            let device = person.machine.isEmpty || person.machine == ChatClient.machineName ? nil : shown(person.machine)
+            return ChatPersonRow(
+                kind: .person, title: shown(person.name), device: device, presence: person.isIdle ? .idle : .here,
+                nickname: person.isMe ? nil : person.name, person: person.isMe ? nil : LobbyPerson(name: person.name),
+                recipient: person.takesDirectMessages && !person.isMe ? person.id : nil
+            )
+        }
+    }
 
     /// An ID for each row that stays the same while others come and go, and while its person is idle.
     static func ids(of rows: [ChatPersonRow]) -> [String] {
         var seen: [String: Int] = [:]
         return rows.map { row in
+            if let recipient = row.recipient { return "room-\(recipient)" }
             let node = row.isThisComputer ? "this" : row.computer.map { $0.id.base64EncodedString() } ?? ""
             let id = [node, row.kind == .computer ? "computer" : row.title, row.device ?? ""].joined(separator: "\n")
             seen[id, default: 0] += 1

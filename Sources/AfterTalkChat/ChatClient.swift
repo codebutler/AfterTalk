@@ -27,10 +27,11 @@ public actor ChatClient {
     /// What this client tells a room in place of a Mac model.
     public static let machineName = "AfterTalk"
 
-    private let channel: ATPRequestChannel
-    private let room: AppleTalkAddress
+    let channel: ATPRequestChannel
+    let room: AppleTalkAddress
     private let timeZone: TimeZone
 
+    var roomVisit: RoomVisit?
     private var login: ChatLogin?
     private var session: ChatLoginReply?
     private var usersByID: [UInt32: ChatWireUser] = [:]
@@ -108,6 +109,10 @@ public actor ChatClient {
     public func leave() async {
         reader?.cancel()
         reader = nil
+        if let visit = roomVisit {
+            roomVisit = nil
+            _ = try? await askRoom(6, visit.header, retries: .init(interval: .seconds(1), attempts: 2))
+        }
         if let session {
             self.session = nil
             _ = try? await request(.logout(session: session.session), retries: .init(interval: .seconds(1), attempts: 2))
@@ -193,7 +198,7 @@ public actor ChatClient {
     }
 
     /// A time of the room, before the difference between the clocks is taken into account.
-    private func date(_ seconds: UInt32) -> Date {
+    func date(_ seconds: UInt32) -> Date {
         TimeLordEpoch.date(fromMacSeconds: seconds, mode: .local, timeZone: timeZone)
     }
 

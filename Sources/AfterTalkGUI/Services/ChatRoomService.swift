@@ -131,7 +131,16 @@ final class ChatRoomService {
         case .own: if let server { Task { await server.setTyping(isTyping) } }
         case .person(let person):
             if person.address.guest == nil { Task { [sendTyping] in await sendTyping(isTyping, person.address.node) } }
-        case .lobby, .network: break
+        case .direct(let id, let person):
+            guard let parent = windows.first(where: { $0.id == id }) else { return }
+            if let client = parent.roomClient {
+                Task { await client.typeInRoom(isTyping, to: person) }
+            } else if parent.isOwn, let server {
+                Task { await server.setTyping(isTyping, to: person) }
+            }
+        case .network:
+            if let client = window.roomClient { Task { await client.typeInRoom(isTyping, to: 0) } }
+        case .lobby: break
         }
     }
 
@@ -204,8 +213,12 @@ final class ChatRoomService {
             show(snapshot)
             await run.poll {
                 await server.setIdle(self.isIdle)
-                return await server.snapshot()
-            } show: { self.show($0) }
+                let after = self.windows.first(where: \.isOwn)?.lastLetter ?? 0
+                let news = await server.hostNews(after: after)
+                return (await server.snapshot(), news)
+            } show: { (state: (ChatServerSnapshot, RoomNews?)) in
+                self.show(state.0, news: state.1)
+            }
         } ended: { [self] error in
             showStopped()
             errorMessage = error.map(Self.message) ?? ""
@@ -225,14 +238,20 @@ final class ChatRoomService {
     func refresh() async {
         guard let server else { return }
         let snapshot = await server.snapshot()
-        if self.server === server { show(snapshot) }
+        let after = windows.first(where: \.isOwn)?.lastLetter ?? 0
+        let news = await server.hostNews(after: after)
+        if self.server === server { show(snapshot, news: news) }
     }
 
-    private func show(_ snapshot: ChatServerSnapshot) {
+    private func show(_ snapshot: ChatServerSnapshot, news: RoomNews? = nil) {
         self.snapshot = snapshot
         guard let window = windows.first(where: \.isOwn), window.phase == .joined else { return }
         window.typing = snapshot.typing
         window.pictures = snapshot.pictures
+        if let news {
+            receive(news, in: window, transcript: snapshot.lines)
+            return alertMentions(in: window)
+        }
         let macs = Dictionary(snapshot.sessions.map { ($0.user, $0.macModel) }) { $0 ?? $1 }
         window.show(
             snapshot.lines, people: ChatPersonRow.list(
@@ -333,7 +352,7 @@ final class ChatRoomService {
         switch window.place {
         case .own: return joinOwnRoom(window, as: nickname)
         case .lobby: return joinLobby(window)
-        case .person: return
+        case .person, .direct: return
         case .network(let found): room = found
         }
 
@@ -349,6 +368,18 @@ final class ChatRoomService {
                 room: AppleTalkAddress(network: room.network, node: room.node, socket: room.socket)
             )
             run.onStop { await chat.leave() }
+            if try await chat.joinRoomIfSupported(as: nickname) {
+                try run.checkWanted()
+                window.roomClient = chat
+                window.phase = .joined
+                while run.isWanted {
+                    let news = try await chat.pollRoom(idle: self.isIdle)
+                    try run.checkWanted()
+                    self.receive(news, in: window)
+                    self.alertMentions(in: window)
+                }
+                return
+            }
             let lines = try await chat.join(as: nickname)
             let people = await chat.users
             try run.checkWanted()
@@ -370,7 +401,7 @@ final class ChatRoomService {
         guard let server else { return window.end("The room is closed.") }
         Task {
             do {
-                try await server.enter(as: nickname)
+                try await server.enter(as: nickname, takesDirectMessages: true)
                 guard window.isOpen, self.server === server else { return await server.leave() }
                 window.phase = .joined
                 await refresh()
@@ -456,7 +487,9 @@ final class ChatRoomService {
         window.unsent += 1
         Task {
             do {
-                if let person = window.correspondent {
+                if window.isDirect || window.roomClient != nil {
+                    try await postRoom(text, styles, about: answered?.line ?? 0, reaction: false, in: window)
+                } else if let person = window.correspondent {
                     try await send(text, styles, about: answered.flatMap(window.lobbyQuote), to: person, as: window.nickname)
                 } else if let chat = window.chat {
                     try await chat.send(text, styles, about: answered?.line ?? 0)
@@ -486,7 +519,9 @@ final class ChatRoomService {
         window.notice = ""
         Task {
             do {
-                if let person = window.correspondent {
+                if window.isDirect || window.roomClient != nil {
+                    try await postRoom(emoji, .plain, about: line, reaction: true, in: window)
+                } else if let person = window.correspondent {
                     try await react(emoji, to: line, of: person, in: window)
                 } else if let chat = window.chat {
                     try await chat.react(emoji, to: line)
@@ -501,8 +536,84 @@ final class ChatRoomService {
         }
     }
 
+    func messagePerson(at index: Int, in parent: ChatWindow) {
+        guard parent.people.indices.contains(index), parent.phase == .joined else { return }
+        message(parent.people[index], in: parent)
+    }
+
+    func message(_ row: ChatPersonRow, in parent: ChatWindow) {
+        guard parent.phase == .joined, parent.people.contains(row) else { return }
+        if let correspondent = row.correspondent {
+            openConversation(with: correspondent)
+        } else if let person = row.recipient {
+            focus(conversation(in: parent, with: person, name: row.title, incoming: false))
+        }
+    }
+
+    private func conversation(in parent: ChatWindow, with person: UInt32, name: String, incoming: Bool) -> ChatWindow {
+        if let existing = windows.first(where: { window in
+            guard case .direct(let id, let target) = window.place else { return false }
+            return window.isOpen && id == parent.id && target == person
+        }) { return existing }
+        let window = ChatWindow(
+            title: "\(name) — \(parent.title)", place: .direct(room: parent.id, person: person), opensBehind: incoming
+        )
+        window.nickname = parent.nickname
+        window.phase = .joined
+        window.show(parent.letters[person] ?? [], people: [])
+        windows.append(window)
+        return window
+    }
+
+    private func receive(_ news: RoomNews, in parent: ChatWindow, transcript: [ChatLine]? = nil) {
+        let rows = ChatPersonRow.room(news.people)
+        parent.show(transcript ?? Array((parent.lines + news.lines).suffix(1000)), people: rows)
+        parent.typing = news.people.filter { news.typing[$0.id] == false }.map(\.name)
+        let after = parent.lastLetter
+        for (person, events) in news.letters where person != 0 {
+            let lines = events.filter { $0.id > after }
+            guard let last = lines.last else { continue }
+            parent.lastLetter = max(parent.lastLetter, last.id)
+            parent.letters[person] = Array(((parent.letters[person] ?? []) + lines).suffix(500))
+            let name = rows.first { $0.recipient == person }?.title ?? last.nickname
+            let window = conversation(in: parent, with: person, name: name, incoming: true)
+            window.show(parent.letters[person] ?? [], people: [])
+        }
+        for window in windows {
+            guard case .direct(let id, let person) = window.place, id == parent.id else { continue }
+            if let row = rows.first(where: { $0.recipient == person }) {
+                window.phase = .joined
+                window.typing = news.typing[person] == true ? [row.title] : []
+            } else {
+                window.end("This person has left the room.")
+            }
+        }
+    }
+
+    private func postRoom(_ text: String, _ styles: ChatStyles, about: UInt32, reaction: Bool, in window: ChatWindow) async throws {
+        if case .direct(let id, let person) = window.place {
+            guard person != 0, let parent = windows.first(where: { $0.id == id && $0.isOpen }),
+                  parent.phase == .joined else { throw ChatServerError.notRunning }
+            if parent.isOwn, let server {
+                try await server.sendDirect(text, styles: styles, to: person, about: about, reaction: reaction)
+            } else {
+                guard let client = parent.roomClient else { throw ChatServerError.notRunning }
+                try await client.postRoom(text, styles: styles, to: person, about: about, reaction: reaction)
+            }
+        } else {
+            guard let client = window.roomClient else { throw ChatServerError.notRunning }
+            try await client.postRoom(text, styles: styles, to: 0, about: about, reaction: reaction)
+        }
+    }
+
     /// Leaves the rooms whose windows were closed.
     func removeClosedWindows() {
+        for window in windows {
+            guard case .direct(let id, _) = window.place else { continue }
+            if !windows.contains(where: { $0.id == id && $0.isOpen && $0.phase == .joined }) {
+                window.isOpen = false
+            }
+        }
         if infos.contains(where: { !$0.isOpen }) { infos.removeAll { !$0.isOpen } }
         removeClosedTransfers()
         guard windows.contains(where: { !$0.isOpen }) else { return }
@@ -743,6 +854,7 @@ final class ChatWindow: Identifiable {
         case lobby
         /// A conversation with one person in the Lobby.
         case person(ChatCorrespondent)
+        case direct(room: UUID, person: UInt32)
         /// A room that was found on the network.
         case network(DiscoveredServer)
     }
@@ -756,6 +868,10 @@ final class ChatWindow: Identifiable {
     fileprivate let runner = ServiceRunner()
     /// The visit, if it is not one of the room of this computer.
     fileprivate var chat: (any ChatVisit)?
+    fileprivate var roomClient: ChatClient?
+    fileprivate var lastLetter: UInt32 = 0
+    fileprivate var letters: [UInt32: [ChatLine]] = [:]
+    var isDirect: Bool { if case .direct = place { true } else { false } }
 
     @State var isOpen: Bool = true
     @State var phase: Phase = .joining {
@@ -876,7 +992,7 @@ final class ChatWindow: Identifiable {
     }
 
     /// Whether others see the styles of a message. Rooms of other computers have GlobalTalk Chat's protocol.
-    var canStyle: Bool { phase == .joined && room == nil }
+    var canStyle: Bool { phase == .joined && (room == nil || roomClient != nil) }
 
     /// The right-click menu opens at a paragraph of the transcript. It is about the line there until it closes, also when
     /// that line moves.
@@ -994,6 +1110,9 @@ final class ChatWindow: Identifiable {
     }
 
     func end(_ reason: String) {
+        roomClient = nil
+        letters.removeAll()
+        lastLetter = 0
         chat = nil
         people = []
         phase = .ended(reason)

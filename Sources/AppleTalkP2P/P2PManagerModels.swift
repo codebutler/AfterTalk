@@ -27,8 +27,7 @@ public struct P2PNodeConfig: Equatable, Sendable {
     /// Configuration for automatic safe `.softSeed` local AppleTalk LAN bridging when one or
     /// more Trusted Peers have `allowRouterBridge == true` (Issue #399).
     public var autoLANBridge: P2PAutoLANBridgeConfig
-    /// Whether this node takes part in the chat Lobby (`docs/P2P_PROTOCOL.md` section 11). The browser
-    /// can't yet.
+    /// Whether this node takes part in the chat Lobby (`docs/P2P_PROTOCOL.md` section 11).
     public var lobbyEnabled: Bool
     /// Whether people in the Lobby who are no trusted peers may write to this computer alone.
     public var lobbyMessagesFromAnyone: Bool

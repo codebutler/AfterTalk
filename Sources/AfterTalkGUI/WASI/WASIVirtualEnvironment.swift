@@ -734,6 +734,7 @@ final class WASIVirtualEnvironment {
                     ))
                 }
 
+                await appState.p2pService.browserNodeStarted()
                 showBuiltInVolume(
                     named: volumeName, serverName: serverName, hadStoredSharing: hadStoredSharing, appState: appState
                 )

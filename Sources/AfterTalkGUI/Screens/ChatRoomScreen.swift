@@ -14,7 +14,7 @@ struct ChatRoomScreen: Screen {
     let window: ChatWindow
     let appState: AppState
 
-    private var peopleWidth: Float { window.correspondent != nil ? 0 : window.isLobby || window.isOwn ? 210 : 150 }
+    private var peopleWidth: Float { window.correspondent != nil || window.isDirect ? 0 : window.isLobby || window.isOwn ? 210 : 150 }
     private static let buttonWidth: Float = 84
     private static let reactions = [
         (emoji: "👍", name: "Thumbs Up"), (emoji: "👎", name: "Thumbs Down"), (emoji: "😂", name: "Laughing"), (emoji: "🎉", name: "Party"),
@@ -46,6 +46,8 @@ struct ChatRoomScreen: Screen {
                     headline: LobbyRoom.note
                 )
                 Spacing()
+            } else if window.isDirect {
+                TextWrapped("Only you and the recipient see these messages in chat. They travel unencrypted on the local network.")
             } else if let person = window.correspondent {
                 personBanner(person)
             }
@@ -160,7 +162,7 @@ struct ChatRoomScreen: Screen {
         .rowHeight { [self] i in ChatPersonRowView.height(of: window.people[i]) }
         .typeAheadLabels { [self] i in window.people[i].name }
         .onDoubleClick { [self] i in
-            if let person = window.correspondent(at: i) { service.openConversation(with: person) }
+            service.messagePerson(at: i, in: window)
         }
         .rowContextMenu { [self] i in
             if let nickname = window.people.indices.contains(i) ? window.people[i].nickname : nil {
@@ -170,14 +172,22 @@ struct ChatRoomScreen: Screen {
                 }
                 if window.computer(at: i) != nil { Separator() }
             }
+            if window.people.indices.contains(i), window.people[i].recipient != nil {
+                let row = window.people[i]
+                MenuItem("Message...", enabled: window.phase == .joined) { [self] in
+                    service.message(row, in: window)
+                }
+            }
             if let computer = window.computer(at: i) {
                 let person = window.correspondent(at: i), isBlocked = service.isBlocked(computer.id)
                 MenuItem("Message...", enabled: person != nil) { [self] in
                     if let person { service.openConversation(with: person) }
                 }
+                #if !os(WASI)
                 MenuItem("Trust...", enabled: !isBlocked && !service.isPeer(computer.id)) { [self] in
                     window.askAboutLink(to: computer)
                 }
+                #endif
                 Separator()
                 MenuItem("\(isBlocked ? "Unblock" : "Block") \(EmojiPictures.readable(computer.name))") { [self] in
                     service.setBlocked(!isBlocked, computer.id, name: computer.name)
@@ -195,7 +205,11 @@ struct ChatRoomScreen: Screen {
         if case .ended = window.phase {
             BeginDisabled(true) { field(width: width) }
             SameLine(spacing: 8)
-            Button("Join Again", size: ImVec2(Self.buttonWidth, 0)) { [self] in service.join(window) }
+            if window.isDirect {
+                Button("Close", size: ImVec2(Self.buttonWidth, 0)) { [self] in window.isOpen = false }
+            } else {
+                Button("Join Again", size: ImVec2(Self.buttonWidth, 0)) { [self] in service.join(window) }
+            }
         } else {
             BeginDisabled(window.phase != .joined) { field(width: width) }
             SameLine(spacing: 8)

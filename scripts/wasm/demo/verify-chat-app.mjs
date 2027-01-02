@@ -73,8 +73,7 @@ class DemoMac {
     }, timeoutMs);
   }
 
-  /** Opens what lies there. Not with a double click: a slow computer can lose its second half. */
-  async open(x, y) {
+  async click(x, y) {
     await this.cdp.eval(`(async () => {
       const mac = ${this.api};
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -84,6 +83,15 @@ class DemoMac {
       await wait(150);
       mac.sendMouseButton(false, ${x}, ${y});
       await wait(1500);
+    })()`);
+  }
+
+  /** Open with Command-O because a slow computer can miss a double click. */
+  async open(x, y) {
+    await this.click(x, y);
+    await this.cdp.eval(`(async () => {
+      const mac = ${this.api};
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       mac.sendKey('MetaLeft', true);
       await wait(150);
       mac.sendKey('KeyO', true);
@@ -135,6 +143,8 @@ async function chatFrom(cdp, spec, nickname) {
     await sleep(25_000); // The room's name comes a few seconds after the window
     await mac.picture('rooms');
     await mac.type(nickname);
+    // With both the default AfterTalk-… room and Lobby present, the list starts unselected.
+    await mac.click(spec.screenWidth / 2 - 100, 94);
     await mac.press('Enter');
     await until(`${nickname} to join the room`, async () => (await chatRoom(cdp)).people.includes(nickname), 60_000);
     await sleep(3000);
