@@ -120,7 +120,8 @@ struct ExternalLinkItem {
     let url: String
 }
 
-/// Compact Classic Mac Geneva caption row with clickable blue hyperlinks (e.g. Macintosh Garden downloads).
+/// Compact Classic Mac Geneva caption row with clickable blue hyperlinks (e.g. Macintosh Garden downloads)
+/// that wraps cleanly onto multiple lines when the window is narrow, font sizes increase, or strings are localized.
 ///
 /// With a `conjunction` and `suffix` the row reads as one sentence ("Connect to remote A, B, or C peers.").
 @MainActor
@@ -130,38 +131,109 @@ struct ClassicSoftwareLinks: Screen {
     var conjunction: String?
     var suffix: String?
 
+    private enum InlineToken {
+        case text(String)
+        case link(ExternalLinkItem, trailingComma: Bool)
+    }
+
     private func tooltip(for item: ExternalLinkItem) -> String {
         URL(string: item.url)?.host == "macintoshgarden.org"
             ? "Open on Macintosh Garden (\(item.url))"
             : "Open \(item.url)"
     }
 
+    /// Packs inline token widths into visual lines fitting within `maxWidth`.
+    static func wrapTokenLines(widths: [Float], spacing: Float, maxWidth: Float) -> [[Int]] {
+        guard !widths.isEmpty else { return [] }
+        let limit = max(1, maxWidth)
+        var lines: [[Int]] = []
+        var currentLine: [Int] = []
+        var currentWidth: Float = 0
+
+        for (index, tokenW) in widths.enumerated() {
+            if currentLine.isEmpty {
+                currentLine.append(index)
+                currentWidth = tokenW
+            } else if currentWidth + spacing + tokenW <= limit {
+                currentLine.append(index)
+                currentWidth += spacing + tokenW
+            } else {
+                lines.append(currentLine)
+                currentLine = [index]
+                currentWidth = tokenW
+            }
+        }
+        if !currentLine.isEmpty {
+            lines.append(currentLine)
+        }
+        return lines
+    }
+
+    private static func appendTextTokens(_ text: String, into tokens: inout [InlineToken], font: UnsafeMutablePointer<ImFont>?, maxWidth: Float) {
+        guard !text.isEmpty else { return }
+        if UI.calcTextSize(text, font: font).x <= maxWidth {
+            tokens.append(.text(text))
+        } else {
+            for word in text.split(whereSeparator: \.isWhitespace) {
+                tokens.append(.text(String(word)))
+            }
+        }
+    }
+
     @UIBuilder var body: Void {
-        GenevaScope {
-            Text(prefix)
-            ForEachIndex(links.indices) { i in
-                if i > 0 {
-                    SameLine(spacing: 0)
-                    Text(",")
-                    SameLine(spacing: 4)
-                    if let conjunction, i == links.count - 1 {
-                        Text(conjunction)
-                        SameLine(spacing: 4)
-                    }
-                } else {
-                    SameLine(spacing: 4)
+        let font = AppFonts.geneva
+        let tokenGap: Float = 4
+        let availWidth = max(1, UI.contentRegionAvail.x)
+        let commaW = UI.calcTextSize(",", font: font).x
+
+        let tokens: [InlineToken] = {
+            var out: [InlineToken] = []
+            Self.appendTextTokens(prefix, into: &out, font: font, maxWidth: availWidth)
+            for i in links.indices {
+                if i > 0, let conjunction, i == links.count - 1 {
+                    Self.appendTextTokens(conjunction, into: &out, font: font, maxWidth: availWidth)
                 }
-                let item = links[i]
-                TextLink(item.label) {
-                    if let url = URL(string: item.url) {
-                        PlatformBridge.openURL(url)
-                    }
-                }
-                .tooltip(tooltip(for: item))
+                out.append(.link(links[i], trailingComma: i < links.count - 1))
             }
             if let suffix {
-                SameLine(spacing: 4)
-                Text(suffix)
+                Self.appendTextTokens(suffix, into: &out, font: font, maxWidth: availWidth)
+            }
+            return out
+        }()
+
+        let widths: [Float] = tokens.map { token in
+            switch token {
+            case .text(let s):
+                return UI.calcTextSize(s, font: font).x
+            case .link(let item, let trailingComma):
+                return UI.calcTextSize(item.label, font: font).x + (trailingComma ? commaW : 0)
+            }
+        }
+        let lines = Self.wrapTokenLines(widths: widths, spacing: tokenGap, maxWidth: availWidth)
+
+        GenevaScope {
+            ForEachIndex(lines.indices) { lineIdx in
+                let line = lines[lineIdx]
+                ForEachIndex(line.indices) { pos in
+                    if pos > 0 {
+                        SameLine(spacing: tokenGap)
+                    }
+                    switch tokens[line[pos]] {
+                    case .text(let s):
+                        Text(s)
+                    case .link(let item, let trailingComma):
+                        TextLink(item.label) {
+                            if let url = URL(string: item.url) {
+                                PlatformBridge.openURL(url)
+                            }
+                        }
+                        .tooltip(tooltip(for: item))
+                        if trailingComma {
+                            SameLine(spacing: 0)
+                            Text(",")
+                        }
+                    }
+                }
             }
         }
     }

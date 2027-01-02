@@ -172,11 +172,8 @@ struct P2PActivityScreen: Screen {
 
     @UIBuilder private func renderPeersTab(snap: P2PSnapshot) -> Void {
         let rows = buildActivePeerRows(snap: snap)
-        ContentRegion { [self] avail in
-            let tableW = max(240, avail.x)
-            let footerReserve: Float = 30
-            let tableH = max(120, avail.y - footerReserve)
-
+        let tableW = max(240, UI.contentRegionAvail.x)
+        BottomDockedLayout("##p2p_activity_peers_layout", spacing: 8, minContentHeight: 120) { [self] tableH in
             ListTable(
                 "##p2p_activity_peers_table",
                 columns: 5,
@@ -235,8 +232,7 @@ struct P2PActivityScreen: Screen {
                 }
             }
 
-            Spacing()
-
+        } footer: { [self] in
             let selectedRow = rows.first { $0.peerID == p2p.selectedPeerID }
             let onlineCount = rows.filter(\.state.isConnected).count
             let summary = "\(PlatinumForm.plural(onlineCount, "connected peer")), \(PlatinumForm.plural(rows.count, "peer")) total, Virtual Net \(snap.virtualNetwork)"
@@ -282,11 +278,8 @@ struct P2PActivityScreen: Screen {
             }
         }()
 
-        ContentRegion { [self] avail in
-            let tableW = max(240, avail.x)
-            let footerReserve: Float = 21
-            let tableH = max(120, avail.y - footerReserve)
-
+        let tableW = max(240, UI.contentRegionAvail.x)
+        BottomDockedLayout("##p2p_activity_relays_layout", spacing: 8, minContentHeight: 120) { tableH in
             ListTable(
                 "##p2p_activity_relays_table",
                 columns: 4,
@@ -337,8 +330,7 @@ struct P2PActivityScreen: Screen {
                 }
             }
 
-            Spacing()
-
+        } footer: { [self] in
             let turnTrimmed = p2p.turnHostWithoutLogin.trimmingCharacters(in: .whitespacesAndNewlines)
             let turnSummary: String = {
                 if turnTrimmed.isEmpty {
@@ -347,18 +339,15 @@ struct P2PActivityScreen: Screen {
                 let mode = p2p.turnRelayOnly ? "Relay Only" : "Fallback"
                 return "TURN Relay: \(turnTrimmed):\(p2p.turnPort) (\(mode))"
             }()
-            Caption("\(PlatinumForm.plural(snap.connectedRelayCount, "signaling relay")) connected, \(turnSummary)")
+            Caption("\(PlatinumForm.plural(snap.connectedRelayCount, "signaling relay")) connected, \(turnSummary)", wrapped: true)
         }
     }
 
     // MARK: - Tab 2: Activity Log
 
     @UIBuilder private func renderLogTab() -> Void {
-        ContentRegion { [self] avail in
-            let tableW = max(240, avail.x)
-            let footerReserve: Float = 30
-            let tableH = max(120, avail.y - footerReserve)
-
+        let tableW = max(240, UI.contentRegionAvail.x)
+        BottomDockedLayout("##p2p_activity_log_layout", spacing: 8, minContentHeight: 120) { [self] tableH in
             ListTable(
                 "##p2p_activity_log_table",
                 columns: 4,
@@ -395,8 +384,7 @@ struct P2PActivityScreen: Screen {
                 }
             }
 
-            Spacing()
-
+        } footer: { [self] in
             let originX = UI.cursorPos.x
             let summaryText = p2p.activityLog.isEmpty
                 ? "Start Peer Sharing to see relays, connections, and trust requests."

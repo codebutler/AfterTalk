@@ -61,7 +61,8 @@ extension SettingsScreen {
         let locked = arap.isRunning || arap.isStarting
         let mode = arap.selectedProtocolMode
 
-        // Group 1: Protocol Mode & Serial/TCP Transports
+        BottomDockedLayout("##settings_arap_pane", spacing: 8) { [self] _ in
+            // Group 1: Protocol Mode & Serial/TCP Transports
         PlatinumGroupBox("Dial-In Transports", width: width) { [self] in
             BeginDisabled(locked) { [self] in
                 let protocolBinding = Binding<Int32>(
@@ -349,15 +350,16 @@ extension SettingsScreen {
             }
         }
 
-        let problems = [arap.snapshot.serialProblem, arap.snapshot.routerProblem].compactMap { $0 }
-        renderPaneError(arap.errorMessage.isEmpty ? problems.joined(separator: "\n") : arap.errorMessage)
-
-        renderBottomSoftwareLinks(
-            prefix: "Vintage Mac software:",
-            links: [
-                ExternalLinkItem(label: "Apple Remote Access 2.1", url: "https://macintoshgarden.org/apps/apple-remote-access"),
-                ExternalLinkItem(label: "FreePPP / Open Transport PPP", url: "https://macintoshgarden.org/apps/freeppp"),
-            ]
-        )
+            let problems = [arap.snapshot.serialProblem, arap.snapshot.routerProblem].compactMap { $0 }
+            renderPaneError(arap.errorMessage.isEmpty ? problems.joined(separator: "\n") : arap.errorMessage)
+        } footer: { [self] in
+            renderPaneFooter(
+                linksPrefix: "Vintage Mac software:",
+                links: [
+                    ExternalLinkItem(label: "Apple Remote Access 2.1", url: "https://macintoshgarden.org/apps/apple-remote-access"),
+                    ExternalLinkItem(label: "FreePPP / Open Transport PPP", url: "https://macintoshgarden.org/apps/freeppp"),
+                ]
+            )
+        }
     }
 }

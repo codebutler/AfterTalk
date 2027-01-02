@@ -226,17 +226,14 @@ struct PrintingActivityScreen: Screen {
                 return !printing.errorMessage.isEmpty ? printing.errorMessage : printing.airPrintErrorMessage
             }()
             let showError = !combinedError.isEmpty
-            // `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`.
-            let bottomReserve: Float = DialogButtonBar.reservedHeight(hasDefaultButton: false) + (showError ? 24 : 0)
 
             // Main scrollable AppleShare IP–style multi-column table of recent print jobs
-            ContentRegion { [self] avail in
-                let tableH = max(110, avail.y - bottomReserve)
-
+            BottomDockedLayout("##printing_activity_layout", spacing: 0, minContentHeight: 110) { [self] tableH in
+                let tableW = UI.contentRegionAvail.x
                 if printing.receivedJobs.isEmpty {
                     ListWell(
                         "##printers_jobs_empty",
-                        size: ImVec2(avail.x, tableH)
+                        size: ImVec2(tableW, tableH)
                     ) {
                         TextDisabled("No print jobs received yet.")
                         TextDisabled("Print from a vintage Mac (PAP/LPR) or an iOS/macOS device (AirPrint).")
@@ -245,7 +242,7 @@ struct PrintingActivityScreen: Screen {
                     ListTable(
                         "##printers_recent_jobs_table",
                         columns: 6,
-                        size: ImVec2(avail.x, tableH)
+                        size: ImVec2(tableW, tableH)
                     ) { [self] in
                         TableSetupColumn("Job Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
                         TableSetupColumn("Printer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 124)
@@ -368,40 +365,40 @@ struct PrintingActivityScreen: Screen {
                         }
                     }
                 }
-            }
-
-            if showError {
-                Spacing()
-                ErrorText(combinedError)
-            }
-
-            let canOpenJob = (printing.selectedJob?.outputPath != nil)
-            var leadingButtons: [DialogButton] = [
-                DialogButton("LaserWriter Utility...", minWidth: 136) { [self] in
-                    appState.openLaserWriterUtilityWindow()
+            } footer: { [self] in
+                if showError {
+                    Spacing()
+                    ErrorText(combinedError)
                 }
-            ]
-            if destKind != .cupsPrinter {
-                leadingButtons.append(
-                    DialogButton("Open Folder", minWidth: 96) { [self] in
-                        printing.openOutputFolder()
+
+                let canOpenJob = (printing.selectedJob?.outputPath != nil)
+                var leadingButtons: [DialogButton] = [
+                    DialogButton("LaserWriter Utility...", minWidth: 136) { [self] in
+                        appState.openLaserWriterUtilityWindow()
                     }
+                ]
+                if destKind != .cupsPrinter {
+                    leadingButtons.append(
+                        DialogButton("Open Folder", minWidth: 96) { [self] in
+                            printing.openOutputFolder()
+                        }
+                    )
+                }
+                DialogButtonBar(
+                    leading: leadingButtons,
+                    trailing: [
+                        DialogButton("Clear History", minWidth: 96, enabled: !printing.receivedJobs.isEmpty) { [self] in
+                            printing.clearJobHistory()
+                        },
+                        DialogButton("Reveal Output", minWidth: 100, enabled: canOpenJob) { [self] in
+                            printing.revealSelectedJob()
+                        },
+                        DialogButton("Open Output", minWidth: 96, enabled: canOpenJob) { [self] in
+                            printing.openSelectedJob()
+                        },
+                    ]
                 )
             }
-            DialogButtonBar(
-                leading: leadingButtons,
-                trailing: [
-                    DialogButton("Clear History", minWidth: 96, enabled: !printing.receivedJobs.isEmpty) { [self] in
-                        printing.clearJobHistory()
-                    },
-                    DialogButton("Reveal Output", minWidth: 100, enabled: canOpenJob) { [self] in
-                        printing.revealSelectedJob()
-                    },
-                    DialogButton("Open Output", minWidth: 96, enabled: canOpenJob) { [self] in
-                        printing.openSelectedJob()
-                    },
-                ]
-            )
         }
     }
 

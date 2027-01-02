@@ -44,16 +44,21 @@ extension SettingsScreen {
 
     @UIBuilder func renderBackupsBody(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
-        let errorReserve: Float = backups.errorMessage.isEmpty ? 0 : 24
-        let tableH = max(140, (UI.contentRegionAvail.y - 68 - errorReserve).rounded(.down))
 
         // Configured Vintage Mac Backup Targets (List -> Double-Click / Edit... -> Modal)
-        PlatinumGroupBox("Vintage Mac Backup Targets", width: width) { [self] in
-            ListTable(
-                "##backup_targets_table",
-                columns: 4,
-                size: ImVec2(boxInnerWidth, tableH)
-            ) { [self] in
+        BottomDockedLayout("##backups_pane", spacing: 8, minContentHeight: 180) { [self] boxAvailH in
+            PlatinumGroupBox("Vintage Mac Backup Targets", width: width, height: boxAvailH) { [self] in
+                BottomDockedLayout(
+                    "##backups_targets_box",
+                    spacing: 8,
+                    minContentHeight: 140,
+                    anchorFooterToBottom: false
+                ) { [self] tableH in
+                    ListTable(
+                        "##backup_targets_table",
+                        columns: 4,
+                        size: ImVec2(boxInnerWidth, tableH)
+                    ) { [self] in
                 TableSetupColumn("Machine / Target", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
                 TableSetupColumn("Endpoint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
                 TableSetupColumn("Schedule", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
@@ -118,24 +123,25 @@ extension SettingsScreen {
                 }
             }
 
-            Spacing()
-
-            ListButtonBar(
-                id: "bk",
-                add: .init { [self] in
-                    backups.openAddTargetModal(
-                        savedServers: appState.savedServerStore.servers,
-                        defaultInterface: appState.links.defaultInterface
+                } footer: { [self] in
+                    ListButtonBar(
+                        id: "bk",
+                        add: .init { [self] in
+                            backups.openAddTargetModal(
+                                savedServers: appState.savedServerStore.servers,
+                                defaultInterface: appState.links.defaultInterface
+                            )
+                        },
+                        edit: .init(enabled: backups.selectedJobStatus != nil) { [self] in backups.openEditTargetModal() },
+                        remove: .init(enabled: backups.selectedJobStatus != nil) { [self] in backups.removeSelectedTarget() }
                     )
-                },
-                edit: .init(enabled: backups.selectedJobStatus != nil) { [self] in backups.openEditTargetModal() },
-                remove: .init(enabled: backups.selectedJobStatus != nil) { [self] in backups.removeSelectedTarget() }
-            )
+                }
 
-            renderBackupTargetModal()
+                renderBackupTargetModal()
+            }
+        } footer: { [self] in
+            renderPaneFooter(error: backups.errorMessage)
         }
-
-        renderPaneError(backups.errorMessage)
     }
 
     // MARK: - Add / Edit Backup Target Modal

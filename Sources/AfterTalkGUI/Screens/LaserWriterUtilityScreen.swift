@@ -53,16 +53,13 @@ struct LaserWriterUtilityScreen: Screen {
             Spacing()
 
             // 3. CDEF 8 Tab Well: Installed Fonts | PostScript Console
-            // Extends cleanly to the bottom margin; only reserves a compact inline banner
+            // Extends cleanly to the bottom margin; automatically shrinks for the inline banner
             // when an active error or in-flight progress message needs attention.
             let showInlineBanner = !utility.errorMessage.isEmpty
                 || (utility.isBusy && !utility.statusMessage.isEmpty)
-            ContentRegion { [self] avail in
-                let itemGap = UI.itemSpacing.y
-                let bannerRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 2
-                let bannerReserve = showInlineBanner ? (itemGap * 2 + bannerRowH).rounded(.up) : Float(2)
-                let tabHeight = max(180, avail.y - bannerReserve)
-
+            let availW = UI.contentRegionAvail.x
+            BottomDockedLayout("##lw_utility_layout", spacing: 8, minContentHeight: 180) { [self] tabsAvailH in
+                let tabHeight = showInlineBanner ? max(180, tabsAvailH) : max(180, tabsAvailH - 2)
                 let fontsTabLabel = utility.fonts.isEmpty
                     ? "Installed Fonts"
                     : "Installed Fonts (\(utility.fonts.count))"
@@ -71,7 +68,7 @@ struct LaserWriterUtilityScreen: Screen {
                     "##lw_utility_tabs",
                     tabs: [fontsTabLabel, "PostScript Console"],
                     selection: utility.$selectedTab,
-                    width: avail.x,
+                    width: availW,
                     height: tabHeight
                 ) { [self] in
                     if utility.selectedTab == 0 {
@@ -80,12 +77,10 @@ struct LaserWriterUtilityScreen: Screen {
                         renderConsoleTab(selected: selectedPrinter)
                     }
                 }
-            }
-
-            // 4. Compact inline error / active progress banner (hidden when idle)
-            if showInlineBanner {
-                Spacing()
-                renderInlineBanner()
+            } footer: { [self] in
+                if showInlineBanner {
+                    renderInlineBanner()
+                }
             }
 
             // 5. Classic Mac Rename Printer modal

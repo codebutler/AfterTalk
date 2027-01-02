@@ -772,34 +772,35 @@ struct AppleTalkToolsScreen: Screen {
         }
 
         Spacing()
-        ListWell("##at_resolver_log", size: ImVec2(-1, -34)) { [self] in
-            if resolver.outputLines.isEmpty {
-                TextDisabled("Enter an NBP name or AppleTalk address (65280.128.250) and click Resolve.")
-            } else {
-                MonospaceScope { [self] in
-                    ForEachIndex(resolver.outputLines.indices) { i in
-                        Text(resolver.outputLines[i]).wrapped()
+        BottomDockedLayout("##at_resolver_layout", spacing: 8, minContentHeight: 100) { [self] logH in
+            ListWell("##at_resolver_log", size: ImVec2(-1, logH)) { [self] in
+                if resolver.outputLines.isEmpty {
+                    TextDisabled("Enter an NBP name or AppleTalk address (65280.128.250) and click Resolve.")
+                } else {
+                    MonospaceScope { [self] in
+                        ForEachIndex(resolver.outputLines.indices) { i in
+                            Text(resolver.outputLines[i]).wrapped()
+                        }
                     }
                 }
             }
-        }
-
-        Spacing()
-        BeginDisabled(resolver.resolvedAddress.isEmpty) { [self] in
-            Button("Copy Result", size: ImVec2(104, 0)) { [self] in
-                let summary = resolver.resolvedMAC.isEmpty
-                    ? resolver.resolvedAddress
-                    : "\(resolver.resolvedAddress) (\(resolver.resolvedMAC))"
-                resolver.copyToClipboard(summary)
+        } footer: { [self] in
+            BeginDisabled(resolver.resolvedAddress.isEmpty) { [self] in
+                Button("Copy Result", size: ImVec2(104, 0)) { [self] in
+                    let summary = resolver.resolvedMAC.isEmpty
+                        ? resolver.resolvedAddress
+                        : "\(resolver.resolvedAddress) (\(resolver.resolvedMAC))"
+                    resolver.copyToClipboard(summary)
+                }
+                SameLine(spacing: 8)
+                Button("Ping", size: ImVec2(72, 0)) { [self] in
+                    pingTargetFromOtherTab(resolver.resolvedAddress, ifaceName: ifaceName)
+                }
             }
             SameLine(spacing: 8)
-            Button("Ping", size: ImVec2(72, 0)) { [self] in
-                pingTargetFromOtherTab(resolver.resolvedAddress, ifaceName: ifaceName)
+            Button("Clear Output", size: ImVec2(104, 0)) { [self] in
+                resolver.clearOutput()
             }
-        }
-        SameLine(spacing: 8)
-        Button("Clear Output", size: ImVec2(104, 0)) { [self] in
-            resolver.clearOutput()
         }
     }
 
@@ -866,107 +867,107 @@ struct AppleTalkToolsScreen: Screen {
 
         Spacing()
 
-        if pingService.replies.isEmpty {
-            ListWell("##aep_replies_empty", size: ImVec2(-1, -34)) { [self] in
-                if pingService.isPinging {
-                    TextDisabled("Waiting for AEP echo replies...")
-                } else {
-                    TextDisabled("Enter an AppleTalk address (65280.128) or NBP name (Mac7) and click Ping.")
-                }
-            }
-        } else {
-            ListTable(
-                "##aep_replies_table",
-                columns: 5,
-                size: ImVec2(-1, -34)
-            ) { [self] in
-                TableSetupColumn("Seq", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 48)
-                TableSetupColumn("From", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                TableSetupColumn("Bytes", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                TableSetupColumn("RTT", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 92)
-                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
-
-                ForEachIndex(0..<pingService.replies.count) { [self] i in
-                    let reply = pingService.replies[i]
-                    let isTimeout = !reply.succeeded
-                    let rowColor = isTimeout
-                        ? UI.platinumErrorTextColor
-                        : UI.platinumRowTextColor(selected: false)
-
-                    TableNextRow()
-
-                    TableNextColumn()
-                    Text("\(reply.sequence)").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
-
-                    TableNextColumn()
-                    Text(reply.responder?.description ?? reply.target.description)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
-
-                    TableNextColumn()
-                    Text(isTimeout ? "—" : "\(reply.ddpPayloadSize) B")
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
-
-                    TableNextColumn()
-                    if let ms = reply.roundTripMilliseconds {
-                        Text(String(format: "%.2f ms", ms))
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
-                    } else {
-                        Text("—").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
-                    }
-
-                    TableNextColumn()
-                    Text(isTimeout ? "Request timeout" : "Echo reply")
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
-                }
-
-                if pingService.autoScroll && pingService.needsScrollToBottom {
-                    ScrollHereY(1.0)
-                    let _ = { pingService.needsScrollToBottom = false }()
-                }
-            }
-        }
-
-        Spacing()
-
-        ContentRegion { [self] avail in
-            let originX = UI.cursorPos.x
-            BeginDisabled(pingService.replies.isEmpty) { [self] in
-                Button("Copy Log", size: ImVec2(88, 0)) { [self] in
-                    pingService.copyToClipboard(pingService.exportLogText())
-                }
-            }
-            SameLine(spacing: 8)
-            Button("Clear", size: ImVec2(72, 0)) { [self] in
-                pingService.clear()
-            }
-
-            let statusText: String = {
-                let statsLine = pingService.formattedStatsLine()
-                if !statsLine.isEmpty {
-                    let prefix: String
+        BottomDockedLayout("##aep_ping_layout", spacing: 8, minContentHeight: 100) { [self] listH in
+            if pingService.replies.isEmpty {
+                ListWell("##aep_replies_empty", size: ImVec2(-1, listH)) { [self] in
                     if pingService.isPinging {
-                        prefix = "Pinging"
-                    } else if pingService.statusMessage == "Stopped." {
-                        prefix = "Stopped"
+                        TextDisabled("Waiting for AEP echo replies...")
                     } else {
-                        prefix = "Done"
+                        TextDisabled("Enter an AppleTalk address (65280.128) or NBP name (Mac7) and click Ping.")
                     }
-                    let compactStats = statsLine.replacingOccurrences(of: "  —  ", with: ", ")
-                    return "\(prefix) — \(compactStats)"
                 }
-                if !pingService.statusMessage.isEmpty {
-                    return pingService.statusMessage
-                }
-                return "AEP Echo (DDP type 4, socket 4)"
-            }()
+            } else {
+                ListTable(
+                    "##aep_replies_table",
+                    columns: 5,
+                    size: ImVec2(-1, listH)
+                ) { [self] in
+                    TableSetupColumn("Seq", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 48)
+                    TableSetupColumn("From", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                    TableSetupColumn("Bytes", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                    TableSetupColumn("RTT", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 92)
+                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
 
-            let statusW = UI.calcTextSize(statusText, font: AppFonts.geneva).x
-            let targetX = max(UI.cursorPos.x + 12, originX + avail.x - statusW)
-            SameLine(spacing: 0)
-            SetCursorPosX(targetX)
-            Caption(statusText).alignTextToFramePadding()
+                    ForEachIndex(0..<pingService.replies.count) { [self] i in
+                        let reply = pingService.replies[i]
+                        let isTimeout = !reply.succeeded
+                        let rowColor = isTimeout
+                            ? UI.platinumErrorTextColor
+                            : UI.platinumRowTextColor(selected: false)
+
+                        TableNextRow()
+
+                        TableNextColumn()
+                        Text("\(reply.sequence)").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
+
+                        TableNextColumn()
+                        Text(reply.responder?.description ?? reply.target.description)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
+
+                        TableNextColumn()
+                        Text(isTimeout ? "—" : "\(reply.ddpPayloadSize) B")
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
+
+                        TableNextColumn()
+                        if let ms = reply.roundTripMilliseconds {
+                            Text(String(format: "%.2f ms", ms))
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
+                        } else {
+                            Text("—").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
+                        }
+
+                        TableNextColumn()
+                        Text(isTimeout ? "Request timeout" : "Echo reply")
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowColor)
+                    }
+
+                    if pingService.autoScroll && pingService.needsScrollToBottom {
+                        ScrollHereY(1.0)
+                        let _ = { pingService.needsScrollToBottom = false }()
+                    }
+                }
+            }
+        } footer: { [self] in
+            ContentRegion { [self] avail in
+                let originX = UI.cursorPos.x
+                BeginDisabled(pingService.replies.isEmpty) { [self] in
+                    Button("Copy Log", size: ImVec2(88, 0)) { [self] in
+                        pingService.copyToClipboard(pingService.exportLogText())
+                    }
+                }
+                SameLine(spacing: 8)
+                Button("Clear", size: ImVec2(72, 0)) { [self] in
+                    pingService.clear()
+                }
+
+                let statusText: String = {
+                    let statsLine = pingService.formattedStatsLine()
+                    if !statsLine.isEmpty {
+                        let prefix: String
+                        if pingService.isPinging {
+                            prefix = "Pinging"
+                        } else if pingService.statusMessage == "Stopped." {
+                            prefix = "Stopped"
+                        } else {
+                            prefix = "Done"
+                        }
+                        let compactStats = statsLine.replacingOccurrences(of: "  —  ", with: ", ")
+                        return "\(prefix) — \(compactStats)"
+                    }
+                    if !pingService.statusMessage.isEmpty {
+                        return pingService.statusMessage
+                    }
+                    return "AEP Echo (DDP type 4, socket 4)"
+                }()
+
+                let statusW = UI.calcTextSize(statusText, font: AppFonts.geneva).x
+                let targetX = max(UI.cursorPos.x + 12, originX + avail.x - statusW)
+                SameLine(spacing: 0)
+                SetCursorPosX(targetX)
+                Caption(statusText).alignTextToFramePadding()
+            }
         }
     }
 
@@ -1043,14 +1044,13 @@ struct AppleTalkToolsScreen: Screen {
 
         // Main split area: top live packet table + bottom decoded details & hex dump inspector
         let selected = monitor.selectedPacket
-        ContentRegion { avail in
-            let bottomBarH: Float = 32
-            let splitH = max(180, avail.y - bottomBarH)
+        let pktAvailW = UI.contentRegionAvail.x
+        BottomDockedLayout("##pkt_monitor_layout", spacing: 8, minContentHeight: 180) { [self] splitH in
             let tableH = max(108, floor(splitH * 0.50))
             let inspectorH = max(90, splitH - tableH - 6)
 
             if filtered.isEmpty {
-                ListWell("##pkt_table_empty", size: ImVec2(-1, tableH)) { [self] in
+                ListWell("##pkt_table_empty", size: ImVec2(pktAvailW, tableH)) { [self] in
                     if monitor.isCapturing {
                         TextDisabled("Listening for AppleTalk packets on \(NetworkInterfaceDisplay.shortLabel(for: ifaceName))...")
                     } else if monitor.packets.isEmpty {
@@ -1063,7 +1063,7 @@ struct AppleTalkToolsScreen: Screen {
                 ListTable(
                     "##pkt_monitor_table",
                     columns: 7,
-                    size: ImVec2(-1, tableH)
+                    size: ImVec2(pktAvailW, tableH)
                 ) { [self] in
                     TableSetupColumn("#", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 28)
                     TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
@@ -1129,8 +1129,8 @@ struct AppleTalkToolsScreen: Screen {
             Spacing()
 
             // Side-by-side inspector panes: decoded fields (left) + hex/ASCII dump (right)
-            let detailW = floor((avail.x - 6) * 0.46)
-            let hexW = max(140, avail.x - detailW - 6)
+            let detailW = floor((pktAvailW - 6) * 0.46)
+            let hexW = max(140, pktAvailW - detailW - 6)
 
             ListWell("##pkt_details", size: ImVec2(detailW, inspectorH)) {
                 if let pkt = selected {
@@ -1163,12 +1163,8 @@ struct AppleTalkToolsScreen: Screen {
                     TextDisabled("Hex / ASCII payload dump appears here.")
                 }
             }
-        }
-
-        Spacing()
-
-        // Bottom copy / export bar
-        ContentRegion { _ in
+        } footer: { [self] in
+            // Bottom copy / export bar
             BeginDisabled(selected == nil) { [self] in
                 Button("Copy Summary", size: ImVec2(114, 0)) { [self] in
                     if let pkt = selected {

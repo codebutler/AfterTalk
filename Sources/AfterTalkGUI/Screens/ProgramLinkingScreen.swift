@@ -39,15 +39,10 @@ struct ProgramLinkingScreen: Screen {
             Spacing()
 
             // Main 2-column Platinum split: Left (Hosts + Linkable Apps) | Right (Auth + Actions/Dictionary Tabs)
-            // (`avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`).
-            ContentRegion { [self] avail in
-                let itemGap = UI.itemSpacing.y
-                let statusRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 2
-                // Exact height below ContentRegion: ItemSpacing.y + Spacing() + Separator(1 + ItemSpacing.y) + Spacing() + statusRowH
-                let footerHeight = (itemGap * 4 + 1 + statusRowH).rounded(.up)
-                let bodyHeight = max(280, avail.y - footerHeight)
+            let availW = UI.contentRegionAvail.x
+            BottomDockedLayout("##ppc_main_layout", spacing: 8, minContentHeight: 280) { [self] bodyHeight in
                 let leftWidth: Float = 276
-                let rightWidth = max(440, avail.x - leftWidth - 10)
+                let rightWidth = max(440, availW - leftWidth - 10)
 
                 Child("##ppc_left_col", size: ImVec2(leftWidth, bodyHeight)) { [self] in
                     renderLeftColumn(width: leftWidth, height: bodyHeight)
@@ -58,15 +53,13 @@ struct ProgramLinkingScreen: Screen {
                 Child("##ppc_right_col", size: ImVec2(rightWidth, bodyHeight)) { [self] in
                     renderRightColumn(width: rightWidth, height: bodyHeight)
                 }
+            } footer: { [self] in
+                Separator()
+                Spacing()
+                renderStatusFooter()
             }
 
             renderConfirmModal()
-
-            // Bottom Classic Mac status placard
-            Spacing()
-            Separator()
-            Spacing()
-            renderStatusFooter()
         }
     }
 

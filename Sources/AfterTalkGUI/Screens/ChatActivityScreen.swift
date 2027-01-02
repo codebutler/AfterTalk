@@ -51,10 +51,9 @@ struct ChatActivityScreen: Screen {
             }
 
             let rows = rows
-            ContentRegion { avail in
-                let footerReserve: Float = 30
+            BottomDockedLayout("##chat_activity_layout", spacing: 8, minContentHeight: 110) { tableH in
                 ListTable(
-                    "##chat_activity_table", columns: 5, size: ImVec2(avail.x, max(110, avail.y - footerReserve))
+                    "##chat_activity_table", columns: 5, size: ImVec2(UI.contentRegionAvail.x, tableH)
                 ) {
                     TableSetupColumn("Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.4)
                     TableSetupColumn("Computer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.6)
@@ -72,16 +71,15 @@ struct ChatActivityScreen: Screen {
                         }
                     }
                 }
-            }
-
-            Spacing()
-            ContentRegion { [self] avail in
-                let originX = UI.cursorPos.x
-                let buttonWidth: Float = 130
-                SetCursorPosX(max(originX, originX + avail.x - buttonWidth))
-                BeginDisabled(!chat.isRunning) { [self] in
-                    Button("Open Chat Window##chat_act_open", size: ImVec2(buttonWidth, 0)) { [self] in
-                        chat.openOwnRoom()
+            } footer: { [self] in
+                ContentRegion { [self] avail in
+                    let originX = UI.cursorPos.x
+                    let buttonWidth: Float = 130
+                    SetCursorPosX(max(originX, originX + avail.x - buttonWidth))
+                    BeginDisabled(!chat.isRunning) { [self] in
+                        Button("Open Chat Window##chat_act_open", size: ImVec2(buttonWidth, 0)) { [self] in
+                            chat.openOwnRoom()
+                        }
                     }
                 }
             }

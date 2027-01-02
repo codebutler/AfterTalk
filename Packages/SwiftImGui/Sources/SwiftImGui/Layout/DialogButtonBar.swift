@@ -217,19 +217,17 @@ public struct DialogButtonBar: UIComponent {
         let hasLeading = !leading.isEmpty
         for (i, btn) in leading.enumerated() {
             if i > 0 {
-                SameLine(offsetFromStartX: layout.leadingX[i])
-            } else {
-                SetCursorPosX(layout.leadingX[i])
+                SameLine(spacing: 0)
             }
+            SetCursorPosX(layout.leadingX[i])
             renderButton(btn, width: leadingW[i])
         }
 
         for (i, btn) in trailing.enumerated() {
             if hasLeading || i > 0 {
-                SameLine(offsetFromStartX: layout.trailingX[i])
-            } else {
-                SetCursorPosX(layout.trailingX[i])
+                SameLine(spacing: 0)
             }
+            SetCursorPosX(layout.trailingX[i])
             renderButton(btn, width: trailingW[i])
         }
     }

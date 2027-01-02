@@ -123,13 +123,14 @@ struct ARAPActivityScreen: Screen {
                 Spacing()
 
                 // Group 2: Live Dial-In Session Log filling the remaining window height cleanly
-                // (`rem.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`).
-                ContentRegion { rem in
-                    let logChromeReserve: Float = 63
-                    let logTableH = max(84, rem.y - logChromeReserve)
-                    let clearW: Float = 66
-
-                    PlatinumGroupBox("Session Log", width: boxWidth) { [self] in
+                let clearW: Float = 66
+                PlatinumGroupBox("Session Log", width: boxWidth, height: max(140, LayoutBounds.availableHeight())) { [self] in
+                    BottomDockedLayout(
+                        "##arap_activity_log_layout",
+                        spacing: 8,
+                        minContentHeight: 84,
+                        anchorFooterToBottom: false
+                    ) { [self] logTableH in
                         ListTable(
                             "##arap_activity_log",
                             columns: 4,
@@ -160,8 +161,7 @@ struct ARAPActivityScreen: Screen {
                                 Text(entry.detail).tooltip(entry.detail)
                             }
                         }
-
-                        Spacing()
+                    } footer: { [self] in
                         let footerOriginX = UI.cursorPos.x
                         Caption("Total sessions served: \(arap.snapshot.totalSessionsServed), ARAP routed via AppleTalk Router, PPP via Userspace NAT.")
                             .alignTextToFramePadding()

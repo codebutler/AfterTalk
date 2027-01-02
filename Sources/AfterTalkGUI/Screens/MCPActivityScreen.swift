@@ -68,14 +68,10 @@ struct MCPActivityScreen: Screen {
                 )
             }
 
-            // Full-height Platinum tool call log table + footer bar (matching ProxyActivityScreen;
-            // `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`).
-            ContentRegion { [self] avail in
-                let tableW = max(240, avail.x)
-                let clearW: Float = 68
-                let footerReserve: Float = 30
-                let tableH = max(100, avail.y - footerReserve)
-
+            // Full-height Platinum tool call log table above auto-measured footer bar
+            let tableW = max(240, UI.contentRegionAvail.x)
+            let clearW: Float = 68
+            BottomDockedLayout("##mcp_activity_layout", spacing: 8, minContentHeight: 100) { tableH in
                 ListTable(
                     "##mcp_activity_log",
                     columns: 4,
@@ -115,8 +111,7 @@ struct MCPActivityScreen: Screen {
                         }
                     }
                 }
-
-                Spacing()
+            } footer: { [self] in
                 let footerOriginX = UI.cursorPos.x
                 let summaryText = mcp.recentActivity.isEmpty
                     ? presentation.emptyMessage

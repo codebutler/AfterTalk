@@ -132,36 +132,37 @@ struct HelperMonitorScreen: Screen {
                         }
                     }
                 } else {
-                    ListWell("##helper_log_scroll", size: ImVec2(-1, -34)) { [self] in
-                        if monitor.logs.isEmpty {
-                            TextDisabled(monitor.isConnected
-                                ? "No helper log entries yet."
-                                : "Waiting for AfterTalk Helper connection...")
-                        } else {
-                            MonospaceScope { [self] in
-                                ForEachIndex(monitor.logs.indices) { i in
-                                    let entry = monitor.logs[i]
-                                    let ts = Self.timeFormatter.string(from: entry.timestamp)
-                                    Text("[\(ts)] [\(entry.level.uppercased())] [\(entry.category)] \(entry.message)")
-                                        .wrapped()
+                    BottomDockedLayout("##helper_log_layout", spacing: 8, minContentHeight: 100) { [self] logH in
+                        ListWell("##helper_log_scroll", size: ImVec2(-1, logH)) { [self] in
+                            if monitor.logs.isEmpty {
+                                TextDisabled(monitor.isConnected
+                                    ? "No helper log entries yet."
+                                    : "Waiting for AfterTalk Helper connection...")
+                            } else {
+                                MonospaceScope { [self] in
+                                    ForEachIndex(monitor.logs.indices) { i in
+                                        let entry = monitor.logs[i]
+                                        let ts = Self.timeFormatter.string(from: entry.timestamp)
+                                        Text("[\(ts)] [\(entry.level.uppercased())] [\(entry.category)] \(entry.message)")
+                                            .wrapped()
+                                    }
                                 }
                             }
                         }
-                    }
-
-                    Spacing()
-                    BeginDisabled(monitor.logs.isEmpty) { [self] in
-                        Button("Copy Log", size: ImVec2(90, 0)) { [self] in
-                            let text = monitor.logs.map { entry in
-                                let ts = Self.timeFormatter.string(from: entry.timestamp)
-                                return "[\(ts)] [\(entry.level.uppercased())] [\(entry.category)] \(entry.message)"
-                            }.joined(separator: "\n")
-                            PlatformBridge.copyToClipboard(text)
+                    } footer: { [self] in
+                        BeginDisabled(monitor.logs.isEmpty) { [self] in
+                            Button("Copy Log", size: ImVec2(90, 0)) { [self] in
+                                let text = monitor.logs.map { entry in
+                                    let ts = Self.timeFormatter.string(from: entry.timestamp)
+                                    return "[\(ts)] [\(entry.level.uppercased())] [\(entry.category)] \(entry.message)"
+                                }.joined(separator: "\n")
+                                PlatformBridge.copyToClipboard(text)
+                            }
                         }
-                    }
-                    SameLine(spacing: 8)
-                    Button("Clear Log", size: ImVec2(90, 0)) { [self] in
-                        monitor.clearLogs()
+                        SameLine(spacing: 8)
+                        Button("Clear Log", size: ImVec2(90, 0)) { [self] in
+                            monitor.clearLogs()
+                        }
                     }
                 }
             }
