@@ -9,7 +9,7 @@ import Foundation
 import Shared
 import Logging
 
-/// Combined handler for all XPC protocols - one per connection
+/// Answers one XPC connection, for all protocols of the helper.
 final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.helper.combined")
 

@@ -10,6 +10,7 @@ import Synchronization
 ///
 /// If each user put back what it found, the second would find the value of the first, and store that for good.
 public final class TemporaryValues: Sendable {
+    /// A value that is replaced for now, and how many users replaced it.
     private struct Entry {
         var original: String?
         var current: String

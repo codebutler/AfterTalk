@@ -18,7 +18,7 @@ import Logging
 public import Utilities
 public import AFPProtocol
 
-/// Error type for volume operations
+/// Why a volume could not do what was asked, as an AFP result code.
 public struct AFPVolumeError: Error, Sendable {
     public let resultCode: Int32
     public let message: String
@@ -120,7 +120,7 @@ public struct VolumeInfo: Sendable {
     public init() {}
 }
 
-/// File/directory info for enumeration and getFileDirParams
+/// Everything the server tells about a file or folder.
 public struct ServerFileInfo: Sendable {
     public var nodeID: UInt32 = 0
     public var parentDirectoryID: UInt32 = 0
@@ -158,7 +158,7 @@ public enum ForkCloseReason: UInt8, Sendable {
     case cleanup = 1
 }
 
-/// Protocol for fork handles
+/// An open fork of a file on a shared volume.
 public protocol ForkHandle: Sendable {
     func read(offset: Int64, length: Int32) async throws -> Data
     func write(offset: Int64, data: Data) async throws -> Int64
@@ -191,7 +191,6 @@ extension ForkHandle {
     }
 }
 
-/// Protocol for AFP volume backends
 /// The parameters FPSetFileParms, FPSetDirParms and FPSetFileDirParms carry
 /// that a volume can keep: each is set only when its `bitmap` bit is.
 public struct SettableFileDirParams: Sendable, Equatable {

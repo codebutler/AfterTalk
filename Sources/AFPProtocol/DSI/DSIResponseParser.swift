@@ -11,7 +11,7 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
-/// Pure functions for parsing DSI responses
+/// Reads the replies of the Data Stream Interface.
 public enum DSIResponseParser {
 
     // MARK: - Open Session Response

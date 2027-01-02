@@ -65,7 +65,7 @@ private struct UnflushedWrite {
     let generation: UInt64
 }
 
-/// FSKit volume implementation for an AFP volume
+/// An AFP volume in the Finder: answers FSKit's file calls with requests to the server.
 final class AFPVolume: FSVolume, @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.fs.volume")
 

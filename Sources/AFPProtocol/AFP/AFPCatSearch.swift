@@ -1,24 +1,15 @@
 // AFPCatSearch.swift
 // AFPProtocol
 //
-// Wire codec and search-specification models for `FPCatSearch` (opcode 43 / 0x2B, AFP 2.1+)
-// and `FPCatSearchExt` (opcode 67 / 0x43, AFP 3.0+).
+// Reads and writes FPCatSearch (43 / 0x2B, AFP 2.1+) and FPCatSearchExt (67 / 0x43, AFP 3.0+).
 //
-// Authoritative Specifications:
-// - *AppleTalk Filing Protocol Version 2.1* (1992):
-//   - `SupportsCatSearch` volume attribute bit 3 (`0x0008`): p. 8 (PDF p. 12)
-//   - `afpCatSearch` request/reply layout, bitmaps, `CatPosition`, `Spec1`/`Spec2`, and
-//     error semantics (`kFPEOFError` -5009, `kFPCatalogChanged` -5037): pp. 22–28
-// - *Inside AppleTalk, Second Edition* (1990), Chapter 13:
-//   - Attributes, dates (signed seconds since 2000-01-01 00:00:00), and parameter packing
-//     order: pp. 13-17, 13-20–13-22, 13-46–13-47, 13-83–13-88
-// - *Apple Filing Protocol Reference* (AFP 3.0+):
-//   - `FPCatSearchExt` (opcode 67): 2-byte `StructLength` in `Spec1`/`Spec2` and reply records,
-//     `kFPUTF8NameBit` (bit 13, `0x2000`), `kFPExtDataForkLenBit` (bit 11, `0x0800`),
-//     `kFPExtRsrcForkLenBit` (bit 14, `0x4000`), and full AFP 3.x result bitmaps.
-// - Cross-verified against Netatalk `etc/afpd/catsearch.c` and Wireshark
-//   `epan/dissectors/packet-afp.c` (`catsearch_spec`, `query_catsearch`, `reply_catsearch`,
-//   `loop_record`, and `parse_UTF8_filename` OS X `spec2` quirks).
+// Specifications:
+// - *AFP Version 2.1*: volume attribute `SupportsCatSearch` (p. 8), the command (pp. 22-28).
+// - *Inside AppleTalk, 2nd Ed.*, Ch. 13: attributes, dates and the order of parameters (pp. 13-17, 13-20 to 13-22,
+//   13-46 to 13-47, 13-83 to 13-88).
+// - *Apple Filing Protocol Reference*, `FPCatSearchExt`: 2-byte `StructLength`, UTF-8 names, 64-bit fork lengths.
+// - Checked against Netatalk (`etc/afpd/catsearch.c`) and Wireshark (`packet-afp.c`, `parse_UTF8_filename` for what
+//   Mac OS X sends in `spec2`).
 
 #if os(WASI)
 public import FoundationEssentials

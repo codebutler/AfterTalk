@@ -14,6 +14,7 @@ import Logging
 /// `AfterTalkHelper` XPC connections so co-located services (e.g., AFP File Sharing and
 /// Apple II NetBoot AFP on socket 250) never collide on the same AppleTalk node address.
 final class HelperAddressRegistry: @unchecked Sendable {
+    /// An AppleTalk node address.
     struct NodeKey: Hashable, Sendable {
         let network: UInt16
         let node: UInt8
@@ -55,7 +56,7 @@ final class HelperAddressRegistry: @unchecked Sendable {
     }
 }
 
-/// Handles DDP I/O for a single XPC connection
+/// Sends and receives DDP packets for one XPC connection.
 final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.helper.ddp")
 
@@ -421,6 +422,7 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
 
 // MARK: - Errors
 
+/// Why a DDP call of a client failed.
 enum DDPHandlerError: Error, LocalizedError {
     case notBound
     case unbound

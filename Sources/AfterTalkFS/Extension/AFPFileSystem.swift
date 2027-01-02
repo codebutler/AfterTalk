@@ -14,6 +14,7 @@ import Shared
 
 // MARK: - Extension Entry Point
 
+/// Entry point of the Finder extension.
 @main
 struct AfterTalkFSExtension: UnaryFileSystemExtension {
     init() {
@@ -32,6 +33,7 @@ struct AfterTalkFSExtension: UnaryFileSystemExtension {
 
 // MARK: - Keychain Credential Lookup
 
+/// Reads the passwords that the app saved for a mount.
 private enum FSKeychainLookup {
     static func lookupPassword(serverKey: String, username: String) -> String? {
         AFPKeychainStore.loadPassword(serverKey: serverKey, username: username)
@@ -44,6 +46,7 @@ private enum FSKeychainLookup {
 
 // MARK: - AFP File System
 
+/// Mounts AFP volumes for the Finder: FSKit asks it to turn a mount URL into an ``AFPVolume``.
 final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unchecked Sendable {
     private let logger = Logging.Logger(label: "com.codebutler.aftertalk.fs.filesystem")
 
@@ -291,6 +294,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
 
 // MARK: - Errors
 
+/// Why a volume could not be mounted.
 enum AFPFSError: LocalizedError {
     case invalidResource
     case invalidURL(String)

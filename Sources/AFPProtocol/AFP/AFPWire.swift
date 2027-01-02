@@ -419,6 +419,7 @@ public enum AFPWire {
 
     // MARK: - Parsers
 
+    /// Reads the fields of a reply one after the other.
     private struct Cursor {
         let bytes: [UInt8]
         var at: Int

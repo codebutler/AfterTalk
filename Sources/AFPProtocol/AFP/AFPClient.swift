@@ -63,6 +63,7 @@ public actor AFPClient {
     // Reentrancy guard for reconnect
     private var reconnectTask: Task<Void, any Error>?
 
+    /// What is needed to open a fork again after the connection was lost.
     struct OpenForkInfo {
         let volumeID: UInt16
         let directoryID: UInt32
@@ -71,6 +72,7 @@ public actor AFPClient {
         let accessMode: ForkAccessMode
     }
 
+    /// What the client talks over, which decides the version strings and login methods it offers.
     private enum TransportKind {
         case dsi
         case appleTalk
@@ -353,22 +355,16 @@ public actor AFPClient {
         }
     }
 
-    /// Decode and dispatch an asynchronous 16-bit `AFPUserBytes` attention code received over
-    /// ASP `SPAttention` (`SPFunction = 8`) or `DSIAttention` (command `8`).
+    /// Acts on an attention code from the server (``AFPAttentionCode``).
     ///
-    /// Spec: *AFP Version 2.1* pp. 10–12 ("New AFPUserBytes definitions") and verified against
-    /// AppleShare Client 3.8.8 (`DRVR 41 :: FUN_00000cde`, `FUN_0000103e`, `FUN_0000282e`) &
-    /// AppleShare IP 6.2.0 (`ServerControlTimer @ 10136cfc`/`10137460`):
-    /// - `0x3001` (`kSupportsSrvrNotify`, `DRVR 41 @ 0x0cde` → `FUN_0000282e`): AFP 2.2+ Server
-    ///   Notification (volume/directory change cache invalidation); MUST NOT trigger `FPGetSrvrMsg`.
-    /// - `(code & 0x8000) && (code & 0x0FFF) == 0` (`DRVR 41` 3.8.8 @ `0x0cde`): immediate shutdown
-    ///   latches `isServerDead = true` (`flags |= 0x40`) and skips `FPGetSrvrMsg` even if `0x2000` is set.
-    /// - Bit 13 (`0x2000`): fetch `FPGetSrvrMsg(type: .server)` immediately unless `isServerDead`.
-    /// - Bit 14 (`0x4000`): server crash / immediate disconnect with minimal flushing.
-    /// - Bit 15 (`0x8000`): server shutdown (or targeted user disconnect if bit 12 `0x1000` is also set),
-    ///   with low 12 bits (`0x0FFF`) carrying minutes `0...4094` or `0x0FFF` to cancel.
-    ///   Cancellation uses `latchedDisconnectMode` (`DRVR 41 @ 0x103e`) because ASIP 6.2.0 always
-    ///   clears bit 12 (`0x8FFF`/`0xAFFF`) when cancelling either shutdown or disconnect.
+    /// *AFP Version 2.1*, pp. 10-12, and what AppleShare Client 3.8.8 does
+    /// (`docs/reverse-engineering/06-afp-appleshare.md`, sections 3.1 to 3.4):
+    /// - `0x3001`: a volume or folder changed (AFP 2.2). It looks like a message, but FPGetSrvrMsg must not be sent.
+    /// - `0x8000` with 0 minutes: the server is gone now. Nothing is sent any more, even if a message is announced.
+    /// - `0x2000`: a message waits, fetched with FPGetSrvrMsg.
+    /// - `0x4000`: the server crashed.
+    /// - `0x8000` with minutes: a shutdown, or with `0x1000` the end of this user's session. `0x0FFF` cancels it. ASIP
+    ///   6.2.0 leaves out `0x1000` when it cancels, so `latchedDisconnectMode` remembers which one it was.
     internal func handleAttention(rawCode: UInt16) async {
         let code = AFPAttentionCode(rawValue: rawCode)
         let now = Date()
@@ -559,22 +555,20 @@ public actor AFPClient {
         AFPResultCode.pwdNeedsChangeErr.rawValue,
     ]
 
-    /// Change the current user's password via `FPChangePassword` (`0x24` / `36`).
+    /// Changes the password of the current user with FPChangePassword.
     ///
-    /// Verified against *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-58–13-59, *AFP Version 2.1* pp. 4–5 & 9,
-    /// `AppleShare Client 3.8.8/3.9.4` (`AppleShareClientAPI @ 100009b0`, `PACK -4096 @ 0x403f`,
-    /// `ascd 43 @ 0x2c45`, `uamc -4096 :: FUN_00000ba2`), and `ASIP 5.0.3/6.2.0/6.3.3`
-    /// (`1006d158`/`1007a9e8`/`1007d014`):
-    /// - **`DHCAST128`**: 2-round-trip `0x24` (`RT1: ID=0 || Ma[16]`; `RT2: ID || CAST128-CBC(K, "LWallace", (nonce+1)[16] || newPwd[64] || oldPwd[64])` — **`newPwd` FIRST!**).
-    /// - **`Randnum Exchange`**: 1-round-trip `0x24` (`DES_ECB(unshifted(newPwd), oldPwd) || DES_ECB(unshifted(oldPwd), newPwd)`).
-    /// - **`2-Way Randnum exchange`**: **NEVER sent on wire** (ASIP rejects with `-5002`); automatically falls back to `"Randnum Exchange"` with unshifted DES keys.
-    /// - **`Cleartxt Passwrd`**: 1-round-trip `0x24` (`oldPwd[8] || newPwd[8]`).
+    /// *Inside AppleTalk, 2nd Ed.*, pp. 13-58 to 13-59, *AFP Version 2.1*, pp. 4-5 and 9. What AppleShare Client and
+    /// ASIP send is in `docs/reverse-engineering/06-afp-appleshare.md` section 4:
+    /// - `DHCAST128`: two round trips, see ``DHCAST128Auth``.
+    /// - `Randnum Exchange`: `DES(key: new, old) || DES(key: old, new)`, with keys that are not shifted.
+    /// - `2-Way Randnum exchange`: ASIP refuses it here (`-5002`), so `Randnum Exchange` is sent instead.
+    /// - `Cleartxt Passwrd`: `old[8] || new[8]`.
     ///
-    /// `uam` is one of AFP's names, or a short one that ``AFPLoginMethod/init(name:)`` knows. Without it, cleartext is used only if the last login allowed it; otherwise this
-    /// throws `AFPError.cleartextPasswordRequired`.
+    /// After a login that demanded a new password (`-5041`, `-5042`, `-5045`), the session is fully logged in.
     ///
-    /// Calling this after a forced password-change login (`-5041`/`-5042`/`-5045`) upgrades the
-    /// session to fully authenticated (`isLoggedIn = true`, `requiresPasswordChange = false`) upon success.
+    /// - Parameter uam: One of AFP's names, or a short one that ``AFPLoginMethod/init(name:)`` knows. Without it,
+    ///   cleartext is used only if the last login allowed it; otherwise this throws
+    ///   `AFPError.cleartextPasswordRequired`.
     public func changePassword(
         username: String,
         oldPassword: String,

@@ -1,34 +1,16 @@
 // DiskImageVolume.swift
 // AFPServer
 //
-// Virtual read-only AFP volume backend serving Classic Mac HFS disk images
-// (.dsk, .img, .iso, .toast, .hda, .smi, Disk Copy 4.2, and Disk Copy 6.x NDIF)
-// directly via `ClassicMacArchives.HFSVolume`.
+// Shares a Classic Mac disk image (.dsk, .img, .iso, .toast, .hda, .smi, Disk Copy 4.2 and 6.x) as a read-only volume.
 //
-// Authoritative Specifications:
-// - *Inside AppleTalk, Second Edition* (1990), Chapter 13 (*AppleTalk Filing Protocol*):
-//   - Volumes, Volume Signature (`0x0002` Fixed Directory ID), Backup Date (`0x80000000`),
-//     pp. 13-9–13-11
-//   - Directory IDs (root = `2`, parent of root = `1`), pp. 13-15–13-16
-//   - File/Directory Parameters, 32-byte FinderInfo, Attributes, ProDOS Info, and signed 32-bit
-//     AFP timestamps (epoch 2000-01-01 00:00:00 UTC), pp. 13-16–13-22
-//   - `FPEnumerate` (pp. 13-73–13-76), `FPGetFileDirParms` (pp. 13-83–13-88),
-//     `FPGetVolParms` (pp. 13-102–13-103), `FPOpenFork` (pp. 13-117–13-120),
-//     `FPOpenVol` (pp. 13-121–13-122), `FPRead` (pp. 13-123–13-125)
-//   - Read-only volume error semantics (`kFPVolLocked` `-5031` on AFP 2.0+, downgraded by
-//     `AFPSessionHandler` to `kFPAccessDenied` `-5000` on AFP 1.1), pp. 13-65–13-143 & Appendix C p. C-16
-// - *AppleTalk Filing Protocol Version 2.1* (1992):
-//   - Volume attributes (`kReadOnly` `0x0001`, `kSupportsCatSearch` `0x0008`), p. 8
-//   - `FPCatSearch` catalog traversal & criteria matching, pp. 22–28
-// - *Inside Macintosh: Files* (1992), Chapter 2 (*File Manager — Data Organization on Volumes*):
-//   - Master Directory Block (`drCrDate`, `drLsMod`, `drVolBkUp`, `drAlBlkSiz`, `drNmAlBlks`,
-//     `drFndrInfo[0]` blessed System Folder CNID), pp. 2-58–2-62
-//   - Catalog B-Tree Directory (`cdrDirRec`) & File (`cdrFilRec`) records, pp. 2-70–2-75
-//   - Extents Overflow B-Tree (`ExtKeyRec`, `ExtDataRec`), pp. 2-75–2-77
-// - *AppleShare IP 6.2.0* (`s1[0x2904c]`): MacRoman `FastRelString` case/diacritic folding
-//   (`docs/reverse-engineering/06-afp-appleshare.md` §5.4).
-// - *Disk Copy 4.2* (`CODE 1`) & *Disk Copy 6.3.2* (`DRVR 0 .HDI` / `bcem` NDIF) container formats
-//   (`docs/reverse-engineering/08-archives-media.md` §3.1–§3.2).
+// Specifications:
+// - *Inside AppleTalk, 2nd Ed.*, Ch. 13: volumes (pp. 13-9 to 13-11), directory IDs (pp. 13-15 to 13-16), file and
+//   directory parameters (pp. 13-16 to 13-22), errors of read-only volumes (p. C-16).
+// - *AFP Version 2.1*: volume attributes (p. 8), FPCatSearch (pp. 22-28).
+// - *Inside Macintosh: Files*, Ch. 2: Master Directory Block (pp. 2-58 to 2-62), catalog (pp. 2-70 to 2-75),
+//   extents overflow file (pp. 2-75 to 2-77).
+// - Folding of case and accents: `docs/reverse-engineering/06-afp-appleshare.md` section 5.4. Disk Copy formats:
+//   `docs/reverse-engineering/08-archives-media.md` sections 3.1 and 3.2.
 
 #if !os(WASI) // Local/disk-image volume backends: the WASI embed reactor supplies its own host-backed volume (keeps ClassicMacArchives out of AfterTalkEmbed.wasm)
 public import Foundation
@@ -57,27 +39,15 @@ private final class DiskImageNameBox: @unchecked Sendable {
 
 // MARK: - DiskImageVolume
 
-/// Live read-only ``AFPServerVolume`` backed directly by a parsed Classic Mac ``HFSVolume``.
+/// Shares the contents of a Classic Mac disk image, read from its ``HFSVolume`` without unpacking it first.
 ///
-/// Serves `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, and Disk Copy 6.x
-/// NDIF disk images straight over AppleTalk (ASP) and TCP/IP (DSI) across AFP 1.1, 2.0, 2.1,
-/// 2.2, and 3.x without unpacking to the host filesystem.
-///
-/// ### Preserved HFS Metadata & Protocol Guarantees
-/// - **Catalog Node IDs (`CNID`s):** Returns every directory's exact `dirDirID` and file's
-///   exact `filFlNum` from the HFS Catalog B-Tree (root is always `2`, parent of root is `1`;
-///   *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-15–13-16).
-/// - **Dual Forks:** Serves both data (`0x00`) and resource (`0xFF`) forks via range-scoped
-///   extent reads (`HFSVolume.readDataFork(of:offset:length:)` / `readResourceFork(of:offset:length:)`)
-///   so large CD-ROM `.iso`/`.toast` files stream cleanly without loading whole forks into RAM.
-/// - **FinderInfo & Dates:** Preserves all 32 bytes of `FInfo`+`FXInfo` / `DInfo`+`DXInfo`,
-///   HFS lock & invisible flags, creation/modification/backup timestamps (converted from the
-///   1904 Mac epoch to AFP's signed 32-bit 2000-01-01 UTC epoch; `0x80000000` when backup date
-///   is unset), and MDB `drFndrInfo[0]` (`blessedDirectoryID` exposed on ``VolumeInfo``).
-/// - **Strict Read-Only Enforcement:** Always advertises `AFPVolumeAttributes.readOnly`
-///   (`0x0001`), reports `freeBytes = 0`, and rejects every mutating call and write-mode
-///   `FPOpenFork` with ``AFPVolumeError/volLocked`` (`kFPVolLocked` `-5031`, automatically
-///   translated to `kFPAccessDenied` `-5000` on AFP 1.1 sessions by ``AFPSessionHandler``).
+/// - **IDs:** each folder and file has the ID from the image's catalog (`dirDirID`, `filFlNum`). The root is always `2`,
+///   its parent `1` (*Inside AppleTalk, 2nd Ed.*, pp. 13-15 to 13-16).
+/// - **Forks:** only the part that a client asks for is read, so a CD image is never in memory as a whole.
+/// - **FinderInfo and dates:** all 32 bytes and all dates are passed on. AFP counts from 2000, HFS from 1904;
+///   `0x80000000` means that there was no backup. `drFndrInfo[0]` names the System Folder (``VolumeInfo``).
+/// - **Read-only:** the volume has ``AFPVolumeAttributes/readOnly`` set and no free space. Every change fails with
+///   `kFPVolLocked` (`-5031`), which ``AFPSessionHandler`` turns into `kFPAccessDenied` (`-5000`) for AFP 1.1.
 public actor DiskImageVolume: AFPServerVolume {
     /// Seconds between Unix epoch (1970-01-01 00:00:00 UTC) and AFP epoch (2000-01-01 00:00:00 UTC).
     ///

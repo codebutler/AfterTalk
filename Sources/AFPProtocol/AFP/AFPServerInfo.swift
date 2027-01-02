@@ -28,6 +28,7 @@ public struct AFPServerInfo: Sendable {
     public let directoryNames: [String]
     public let utf8ServerName: String?
 
+    /// What the server can do: the Flags word of FPGetSrvrInfo (*AFP Version 2.1*, p. 7).
     public struct ServerFlags: OptionSet, Sendable {
         public let rawValue: UInt16
 
@@ -49,6 +50,7 @@ public struct AFPServerInfo: Sendable {
         public static let supportsSuperClient = ServerFlags(rawValue: 0x8000)
     }
 
+    /// An address at which the server can be reached, as FPGetSrvrInfo lists them from AFP 2.2 on.
     public enum NetworkAddress: Sendable {
         case ip(String, UInt16?)  // IPv4 address with optional port
         case ipv6(String, UInt16?)  // IPv6 address with optional port

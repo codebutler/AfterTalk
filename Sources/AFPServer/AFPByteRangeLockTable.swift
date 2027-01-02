@@ -6,23 +6,17 @@
 import AFPProtocol
 import Utilities
 
-/// Server-wide fork synchronization: the access and deny modes of every open fork
-/// (`FPOpenFork`, p. 13-36) and the byte-range locks of `FPByteRangeLock` (`0x01`).
+/// Which forks are open on the server and how, and which of their bytes are locked, for all sessions.
 ///
-/// Implements the AFP byte-range locking model specified in *Inside AppleTalk, Second Edition*
-/// (1990), Chapter 13, `FPByteRangeLock`, pp. 13-55 to 13-57:
-/// - Lock ownership is scoped by `(sessionID, forkRef)` (`OForkRefNum`) — two opens of the same
-///   fork act as independent owners even within the same session.
-/// - Overlapping locks by the **same** `(sessionID, forkRef)` fail with `kFPRangeOverlap` (`-5021`).
-/// - Overlapping locks by **another** `(sessionID, forkRef)` fail with `kFPLockErr` (`-5013`).
-/// - Unlocking requires an exact `(start, length)` match held by that `(sessionID, forkRef)`
-///   (partial unlocks are disallowed and return `kFPRangeNotLocked`, `-5020`).
-/// - `FPCloseFork` and session teardown automatically release all locks held by the fork/session.
+/// From *Inside AppleTalk, 2nd Ed.*, FPOpenFork (p. 13-36) and FPByteRangeLock (pp. 13-55 to 13-57):
+/// - A lock belongs to one opening of a fork (`sessionID`, `forkRef`). Two openings in the same session are strangers.
+/// - A lock over one of the same opening fails with `kFPRangeOverlap` (`-5021`), over another's with `kFPLockErr`
+///   (`-5013`).
+/// - Unlocking needs exactly the range that was locked, or fails with `kFPRangeNotLocked` (`-5020`).
+/// - Closing the fork or the session unlocks everything.
 ///
-/// Required by Classic Mac OS 8.x/9 Finder when moving items to `Network Trash Folder`:
-/// Finder opens `Network Trash Folder/Trash Can Usage Map` and probes byte offsets via
-/// `FPByteRangeLock` (`0x01`) to claim a unique `Trash Can #N` slot; returning `-5024`
-/// (`kFPCallNotSupported`) causes Mac OS 8.1 Finder to spin indefinitely.
+/// The Finder of Mac OS 8 and 9 locks bytes of `Network Trash Folder/Trash Can Usage Map` to get a trash folder of its
+/// own. If the server doesn't know the command, the Finder of 8.1 hangs.
 final class AFPByteRangeLockTable: @unchecked Sendable {
     /// Canonical key identifying a single fork across all sessions on the server.
     struct ForkKey: Hashable, Sendable {

@@ -12,7 +12,7 @@ import Logging
 
 private let logger = Logger(label: "com.codebutler.aftertalk.xpcdsi")
 
-/// DSI frame transport that communicates via XPC to AfterTalkHelper
+/// Carries DSI packets over a TCP connection that AfterTalkHelper holds.
 public actor XPCDSIFrameTransport: DSIFrameTransport {
     private let host: String
     private let port: UInt16

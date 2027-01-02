@@ -94,6 +94,7 @@ struct AFPDesktopContents: Sendable {
 /// keeps while the server runs. Bounded, since every entry comes from the
 /// network.
 public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
+    /// How much one database keeps.
     public struct Limits: Sendable {
         public var maxIcons = 2048
         public var maxIconBytes = 2 * 1024 * 1024
@@ -102,6 +103,7 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
         public init() {}
     }
 
+    /// What one icon is filed under.
     struct IconKey: Hashable {
         let creator: UInt32
         let fileType: UInt32

@@ -218,7 +218,7 @@ public enum AFPAttention {
     }
 }
 
-/// Main AFP server actor
+/// The file server: takes in sessions over AppleTalk and TCP, and keeps the shared volumes and users.
 public actor AFPServerCore {
     private let logger = Logger(label: "com.codebutler.aftertalk.afpserver")
 
@@ -226,6 +226,7 @@ public actor AFPServerCore {
     /// The networks to serve, each on a listener of its own.
     private let networks: AppleTalkNetworks?
     private var networkService: AppleTalkNetworkService<NetworkListener>?
+    /// The server's socket on one AppleTalk network.
     private struct NetworkListener {
         let id: UUID
         let socket: any AppleTalkServerSocket
@@ -247,6 +248,7 @@ public actor AFPServerCore {
     private let serverSignature: Data
     private let advertisedMACAddress: String
 
+    /// A session and the task that answers it.
     private struct Running {
         let handler: AFPSessionHandler
         let task: Task<Void, Never>
@@ -1314,25 +1316,12 @@ public actor AFPServerCore {
         return flags
     }
 
-    /// Clean-room 256-byte Classic Mac `ICN#` volume icon (128-byte 32×32 1-bit icon bitmap
-    /// followed by 128-byte 32×32 1-bit mask) advertised in `FPGetSrvrInfo` (*Inside AppleTalk,
-    /// 2nd Ed.* Ch. 13 p. 13-97).
+    /// The server's icon in FPGetSrvrInfo: an `ICN#` with a 128-byte 32x32 bitmap and a 128-byte mask
+    /// (*Inside AppleTalk, 2nd Ed.*, p. 13-97).
     ///
-    /// **Why this MUST be present and non-zero (`volumeIconOffset >= 0x2a`):**
-    /// Verified by decompiling `AppleShare Client 3.7.4` (Mac OS 8.1) and `3.8.8` (Mac OS 8.6/9):
-    /// - `PACK -4096` (`0x00000db8`): reads `volumeIconOffset` at offset `6` of `FPGetSrvrInfo`.
-    ///   If `0`, stores `NULL` (`0x00000000`) in `(0x24, A4)`.
-    /// - `PACK -4096` (`0x000039c0`): loads `A2 = *(A4 + 0x24)` before calling `FSMT 1801`
-    ///   selector `0x17` (`0x0388`, `MountVolume`).
-    /// - `FSMT 1801` (`3.7.4 @ 0x00000516..0x0000054c`; `3.8.8 @ 0x00000600..0x0000062a` & `0x000006a6`):
-    ///   after `FPOpenVol(0x01FF)` succeeds, when negotiated AFP version >= 4 (`"AFP2.2"`),
-    ///   Apple's 68k code has a register typo `lea (-0x2a, A2), A1` (intended `A6`, stack frame)
-    ///   followed immediately by `move.w #0x1100, (A1)+` to build `FPGetVolParms(0x0600)`.
-    ///   When `volumeIconOffset == 0`, `A2 == 0x00000000`, so `A1 == 0xFFFFFFD6`, causing an
-    ///   immediate **68040 Bus Error (Error Type 1)** in Chooser!
-    /// - Authentic Apple servers (`ASIP 6.2.0` `SetupGetStatus__9AFPServerFP6FPName @ 1006ff9c`)
-    ///   always write a 256-byte `ICN#` immediately after the UAM list (`volumeIconOffset >= 0x2a`),
-    ///   so `(-0x2a, A2)` lands safely inside the already-parsed `FPGetSrvrInfo` RAM buffer.
+    /// Every server must send one, at offset 0x2A or later. Without it, AppleShare Client 3.7.4 and 3.8.8 crash in the
+    /// Chooser with a bus error, because of a wrong register in Apple's code
+    /// (`docs/reverse-engineering/06-afp-appleshare.md` section 5.5).
     static let defaultVolumeIcon: Data = {
         // Original 32×32 1-bit networked server volume icon (128B bitmap + 128B mask):
         // rounded desktop server enclosure with front bay slot, status LED, and network bus stem.
@@ -1367,34 +1356,23 @@ public actor AFPServerCore {
     /// client's writable `FPGetSrvrInfo` buffer rather than underflowing before offset 0.
     static let minimumSafeVolumeIconOffset: Int = 0x2A
 
-    /// Build the `FPGetSrvrInfo` payload for `ASPGetStatus` / `DSIGetStatus`.
+    /// Builds the reply to FPGetSrvrInfo, which clients get before they log in.
     ///
-    /// Wire layout matches *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-95–13-97, *AFP Version 2.1*
-    /// p. 7, *AFP 2.2*, *Apple Filing Protocol Reference* (AFP 3.0–3.2 `FPGetSrvrInfo`), and
-    /// `ASIP 6.2.0` (`SetupGetStatus__9AFPServerFP6FPName @ 1006ff9c`):
-    /// - Fixed 10-byte header (`machineTypeOffset`, `versionsOffset`, `uamOffset`,
-    ///   `volumeIconOffset`, `flags`) + Pascal `serverName` + even pad + positional optional
-    ///   offset slots:
-    ///   - AFP 2.2 TCP (`forTCP == false` with `enableTCP`, or AFP 2.x-only TCP): 2 slots
-    ///     (`signatureOffset`, `networkAddressesOffset`).
-    ///   - AFP 3.0+ TCP (`forTCP == true` with AFP 3.x versions): 4 slots (`signatureOffset`,
-    ///     `networkAddressesOffset`, `directoryNamesOffset = 0`, `utf8ServerNameOffset`) and
-    ///     `AFPServerFlags.supportsUTF8ServerName` (`0x0200`) set in `flags`.
-    /// - **Per-transport version gating (Apple AFP 3.x spec):**
-    ///   - Over **DSI/TCP** (`forTCP == true`): advertises `"AFP3.2"`, `"AFP3.1"`, `"AFPX03"`
-    ///     alongside `"AFP2.2"`, `"AFPVersion 2.1"`, `"AFPVersion 2.0"`, `"AFPVersion 1.1"`
-    ///     when using default `config.supportedVersions` (or preserves caller's custom list verbatim).
-    ///   - Over **ASP/AppleTalk** (`forTCP == false`): strictly filters out AFP 3.x strings so
-    ///     Classic AppleTalk Macs never see `AFPX03`/`AFP3.1`/`AFP3.2`, while still including
-    ///     `"AFP2.2"` when `config.enableTCP` is enabled for AppleTalk-to-TCP auto-upgrade.
-    /// - Variable sections in authentic ASIP 6.2.0 order:
-    ///   `machineType` → `afpVersions` → `uams` → `volumeIcon` (256B `ICN#`, always non-zero
-    ///   and `>= 0x2a`) → `serverSignature` (16B, TCP) → `networkAddresses` (tags `0x01`/`0x02`, TCP)
-    ///   → `utf8ServerName` (`UInt16 BE len + UTF-8`, AFP 3.x TCP only).
-    /// - Parameter origin: Session origin used to select advertised UAMs via
-    ///   ``AFPServerConfig/advertisedUAMs(for:)`` (verified P2P peers always see `"No User Authent"`
-    ///   even when local LAN `allowGuest == false`). They never see the TCP address, and are told the
-    ///   same as by a server without TCP.
+    /// The layout follows *Inside AppleTalk, 2nd Ed.*, pp. 13-95 to 13-97, *AFP Version 2.1*, p. 7, the *Apple Filing
+    /// Protocol Reference* for AFP 2.2 and later, and ASIP 6.2.0 for the order of the parts
+    /// (`docs/reverse-engineering/06-afp-appleshare.md` section 5.2):
+    /// - 10 bytes: offsets of machine type, versions, login methods and icon, then the flags.
+    /// - The server's name as a Pascal string, padded to an even length.
+    /// - With TCP, offsets of signature and network addresses. With AFP 3.0 and later also of the directory names (0)
+    ///   and the UTF-8 name, and ``AFPServerFlags/supportsUTF8ServerName`` is set.
+    /// - Machine type, versions, login methods, icon, signature (16 bytes), network addresses, and the UTF-8 name after
+    ///   its 2-byte length.
+    ///
+    /// Over AppleTalk, AFP 3.x is never offered; AFP 2.2 is, when the server has TCP, so that a Mac can switch to it.
+    ///
+    /// - Parameter origin: Where the client comes from, which decides the login methods
+    ///   (``AFPServerConfig/advertisedUAMs(for:)``). Peers never see the TCP address, and are told the same as by a
+    ///   server without TCP.
     nonisolated func buildServerInfo(
         forTCP: Bool,
         tcpPort: UInt16?,

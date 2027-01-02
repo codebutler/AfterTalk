@@ -106,7 +106,7 @@ public func configureBroadcastLogging(level: Logging.Logger.Level = .debug) {
 
 // MARK: - Global Log Store
 
-/// Shared log store for all connections - keeps history and broadcasts to subscribers
+/// Keeps the last log messages of the helper and passes new ones to the clients that want them.
 final class LogStore: @unchecked Sendable {
     static let shared = LogStore()
 
@@ -193,6 +193,7 @@ final class LogStore: @unchecked Sendable {
 
 // MARK: - XPC Peer Code-Signing Policy
 
+/// Decides which programs may connect to the helper, by their code signature.
 enum XPCPeerPolicy {
     /// Signing identifiers permitted to connect to AfterTalkHelper
     static let allowedClientIdentifiers: [String] = [
@@ -236,7 +237,7 @@ enum XPCPeerPolicy {
 
 // MARK: - XPC Listener Delegate
 
-/// Main XPC service class that creates per-connection handlers
+/// The helper's XPC service: accepts connections from AfterTalk and gives each a handler.
 final class AfterTalkHelper: NSObject, NSXPCListenerDelegate {
     private let logger = Logger(label: "com.codebutler.aftertalk.helper.service")
     private let peerRequirement: String?

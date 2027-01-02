@@ -25,6 +25,7 @@ public import Foundation
     func closeLAN(reply: @escaping @Sendable ((any Error)?) -> Void)
 }
 
+/// Describes ``AfterTalkLANProtocol`` to XPC.
 public enum AfterTalkLANXPC {
     public static func interface() -> NSXPCInterface {
         let interface = NSXPCInterface(with: (any AfterTalkLANProtocol).self)

@@ -1,20 +1,12 @@
 // AFPServerMessage.swift
 // AFPProtocol
 //
-// Wire types and structured events for AFP server messages (`FPGetSrvrMsg`, command 0x26)
-// and asynchronous Attention notifications (ASP `SPAttention` SPFunction=8 / DSI `DSIAttention` Command=8).
+// Messages from the server to its users (FPGetSrvrMsg) and the attention codes that announce them, or a shutdown.
 //
-// Authoritative spec references:
-// - AppleShare 3.0 Developer's Kit: AppleTalk Filing Protocol Version 2.1 (1992):
-//   * p. 7 (PDF p. 11): `FPGetSrvrInfo` Flags bit 3 (`SupportsServerMessages`, 0x0008)
-//   * pp. 10–12 (PDF pp. 14–16): `AFPUserBytes` 16-bit attention bit layout & valid combinations
-//   * pp. 13–14 (PDF pp. 17–18): `afpGetSrvrMsg` (command 38 / 0x26) request, reply, & result codes
-// - Inside AppleTalk, 2nd Ed. (1990):
-//   * Chapter 11, pp. 11-13–14, 11-22, 11-35–36, 11-39, Figs. 11-8 & 11-15: ASP `SPAttention`
-//   * Chapter 13, pp. 13-95–97: `FPGetSrvrInfo` reply block & Flags word at offset 8
-// - Apple Filing Protocol Reference (AFP 3.0+ & DSI):
-//   * `FPGetSrvrMsg` `kUTF8SrvrMsg` (bitmap bit 1 = 0x0002, 2-byte big-endian length prefix)
-//   * `DSIAttention` (DSI command 8, one-way server-to-client 2-byte attention quantum)
+// Specifications:
+// - *AFP Version 2.1*: flag `SupportsServerMessages` (p. 7), attention codes (pp. 10-12), FPGetSrvrMsg (pp. 13-14).
+// - *Inside AppleTalk, 2nd Ed.*, Ch. 11: SPAttention (pp. 11-13 to 11-14, 11-22, 11-35 to 11-36, 11-39).
+// - *Apple Filing Protocol Reference*: UTF-8 messages, DSIAttention.
 
 #if os(WASI)
 public import FoundationEssentials
@@ -22,8 +14,7 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
-/// `MessageType` field (2-byte big-endian `UInt16` at request/reply offset 2/0) for
-/// `FPGetSrvrMsg` (`afpGetSrvrMsg`, command code `38` / `0x26`).
+/// Which message FPGetSrvrMsg asks for.
 ///
 /// Spec: *AppleTalk Filing Protocol Version 2.1* (1992), pp. 13–14:
 /// - `0` (`kLoginMessage`): login greeting queried after `FPLogin`; returns a zero-length
@@ -37,8 +28,7 @@ public enum AFPServerMessageType: UInt16, Sendable, Equatable, Hashable {
     case server = 1
 }
 
-/// `MessageBitmap` field (2-byte big-endian `UInt16` at request offset 4 / reply offset 2)
-/// for `FPGetSrvrMsg` (command `0x26`).
+/// Whether FPGetSrvrMsg asks for the text, and in which encoding.
 ///
 /// Spec: *AFP Version 2.1* pp. 13–14 (bit 0) and *Apple Filing Protocol Reference* (AFP 3.0+, bit 1).
 /// Bits 2–15 are reserved and MUST be zero; unrecognized bits cause the server to return
@@ -58,7 +48,7 @@ public struct AFPServerMessageBitmap: OptionSet, Sendable, Equatable, Hashable {
     public static let utf8Message = AFPServerMessageBitmap(rawValue: 0x0002)
 }
 
-/// Decoded reply block from `FPGetSrvrMsg` (command `0x26`).
+/// The reply to FPGetSrvrMsg: a message from the server.
 ///
 /// Reply wire layout (*AFP Version 2.1* p. 14; *AFP Reference* 3.0+):
 /// - Offset 0 (2 bytes, BE): `MessageType` (`0` = login, `1` = server)
@@ -89,10 +79,9 @@ public struct AFPServerMessageReply: Sendable, Equatable {
     }
 }
 
-/// Decoded 16-bit AFP attention code (`AFPUserBytes`, big-endian `UInt16`) carried identically by:
-/// - **ASP Attention** (*Inside AppleTalk, 2nd Ed.* Ch. 11, pp. 11-35–36, Fig. 11-15: `SPFunction = 8`,
-///   ATP user bytes `[2..3]`, non-zero required on the wire).
-/// - **DSI Attention** (*Apple Filing Protocol Reference*, DSI Command `8`: 2-byte payload).
+/// What the server tells a client without being asked: a shutdown, a message, or both. The same 16 bits arrive by
+/// - ASP SPAttention (*Inside AppleTalk, 2nd Ed.*, pp. 11-35 to 11-36), where they can't be zero, and
+/// - DSIAttention (*Apple Filing Protocol Reference*).
 ///
 /// Bit layout (*AFP Version 2.1*, pp. 10–12, "New AFPUserBytes definitions"):
 /// - Bits 15..12 (`0xF000`): 4 attention flag bits (`ShutDown`, `ServerCrash`, `ServerMessage`, `Disconnect`).

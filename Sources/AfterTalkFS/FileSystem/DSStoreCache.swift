@@ -5,11 +5,12 @@
 
 import Foundation
 
-/// Thread-safe, bounded in-memory cache for .DS_Store file data
+/// Keeps the Finder's .DS_Store files in memory, so that they never reach the server.
 actor DSStoreCache {
     static let maxEntries = 512
     static let maxEntryBytes = 4 * 1024 * 1024  // 4 MiB per .DS_Store
 
+    /// The contents of one file, and when it was last used.
     private struct Entry {
         var data: Data
         var lastAccessed: Date

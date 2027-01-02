@@ -1,21 +1,5 @@
 // DSIHeader.swift
 // AFPProtocol
-//
-// Data Stream Interface (DSI) 16-byte TCP framing header parser and value type
-// per Apple Filing Protocol (AFP) Specification (AFP 2.2 / 3.x, "AFP Over TCP / DSI").
-//
-// Wire layout (16 bytes, all multi-byte integers big-endian / network byte order):
-// ```
-// Offset  Size  Field
-// 0       1     Flags       (0x00 = Request, 0x01 = Reply)
-// 1       1     Command     (DSICommand: 1=CloseSession, 2=Command, 3=GetStatus,
-//                            4=OpenSession, 5=Tickle, 6=Write, 8=Attention)
-// 2       2     RequestID   (UInt16 BE: monotonically incremented per request, echoed in reply)
-// 4       4     ErrorCode / WriteOffset (UInt32 BE: AFP Int32 error in replies,
-//                            or AFP command header byte offset in DSIWrite requests)
-// 8       4     TotalDataLength (UInt32 BE: byte count of payload following this 16-byte header)
-// 12      4     Reserved    (UInt32 BE: must be 0x00000000)
-// ```
 
 public import BinaryParsing
 #if os(WASI)
@@ -24,8 +8,20 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
-/// Parsed 16-byte Data Stream Interface (DSI) packet header used for AFP-over-TCP (TCP port 548)
-/// per Apple Filing Protocol Specification (AFP 2.2 / 3.x, *DSI Packet Format*).
+/// The header of every packet of the Data Stream Interface, which carries AFP over TCP (*Apple Filing Protocol
+/// Reference*, "AFP Over TCP"). All numbers are big-endian.
+///
+/// ```
+/// Offset  Size  Field
+/// 0       1     Flags       (0x00 = Request, 0x01 = Reply)
+/// 1       1     Command     (DSICommand: 1=CloseSession, 2=Command, 3=GetStatus,
+///                            4=OpenSession, 5=Tickle, 6=Write, 8=Attention)
+/// 2       2     RequestID   (goes up by one per request, repeated in the reply)
+/// 4       4     ErrorCode / WriteOffset (AFP result in replies, or where the data
+///                            starts in DSIWrite requests)
+/// 8       4     TotalDataLength (bytes after this header)
+/// 12      4     Reserved    (must be 0)
+/// ```
 public struct DSIHeader: Sendable, Equatable {
     /// Byte 0: Packet direction flag (`0x00` = Request, `0x01` = Reply).
     public let flags: UInt8

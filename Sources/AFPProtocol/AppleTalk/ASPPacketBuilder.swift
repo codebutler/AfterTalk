@@ -10,7 +10,7 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
-/// Pure functions for building ASP packets and user bytes
+/// Builds the user bytes and packets of the AppleTalk Session Protocol (*Inside AppleTalk, 2nd Ed.*, Ch. 11).
 public enum ASPPacketBuilder {
 
     // MARK: - ASP Function Codes
@@ -172,7 +172,7 @@ public struct ASPSequenceCounter: Sendable {
 
 // MARK: - ASP Response Parser
 
-/// Pure functions for parsing ASP response user bytes
+/// Reads the user bytes of ASP replies.
 public enum ASPResponseParser {
 
     /// Parsed open session response

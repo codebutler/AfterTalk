@@ -20,6 +20,7 @@ struct AFPCatalogSnapshot: Sendable {
     fileprivate let counters: Counters
     fileprivate let expires: ContinuousClock.Instant
 
+    /// How often the names and contents of the volume had changed when the snapshot was taken.
     fileprivate struct Counters: Sendable {
         let shared: UInt64
         let volume: UInt64

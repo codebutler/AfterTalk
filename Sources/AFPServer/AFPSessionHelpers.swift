@@ -139,6 +139,7 @@ struct AFPRequestReader {
 /// ID (`AFPSessionHandler.resolve`), never written into a path, and a
 /// volume is only ever handed one such element.
 struct AFPPathname: Equatable {
+    /// One element of a pathname.
     enum Step: Equatable {
         case up
         case name(String)

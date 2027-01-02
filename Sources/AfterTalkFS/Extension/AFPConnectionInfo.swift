@@ -7,6 +7,7 @@ import Foundation
 
 /// A server, a volume on it and how to log in. The volume keeps it to connect again after a lost connection.
 struct AFPConnectionInfo: Sendable {
+    /// How to reach the server.
     enum Transport: Sendable {
         case tcp(host: String, port: UInt16)
         case appleTalk(interface: String, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8)

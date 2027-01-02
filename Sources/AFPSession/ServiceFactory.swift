@@ -14,7 +14,7 @@ public import AppleTalkCore
 public import AFPProtocol
 public import Shared
 
-/// Protocol for mode-dependent service creation
+/// Opens network services, directly or through the helper.
 public protocol ServiceFactory: Sendable {
     /// Discover AppleTalk servers using the specified transport
     /// - Parameters:

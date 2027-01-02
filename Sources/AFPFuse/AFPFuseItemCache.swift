@@ -61,11 +61,13 @@ public struct AFPFuseItemCache: Sendable {
     public static let defaultMaxEntries = 10_000
     private let maxEntries: Int
 
+    /// An item by the ID of its folder and its exact name.
     private struct CacheKey: Hashable, Sendable {
         let parentAFPDirID: UInt32
         let name: String
     }
 
+    /// A cached item and when it was read.
     private struct Entry: Sendable {
         var item: AFPFuseItem
         var cachedAt: Date

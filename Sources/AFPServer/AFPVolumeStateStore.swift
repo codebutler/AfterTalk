@@ -117,6 +117,7 @@ struct AFPHostIdentity: Equatable, Sendable {
 ///
 /// Objects are recognized by device and inode, so another spelling or a link does not get past.
 struct AFPStoreGuard: Sendable {
+    /// A file or folder of the host, whatever path leads to it.
     private struct Object: Hashable {
         var device: UInt64
         var inode: UInt64

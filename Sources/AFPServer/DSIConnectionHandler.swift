@@ -39,6 +39,7 @@ final class DSIConnectionLimiter: @unchecked Sendable {
     }
 }
 
+/// Reads DSI packets from one TCP connection and runs them in order.
 final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 

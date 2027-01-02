@@ -93,8 +93,8 @@ public actor AFPFuseFileSystem {
     private let reconnectController: AFPFuseReconnectController<UInt16>
     private let reconnectHandler: (@Sendable () async throws -> UInt16)?
 
-    /// Kernel-visible FUSE open file handle descriptor persisted from `FUSE_OPEN`/`FUSE_CREATE`
-    /// until `FUSE_RELEASE` so an open handle can transparently reopen its AFP fork after reconnect.
+    /// A file that a program on this computer has open.
+    /// It outlives a reconnect, which only replaces the server's side (``OpenForkBinding``).
     private struct OpenFileDescriptor {
         let fh: UInt64
         let fuseNodeID: UInt64
@@ -107,8 +107,8 @@ public actor AFPFuseFileSystem {
         var unflushedGeneration: UInt64?
     }
 
-    /// Ephemeral server-side AFP fork reference (`OForkRefNum`, *Inside AppleTalk* Ch. 13, p. 13-63)
-    /// tagged with the reconnect `generation` on which it was opened; cleared on any session loss.
+    /// The server's number of an open fork (`OForkRefNum`, *Inside AppleTalk, 2nd Ed.*, p. 13-63). It is good for one
+    /// connection only.
     private struct OpenForkBinding {
         let forkRefNum: UInt16
         let generation: UInt64

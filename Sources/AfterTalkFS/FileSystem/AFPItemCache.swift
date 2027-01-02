@@ -6,7 +6,7 @@
 import Foundation
 import AFPProtocol
 
-/// Thread-safe, bounded cache for AFP items
+/// Keeps what the server told about files and folders, up to a limit.
 final class AFPItemCache: @unchecked Sendable {
     static let maxEntries = 10_000
 
@@ -18,6 +18,7 @@ final class AFPItemCache: @unchecked Sendable {
         return operation()
     }
 
+    /// An item, where it is, and when it was read.
     private struct CachedItem {
         let item: AFPItem
         let cachedAt: Date

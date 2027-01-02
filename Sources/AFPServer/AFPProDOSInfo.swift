@@ -1,21 +1,14 @@
 // AFPProDOSInfo.swift
 // AFPServer
 //
-// Negotiated AFP server protocol version semantics and 6-byte ProDOS Info
-// wire codec + bidirectional FinderInfo <-> ProDOSInfo derivation for
-// System 6.0.x (AFP 1.1) and Apple IIgs GS/OS (AFP 1.1 / 2.0+).
+// The AFP versions of the server and what each allows, and the ProDOS Info of files for the Apple IIgs.
 //
-// Authoritative Specifications:
-// - *Inside AppleTalk, Second Edition* (1990), Chapter 13 (AppleTalk Filing Protocol):
-//   - Version strings & negotiation: pp. 13-8–13-9, 13-28, 13-104–13-105
-//   - ProDOS Information (6-byte wire layout, Figure 13-4) & FinderInfo <-> ProDOSInfo
-//     mapping tables: pp. 13-18–13-20
-//   - File & Directory attribute bitmasks & AFP 1.1 ReadOnly consistency rule: pp. 13-17, 13-20–13-21
-//   - File & Directory parameter bitmaps: pp. 13-83–13-88
-//   - Result codes (AFP 1.1 vs 2.0): Appendix C, pp. C-15–C-16
-// - *AppleTalk Filing Protocol Version 2.1* (1992): pp. 1–14, 28–30
-// - Binary verification (`docs/reverse-engineering/06-afp-appleshare.md` §5.1, §5.5):
-//   `ASIP 6.2.0` (`Login__10AFPRequest @ 1007f708`, `AddVolParam__10AFPRequest @ 10078050`).
+// Specifications:
+// - *Inside AppleTalk, 2nd Ed.*, Ch. 13: versions (pp. 13-8 to 13-9, 13-28, 13-104 to 13-105), ProDOS Info
+//   (pp. 13-18 to 13-20), attributes (pp. 13-17, 13-20 to 13-21), bitmaps (pp. 13-83 to 13-88), results of AFP 1.1
+//   and 2.0 (pp. C-15 to C-16).
+// - *AFP Version 2.1*, pp. 1-14, 28-30.
+// - ASIP 6.2.0: `docs/reverse-engineering/06-afp-appleshare.md` sections 5.1 and 5.5.
 
 #if os(WASI)
 public import FoundationEssentials
@@ -26,17 +19,8 @@ import Utilities
 
 // MARK: - Negotiated AFP Server Protocol Version
 
-/// Canonical AFP protocol version negotiated by an ``AFPSessionHandler`` during `FPLogin`.
-///
-/// Ordered monotonically from oldest (`.afp11`) to newest (`.afp23`) so command gating,
-/// bitmap validation, attribute masking, and result-code downgrading (`kFPVolLocked` /
-/// `kFPObjectLocked` → `kFPAccessDenied` on AFP 1.1) use exact version comparisons rather
-/// than fragile substring checks.
-///
-/// Spec citations:
-/// - *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-8–13-9, 13-28, 13-104–13-105
-/// - *AFP Version 2.1* p. 1
-/// - `ASIP 6.2.0` (`Login__10AFPRequest @ 1007f708`) & `ASIP 6.3.3` (`100825c4`)
+/// The AFP version that a client chose in FPLogin. Newer versions compare as greater, so that commands, bitmaps and
+/// results can depend on it (*Inside AppleTalk, 2nd Ed.*, pp. 13-8 to 13-9; *AFP Version 2.1*, p. 1).
 public enum AFPServerProtocolVersion: Int, Comparable, Sendable, CaseIterable {
     /// `"AFPVersion 1.1"` — System 6.0.x (AppleShare 1.1 / 2.0 fallback), Apple IIgs (GS/OS / Workstation Card).
     case afp11 = 11
@@ -226,8 +210,7 @@ public enum AFPServerProtocolVersion: Int, Comparable, Sendable, CaseIterable {
 
 // MARK: - ProDOS Info (AFP 2.0+ Bit 13, 6 Bytes — Apple IIgs GS/OS)
 
-/// 6-byte ProDOS file/directory type metadata (`ProDOS Info`, bitmap bit 13 `0x2000`)
-/// used by Apple IIgs (GS/OS) and Apple II ProDOS workstations over AFP 2.0+.
+/// The type of a file as ProDOS knows it, for the Apple IIgs and Apple II (bitmap bit 13, `0x2000`).
 ///
 /// Exact 6-byte wire format (*Inside AppleTalk, Second Edition* Ch. 13 p. 13-18, Figure 13-4):
 /// ```

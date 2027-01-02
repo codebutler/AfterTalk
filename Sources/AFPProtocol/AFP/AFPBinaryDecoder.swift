@@ -12,7 +12,7 @@ public import Foundation
 #endif
 public import Utilities
 
-/// Pure decoding functions for AFP binary data
+/// Reads the replies of a file server (*Inside AppleTalk, 2nd Ed.*, Ch. 13).
 public enum AFPBinaryDecoder {
 
     // MARK: - String Decoding

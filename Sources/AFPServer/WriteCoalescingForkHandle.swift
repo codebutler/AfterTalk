@@ -155,6 +155,7 @@ public actor WriteCoalescingForkHandle: ForkHandle {
 /// `FPFlush` writes out everything about a volume that is still in memory (*Inside AppleTalk, 2nd Ed.*,
 /// Ch. 13, p. 13-77), which includes these.
 public struct WriteCoalescingForks: Sendable {
+    /// A fork, without keeping it open.
     private struct Entry: Sendable {
         weak let fork: WriteCoalescingForkHandle?
     }

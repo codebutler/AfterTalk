@@ -1,24 +1,10 @@
 // AFPSessionHandler+CatSearch.swift
 // AFPServer
 //
-// Server-side `FPCatSearch` (opcode 43 / 0x2B, AFP 2.1+) and `FPCatSearchExt`
-// (opcode 67 / 0x43, AFP 3.0+) implementation.
+// Answers FPCatSearch (43 / 0x2B, AFP 2.1+) and FPCatSearchExt (67 / 0x43, AFP 3.0+). `AFPCatSearch.swift` in
+// AFPProtocol reads and writes the requests and names the specifications.
 //
-// Authoritative Specifications:
-// - *AppleTalk Filing Protocol Version 2.1* (1992):
-//   - `SupportsCatSearch` volume attribute bit 3 (`0x0008`): p. 8 (PDF p. 12)
-//   - `afpCatSearch` request/reply wire layout, result/request bitmaps, `CatPosition`
-//     pagination, `Spec1`/`Spec2` matching rules, `kFPEOFError` (-5009), and
-//     `kFPCatalogChanged` (-5037): pp. 22–28
-// - *Inside AppleTalk, Second Edition* (1990), Chapter 13:
-//   - File/Directory parameter packing & signed AFP timestamps: pp. 13-17, 13-20–13-22, 13-83–13-88
-// - *Apple Filing Protocol Reference* (AFP 3.0+):
-//   - `FPCatSearchExt` (opcode 67): 2-byte `StructLength` (exclusive of 4B header),
-//     `kFPUTF8NameBit` (bit 13, `0x2000`), `kFPExtDataForkLenBit` (bit 11, `0x0800`),
-//     `kFPExtRsrcForkLenBit` (bit 14, `0x4000`), and full AFP 3.x result bitmaps.
-// - Authentic ASIP 6.2.0 `FastRelString` MacRoman case folding (`docs/reverse-engineering/06-afp-appleshare.md` §5.4).
-// - Wire framing cross-verified against Netatalk `etc/afpd/catsearch.c` (`rslt_add`, `catsearch_afp`)
-//   and Wireshark `epan/dissectors/packet-afp.c` (`query_catsearch`, `reply_catsearch`, `loop_record`).
+// Names are compared as in ASIP 6.2.0 (`FastRelString`, `docs/reverse-engineering/06-afp-appleshare.md` section 5.4).
 
 #if os(WASI)
 import FoundationEssentials

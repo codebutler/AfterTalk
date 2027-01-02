@@ -1,20 +1,8 @@
 // AFPQuirkGuards.swift
 // AFPServer
 //
-// Pure-Swift, WASI-safe Classic AFP real-hardware interoperability quirk guards:
-// - Per-volume legacy 2 GB / 4 GB free-space capping for System 7 & Mac OS 8–9 (`Netatalk #3038`)
-// - Per-transport UAM policies (LocalTalk / EtherTalk vs TCP/IP; `Netatalk #3280`)
-// - AFP 2.x >31-char host filename CNID mangling, demangling, and drag-move preservation (`Netatalk #3574`)
-//
-// Authoritative references:
-// - *Inside AppleTalk, Second Edition* (1990), Ch. 13:
-//   - pp. 13-10, 13-102–13-103 (`FPGetVolParms` / `FPOpenVol` 32-bit Bytes Free & Bytes Total)
-//   - pp. 13-14–13-16 (31-byte Mac HFS LongName limit & permanent Fixed Directory IDs / CNIDs)
-//   - pp. 13-28–13-30, 13-95–13-97, 13-104–13-105 (`FPGetSrvrInfo` UAMs & `FPLogin`)
-//   - pp. 13-111–13-113 (`FPMoveAndRename`)
-// - *AppleTalk Filing Protocol Version 2.1* (pp. 3–8)
-// - *Inside Macintosh: Operating System Utilities*, Gestalt Manager (`gestaltFSSupports4GBVols`)
-// - `docs/reverse-engineering/06-afp-appleshare.md` (§2, §5.4, §5.5)
+// What old Macs need from a modern server: a limit on the reported space, login methods for each kind of network, and
+// short names for files with long ones.
 
 #if os(WASI)
 public import FoundationEssentials
@@ -25,19 +13,13 @@ public import Utilities
 
 // MARK: - Legacy Volume Space Capping (Netatalk #3038)
 
-/// Per-volume legacy free-space / total-space cap reported in `FPOpenVol` (`0x18`) and
-/// `FPGetVolParms` (`0x11`) to prevent integer overflow or implausible free-space calculations
-/// on vintage Macintosh clients (`Netatalk #3038`).
+/// The most space that a volume reports in FPOpenVol and FPGetVolParms. Old Macs miscalculate with more (Netatalk #3038).
 ///
-/// - ``none``: Default. 32-bit `BytesFree`/`BytesTotal` clamp safely to `Int32.max` (~2 GiB − 1)
-///   for System 7 signed `LongInt` compatibility, while the 64-bit `ExtBytesFree`/
-///   `ExtBytesTotal` report true host capacity (to AFP 2.2/2.3 clients, free space only).
-/// - ``cap2GB``: Caps BOTH 32-bit AND 64-bit `BytesFree`/`BytesTotal` to `Int32.max`
-///   (`0x7FFF_FFFF` = 2,147,483,647 bytes) for System 7.0–7.1 and vintage installers that
-///   reject volumes reporting >= 2 GiB free.
-/// - ``cap4GB``: Caps BOTH 32-bit AND 64-bit `BytesFree`/`BytesTotal` to `0xFFFF_F000`
-///   (`4 GiB - 4 KiB` = 4,294,963,200 bytes, block-aligned below `UInt32.max`) for
-///   System 7.5–Mac OS 9 / AppleShare 3.7.4 clients (`gestaltFSSupports4GBVols`).
+/// - ``none``: the 32-bit numbers stop at `Int32.max`, because System 7 reads them as signed. The 64-bit ones are true
+///   (AFP 2.2 and 2.3 clients: free space only).
+/// - ``cap2GB``: all numbers stop at `Int32.max`, for System 7.0 and 7.1 and for installers that refuse 2 GB or more.
+/// - ``cap4GB``: all numbers stop at `0xFFFF_F000`, the last block below 4 GB, for System 7.5 to Mac OS 9
+///   (`gestaltFSSupports4GBVols`, *Inside Macintosh: Operating System Utilities*).
 public enum AFPLegacyVolumeSizeCap: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case none = "none"
     case cap2GB = "2gb"
@@ -127,8 +109,7 @@ public enum AFPLegacyVolumeSizeCap: String, Codable, CaseIterable, Equatable, Ha
 
 // MARK: - Per-Transport UAM Policy (Netatalk #3280)
 
-/// Underlying wire transport class of an AFP session or `FPGetSrvrInfo` query, used to enforce
-/// per-transport UAM security policies (`Netatalk #3280`).
+/// The kind of network a client comes over. Login methods can differ between them (``AFPTransportUAMPolicy``).
 public enum AFPTransportKind: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     /// Non-extended LocalTalk link (TashTalk USB LocalTalk or LToUDP multicast).
     case localTalk = "localtalk"
@@ -138,13 +119,10 @@ public enum AFPTransportKind: String, Codable, CaseIterable, Equatable, Hashable
     case tcp = "tcp"
 }
 
-/// Per-transport User Authentication Method (UAM) policy controlling which UAMs are advertised
-/// in `FPGetSrvrInfo` and accepted in `FPLogin` / `FPLoginExt` / `FPChangePassword` on each
-/// transport (`Netatalk #3280`; *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-28–13-30, 13-95, 13-104).
+/// The login methods that each kind of network offers and accepts (*Inside AppleTalk, 2nd Ed.*, pp. 13-28 to 13-30;
+/// Netatalk #3280).
 ///
-/// Enables real-world mixed retro/modern deployments where vintage System 6/7/8 Macs on a
-/// physical LocalTalk/EtherTalk segment can use `"No User Authent"`, `"Cleartxt Passwrd"`, or
-/// `"2-Way Randnum exchange"` while TCP/IP (port 548) strictly requires `"DHX2"`.
+/// With it, old Macs on LocalTalk or EtherTalk can log in the way they know, while TCP asks for `"DHX2"`.
 public struct AFPTransportUAMPolicy: Equatable, Hashable, Codable, Sendable {
     /// Allowed UAM names for non-extended LocalTalk (`TashTalk` / `LToUDP`); `nil` inherits `supportedUAMs`.
     public var localTalkUAMs: [String]?
@@ -261,21 +239,14 @@ public struct AFPTransportUAMPolicy: Equatable, Hashable, Codable, Sendable {
 
 // MARK: - AFP 2.x Long Filename CNID Mangling & Drag-Move Preservation (Netatalk #3574)
 
-/// Deterministic AFP 2.x ≤31-byte CNID filename mangler and demangler (`Netatalk #3574`).
+/// Gives files short names for clients before AFP 3.0, and finds the file when a client uses one.
 ///
-/// Per *Inside AppleTalk, Second Edition* Ch. 13 (p. 13-14), AFP 1.1–2.x `LongName` fields are
-/// capped at **31 bytes**. When a host POSIX directory contains a file or folder whose encoded
-/// Mac script name exceeds 31 bytes (e.g. `"this file has a very long name with more than 30 characters.txt"`):
-/// The same goes for a name with characters that the script lacks: shown with `?` for each, two
-/// files could get one name, and the server could not tell which file a client means.
-/// 1. `mangledName(for:nodeID:encoding:)` produces a unique, deterministic ≤31-byte name carrying
-///    the item's hex CNID suffix `#<HEX>[.<ext>]` (e.g. `"this file has a very l#789F.txt"`),
-///    never splitting multi-byte Shift-JIS characters.
-/// 2. `parseMangledCNID(from:)` extracts the hex CNID so AFP 2.x lookups, fork opens, deletes,
-///    and moves resolve directly back to the real host >31-char entry.
-/// 3. `isMangledMoveWithoutRename(...)` detects when an AFP 2.x Finder drag-move sends
-///    `FPMoveAndRename` with `newName == oldMangledName` so the server preserves the full
-///    >31-char host filename instead of overwriting it with the mangled `#<HEX>` name (`Netatalk #3574`).
+/// Such a client knows at most 31 bytes of a name (`LongName`, *Inside AppleTalk, 2nd Ed.*, p. 13-14), and only the
+/// characters of its script. A name that doesn't fit is cut and gets the file's ID in hexadecimal, as in
+/// `"this file has a very l#789F.txt"`. Without the ID, two files could show the same name.
+///
+/// `isMangledMoveWithoutRename(...)` notices when the Finder moves a file under its short name, so that it keeps the long
+/// one (Netatalk #3574).
 public enum AFPLongNameMangler {
     /// Maximum wire byte length of an AFP 1.1–2.x `LongName` (*Inside AppleTalk* Ch. 13 p. 13-14).
     public static let maxLongNameBytes = 31

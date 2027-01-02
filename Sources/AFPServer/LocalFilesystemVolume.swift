@@ -75,7 +75,7 @@ private final class LocalVolumeMetadataBox: @unchecked Sendable {
     }
 }
 
-/// Local filesystem volume implementation
+/// Shares a folder of this computer as a volume.
 public actor LocalFilesystemVolume: AFPServerVolume {
     /// File system calls block, so they run on the volume's own queue.
     private nonisolated let ioExecutor = BlockingIOExecutor(label: "com.codebutler.aftertalk.volume.io")

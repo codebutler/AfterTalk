@@ -36,21 +36,16 @@ public enum XPCError: Error, LocalizedError {
     }
 }
 
-/// Type-safe async/await wrapper for NSXPCConnection
+/// Calls an XPC service with async/await.
 ///
-/// Usage:
 /// ```swift
 /// let conn = XPCConnection<AfterTalkDSIProtocol>(
 ///     serviceName: AfterTalkHelperServiceName,
 ///     interface: AfterTalkDSIXPC.interface()
 /// )
-///
-/// // Void call
 /// try await conn.callVoid { proxy, reply in
 ///     proxy.connect(host: "192.168.1.50", port: 548, reply: reply)
 /// }
-///
-/// // Call with return value
 /// let data: Data = try await conn.call { proxy, reply in
 ///     proxy.recv(reply: reply)
 /// }

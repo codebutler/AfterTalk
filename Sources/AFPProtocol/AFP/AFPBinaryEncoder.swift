@@ -11,7 +11,7 @@ public import Foundation
 #endif
 import Utilities
 
-/// Pure encoding functions for AFP binary data
+/// Writes the parameters of requests to a file server (*Inside AppleTalk, 2nd Ed.*, Ch. 13).
 public enum AFPBinaryEncoder {
 
     // MARK: - String Encoding

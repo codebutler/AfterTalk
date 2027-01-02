@@ -17,7 +17,7 @@ import os.log
 private let nioLog = OSLog(subsystem: "com.codebutler.aftertalk.dsi", category: "nio-transport")
 #endif
 
-/// Direct TCP-based DSI frame transport using SwiftNIO
+/// Carries DSI packets over a TCP connection of its own.
 public actor NIODSIFrameTransport: DSIFrameTransport {
     private let logger = Logger(label: "com.codebutler.aftertalk.dsi.nio")
 
@@ -270,7 +270,7 @@ final class FrameBacklog: @unchecked Sendable {
 
 // MARK: - NIO Channel Handler
 
-/// Channel handler that extracts complete DSI frames and delivers them
+/// Cuts what arrives on the connection into DSI packets and passes them on.
 private final class NIODSIFrameHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 
