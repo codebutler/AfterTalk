@@ -19,7 +19,7 @@ import Utilities
 extension WASIMCPBridge {
     // MARK: - AFP Client Tools (`afp_*`)
 
-    func handleAFPConnect(args: [String: WASIJSONValue]) async throws -> WASIMCPCallResult {
+    func handleAFPConnect(args: [String: WASIJSONValue], caller: Caller) async throws -> WASIMCPCallResult {
         let targetSpec = args["saved_server"]?.stringValue
             ?? args["server"]?.stringValue
             ?? args["target"]?.stringValue
@@ -29,7 +29,7 @@ extension WASIMCPBridge {
 
         let resolved = try await resolveAppleTalkTarget(targetSpec, defaultType: "AFPServer")
         let effectiveServerName = (displayServerOverride?.isEmpty == false) ? displayServerOverride! : resolved.name
-        let readOnly = args["read_only"]?.boolValue ?? (boundAppState?.mcpService.readOnly ?? false)
+        let readOnly = args["read_only"]?.boolValue ?? (caller == .agent && boundAppState?.mcpService.readOnly == true)
         let requestedVolume = args["volume"]?.stringValue
         let volumePassword = args["volume_password"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         let openInGUI = args["open_in_gui"]?.boolValue ?? false
@@ -79,7 +79,8 @@ extension WASIMCPBridge {
                 openedVolumes: openedVolumes,
                 volumePasswords: volumePassword.flatMap { password in
                     requestedVolume.map { [$0.lowercased(): password] }
-                } ?? [:]
+                } ?? [:],
+                caller: caller
             )
 
             var openedInGUI = false

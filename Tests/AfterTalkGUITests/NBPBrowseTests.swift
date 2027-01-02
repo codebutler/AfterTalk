@@ -22,6 +22,7 @@ struct NBPBrowseTests {
         browser.start(interfaces: [interface], accessMode: .direct, helperWorking: false)
         while browser.interfaceStatuses.first?.state != .browsing { try await Task.sleep(for: .milliseconds(20)) }
         try await Task.sleep(for: .milliseconds(1500))
+        browser.selectedZone = "Far Away" // Of a router on another interface.
 
         let room = ChatServer(
             on: try .only(AppleTalkDatagramOpener.resolveTransport(interface: interface)),
@@ -30,6 +31,10 @@ struct NBPBrowseTests {
         try await room.start()
         while browser.chatRooms.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         #expect(browser.chatRooms.map(\.object) == ["Lounge"])
+        #expect(browser.chatRooms.map(\.zone) == ["*"], "No router, so the zone is not known")
+        #expect(browser.people(in: browser.chatRooms[0]) == nil, "Nobody looks at the list")
+        browser.countsRoomPeople = { true }
+        while browser.people(in: browser.chatRooms[0]) != 0 { try await Task.sleep(for: .milliseconds(20)) }
         browser.stop()
         await room.stop()
     }

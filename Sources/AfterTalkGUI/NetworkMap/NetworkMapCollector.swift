@@ -52,7 +52,7 @@ struct NetworkMapCollector {
             &+ peers.reduce(UInt64(0)) { $0 &+ $1.packetCounter }
 
         return NetworkMapInput(
-            hubName: app.resolvedNetworkMapHubName(),
+            hubName: app.computerName.name,
             hubAddress: hubAddress,
             activeHubServices: services,
             hubCapabilities: capabilities,

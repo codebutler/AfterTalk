@@ -538,7 +538,7 @@ public enum ClassicMacUnpacker {
         if MacBinary.detectVersion(dataFork) != nil {
             return .macBinary
         }
-        if options.unpackDiskImages && HFSVolume.isSupportedDiskImage(dataFork: dataFork, resourceFork: resourceFork) {
+        if options.unpackDiskImages && HFSVolume.isDiskImage(dataFork: dataFork, resourceFork: resourceFork) {
             return .diskImage
         }
         return nil

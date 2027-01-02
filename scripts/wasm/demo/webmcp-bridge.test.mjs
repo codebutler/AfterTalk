@@ -93,7 +93,7 @@ test('registers all tools via document.modelContext.registerTool with AbortSigna
       },
     },
   };
-  const bridge = installWebMCPBridge({ host, documentObj, navigatorObj: {}, });
+  const bridge = installWebMCPBridge({ host, documentObj, navigatorObj: {} });
 
   assert.equal(bridge.isWebMCPActive, true);
   assert.equal(bridge.contextHost, 'document.modelContext');
@@ -118,6 +118,7 @@ test('registers all tools via document.modelContext.registerTool with AbortSigna
     args: { nbp_type: 'AFPServer' },
   });
   assert.equal(host.calls[0].opts.clientName, 'Chrome WebMCP Agent');
+  assert.equal(host.calls[0].opts.fromAgent, true);
 
   // Invalid non-object arguments return structured MCP error instead of throwing
   const badRes = await registered.get('talk_discover').execute('[1,2,3]');
@@ -134,6 +135,19 @@ test('registers all tools via document.modelContext.registerTool with AbortSigna
   // Clean disposal aborts the shared signal and unregisters every tool
   bridge.dispose();
   assert.deepEqual(unregistered.sort(), ['afp_ls', 'ana_screenshot', 'talk_discover']);
+});
+
+test('becomes unavailable when the browser refuses the tools afterwards', async () => {
+  const host = makeMockHost();
+  const documentObj = {
+    modelContext: { registerTool: () => Promise.reject(new Error('NotAllowedError')) },
+  };
+  const bridge = installWebMCPBridge({ host, documentObj, navigatorObj: {} });
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  assert.equal(bridge.isWebMCPActive, false);
+  assert.deepEqual(bridge.registeredTools, []);
+  assert.equal(host.browserStatus.available, false);
+  assert.equal(host.browserStatus.registeredCount, 0);
 });
 
 test('prefers document.modelContext over legacy navigator.modelContext when both exist', () => {

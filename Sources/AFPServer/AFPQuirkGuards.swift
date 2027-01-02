@@ -60,7 +60,7 @@ public enum AFPLegacyVolumeSizeCap: String, Codable, CaseIterable, Equatable, Ha
 
     /// Parse a case-insensitive CLI/MCP volume cap string (`"none"`, `"2gb"`, `"4gb"`).
     public static func parse(_ raw: String) -> AFPLegacyVolumeSizeCap? {
-        switch trimWhitespace(raw).lowercased() {
+        switch raw.trimmingWhitespace().lowercased() {
         case "none", "off", "unlimited", "0":
             return AFPLegacyVolumeSizeCap.none
         case "2gb", "2g", "2gib", "system7", "sys7":
@@ -190,7 +190,7 @@ public struct AFPTransportUAMPolicy: Equatable, Hashable, Codable, Sendable {
 
     /// Resolve a named preset (`"uniform"`, `"all"`, `"strict-tcp"`, `"modern-tcp"`).
     public static func preset(named raw: String) -> AFPTransportUAMPolicy? {
-        switch trimWhitespace(raw).lowercased() {
+        switch raw.trimmingWhitespace().lowercased() {
         case "uniform", "default":
             return .uniform
         case "all":
@@ -209,7 +209,7 @@ public struct AFPTransportUAMPolicy: Equatable, Hashable, Codable, Sendable {
     public static func parseUAMList(_ tokens: [String]) -> [String]? {
         var resolved: [String] = []
         for rawToken in tokens {
-            let token = trimWhitespace(rawToken)
+            let token = rawToken.trimmingWhitespace()
             guard !token.isEmpty else { continue }
             guard let uam = parseSingleUAM(token) else { return nil }
             if !resolved.contains(uam.rawValue) {
@@ -407,11 +407,4 @@ public enum AFPLongNameMangler {
         }
         return (String(name[..<dot]), candidateExt)
     }
-}
-
-private func trimWhitespace(_ s: String) -> String {
-    var slice = s[...]
-    while let f = slice.first, f.isWhitespace { slice = slice.dropFirst() }
-    while let l = slice.last, l.isWhitespace { slice = slice.dropLast() }
-    return String(slice)
 }

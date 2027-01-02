@@ -51,15 +51,6 @@ public enum DSINetworkAddressHelper {
     public static func localIPv4Addresses() -> [String] {
         SLPNetworkInterfaceHelper.localIPv4Addresses()
     }
-
-    /// Parse a dotted-quad IPv4 string into its 4 raw octets.
-    public static func parseIPv4Octets(_ ip: String) -> [UInt8]? {
-        let parts = ip.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return nil }
-        let bytes = parts.compactMap { UInt8($0) }
-        return bytes.count == 4 ? bytes : nil
-    }
 }
 
 // MARK: - Optional Bonjour Advertiser (macOS)
@@ -291,10 +282,14 @@ public actor DSIServer: AFPServerTransport {
                     let peer = channel.remoteAddress?.ipAddress ?? ""
                     guard limiter.admit(peer) else { throw DSIServerError.tooManyConnections }
                     channel.closeFuture.whenComplete { _ in limiter.left(peer) }
-                    // A connection that never opens a session does not stay.
-                    channel.eventLoop.scheduleTask(in: Self.openSessionDeadline) {
+                    // A connection that never opens a session does not stay. The scheduled task
+                    // captures the channel, so cancel it when the channel closes early (below);
+                    // otherwise the channel, with its receive allocator and any unsent writes, would
+                    // be held until the timer fires up to a minute after the connection has gone.
+                    let openSessionDeadlineTask = channel.eventLoop.scheduleTask(in: Self.openSessionDeadline) {
                         (try? channel.pipeline.syncOperations.handler(type: DSIConnectionHandler.self))?.closeIfNoSession()
                     }
+                    channel.closeFuture.whenComplete { _ in openSessionDeadlineTask.cancel() }
                     try channel.pipeline.syncOperations.addHandler(DSIConnectionHandler(server: server, channel: channel))
                 }
             }

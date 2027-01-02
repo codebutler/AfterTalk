@@ -135,7 +135,11 @@ jobs:
           swift --version
           xcodebuild -version
 
+      # A publishing release signs and notarizes what it builds, so it must not reuse a compiled-output
+      # cache that a dry run (which needs no secrets) could have written. Restore these only on dry runs;
+      # a real release (dry_run == 'false') builds its signing inputs from a clean tree.
       - name: Cache Xcode DerivedData (macOS Release)
+        if: ${{ needs.prepare.outputs.dry_run == 'true' }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-release-macos/DerivedData
@@ -144,6 +148,7 @@ jobs:
             macos-release-deriveddata-
 
       - name: Cache SwiftPM Release build (macOS)
+        if: ${{ needs.prepare.outputs.dry_run == 'true' }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
@@ -463,7 +468,10 @@ jobs:
           ldconfig
           pkg-config --modversion sdl3
 
+      # A publishing release GPG-signs its packages, so build them from a clean tree rather than a
+      # compiled-output cache a dry run could have written. Restore the build cache on dry runs only.
       - name: Cache SwiftPM dependencies (Linux Bookworm Release ${{ matrix.arch }})
+        if: ${{ needs.prepare.outputs.dry_run == 'true' }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
@@ -610,7 +618,9 @@ jobs:
           fi
           echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
+      # Build the published .wasm from a clean tree on a real release; use the cache on dry runs only.
       - name: Cache SwiftPM WASI embed build
+        if: ${{ needs.prepare.outputs.dry_run == 'true' }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-wasm
@@ -697,13 +707,18 @@ jobs:
 
       - name: Generate latest.json manifest and Sparkle appcast.xml
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           build_number="$(./scripts/build-number.sh "$VERSION")"
+          # The same list as in the GitHub release, which is made after this.
+          gh api "repos/${REPO}/releases/generate-notes" \
+            -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body > generated-notes.md
           args=(
+            --notes-file generated-notes.md
             --tag "$TAG"
             --version "$VERSION"
             --repo "$REPO"

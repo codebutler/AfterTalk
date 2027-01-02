@@ -149,7 +149,7 @@ struct AFPMountCommand: AsyncParsableCommand {
                 credentials: reconnectCreds
             )
             let fs = AFPFuseFileSystem(client: client, config: config)
-            let sourceName = "aft://\(host)/\(selectedVolumeName)"
+            let sourceName = FuseMountSession.sourceName(host: host, volume: selectedVolumeName)
             let session = FuseMountSession(
                 mountPoint: resolvedMountPoint,
                 filesystem: fs,

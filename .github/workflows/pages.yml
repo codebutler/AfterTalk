@@ -178,16 +178,26 @@ jobs:
           fi
           echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
-      # Only main saves this. Every pull request used to save its own copy, about 2 GB that no
-      # other branch can read, which pushed main's copy out of the 10 GB the repository gets.
-      - name: Cache SwiftPM WASI GUI build
-        id: spm-cache
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
+      - name: Load main's last build
+        if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build-wasm-gui
-          key: ${{ runner.os }}-swift-6.4.4-wasm-gui-v2-${{ hashFiles('Package.resolved') }}
+          path: |
+            .build-wasm-gui/out/Intermediates.noindex
+            .build-wasm-gui/out/ModuleCache.noindex
+          key: ${{ runner.os }}-swift-6.4.4-wasm-gui-v3-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ runner.os }}-swift-6.4.4-wasm-gui-v2-
+            ${{ runner.os }}-swift-6.4.4-wasm-gui-v3-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package --scratch-path .build-wasm-gui resolve
+          python3 .github/scripts/dates_from_content.py . .build-wasm-gui/checkouts
 
       - name: Build and stage browser demo
         run: |
@@ -204,12 +214,14 @@ jobs:
           mkdir -p .cache-wasm-gui-bin
           cp .build-wasm-demo/dist/AfterTalkGUI.wasm .cache-wasm-gui-bin/AfterTalkGUI.wasm
 
-      - name: Save SwiftPM WASI GUI build
-        if: github.ref == 'refs/heads/main' && steps.spm-cache.outputs.cache-hit != 'true'
+      - name: Save this build for later runs
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build-wasm-gui
-          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
+          path: |
+            .build-wasm-gui/out/Intermediates.noindex
+            .build-wasm-gui/out/ModuleCache.noindex
+          key: ${{ runner.os }}-swift-6.4.4-wasm-gui-v3-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save compiled AfterTalkGUI.wasm binary to cache
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -296,7 +308,9 @@ jobs:
       - name: Install Playwright & Chromium
         run: |
           mkdir -p /tmp/playwright-smoke
-          npm --prefix /tmp/playwright-smoke install --no-audit --no-fund playwright
+          # Pin the version so a smoke-test run always installs a known Playwright (and its matching
+          # Chromium) rather than whatever "latest" resolves to that day. Bump deliberately.
+          npm --prefix /tmp/playwright-smoke install --no-audit --no-fund playwright@1.66.1
           /tmp/playwright-smoke/node_modules/.bin/playwright --version
           /tmp/playwright-smoke/node_modules/.bin/playwright install --with-deps chromium
 

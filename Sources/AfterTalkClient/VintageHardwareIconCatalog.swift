@@ -92,6 +92,9 @@ public enum VintageHardwareIcon: String, CaseIterable, Codable, Sendable, Hashab
         }
     }
 
+    /// Bundled 16×16 PNG asset base name (without `.png` extension).
+    public var resourceName16: String { resourceName32.replacing("_32", with: "_16") }
+
     /// Concise display name shown beneath each tile in the Get Info **Choose Icon** picker.
     public var displayName: String {
         switch self {
@@ -229,20 +232,21 @@ public struct VintageHardwareHostIdentity: Sendable, Equatable, Hashable {
     }
 
     /// Ordered candidate lookup keys from highest stability (MAC) to lowest (`node:`).
+    ///
+    /// AppleTalk addresses are given out again (*Inside AppleTalk, 2nd Ed.*, Ch. 4), so a host that has one is
+    /// known by its name, and by the address only without a name.
     public var candidateKeys: [String] {
         var keys: [String] = []
         if let mac = Self.normalizedMAC(macAddress) {
             keys.append("mac:\(mac)")
         }
-        if let at = Self.normalizedAppleTalkAddress(appleTalkAddress) {
-            keys.append("at:\(at)")
-        }
+        let name = Self.normalizedHost(hostname).map { "host:\($0)" }
+        let address = Self.normalizedAppleTalkAddress(appleTalkAddress)
+        if let address { keys.append(name ?? "at:\(address)") }
         if let tcp = Self.normalizedHost(tcpHost) {
             keys.append("tcp:\(tcp)")
         }
-        if let host = Self.normalizedHost(hostname) {
-            keys.append("host:\(host)")
-        }
+        if address == nil, let name { keys.append(name) }
         if let id = nodeID.map(VintageHardwareStringHelpers.asciiTrim), !id.isEmpty {
             keys.append("node:\(id)")
         }

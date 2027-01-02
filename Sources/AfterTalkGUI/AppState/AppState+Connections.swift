@@ -105,7 +105,7 @@ extension AppState: LoginHost {
         let afpVersionStr = await client.afpVersion.rawValue
 
         let matchingSaved = savedServerStore.servers.first(where: { s in
-            matchesSavedServer(s, selection: selection)
+            matchesSavedServer(s, selection: selection.named(resolvedServerName))
         })
 
         var preselectedIdx: Int32 = 0
@@ -191,7 +191,8 @@ extension AppState: LoginHost {
             return
         }
 
-        openVolumeTask?.cancel()
+        let earlier = openVolumeTask
+        earlier?.cancel()
         openVolumeGeneration &+= 1
         let myOpenGen = openVolumeGeneration
         vs.isLoadingVolumes = true
@@ -202,6 +203,8 @@ extension AppState: LoginHost {
         let requestedReadOnly = vs.openReadOnly
 
         openVolumeTask = Task { @MainActor [weak self] in
+            // It may still close the volume it opened, which has the same ID when it is this one.
+            await earlier?.value
             guard let self else { return }
             var openedVolumeID: UInt16?
             do {
@@ -254,9 +257,7 @@ extension AppState: LoginHost {
                     vs.volumePassword = ""
                 }
             } catch is CancellationError {
-                if let volID = openedVolumeID {
-                    try? await client.closeVolume(volID)
-                }
+                if let openedVolumeID { await closeVolumeIfUnused(openedVolumeID, of: client) }
             } catch {
                 if self.openVolumeGeneration == myOpenGen {
                     vs.error = error.localizedDescription
@@ -281,6 +282,15 @@ extension AppState: LoginHost {
         }
         login.clearPasswords()
         networkMapState.pendingAFPDropAfterConnect = nil
+    }
+
+    /// Closes a volume that no window shows. A server gives the same ID each time a volume is opened on one
+    /// connection (*Inside AppleTalk, 2nd Ed.*, Ch. 13, `FPOpenVol`), so closing it closes it for all windows.
+    private func closeVolumeIfUnused(_ volumeID: UInt16, of client: AFPClient) async {
+        let isInUse = (browserSessions.filter(\.isOpen) + closingSessions).contains {
+            $0.client === client && $0.volumeID == volumeID
+        }
+        if !isInUse { try? await client.closeVolume(volumeID) }
     }
 
     func handleClosedSessions(_ closed: [BrowserSession]) {
@@ -315,10 +325,7 @@ extension AppState: LoginHost {
                 await session.close(closeVolume: false)
                 self.closingSessions.removeAll { $0 === session }
                 // The last window of a volume closes it, once nothing needs it any more.
-                let volumeInUse = (self.browserSessions.filter(\.isOpen) + self.closingSessions).contains {
-                    $0.client === session.client && $0.volumeID == session.volumeID
-                }
-                if !volumeInUse { try? await session.client.closeVolume(session.volumeID) }
+                await self.closeVolumeIfUnused(session.volumeID, of: session.client)
                 self.syncReadOnlyFlag(of: session.client)
                 self.releaseClientIfUnused(session.client)
             }
@@ -464,6 +471,7 @@ extension AppState: LoginHost {
         #endif
         p2pService.stop(persistStop: false)
         let mounts = fskitService.stopAllManagedMounts()
+        let remoteScreens = [anaService.stopAll(), timbuktuService.stopAll()]
         helperMonitor.disconnect()
         networkInspector.stopAll()
         resolverService.cancel()
@@ -478,6 +486,7 @@ extension AppState: LoginHost {
         return { [p2pService] in
             await servers.value
             await mounts.value
+            for closing in remoteScreens { await closing.value }
             #if !os(WASI)
             await savedLobby.value
             #endif

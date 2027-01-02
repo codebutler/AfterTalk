@@ -392,4 +392,30 @@ struct HFSDiskImageTests {
             for item in items { try allowance.charge(item) }
         }
     }
+
+    @Test("Unpacking a disk image that can't be read says why")
+    func unreadableImage() throws {
+        var builder = HFSImageBuilder(volumeName: "Disk")
+        builder.addFile("Read Me", type: "TEXT", creator: "ttxt", dataFork: Data("hi".utf8))
+        let disk = builder.build()
+        var damaged = wrapInDiskCopy42(disk, name: "Disk")
+        damaged[84 + 4096] ^= 0xFF
+        var plus = disk
+        plus.replaceSubrange(1024..<1026, with: Data("H+".utf8))
+
+        for (image, reason) in [(damaged, "Checksum mismatch"), (plus, "HFS+")] {
+            #expect(!HFSVolume.isSupportedDiskImage(image))
+            #expect(HFSVolume.isDiskImage(dataFork: image, resourceFork: nil))
+            let error = #expect(throws: ClassicMacArchiveError.self) { try ClassicMacUnpacker.unpack(dataFork: image) }
+            #expect(error?.localizedDescription.contains(reason) == true)
+
+            // Inside another archive, the image stays whole and there is a warning.
+            let file = ClassicMacFile(
+                filename: "Disk.img", fileType: FourCharCode("dImg"), creator: FourCharCode("dCpy"), dataFork: image)
+            let result = try ClassicMacUnpacker.unpack(dataFork: MacBinary.encode(file))
+            #expect(result.fileCount == 1)
+            #expect(result.warnings.count == 1 && result.warnings[0].contains(reason))
+        }
+        #expect(!HFSVolume.isDiskImage(dataFork: Data(repeating: 7, count: 5000), resourceFork: nil))
+    }
 }

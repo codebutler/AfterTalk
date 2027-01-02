@@ -733,7 +733,7 @@ public enum DaemonServiceConfigParser {
 
     // MARK: Chat room
 
-    /// Reads a chat room: `room`, `nickname`, `zone`, `socket` and `transport`.
+    /// Reads a chat room: `room`, `zone`, `socket` and `transport`.
     public static func parseChat(
         _ cfg: [String: DaemonValue]
     ) throws -> (config: ChatServerConfiguration, transportSpec: DaemonTransportSpec?) {
@@ -741,7 +741,6 @@ public enum DaemonServiceConfigParser {
             let config = try ChatServerConfiguration(
                 roomName: cfg["room"]?.stringValue ?? ChatServerConfiguration.defaultRoomName(),
                 zone: cfg["zone"]?.stringValue ?? "*",
-                nickname: cfg["nickname"]?.stringValue,
                 socket: try optionalInteger(cfg["socket"], "socket", in: 1...254)
             )
             return (config, try DaemonTransportSpec.decodeChecked(from: cfg["transport"]))

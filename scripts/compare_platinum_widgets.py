@@ -12,7 +12,7 @@ import sys
 
 APPEARENCE = os.environ.get("APPEARENCE_DIR", os.path.expanduser("~/Code/appearence"))
 AFTERTALK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT_DIR = os.path.join(AFTERTALK, "docs", "Platinum", "widget-comparison")
+OUT_DIR = os.path.join(AFTERTALK, "docs", "architecture", "platinum", "widget-comparison")
 
 sys.path.insert(0, APPEARENCE)
 

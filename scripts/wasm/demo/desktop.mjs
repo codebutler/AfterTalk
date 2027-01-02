@@ -17,6 +17,7 @@ import { PrintPDFManager } from './print-pdf-manager.mjs';
 import { WebSerialBridge } from './webserial-bridge.mjs';
 import { DemoPersistenceStore } from './persistence.mjs';
 import { confirmErase, enterBrowserProfile, resolveProfileConfig, showProfileNotice } from './profile-lock.mjs';
+import { StorageNotice } from './storage-notice.mjs';
 import { resolveLinkOptions } from './link-options.mjs';
 import { YoreFS, createWasiVfsBackend, mountAFPVolume } from './yorefs.mjs';
 import { createGhosttyTerminalHost } from './terminal-host.mjs';
@@ -81,7 +82,11 @@ export async function bootDesktop(bootOptions = {}) {
     });
   }
 
-  const persistence = new DemoPersistenceStore({ profileConfig });
+  const storageNotice = new StorageNotice(document.getElementById('storage-banner'));
+  const persistence = new DemoPersistenceStore({
+    profileConfig,
+    onUnsaved: (paths) => storageNotice.showUnsaved(paths),
+  });
   if (profileConfig.reset) {
     // Anyone can make a link with `?reset=1`, so it only asks.
     if (await confirmErase()) {
@@ -95,6 +100,7 @@ export async function bootDesktop(bootOptions = {}) {
     } catch {}
   }
   await persistence.open();
+  if (persistence.isUnexpectedlyTemporary) storageNotice.showTemporary();
 
   const wm = new DesktopWindowManager(stageEl);
 
@@ -918,6 +924,10 @@ export async function bootDesktop(bootOptions = {}) {
     openMCPActivity() {
       aftertalkHost?.openMCPActivity();
       wm.focus('aftertalk');
+    },
+    // For the demo's own tests. An AI agent of the browser goes through WebMCP instead.
+    callTool(name, args, opts) {
+      return aftertalkHost.callMCPTool(name, args, { clientName: 'Demo page', ...opts });
     },
     getWebMCP() {
       return aftertalkHost?.webmcp || null;

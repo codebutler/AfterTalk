@@ -28,6 +28,7 @@ public import AppleNetworkAssistant
 public import TimbuktuProtocol
 public import PAPProtocol
 public import PPCToolbox
+import Utilities
 
 // MARK: - Probe Lifecycle & Per-Source Status
 
@@ -548,7 +549,7 @@ public struct RemoteHostANAStatusInfo: Codable, Equatable, Sendable {
     }
 
     private static func nonPlaceholder(_ value: String) -> String? {
-        let trimmed = RemoteHostFormatting.trimASCII(value)
+        let trimmed = value.trimmingASCIIWhitespace()
         guard !trimmed.isEmpty, trimmed != "Unknown", trimmed != "—" else { return nil }
         return trimmed
     }
@@ -605,7 +606,7 @@ public enum FinderSystemInfoParser: Sendable {
         guard let desc else { return nil }
         switch desc {
         case .text(let s), .unicodeText(let s), .utf8Text(let s):
-            let trimmed = RemoteHostFormatting.trimASCII(s)
+            let trimmed = s.trimmingASCIIWhitespace()
             return trimmed.isEmpty ? nil : trimmed
         case .type(let cc), .enumerated(let cc), .keyword(let cc):
             return cc.description
@@ -902,7 +903,7 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
         ]
         for cand in candidates {
             if let value = cand {
-                let trimmed = RemoteHostFormatting.trimASCII(value)
+                let trimmed = value.trimmingASCIIWhitespace()
                 if !trimmed.isEmpty && trimmed != "Unknown" && trimmed != "—" {
                     return trimmed
                 }
@@ -920,7 +921,7 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
         ]
         for cand in candidates {
             if let value = cand {
-                let trimmed = RemoteHostFormatting.trimASCII(value)
+                let trimmed = value.trimmingASCIIWhitespace()
                 if !trimmed.isEmpty && trimmed != "Unknown" && trimmed != "—" {
                     return trimmed
                 }
@@ -935,7 +936,7 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
         var seen = Set<String>()
         func add(_ addr: String?) {
             guard let addr else { return }
-            let trimmed = RemoteHostFormatting.trimASCII(addr)
+            let trimmed = addr.trimmingASCIIWhitespace()
             guard !trimmed.isEmpty else { return }
             let key = trimmed.lowercased()
             if seen.insert(key).inserted {
@@ -1069,10 +1070,10 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
             if afp.supportsServerMessages { caps.append("Messages") }
             if afp.supportsReconnect { caps.append("Reconnect") }
             if !caps.isEmpty { details.append("Flags: \(caps.joined(separator: ", "))") }
-            serviceLines.append("  AFP File Sharing: \(details.isEmpty ? "Enabled" : details.joined(separator: ", "))")
+            serviceLines.append("  AppleShare: \(details.isEmpty ? "Enabled" : details.joined(separator: ", "))")
         } else if !seedAFPVersions.isEmpty || !seedSupportedUAMs.isEmpty {
             let vStr = seedAFPVersions.joined(separator: ", ")
-            serviceLines.append("  AFP File Sharing: \(vStr.isEmpty ? "Enabled" : vStr)")
+            serviceLines.append("  AppleShare: \(vStr.isEmpty ? "Enabled" : vStr)")
         }
         if let tb = timbuktu {
             var details: [String] = [tb.platform]
@@ -1145,17 +1146,6 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
 
 /// Foundation-free, WASI-safe string & size formatting helpers used by `RemoteHostInfoModel`.
 public enum RemoteHostFormatting: Sendable {
-    /// Trims leading and trailing ASCII whitespace (` `, `\t`, `\r`, `\n`).
-    public static func trimASCII(_ text: String) -> String {
-        var scalars = text.unicodeScalars[...]
-        while let first = scalars.first, first == " " || first == "\t" || first == "\r" || first == "\n" {
-            scalars.removeFirst()
-        }
-        while let last = scalars.last, last == " " || last == "\t" || last == "\r" || last == "\n" {
-            scalars.removeLast()
-        }
-        return String(scalars)
-    }
 
     /// Replaces CR/LF characters with spaces and collapses duplicate spaces.
     public static func normalizeSingleLine(_ text: String) -> String {
@@ -1173,7 +1163,7 @@ public enum RemoteHostFormatting: Sendable {
                 lastWasSpace = false
             }
         }
-        return trimASCII(out)
+        return out.trimmingASCIIWhitespace()
     }
 
     /// Formats a non-negative `Double` to 1 decimal place without `String(format:)`.

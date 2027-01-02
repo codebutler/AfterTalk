@@ -437,7 +437,7 @@ public final class ANAUDPSocket: @unchecked Sendable {
     /// Async wrapper over ``resolveIPv4(_:)`` that parses IPv4 literals inline and dispatches
     /// blocking `getaddrinfo(3)` hostname lookups onto a non-cooperative GCD queue.
     public static func resolveIPv4Async(_ host: String) async throws -> UInt32 {
-        if let parsed = ANANetAddress.parseIPv4(host) {
+        if let parsed = IPv4Text.parse(host) {
             return parsed
         }
         return try await withCheckedThrowingContinuation { continuation in
@@ -453,7 +453,7 @@ public final class ANAUDPSocket: @unchecked Sendable {
 
     /// Resolve an IPv4 dotted-quad or hostname string into a host-byte-order `UInt32`.
     public static func resolveIPv4(_ host: String) throws -> UInt32 {
-        if let parsed = ANANetAddress.parseIPv4(host) {
+        if let parsed = IPv4Text.parse(host) {
             return parsed
         }
         var hints = unsafe addrinfo()

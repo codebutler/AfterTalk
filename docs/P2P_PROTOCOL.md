@@ -221,6 +221,7 @@ The lower number is the outdated side, so the user is told either that the peer 
   - Native (`NostrRelayPool` in `TrysteroSignaling.swift`): SwiftNIO + NIOSSL (`wss://` TLS with ALPN `["http/1.1"]`, 6-second connect timeout, 1 MiB max WebSocket frame, 15-second reconnect sweep).
   - Browser (`NostrRelayPool` in `p2p-nostr.mjs`): standard browser `WebSocket`, exponential reconnect backoff (`2 s` base, `×2` up to `15 s` max).
 - **Verification:** Relays are not trusted. A receiver recomputes the event `id` and checks the BIP-340 signature **before** it records the ID as seen, so a relay cannot suppress a genuine event by sending a forged one with the same ID. A WebSocket message is limited to **1 MiB** in total, across all its fragments.
+- **Ended subscriptions:** A relay can end a subscription with `["CLOSED", <id>, <reason>]` (NIP-01) and stay connected. The node subscribes again after 30 seconds, and after twice as long each further time, up to 8 minutes.
 - **Dead connections:** A relay connection that has been silent for 30 seconds gets a WebSocket Ping (RFC 6455 §5.5.2). It is closed, and opened again, after three silent periods in a row.
 - **Deduplication:** Multi-relay fan-in deduplicates by NIP-01 event `id` using a bounded FIFO ring of **4,096** event IDs (`seenEventIDs` / `_seenIds`). Locally published event IDs are pre-recorded to suppress self-echo.
 - **Outer Nostr Identity (Metadata Unlinkability):** Each `NostrRelayPool` generates a fresh **ephemeral 32-byte secp256k1 secret key** in memory at startup. Outer NIP-01 events are signed with **BIP-340 secp256k1 Schnorr** (`Secp256k1Schnorr` in Swift / `bip340Sign` in JS) so relays accept the events without ever seeing the node's persistent identity. The key card alone is signed with a fixed relay key (§3.2.1). This signature is no part of AfterTalk's security: whoever could forge it could only put more unreadable events on a relay.
@@ -426,9 +427,9 @@ isInitiator(localPeerID, remotePeerID) := localPeerID.lowercased() > remotePeerI
 - **Polite peer (`isInitiator == false`, lexicographically lower `peerID`):** Closes its superseded pending `PeerConnection`, removes any stale session, accepts the initiator's SDP offer, gathers ICE, and publishes `"answer"` with the initiator's `sessionNonce`.
 - **Late offers:** Relays do not keep the order of events, so the polite peer's superseded offer can arrive after its answer. The offerer ignores an offer whose `timestamp` is not later than that of the answer it has accepted from the same peer.
 
-### 3.6 Manual Pairing Codes (Web Demo)
+### 3.6 Pairing Codes for Tests (Web Demo)
 
-Two browsers can also connect without a relay: one shows an offer code, the other answers with an answer code, and people copy both by hand. A code is `aftertalk-offer:` or `aftertalk-answer:` and the unpadded Base64url (RFC 4648 §5) of
+The web demo's own tests connect two browsers without a relay: one makes an offer code, the other answers with an answer code. Only the page's test interface (`window.afterTalkDemo.p2p`) makes and takes these codes. The app refuses them, because it has no place to show the answer. A code is `aftertalk-offer:` or `aftertalk-answer:` and the unpadded Base64url (RFC 4648 §5) of
 
 ```json
 { "version": 4, "peerId": "<64-hex sender ID>", "message": "<Base64 of a signed message, label aftertalk.pairing-code.v2>" }
@@ -506,11 +507,11 @@ In the browser `/demo/`, `BrowserP2PBridge` connects the in-browser `L2EthernetS
     2. **Host-only standalone peers** (Internet Nostr Public Guests and Trusted Peers with `allowRouterBridge == false`) attach strictly to `P2PAppleTalkService` via `PeerChannelLinkFanout` and are bridged solely to `WASIVirtualEnvironment.node` (`standaloneP2PVirtualMAC = 02:AF:7C:...`), keeping local `wasm0` Classic Mac VMs 100% isolated from unbridged guests while preserving direct Chooser/AFP/WebMCP access to AfterTalk's own services.
 - **Standalone JS Mode (Fallback / Unit Tests without WASI Router):**
   - When `routedLinkMode` is `false` (standalone JS harnesses/tests), `BrowserP2PBridge` performs EtherTalk Phase 2 ↔ raw DDP adaptation and proxy AARP directly against `L2EthernetSwitch` (`"ddp"` DataChannel) and sends a minimal `"ctrl"` `hello` JSON message.
-- **Optional Same-Browser Multi-Tab Shortcut & Manual Copy/Paste SDP:**
+- **Optional Same-Browser Multi-Tab Shortcut & Pairing Codes for Tests:**
   - Same-origin tabs also discover each other offline via `BroadcastChannel("aftertalk-demo-p2p-v<version>:<roomName>")` (`hello` / `hello-ack` / `ddp` / `ctrl` / `bye` in `routedLinkMode`, or `eth` in standalone JS mode; 3-second heartbeat, 12-second stale pruning). The channel name contains the protocol version (§3.0), so tabs on different versions are not linked.
-  - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or one `"aftertalk-l2"` channel with Ethernet frames in standalone JS mode) for testing without a relay (§3.6).
+  - Pairing codes (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or one `"aftertalk-l2"` channel with Ethernet frames in standalone JS mode) for testing without a relay (§3.6).
 - **WASI C-ABI Bridge (`WASIVNetBridge.swift` ↔ `aftertalk-host.mjs`):**
-  - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_accept_signal`, `aftertalk_p2p_send_ddp`, `aftertalk_p2p_send_ctrl`.
+  - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_send_ddp`, `aftertalk_p2p_send_ctrl`.
   - JS → WASI exports: `aftertalk_p2p_set_identity_json`, `aftertalk_p2p_on_state_json` (peers, verified directory cards, per-relay statuses), `aftertalk_p2p_on_inbox_json` (unsealed & signature-verified inbox message delivery into WASI `P2PManager`), `aftertalk_p2p_on_ddp_rx`, `aftertalk_p2p_on_ctrl_rx`.
 
 ### 4.4 Encryption of the Channels (`SessionSecrets`, `RecordSealer`, `RecordOpener`)
@@ -778,8 +779,9 @@ Two friends running independent AppleTalk LANs frequently pick identical cable r
 #### Alias Allocation Algorithm (`updateMappings(remoteRanges:occupiedRanges:)`)
 
 - **Alias pool:** `40000...64999` (`aliasPoolStart = 40000`, `aliasPoolEnd = 64999`), intentionally avoiding common low LAN numbers (`1...9999`) and the link-local Phase 2 startup range (`65280...65534` / `0xFF00...0xFFFE`).
-- For each advertised `remoteRange` (with `claimed` initialized to `occupiedRanges` from all other router ports or attached peers):
-  1. **Sticky preservation:** If an existing alias for `remoteRange` does not overlap `claimed`, keep it.
+- `claimed` starts with `occupiedRanges` from all other router ports or attached peers.
+  1. **Sticky preservation, for all ranges first:** Every advertised `remoteRange` that has an alias which does not overlap `claimed` keeps it, and the alias is added to `claimed`. Only then do the other ranges get one. Otherwise a new network with a low number would take the alias of an older one, and open AFP sessions and print jobs would end. Aliases from the peer's last link count too, for the 10 minutes in which they are reserved for it.
+- Then, for each advertised `remoteRange` without an alias:
   2. **Identity preference:** If `remoteRange` itself does not overlap `claimed`, create a 1:1 identity mapping (`localAliasRange == remoteRange`).
   3. **Collision allocation:** Otherwise scan `40000...64999` for the lowest contiguous range of identical width `width = remoteRange.end - remoteRange.start` that does not overlap any range in `claimed` (jumping past each blocker to `blocker.end + 1`). A peer may change its routes as often as it likes, so `claimed` is kept sorted and merged, and no step goes through all of it for each range.
   4. Append the chosen `localAliasRange` to `claimed` so subsequent ranges never collide with it.
@@ -887,7 +889,7 @@ Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalk
 - **Source ownership:** An inbound datagram is dropped unless its source is a unicast node on a network that this peer advertised on `"ctrl"`, after remapping (standalone mode also accepts its key-derived virtual network). Source network 0 is dropped as well. Without this rule a guest could write the address of a trusted peer, or of the local LAN, into the source field and get that origin's access. The one addition is a router-bridged peer's own router, which sends NBP and ZIP datagrams, and only those, from its key-derived network although it advertises just the cables behind it.
 - **Reaching a standalone peer's server from a browser node:** The in-page machine answers AARP for the networks of standalone peers itself, although it also has a router. It treats the key-derived network of each connected peer, and only that one, as directly reachable, so the check that ties an AFP session to a verified hardware address asks for the peer's address and not the router's. The entry goes when the peer disconnects. Networks that a peer merely advertises are not included, so an AFP session to a server on one of them is refused in this mode.
 - **Sessions from a peer's number:** the server asks whether the `OpenSess` request really arrived over that peer's link. A computer on the local network can use any network number, so a session that did not arrive over the link gets only what both the peer and a local guest may do, and needs the same login as any local computer. One peer has at most 32 sessions, and a session without a login ends after 10 minutes.
-- `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each peer's virtual network and remapped alias ranges to `AFPSessionOrigin`. The networks of a departed peer stay attributed to it for 10 minutes, because an ASP session can outlive the link. For the same time no other peer can get them: `DepartedNetworks` counts them as occupied, so that what a server still sends on that session does not reach somebody else. Of a guest only the key-derived network is kept, for at most 256 guests. `PeerOriginTable` powers both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
+- `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each peer's virtual network and remapped alias ranges to `AFPSessionOrigin`. The networks of a departed peer stay attributed to it for 10 minutes, because an ASP session can outlive the link. A new offer to it changes nothing in this: the peer can still be offline. It has its networks again once it has sent its routes over the new link. For the same time no other peer can get them: `DepartedNetworks` counts them as occupied, so that what a server still sends on that session does not reach somebody else. Of a guest only the key-derived network is kept, for at most 256 guests. `PeerOriginTable` powers both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
 
 ---
 
@@ -1124,12 +1126,14 @@ The body of a record is JSON:
 
 | Record | Body |
 | --- | --- |
-| line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna waves". |
-| presence | `{"node": "Anna's Mac", "people": [{"name": "Anna"}, {"name": "Ben", "computer": "Macintosh SE/30"}], "idle": [1]}` |
+| line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna's Mac"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna's Mac waves". `react` and `unreact` are for a reaction and for taking one back; the text is then one emoji. |
+| presence | `{"node": "Anna's Mac", "people": [{"name": "Anna's Mac"}, {"name": "Ben", "computer": "Macintosh SE/30"}], "idle": [1]}` |
 
-A line can have `styles`, for example `[6, 0, 4, 17]`: six characters (Unicode scalars) plain, then four in bold red. They are pairs of a length and a look, which is the same number as for classic Macs ([CLASSIC_CHAT_PROTOCOL.md](CLASSIC_CHAT_PROTOCOL.md) section 2). What follows the last pair is plain, pairs after the 20th don't count, and a list that makes no sense counts as plain. The text itself has no marks in it.
+A line can have `styles`, for example `[6, 0, 4, 17]`: six characters (Unicode scalars) plain, then four in bold red. They are pairs of a length and a look, which is the same number as for classic Macs ([CLASSIC_CHAT_PROTOCOL.md](CLASSIC_CHAT_PROTOCOL.md) section 2). What follows the last pair is plain, pairs after the 19th don't count, and a list that makes no sense counts as plain. The text itself has no marks in it.
 
-`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked. `idle` has the places in `people`, counted from 0, of those who have not touched their mouse or keyboard for five minutes. It is left out when there are none.
+A reply and a reaction say in `about` what they belong to: `{"to": <stamp>, "name": "Ben", "text": "Lunch?"}`. `to` is the stamp of that line (§11.2): `{"time": 1735387200000, "run": {"author": "<Base64>", "number": 7}, "number": 12}`. `name` and the first 80 characters of `text` are for nodes that don't have the line any more. Nodes that do have it show their own copy, so a wrong quote can't put words in someone's mouth there. A reaction to a line that a node doesn't have is not shown, and neither is one without `about` or with a text that is no emoji.
+
+`computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. AfterTalk gives its user the name of the node, and shows the two as one entry. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked. `idle` has the places in `people`, counted from 0, of those who have not touched their mouse or keyboard for five minutes. It is left out when there are none.
 
 Before showing them, a node removes control and format characters and cuts names to 30 characters and texts to 500. It passes on bodies that it doesn't understand and doesn't show them.
 
@@ -1137,7 +1141,7 @@ Before showing them, a node removes control and format characters and cuts names
 
 While the Lobby is turned on, a node opens a room named `Lobby` on its own AppleTalk networks, which Macs enter with GlobalTalk Chat or AfterTalk Chat ([its protocol](CLASSIC_CHAT_PROTOCOL.md)). Whoever is in that room is one of the node's `people`, and what they write becomes a line of the node.
 
-- The Macs see people of other nodes as `node/person`, such as `Anna/Ben`. AfterTalk Chat lists them under their nodes instead. The room shortens the names to 30 characters, at least 12 for the node. A slash in the nickname of someone in the room itself becomes a hyphen, so nobody can look like a person at another node.
+- The Macs see people of other nodes as `node/person`, such as `Studio/Ben`, and someone with the name of the node as `Studio/AfterTalk`. AfterTalk Chat lists them under their nodes instead, and someone with the name of the node as that node. The room shortens the names to 30 characters, at least 12 for the node. A slash in the nickname of someone in the room itself becomes a hyphen, so nobody can look like a person at another node.
 - The first line that a Mac gets is a note that the room reaches people beyond the friends of this node. It is not a line of the Lobby.
 - Only Macs on the same cable as the node find the room or can log in. Requests from networks behind a router are not answered, because they can come from a peer, a Public Guest or a worldwide network, whose people would then speak in the name of this node. A cable's own networks are 0, the node's own number, the startup range and the range that the cable's router tells (*Inside AppleTalk*, 2nd Ed., Ch. 4 pp. 4-7 to 4-9 and Ch. 8 p. 8-9).
 
@@ -1166,10 +1170,10 @@ payload   = SignedMessage (§3.2) of an inbox message (§3.4) with the sender's 
 A message to one person is a sealed line too (§11.7), with the type `2`. Its payload is JSON:
 
 ```json
-{"kind": "say", "node": "Anna", "from": {"name": "Anna"}, "to": {"name": "Cleo"}, "text": "Hello"}
+{"kind": "say", "node": "Studio", "from": {"name": "Studio"}, "to": {"name": "Attic"}, "text": "Hello"}
 ```
 
-- `kind` is `say` or `do`, as in a line (§11.5). `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room, and a message can have the same `styles`.
+- `kind` and `about` are as in a line (§11.5), where `to` is then the stamp of another message between the same two people. `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room, and a message can have the same `styles`.
 - It is encrypted to the recipient's **node**, so that node's user can read it, also where `to` names a person at a Mac behind it. AfterTalk only writes to its own users so far, because GlobalTalk Chat has no messages to one person.
 - Whether somebody is writing is never part of a line, as all nodes would see and keep it. Two nodes with a link of their own tell each other with the control message `lobbyTyping` (§5), only between Trusted Peers, and say it again every 4 seconds. It ends after 8 seconds without a word and when the message arrives, and is ignored from a blocked node. Nobody is told who writes to the room as a whole.
 - All can see who wrote to someone, when, and how long the message is, but not to whom or what.

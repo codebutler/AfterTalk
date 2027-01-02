@@ -138,7 +138,6 @@ extension ANAService {
         if let initialPath {
             copyItemsSourcePathDraft = initialPath
         }
-        copyItemsErrorText = ""
         showCopyItemsModal = true
     }
 
@@ -164,7 +163,6 @@ extension ANAService {
         guard !trimmedPath.isEmpty else { return }
 
         let displayName = URL(fileURLWithPath: (trimmedPath as NSString).expandingTildeInPath).lastPathComponent
-        let destLabel = destination.displayName
 
         if isDemoMode {
             takeStagedCopyItem(at: trimmedPath).map(StagedItem.remove(at:))
@@ -176,9 +174,6 @@ extension ANAService {
                 state.frontmostApplication = displayName
                 machine.syntheticState = state
                 refreshSyntheticVisuals(for: machine)
-                statusFeedback = "Copied and opened \"\(displayName)\" in \(destLabel) on \(machine.endpoint.name)."
-            } else {
-                statusFeedback = "Copied \"\(displayName)\" to \(destLabel) on \(machine.endpoint.name)."
             }
             for win in remoteWindows where win.machineID == machine.id {
                 win.statusText = copyAndOpen ? "Copied & opened \(displayName)" : "Copied \(displayName)"
@@ -189,9 +184,7 @@ extension ANAService {
         if let session = machine.activeSession {
             let staged = takeStagedCopyItem(at: trimmedPath)
             copyingMachineIDs.append(machine.id)
-            copyItemsProgressFraction = 0
-            copyItemsProgressLabel = "Preparing \(displayName)..."
-            statusFeedback = "Copying \"\(displayName)\" to \(machine.endpoint.name)..."
+            showCopyStatus("Copying \u{201C}\(displayName)\u{201D}...", for: machine)
 
             Task { @MainActor [weak self] in
                 defer { staged.map(StagedItem.remove(at:)) }
@@ -214,26 +207,19 @@ extension ANAService {
                         copyAndOpen: copyAndOpen
                     ) { [weak self] update in
                         Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            self.copyItemsProgressFraction = Float(update.fractionCompleted)
-                            let pct = Int((update.fractionCompleted * 100.0).rounded())
-                            self.copyItemsProgressLabel = "Copying \(update.currentItemName) (\(pct)%)"
-                            self.statusFeedback = "Copying \"\(update.currentItemName)\" to \(machine.endpoint.name) (\(pct)%)..."
+                            // The last update can arrive after the copy has ended.
+                            guard let self, self.copyingMachineIDs.contains(machine.id) else { return }
+                            let percent = Int((update.fractionCompleted * 100.0).rounded())
+                            self.showCopyStatus("Copying \u{201C}\(update.currentItemName)\u{201D} (\(percent)%)...", for: machine)
                         }
                     }
 
-                    self.copyItemsProgressFraction = 1.0
                     let verb = result.openedAfterCopy ? "Copied and opened" : "Copied"
-                    let forkSummary = result.totalResourceForkBytes > 0
-                        ? " (\(result.totalDataForkBytes) B data + \(result.totalResourceForkBytes) B rsrc)"
-                        : " (\(result.totalDataForkBytes) B)"
-                    self.statusFeedback = "\(verb) \"\(item.name)\"\(forkSummary) to \(result.destination) on \(machine.endpoint.name)."
-                    self.errorMessage = ""
-                    for win in self.remoteWindows where win.machineID == machine.id {
-                        win.statusText = win.isControlMode ? "Controlling" : "Observing"
-                    }
+                    self.showCopyStatus("\(verb) \u{201C}\(item.name)\u{201D}", for: machine)
                 } catch {
-                    self.requestFailed(error, session: session, machine: machine)
+                    machine.statusText = "Connected"
+                    for win in self.remoteWindows where win.machineID == machine.id { win.updateStatusText() }
+                    self.requestFailed(error, session: session, machine: machine, title: "Could not copy \u{201C}\(displayName)\u{201D}.")
                 }
             }
         } else {
@@ -248,6 +234,12 @@ extension ANAService {
                 )
             )
         }
+    }
+
+    /// Shows how a copy goes in the Chooser's list and in the windows that show the Mac's screen.
+    private func showCopyStatus(_ text: String, for machine: ANALabMachine) {
+        machine.statusText = text
+        for win in remoteWindows where win.machineID == machine.id { win.statusText = text }
     }
 
     /// Quit all running applications on `machine` via authentic ANA 4.0 opcode `0x41`
@@ -282,7 +274,6 @@ extension ANAService {
                 machine.inventory = inv
             }
             refreshSyntheticVisuals(for: machine)
-            statusFeedback = "Quit all running applications on \(machine.endpoint.name)."
             return
         }
 
@@ -290,9 +281,7 @@ extension ANAService {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
-                    let res = try await session.quitApplications(.allApplications)
-                    self.statusFeedback = res.message
-                    self.errorMessage = ""
+                    _ = try await session.quitApplications(.allApplications)
                 } catch {
                     self.requestFailed(error, session: session, machine: machine)
                 }

@@ -61,7 +61,7 @@ Only your own Macs can use it: those on the same AppleTalk network as AfterTalk,
 ### Start the gateway
 
 1. Open **Settings → MacIP**.
-2. Leave **Subnet** at `192.168.199.0/24`, or enter another private range that your network doesn’t use. Enter a **DNS** server, such as `1.1.1.1`.
+2. Leave **Subnet** at `192.168.199.0/24`, or enter another private range that your network doesn’t use. Leave **DNS** empty to use the same DNS server as this computer, also after you move to another network, or enter one, such as `1.1.1.1`.
 3. Click **Start**. Macs on all your AppleTalk networks can now use it.
 
 Macs reach AfterTalk itself at `192.168.199.1`. Use that address for [Retro Proxy](/AfterTalk/docs/retro-proxy/) or for file sharing over TCP/IP. Other programs on your computer can’t be reached there. To open more ports with `aft daemon`, add for example `"additional_host_ports": [8080]` to its `macip` or `arap` (dial-in) service.
@@ -104,7 +104,7 @@ Open any TCP/IP app to trigger lease assignment, and click **Leases…** in MacI
 *The TCP/IP control panel on Mac OS 9.2.2 with an address from AfterTalk*
 
 ```bash
-aft macip start --subnet 192.168.199.0/24 --dns 1.1.1.1
+aft macip start --subnet 192.168.199.0/24
 ```
 
 Without `--interface`, it runs on every Ethernet network and on LocalTalk over UDP.

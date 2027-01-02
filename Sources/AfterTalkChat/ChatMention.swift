@@ -1,16 +1,22 @@
 // ChatMention.swift
 // AfterTalkChat
 
+import Foundation
+
 /// Finds `@nickname` in a message, with which its writer calls someone.
 public enum ChatMention {
     /// Where someone is called in a text, whatever the case of the letters.
     ///
     /// - Parameter computer: The computer of a shared room at which they are. Others there can also write
-    ///   `@computer/nickname`, which is how the room shows them.
+    ///   `@computer/nickname`, which is how the room shows them, and `@computer/AfterTalk` for who has its name.
     public static func ranges(of nickname: String, at computer: String? = nil, in text: String) -> [Range<String.Index>] {
         guard !nickname.isEmpty else { return [] }
         // The long form first: someone can have the name of their computer.
-        let names = (computer.map { ["\($0)/\(nickname)"] } ?? []) + [nickname]
+        let long = computer.map { computer in
+            // In full, and cut as GlobalTalk Chat gets it.
+            ["\(computer)/\(nickname)", LobbyRoom.guest(LobbyPerson(name: nickname), at: computer, Data()).nickname]
+        } ?? []
+        let names = long + [nickname]
         var found: [Range<String.Index>] = []
         var index = text.startIndex
         while let at = text[index...].firstIndex(of: "@") {

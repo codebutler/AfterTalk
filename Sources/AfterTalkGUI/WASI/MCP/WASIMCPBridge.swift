@@ -1,7 +1,7 @@
 // WASIMCPBridge.swift
 // AfterTalkGUI
 //
-// Pure-Swift WebMCP (navigator.modelContext) tool registry and async dispatcher
+// Pure-Swift WebMCP (document.modelContext) tool registry and async dispatcher
 // running inside WebAssembly against AfterTalk's live virtual EtherTalk Phase 2
 // AppleTalkNode, AFPClient/AFPSession, Apple Network Assistant (ANAClient/ANASession),
 // AEPPingClient, AppleTalkPacketDecoder, AppleScriptEngine, and Platinum GUI state.
@@ -39,6 +39,16 @@ import Utilities
 final class WASIMCPBridge {
     static let shared = WASIMCPBridge()
 
+    /// Who makes a tool call.
+    enum Caller {
+        /// An AI agent of the browser, through WebMCP. Can be turned off and limited to reading in
+        /// Settings > MCP.
+        case agent
+        /// The demo itself, for the desktop's mounted volumes and the Terminal. Those work in every
+        /// browser, so the WebMCP settings don't apply to them.
+        case page
+    }
+
     struct ManagedAFPSession {
         let id: String
         let serverName: String
@@ -48,6 +58,8 @@ final class WASIMCPBridge {
         var openedVolumes: [String]
         /// By volume name in lower case, for opening a volume again after another one.
         var volumePasswords: [String: String] = [:]
+        /// Who opened it. An agent can't use the sessions of the page, which may have the user's password.
+        var caller = Caller.agent
     }
 
     struct ManagedANASession {
@@ -102,7 +114,7 @@ final class WASIMCPBridge {
     // MARK: - Pollable Async Call Lifecycle
 
     /// Begins an asynchronous tool invocation and returns a positive `callId` handle.
-    func startCall(toolName: String, argsJSON: String, clientName: String) -> Int32 {
+    func startCall(toolName: String, argsJSON: String, clientName: String, caller: Caller) -> Int32 {
         let callID = nextCallID
         nextCallID = nextCallID == Int32.max ? 1 : (nextCallID + 1)
         calls[callID] = .pending
@@ -117,6 +129,7 @@ final class WASIMCPBridge {
                 name: toolName,
                 argsJSON: argsJSON,
                 clientName: effectiveClient,
+                caller: caller,
                 callID: callID
             )
             // Nobody will ask for this result.
@@ -166,7 +179,9 @@ final class WASIMCPBridge {
 
     // MARK: - Core Tool Dispatcher
 
-    func executeTool(name: String, argsJSON: String, clientName: String, callID: Int32? = nil) async -> WASIMCPCallResult {
+    func executeTool(
+        name: String, argsJSON: String, clientName: String, caller: Caller, callID: Int32? = nil
+    ) async -> WASIMCPCallResult {
         let parsedArgs: [String: WASIJSONValue]
         if argsJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             parsedArgs = [:]
@@ -188,9 +203,12 @@ final class WASIMCPBridge {
         let summary = Self.summarizeArgs(parsedArgs)
 
         do {
-            if let mcp = boundAppState?.mcpService {
+            if caller == .agent, let mcp = boundAppState?.mcpService {
                 guard mcp.isListening else {
                     throw WASIMCPError.disabled
+                }
+                if let id = Self.afpSessionIDs(parsedArgs).first(where: { afpSessions[$0]?.caller == .page }) {
+                    throw WASIMCPError.sessionNotFound(id)
                 }
                 if mcp.readOnly && Self.isMutatingCall(tool: name, args: parsedArgs) {
                     throw WASIMCPError.readOnlyMode(name)
@@ -202,9 +220,9 @@ final class WASIMCPBridge {
                 await acquireAFPSession(sessionID)
                 defer { releaseAFPSession(sessionID) }
                 if let callID, abandonedCalls.contains(callID) { throw CancellationError() }
-                result = try await dispatch(name: name, args: parsedArgs)
+                result = try await dispatch(name: name, args: parsedArgs, caller: caller)
             } else {
-                result = try await dispatch(name: name, args: parsedArgs)
+                result = try await dispatch(name: name, args: parsedArgs, caller: caller)
             }
             boundAppState?.mcpService.recordActivity(
                 clientName: clientName,
@@ -232,8 +250,13 @@ final class WASIMCPBridge {
     /// `afp_disconnect` does not wait, so that it can end a call that hangs.
     private static func exclusiveSessionID(tool: String, args: [String: WASIJSONValue]) -> String? {
         guard tool.hasPrefix("afp_"), tool != "afp_connect", tool != "afp_disconnect" else { return nil }
-        let id = args["target"]?.objectValue?["session_id"]?.stringValue ?? args["session_id"]?.stringValue
+        let id = afpSessionIDs(args).first
         return id?.isEmpty == false ? id : nil
+    }
+
+    /// Every AFP session that a call names. Some tools read only the second place, so check both.
+    private static func afpSessionIDs(_ args: [String: WASIJSONValue]) -> [String] {
+        [args["target"]?.objectValue?["session_id"]?.stringValue, args["session_id"]?.stringValue].compactMap { $0 }
     }
 
     private func acquireAFPSession(_ id: String) async {
@@ -255,7 +278,7 @@ final class WASIMCPBridge {
         next.resume()
     }
 
-    func dispatch(name: String, args: [String: WASIJSONValue]) async throws -> WASIMCPCallResult {
+    func dispatch(name: String, args: [String: WASIJSONValue], caller: Caller) async throws -> WASIMCPCallResult {
         switch name {
         case "talk_list_interfaces":
             return await handleTalkListInterfaces()
@@ -266,7 +289,7 @@ final class WASIMCPBridge {
         case "talk_decode_packet":
             return try handleTalkDecodePacket(args: args)
         case "afp_connect":
-            return try await handleAFPConnect(args: args)
+            return try await handleAFPConnect(args: args, caller: caller)
         case "afp_disconnect":
             return try await handleAFPDisconnect(args: args)
         case "afp_volumes":
@@ -294,7 +317,7 @@ final class WASIMCPBridge {
         case "applescript_run":
             return try await handleAppleScriptRun(args: args)
         case "gui_state":
-            return handleGUIState()
+            return handleGUIState(caller: caller)
         case "gui_action":
             return try handleGUIAction(args: args)
         default:

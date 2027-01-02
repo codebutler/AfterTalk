@@ -120,7 +120,7 @@ def say(mac: Mac, text: str, room: Server, expected: str, patience: float = 20) 
 def write_directly(sender: Mac, receiver: Mac, people: List[str], room: Server) -> bool:
     """Grace double-clicks Alan in the list and writes to Alan alone. A window opens there by itself, and Alan answers."""
     ok = True
-    row = 1 + sorted(people).index("Alan")  # After the computer
+    row = 1 + sorted(people).index("Alan")  # After the computer, which also stands for its user
     sender.click(400, 44 + 17 * row + 8)
     time.sleep(1)
     sender.screenshot("selected")
@@ -180,6 +180,41 @@ def notice_writers(macs: Dict[str, Mac], room: Server) -> bool:
     return ok
 
 
+def change_name(mac: Mac, room: Server) -> bool:
+    """Grace takes another name for the open room, and then the old one again."""
+    for name, before in (("Hopper", "Grace"), ("Grace", "Hopper")):
+        since = room.size()
+        mac.key("alt+r")
+        time.sleep(12)  # The list of rooms is made anew
+        mac.key("alt+a")
+        mac.type(name)
+        mac.screenshot("other-name")
+        mac.key("Return")
+        room.wait_for(f"{before} left", 30, since)
+        room.wait_for(f"{name} joined", 30, since)
+        say(mac, f"Now I am {name}", room, f"{name}: Now I am {name}")
+        mac.screenshot("renamed")
+    return True
+
+
+def click_smiley_twice(mac: Mac) -> bool:
+    """The first click opens the palette, the second closes it."""
+    looks = []
+    for name in ("palette-none", "palette-by-click", "palette-closed"):
+        if looks:
+            mac.click(492, 281)
+            time.sleep(3)
+        mac.move(250, 420)
+        time.sleep(1)
+        shot = mac.screenshot(name)
+        looks.append(subprocess.run(["convert", str(shot), "-crop", "190x150+150+70", "+repage", "-depth", "8", "rgb:-"],
+                                    check=True, capture_output=True).stdout)
+    if looks[0] == looks[1] or looks[0] != looks[2]:
+        log(f"PROBLEM {mac.id}: a click on the smiley does not open or close the palette")
+        return False
+    return True
+
+
 def leave_alone(macs: Dict[str, Mac], room: Server) -> bool:
     """Nobody touches the other Macs for five minutes: Grace's list says so."""
     time.sleep(10)
@@ -191,6 +226,13 @@ def leave_alone(macs: Dict[str, Mac], room: Server) -> bool:
     if people_list(macs["Grace"], "idle") == before:
         log("PROBLEM Grace: nobody is idle")
         return False
+    for mac in macs.values():
+        if isinstance(mac, SnowMac):
+            # Without colors too one must see who is online, idle and away, also in the selected row.
+            mac.screenshot("idle")
+            mac.click(600, 135)  # Alan, who stays idle
+            time.sleep(4)
+            mac.screenshot("idle-selected")
     return True
 
 
@@ -199,6 +241,8 @@ def use_emoji(macs: Dict[str, Mac], room: Server) -> bool:
     ok = True
     for name, mac in macs.items():
         say(mac, "It works :tada: and :fire:", room, f"{shown(name)}: It works 🎉 and 🔥")
+        # Not every `:ab:` is a name.
+        say(mac, "Address 00:ab:cd:ef:12 :fire:", room, f"{shown(name)}: Address 00:ab:cd:ef:12 🔥")
     for text in ("Zażółć gęślą jaźń, καλημέρα, Привет, café, 10 € 😀👍🏽👩‍💻🇨🇦", "😂😍🤔😎😴🐶🐱🦄🍕☕🍺🚗🚀🌈⭐🎄🎁🏆💾📞💡🔑❤️✅⚠️💯"):
         room.type(text)
     time.sleep(5)
@@ -274,6 +318,41 @@ def use_styles(macs: Dict[str, Mac], away: List[str], room: Server) -> bool:
                 log(f"PROBLEM {other}: no red word from {name}")
                 ok = False
         new_page(room)
+    return ok
+
+
+def use_answers(macs: Dict[str, Mac], away: List[str], room: Server) -> bool:
+    """A reply to the newest message with the key for it, and a reaction from the submenu."""
+    ok = True
+    new_page(room)
+    for name, mac in macs.items():
+        room.type("Lunch?")
+        time.sleep(4)
+        try:
+            mac.key("super+y" if isinstance(mac, SnowMac) else "alt+y")
+            mac.type("Su")
+            mac.screenshot("reply-typed")
+            say(mac, "re", room, f"{shown(name)}: (to {HOST}: “Lunch?”) Sure")
+            if name in away:
+                since = room.size()
+                room.type("Pizza?")
+                time.sleep(4)
+                mac.move(172, 10)
+                mac._x(["xdotool", "mousedown", "1"])
+                time.sleep(1.5)
+                mac._glide((172, 10), (192, 75))
+                time.sleep(1)
+                mac._glide((192, 75), (400, 75))
+                mac._glide((400, 75), (400, 123))
+                mac.screenshot("react-menu")
+                mac._x(["xdotool", "mouseup", "1"])
+                room.wait_for(f"{shown(name)} reacted 🎉 to {HOST}: “Pizza?”", 20, since)
+        except Exception as error:
+            log(f"PROBLEM {name}: {error}")
+            ok = False
+    time.sleep(4)
+    for mac in macs.values():
+        mac.screenshot("answers")
     return ok
 
 
@@ -380,8 +459,7 @@ def main() -> int:
     ok = True
     macs: Dict[str, Mac] = {}
     with Network("afta") as network:
-        # The name of this computer is above the people. In a namespace of its own it has the same one everywhere.
-        room = Server("chat room", ["unshare", "--uts", "sh", "-c", 'hostname Studio && exec "$@"', "aft", str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM, "--nickname", HOST,
+        room = Server("chat room", [str(args.aft.resolve()), "--log-level", "debug", "chat", "serve", "--name", ROOM, "--join", "--computer-name", HOST,
                                     "--interface", network.add_host_port("ch")], work / "room.log", takes_input=True)
         try:
             room.wait_for("is open", 30)
@@ -451,7 +529,7 @@ def main() -> int:
                 # without sound stops for ever at the first word.
                 speaker = macs["Alan"]
                 if speaker.sound:
-                    speaker.choose_menu((172, 10), (192, 98), "speak")
+                    speaker.choose_menu((172, 10), (192, 130), "speak")
                     time.sleep(5)
                     before = speaker.sound.stat().st_size if speaker.sound.exists() else 0
                     for text in ("This is a test", "And one more [[volm 0]] test"):
@@ -484,6 +562,8 @@ def main() -> int:
                     ok = False
                 if not use_styles({name: macs[name] for name in joined}, away, room):
                     ok = False
+                if not use_answers({name: macs[name] for name in joined}, away, room):
+                    ok = False
                 # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
                 text = "Look at http://example.com/ (and not at http://)."
                 say(macs["Grace"], text, room, f"Grace: {text}")
@@ -506,6 +586,9 @@ def main() -> int:
                 ok = False
             if len(joined) > 1 and "Grace" in joined and not leave_alone({name: macs[name] for name in joined}, room):
                 ok = False
+            if "Grace" in joined:
+                if not click_smiley_twice(macs["Grace"]) or not change_name(macs["Grace"], room):
+                    ok = False
             for name in joined:
                 if isinstance(macs[name], SnowMac) or name in ("Alan", "Edsger"):  # These show something else
                     continue

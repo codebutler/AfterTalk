@@ -855,39 +855,12 @@ extension ScreenshotCapture {
         let rowBytes = cardW / 8
 
         // Background WOBA BMAP: crisp top masthead bar + checkered pattern strip + card border rule
-        var bgBits = [UInt8](repeating: 0, count: rowBytes * 64)
-        for y in 0..<64 {
-            for x in 0..<cardW {
-                let isBorder = y == 0 || y == 1 || y == 54 || y == 55 || x < 2 || x >= cardW - 2
-                let isStripe = y >= 4 && y < 52 && (y % 4 == 0 || y % 4 == 1) && (x < 120 || x > cardW - 120)
-                if isBorder || isStripe {
-                    bgBits[y * rowBytes + (x >> 3)] |= (0x80 >> (x & 7))
-                }
-            }
-        }
+        let bgBits = drawDemoStackBanner(cardW: cardW, rowBytes: rowBytes)
 
         // Card 1 WOBA BMAP: 1-bit Compact Mac miniature illustration on right side of card (320..480, 80..224)
         let c1Rect = HyperCardRect(top: 80, left: 320, bottom: 224, right: 480)
         let c1RowBytes = (480 - 320) / 8 // 20 bytes
-        var c1Bits = [UInt8](repeating: 0, count: c1RowBytes * 144)
-        func setC1(_ x: Int, _ y: Int) {
-            guard x >= 0, x < 160, y >= 0, y < 144 else { return }
-            c1Bits[y * c1RowBytes + (x >> 3)] |= (0x80 >> (x & 7))
-        }
-        for y in 8..<136 {
-            for x in 20..<140 {
-                let outer = y < 11 || y >= 133 || x < 23 || x >= 137
-                let screen = (y == 22 || y == 23 || y == 82 || y == 83) && x >= 34 && x < 126
-                    || (x == 34 || x == 35 || x == 124 || x == 125) && y >= 22 && y <= 83
-                let floppy = y >= 98 && y <= 102 && x >= 82 && x <= 122
-                let shade = x >= 128 && x < 135 && y >= 12 && y < 132 && ((x + y) % 2 == 0)
-                let happyEye = (y >= 40 && y <= 46) && ((x >= 60 && x <= 64) || (x >= 94 && x <= 98))
-                let happySmile = (y >= 58 && y <= 61) && (x >= 64 && x <= 94)
-                if outer || screen || floppy || shade || happyEye || happySmile {
-                    setC1(x, y)
-                }
-            }
-        }
+        let c1Bits = drawDemoCompactMac(rowBytes: c1RowBytes)
 
         let bgParts: [HyperCardPart] = [
             HyperCardPart(
@@ -1059,6 +1032,45 @@ extension ScreenshotCapture {
                 ),
             ]
         )
+    }
+
+    /// The top 64 lines of every card: a striped banner with a border.
+    private static func drawDemoStackBanner(cardW: Int, rowBytes: Int) -> [UInt8] {
+        var bgBits = [UInt8](repeating: 0, count: rowBytes * 64)
+        for y in 0..<64 {
+            for x in 0..<cardW {
+                let isBorder = y == 0 || y == 1 || y == 54 || y == 55 || x < 2 || x >= cardW - 2
+                let isStripe = y >= 4 && y < 52 && (y % 4 == 0 || y % 4 == 1) && (x < 120 || x > cardW - 120)
+                if isBorder || isStripe {
+                    bgBits[y * rowBytes + (x >> 3)] |= (0x80 >> (x & 7))
+                }
+            }
+        }
+        return bgBits
+    }
+
+    /// A small drawing of a compact Mac, 160 by 144 pixels.
+    private static func drawDemoCompactMac(rowBytes c1RowBytes: Int) -> [UInt8] {
+        var c1Bits = [UInt8](repeating: 0, count: c1RowBytes * 144)
+        func setC1(_ x: Int, _ y: Int) {
+            guard x >= 0, x < 160, y >= 0, y < 144 else { return }
+            c1Bits[y * c1RowBytes + (x >> 3)] |= (0x80 >> (x & 7))
+        }
+        for y in 8..<136 {
+            for x in 20..<140 {
+                let outer = y < 11 || y >= 133 || x < 23 || x >= 137
+                let screen = (y == 22 || y == 23 || y == 82 || y == 83) && x >= 34 && x < 126
+                    || (x == 34 || x == 35 || x == 124 || x == 125) && y >= 22 && y <= 83
+                let floppy = y >= 98 && y <= 102 && x >= 82 && x <= 122
+                let shade = x >= 128 && x < 135 && y >= 12 && y < 132 && ((x + y) % 2 == 0)
+                let happyEye = (y >= 40 && y <= 46) && ((x >= 60 && x <= 64) || (x >= 94 && x <= 98))
+                let happySmile = (y >= 58 && y <= 61) && (x >= 64 && x <= 94)
+                if outer || screen || floppy || shade || happyEye || happySmile {
+                    setC1(x, y)
+                }
+            }
+        }
+        return c1Bits
     }
 
     /// Captures Light & Dark 2x Retina headless offscreen Metal screenshots of both the

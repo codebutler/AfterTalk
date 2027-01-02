@@ -7,6 +7,7 @@
 
 import Foundation
 import AFPSession
+import AfterTalkChat
 import AppleTalkCore
 import PAPProtocol
 import Logging
@@ -101,6 +102,8 @@ extension NBPBrowseService {
                 var lastLookup = Date.distantPast
                 var lastPrune = Date.distantPast
                 var lastZoneVersion = zoneSelectionVersion
+                /// The zone that each lookup was for, by its NBP ID, which the replies repeat.
+                var askedZones: [UInt8: String] = [:]
 
                 while !Task.isCancelled && generation == gen {
                     // Immediately re-query when the user selects a different zone in the Chooser
@@ -120,11 +123,13 @@ extension NBPBrowseService {
                                 || ifaceZones.contains(where: { $0.caseInsensitiveCompare(targetZone) == .orderedSame })
                             if zoneMatchesInterface {
                                 let effectiveZone = router.effectiveNBPZone(for: targetZone)
+                                let id = UInt8.random(in: 1...255)
+                                askedZones[id] = targetZone == "*" ? effectiveZone : targetZone
                                 let brRq = NBPBuilder.broadcastRequestPacket(
                                     object: "=",
                                     type: "=",
                                     zone: effectiveZone,
-                                    id: UInt8.random(in: 1...255),
+                                    id: id,
                                     address: client.address
                                 )
                                 let routerNIS = AppleTalkAddress(
@@ -139,13 +144,16 @@ extension NBPBrowseService {
                                     payload: brRq
                                 )
                             }
-                        } else if targetZone == "*" || availableZones.isEmpty {
-                            // Zoneless local link: broadcast NBP LkUp to all local nodes
+                        } else {
+                            // No router, so no zones either. The zone chosen in the Chooser belongs to a router on
+                            // another interface and says nothing about this one: all nodes here are asked.
+                            let id = UInt8.random(in: 1...255)
+                            askedZones[id] = "*"
                             let nbpRequest = NBPBuilder.lookupPacket(
                                 object: "=",
                                 type: "=",
                                 zone: "*",
-                                id: UInt8.random(in: 1...255),
+                                id: id,
                                 address: client.address
                             )
                             try await client.io.sendDDP(
@@ -165,17 +173,24 @@ extension NBPBrowseService {
                         sendCount += 1
                     }
 
+                    for question in dueRoomQuestions(on: interface) {
+                        try? await client.io.sendDDP(
+                            destination: question.room, sourceSocket: client.socket,
+                            protocolType: DDPConstants.protocolATP, payload: question.request
+                        )
+                    }
+
                     // On a quiet network nothing arrives for minutes, and the next lookup must not wait for that.
                     if let datagram = try await client.io.nextDatagram(before: .now + .milliseconds(250)) {
                         if datagram.protocolType == DDPConstants.protocolNBP {
                             let tuples = NBPParser.parseLookupReply(datagram.payload)
                             if !tuples.isEmpty {
                                 let now = Date()
-                                let activeZone = selectedZone
+                                let askedZone = datagram.payload.dropFirst().first.flatMap { askedZones[$0] } ?? "*"
                                 for tuple in tuples {
                                     // Per Inside AppleTalk Ch. 7: non-extended responders may echo "*"
-                                    // even when queried for a named zone.
-                                    let resolvedZone = (tuple.zone == "*" && activeZone != "*") ? activeZone : tuple.zone
+                                    // even when queried for a named zone. Without a router no zone is known.
+                                    let resolvedZone = tuple.zone == "*" ? askedZone : tuple.zone
                                     let entity = DiscoveredServer(
                                         object: tuple.object,
                                         type: tuple.type,
@@ -191,6 +206,8 @@ extension NBPBrowseService {
                                     publishSoon()
                                 }
                             }
+                        } else if datagram.protocolType == DDPConstants.protocolATP {
+                            takeRoomAnswer(datagram)
                         } else if datagram.protocolType == RTMPConstants.dataProtocolType,
                                   let rtmp = RTMPParser.parseData(datagram.payload) {
                             if let existing = routerByInterface[interface] {
@@ -303,15 +320,15 @@ extension NBPBrowseService {
         setStatus(interface: interface, state: .browsing, generation: gen)
         let reader = Task {
             while let datagram = try? await socket.readDDP(), self.generation == gen {
+                takeRoomAnswer(datagram)
                 guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
                 for tuple in NBPParser.parseLookupReply(datagram.payload)
                     where tuple.type == "AFPServer" || ClassicPrinterType.from(nbpType: tuple.type) != nil
-                        || Self.isChatRoom(type: tuple.type) {
-                    let zone = tuple.zone == "*" ? selectedZone : tuple.zone
+                        || Self.isChatRoom(type: tuple.type) || tuple.type == RoomHeadcount.nbpType {
                     let address = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
                     guard let peer = PeerAppleTalkNode.owner?(address) else { continue }
                     let entity = DiscoveredServer(
-                        object: tuple.object, type: tuple.type, zone: zone, network: tuple.network,
+                        object: tuple.object, type: tuple.type, zone: tuple.zone, network: tuple.network,
                         node: tuple.node, socket: tuple.socket, interface: PeerAppleTalkNode.interface(ofPeer: peer),
                         lastSeen: Date(),
                         isUnavailable: false
@@ -343,6 +360,12 @@ extension NBPBrowseService {
                 next = .now + backoff[min(sent, backoff.count - 1)]
                 sent += 1
                 if pruneStaleEntries(for: interface, now: Date()) { recomputePublished() }
+            }
+            for question in dueRoomQuestions(on: interface) {
+                try? await socket.sendDDP(
+                    destination: question.room, sourceSocket: socket.number,
+                    protocolType: DDPConstants.protocolATP, payload: question.request
+                )
             }
             try? await Task.sleep(for: .milliseconds(250))
         }

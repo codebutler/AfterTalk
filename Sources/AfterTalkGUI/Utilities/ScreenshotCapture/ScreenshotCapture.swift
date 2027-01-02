@@ -49,6 +49,60 @@ enum ScreenshotCapture {
             || isInteractiveMockMode
     }
 
+    /// Every capture with the environment variable that starts it. Without one, `runCaptureSequence` runs.
+    private static let captures: [(variable: String, run: @MainActor (AppState, URL) async -> Void)] = [
+        ("AFTERTALK_NETWORK_MAP_CAPTURE", { await runNetworkMapCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_AIRPRINT_CAPTURE", { await runAirPrintCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_WEBSITE_DOCS_CAPTURE", { await runWebsiteDocsCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_BACKUP_CAPTURE", { await runBackupCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_TOOLBAR_CAPTURE", { await runToolbarCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_SETTINGS_NAV_CAPTURE", { await runSettingsNavCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_SETUP_WIZARD_CAPTURE", { await runSetupWizardCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_HELPER_UI_CAPTURE", { await runHelperUICaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_ABOUT_CAPTURE", { await runAboutCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_UPDATE_CAPTURE", { await runUpdateCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_KEYBOARD_NAV_CAPTURE", { await runKeyboardNavCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_MCP_CAPTURE", { await runMCPCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_REMOTE_MANAGEMENT_CAPTURE", { await runRemoteManagementCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_CHANGE_PASSWORD_CAPTURE", { await runChangePasswordCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_ANA_CAPTURE", { await runANACaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_REMOTE_CAPTURE", { await runRemoteCaptureAndKeysSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_PPC_CAPTURE", { await runPPCCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_SCRIPT_EDITOR_CAPTURE", { await runScriptEditorCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_P2P_CAPTURE", { await runP2PCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_APPLESHARE_LIVE_CAPTURE", { await runAppleShareLiveCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_DISK_IMAGE_SHARING_CAPTURE", { await runDiskImageSharingCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_REMOTE_AFP_PROXY_CAPTURE", { await runRemoteAFPProxyCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_SERVER_MESSAGES_CAPTURE", { await runServerMessagesCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_MACPAINT_HYPERCARD_CAPTURE", { await runMacPaintHyperCardCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_QUICKLOOK_CAPTURE", { await runQuickLookCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_RESEDIT_CAPTURE", { await runResEditCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_VIEWERS_CAPTURE", { await runRichViewersCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_ARCHIVES_CAPTURE", { await runArchivesCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_RECURSIVE_UNPACK_CAPTURE", { await runRecursiveUnpackCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_OMARCHY_CAPTURE", { await runOmarchyAppearanceCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_FUSE_CAPTURE", { await runFuseSettingsCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_ROUTER_CAPTURE", { await runRouterCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_ARAP_CAPTURE", { await runARAPCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_PROXY_CAPTURE", { await runProxyCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_INSPECTOR_CAPTURE", { await runInspectorCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_TASHTALK_CAPTURE", { await runTashTalkCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_MACIP_CAPTURE", { await runMacIPCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_CHAT_CAPTURE", { await runChatCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_TIME_CAPTURE", { await runTimeCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_NETBOOT_CAPTURE", { await runNetBootCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_PACKET_MONITOR_CAPTURE", { await runPacketMonitorCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_PING_CAPTURE", { await runPingCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_PRINTERS_CONSISTENCY_CAPTURE", { await runPrintersConsistencyCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_LASERWRITER_UTILITY_CAPTURE", { await runLaserWriterUtilityCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_CLASSIC_PRINTERS_CAPTURE", { await runClassicPrintersCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_LPR_CAPTURE", { await runLPRPrintingCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_LIVE_PAP_CAPTURE", { await runLivePAPCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_LIVE_HERO", { await runLiveHeroCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_ALIGNED_HERO", { await runAlignedHeroCaptureSequence(appState: $0, outputDir: $1) }),
+        ("AFTERTALK_HERO_CAPTURE", { await runHeroCaptureSequence(appState: $0, outputDir: $1) }),
+    ]
+
     static func startIfRequested(appState: AppState) {
         if appState.showWidgetGallery {
             appState.hasAutoStartedDiscovery = true
@@ -97,109 +151,9 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            if ProcessInfo.processInfo.environment["AFTERTALK_NETWORK_MAP_CAPTURE"] == "1" {
-                await runNetworkMapCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_AIRPRINT_CAPTURE"] == "1" {
-                await runAirPrintCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_WEBSITE_DOCS_CAPTURE"] == "1" {
-                await runWebsiteDocsCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_BACKUP_CAPTURE"] == "1" {
-                await runBackupCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_TOOLBAR_CAPTURE"] == "1" {
-                await runToolbarCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_SETTINGS_NAV_CAPTURE"] == "1" {
-                await runSettingsNavCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_SETUP_WIZARD_CAPTURE"] == "1" {
-                await runSetupWizardCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_HELPER_UI_CAPTURE"] == "1" {
-                await runHelperUICaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_ABOUT_CAPTURE"] == "1" {
-                await runAboutCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_UPDATE_CAPTURE"] == "1" {
-                await runUpdateCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_KEYBOARD_NAV_CAPTURE"] == "1" {
-                await runKeyboardNavCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_MCP_CAPTURE"] == "1" {
-                await runMCPCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_REMOTE_MANAGEMENT_CAPTURE"] == "1" {
-                await runRemoteManagementCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_CHANGE_PASSWORD_CAPTURE"] == "1" {
-                await runChangePasswordCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_ANA_CAPTURE"] == "1" {
-                await runANACaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_REMOTE_CAPTURE"] == "1" {
-                await runRemoteCaptureAndKeysSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_PPC_CAPTURE"] == "1" {
-                await runPPCCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_SCRIPT_EDITOR_CAPTURE"] == "1" {
-                await runScriptEditorCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_P2P_CAPTURE"] == "1" {
-                await runP2PCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_APPLESHARE_LIVE_CAPTURE"] == "1" {
-                await runAppleShareLiveCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_DISK_IMAGE_SHARING_CAPTURE"] == "1" {
-                await runDiskImageSharingCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_REMOTE_AFP_PROXY_CAPTURE"] == "1" {
-                await runRemoteAFPProxyCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_SERVER_MESSAGES_CAPTURE"] == "1" {
-                await runServerMessagesCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_MACPAINT_HYPERCARD_CAPTURE"] == "1" {
-                await runMacPaintHyperCardCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_QUICKLOOK_CAPTURE"] == "1" {
-                await runQuickLookCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_RESEDIT_CAPTURE"] == "1" {
-                await runResEditCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_VIEWERS_CAPTURE"] == "1" {
-                await runRichViewersCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_ARCHIVES_CAPTURE"] == "1" {
-                await runArchivesCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_RECURSIVE_UNPACK_CAPTURE"] == "1" {
-                await runRecursiveUnpackCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_OMARCHY_CAPTURE"] == "1" {
-                await runOmarchyAppearanceCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_FUSE_CAPTURE"] == "1" {
-                await runFuseSettingsCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {
-                await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_ARAP_CAPTURE"] == "1" {
-                await runARAPCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_PROXY_CAPTURE"] == "1" {
-                await runProxyCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_INSPECTOR_CAPTURE"] == "1" {
-                await runInspectorCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_TASHTALK_CAPTURE"] == "1" {
-                await runTashTalkCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
-                await runMacIPCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_CHAT_CAPTURE"] == "1" {
-                await runChatCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_TIME_CAPTURE"] == "1" {
-                await runTimeCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_NETBOOT_CAPTURE"] == "1" {
-                await runNetBootCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_PACKET_MONITOR_CAPTURE"] == "1" {
-                await runPacketMonitorCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_PING_CAPTURE"] == "1" {
-                await runPingCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_PRINTERS_CONSISTENCY_CAPTURE"] == "1" {
-                await runPrintersConsistencyCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_LASERWRITER_UTILITY_CAPTURE"] == "1" {
-                await runLaserWriterUtilityCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_CLASSIC_PRINTERS_CAPTURE"] == "1" {
-                await runClassicPrintersCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_LPR_CAPTURE"] == "1" {
-                await runLPRPrintingCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_PAP_CAPTURE"] == "1" {
-                await runLivePAPCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_HERO"] == "1" {
-                await runLiveHeroCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_ALIGNED_HERO"] == "1" {
-                await runAlignedHeroCaptureSequence(appState: appState, outputDir: outputDir)
-            } else if ProcessInfo.processInfo.environment["AFTERTALK_HERO_CAPTURE"] == "1" {
-                await runHeroCaptureSequence(appState: appState, outputDir: outputDir)
-            } else {
-                await runCaptureSequence(appState: appState, outputDir: outputDir)
-            }
+            let env = ProcessInfo.processInfo.environment
+            let capture = captures.first { env[$0.variable] == "1" }?.run ?? { await runCaptureSequence(appState: $0, outputDir: $1) }
+            await capture(appState, outputDir)
         }
     }
 

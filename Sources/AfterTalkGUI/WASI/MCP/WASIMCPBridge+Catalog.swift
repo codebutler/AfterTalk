@@ -37,21 +37,24 @@ extension WASIMCPBridge {
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
-        openWorldHint: true
+        openWorldHint: true,
+        consequentialHint: false
     )
 
     static let mutatingHints = WASIMCPToolAnnotations(
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
-        openWorldHint: true
+        openWorldHint: true,
+        consequentialHint: true
     )
 
     static let nonDestructiveHints = WASIMCPToolAnnotations(
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
-        openWorldHint: true
+        openWorldHint: true,
+        consequentialHint: false
     )
 
     static let catalog: [WASIMCPToolDescriptor] = [
@@ -240,7 +243,7 @@ extension WASIMCPBridge {
                 ],
                 required: ["action"]
             ),
-            annotations: nonDestructiveHints
+            annotations: mutatingHints
         ),
         WASIMCPToolDescriptor(
             name: "ana_screenshot",

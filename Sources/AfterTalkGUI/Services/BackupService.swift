@@ -104,8 +104,8 @@ final class BackupService {
     @State var targetModalError: String = ""
 
     /// Cached per-job snapshots for demo mode & instant selection switching.
-    private var cachedSnapshotsByJobID: [String: [AFPBackupSnapshotManifest]] = [:]
-    private var isDemoMode: Bool = false
+    var cachedSnapshotsByJobID: [String: [AFPBackupSnapshotManifest]] = [:]
+    var isDemoMode: Bool = false
     private weak var appStateRef: AppState?
 
     static let transportKeys: [String] = ["tcp", "ethertalk", "ltoudp", "tashtalk", "aurp"]
@@ -302,7 +302,7 @@ final class BackupService {
         loadDraft(from: sel.job)
         isEditingTargetModal = true
         targetModalError = ""
-        let trimmedSub = Self.trimASCII(sel.job.remoteSubpath)
+        let trimmedSub = sel.job.remoteSubpath.trimmingASCIIWhitespace()
         showAdvancedTargetOptions = (!trimmedSub.isEmpty && trimmedSub != "/")
             || sel.job.includeSystemFolders
             || !sel.job.enabled
@@ -318,14 +318,14 @@ final class BackupService {
         draftIsGuest = saved.isGuest
         draftUsername = saved.username
         draftPassword = ""
-        if !isEditingTargetModal || Self.trimASCII(draftVolumeName).isEmpty {
+        if !isEditingTargetModal || draftVolumeName.trimmingASCIIWhitespace().isEmpty {
             draftVolumeName = saved.lastVolume
         }
-        if !isEditingTargetModal || Self.trimASCII(draftName).isEmpty {
+        if !isEditingTargetModal || draftName.trimmingASCIIWhitespace().isEmpty {
             let vol = saved.lastVolume
             draftName = vol.isEmpty ? saved.name : "\(saved.name) — \(vol)"
         }
-        if !isEditingTargetModal || Self.trimASCII(draftDestinationPath).isEmpty {
+        if !isEditingTargetModal || draftDestinationPath.trimmingASCIIWhitespace().isEmpty {
             draftDestinationPath = Self.defaultDestination(name: saved.name, jobID: draftJobID)
         }
         targetModalError = ""
@@ -341,9 +341,9 @@ final class BackupService {
 
     @discardableResult
     func saveTargetModal() -> Bool {
-        let nameTrim = Self.trimASCII(draftName)
-        let hostTrim = Self.trimASCII(draftHost)
-        let destTrim = Self.trimASCII(draftDestinationPath)
+        let nameTrim = draftName.trimmingASCIIWhitespace()
+        let hostTrim = draftHost.trimmingASCIIWhitespace()
+        let destTrim = draftDestinationPath.trimmingASCIIWhitespace()
         guard !nameTrim.isEmpty else {
             targetModalError = "Target name cannot be empty."
             return false
@@ -356,22 +356,32 @@ final class BackupService {
             targetModalError = "Destination folder cannot be empty."
             return false
         }
+        let txIdx = max(0, min(Int(draftTransportIndex), Self.transportKeys.count - 1))
+        let txKey = Self.transportKeys[txIdx]
+        let portTrim = draftPort.trimmingASCIIWhitespace()
+        let parsedPort = portTrim.isEmpty ? 548 : UInt16(portTrim) ?? 0
+        // Only a TCP/IP address has a port that can be typed; a saved AppleTalk server has port 0.
+        guard parsedPort > 0 || txKey != "tcp" else {
+            targetModalError = "The port must be a number from 1 to 65535."
+            return false
+        }
+        let keepTrim = draftKeepCount.trimmingASCIIWhitespace()
+        let keepValue = Int(keepTrim)
+        guard keepTrim.isEmpty || (keepValue ?? 0) > 0 else {
+            targetModalError = "The number of snapshots to keep must be 1 or more. Leave it empty to keep all."
+            return false
+        }
 
         if draftJobID.isEmpty {
             draftJobID = UUID().uuidString
         }
 
-        let txIdx = max(0, min(Int(draftTransportIndex), Self.transportKeys.count - 1))
-        let txKey = Self.transportKeys[txIdx]
-        let parsedPort = UInt16(Self.trimASCII(draftPort)) ?? 548
         let intIdx = max(0, min(Int(draftIntervalIndex), Self.intervalCases.count - 1))
         let interval = Self.intervalCases[intIdx]
-        let keepTrim = Self.trimASCII(draftKeepCount)
-        let keepValue: Int? = keepTrim.isEmpty ? nil : Int(keepTrim).flatMap { $0 > 0 ? $0 : nil }
-        let ifaceTrim = Self.trimASCII(draftInterface)
-        let subTrim = Self.trimASCII(draftRemoteSubpath)
+        let ifaceTrim = draftInterface.trimmingASCIIWhitespace()
+        let subTrim = draftRemoteSubpath.trimmingASCIIWhitespace()
 
-        let existingCreatedAt = jobStatuses.first(where: { $0.job.id == draftJobID })?.job.createdAt ?? Date()
+        let existing = jobStatuses.first { $0.job.id == draftJobID }?.job
         let updated = AFPBackupJobConfig(
             id: draftJobID,
             name: nameTrim,
@@ -380,18 +390,19 @@ final class BackupService {
                 host: hostTrim,
                 port: parsedPort,
                 interface: ifaceTrim.isEmpty ? nil : ifaceTrim,
+                localNode: existing?.transport.localNode,
                 savedServerKey: draftSavedServerKey
             ),
             isGuest: draftIsGuest,
-            username: Self.trimASCII(draftUsername),
-            volumeName: Self.trimASCII(draftVolumeName),
+            username: draftUsername.trimmingASCIIWhitespace(),
+            volumeName: draftVolumeName.trimmingASCIIWhitespace(),
             remoteSubpath: subTrim.isEmpty ? "/" : subTrim,
             destinationPath: destTrim,
             interval: interval,
             enabled: draftEnabled,
             maxSnapshotsToKeep: keepValue,
             includeSystemFolders: draftIncludeSystemFolders,
-            createdAt: existingCreatedAt
+            createdAt: existing?.createdAt ?? Date()
         )
 
         targetModalError = ""
@@ -546,7 +557,7 @@ final class BackupService {
         )
         do {
             try await session.connect()
-            if job.isGuest || Self.trimASCII(job.username).isEmpty {
+            if job.isGuest || job.username.trimmingASCIIWhitespace().isEmpty {
                 try await session.loginGuest()
             } else {
                 try await session.login(username: job.username, password: password ?? "")
@@ -670,7 +681,7 @@ final class BackupService {
         }
     }
 
-    private func loadDraft(from job: AFPBackupJobConfig) {
+    func loadDraft(from job: AFPBackupJobConfig) {
         draftJobID = job.id
         draftName = job.name
         draftTransportIndex = Int32(Self.transportKeys.firstIndex(of: job.transport.transportType.lowercased()) ?? 0)
@@ -710,246 +721,6 @@ final class BackupService {
         draftSavedServerKey = nil
     }
 
-    // MARK: - Deterministic Demo Seeding (Screenshot QA)
-
-    func seedDemo() {
-        let now = Date()
-        isDemoMode = true
-        isSchedulerRunning = true
-        errorMessage = ""
-
-        let quadraJob = AFPBackupJobConfig(
-            id: "demo-quadra-800",
-            name: "Quadra 800 — Macintosh HD",
-            transport: AFPBackupTransportConfig(
-                transportType: "ethertalk",
-                host: "65280.88.250",
-                port: 548,
-                interface: "en0"
-            ),
-            isGuest: false,
-            username: "alex",
-            volumeName: "Macintosh HD",
-            remoteSubpath: "/",
-            destinationPath: "/Users/Shared/Vintage Backups/Quadra 800",
-            interval: .daily,
-            enabled: true,
-            maxSnapshotsToKeep: 14,
-            createdAt: now.addingTimeInterval(-86_400 * 14)
-        )
-
-        let g4Job = AFPBackupJobConfig(
-            id: "demo-powermac-g4",
-            name: "Power Mac G4 — Studio HD",
-            transport: AFPBackupTransportConfig(
-                transportType: "tcp",
-                host: "192.168.1.54",
-                port: 548
-            ),
-            isGuest: false,
-            username: "akira",
-            volumeName: "Studio HD",
-            remoteSubpath: "/Projects",
-            destinationPath: "/Users/Shared/Vintage Backups/Power Mac G4",
-            interval: .hourly,
-            enabled: true,
-            maxSnapshotsToKeep: 24,
-            createdAt: now.addingTimeInterval(-86_400 * 10)
-        )
-
-        let se30Job = AFPBackupJobConfig(
-            id: "demo-se30",
-            name: "Macintosh SE/30 — Internal 40MB",
-            transport: AFPBackupTransportConfig(
-                transportType: "ethertalk",
-                host: "65280.226.254",
-                port: 548,
-                interface: "en0"
-            ),
-            isGuest: true,
-            username: "",
-            volumeName: "Internal 40MB",
-            remoteSubpath: "/",
-            destinationPath: "/Users/Shared/Vintage Backups/Macintosh SE-30",
-            interval: .daily,
-            enabled: true,
-            maxSnapshotsToKeep: 7,
-            createdAt: now.addingTimeInterval(-86_400 * 21)
-        )
-
-        let quadraSnaps: [AFPBackupSnapshotManifest] = [
-            AFPBackupSnapshotManifest(
-                id: "2026-12-28_180012",
-                jobID: quadraJob.id,
-                jobName: quadraJob.name,
-                serverName: "Quadra 800",
-                volumeName: "Macintosh HD",
-                remoteSubpath: "/",
-                contentSubdirectory: "Macintosh HD",
-                snapshotPath: "/Users/Shared/Vintage Backups/Quadra 800/2026-12-28_180012",
-                previousSnapshotID: "2026-12-27_180008",
-                startedAt: now.addingTimeInterval(-7_240),
-                completedAt: now.addingTimeInterval(-7_212),
-                durationSeconds: 28.4,
-                status: .completed,
-                filesCopied: 14,
-                filesSkipped: 1_284,
-                directoriesCreated: 96,
-                bytesTransferred: 4_820_992,
-                totalLogicalBytes: 312_480_120,
-                errors: [],
-                entries: []
-            ),
-            AFPBackupSnapshotManifest(
-                id: "2026-12-27_180008",
-                jobID: quadraJob.id,
-                jobName: quadraJob.name,
-                serverName: "Quadra 800",
-                volumeName: "Macintosh HD",
-                remoteSubpath: "/",
-                contentSubdirectory: "Macintosh HD",
-                snapshotPath: "/Users/Shared/Vintage Backups/Quadra 800/2026-12-27_180008",
-                previousSnapshotID: "2026-12-26_180005",
-                startedAt: now.addingTimeInterval(-93_660),
-                completedAt: now.addingTimeInterval(-93_641),
-                durationSeconds: 19.2,
-                status: .completed,
-                filesCopied: 6,
-                filesSkipped: 1_278,
-                directoriesCreated: 96,
-                bytesTransferred: 1_452_032,
-                totalLogicalBytes: 308_120_440,
-                errors: [],
-                entries: []
-            ),
-            AFPBackupSnapshotManifest(
-                id: "2026-12-26_180005",
-                jobID: quadraJob.id,
-                jobName: quadraJob.name,
-                serverName: "Quadra 800",
-                volumeName: "Macintosh HD",
-                remoteSubpath: "/",
-                contentSubdirectory: "Macintosh HD",
-                snapshotPath: "/Users/Shared/Vintage Backups/Quadra 800/2026-12-26_180005",
-                previousSnapshotID: nil,
-                startedAt: now.addingTimeInterval(-180_220),
-                completedAt: now.addingTimeInterval(-180_010),
-                durationSeconds: 210.5,
-                status: .completed,
-                filesCopied: 1_284,
-                filesSkipped: 0,
-                directoriesCreated: 96,
-                bytesTransferred: 308_120_440,
-                totalLogicalBytes: 308_120_440,
-                errors: [],
-                entries: []
-            ),
-        ]
-
-        let g4Snaps: [AFPBackupSnapshotManifest] = [
-            AFPBackupSnapshotManifest(
-                id: "2026-12-28_210004",
-                jobID: g4Job.id,
-                jobName: g4Job.name,
-                serverName: "Power Mac G4",
-                volumeName: "Studio HD",
-                remoteSubpath: "/Projects",
-                contentSubdirectory: "Studio HD",
-                snapshotPath: "/Users/Shared/Vintage Backups/Power Mac G4/2026-12-28_210004",
-                previousSnapshotID: nil,
-                startedAt: now.addingTimeInterval(-3_680),
-                completedAt: now.addingTimeInterval(-3_622),
-                durationSeconds: 58.1,
-                status: .completed,
-                filesCopied: 22,
-                filesSkipped: 618,
-                directoriesCreated: 44,
-                bytesTransferred: 18_432_000,
-                totalLogicalBytes: 842_900_000,
-                errors: [],
-                entries: []
-            ),
-        ]
-
-        let se30Snaps: [AFPBackupSnapshotManifest] = [
-            AFPBackupSnapshotManifest(
-                id: "2026-12-25_091502",
-                jobID: se30Job.id,
-                jobName: se30Job.name,
-                serverName: "Macintosh SE/30",
-                volumeName: "Internal 40MB",
-                remoteSubdirectoryPlaceholder: nil,
-                remoteSubpath: "/",
-                contentSubdirectory: "Internal 40MB",
-                snapshotPath: "/Users/Shared/Vintage Backups/Macintosh SE-30/2026-12-25_091502",
-                previousSnapshotID: nil,
-                startedAt: now.addingTimeInterval(-306_120),
-                completedAt: now.addingTimeInterval(-306_000),
-                durationSeconds: 120.0,
-                status: .completed,
-                filesCopied: 412,
-                filesSkipped: 0,
-                directoriesCreated: 29,
-                bytesTransferred: 34_603_008,
-                totalLogicalBytes: 34_603_008,
-                errors: [],
-                entries: []
-            ),
-        ]
-
-        let g4Progress = AFPBackupProgress(
-            jobID: g4Job.id,
-            jobName: g4Job.name,
-            phase: .backingUp,
-            filesScanned: 642,
-            filesProcessed: 428,
-            totalFiles: 642,
-            filesCopied: 18,
-            filesSkipped: 410,
-            bytesTransferred: 9_437_184,
-            totalBytesToTransfer: 14_680_064,
-            currentFile: "Layouts/Newsletter-Dec99.qxd"
-        )
-
-        let quadraStatus = AFPBackupHealthEvaluator.evaluate(
-            job: quadraJob,
-            snapshots: quadraSnaps,
-            isRunning: false,
-            activeProgress: nil,
-            lastError: nil,
-            now: now
-        )
-        let g4Status = AFPBackupHealthEvaluator.evaluate(
-            job: g4Job,
-            snapshots: g4Snaps,
-            isRunning: true,
-            activeProgress: g4Progress,
-            lastError: nil,
-            now: now
-        )
-        let se30Status = AFPBackupHealthEvaluator.evaluate(
-            job: se30Job,
-            snapshots: se30Snaps,
-            isRunning: false,
-            activeProgress: nil,
-            lastError: nil,
-            now: now
-        )
-
-        cachedSnapshotsByJobID = [
-            quadraJob.id: quadraSnaps,
-            g4Job.id: g4Snaps,
-            se30Job.id: se30Snaps,
-        ]
-        jobStatuses = [quadraStatus, g4Status, se30Status]
-        overdueCount = jobStatuses.filter { $0.health == .overdue }.count
-        runningCount = 1
-        selectedJobIndex = 0
-        loadDraft(from: quadraJob)
-        selectedSnapshots = quadraSnaps
-        selectedSnapshotIndex = 0
-    }
-
     // MARK: - Pure Swift WASI-Safe Helpers
 
     /// Folder suggested for a new target. The start of its ID keeps two targets for the same server, or for
@@ -965,73 +736,9 @@ final class BackupService {
         return docs.appendingPathComponent("AfterTalk Backups", isDirectory: true)
     }
 
-    private static func trimASCII(_ text: String) -> String {
-        let isSpace: (Character) -> Bool = { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }
-        var start = text.startIndex
-        while start < text.endIndex, isSpace(text[start]) {
-            start = text.index(after: start)
-        }
-        var end = text.endIndex
-        while end > start, isSpace(text[text.index(before: end)]) {
-            end = text.index(before: end)
-        }
-        return String(text[start..<end])
-    }
-
     private static func sanitizeFolderSlug(_ raw: String) -> String {
         let out = raw.replacingScalars { $0 == "/" || $0 == "\\" || $0 == ":" || $0 == "\0" ? "-" : $0 }
-        let trimmed = trimASCII(out)
+        let trimmed = out.trimmingASCIIWhitespace()
         return trimmed.isEmpty ? "Vintage-Mac" : trimmed
-    }
-}
-
-private extension AFPBackupSnapshotManifest {
-    // Convenience shim for demo seeding (ignores unused placeholder label).
-    init(
-        id: String,
-        jobID: String,
-        jobName: String,
-        serverName: String,
-        volumeName: String,
-        remoteSubdirectoryPlaceholder: String?,
-        remoteSubpath: String,
-        contentSubdirectory: String,
-        snapshotPath: String,
-        previousSnapshotID: String?,
-        startedAt: Date,
-        completedAt: Date,
-        durationSeconds: Double,
-        status: AFPBackupSnapshotStatus,
-        filesCopied: Int,
-        filesSkipped: Int,
-        directoriesCreated: Int,
-        bytesTransferred: Int64,
-        totalLogicalBytes: Int64,
-        errors: [AFPBackupFileError],
-        entries: [AFPBackupFileRecord]
-    ) {
-        _ = remoteSubdirectoryPlaceholder
-        self.init(
-            id: id,
-            jobID: jobID,
-            jobName: jobName,
-            serverName: serverName,
-            volumeName: volumeName,
-            remoteSubpath: remoteSubpath,
-            contentSubdirectory: contentSubdirectory,
-            snapshotPath: snapshotPath,
-            previousSnapshotID: previousSnapshotID,
-            startedAt: startedAt,
-            completedAt: completedAt,
-            durationSeconds: durationSeconds,
-            status: status,
-            filesCopied: filesCopied,
-            filesSkipped: filesSkipped,
-            directoriesCreated: directoriesCreated,
-            bytesTransferred: bytesTransferred,
-            totalLogicalBytes: totalLogicalBytes,
-            errors: errors,
-            entries: entries
-        )
     }
 }

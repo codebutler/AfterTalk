@@ -11,6 +11,8 @@ import Utilities
 /// the user by name, that is bold.
 struct ChatTranscript: Equatable {
     let text: DecodedMacStyledText
+    /// The number of the line in each paragraph. `nil` where nothing was said.
+    private(set) var lineOfParagraph: [UInt32?] = []
 
     /// - Parameters:
     ///   - nickname: The one of the user.
@@ -18,20 +20,36 @@ struct ChatTranscript: Equatable {
     init(_ lines: [ChatLine], note: String = "", nickname: String = "", computer: String? = nil, timeZone: TimeZone = .current) {
         var runs: [MacStyledTextRun] = []
         let calendar = { var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone; return calendar }()
-        for (index, line) in lines.enumerated() {
+        let reactions = ChatReaction.all(in: lines)
+        for line in lines {
+            if case .reaction = line.event { continue }
             let time = calendar.dateComponents([.hour, .minute], from: line.date)
-            let start = index == 0 ? "" : "\n"
+            let start = runs.isEmpty ? "" : "\n"
             runs.append(Self.run("\(start)\(Self.twoDigits(time.hour)):\(Self.twoDigits(time.minute))  ", color: Self.gray))
             switch line.event {
             case .message:
                 runs.append(Self.run("\(line.nickname): ", face: .bold))
+                quote(line)
                 runs += words(of: line, face: [])
             case .action:
                 runs.append(Self.run("\(line.nickname) ", face: .italic))
+                quote(line)
                 runs += words(of: line, face: .italic)
             case .presence:
                 runs.append(Self.run(line.summary, color: Self.gray))
+            case .reaction: break
             }
+            let isSaid = line.event == .message || line.event == .action
+            lineOfParagraph.append(isSaid ? line.id : nil)
+            guard let shown = reactions[line.id], !shown.isEmpty else { continue }
+            runs.append(Self.run("\n            " + shown.map(Self.summary).joined(separator: "   "), color: Self.gray))
+            lineOfParagraph.append(line.id)
+        }
+        /// What a reply answers, short, as the whole line is usually near.
+        func quote(_ line: ChatLine) {
+            guard let about = line.about else { return }
+            let text = about.text.count > 40 ? "\(about.text.prefix(39))…" : about.text
+            runs.append(Self.run("(to \(about.nickname): “\(EmojiPictures.message(text))”) ", color: Self.gray))
         }
         func words(of line: ChatLine, face: MacTextFace) -> [MacStyledTextRun] {
             let text = line.text
@@ -56,6 +74,12 @@ struct ChatTranscript: Equatable {
         }
         if !note.isEmpty { runs.append(Self.run((lines.isEmpty ? "" : "\n") + note, color: Self.gray)) }
         text = DecodedMacStyledText(runs: runs, styleRecords: runs.map(\.style), plainText: runs.map(\.text).joined())
+    }
+
+    /// Who chose an emoji, or how many if they are too many to name.
+    private static func summary(_ reaction: ChatReaction) -> String {
+        let names = reaction.nicknames
+        return "\(reaction.emoji) " + (names.count > 3 ? String(names.count) : names.joined(separator: ", "))
     }
 
     private static let gray = MacRGBColor(red16: 0x7777, green16: 0x7777, blue16: 0x7777)

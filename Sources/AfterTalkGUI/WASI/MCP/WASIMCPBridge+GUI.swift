@@ -41,7 +41,7 @@ extension WASIMCPBridge {
 
     // MARK: - Platinum GUI Tools (`gui_state`, `gui_action`)
 
-    func handleGUIState() -> WASIMCPCallResult {
+    func handleGUIState(caller: Caller) -> WASIMCPCallResult {
         guard let appState = boundAppState else {
             return .successJSON(.object(["ready": false]))
         }
@@ -93,7 +93,9 @@ extension WASIMCPBridge {
             ]),
             "discovered_servers": .array(discoveredJSON),
             "finder_windows": .array(sessionsJSON),
-            "active_afp_sessions": .array(afpSessions.keys.sorted().map(WASIJSONValue.string)),
+            "active_afp_sessions": .array(
+                afpSessions.values.filter { caller == .page || $0.caller == .agent }.map(\.id).sorted().map(WASIJSONValue.string)
+            ),
             "active_ana_sessions": .array(anaSessions.keys.sorted().map(WASIJSONValue.string)),
         ]))
     }

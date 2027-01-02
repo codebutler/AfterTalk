@@ -55,4 +55,8 @@ post_install() {
 
 post_upgrade() {
   _grant_ethertalk_caps || true
+  # An installed daemon goes on running the old program until it is restarted. One that is stopped stays stopped.
+  if [[ -d /run/systemd/system ]]; then
+    systemctl try-restart aftertalk-daemon.service || true
+  fi
 }

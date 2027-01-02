@@ -712,6 +712,8 @@ public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
     public let forwardedPackets: UInt64
     public let droppedPackets: UInt64
     public let localDeliveredPackets: UInt64
+    /// Why the port can't reach its peer yet.
+    public let problem: String?
 
     /// True for inherently non-extended Phase 1 ports (LocalTalk / LToUDP / TashTalk).
     public var isPhase1Port: Bool { !isExtended }
@@ -734,7 +736,8 @@ public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
         txPackets: UInt64 = 0,
         forwardedPackets: UInt64 = 0,
         droppedPackets: UInt64 = 0,
-        localDeliveredPackets: UInt64 = 0
+        localDeliveredPackets: UInt64 = 0,
+        problem: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -754,6 +757,7 @@ public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
         self.forwardedPackets = forwardedPackets
         self.droppedPackets = droppedPackets
         self.localDeliveredPackets = localDeliveredPackets
+        self.problem = problem
     }
 }
 

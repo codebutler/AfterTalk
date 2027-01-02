@@ -308,13 +308,13 @@ In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP 
 Connect AfterTalk instances (native macOS/Linux desktop, `aft`, and the browser `/demo/`) and bridged Classic Macs over the Internet without port forwarding or a central server. Uses persistent hybrid post-quantum identities and encryption (ML-DSA-65 + Ed25519, ML-KEM-768 + X25519; [`P2P_PROTOCOL.md`](P2P_PROTOCOL.md), Sections 2.1 and 4.4), Trystero/Nostr signaling, standard WebRTC DataChannels (`libdatachannel` native ↔ browser `RTCPeerConnection` with STUN/TURN), automatic network-range collision remapping, and strict exterior isolation (never transit-bridges Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP; `--bridge` only bridges a trusted peer to your own directly connected local segments and never leaks remote networks learned from external routers such as Apple Internet Router or GlobalTalk):
 
 ```bash
-# Show your persistent Peer Code (aft1...), URI, and short fingerprint
+# Show your persistent peer code (aft1...), its link, and short fingerprint
 aft p2p id
 
 # Create a single-use 7-day auto-approve invite link with preset permissions
 aft p2p invite --apple-share --printing --bridge
 
-# Send a signed Trust Request to a friend's Peer Code or Invite URI
+# Send a signed trust request to a friend's peer code or invite link
 aft p2p trust aft1... --note "Hey from 68kMLA!"
 
 # Review status, approve pending requests, revoke, or block peers
@@ -338,11 +338,11 @@ aft p2p run --visibility public --name "Eric's Mac" --share "Public=~/Public"
 aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTalk interfaces (soft-seed)
 aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging
 AFTERTALK_TURN_PASSWORD=... aft p2p run --turn-server turn.example.com:3478 --turn-username alice   # TURN relay; add --relay-only to never connect directly
-aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
-aft p2p run --auto-approve-peer aft1... --bridge-lan   # approve Trust Requests from these peers only (repeatable); `--auto-approve` alone approves everyone and works only with loopback --relay test relays
-aft p2p run --lobby-name Ada                     # chat in the Lobby with everyone linked through peers ("/trust Anna" makes Anna one once the person there agrees,
-                                                 # "/msg Anna Hello" writes to Anna alone, "/block Anna" hides what comes from there)
-aft p2p run --lobby-name Ada --no-lobby-messages-from-anyone   # only peers may write to Ada alone
+aft p2p run --trust aft1...                      # send a trust request on startup (repeatable)
+aft p2p run --auto-approve-peer aft1... --bridge-lan   # trust requests are granted to these peers only (repeatable); `--auto-approve` alone approves everyone and works only with loopback --relay test relays
+aft p2p run --join-lobby                         # chat in the Lobby with everyone linked through peers ("/trust Studio" makes Studio one once the person there agrees,
+                                                 # "/msg Studio Hello" writes to its user alone, "/block Studio" hides what comes from there)
+aft p2p run --join-lobby --no-lobby-messages-from-anyone   # only peers may write to you alone
 aft p2p run --no-lobby                           # don't pass on what people say in the Lobby, or let Macs in
 
 # Encrypted passphrase-protected identity backup & restore
@@ -424,6 +424,8 @@ aft router start \
   --port udp-eth://127.0.0.1:15000:100-105:ZoneA \
   --port udp://127.0.0.1:15001:200-205:ZoneB
 ```
+
+An AURP tunnel that can't be opened doesn't stop the router. `aft router start` and **Router Activity** say why, for example that the peer's name was not found or that another program has the UDP port, and the router tries again every 15 seconds. While a peer does not answer, its name is looked up again, so that it can move to another address.
 
 In AfterTalk, configure router ports in **Settings → Router** and monitor live port telemetry, RTMP routing tables, ZIP zones, router events, and blocked packets in **Router Activity**.
 
@@ -579,6 +581,8 @@ sudo aft macip start --direct
 sudo aft macip start --direct --pool-start 192.168.1.200 --pool-end 192.168.1.220
 ```
 
+**DNS**: without `--dns`, Macs are told to ask the gateway's address. It passes their questions (UDP and TCP port 53) to this computer's DNS server, also after that changes, for example on another network. With `--dns`, Macs ask that server themselves.
+
 **Directly on your network (`--direct`)**: each Mac gets an address of the local network instead of sharing this computer's. AfterTalk asks the network's DHCP server (RFC 2131) for one for each Mac, or takes one from `--pool-start` to `--pool-end` after checking that nothing answers for it (RFC 5227). It answers ARP requests for these addresses with this computer's own hardware address, so it also works over most Wi-Fi networks, and it changes no network settings. An address that a Mac was set to by hand works too, if it is free.
 
 - **Rights:** root on Linux. On macOS the AfterTalk helper (`--mode xpc`, and the desktop app by itself) or `sudo`.
@@ -642,27 +646,29 @@ In AfterTalk, configure TimeLord and SNTP in **Settings → Time Server**.
 Open a chat room that Macs with System 7 to Mac OS 9 join with the free program [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases) 1.2 by Karl Baron, or Macs with System 6 to Mac OS 9 with our own [AfterTalk Chat](../classic/README.md). Both programs can be in the same room. Without `--interface` or `--transport`, the room is open on every Ethernet network and on LocalTalk over UDP, also on those you connect later, and people on all of them talk in the same room. It appears in the programs' lists of rooms, in the zone of each network. You can take part from the command line too, also in rooms that a Mac hosts:
 
 ```bash
-# Open a room, and write in it as Ada (one message per line, /me waves for an action)
-aft chat serve --name "Lounge" --nickname Ada
+# Open a room, and write in it (one message per line, /me waves for an action)
+aft chat serve --name "Lounge" --join
 
 # Only host the room, on one network
 aft chat serve --interface ltoudp --name "Lounge"
 
 # Find rooms, take part in one, or send a single message
 aft chat rooms --interface en0
-aft chat join "Lounge" --nickname Ben --interface en0
-aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
+aft chat join "Lounge" --interface en0
+aft chat send "Lounge" "The printer is free" --computer-name Attic --interface en0
 ```
 
 - A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500, of any language.
 - AfterTalk Chat on a classic Mac shows emoji and the letters of most European languages, and picks emoji from a palette or by name (`:tada:`). Macs with GlobalTalk Chat get the names.
 - The desktop app shows emoji as pictures wherever it shows text, with the same 12 by 12 dots as AfterTalk Chat on a color Mac, never smoothed, and takes them in text fields. Chat windows have the same palette, with a search field, and turn a typed `:tada:` into the emoji. One picture stands for all skin colors, a flag shows as its two letters, and the 20 newest emoji show their name.
+- Who uses AfterTalk or `aft` has the computer's name as the nickname, in every room. `--computer-name` changes it for one command.
 - Messages can have bold, italic and underlined text in six colors, between AfterTalk, the Lobby and AfterTalk Chat on classic Macs: the **Style** menu, its keys, and buttons beside the text field. Black and white Macs show colored text in black. Macs with GlobalTalk Chat, rooms that they host, and `aft chat` have plain text. Claude can read and write styles with `runs` in `list_messages`, `send_message`, `p2p_lobby_messages` and `p2p_lobby_send`.
+- A right-click on a message in the desktop app has **Reply** and **React**, and AfterTalk Chat has both in its **Chat** menu and on a Control-click. A reply shows a short quote of what it answers. Reactions are shown below the message in the desktop app and as a line of text on classic Macs; the same one again takes it back. Both work in rooms, in the Lobby and in messages to one person. Claude uses `reply_to` and `react_to` in `send_message` and `p2p_lobby_send`, except in messages to one person. In a terminal they are only shown, and Macs with GlobalTalk Chat get them as text.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
-- Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
+- Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the name of the computer while its user is in the room. A Mac can send five messages at once, then one each second.
 - People with AfterTalk or AfterTalk Chat see who is typing, in the room and in messages to one person, and who is idle (five minutes without mouse or keyboard). Both are live only and never saved. Nobody is told who types to the Lobby as a whole; in its messages to one person, only directly linked peers tell each other. `@nickname` mentions someone: bold for them, and an alert when the window isn't in front. In the browser and on Linux, idle counts input in AfterTalk's own windows only.
-- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off. **Trust...** there makes someone else's computer a trusted peer once the person there agrees. **Message...** writes to one person who uses AfterTalk, encrypted so that only they can read it. **Get Info** in the list's context menu shows a trusted peer's Peer ID, or a stranger's Lobby ID, to compare and copy, with the model, system and AppleTalk address of a vintage Mac where known. The context menu also blocks a computer, and **Settings → Chat** refuses messages from strangers and lists who is blocked.
-- As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and, for one network only, `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
+- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. The list shows how many people are in each room, except in rooms that a Mac hosts with GlobalTalk Chat, and this computer's own room has a computer icon. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off. The context menu of the Lobby's list of people has the rest: **Trust...** makes someone else's computer a trusted peer once the person there agrees. **Message...** writes to one person who uses AfterTalk, encrypted so that only they can read it. **Get Info** shows a trusted peer's Peer ID, or a stranger's Lobby ID, to compare and copy, with the model, system and AppleTalk address of a vintage Mac where known. **Block** hides a computer, and **Settings → Chat** refuses messages from strangers and lists who is blocked.
+- As a background service: `aft daemon config add-service chat` with the settings `room`, `zone`, `socket` and, for one network only, `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`, under the computer's name.
 
 ### AppleTalk Printing (`aft print`)
 
@@ -927,7 +933,7 @@ AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
 aft afp backup --dest ~/VintageBackups/Quadra800 --list-snapshots --overdue-hours 36
 ```
 
-`--keep` counts the snapshots of one job; other jobs in the same destination keep theirs. A run during which the connection breaks is recorded as failed, contains the earlier copies of the files it did not reach, and never removes a complete snapshot. When all kept snapshots have less than a tenth of the files of an older one, that one stays too. A scheduled job that fails is tried again after 1 minute, then after longer pauses up to 1 hour. One backup, like one folder download, covers at most 500,000 files and folders; back up larger disks folder by folder. A server that accepts only unencrypted passwords is refused unless the job sets `uam` to `cleartext`.
+`--keep` counts the snapshots of one job; other jobs in the same destination keep theirs. A run during which the connection breaks is recorded as failed, contains the earlier copies of the files it did not reach, and never removes a complete snapshot. When all kept snapshots have less than a tenth of the files of an older one, that one stays too. A scheduled job that fails is tried again after 1 minute, then after longer pauses up to 1 hour. After a scheduled job has succeeded once, a missing or empty destination folder is an error, because its disk is probably not connected. One backup, like one folder download, covers at most 500,000 files and folders; back up larger disks folder by folder. A server that accepts only unencrypted passwords is refused unless the job sets `uam` to `cleartext`.
 
 In the AfterTalk desktop app, configure vintage Mac backup targets and schedules under **Settings → Backups** and monitor live progress, snapshot history, and overdue warnings in **Backup Activity**. Over MCP, manage scheduled backups through `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`).
 ### Classic Mac NetBoot Server (`aft netboot`)

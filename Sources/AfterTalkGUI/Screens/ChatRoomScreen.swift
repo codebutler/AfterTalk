@@ -13,9 +13,12 @@ struct ChatRoomScreen: Screen {
     let window: ChatWindow
     let appState: AppState
 
-    private var peopleWidth: Float { window.correspondent != nil ? 0 : window.isLobby ? 210 : 150 }
+    private var peopleWidth: Float { window.correspondent != nil ? 0 : window.isLobby || window.isOwn ? 210 : 150 }
     private static let buttonWidth: Float = 84
-    private static let nicknameDialog = "Join Chat Room"
+    private static let reactions = [
+        (emoji: "👍", name: "Thumbs Up"), (emoji: "👎", name: "Thumbs Down"), (emoji: "😂", name: "Laughing"), (emoji: "🎉", name: "Party"),
+        (emoji: "😮", name: "Surprised"), (emoji: "😢", name: "Sad"), (emoji: "👀", name: "Looking"), (emoji: "🙏", name: "Thanks"),
+    ]
 
     private var service: ChatRoomService { appState.chatRoomService }
 
@@ -32,7 +35,7 @@ struct ChatRoomScreen: Screen {
             if window.isLobby {
                 PlatinumBanner(
                     id: "lobby_note", icon: .texture(SystemIconTextures.shared.peers16),
-                    headline: LobbyRoom.noteHeadline, detail: LobbyRoom.noteDetail
+                    headline: LobbyRoom.note
                 )
                 Spacing()
             } else if let person = window.correspondent {
@@ -45,20 +48,12 @@ struct ChatRoomScreen: Screen {
                 transcript(size: ImVec2(avail.x - (peopleWidth > 0 ? peopleWidth + 8 : 0), height))
                 if peopleWidth > 0 {
                     SameLine(spacing: 8)
-                    Group { [self] in
-                        if window.isLobby {
-                            people(size: ImVec2(peopleWidth, height - UI.frameHeight - gap))
-                            personButtons
-                        } else {
-                            people(size: ImVec2(peopleWidth, height))
-                        }
-                    }
+                    people(size: ImVec2(peopleWidth, height))
                 }
                 Spacing()
                 messageRow(width: avail.x)
             }
 
-            nicknameModal
             LinkQuestion(id: window.windowID, computer: window.linkTarget, trigger: window.$asksLink) { [self] in
                 service.askToLink($0, from: window)
             }
@@ -91,25 +86,6 @@ struct ChatRoomScreen: Screen {
         }
     }
 
-    @UIBuilder private var personButtons: Void {
-        let row = Int(window.selectedPerson)
-        let computer = window.computer(at: row), person = window.correspondent(at: row)
-        ListButtonBar(id: "chat_people", width: peopleWidth, others: [
-            ListButtonBar.Item(
-                "Message...", enabled: person != nil,
-                tooltip: "Writes to the selected person alone. They need AfterTalk."
-            ) { [self] in
-                if let person { service.openConversation(with: person) }
-            },
-            ListButtonBar.Item(
-                "Trust...", enabled: computer.map { !service.isPeer($0.id) } ?? false,
-                tooltip: "Makes the selected computer a trusted peer, to share files and printers, once the person there agrees."
-            ) { [self] in
-                if let computer { window.askAboutLink(to: computer) }
-            },
-        ])
-    }
-
     @UIBuilder private func transcript(size: ImVec2) -> Void {
         ListWell("##chat_lines", size: size) { [self] in
             let _ = window.updateTranscript(isAtEnd: UI.isScrolledToEnd)
@@ -117,6 +93,28 @@ struct ChatRoomScreen: Screen {
                 "##chat_text", .styled(window.transcript.text), width: UI.contentRegionAvail.x,
                 state: window.transcriptState
             )
+            .hangsBelowSecondRun()
+            .menu { [self] in
+                let quote = window.quote(atParagraph: window.transcriptState.menuParagraph)
+                MenuItem("Reply", enabled: quote != nil) { [self] in
+                    window.answered = quote
+                    window.notice = ""
+                    window.focusesField = true
+                }
+                Menu("React", enabled: quote != nil) {
+                    ForEachIndex(Self.reactions.indices) { i in
+                        MenuItem("\(Self.reactions[i].emoji)  \(Self.reactions[i].name)") { [self] in
+                            if let quote { service.react(Self.reactions[i].emoji, to: quote.line, in: window) }
+                        }
+                    }
+                }
+            }
+            if window.answered != nil {
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+                    window.answered = nil
+                    window.focusesField = true
+                }
+            }
             if window.scrollsToEnd {
                 ScrollHereY(1.0)
                 let _ = { window.scrollsToEnd = false }()
@@ -126,15 +124,9 @@ struct ChatRoomScreen: Screen {
 
     @UIBuilder private func people(size: ImVec2) -> Void {
         PlainList("##chat_people", count: window.people.count, selection: window.$selectedPerson, size: size) { [self] i in
-            let row = window.people[i]
-            let icons = SystemIconTextures.shared
-            let indent: Float = row.kind == .member ? 18 : 0
-            let iconWidth: Float = window.isLobby ? 22 : 0
-            if indent > 0 { SetCursorPosX(UI.cursorPos.x + indent) }
-            if iconWidth > 0 { PlainListIcon(row.kind == .computer ? icons.monitor16 : icons.peer16) }
-            Text(TextFit.line(row.name, font: AppFonts.genevaList, maxWidth: size.x - 16 - indent - iconWidth))
-                .tooltip(row.detail)
+            ChatPersonRowView(row: window.people[i], isSelected: window.selectedPerson == Int32(i))
         }
+        .rowHeight { [self] i in ChatPersonRowView.height(of: window.people[i]) }
         .typeAheadLabels { [self] i in window.people[i].name }
         .onDoubleClick { [self] i in
             if let person = window.correspondent(at: i) { service.openConversation(with: person) }
@@ -216,34 +208,5 @@ struct ChatRoomScreen: Screen {
         service.send(from: window)
         // Return or a click takes the focus away, but the next message goes in the same field.
         window.focusesField = true
-    }
-
-    @UIBuilder private var nicknameModal: Void {
-        OpenPopupTrigger(Self.nicknameDialog, trigger: window.$asksNickname)
-        PopupModal(Self.nicknameDialog,
-                   size: ImVec2(330, 0),
-                   sizeCondition: .always,
-                   onDismiss: { [self] in window.isOpen = false }) { [self] in
-            let nickname = window.nicknameDraft
-            let isUsable = ChatRoomService.isUsable(nickname: nickname, in: window)
-            let join = { [self] in
-                guard ChatRoomService.isUsable(nickname: window.nicknameDraft, in: window) else { return }
-                CloseCurrentPopup.now()
-                service.join(window, as: window.nicknameDraft)
-            }
-            TextWrapped("Your name in \(window.isLobby || window.correspondent != nil ? "the Lobby" : "\"\(window.title)\"") and other chat rooms:")
-            if UI.isWindowAppearing { SetKeyboardFocusHere() }
-            SetNextItemWidth(-1)
-            InputText("##chat_nickname", text: window.$nicknameDraft)
-                .onSubmit { join() }
-            Caption("Up to \(GlobalTalkChat.maxNicknameLength) characters that a classic Mac can show.")
-            DialogButtonBar(trailing: [
-                DialogButton("Cancel", minWidth: 82) { [self] in
-                    CloseCurrentPopup.now()
-                    window.isOpen = false
-                },
-                DialogButton("Join", minWidth: 82, enabled: isUsable, isDefault: true) { join() },
-            ])
-        }
     }
 }

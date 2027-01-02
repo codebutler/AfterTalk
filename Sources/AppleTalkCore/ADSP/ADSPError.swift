@@ -155,8 +155,8 @@ public struct ADSPConfiguration: Sendable, Equatable {
     /// "Forward resets", p. 12-10).
     public var forwardResetRetransmitInterval: Duration
 
-    /// Maximum time a graceful ``ADSPConnection/close(abort:)`` waits to drain unacknowledged
-    /// send data before transmitting Close Connection Advice (`0x85`; "Connection closing",
+    /// How long a graceful ``ADSPConnection/close(abort:)`` waits without any acknowledgement of
+    /// the remaining send data before transmitting Close Connection Advice (`0x85`; "Connection closing",
     /// pp. 12-38–12-39).
     public var closeDrainTimeout: Duration
 
@@ -190,7 +190,7 @@ public struct ADSPConfiguration: Sendable, Equatable {
         maxOpenRetries: Int = 5,
         attentionRetransmitInterval: Duration = .seconds(1),
         forwardResetRetransmitInterval: Duration = .seconds(1),
-        closeDrainTimeout: Duration = .seconds(5),
+        closeDrainTimeout: Duration = .seconds(15),
         receiveBufferSize: UInt16 = 16384,
         maxSendBufferSize: Int = 65536,
         retransmitAdviceThreshold: Int = 3,

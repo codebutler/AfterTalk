@@ -37,10 +37,11 @@ private struct Mac {
     }
 
     func post(
-        _ text: String, _ number: UInt32, _ session: UInt32, to: UInt32 = 0, styles: ChatStyles = .plain
+        _ text: String, _ number: UInt32, _ session: UInt32, to: UInt32 = 0, about: UInt32 = 0, kind: RoomRequest.PostKind = .message,
+        styles: ChatStyles = .plain
     ) async throws -> (result: UInt8, event: UInt32?) {
         let (result, data) = try await room.roomAnswer(
-            ask(4, long(session), long(number), long(to), Data([0]), RoomAnswer.styled(text, styles))
+            ask(4, long(session), long(number), long(to), long(about), Data([kind.rawValue]), RoomAnswer.styled(text, styles))
         )
         return (result, data.count >= 4 ? data.readUInt32(at: 0) : nil)
     }
@@ -68,6 +69,28 @@ struct RoomProtocolTests {
         #expect(news.data[9] == 3 && news.data.range(of: hello.encoded) != nil)
     }
 
+    @Test func aMacChangesItsNameByJoiningAgain() async throws {
+        let room = try await ChatServerFixture()
+        let ada = Mac(room: room, node: 10), first = try await ada.join("Ada")
+        let sent = try await ada.post("Hello", 1, first.session)
+        #expect(try await ada.join("Ada").session == first.session)
+
+        let second = try await ada.join("Ada L.")
+        #expect(second.session != first.session && second.me == first.me)
+        #expect(try await ada.post("Hello", 1, second.session).event == sent.event, "The same message is not posted again")
+        #expect(try await ada.post("It's me", 2, second.session).result == 0)
+        let snapshot = await room.server.snapshot()
+        #expect(snapshot.lines.last { $0.text == "It's me" }?.nickname == "Ada L.")
+        #expect(snapshot.users.filter { $0.presence == .online }.map(\.nickname) == ["Ada L."])
+        #expect(try await ada.post("Old", 3, first.session).result == RoomProtocol.Result.session.rawValue)
+
+        // A name that the room does not allow: the session with the old one stays.
+        let refused = try await room.roomAnswer(ada.ask(2, long(7), RoomAnswer.string(""), RoomAnswer.string("")))
+        #expect(refused.result == RoomProtocol.Result.nickname.rawValue)
+        #expect(try await ada.join("Ada L.").session == second.session)
+        #expect(try await ada.post("Still me", 4, second.session).result == 0)
+    }
+
     @Test func stylesStayWithTheirWords() async throws {
         let room = try await ChatServerFixture()
         let ada = Mac(room: room, node: 10), a = try await ada.join("Ada")
@@ -82,19 +105,51 @@ struct RoomProtocolTests {
         #expect(news.data.range(of: Data(text.utf8) + [4, 0, 6, 2, 0, 4, 0, 0, 8, 0x11, 0, 1, 0]) != nil)
     }
 
+    @Test("A reply brings its quote, and a reaction what it is about; the same one again takes it back", arguments: [false, true])
+    func repliesAndReactions(isDirect: Bool) async throws {
+        let room = try await ChatServerFixture()
+        let ada = Mac(room: room, node: 10), ben = Mac(room: room, node: 11), eve = Mac(room: room, node: 12)
+        let a = try await ada.join("Ada"), b = try await ben.join("Ben"), e = try await eve.join("Eve")
+        for (mac, session) in [(ada, a.session), (ben, b.session), (eve, e.session)] {
+            _ = try await room.roomAnswer(mac.poll(session, after: 0))
+        }
+        let (toBen, toAda) = isDirect ? (b.me, a.me) : (0, 0)
+        let question = try #require(try await ada.post("Lunch?", 1, a.session, to: toBen).event)
+        let reply = try #require(try await ben.post("Sure", 1, b.session, to: toAda, about: question).event)
+        #expect(try await ben.post("👍", 2, b.session, to: toAda, about: question, kind: .reaction).result == 0)
+        #expect(try await ben.post("👍", 3, b.session, to: toAda, about: question, kind: .reaction).result == 0)
+        #expect(try await ben.post("yes", 4, b.session, to: toAda, about: question, kind: .reaction).result == RoomProtocol.Result.text.rawValue)
+        #expect(try await ben.post("👍", 5, b.session, to: toAda, about: 99, kind: .reaction).result == RoomProtocol.Result.line.rawValue)
+        let quote = long(question) + RoomAnswer.string("Ada: Lunch?")
+        let news = try await room.roomAnswer(ada.poll(a.session, after: question)).data
+        #expect(news[9] == 3)
+        #expect(news.range(of: RoomAnswer.styled("Sure", .plain) + quote) != nil)
+        for kind: RoomEvent.Kind in [.reaction, .reactionBack] {
+            let event = Data([kind.rawValue, 0]) + long(isDirect ? b.me : 2) + long(toAda) + RoomAnswer.string("Ben")
+                + RoomAnswer.styled("👍", .plain) + quote
+            #expect(news.range(of: event) != nil)
+        }
+        let others = try await room.roomAnswer(eve.poll(e.session, after: question)).data
+        #expect(others[9] == (isDirect ? 0 : 3))
+        // Nobody else can quote or react to what was only for Ben.
+        if isDirect {
+            #expect(try await eve.post("👍", 1, e.session, to: a.me, about: reply, kind: .reaction).result == RoomProtocol.Result.line.rawValue)
+        }
+    }
+
     @Test("A list of styles that does not fit its text is refused", arguments: [[1], [1, 0, 0, 1], [1, 0, 4, 1], [1, 0, 2, 1]] as [[UInt8]])
     func wrongStyles(_ list: [UInt8]) async throws {
         let room = try await ChatServerFixture()
         let ada = Mac(room: room, node: 10), a = try await ada.join("Ada")
         // The second character has two bytes, and the list may not end in it.
-        let request = ada.ask(4, long(a.session), long(1), long(0), Data([0]), RoomAnswer.text("aé"), Data(list))
+        let request = ada.ask(4, long(a.session), long(1), long(0), long(0), Data([0]), RoomAnswer.text("aé"), Data(list))
         #expect(try await room.roomAnswer(request).result == RoomProtocol.Result.request.rawValue)
     }
 
     @Test func theLongestStyledMessageFitsOneRequest() {
         // A Mac writes up to 500 bytes.
         let runs = (0..<25).map { ChatRun(String(repeating: "x", count: 20), $0 % 2 == 0 ? .bold : .italic) }
-        #expect(15 + RoomAnswer.styled(runs.map(\.text).joined(), ChatStyles(runs)).count == 578)
+        #expect(17 + RoomAnswer.styled(runs.map(\.text).joined(), ChatStyles(runs)).count == 577)
     }
 
     @Test func aWaitingMacGetsNewsAtOnce() async throws {
@@ -248,6 +303,15 @@ struct RoomProtocolTests {
         let ada = Mac(room: room, node: 10)
         let info = try await room.roomAnswer(ada.ask(1)).data
         #expect(info.first == 1 && info.suffix(25) == RoomAnswer.text("Everyone can read this."))
+        let request = try #require(ATPHeader(data: RoomHeadcount.request(transactionID: 9)))
+        #expect(request.isRequest && !request.isExactlyOnce && request.userBytes == 0x0101_0000 && request.payload.isEmpty)
+        func answer(_ data: Data, result: UInt32 = 0x0001_0000) -> ATPHeader {
+            ATPHeader(control: 0x90, bitmapOrSeq: 0, transactionID: 9, userBytes: result, payload: data)
+        }
+        #expect(RoomHeadcount.people(in: answer(info)) == 0)
+        #expect(RoomHeadcount.people(in: answer(RoomAnswer.info(people: 300, name: "Lounge", note: "", isLobby: false))) == 300)
+        #expect(RoomHeadcount.people(in: answer(info, result: 0x0101_0000)) == nil, "The room refused")
+        #expect(RoomHeadcount.people(in: answer(Data([2, 0]))) == nil, "Too short")
         let joined = try await room.roomAnswer(ada.ask(2, long(7), RoomAnswer.string("Ada"), RoomAnswer.string("")))
         #expect(joined.data.dropFirst(16) == RoomAnswer.text("Everyone can read this."))
         let session = joined.data.readUInt32(at: 0), me = joined.data.readUInt32(at: 4)
@@ -261,11 +325,10 @@ struct RoomProtocolTests {
         let expected = [
             RoomPerson(id: 0, name: "Studio"),
             RoomPerson(id: me, level: 1, isMe: true, takesDirectMessages: true, name: "Ada", machine: "Macintosh"),
-            RoomPerson(id: 0, name: "Eric"),
+            // Who uses AfterTalk at a computer has its name, so one entry is enough.
+            RoomPerson(id: try #require(users["Eric/Eric"]), name: "Eric"),
             RoomPerson(id: try #require(users["Eric/Bob"]), level: 1, name: "Bob", machine: "Macintosh Plus"),
-            RoomPerson(id: try #require(users["Eric/Eric"]), level: 1, name: "Eric"),
-            RoomPerson(id: 0, name: "Zoe"),
-            RoomPerson(id: try #require(users["Zoe/Zoe"]), level: 1, name: "Zoe"),
+            RoomPerson(id: try #require(users["Zoe/Zoe"]), name: "Zoe"),
         ]
         #expect(list.dropFirst(8) == expected.map(\.encoded).reduce(Data(), +))
         let refused = try await ada.post("Hello?", 1, session, to: try #require(users["Eric/Bob"]))
@@ -308,7 +371,7 @@ struct RoomProtocolTests {
         #expect(news.data.range(of: Data("Żaneta 🎉".utf8)) != nil && news.data.range(of: Data("Ελένη".utf8)) != nil)
         // Not UTF-8
         let (result, _) = try await room.roomAnswer(
-            ada.ask(4, long(a.session), long(2), long(0), Data([0, 0, 2, 0xC3, 0x28]))
+            ada.ask(4, long(a.session), long(2), long(0), long(0), Data([0, 0, 2, 0xC3, 0x28]))
         )
         #expect(result == RoomProtocol.Result.request.rawValue)
     }
@@ -330,7 +393,9 @@ struct RoomProtocolTests {
         #expect(RoomAnswer.text(String(repeating: "🎉", count: 500)).count == 2 + 2_000)
         let longest = RoomEvent(
             number: 1, time: 1, kind: .message, isMine: false, from: 1,
-            nickname: String(repeating: "🎉", count: 20), text: String(repeating: "🎉", count: 500)
+            nickname: String(repeating: "🎉", count: 20), text: String(repeating: "🎉", count: 500),
+            styles: ChatStyles((0..<250).map { ChatRun("🎉🎉", $0 % 2 == 0 ? .bold : .italic) }),
+            about: ChatQuote(line: 1, nickname: String(repeating: "🎉", count: 30), text: String(repeating: "🎉", count: 99))
         )
         #expect(longest.encoded.count + 10 <= 4 * 578)
     }

@@ -46,7 +46,6 @@ final class P2PService {
         key: "AfterTalkGUI.P2PPreferences.v1",
         fields: [
             .value("enabled", \.isEnabled),
-            .value("displayName", \.displayName),
             .value("zoneName", \.zoneName),
             .value("note", \.note),
             .value("visibility", get: { $0.visibility }, set: {
@@ -69,7 +68,8 @@ final class P2PService {
 
     // Persisted preferences
     @State var isEnabled: Bool = false
-    @State var displayName: String = P2PNodeConfig.defaultLocalHostName
+    /// The name of this computer, which its peers see. Strangers too, in the Lobby and the directory.
+    var computerName: () -> String = { ComputerName.system }
     @State var zoneName: String = "AfterTalk"
     @State var note: String = ""
     @State var visibilityIndex: Int32 = 1 // 0 = Unlisted, 1 = Discoverable, 2 = Public
@@ -158,10 +158,10 @@ final class P2PService {
     private(set) var identity: NodeIdentity?
     /// Only tests set it from outside.
     var manager: P2PManager?
-    private var notificationTask: Task<Void, Never>?
+    var notificationTask: Task<Void, Never>?
     private var peerCodeCopiedTask: Task<Void, Never>?
     private var statusFeedbackClearTask: Task<Void, Never>?
-    private var demoMode = false
+    var demoMode = false
     private var lastSyncedGameLobbyCount: Int = 0
     private var lastSyncedGameLobbySockets: Set<UInt8> = []
 
@@ -268,15 +268,10 @@ final class P2PService {
             password: turnAddress?.password ?? turnPassword,
             relayOnly: turnRelayOnly
         )
-        #if os(WASI)
-        let fallbackDisplayName = identity?.defaultBrowserDisplayName ?? "AfterTalk Mac"
-        #else
-        let fallbackDisplayName = "AfterTalk Mac"
-        #endif
         let resolvedZone = zoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AfterTalk" : zoneName
         let configuredIfaces = localInterfacesProvider?() ?? []
         return P2PNodeConfig(
-            displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackDisplayName : displayName,
+            displayName: computerName(),
             zoneName: resolvedZone,
             note: note,
             visibility: visibility,
@@ -374,7 +369,7 @@ final class P2PService {
             PeerAppleTalkNode.host = try await mgr.startAppleTalkNode()
             runsAppleTalkNode = true
         } catch {
-            appendLog(category: "Service", target: displayName, message: "Shares of peers cannot be reached: \(error)")
+            appendLog(category: "Service", target: computerName(), message: "Shares of peers cannot be reached: \(error)")
         }
         #endif
     }
@@ -396,6 +391,8 @@ final class P2PService {
     /// Where Macs find the Lobby. Keeps the last places when it closes, because lookups find them for a
     /// while longer.
     @State var lobbyPlaces: [AppleTalkServedNetwork] = []
+    /// How many people are in the Lobby. `nil` while it is closed.
+    @State var lobbyPeople: Int?
     /// Gets the messages to one person before the Lobby opens.
     var onLobbyMail: (LobbyMail) async -> Void = { _ in }
     private var lobbyWatch: Task<Void, Never>?
@@ -404,6 +401,7 @@ final class P2PService {
         lobbyWatch?.cancel()
         lobbyWatch = nil
         lobbyRoom = nil
+        lobbyPeople = nil
     }
 
     private func openLobbyRoom(of mgr: P2PManager) async {
@@ -414,9 +412,12 @@ final class P2PService {
         lobbyWatch?.cancel()
         lobbyWatch = Task { [weak self] in
             while !Task.isCancelled {
-                let places = await room.snapshot?.networks ?? []
+                let snapshot = await room.snapshot
+                let places = snapshot?.networks ?? []
+                let people = snapshot?.users.count { $0.presence == .online }
                 guard !Task.isCancelled, let self else { return }
                 if !places.isEmpty, lobbyPlaces != places { lobbyPlaces = places }
+                if lobbyPeople != people { lobbyPeople = people }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -432,7 +433,7 @@ final class P2PService {
         isStarting = true
         persistPreferences()
         errorMessage = ""
-        appendLog(category: "Service", target: displayName, message: "Starting Peer Sharing (\(visibility.displayLabel))...")
+        appendLog(category: "Service", target: computerName(), message: "Starting Peer Sharing (\(visibility.displayLabel))...")
 
         guard let mgr = manager else {
             isStarting = false
@@ -493,7 +494,7 @@ final class P2PService {
         previousRelayStates.removeAll()
         previousAutoBridgeState = nil
         autoBridgeRouterSnapshot = nil
-        appendLog(category: "Service", target: snapshot.fingerprint.isEmpty ? displayName : snapshot.fingerprint, message: "Peer Sharing stopped.")
+        appendLog(category: "Service", target: snapshot.fingerprint.isEmpty ? computerName() : snapshot.fingerprint, message: "Peer Sharing stopped.")
         appleTalkNodeWillStop()
         closeLobbyRoom()
         guard let mgr = manager else { return }
@@ -680,6 +681,21 @@ final class P2PService {
 
     func applySettingsChanges() {
         persistPreferences()
+        updateManager()
+    }
+
+    /// Tells the peers that this computer has another name.
+    func updateName() {
+        guard let manager, !demoMode else { return }
+        // Only the name: an agent can have set up more than this service knows of.
+        let name = computerName()
+        Task { [weak self] in
+            await manager.updateConfig { $0.displayName = name }
+            self?.snapshot = await manager.snapshot()
+        }
+    }
+
+    private func updateManager() {
         guard let mgr = manager, !demoMode else { return }
         let cfg = buildNodeConfig()
         Task { @MainActor [weak self] in
@@ -760,7 +776,7 @@ final class P2PService {
     func copyGeneratedInviteLink() {
         guard !generatedInviteURI.isEmpty else { return }
         PlatformBridge.copyToClipboard(generatedInviteURI)
-        setTransientFeedback("Copied one-time Invite Link (single-use, expires in 7 days).")
+        setTransientFeedback("Copied the invite link (single-use, expires in 7 days).")
     }
 
     func sendTrustRequestFromDraft() {
@@ -773,7 +789,7 @@ final class P2PService {
             showAddPeerModal = false
             addPeerCodeDraft = ""
             addPeerNoteDraft = ""
-            setTransientFeedback("Sent Trust Request.")
+            setTransientFeedback("Sent the trust request.")
             return
         }
 
@@ -798,15 +814,15 @@ final class P2PService {
 
     private static func requestFeedback(_ request: PendingTrustRequest, peer: String) -> String {
         request.isWaitingToBeSent
-            ? "The Trust Request to \(peer) is sent once its keys and a relay are found."
-            : "Sent Trust Request to \(peer)."
+            ? "The trust request to \(peer) is sent once its keys and a relay are found."
+            : "Sent a trust request to \(peer)."
     }
 
     func requestDirectoryPeer(_ card: DirectoryPeerCard, customNote: String? = nil) {
         if demoMode {
             setTransientFeedback(card.isPublicOpen
                 ? "Connected as Guest to \(card.displayName)."
-                : "Sent Trust Request to \(card.displayName).")
+                : "Sent a trust request to \(card.displayName).")
             return
         }
         guard let mgr = manager else { return }
@@ -928,7 +944,7 @@ final class P2PService {
                 self.requestDraftPermissions.removeValue(forKey: req.peerID)
                 self.setTransientFeedback("\(req.displayName) is a trusted peer now.")
             } catch {
-                self.setTransientFeedback("Could not approve \(req.displayName): \(PlatinumForm.friendlyError(error))")
+                self.setTransientFeedback("Could not trust \(req.displayName): \(PlatinumForm.friendlyError(error))")
             }
             self.snapshot = await mgr.snapshot()
         }
@@ -1207,13 +1223,13 @@ final class P2PService {
         case .trustAccepted(let peer):
             appendLog(category: "Trust", target: peer.displayName, message: "Trust request approved (\(peer.fingerprint)).")
             PlatformBridge.postNotification(
-                title: "AfterTalk Trusted Peer",
+                title: "Trusted Peer",
                 body: "\(peer.displayName) agreed and is a trusted peer now. You can browse their shares."
             )
         case .peerConnected(let peerID, let displayName, let relayed):
             let path = relayed ? "relayed (TURN)" : "direct (ICE)"
             let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
-            appendLog(category: "Peer", target: label, message: "Peer tunnel established (\(path)).")
+            appendLog(category: "Peer", target: label, message: "Connected (\(path)).")
             onReachablePeersChanged?()
         case .peerDisconnected(let peerID, let displayName):
             let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
@@ -1233,173 +1249,5 @@ final class P2PService {
         case .snapshotChanged:
             break
         }
-    }
-
-    // MARK: - Deterministic Demo Seeding for Visual QA
-
-    /// Seeds a deterministic custom demo `P2PSnapshot` (used by Network Map mock/screenshot mode)
-    /// while isolating `snapshot` from live `P2PManager` background notifications.
-    func seedCustomDemoSnapshot(_ demoSnapshot: P2PSnapshot) {
-        demoMode = true
-        notificationTask?.cancel()
-        notificationTask = nil
-        isStarting = false
-        snapshot = demoSnapshot
-    }
-
-    func seedDemo() {
-        demoMode = true
-        isEnabled = true
-        statusFeedback = ""
-        peerCodeCopied = false
-        displayName = "Eric's Mac"
-        zoneName = "Eric's Lab"
-        visibilityIndex = 1 // Discoverable
-
-        let aliceID = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
-        let bobID   = "22334455667788990011bbccddeeff0022334455667788990011bbccddeeff00"
-        let retroID = "33445566778899001122ccddeeff001133445566778899001122ccddeeff0011"
-        let daveID  = "44556677889900112233ddeeff00112244556677889900112233ddeeff001122"
-        let eveID   = "55667788990011223344eeff0011223355667788990011223344eeff00112233"
-        let dir1ID  = "66778899001122334455ff001122334466778899001122334455ff0011223344"
-        let dir2ID  = "7788990011223344556600112233445577889900112233445566001122334455"
-
-        let alice = TrustedPeerRecord(
-            peerID: aliceID,
-            displayName: "Alice's Mac",
-            zoneName: "Alice's Lab",
-            note: "Quadra 800 + LaserWriter 16/600",
-            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: true),
-            shareOverrides: ["Software Archive": .readOnly, "Drop Box": .readWrite, "Private Backups": .hidden]
-        )
-        let bob = TrustedPeerRecord(
-            peerID: bobID,
-            displayName: "Bob's PowerMac",
-            zoneName: "Bob's Den",
-            note: "PowerMac 7500/100",
-            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false),
-            shareOverrides: ["Software Archive": .readOnly]
-        )
-        let retro = TrustedPeerRecord(
-            peerID: retroID,
-            displayName: "RetroClub Archive",
-            zoneName: "PDX Retro",
-            note: "Community Classic Mac software mirror",
-            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true)
-        )
-
-        let req1 = PendingTrustRequest(
-            direction: .incoming,
-            peerID: daveID,
-            displayName: "Dave's SE/30",
-            zoneName: "Dave's Study",
-            note: "Hey! Met on 68kMLA — want to swap System 7 fonts?",
-            draftPermissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false)
-        )
-        let req2 = PendingTrustRequest(
-            direction: .incoming,
-            peerID: eveID,
-            displayName: "Maya's Color Classic",
-            zoneName: "Maya's Desk",
-            note: "Testing my BlueSCSI Wi-Fi bridge with AfterTalk!",
-            draftPermissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: false)
-        )
-
-        let dirCards: [DirectoryPeerCard] = [
-            DirectoryPeerCard(peerID: dir1ID, displayName: "Classic Software Mirror", zoneName: "Public Archive", note: "Read-only System 7 & Mac OS 9 freeware", accessMode: "public", services: ["AppleShare"], protocolVersion: P2PProtocol.version - 1),
-            DirectoryPeerCard(peerID: dir2ID, displayName: "Kira's IIci", zoneName: "Tokyo 68k", note: "Macintosh IIci + ImageWriter II", accessMode: "approval", services: ["AppleShare", "LaserWriter"]),
-            DirectoryPeerCard(peerID: daveID, displayName: "Dave's SE/30", zoneName: "Dave's Study", note: "68kMLA font & HyperCard stacks", accessMode: "approval", services: ["AppleShare"]),
-            DirectoryPeerCard(peerID: retroID, displayName: "RetroClub Archive", zoneName: "PDX Retro", note: "Open community AppleTalk zone", accessMode: "public", services: ["AppleShare", "LaserWriter"]),
-        ]
-
-        let states: [String: PeerConnectionState] = [
-            aliceID: .connectedDirect(latencyMs: 14),
-            bobID: .connectedRelayed(latencyMs: 38),
-            retroID: .offline,
-        ]
-
-        let aliases: [String: [NetworkRangeAlias]] = [
-            aliceID: [NetworkRangeAlias(
-                remoteRange: AppleTalkNetworkRange(start: 100, end: 105),
-                localAliasRange: AppleTalkNetworkRange(start: 40000, end: 40005)
-            )]
-        ]
-
-        // Always use deterministic demo identity values so visual QA and hero captures
-        // show the exact same Peer ID across macOS and Linux regardless of $HOME state.
-        let peerCode = "aft1qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8gf2tvdw0s3jn54khce6mua7l"
-        let fp = "A7F2-91C4"
-        let now = Date()
-
-        let demoRelays: [SignalingRelayStatus] = [
-            SignalingRelayStatus(
-                url: "wss://relay.damus.io",
-                state: .connected,
-                lastConnectedAt: now.addingTimeInterval(-1840),
-                eventsReceived: 42,
-                eventsPublished: 11
-            ),
-            SignalingRelayStatus(
-                url: "wss://nos.lol",
-                state: .connected,
-                lastConnectedAt: now.addingTimeInterval(-1838),
-                eventsReceived: 37,
-                eventsPublished: 11
-            ),
-            SignalingRelayStatus(
-                url: "wss://relay.snort.social",
-                state: .connected,
-                lastConnectedAt: now.addingTimeInterval(-912),
-                eventsReceived: 19,
-                eventsPublished: 7
-            ),
-            SignalingRelayStatus(
-                url: "wss://relay.primal.net",
-                state: .connecting,
-                lastError: "WebSocket idle reconnect",
-                lastConnectedAt: now.addingTimeInterval(-640),
-                eventsReceived: 8,
-                eventsPublished: 4
-            ),
-        ]
-
-        isStarting = false
-        autoLANBridgeEnabled = true
-        snapshot = P2PSnapshot(
-            isRunning: true,
-            peerID: aliceID,
-            peerCode: peerCode,
-            fingerprint: fp,
-            virtualNetwork: 24810,
-            visibility: .discoverable,
-            connectedRelayCount: 3,
-            relayStatuses: demoRelays,
-            trustedPeers: [alice, bob, retro],
-            incomingRequests: [req1, req2],
-            outgoingRequests: [],
-            blockedPeers: [],
-            directoryPeers: dirCards,
-            connectionStates: states,
-            activeAliases: aliases,
-            activeGuestPeerIDs: [],
-            autoLANBridgeStatus: P2PAutoLANBridgeStatus(
-                state: .active,
-                autoEnabled: true,
-                bridgedInterfaces: ["en0"],
-                joinedExistingRouter: false,
-                detail: nil
-            )
-        )
-        activityLog = [
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-18), category: "Trust", target: "Maya's Color Classic", message: "Incoming trust request (5566-7788) — \"Testing my BlueSCSI Wi-Fi bridge with AfterTalk!\""),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-74), category: "Peer", target: "Bob's PowerMac", message: "Peer tunnel established (relayed TURN, 38 ms)."),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-195), category: "Peer", target: "Alice's Mac", message: "Peer tunnel established (direct ICE, 14 ms), remapped Net 100–105 to 40000–40005."),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-420), category: "Trust", target: "Dave's SE/30", message: "Incoming trust request (4455-6677) — \"Hey! Met on 68kMLA — want to swap System 7 fonts?\""),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-912), category: "Relay", target: "wss://relay.snort.social", message: "Connected to signaling relay."),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1838), category: "Relay", target: "wss://nos.lol", message: "Connected to signaling relay."),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1840), category: "Service", target: fp, message: "Peer Sharing started (Discoverable), 3 relays connected."),
-        ]
-        selectedPeerID = snapshot.trustedPeers.first?.peerID
-        selectedDirectoryIndex = 0
     }
 }

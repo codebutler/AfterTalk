@@ -88,7 +88,12 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
     /// number that does not fit, where `decode(from:)` ignores it and the service would run on the
     /// default instead.
     public static func decodeChecked(from value: DaemonValue?) throws -> DaemonTransportSpec? {
-        guard let obj = value?.objectValue else { return nil }
+        guard let value, !value.isNull else { return nil }
+        // Text is the type alone, as in the settings of a backup job.
+        if let type = value.stringValue { return DaemonTransportSpec(type: type) }
+        guard let obj = value.objectValue else {
+            throw DaemonError.invalidArgument("Invalid transport; expected an object or the name of a transport.")
+        }
         for key in ["type", "host", "interface", "ltoudp_group", "aurp_peer", "peer_id", "serial_device"] {
             guard let field = obj[key], !field.isNull, field.stringValue == nil else { continue }
             throw DaemonError.invalidArgument("Invalid transport \(key); expected text.")

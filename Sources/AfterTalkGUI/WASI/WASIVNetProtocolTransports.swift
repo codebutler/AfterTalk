@@ -196,7 +196,7 @@ final class WASIANAUDPTransport: ANADatagramTransport, @unchecked Sendable {
     init(remoteHost: String, remotePort: UInt16 = ANAConstants.udpPort) throws {
         try WASINetworkAddressGuard.validate(remoteHost)
         self.remoteHost = remoteHost
-        self.remoteIPv4 = ANANetAddress.parseIPv4(remoteHost)
+        self.remoteIPv4 = IPv4Text.parse(remoteHost)
         self.remotePort = remotePort
 
         // Prefer static UDP 3283 when targeting standard ANA/ARD port 3283 (PROC 600 FUN_10004a6c).
@@ -236,7 +236,7 @@ final class WASIANAUDPTransport: ANADatagramTransport, @unchecked Sendable {
             }
             if let expectedIP = remoteIPv4,
                expectedIP != 0xFFFF_FFFF,
-               let srcIP = ANANetAddress.parseIPv4(dg.sourceHost),
+               let srcIP = IPv4Text.parse(dg.sourceHost),
                srcIP != expectedIP {
                 continue
             }
@@ -388,19 +388,9 @@ actor WASILPRServer {
     /// Returns `"pdf"` if `data` already begins with `%PDF-`, `"postscript"` if it looks like
     /// PostScript (`%!`), or wraps plain text as PostScript so Ghostscript WASM always yields PDF.
     nonisolated static func prepareBrowserPayload(for job: LPRReceivedJob) -> (payloadKind: String, payloadData: Data) {
-        let prefix = job.data.prefix(64)
-        let asciiHead = String(decoding: prefix, as: UTF8.self)
-        if asciiHead.hasPrefix("%PDF-") {
-            return ("pdf", job.data)
-        }
-        if asciiHead.hasPrefix("%!") || asciiHead.contains("%!PS") {
-            return ("postscript", job.data)
-        }
-        // Check for optional leading PJL / Ctrl-D (0x04) before `%!PS` from LaserWriter drivers.
-        if let firstNonCtrl = job.data.firstIndex(where: { $0 >= 0x20 }),
-           String(decoding: job.data[firstNonCtrl...].prefix(8), as: UTF8.self).hasPrefix("%!") {
-            return ("postscript", Data(job.data[firstNonCtrl...]))
-        }
+        let document = PrinterJobLanguage.document(in: job.data)
+        if document.starts(with: Data("%PDF-".utf8)) { return ("pdf", document) }
+        if document.starts(with: Data("%!".utf8)) { return ("postscript", document) }
         return ("postscript", wrapPlainTextAsPostScript(job.data, title: job.title))
     }
 

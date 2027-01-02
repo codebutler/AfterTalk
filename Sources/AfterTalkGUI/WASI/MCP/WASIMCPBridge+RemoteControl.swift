@@ -127,7 +127,7 @@ extension WASIMCPBridge {
             return .successJSON(.object(["ana_session_id": .string(id), "disconnected": true]))
         }
 
-        let (managed, isTemp) = try await acquireANASession(
+        let (managed, isTemp, _) = try await acquireANASession(
             target: target,
             anaSessionID: anaSessionID,
             credentials: args["credentials"]?.objectValue,
@@ -265,7 +265,7 @@ extension WASIMCPBridge {
             return .successJSON(payload, extraContent: [.imagePNG(png)])
         }
 
-        let (managed, isTemp) = try await acquireANASession(
+        let (managed, isTemp, isNew) = try await acquireANASession(
             target: target,
             anaSessionID: anaSessionID,
             credentials: args["credentials"]?.objectValue,
@@ -303,8 +303,8 @@ extension WASIMCPBridge {
             ])
             return .successJSON(payload, extraContent: [.imagePNG(capture.pngData)])
         } catch {
-            if isTemp {
-                await managed.session.disconnect()
+            if isNew {
+                await endANASession(managed)
             }
             throw error
         }
@@ -320,7 +320,7 @@ extension WASIMCPBridge {
         let timeoutSec = min(15.0, max(1.0, args["timeout_seconds"]?.doubleValue ?? 5.0))
         let mods = try ANAAdbKeyMapper.parseModifiers(args["modifiers"]?.arrayValue?.compactMap(\.stringValue) ?? [])
 
-        let (managed, isTemp) = try await acquireANASession(
+        let (managed, isTemp, isNew) = try await acquireANASession(
             target: target,
             anaSessionID: anaSessionID,
             credentials: args["credentials"]?.objectValue,
@@ -398,8 +398,8 @@ extension WASIMCPBridge {
             }
             return .successJSON(.object(payloadObj), extraContent: extra)
         } catch {
-            if isTemp {
-                await managed.session.disconnect()
+            if isNew {
+                await endANASession(managed)
             }
             throw error
         }

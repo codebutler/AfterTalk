@@ -17,6 +17,7 @@ public import Foundation
 import Foundation
 #endif
 import Logging
+import AppleTalkCore
 import Utilities
 
 #if !os(WASI)
@@ -419,7 +420,7 @@ public actor TFTPServer {
     private let onEvent: (@Sendable (TFTPServerEvent) async -> Void)?
 
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
-    private var listenerChannel: (any Channel)?
+    private var listener: UDPListener?
     private var boundPortValue: UInt16?
     private var isRunning = false
 
@@ -483,25 +484,19 @@ public actor TFTPServer {
             }
         }
 
-        // No SO_REUSEADDR: Linux would let a second program bind the same UDP port, and hand it all the packets.
-        let bootstrap = DatagramBootstrap(group: group)
-            .channelInitializer { channel in
-                channel.pipeline.addHandler(handler)
-            }
-
         do {
-            let bound = try await bootstrap.bind(
-                host: configuration.host,
-                port: Int(configuration.port)
-            ).get()
+            // No SO_REUSEADDR: Linux would let a second program bind the same UDP port, and hand it all the packets.
+            let opened = try await UDPListener.open(
+                on: group, host: configuration.host, port: configuration.port, handler: { handler }
+            )
             guard lifecycleGeneration == gen else {
-                try? await bound.close().get()
+                await opened.close()
                 try? await group.shutdownGracefully()
                 throw CancellationError()
             }
-            let actualPort = UInt16(bound.localAddress?.port ?? Int(configuration.port))
+            let actualPort = opened.port
             self.eventLoopGroup = group
-            self.listenerChannel = bound
+            self.listener = opened
             self.boundPortValue = actualPort
             self.isRunning = true
 
@@ -519,13 +514,12 @@ public actor TFTPServer {
     public func stop() async {
         lifecycleGeneration &+= 1
         isStarting = false
-        guard isRunning || listenerChannel != nil || eventLoopGroup != nil else { return }
+        guard isRunning || listener != nil || eventLoopGroup != nil else { return }
         isRunning = false
 
-        if let ch = listenerChannel {
-            listenerChannel = nil
-            try? await ch.close().get()
-        }
+        let opened = listener
+        listener = nil
+        await opened?.close()
         if let group = eventLoopGroup {
             eventLoopGroup = nil
             try? await group.shutdownGracefully()
@@ -554,7 +548,7 @@ public actor TFTPServer {
 
     /// Process a datagram received on the main TFTP listening port (port 69).
     private func handleIncomingDatagram(from remote: SocketAddress, data: Data) async {
-        guard isRunning, let listenerChannel, let group = eventLoopGroup else { return }
+        guard isRunning, let listener, let group = eventLoopGroup else { return }
         let clientDesc = Self.formatAddress(remote)
 
         // Only requests belong on this port (RFC 1350 §4), and an ERROR is never answered (RFC 1350 §2).
@@ -569,7 +563,7 @@ public actor TFTPServer {
             packet = try TFTPPacket.parse(data)
         } catch {
             await rejectRequest(
-                on: listenerChannel,
+                on: listener.channel,
                 to: remote,
                 clientDesc: clientDesc,
                 filename: "<malformed>",
@@ -584,7 +578,7 @@ public actor TFTPServer {
             // RFC 1350 §5: Classic NetBoot Open Firmware uses binary `octet` mode; also allow `netascii` read.
             guard mode == .octet || mode == .netascii else {
                 await rejectRequest(
-                    on: listenerChannel,
+                    on: listener.channel,
                     to: remote,
                     clientDesc: clientDesc,
                     filename: filename,
@@ -600,7 +594,7 @@ public actor TFTPServer {
                 rootDirectory: configuration.rootDirectory
             ), !isExcluded(safeURL) else {
                 await rejectRequest(
-                    on: listenerChannel,
+                    on: listener.channel,
                     to: remote,
                     clientDesc: clientDesc,
                     filename: filename,
@@ -614,7 +608,7 @@ public actor TFTPServer {
             guard unsafe FileManager.default.fileExists(atPath: safeURL.path, isDirectory: &isDir),
                   !isDir.boolValue else {
                 await rejectRequest(
-                    on: listenerChannel,
+                    on: listener.channel,
                     to: remote,
                     clientDesc: clientDesc,
                     filename: filename,
@@ -636,7 +630,7 @@ public actor TFTPServer {
                 fileHandle = try FileHandle(forReadingFrom: safeURL)
             } catch {
                 await rejectRequest(
-                    on: listenerChannel,
+                    on: listener.channel,
                     to: remote,
                     clientDesc: clientDesc,
                     filename: filename,
@@ -685,7 +679,7 @@ public actor TFTPServer {
             let bindHost = remote.protocol == .inet6 ? "::" : configuration.host
             let tidBootstrap = DatagramBootstrap(group: group)
                 .channelInitializer { channel in
-                    channel.pipeline.addHandler(sessionHandler)
+                    channel.pipeline.addHandlers([UnanswerableSenderFilter(), sessionHandler])
                 }
 
             do {
@@ -700,7 +694,7 @@ public actor TFTPServer {
                 try? fileHandle.close()
                 removeTransfer(key, id: transferID)
                 await rejectRequest(
-                    on: listenerChannel,
+                    on: listener.channel,
                     to: remote,
                     clientDesc: clientDesc,
                     filename: filename,
@@ -712,7 +706,7 @@ public actor TFTPServer {
         case .wrq(let filename, _, _):
             // Security invariant: NetBoot TFTP server is strictly read-only.
             await rejectRequest(
-                on: listenerChannel,
+                on: listener.channel,
                 to: remote,
                 clientDesc: clientDesc,
                 filename: filename,

@@ -70,7 +70,8 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
     // AfterTalk P2P
     public var enableP2P: Bool
-    public var p2pDisplayName: String
+    /// The name of this computer, for all services. It is asked for here, because strangers can see it too.
+    public var computerName: String
     public var p2pZoneName: String
     /// Raw index matching `PeerVisibility.allCases` (0 = Unlisted, 1 = Discoverable, 2 = Public).
     public var p2pVisibilityIndex: Int32
@@ -118,7 +119,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         proxyTranscodeImages: Bool = true,
         enableTLSBridge: Bool = false,
         enableP2P: Bool = true,
-        p2pDisplayName: String = "AfterTalk",
+        computerName: String = "AfterTalk",
         p2pZoneName: String = "AfterTalk",
         p2pVisibilityIndex: Int32 = 1,
         enableMCP: Bool = true,
@@ -160,7 +161,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         self.proxyTranscodeImages = proxyTranscodeImages
         self.enableTLSBridge = enableTLSBridge
         self.enableP2P = enableP2P
-        self.p2pDisplayName = p2pDisplayName
+        self.computerName = computerName
         self.p2pZoneName = p2pZoneName
         self.p2pVisibilityIndex = p2pVisibilityIndex
         self.enableMCP = enableMCP
@@ -182,6 +183,17 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
 /// Shared defaults and copy generators for the first-time Setup Assistant.
 public enum SetupWizardDefaults {
+    /// The folder that `XDG_PUBLICSHARE_DIR` names, or `nil` if there is none. xdg-user-dirs says that there is
+    /// no such folder by giving the home folder. That, or a folder above it, must never be suggested for sharing.
+    private static func publicFolder(from value: String, home: String) -> String? {
+        let expanded = value.replacingOccurrences(of: "$HOME", with: home)
+        guard expanded.hasPrefix("/") else { return nil }
+        let folder = URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL.pathComponents
+        let homeFolder = URL(fileURLWithPath: home, isDirectory: true).standardizedFileURL.pathComponents
+        guard !homeFolder.starts(with: folder) else { return nil }
+        return expanded
+    }
+
     /// Resolve the default local shared folder (`~/Public` on macOS, or
     /// `XDG_PUBLICSHARE_DIR` / `~/Public` on Linux).
     public static func resolveDefaultSharedFolder(
@@ -199,8 +211,7 @@ public enum SetupWizardDefaults {
 
         if platform == .linux,
            let xdgPublic = environment["XDG_PUBLICSHARE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !xdgPublic.isEmpty {
-            let expanded = xdgPublic.replacingOccurrences(of: "$HOME", with: trimmedHome)
+           let expanded = publicFolder(from: xdgPublic, home: trimmedHome) {
             let exists = directoryExists(expanded)
             let volName = URL(fileURLWithPath: expanded).lastPathComponent
             return DefaultSharedFolderResolution(
@@ -209,7 +220,7 @@ public enum SetupWizardDefaults {
                 existsOnDisk: exists,
                 originNote: exists
                     ? "Your Linux XDG Public directory."
-                    : "Will be created automatically when File Sharing starts."
+                    : "Will be created automatically when AppleShare starts."
             )
         }
 
@@ -221,11 +232,11 @@ public enum SetupWizardDefaults {
         if platform == .macOS {
             originNote = exists
                 ? "macOS creates ~/Public automatically for sharing files."
-                : "~/Public was not found; AfterTalk will create it when File Sharing starts."
+                : "~/Public was not found; AfterTalk will create it when AppleShare starts."
         } else {
             originNote = exists
                 ? "Default ~/Public folder for sharing files."
-                : "~/Public does not exist yet; AfterTalk will create it when File Sharing starts."
+                : "~/Public does not exist yet; AfterTalk will create it when AppleShare starts."
         }
         return DefaultSharedFolderResolution(
             path: publicPath,
@@ -293,7 +304,7 @@ public enum SetupWizardDefaults {
             proxyTranscodeImages: true,
             enableTLSBridge: false,
             enableP2P: true,
-            p2pDisplayName: ComputerName.fitted(hostName ?? ""),
+            computerName: ComputerName.fitted(hostName ?? ""),
             p2pZoneName: "AfterTalk",
             p2pVisibilityIndex: 1, // Discoverable
             enableMCP: true,

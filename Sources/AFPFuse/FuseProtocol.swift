@@ -735,6 +735,8 @@ public struct FuseGetxattrIn: Sendable, Equatable {
 /// Request to set an extended attribute (`struct fuse_setxattr_in`, `linux/fuse.h`).
 public struct FuseSetxattrIn: Sendable, Equatable {
     public static let headerSize = 8
+    /// `XATTR_CREATE` and `XATTR_REPLACE` in ``flags`` (`linux/xattr.h`).
+    static let create: UInt32 = 1, replace: UInt32 = 2
     public let size: UInt32
     public let flags: UInt32
     public let name: String

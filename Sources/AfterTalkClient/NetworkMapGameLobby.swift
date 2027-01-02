@@ -259,9 +259,15 @@ public struct NetworkMapGameLobby: Identifiable, Equatable, Hashable, Sendable, 
         "\(network).\(node).\(socket)"
     }
 
-    /// Short `net.node` key used to look up per-host AEP Echo latency measurements.
+    /// Short `net.node` address of the host.
     public var nodeAddressKey: String {
         "\(network).\(node)"
+    }
+
+    /// Key for the latency of a host. Without a router every network has number 0, so the interface is part
+    /// of it.
+    public static func latencyKey(network: UInt16, node: UInt8, interfaceName: String) -> String {
+        interfaceName.isEmpty ? "\(network).\(node)" : "\(network).\(node)@\(interfaceName.lowercased())"
     }
 
     /// True when live AEP latency indicates lockstep stall risk on this host's link.
@@ -296,7 +302,7 @@ public struct NetworkMapGameLobby: Identifiable, Equatable, Hashable, Sendable, 
 public actor NetworkMapGameLatencyMonitor {
     /// A unique game-hosting AppleTalk node targeted by AEP Echo monitoring (SAS socket 4).
     public struct Target: Hashable, Sendable {
-        /// Stable `net.node` lookup key matching ``NetworkMapGameLobby/nodeAddressKey``.
+        /// ``NetworkMapGameLobby/latencyKey(network:node:interfaceName:)`` of the host.
         public let nodeKey: String
         /// Host 16-bit AppleTalk network number.
         public let network: UInt16
@@ -311,7 +317,7 @@ public actor NetworkMapGameLatencyMonitor {
         }
 
         public init(network: UInt16, node: UInt8, interfaceName: String = "") {
-            self.nodeKey = "\(network).\(node)"
+            self.nodeKey = NetworkMapGameLobby.latencyKey(network: network, node: node, interfaceName: interfaceName)
             self.network = network
             self.node = node
             self.interfaceName = interfaceName
@@ -440,9 +446,9 @@ public actor NetworkMapGameLatencyMonitor {
         }
     }
 
-    /// Returns the latest computed latency metrics for a `(network, node)` pair, if available.
-    public func metrics(forNetwork network: UInt16, node: UInt8) -> NetworkMapGameLatencyMetrics? {
-        cachedMetrics["\(network).\(node)"]
+    /// Returns the latest computed latency metrics of a host, if available.
+    public func metrics(for target: Target) -> NetworkMapGameLatencyMetrics? {
+        cachedMetrics[target.nodeKey]
     }
 
     /// Returns a snapshot of all currently tracked game-host AEP latency metrics.

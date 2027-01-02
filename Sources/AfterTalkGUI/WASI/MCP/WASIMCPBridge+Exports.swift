@@ -1,14 +1,14 @@
 // WASIMCPBridge+Exports.swift
 // AfterTalkGUI
 //
-// WebMCP (`navigator.modelContext`) C-ABI exports called by the page.
+// WebMCP (`document.modelContext`) C-ABI exports called by the page.
 
 #if os(WASI)
 
 import Foundation
 import HostPolledExecutor
 
-// MARK: - WebMCP (`navigator.modelContext`) C-ABI Exports
+// MARK: - WebMCP (`document.modelContext`) C-ABI Exports
 
 /// Writes the UTF-8 JSON array of registered AfterTalk MCP tools (name, description,
 /// JSON Schema `inputSchema`, annotations) into `outPtr`.
@@ -38,6 +38,7 @@ func aftertalk_mcp_tools_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: Int3
 /// Starts an asynchronous AfterTalk MCP tool call against the live WASI virtual AppleTalk
 /// services and returns a positive `callId` handle for polling via `aftertalk_mcp_call_poll`.
 /// Returns `-1` if the runtime is uninitialized or `nameLen <= 0`.
+/// `isPage` is not 0 for the demo's own features, see ``WASIMCPBridge/Caller``.
 @_expose(wasm, "aftertalk_mcp_call_start")
 @_cdecl("aftertalk_mcp_call_start")
 func aftertalk_mcp_call_start(
@@ -46,7 +47,8 @@ func aftertalk_mcp_call_start(
     _ argsPtr: UnsafeRawPointer?,
     _ argsLen: Int32,
     _ clientPtr: UnsafeRawPointer?,
-    _ clientLen: Int32
+    _ clientLen: Int32,
+    _ isPage: Int32
 ) -> Int32 {
     guard wasiRuntimeReady, nameLen > 0 else { return -1 }
     let name = wasiUTF8String(namePtr, nameLen)
@@ -54,7 +56,9 @@ func aftertalk_mcp_call_start(
     let clientName = wasiUTF8String(clientPtr, clientLen)
     guard !name.isEmpty else { return -1 }
     let callID = MainActor.assumeIsolated {
-        WASIMCPBridge.shared.startCall(toolName: name, argsJSON: argsJSON, clientName: clientName)
+        WASIMCPBridge.shared.startCall(
+            toolName: name, argsJSON: argsJSON, clientName: clientName, caller: isPage != 0 ? .page : .agent
+        )
     }
     _ = ReactorExecutor.shared.poll(budget: 4_000)
     return callID
@@ -116,7 +120,7 @@ func aftertalk_mcp_call_poll(
     return outcome.code
 }
 
-/// Notifies WASI whether the host browser exposed `navigator.modelContext` (WebMCP) and
+/// Notifies WASI whether the host browser exposed `document.modelContext` (WebMCP) and
 /// how many tools were registered, updating AfterTalk's **MCP Activity** window status live.
 @_expose(wasm, "aftertalk_mcp_set_browser_status")
 @_cdecl("aftertalk_mcp_set_browser_status")

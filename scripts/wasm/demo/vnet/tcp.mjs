@@ -38,6 +38,11 @@ const EMPTY = new Uint8Array(0);
 const RTO_FIRST_MS = 600;
 const RTO_LAST_MS = 30_000;
 const DATA_RETRIES = 7;
+// Segments on their way at once. With two, a peer that acknowledges every second full segment, and a single
+// one only after a delay (RFC 1122 §4.2.3.2), never keeps the sender waiting for that delay.
+const SEGMENTS_IN_FLIGHT = 2;
+// The segment size of a peer that announces none (RFC 1122 §4.2.2.6).
+const DEFAULT_PEER_MSS = 536;
 // How long a connection that this side has closed may wait for more data from the peer.
 const FIN_WAIT_2_MS = 60_000;
 
@@ -87,7 +92,8 @@ export class VirtualTCPConnection {
 
     this.state = TCP_STATE_CLOSED;
     this.sendBuffer = new GrowableRingbuffer(4096, 0);
-    this.sendChunkBuf = new Uint8Array(this.mss);
+    /** The largest payload to send: the smaller of both announced sizes (RFC 1122 §4.2.2.6). */
+    this.sendMss = Math.min(this.mss, DEFAULT_PEER_MSS);
     this.inActiveClose = false;
     this.delayedSendFin = false;
     this.delayedState = null;
@@ -100,8 +106,8 @@ export class VirtualTCPConnection {
     this.peerIss = null;    // sequence number of the SYN that opened a passive connection
     this.peerWindow = 65535;
     this.localWindow = 65535;
-    this.inFlightBytes = 0;
-    this.lastSentPayload = null;
+    /** Segments that the peer has not acknowledged, oldest first: `{ seq, data }`. */
+    this.unacked = [];
 
     this.txBytes = 0;
     this.rxBytes = 0;
@@ -118,6 +124,15 @@ export class VirtualTCPConnection {
     // `close()` (half-close, RFC 793 §3.5). `onClose` then follows when the connection has ended.
     this.onEnd = null;
     this._closeNotified = false;
+  }
+
+  get inFlightBytes() {
+    return this.unacked.reduce((sum, segment) => sum + segment.data.byteLength, 0);
+  }
+
+  _usePeerMss(tcp) {
+    const peerMss = tcp.options?.mss || DEFAULT_PEER_MSS;
+    this.sendMss = Math.min(this.mss, peerMss);
   }
 
   /**
@@ -152,6 +167,7 @@ export class VirtualTCPConnection {
     this.peerIss = tcp.seq >>> 0;
     this.rcvNxt = seqAdd(tcp.seq, 1);
     this.peerWindow = tcp.winsize;
+    this._usePeerMss(tcp);
     this.sndUna = this.iss;
     this.sndNxt = seqAdd(this.iss, 1);
     this.state = TCP_STATE_SYN_RECEIVED;
@@ -212,6 +228,7 @@ export class VirtualTCPConnection {
         this._clearRetransmit();
         this.sndUna = tcp.ackn >>> 0;
         this.rcvNxt = seqAdd(tcp.seq, 1);
+        this._usePeerMss(tcp);
         this.state = TCP_STATE_ESTABLISHED;
         this._sendSegment({ ack: true, seq: this.sndNxt, ackn: this.rcvNxt });
         this.onConnect?.(true);
@@ -235,24 +252,17 @@ export class VirtualTCPConnection {
       const maxAckable = seqDiff(this.sndNxt, this.sndUna);
       if (ackDelta > 0 && ackDelta <= maxAckable) {
         this.sndUna = tcp.ackn >>> 0;
-        // Advance send buffer only for payload bytes (excluding SYN/FIN seq consumption)
-        const dataAcked = Math.min(ackDelta, this.inFlightBytes);
-        if (dataAcked > 0) {
-          this.sendBuffer.remove(dataAcked);
-          this.inFlightBytes -= dataAcked;
-        }
-        if (this.inFlightBytes === 0) {
-          this.lastSentPayload = null;
-          this._clearRetransmit();
-        }
+        this._dropAcknowledged();
+        if (this.unacked.length === 0) this._clearRetransmit();
+        else this._armDataRetransmit(); // The timer is for the oldest segment (RFC 6298 §5.3).
       }
-      if (this.lastSentPayload) {
+      if (this.unacked.length > 0) {
         // The connection lives as long as the peer acknowledges, even with a closed window
         // (RFC 1122 §4.2.2.17).
         this._rtoRetries = 0;
         if (windowWasClosed && this.peerWindow > 0) {
           // The window has opened: repeat what the peer had to refuse, without waiting for the timer.
-          this._sendLastPayload();
+          this._sendUnacked();
           this._armDataRetransmit();
         }
       }
@@ -275,7 +285,7 @@ export class VirtualTCPConnection {
       }
 
       // Send deferred FIN once queued data is fully acknowledged
-      if (this.delayedSendFin && this.sendBuffer.length === 0 && this.inFlightBytes === 0) {
+      if (this.delayedSendFin && this.sendBuffer.length === 0 && this.unacked.length === 0) {
         this.delayedSendFin = false;
         this._sendFin(this.delayedState);
       }
@@ -379,7 +389,7 @@ export class VirtualTCPConnection {
       return;
     }
 
-    if (this.sendBuffer.length > 0 || this.inFlightBytes > 0) {
+    if (this.sendBuffer.length > 0 || this.unacked.length > 0) {
       this.delayedSendFin = true;
       this.delayedState = nextState;
       this._pump();
@@ -418,40 +428,58 @@ export class VirtualTCPConnection {
 
   _pump() {
     if (this.state !== TCP_STATE_ESTABLISHED && this.state !== TCP_STATE_CLOSE_WAIT) return;
-    if (this.inFlightBytes > 0 || this.sendBuffer.length === 0) return;
+    while (this.sendBuffer.length > 0 && this.unacked.length < SEGMENTS_IN_FLIGHT) {
+      const isOnly = this.unacked.length === 0;
+      const room = this.peerWindow - this.inFlightBytes;
+      const size = Math.min(this.sendMss, this.sendBuffer.length);
+      // A second segment goes out only whole. Filling a small window with pieces would keep all later
+      // segments small (RFC 1122 §4.2.3.4).
+      if (!isOnly && room < size) return;
 
-    // With a closed window, a probe of one byte asks the peer again until it opens (RFC 793 §3.7,
-    // RFC 1122 §4.2.2.17). It is an ordinary segment that the peer refuses, so the retransmission
-    // timer repeats it.
-    const maxBytes = Math.min(this.sendChunkBuf.byteLength, Math.max(1, this.peerWindow));
-    const n = this.sendBuffer.peek(this.sendChunkBuf.subarray(0, maxBytes));
-    if (n <= 0) return;
+      // With a closed window, a probe of one byte asks the peer again until it opens (RFC 793 §3.7,
+      // RFC 1122 §4.2.2.17). It is an ordinary segment that the peer refuses, so the retransmission
+      // timer repeats it.
+      const data = new Uint8Array(Math.min(size, Math.max(1, room)));
+      this.sendBuffer.peek(data);
+      this.sendBuffer.remove(data.byteLength);
+      const segment = { seq: this.sndNxt, data };
+      this.sndNxt = seqAdd(this.sndNxt, data.byteLength);
+      this.txBytes += data.byteLength;
+      this.unacked.push(segment);
 
-    const chunk = this.sendChunkBuf.subarray(0, n).slice();
-    const segSeq = this.sndNxt;
-    this.sndNxt = seqAdd(this.sndNxt, n);
-    this.inFlightBytes = n;
-    this.txBytes += n;
-    this.lastSentPayload = { seq: segSeq, data: chunk };
-
-    // The first probe waits, since a window that has just closed often opens again soon.
-    if (this.peerWindow > 0) this._sendLastPayload();
-    this._armDataRetransmit();
+      if (isOnly) this._armDataRetransmit();
+      // The first probe waits, since a window that has just closed often opens again soon.
+      if (this.peerWindow === 0) return;
+      this._sendData(segment);
+    }
   }
 
-  _sendLastPayload() {
-    if (!this.lastSentPayload || this.state === TCP_STATE_CLOSED) return;
-    this._sendSegment({
-      ack: true,
-      psh: true,
-      seq: this.lastSentPayload.seq,
-      ackn: this.rcvNxt,
-      data: this.lastSentPayload.data,
-    });
+  _dropAcknowledged() {
+    while (this.unacked.length > 0) {
+      const [segment] = this.unacked;
+      const acked = seqDiff(this.sndUna, segment.seq);
+      if (acked <= 0) return;
+      if (acked < segment.data.byteLength) {
+        segment.seq = this.sndUna;
+        segment.data = segment.data.subarray(acked);
+        return;
+      }
+      this.unacked.shift();
+    }
+  }
+
+  /** Repeats everything on its way: a peer may have thrown away what came after a lost segment. */
+  _sendUnacked() {
+    for (const segment of [...this.unacked]) this._sendData(segment);
+  }
+
+  _sendData({ seq, data }) {
+    if (this.state === TCP_STATE_CLOSED) return;
+    this._sendSegment({ ack: true, psh: true, seq, ackn: this.rcvNxt, data });
   }
 
   _armDataRetransmit() {
-    this._armRetransmit(() => this._sendLastPayload(), {
+    this._armRetransmit(() => this._sendUnacked(), {
       backoff: true,
       maxRetries: DATA_RETRIES,
       // Tell a peer that is still there that the rest will not come.
@@ -534,8 +562,7 @@ export class VirtualTCPConnection {
     if (this.state === TCP_STATE_CLOSED) return;
     this.state = TCP_STATE_CLOSED;
     this.sendBuffer.clear();
-    this.inFlightBytes = 0;
-    this.lastSentPayload = null;
+    this.unacked = [];
     this._onRelease?.(this);
     this._notifyClose(isError);
   }

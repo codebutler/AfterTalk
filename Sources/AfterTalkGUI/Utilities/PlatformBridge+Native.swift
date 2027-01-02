@@ -336,26 +336,34 @@ extension PlatformBridge {
     }
 
     /// Write text and/or PNG image data atomically to the host system clipboard.
-    static func writeClipboard(text: String?, pngImage: Data?) {
+    /// - Returns: Whether the image, if there is one, is on the clipboard.
+    @discardableResult
+    static func writeClipboard(text: String?, pngImage: Data?) -> Bool {
         #if os(macOS)
         let pb = NSPasteboard.general
         pb.clearContents()
         var types: [NSPasteboard.PasteboardType] = []
         if text != nil { types.append(.string) }
         if pngImage != nil { types.append(.png) }
-        guard !types.isEmpty else { return }
+        guard !types.isEmpty else { return true }
         pb.declareTypes(types, owner: nil)
         if let text {
             pb.setString(text, forType: .string)
         }
         if let pngImage {
-            pb.setData(pngImage, forType: .png)
+            return pb.setData(pngImage, forType: .png)
         }
+        return true
         #else
-        if let text {
-            copyToClipboard(text)
+        guard let pngImage else {
+            if let text { copyToClipboard(text) }
+            return true
         }
-        _ = pngImage
+        return pngImage.withUnsafeBytes { png in
+            guard let base = png.baseAddress else { return false }
+            guard let text else { return CImGui_SetClipboardImage(nil, base, png.count) }
+            return text.withCString { CImGui_SetClipboardImage($0, base, png.count) }
+        }
         #endif
     }
 
@@ -378,10 +386,35 @@ extension PlatformBridge {
         #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["notify-send", "--app-name=AfterTalk", "--", title, body]
+        // Most Linux notification servers render the body as Pango markup, so a peer-supplied name
+        // reaching it must have markup metacharacters escaped (as GLib's g_markup_escape_text does),
+        // or `<`/`&` in an untrusted name would corrupt the notification or inject markup. `--` only
+        // stops notify-send option parsing; the summary (title) is plain text, not markup.
+        process.arguments = ["notify-send", "--app-name=AfterTalk", "--", title, Self.markupEscaped(body)]
         try? process.run()
         #endif
     }
+
+    #if !os(macOS)
+    /// Escape the predefined XML/Pango entities so untrusted text shown in a Linux notification
+    /// body (Pango markup) renders literally and cannot inject markup. Mirrors `g_markup_escape_text`
+    /// (quotes as numeric references, matching GLib). Not a grammar parse — a fixed per-character map.
+    static func markupEscaped(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.count)
+        for ch in text {
+            switch ch {
+            case "&": out += "&amp;"
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            case "\"": out += "&#34;"
+            case "'": out += "&#39;"
+            default: out.append(ch)
+            }
+        }
+        return out
+    }
+    #endif
 
     /// Open a file URL or web URL using the host desktop handler.
     static func openURL(_ url: URL) {
@@ -409,10 +442,14 @@ extension PlatformBridge {
 
     // MARK: - File Panels
 
+    /// Whether a folder that the user picks has a path.
+    nonisolated static var supportsFolderPaths: Bool { true }
+
     static var supportsSharedFolderPicker: Bool { true }
 
     static func pickSharedFolders(
         readOnly: Bool,
+        allowsMultipleSelection: Bool = true,
         completion: @escaping @MainActor ([(name: String, path: String, readOnly: Bool)]) -> Void
     ) {
         chooseOpenURLsAsync(
@@ -420,7 +457,7 @@ extension PlatformBridge {
             prompt: "Share Folder",
             canChooseFiles: false,
             canChooseDirectories: true,
-            allowsMultipleSelection: true
+            allowsMultipleSelection: allowsMultipleSelection
         ) { urls in
             completion(urls.map { url in
                 let name = url.lastPathComponent.isEmpty ? "Shared" : url.lastPathComponent
@@ -618,42 +655,6 @@ extension PlatformBridge {
 
     nonisolated static func decodeImageAsync(_ data: Data) async -> (rgba: [UInt8], width: Int, height: Int)? {
         decodeImage(data)
-    }
-
-    @discardableResult
-    nonisolated static func writePNG(rgba: [UInt8], width: Int, height: Int, to url: URL) -> Bool {
-        guard width > 0, height > 0, rgba.count >= width * height * 4 else { return false }
-        #if os(macOS)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
-        let data = Data(rgba.prefix(width * height * 4))
-        guard let provider = CGDataProvider(data: data as CFData),
-              let cgImage = CGImage(
-                  width: width,
-                  height: height,
-                  bitsPerComponent: 8,
-                  bitsPerPixel: 32,
-                  bytesPerRow: width * 4,
-                  space: colorSpace,
-                  bitmapInfo: bitmapInfo,
-                  provider: provider,
-                  decode: nil,
-                  shouldInterpolate: false,
-                  intent: .defaultIntent
-              ),
-              let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
-            return false
-        }
-        CGImageDestinationAddImage(destination, cgImage, nil)
-        return CGImageDestinationFinalize(destination)
-        #else
-        return url.path.withCString { pathPtr in
-            rgba.withUnsafeBufferPointer { buf in
-                guard let base = buf.baseAddress else { return false }
-                return CImGui_WritePNG(pathPtr, base, Int32(width), Int32(height), false)
-            }
-        }
-        #endif
     }
 
     nonisolated static func readXattr(_ path: String, name: String) -> Data? {

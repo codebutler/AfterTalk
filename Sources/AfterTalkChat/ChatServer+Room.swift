@@ -94,6 +94,11 @@ struct RoomDesk {
         letters.lazy.filter { $0.event.number > after }.compactMap { $0.event(for: client) }
     }
 
+    /// What the people at two Macs wrote to each other.
+    func letters(between a: Client, _ b: Client) -> [RoomEvent] {
+        letters.filter { ($0.from == a && $0.to == b) || ($0.from == b && $0.to == a) }.map(\.event)
+    }
+
     /// Forgets programs that have been gone for ten minutes, or the oldest ones if there are too many.
     ///
     /// - Parameter open: The sessions of those who are in the room. They stay, whatever the number of others.
@@ -126,9 +131,9 @@ extension ChatServer {
                 let client = try visit(id, from: node)
                 room.setIdle(isIdle, in: id, now: now())
                 await poll(id, client, after: after, people: people, typing: typing, wait: wait, question)
-            case .post(let id, let number, let to, let isAction, let text, let styles):
+            case .post(let id, let number, let to, let about, let kind, let text, let styles):
                 let client = try visit(id, from: node)
-                try await post(text, styles, to: to, isAction: isAction, number: number, client: client, session: id, question)
+                try await post(text, styles, to: to, about: about, kind: kind, number: number, client: client, session: id, question)
             case .people(let id, let from):
                 _ = try visit(id, from: node)
                 let people = people(for: id)
@@ -168,18 +173,28 @@ extension ChatServer {
 
     private func join(_ client: RoomDesk.Client, _ login: ChatLogin, _ question: Question) async throws(RoomProtocol.Result) {
         let session: ChatSession
-        if let old = desk.visits[client], let open = room.session(old.session, from: client.node) {
+        let open = desk.visits[client].flatMap { room.session($0.session, from: client.node) }
+        if let open, open.login.nickname == login.nickname {
             // The answer got lost, or the connection was away for a moment. Someone who has not come in yet
             // stays outside: this could be the same false sender again (``ChatSession``).
             session = open
             if open.isConfirmed { room.keepAlive(open.id, now: now(), date: clock()) }
             desk.visits[client]?.lastUsed = now()
         } else {
-            let ended: [UInt32]
+            var ended: [UInt32]
+            // The same program with another name gets a new session for the open one, which stays if the room
+            // does not allow the new name.
+            var changed = room
+            if let open { changed.logOut(open.id, date: clock()) }
             do throws(ChatRoom.Problem) {
-                (session, ended) = try room.logIn(login, from: client.node, now: now(), date: clock())
+                (session, ended) = try changed.logIn(login, from: client.node, now: now(), date: clock())
             } catch {
                 throw RoomProtocol.Result(error)
+            }
+            room = changed
+            if let open {
+                if let poll = takeRoomPoll(open.id) { abandon(poll.question) }
+                ended.append(open.id)
             }
             var visit = desk.visits[client]
                 ?? RoomDesk.Visit(person: desk.newPerson(), session: session.id, lastUsed: now())
@@ -195,24 +210,38 @@ extension ChatServer {
     }
 
     private func post(
-        _ text: String, _ styles: ChatStyles, to: UInt32, isAction: Bool, number: UInt32, client: RoomDesk.Client, session: UInt32,
-        _ question: Question
+        _ text: String, _ styles: ChatStyles, to: UInt32, about: UInt32, kind: RoomRequest.PostKind, number: UInt32,
+        client: RoomDesk.Client, session: UInt32, _ question: Question
     ) async throws(RoomProtocol.Result) {
         guard var visit = desk.visits[client] else { throw .session }
         if number > visit.lastNumber {
             do throws(ChatRoom.Problem) {
-                if to == 0 {
-                    try room.post(text, styles: styles, isAction: isAction, in: session, now: now(), date: clock())
+                if to == 0, kind == .reaction {
+                    try room.react(text, to: about, in: session, now: now(), date: clock())
+                } else if to == 0 {
+                    try room.post(
+                        text, styles: styles, isAction: kind == .action, about: about, in: session, now: now(), date: clock()
+                    )
                 } else {
                     guard let me = room.session(session, from: client.node).flatMap({ room.user($0.user) }),
                           let addressee = addressee(to), addressee != client else {
                         return await reply(Data(), userBytes: RoomProtocol.Result.person.userBytes, to: question)
                     }
+                    let all = desk.letters(between: client, addressee)
+                    let quote = all.first { $0.number == about && ($0.kind == .message || $0.kind == .action) }
+                        .map { ChatQuote(line: about, nickname: $0.nickname, text: $0.text) }
+                    var text = text, eventKind: RoomEvent.Kind = kind == .action ? .action : .message
+                    if kind == .reaction {
+                        guard let emoji = ChatReaction.emoji(text) else { throw ChatRoom.Problem.text(.notAnEmoji) }
+                        guard quote != nil else { throw ChatRoom.Problem.line }
+                        let last = all.last { $0.about?.line == about && $0.from == visit.person && $0.text == emoji && $0.kind != .message }
+                        (text, eventKind) = (emoji, last?.kind == .reaction ? .reactionBack : .reaction)
+                    }
                     let message = try room.whisper(text, styles: styles, in: session, now: now(), date: clock())
                     desk.add(RoomDesk.Letter(event: RoomEvent(
-                        number: message.number, time: macTime(clock()), kind: isAction ? .action : .message,
+                        number: message.number, time: macTime(clock()), kind: eventKind,
                         isMine: false, from: visit.person, to: to, nickname: me.nickname, text: message.text,
-                        styles: message.styles
+                        styles: message.styles, about: quote
                     ), from: client, to: addressee))
                 }
             } catch {
@@ -283,12 +312,15 @@ extension ChatServer {
             case .presence(.online): .came
             case .presence(.offline): .left
             case .presence(.timedOut): .lost
+            case .reaction(true): .reaction
+            case .reaction(false): .reactionBack
             }
             let isMine = line.user == user
             return RoomEvent(
                 number: line.id, time: macTime(line.date), kind: kind, isMine: isMine,
                 mentionsMe: !isMine && isMentioned(nickname, in: line.text), from: line.user,
-                nickname: line.nickname, text: line.text, styles: line.styles
+                nickname: room.isShared ? LobbyRoom.shortName(line.nickname, here: computerNickname) : line.nickname,
+                text: line.text, styles: line.styles, about: line.about
             )
         }
         if let client {
@@ -339,9 +371,18 @@ extension ChatServer {
         }
     }
 
-    /// The list of people as `session` gets it: each computer, and after it the people who are there.
+    /// The list of people as `session` gets it: each computer, and after it the people who are there. Who uses
+    /// AfterTalk at a computer has its name and no entry beside it.
     private func people(for session: UInt32?) -> [RoomPerson] {
-        computers(for: session).flatMap { computer in [RoomPerson(id: 0, name: computer.name)] + computer.people }
+        computers(for: session).flatMap { computer in
+            var heading = RoomPerson(id: 0, name: computer.name), people = computer.people
+            if let user = people.firstIndex(where: { LobbyPerson(name: $0.name, computer: $0.machine.isEmpty ? nil : $0.machine).isUser(of: computer.name) }) {
+                heading = people.remove(at: user)
+                // It keeps the nickname, which mentions need. That is the computer's name, cut to fit.
+                heading.level = 0
+            }
+            return [heading] + people
+        }
     }
 
     /// The computers that share the room, this one first, and the people at each, by nickname. Every Mac with

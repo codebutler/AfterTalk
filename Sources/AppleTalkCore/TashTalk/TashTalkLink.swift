@@ -27,8 +27,12 @@ public actor TashTalkLink {
     private var adapter: SharedTashTalkAdapter?
     private var member: Int?
     private var isOpening = false
+    /// Calls of ``open(device:onFrame:)`` that wait for an earlier one.
+    private var openers: [CheckedContinuation<Void, Never>] = []
     /// Changes on every open and close, so that an open that took long notices.
     private var generation: UInt64 = 0
+    /// Ends the calls of ``open(device:onFrame:)`` that came before a close.
+    private var closes: UInt64 = 0
 
     /// - Parameters:
     ///   - name: Names the link in log messages.
@@ -67,13 +71,23 @@ public actor TashTalkLink {
     /// Connects to the adapter, and opens it if this is its first link. The link has no node ID until
     /// ``setNodeIDs(_:)``, so that a node can be probed for first.
     ///
+    /// Does nothing if the link is open. While another call opens it, this one waits for the result.
+    ///
     /// - Parameters:
     ///   - device: Path of the serial device, or `nil` for the only USB serial port.
     ///   - onFrame: Called for each frame with a valid FCS, one at a time and in order.
     public func open(device: String?, onFrame: @escaping @Sendable (LLAPFrame) async -> Void) async throws {
-        guard member == nil, !isOpening else { return }
+        let closedBefore = closes
+        while isOpening { await withCheckedContinuation { openers.append($0) } }
+        // The other call may have opened it, or a close came after this call.
+        guard member == nil else { return }
+        guard closes == closedBefore else { throw CancellationError() }
         isOpening = true
-        defer { isOpening = false }
+        defer {
+            isOpening = false
+            for opener in openers { opener.resume() }
+            openers = []
+        }
         generation &+= 1
         let mine = generation
         let adapter = adapter(for: device)
@@ -103,6 +117,7 @@ public actor TashTalkLink {
     /// Gives up the node IDs. The last link closes the adapter.
     public func close() async {
         generation &+= 1
+        closes &+= 1
         guard let member else { return }
         self.member = nil
         await adapter?.leave(member)

@@ -56,7 +56,7 @@ extension SettingsScreen {
 
     @UIBuilder func renderChatBody(width: Float) -> Void {
         let innerWidth: Float = width - 20
-        let fieldX = PlatinumForm.labelColumnX(labels: ["Room Name:", "Nickname:"], startX: 0, gap: 10)
+        let fieldX = PlatinumForm.labelColumnX(labels: ["Room Name:"], startX: 0, gap: 10)
         let fieldWidth = max(140, innerWidth - fieldX)
 
         PlatinumGroupBox("Chat Room", width: width) { [self] in
@@ -70,40 +70,23 @@ extension SettingsScreen {
                 ))
             }
             if let problem = chat.problem { ErrorText(problem) }
+            Caption("In every room, people see your Computer Name, \"\(chat.nickname)\". You can change it in Network.", wrapped: true)
         }
 
         Spacing()
-
-        PlatinumGroupBox("You", width: width) { [self] in
-            Text("Nickname:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: fieldX)
-            SetNextItemWidth(fieldWidth)
-            InputText("##chat_nickname", text: Binding(
-                get: { chat.nickname },
-                set: { chat.nickname = $0; chat.persistConfig() }
-            ))
-            Caption(
-                "Your name in every room, also in the rooms of others. Rooms that you enter later use it.", wrapped: true
-            )
-            if !chat.nickname.isEmpty, !ChatRoomService.isUsable(nickname: chat.nickname) {
-                ErrorText("Use at most \(GlobalTalkChat.maxNicknameLength) characters that a classic Mac can show.")
-            }
-        }
 
         #if !os(WASI)
-        Spacing()
-
         PlatinumGroupBox("Lobby", width: width) { [self] in
             Checkbox("Show the Lobby", value: Binding(
                 get: { appState.p2pService.lobbyEnabled },
                 set: { appState.p2pService.lobbyEnabled = $0; appState.p2pService.applySettingsChanges() }
             ))
             Caption(
-                "A room shared with your peers, and with their peers. Others see you only while its window is open. "
-                    + "Macs on your network find it too.",
+                "A room shared with your peers, and with their peers. While its window is open, everyone in it sees the "
+                    + "name \"\(chat.nickname)\", also people you don't know. Macs on your network find the room too.",
                 wrapped: true
             )
-            Checkbox("Accept messages from people who are not my peers", value: Binding(
+            Checkbox("Accept messages from people who are not my trusted peers", value: Binding(
                 get: { appState.p2pService.lobbyMessagesFromAnyone },
                 set: { appState.p2pService.lobbyMessagesFromAnyone = $0; appState.p2pService.applySettingsChanges() }
             ))
@@ -116,7 +99,7 @@ extension SettingsScreen {
         renderPaneError(chat.errorMessage.isEmpty ? chat.networkWarning : chat.errorMessage)
 
         renderBottomSoftwareLinks(
-            prefix: "Classic Mac software:",
+            prefix: "Vintage Mac software:",
             links: [
                 ExternalLinkItem(label: "GlobalTalk Chat (System 7+)", url: "https://github.com/kalleboo/GlobalTalk-Chat/releases"),
             ]

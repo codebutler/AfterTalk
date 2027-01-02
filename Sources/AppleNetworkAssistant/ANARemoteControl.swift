@@ -610,7 +610,8 @@ extension ANASession {
     /// Designed as the universal clipboard-push fallback for ANA/ARD sessions (which have no native
     /// clipboard opcode) and System 6 / non-Program-Linking Macs. Normalizes `\r\n`/`\n` to Return,
     /// handles tabs and MacRoman typographic symbols via ``ANAAdbKeyMapper/planClipboardKeystrokes(_:)``,
-    /// and skips unmappable Unicode scalars cleanly instead of aborting mid-paste.
+    /// and skips unmappable Unicode scalars cleanly instead of aborting mid-paste. Cancelling stops it
+    /// after a whole key, so that none stays pressed on the Mac.
     @discardableResult
     public func typeClipboardText(
         _ text: String,
@@ -620,27 +621,23 @@ extension ANASession {
         let plan = ANAAdbKeyMapper.planClipboardKeystrokes(text)
         var sent = 0
         for resolved in plan.keystrokes {
-            try await sendKeyEvent(
-                ANAKeyEvent(
-                    virtualKeyCode: resolved.virtualKeyCode,
-                    macRomanChar: resolved.macRomanChar,
-                    action: .keyDown,
-                    modifiers: resolved.impliedModifiers
-                ),
-                at: location
-            )
-            try await sendKeyEvent(
-                ANAKeyEvent(
-                    virtualKeyCode: resolved.virtualKeyCode,
-                    macRomanChar: resolved.macRomanChar,
-                    action: .keyUp,
-                    modifiers: resolved.impliedModifiers
-                ),
-                at: location
-            )
+            try Task.checkCancellation()
+            try await Task {
+                for action in [ANAKeyEvent.Action.keyDown, .keyUp] {
+                    try await sendKeyEvent(
+                        ANAKeyEvent(
+                            virtualKeyCode: resolved.virtualKeyCode,
+                            macRomanChar: resolved.macRomanChar,
+                            action: action,
+                            modifiers: resolved.impliedModifiers
+                        ),
+                        at: location
+                    )
+                }
+            }.value
             sent += 1
             if interKeyDelay > .zero {
-                try? await Task.sleep(for: interKeyDelay)
+                try await Task.sleep(for: interKeyDelay)
             }
         }
         return ANAClipboardTypeResult(keystrokesSent: sent, skippedCount: plan.skippedCount)

@@ -528,7 +528,11 @@ var packageTargets: [Target] = [
     // Tests - organized by library
     .testTarget(
         name: "AppleTalkCoreTests",
-        dependencies: ["TestSupport", "AppleTalkCore", "AFPProtocol"]
+        dependencies: [
+            "TestSupport", "AppleTalkCore", "AFPProtocol",
+            .product(name: "NIOCore", package: "swift-nio"),
+            .product(name: "NIOPosix", package: "swift-nio"),
+        ]
     ),
     .testTarget(
         name: "UtilitiesTests",

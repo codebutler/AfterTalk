@@ -55,7 +55,7 @@ struct MacIPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Dynamic IPv4 lease pool end address (must be paired with --pool-start)")
         var poolEnd: String?
 
-        @Option(name: .long, help: "Primary DNS server IPv4 address (default: system DNS or 1.1.1.1)")
+        @Option(name: .long, help: "Primary DNS server IPv4 address (default: the one this computer uses, also after it changes)")
         var dns: String?
 
         @Option(name: .long, help: "Optional secondary DNS server IPv4 address")
@@ -162,7 +162,7 @@ struct MacIPCommand: AsyncParsableCommand {
                 print("  NBP Entity:   \(config.gatewayIP):\(MacIPConstants.nbpGatewayType)@\(config.zone) (\(config.gatewayName))")
                 print("  Subnet:       \(config.subnet) (gateway \(config.gatewayIP), mask \(config.subnet.mask))")
                 print("  Dynamic Pool: \(config.poolRange.lowerBound)–\(config.poolRange.upperBound)")
-                print("  DNS Server:   \(config.dnsServer)")
+                print("  DNS Server:   \(config.dnsServer)\(config.usesSystemDNS ? ", follows this computer's settings" : "")")
                 }
                 print("  MTU / MSS:    \(config.mtu) bytes (TCP MSS clamped <= \(MacIPMTU.clampedTCPMSS))")
                 if config.direct == nil { try await gateway.start() }
@@ -171,7 +171,7 @@ struct MacIPCommand: AsyncParsableCommand {
                 fflush(nil)
 
                 await CLIServerTelemetry.withHeartbeat {
-                    await waitForShutdownSignal()
+                    await ShutdownSignal(endsOnSecondSignal: false).wait()
                 }
                 print("\nShutting down MacIP Gateway...")
                 fflush(nil)
@@ -181,45 +181,5 @@ struct MacIPCommand: AsyncParsableCommand {
                 throw error
             }
         }
-
-        private func waitForShutdownSignal() async {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                let sigIntSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-                let sigTermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-                signal(SIGINT, SIG_IGN)
-                signal(SIGTERM, SIG_IGN)
-
-                let state = ShutdownResumeOnce(continuation: continuation, sources: [sigIntSource, sigTermSource])
-                sigIntSource.setEventHandler { state.resume() }
-                sigTermSource.setEventHandler { state.resume() }
-                sigIntSource.resume()
-                sigTermSource.resume()
-            }
-        }
-    }
-}
-
-private final class ShutdownResumeOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Void, Never>?
-    private var sources: [any DispatchSourceSignal]
-
-    init(continuation: CheckedContinuation<Void, Never>, sources: [any DispatchSourceSignal]) {
-        self.continuation = continuation
-        self.sources = sources
-    }
-
-    func resume() {
-        let cont: CheckedContinuation<Void, Never>?
-        let srcs: [any DispatchSourceSignal]
-        lock.lock()
-        cont = continuation
-        continuation = nil
-        srcs = sources
-        sources = []
-        lock.unlock()
-
-        for src in srcs { src.cancel() }
-        cont?.resume()
     }
 }

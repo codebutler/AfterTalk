@@ -167,7 +167,7 @@ final class MCPBridgeService {
 extension MCPBridgeService {
     var activityPresentation: MCPActivityPresentation {
         let subtitle: String
-        let readOnlyPrefix = readOnly ? "Read-Only, " : ""
+        let readOnlyPrefix = readOnly ? "Read-only, " : ""
         if !webMCPBrowserSupported {
             subtitle = "This browser does not support WebMCP."
         } else if !isListening {
@@ -242,7 +242,7 @@ extension SettingsScreen {
                         mcp.updateStatusLine()
                     }
                 )
-                Checkbox("Read-Only Mode (disable AFP writes, deletes, and remote input)", value: readOnlyBinding)
+                Checkbox("Read-only mode (disable AFP writes, deletes, and remote input)", value: readOnlyBinding)
             }
         }
 

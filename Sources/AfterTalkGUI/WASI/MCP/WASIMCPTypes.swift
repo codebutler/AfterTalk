@@ -125,10 +125,15 @@ struct WASIMCPToolAnnotations: Codable, Sendable {
     let destructiveHint: Bool
     let idempotentHint: Bool
     let openWorldHint: Bool
+    /// The browser should ask the user first (Chrome 154 and later). Chrome doesn't know `destructiveHint`.
+    let consequentialHint: Bool
+    /// Results hold file names, text and pictures from other computers, so an agent must not follow
+    /// instructions in them (Chrome 149 and later).
+    var untrustedContentHint = true
 }
 
 /// Wire-serializable tool descriptor returned by `aftertalk_mcp_tools_json` and
-/// registered directly with `navigator.modelContext.registerTool(...)`.
+/// registered directly with `document.modelContext.registerTool(...)`.
 struct WASIMCPToolDescriptor: Codable, Sendable {
     let name: String
     let description: String
@@ -195,7 +200,7 @@ enum WASIMCPError: Error, LocalizedError {
         switch self {
         case .unknownTool(let name): return "Unknown MCP tool '\(name)'."
         case .disabled: return "AfterTalk WebMCP is currently turned off. Enable it in MCP Activity or Settings -> MCP."
-        case .readOnlyMode(let tool): return "Tool '\(tool)' is blocked because AfterTalk WebMCP is in Read-Only Mode."
+        case .readOnlyMode(let tool): return "Tool '\(tool)' is blocked because AfterTalk WebMCP is in Read-only mode."
         case .invalidArgument(let msg): return msg
         case .notFound(let msg): return msg
         case .sessionNotFound(let id): return "No active session with id '\(id)'."

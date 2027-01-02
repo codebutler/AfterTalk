@@ -34,6 +34,30 @@ extension ScreenshotCapture {
         // to exercise dual-protocol deduplication (Lab PowerMac G3, iMac DV 400) plus a
         // standalone Program Linking-only Classic Mac (Quadra 800).
         let ppc = appState.ppcService
+        seedProgramLinkingBesideANA(ppc)
+
+        await captureRemoteControlChooser(appState: appState, outputDir: outputDir)
+
+        await captureANADialogs(ana: ana, appState: appState, outputDir: outputDir)
+        await captureANASessionWindows(ana: ana, appState: appState, outputDir: outputDir)
+
+        ana.chatWindows.removeAll()
+        ana.remoteWindows.removeAll()
+        ana.stopAll()
+
+        await captureTimbuktuScreen(tb: tb, appState: appState, outputDir: outputDir)
+        tb.remoteWindows.removeAll()
+        tb.stopAll()
+        tb.isDemoMode = false
+        tb.hosts = []
+        ppc.isDemoMode = false
+        ppc.hosts = []
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    /// Macs with Program Linking, three of which Remote Control also finds another way.
+    private static func seedProgramLinkingBesideANA(_ ppc: PPCService) {
         ppc.isDemoMode = true
         ppc.hosts = [
             PPCHostEntry(
@@ -70,7 +94,10 @@ extension ScreenshotCapture {
             ),
         ]
         ppc.manualEPPCHosts = []
+    }
 
+    /// The Chooser with Remote Control beside AppleShare, printers and zones.
+    private static func captureRemoteControlChooser(appState: AppState, outputDir: URL) async {
         // 1. Chooser with AppleShare selected + single zone (shows AppleShare, Printers, Remote Control TV icon)
         appState.links.offInterfaces = []
         appState.selectedChooserService = .appleShare
@@ -140,7 +167,10 @@ extension ScreenshotCapture {
         }
         await waitFrames(350)
         await snap("chooser-zones.png", in: outputDir, focusedOnly: true)
+    }
 
+    /// Inventory, Send Message, Share Screen, Copy Items and Quit Applications.
+    private static func captureANADialogs(ana: ANAService, appState: AppState, outputDir: URL) async {
         // 5. Hardware & Software Inventory sheet over Chooser (Remote Control selected)
         appState.selectChooserService(.remoteControl)
         if let firstHost = appState.remoteControlHosts.first(where: \.supportsANA) {
@@ -234,6 +264,10 @@ extension ScreenshotCapture {
             appState.appearance.selectMode(prevAppearance, persist: false)
             await waitFrames(200)
         }
+    }
+
+    /// Remote Control, audio and chat windows.
+    private static func captureANASessionWindows(ana: ANAService, appState: AppState, outputDir: URL) async {
         // 6. Dedicated Remote Screen Control window displaying genuine Mac OS 9.2.2 capture
         appState.showMainWindow = false
         if let first = ana.machines.first {
@@ -289,11 +323,10 @@ extension ScreenshotCapture {
             await snap("ana-text-chat-dark.png", in: outputDir, focusedOnly: true)
             appState.appearance.selectMode(prevAppearance, persist: false)
         }
+    }
 
-        ana.chatWindows.removeAll()
-        ana.remoteWindows.removeAll()
-        ana.stopAll()
-
+    /// A Timbuktu window that shows a real System 7.5.5 screen.
+    private static func captureTimbuktuScreen(tb: TimbuktuService, appState: AppState, outputDir: URL) async {
         // 7. Dedicated Platinum Timbuktu Remote Screen Control window displaying genuine System 7.5.5 pixels
         //    (captured in both Light and Dark Platinum modes)
         if let q700 = tb.hosts.first(where: { $0.endpoint.name == "Quadra 700" }) {
@@ -309,14 +342,6 @@ extension ScreenshotCapture {
             await snap("timbuktu-remote-control.png", in: outputDir, focusedOnly: true)
             appState.appearance.selectMode(prevAppearance, persist: false)
         }
-        tb.remoteWindows.removeAll()
-        tb.stopAll()
-        tb.isDemoMode = false
-        tb.hosts = []
-        ppc.isDemoMode = false
-        ppc.hosts = []
-        await waitFrames(150)
-        Application.quit()
     }
 
     /// Focused Retina QA capture for Remote Control 1× Screenshot, Live Animated GIF

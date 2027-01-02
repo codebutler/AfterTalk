@@ -258,18 +258,20 @@ extension SettingsScreen {
                     SetNextItemWidth(pathW)
                     InputText("##pap_out_dir", text: dirBinding)
                     SameLine(spacing: 8)
-                    Button("Choose...", size: ImVec2(chooseW, 0)) { [self] in
-                        let printing = self.printing
-                        PlatformBridge.chooseOpenURLsAsync(
-                            title: "Choose Print Output Folder",
-                            prompt: "Select Folder",
-                            canChooseFiles: false,
-                            canChooseDirectories: true,
-                            allowsMultipleSelection: false
-                        ) { urls in
-                            if let url = urls.first {
-                                printing.outputDirectory = url.path
-                                printing.persistConfig()
+                    BeginDisabled(!PlatformBridge.supportsFolderPaths) { [self] in
+                        Button("Choose...", size: ImVec2(chooseW, 0)) { [self] in
+                            let printing = self.printing
+                            PlatformBridge.chooseOpenURLsAsync(
+                                title: "Choose Print Output Folder",
+                                prompt: "Select Folder",
+                                canChooseFiles: false,
+                                canChooseDirectories: true,
+                                allowsMultipleSelection: false
+                            ) { urls in
+                                if let url = urls.first {
+                                    printing.outputDirectory = url.path
+                                    printing.persistConfig()
+                                }
                             }
                         }
                     }

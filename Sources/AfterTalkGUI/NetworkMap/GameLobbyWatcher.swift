@@ -34,12 +34,10 @@ final class GameLobbyWatcher {
         }
         guard !app.isInteractiveMockMode, !isDemo else { return }
 
-        let hosts = Dictionary(lobbies.map { lobby in
-            (lobby.nodeAddressKey, NetworkMapGameLatencyMonitor.Target(
-                network: lobby.network, node: lobby.node, interfaceName: lobby.interfaceName
-            ))
-        }, uniquingKeysWith: { first, _ in first })
-        let targets = hosts.values.sorted { $0.nodeKey < $1.nodeKey }
+        let hosts = Set(lobbies.map {
+            NetworkMapGameLatencyMonitor.Target(network: $0.network, node: $0.node, interfaceName: $0.interfaceName)
+        })
+        let targets = hosts.sorted { $0.nodeKey < $1.nodeKey }
         guard targets != self.targets else { return }
         self.targets = targets
         if targets.isEmpty { latencyByNodeKey = [:] }

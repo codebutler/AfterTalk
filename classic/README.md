@@ -31,6 +31,7 @@ One program for every system. It looks at the start what the Mac has, and leaves
 | --- | --- |
 | Rooms, a list of the people under their computers with an icon of each Mac, messages to one person, a blinking icon in the menu bar for new messages | System 6 |
 | Emoji and the letters of most European languages, in fonts inside the program | System 6. Emoji in color need a color screen |
+| Replies with a quote, and reactions with an emoji | System 6 |
 | AppleScript commands | AppleScript, from System 7 on |
 | Messages read aloud, with a voice for each person | Speech Manager |
 | Text dragged in and out | Drag Manager |

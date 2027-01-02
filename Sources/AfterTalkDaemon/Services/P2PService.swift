@@ -283,7 +283,7 @@ final class P2PService: ManagedService {
         await manager.updateConfig(announce: visibility != nil) { settings in
             settings = defaults
             if let visibility { settings.visibility = visibility }
-            if let name = config["display_name"]?.stringValue { settings.displayName = name }
+            settings.displayName = start.computerName
             if let zone = config["zone"]?.stringValue { settings.zoneName = zone }
             if let note = config["note"]?.stringValue { settings.note = note }
             if let relays = config["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty {

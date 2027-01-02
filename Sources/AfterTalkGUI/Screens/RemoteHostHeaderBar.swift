@@ -85,7 +85,7 @@ struct RemoteHostHeaderBar: Screen {
                 list.append(PlatinumBannerAction(
                     "Switch Host...",
                     idSuffix: "switch_host",
-                    tooltip: "Switch to another saved host or local machine",
+                    tooltip: "Switch to another saved host or this computer",
                     action: onSwitchHost
                 ))
             }

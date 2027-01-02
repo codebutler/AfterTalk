@@ -27,6 +27,9 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
     case notRunning
     case emptyMessage
     case messageTooLong
+    case notAnEmoji
+    /// The line that a reply or a reaction is about is gone, or can't have one.
+    case noLine
 
     public var errorDescription: String? {
         switch self {
@@ -34,11 +37,13 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
             "A room name has 1 to \(GlobalTalkChat.maxRoomNameLength) characters of the Mac's character set, and none of = : @ * ≈."
         case .invalidNickname:
             "A nickname has 1 to \(GlobalTalkChat.maxNicknameLength) characters of the Mac's character set."
-        case .noNickname: "Set a nickname to write in the room from this computer."
+        case .noNickname: "Nobody at this computer is in the room."
         case .notRunning: "The chat room is not open."
         case .emptyMessage: "The message is empty."
         case .messageTooLong:
             "The message is too long. A message has up to \(GlobalTalkChat.maxTextLength) characters."
+        case .notAnEmoji: "A reaction is one emoji."
+        case .noLine: "You can't react to this line. It may be gone from the room."
         }
     }
 }
@@ -47,7 +52,8 @@ public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {
 public struct ChatServerConfiguration: Sendable, Equatable {
     public let roomName: String
     public let zone: String
-    /// The name of the person at this computer. Without one, this computer only hosts the room.
+    /// The name of the person at this computer, if they are in the room from the start. Without one, this
+    /// computer only hosts the room.
     public let nickname: String?
     /// The DDP socket. `nil` for a free one: Macs find the room by its name.
     public let socket: UInt8?
@@ -86,6 +92,15 @@ public struct ChatServerConfiguration: Sendable, Equatable {
             throw ChatServerError.invalidNickname
         }
         return nickname
+    }
+
+    /// The name in chat rooms of the person who uses the computer `name`: the same, as far as classic Macs can
+    /// show it. A slash stands between the two names of a guest in the Lobby, and the Lobby signs its own note.
+    public static func nickname(forComputer name: String) -> String {
+        let known = (LobbyText.clean(name) ?? "").precomposedStringWithCanonicalMapping.filter { MacRomanCodec.encode(String($0)) != nil }
+        let nickname = ChatRoom.clean(known.replacingOccurrences(of: "/", with: "-"), limit: GlobalTalkChat.maxNicknameLength)
+        return nickname.isEmpty || AppleTalkNameCodec.equalsCaseInsensitive(nickname, LobbyRoom.name)
+            ? ComputerName.fallback : nickname
     }
 
     /// The name for a room when none is given: that of this computer.
@@ -512,37 +527,80 @@ public actor ChatServer {
     }
 
     /// Writes something as the person at this computer. A text that starts with `/me ` tells what they do.
-    public func post(_ text: String, styles: ChatStyles = .plain) async throws {
+    ///
+    /// - Parameter about: The number of the line that it answers, or 0.
+    public func post(_ text: String, styles: ChatStyles = .plain, about: UInt32 = 0) async throws {
         guard startedAt != nil else { throw ChatServerError.notRunning }
         guard let ownSession else { throw ChatServerError.noNickname }
-        try write(text, styles, in: ownSession)
+        try write(text, styles, about: about, in: ownSession)
         await publish()
+    }
+
+    /// Chooses an emoji for a line as the person at this computer, or takes it back.
+    public func react(_ emoji: String, to line: UInt32) async throws {
+        guard startedAt != nil else { throw ChatServerError.notRunning }
+        guard let ownSession else { throw ChatServerError.noNickname }
+        do {
+            try room.react(emoji, to: line, in: ownSession, now: now(), date: clock())
+        } catch {
+            throw Self.error(error)
+        }
+        await publish()
+    }
+
+    /// The name of the person at this computer, in the room or not.
+    public var computerNickname: String { ChatServerConfiguration.nickname(forComputer: computerName) }
+
+    /// Like ``react(_:to:)``, as someone who comes in only for this if nobody at this computer is in the room.
+    public func visit(reacting emoji: String, to line: UInt32) async throws {
+        guard ownSession == nil else { return try await react(emoji, to: line) }
+        guard startedAt != nil else { throw ChatServerError.notRunning }
+        guard room.quote(line) != nil else { throw ChatServerError.noLine }
+        guard ChatReaction.emoji(emoji) != nil else { throw ChatServerError.notAnEmoji }
+        try await visit(as: computerNickname) { session in
+            do throws(ChatRoom.Problem) {
+                try room.react(emoji, to: line, in: session, now: now(), date: clock())
+            } catch {
+                throw Self.error(error)
+            }
+        }
+    }
+
+    private static func error(_ problem: ChatRoom.Problem) -> ChatServerError {
+        switch problem {
+        case .text(let error): error
+        case .line: .noLine
+        case .nickname, .session, .tooFast, .full: .notRunning
+        }
     }
 
     /// Writes something as the person at this computer, who comes in only for this message if they are not
     /// in the room.
-    public func post(_ text: String, styles: ChatStyles = .plain, visitingAs nickname: String) async throws {
-        guard ownSession == nil else { return try await post(text, styles: styles) }
-        let nickname = try ChatServerConfiguration.checked(nickname: nickname)
+    public func visit(saying text: String, styles: ChatStyles = .plain, about: UInt32 = 0) async throws {
+        guard ownSession == nil else { return try await post(text, styles: styles, about: about) }
+        let nickname = computerNickname
         guard startedAt != nil else { throw ChatServerError.notRunning }
         _ = try ChatRoom.message(ChatText.parse(text).text)
-        // In one step, so that a window that enters the room meanwhile can't get in between.
+        try await visit(as: nickname) { try write(text, styles, about: about, in: $0) }
+    }
+
+    /// Comes in, does one thing and leaves, in one step, so that a window that enters the room meanwhile can't get in
+    /// between.
+    private func visit(as nickname: String, _ body: (_ session: UInt32) throws -> Void) async throws {
         let (session, ended) = try logInHost(as: nickname)
-        let result = Result { try write(text, styles, in: session) }
+        let result = Result { try body(session) }
         room.logOut(session, date: clock())
         await dismiss(ended)
         await publish()
         try result.get()
     }
 
-    private func write(_ text: String, _ styles: ChatStyles, in session: UInt32) throws {
+    private func write(_ text: String, _ styles: ChatStyles, about: UInt32, in session: UInt32) throws {
         let (text, styles, isAction) = ChatText.parse(text, styles)
         do {
-            try room.post(text, styles: styles, isAction: isAction, in: session, now: now(), date: clock())
-        } catch .text(let error) {
-            throw error
+            try room.post(text, styles: styles, isAction: isAction, about: about, in: session, now: now(), date: clock())
         } catch {
-            throw ChatServerError.notRunning
+            throw Self.error(error)
         }
         endTyping(session)
     }
@@ -565,6 +623,10 @@ public actor ChatServer {
         for line in lines { room.relay(line) }
         await publish()
     }
+
+    /// Notes where a line of this room is in the Lobby.
+    func setStamp(_ stamp: LobbyStamp, of line: UInt32) { room.setStamp(stamp, of: line) }
+    func stamp(of line: UInt32) -> LobbyStamp? { room.stamp(of: line) }
 
     // MARK: - Requests
 
@@ -656,7 +718,7 @@ public actor ChatServer {
             case .nickname: await reply(ChatReply.error(.nickname), to: request)
             // No answer: the client asks again after a few seconds, and by then it may.
             case .tooFast: abandon(request)
-            case .full, .session, .text: await reply(ChatReply.error(.parameters), to: request)
+            case .full, .session, .text, .line: await reply(ChatReply.error(.parameters), to: request)
             }
         }
     }
@@ -683,9 +745,13 @@ public actor ChatServer {
             case .message: .message
             case .action: .action
             case .presence(let presence): .presence(presence)
+            case .reaction: .action
             }
-            var text = line.text
-            if case .presence = line.event { text = line.nickname }
+            let text = switch line.event {
+            case .message, .action: line.fullText
+            case .presence: line.nickname
+            case .reaction(let isOn): "\(isOn ? "reacts \(line.text) to" : "takes back \(line.text) from") \(line.about?.summary ?? "")"
+            }
             return ChatWireLine(id: line.id, time: macTime(line.date), event: event, user: line.user, text: text)
         }
         let lines = room.lines(after: after)
@@ -737,6 +803,7 @@ public actor ChatServer {
             reportedLine = line.id
             switch line.event {
             case .message, .action: messageCount += 1
+            case .reaction: break
             case .presence: break
             }
             await onEvent?(.line(line))

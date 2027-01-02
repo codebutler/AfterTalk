@@ -13,6 +13,7 @@ public import Foundation
 import Dispatch
 #endif
 import Logging
+import Utilities
 
 #if canImport(Darwin)
 import Darwin
@@ -215,8 +216,8 @@ public struct SLPIPv4Subnet: Sendable, Equatable, Hashable {
     public let netmask: UInt32
 
     public init?(address: String, netmask: String) {
-        guard let addrVal = SLPNetworkInterfaceHelper.parseIPv4HostOrder(address),
-              let maskVal = SLPNetworkInterfaceHelper.parseIPv4HostOrder(netmask) else {
+        guard let addrVal = IPv4Text.parse(address),
+              let maskVal = IPv4Text.parse(netmask) else {
             return nil
         }
         self.address = address
@@ -240,19 +241,6 @@ public struct SLPIPv4Subnet: Sendable, Equatable, Hashable {
 /// Active non-loopback IPv4 interface enumeration and address formatting helpers for
 /// SLP multicast group membership (RFC 2165 §3.6.2, RFC 2608 §6.1) and PRList matching (RFC 2608 §6.3).
 public enum SLPNetworkInterfaceHelper {
-    /// Parse a dotted-quad IPv4 address into host byte order without relying on POSIX `inet_pton`
-    /// so subnet filtering can be tested identically on all platforms.
-    public static func parseIPv4HostOrder(_ ip: String) -> UInt32? {
-        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return nil }
-        var result: UInt32 = 0
-        for part in parts {
-            guard !part.isEmpty, part.count <= 3, let octet = UInt8(part) else { return nil }
-            result = (result << 8) | UInt32(octet)
-        }
-        return result
-    }
-
     /// Whether `address` is self-assigned (`169.254.x.x`, RFC 3927 §2.1). Only computers on the same cable
     /// can reach it, but without a DHCP server it is the only address there is.
     static func isLinkLocal(_ address: String) -> Bool { address.hasPrefix("169.254.") }
@@ -901,7 +889,7 @@ public actor SLPServiceAgent {
             SLPServiceURL.parse(registration.url)?.host.map { canReach($0.lowercased()) } ?? true
         }
         let fallbackLocalAddresses = fallbackLocalAddresses.filter(canReach)
-        guard let peerVal = SLPNetworkInterfaceHelper.parseIPv4HostOrder(peerHost) else {
+        guard let peerVal = IPv4Text.parse(peerHost) else {
             return (sorted, fallbackLocalAddresses)
         }
         let matchingSubnets = localSubnets.filter { $0.contains(peerAddress: peerVal) }

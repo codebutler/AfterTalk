@@ -140,9 +140,7 @@ function spawnNativePeer({ relayUrl, visibility, name, zone, shareSpec, seedHex,
 
 async function callDemoMCPTool(cdp, toolName, args) {
   return cdp.eval(`(async () => {
-    const mcp = window.afterTalkDemo.getWebMCP();
-    if (!mcp) throw new Error('WebMCP not available on window.afterTalkDemo');
-    const res = await mcp.callTool(${JSON.stringify(toolName)}, ${JSON.stringify(args)});
+    const res = await window.afterTalkDemo.callTool(${JSON.stringify(toolName)}, ${JSON.stringify(args)});
     const text = (res?.content || []).map((c) => c.text || '').join('\\n');
     let parsed = null;
     try { parsed = JSON.parse(text); } catch {}
