@@ -650,7 +650,8 @@ public struct PCL3Decoder: Sendable {
             guard data.count >= 8, data[0] == 2, data[1] == 1 || data[1] == 4, data.count >= 2 + 6 * Int(data[1]) else { return }
             func number(at index: Int) -> Int { Int(data[index]) << 8 | Int(data[index + 1]) }
             let across = number(at: 2), down = number(at: 4)
-            setUpRaster(groupChar: 0x74, cmd: 0x52, value: down)
+            // Setting the resolution again would put the cursor back at the top margin.
+            if down != dpi { setUpRaster(groupChar: 0x74, cmd: 0x52, value: down) }
             setUpRaster(groupChar: 0x72, cmd: 0x55, value: data[1] == 4 ? -4 : 1)
             blackIsDoubled = across == 2 * down
         }

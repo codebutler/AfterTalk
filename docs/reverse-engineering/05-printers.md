@@ -394,7 +394,7 @@ Two Mac OS 8.1 guests used Canon 1.00B from the two BJC-4550 floppies. The insta
 - On the host choose **BJC-4550 → Modem Port → Share → Setup**. On the client choose **BJC-4550(Server)**. The host registered `BJC-4550 Server:BJC-4550.Backgrounder@*` and the client found it. The object and type match `STR  -8189` and `STR  -4096` respectively.
 - `PRNT -8173` refers to `.DSP` at `0x3cf`. The 68k control blocks set `csCode` to `0xfb` at `0xa10` (listener init), `0xf9` at `0xde8` (listen), `0xfd` at `0xe64` (open), `0xf6` at `0x1026` (read) and `0xf5` at `0x1112` (write). The live transfer used DDP type 7, ADSP open controls 1/3/2 and EOM-delimited data (*Inside AppleTalk*, 2nd ed., ch. 12, “Connection Opening” and “Data Transfer”). The first data packets carried 302 bytes each after the 13-byte ADSP header. The document text appeared in the stream.
 - The receiving Mac creates `System Folder:Canon Spool Folder:Spool File001`, type/creator `Cf01/Cso1`. Its data fork is the data of the job, unchanged (compared byte by byte, 54,578 bytes). Without `BJ PrintMonitor` in the Extensions folder, it takes jobs and says that it can't print them.
-- The BJC-2100 3.42 archive unpacked to a separate installer with its own `BJC-2100(Server)` and `BJ Backgrounder`. Its network behaviour remains unknown.
+- The BJC-2100 shares in the same way, with another description of the pages. See “BJC-2100” below.
 
 **Messages.** Recorded from `BJC-4550(Server)` on 8.1, and read from `PRNT -8173` (the sender) and `BJ Backgrounder` `CODE 3` and `6` (the receiver). Each ends with ADSP's EOM bit and starts with 302 bytes, big-endian:
 
@@ -438,6 +438,16 @@ Canon's driver adds 25 dots on each side of the ink. For text it used the full w
 **Resources.** First message: `PREC 1` (the print record, `TPrint`), `STR  0` (document), 1 (user), 2 (application), 3 (`BJC-4550`) and 5 (`Canon Back Grounder`). Second message: `Page -8192` (size of the largest picture), `Page -7840` (0), `Page 0` (number of pages), and `Page 1` and up with the start and the end of the picture in the data fork, 4 bytes each. The receiver adds `STR  4` and `Stng` resources about the port.
 
 **Print record** for US Letter: `rPage` (0, 0, 763, 592), `rPaper` (-8, -9, 784, 603), 3,815 by 2,960 dots, `wDev` `0xB302`. The word at offset 94 is the number of pages. For A4, the default of this version, `rPage` is (0, 0, 813, 576) and the page has 4,065 by 2,880 dots.
+
+**BJC-2100.** Driver 3.42, resource forks: `BJC-2100` `29de538c…49d0`, `BJC-2100(Server)` `fa32e3aa…6201`, `BJ Backgrounder` `40060b85…12cc`. Sharing can't be switched on in the emulator, because the driver first looks for a connected printer. So `BJC-2100(Server)` on 8.1 printed to a pretend host that we wrote from the messages above, registered as `BJC-2100 Server:BJC-2100.Backgrounder@*` (`STR  -4096`). It accepted the answers and sent two whole jobs, one page in color and two pages of text, on US Letter. The messages and their order are the same as for the BJC-4550. These parts differ:
+
+- **Data fork:** only the version 2 pictures, one after the other. There are no zeros before them and no description of the page after them. The recorded color picture is a `DirectBitsRect`, and text stays text.
+- **Resources, first message:** the same as above with `STR  3` `BJC-2100`, and also `cPin -8192` (`8801`), `Rdrt -8193` (360, 360: the resolution) and `sTan -8140` (names of the units in the dialog).
+- **Resources, second message:** `Page -8192` (size of the largest picture), `Page -7840` (now 6 bytes, all 0) and `Page 0` (number of pages).
+- **Resources, third message:** `Page 1`, always 12,800 bytes, describes all pages: `8002`, 18 zero bytes, then 24 bytes for each page. Of those, bytes 6 to 7 are 0 for a page of text and -1 for the page in color, 8 to 11 the start of the picture in the data fork, 12 to 15 its end, 16 to 19 the height of the page in dots (3,820), and the rest 0.
+- **Print record** for US Letter: `rPage` (0, 0, 764, 576), `rPaper` (-8, -17, 784, 595), 3,820 by 2,880 dots, `wDev` `0xB402`.
+
+Not known: the page description for more than 532 pages, which is all that fits, and what a real host prints.
 
 **What is not known.** `BJ PrintMonitor` lists the jobs with title, user and pages. But no page was ever printed: the `OutpHSS` component of `BJ Printing Module` drives the serial chip itself, with a protocol like LocalTalk's, and the emulator can't do that. The Mac then hangs, also with a job from Canon's own driver.
 

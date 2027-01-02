@@ -71,6 +71,8 @@ struct ColorStyleWriter4500Tests {
             // Without color, the red half becomes a pattern of black dots.
             #expect(color ? black == 150 * 150 : black > 150 * 150)
             #expect(red == (color ? 150 * 150 : 0))
+            // `ESC * p 0 Y` puts the picture at the top, above the decoder's own margin.
+            #expect((0..<printed.width).contains { printed.pixel(x: $0, y: 0) == .black })
         }
     }
 }
