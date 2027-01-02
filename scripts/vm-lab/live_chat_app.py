@@ -433,9 +433,9 @@ def use_pictures(macs: Dict[str, Mac], room: Server, work: Path) -> bool:
     return ok
 
 
-def send_file(sender: Mac, receiver: Mac, room: Server) -> bool:
+def send_file(sender: Mac, receiver: Mac, room: Server, row: int) -> bool:
     """Grace sends Alan a file in their own window. The receiving program has compared its checksum when it says that all arrived."""
-    sender.click(400, 44 + 17 + 8, 2)  # Alan is the first after the computer
+    sender.click(400, 44 + 17 * (1 + row) + 8, 2)  # The computer comes first
     time.sleep(2)
     ok = True
     try:
@@ -731,7 +731,7 @@ def main() -> int:
                     ok = False
                 if not use_pictures({name: macs[name] for name in joined}, room, work):
                     ok = False
-                if not send_file(macs["Grace"], macs["Alan"], room):
+                if not send_file(macs["Grace"], macs["Alan"], room, sorted(joined).index("Alan")):
                     ok = False
                 # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
                 text = "Look at http://example.com/ (and not at http://)."

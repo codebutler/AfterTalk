@@ -171,12 +171,19 @@ While you write to one of your peers, they can see that you’re typing, as long
 
 #### Send a file
 
-You can send files to your trusted peers. Drop one on the conversation, or click the button with the document next to the text field. The other person sees its name and size and clicks **Save** or **Decline**. Nothing is sent until they click **Save**.
+You can send files to your trusted peers. Drop one on the conversation, or click the button with the document next to the text field. A small window asks the other person whether to **Save** or **Decline** it. Nothing is sent until they click **Save**.
 
-![A conversation in AfterTalk with a file on its way and another one offered](/AfterTalk/gui/light/chat-files.png)
-![A conversation in AfterTalk with a file on its way and another one offered](/AfterTalk/gui/dark/chat-files.png)
+![A window in AfterTalk that asks whether to save a file from a trusted peer](/AfterTalk/gui/light/chat-file-offer.png)
+![A window in AfterTalk that asks whether to save a file from a trusted peer](/AfterTalk/gui/dark/chat-file-offer.png)
 
-*One file on its way, and another one to save or decline*
+*Basement offers a file*
+
+Each file has its own window, which shows you how far it is. If you close it before the file has arrived, AfterTalk asks whether to stop the transfer.
+
+![A window in AfterTalk that shows how much of a file has arrived](/AfterTalk/gui/light/chat-file-progress.png)
+![A window in AfterTalk that shows how much of a file has arrived](/AfterTalk/gui/dark/chat-file-progress.png)
+
+*Another one is on its way*
 
 Files you save go to your Downloads folder. Vintage Mac files arrive complete, with their icon and resource fork. If the connection drops or one of you quits AfterTalk, the transfer picks up where it left off the next time you’re both connected. An offer is good for seven days, and you can stop a transfer at any time.
 

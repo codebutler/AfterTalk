@@ -46,11 +46,13 @@ extension ChatRoomService {
                 let (messages, blocks, progress) = (await mail.messages, await mail.blocks, await mail.progress)
                 guard let self, !Task.isCancelled else { return }
                 (self.messages, self.blocks, fileProgress) = (messages, blocks, progress)
+                updateTransfers()
                 switch update {
                 case .message(let message): show(message)
                 case .file(let id):
-                    guard let message = messages.first(where: { $0.id == id }),
-                          let window = conversation(with: message.correspondent) else { continue }
+                    guard let message = messages.first(where: { $0.id == id }) else { continue }
+                    showTransfers(of: [message])
+                    guard let window = conversation(with: message.correspondent) else { continue }
                     window.files = files(in: window, of: self.messages(with: message.correspondent))
                 case .typing:
                     let typing = await mail.typing
@@ -96,6 +98,7 @@ extension ChatRoomService {
             )
         }
         window.files = files(in: window, of: all)
+        showTransfers(of: all)
         window.show(lines, people: [])
     }
 
@@ -103,7 +106,7 @@ extension ChatRoomService {
         guard message.guest == nil else { return }
         if let window = conversation(with: message.correspondent) {
             showConversation(in: window)
-        } else {
+        } else if !showTransfers(of: [message]) {
             guard !message.isOwn else { return }
             let person = ChatCorrespondent(message)
             guard mayOpenWindow(for: message.correspondent) else {

@@ -27,6 +27,10 @@ struct ChatFile: Equatable {
     /// The recipient can take it, also after it went wrong.
     var canSave: Bool { !isOwn && (transfer.step == .offered || transfer.step == .ended && transfer.reason != .gone && transfer.reason != .withdrawn) }
     var canStop: Bool { transfer.step == .offered || transfer.step == .accepted }
+    /// The user of this computer ended it.
+    var wasEndedHere: Bool {
+        transfer.step == .ended && (isOwn ? transfer.reason == .withdrawn : transfer.reason == .declined || transfer.reason == .stopped)
+    }
     /// Where it is on this computer.
     var savedFile: URL? { !isOwn && transfer.step == .arrived ? transfer.path.map { URL(fileURLWithPath: $0) } : nil }
 
@@ -89,19 +93,6 @@ extension ChatRoomService {
         }
     }
 
-    func saveFile(_ file: ChatFile, in window: ChatWindow) {
-        window.notice = ""
-        Task {
-            do {
-                try await acceptFile(file.id)
-            } catch {
-                window.notice = "\"\(file.file.name)\" was not saved: \(Self.message(error))"
-            }
-        }
-    }
-
-    func stop(_ file: ChatFile) { Task { [stopFile] in await stopFile(file.id) } }
-
     /// Opens a conversation with a trusted peer about two files: one is being saved, the other was just offered.
     func openDemoFiles() {
         openDemoConversation()
@@ -132,22 +123,25 @@ extension ChatRoomService {
     /// The files of a conversation, by the number of their line.
     func files(in window: ChatWindow, of messages: [LobbyMessageToOne]) -> [UInt32: ChatFile] {
         var files: [UInt32: ChatFile] = [:]
-        for message in messages {
-            guard var file = ChatFile(message) else { continue }
-            if let progress = fileProgress[message.id] {
-                file.progress = progress
-                // Counted from when it began to move, which can be far into the file.
-                let start = fileStarts[message.id] ?? (.now, progress)
-                fileStarts[message.id] = start
-                let seconds = (ContinuousClock.now - start.time) / .seconds(1)
-                if seconds > 2, progress > start.bytes {
-                    file.secondsLeft = Double(file.file.total - progress) * seconds / Double(progress - start.bytes)
-                }
-            } else {
-                fileStarts[message.id] = nil
-            }
-            files[window.number(of: message.id)] = file
-        }
+        for message in messages { files[window.number(of: message.id)] = file(of: message) }
         return files
+    }
+
+    /// The file of a message, and how far it is.
+    func file(of message: LobbyMessageToOne) -> ChatFile? {
+        guard var file = ChatFile(message) else { return nil }
+        guard let progress = fileProgress[message.id] else {
+            fileStarts[message.id] = nil
+            return file
+        }
+        file.progress = progress
+        // Counted from when it began to move, which can be far into the file.
+        let start = fileStarts[message.id] ?? (.now, progress)
+        fileStarts[message.id] = start
+        let seconds = (ContinuousClock.now - start.time) / .seconds(1)
+        if seconds > 2, progress > start.bytes {
+            file.secondsLeft = Double(file.file.total - progress) * seconds / Double(progress - start.bytes)
+        }
+        return file
     }
 }

@@ -42,6 +42,8 @@ final class ChatRoomService {
     @State var windows: [ChatWindow] = []
     /// The open Get Info windows.
     @State var infos: [ChatInfo] = []
+    /// A window for each file that is offered or on its way.
+    @State var transfers: [ChatTransfer] = []
 
     /// The Lobby of this computer, or why nobody can be in it now.
     enum LobbyAccess {
@@ -494,6 +496,7 @@ final class ChatRoomService {
     /// Leaves the rooms whose windows were closed.
     func removeClosedWindows() {
         if infos.contains(where: { !$0.isOpen }) { infos.removeAll { !$0.isOpen } }
+        removeClosedTransfers()
         guard windows.contains(where: { !$0.isOpen }) else { return }
         for window in windows where !window.isOpen {
             window.runner.stop()
@@ -508,6 +511,7 @@ final class ChatRoomService {
     func leaveAllRooms() {
         for window in windows { window.isOpen = false }
         infos = []
+        transfers = []
         removeClosedWindows()
     }
 
@@ -664,6 +668,7 @@ final class ChatRoomService {
         (blocks, messages, fileProgress, fileStarts) = ([], [], [:], [:])
         windows = []
         infos = []
+        transfers = []
         showStopped()
         roomName = ChatServerConfiguration.defaultRoomName()
     }

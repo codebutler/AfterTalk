@@ -168,6 +168,9 @@ struct AfterTalkScene: Scene {
         for info in state.chatRoomService.infos where info.isOpen {
             ChatInfoScreen(info: info, appState: state).render()
         }
+        for transfer in state.chatRoomService.openTransfers {
+            ChatTransferScreen(transfer: transfer, appState: state).render()
+        }
         state.chatRoomService.removeClosedWindows()
         if state.showNetBootActivity {
             NetBootActivityScreen(appState: state).render()
