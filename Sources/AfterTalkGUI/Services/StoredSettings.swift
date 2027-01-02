@@ -80,6 +80,7 @@ extension StoredSettings.Field {
     }
 }
 
+/// Encodes a value whose type is not known at compile time.
 private struct AnyEncodable: Encodable {
     let value: any Encodable
 

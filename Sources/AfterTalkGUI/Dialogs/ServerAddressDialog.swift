@@ -9,6 +9,7 @@ import SwiftImGui
 import CImGui
 import AppleTalkCore
 
+/// Connects to a server whose TCP/IP or AppleTalk address is typed.
 @MainActor
 struct ServerAddressDialog: Screen {
     let state: AppState

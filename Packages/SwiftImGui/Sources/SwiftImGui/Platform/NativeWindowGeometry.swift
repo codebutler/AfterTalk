@@ -41,7 +41,6 @@ public enum PlatinumHitTestRegion: Equatable, Sendable {
     case growBox
 }
 
-/// Pure geometric hit-test classifier matching `imgui.cpp` + `platinum_wdef.cpp` WDEF 64 coordinates.
 /// Custom top draggable strip for borderless (`ImGuiWindowFlags_NoTitleBar`) floating panels
 /// such as Finder-style Quick Look.
 public struct PlatinumDragStrip: Equatable, Sendable {
@@ -56,6 +55,8 @@ public struct PlatinumDragStrip: Equatable, Sendable {
     }
 }
 
+/// Finds the part of a window's frame that is at a point, with the WDEF 64 coordinates of `imgui.cpp` and
+/// `platinum_wdef.cpp`.
 public enum PlatinumHitTest {
     /// WDEF 64 bottom-right grow box width/height in logical points (`platinum_wdef.cpp`: `s - 22`).
     public static let growBoxSize: Float = 22.0

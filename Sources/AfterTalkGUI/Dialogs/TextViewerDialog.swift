@@ -11,6 +11,7 @@ import AFPProtocol
 import ClassicMacArchives
 import Utilities
 
+/// Quick Look for the files of a file window.
 @MainActor
 struct TextViewerDialog: Screen {
     let session: BrowserSession

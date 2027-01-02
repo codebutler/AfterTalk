@@ -120,7 +120,7 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
     /// Loads persisted pinned toolbar services from `UserDefaults`, falling back to
     /// `defaultPinned` when no preference has been saved yet.
     public static func loadPinned(from defaults: UserDefaults = .standard) -> Set<ToolbarServiceButton> {
-        guard let stored = defaults.array(forKey: userDefaultsKey) as? [String] else {
+        guard let stored = defaults.strings(forKey: userDefaultsKey) else {
             return defaultPinned
         }
         return Set(stored.compactMap(ToolbarServiceButton.init(rawValue:)))
@@ -132,7 +132,7 @@ public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hasha
         to defaults: UserDefaults = .standard
     ) {
         let ordered = allCases.filter { services.contains($0) }.map(\.rawValue)
-        defaults.set(ordered, forKey: userDefaultsKey)
+        defaults.setStrings(ordered, forKey: userDefaultsKey)
     }
 }
 

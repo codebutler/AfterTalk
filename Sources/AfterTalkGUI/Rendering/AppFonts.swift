@@ -7,6 +7,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 
+/// The app's fonts.
 @MainActor
 enum AppFonts {
     /// Charcoal — main UI font (Classic Mac OS Platinum system font).

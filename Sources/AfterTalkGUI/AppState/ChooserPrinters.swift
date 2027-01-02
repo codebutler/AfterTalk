@@ -93,7 +93,7 @@ final class ChooserPrinters {
             do {
                 let driver = try PrinterDrivers.driver(forPrinter: printer.type)
                 let reported = try await withAppleTalkClient(io, interface: iface, replySocket: 0x24, setup: Self.setup) {
-                    try await driver.status(of: sls, over: PrinterLink($0)).text
+                    try await driver.status(of: sls, over: PrinterLink($0, object: printer.displayName)).text
                 }
                 guard !Task.isCancelled, self.selectedID == targetID else { return }
                 self.status = reported.isEmpty ? "Ready" : reported
@@ -177,7 +177,7 @@ final class ChooserPrinters {
                     try await driver.send(
                         jobData,
                         to: sls,
-                        over: PrinterLink(client),
+                        over: PrinterLink(client, object: printerName),
                         status: { [weak self] reported in
                             guard !reported.isEmpty else { return }
                             Task { @MainActor [weak self] in

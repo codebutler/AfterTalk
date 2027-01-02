@@ -74,6 +74,38 @@ extension SettingsScreen {
         let fieldWidth = max(160, boxInnerWidth - labelColX)
 
         // Group 1: Bridge & Access
+        renderMCPAccess(width: width, labelColX: labelColX, fieldWidth: fieldWidth)
+
+        Spacing()
+
+        // Group 2: Approved Clients & Pending Approvals
+        BottomDockedLayout("##mcp_pane", spacing: 8, minContentHeight: 170) { [self] boxAvailH in
+            PlatinumGroupBox("Clients", width: width, height: boxAvailH) { [self] in
+                BottomDockedLayout(
+                    "##mcp_clients_box",
+                    spacing: 8,
+                    minContentHeight: 130,
+                    anchorFooterToBottom: false
+                ) { clientsTableH in
+                    ListTable(
+                        "##mcp_clients_table",
+                        columns: 4,
+                        size: ImVec2(boxInnerWidth, clientsTableH)
+                    ) {
+                        renderMCPClientTable()
+                    }
+
+                } footer: { [self] in
+                    renderMCPClientButtons(width: boxInnerWidth)
+                }
+            }
+        } footer: { [self] in
+            renderPaneFooter(error: mcp.errorMessage)
+        }
+    }
+
+    @UIBuilder private func renderMCPAccess(width: Float, labelColX: Float, fieldWidth: Float) -> Void {
+        let mcp = appState.mcpService
         PlatinumGroupBox("MCP Bridge & Access", width: width) { [self] in
             let enableOnLaunchBinding = Binding<Bool>(
                 get: { mcp.isEnabled },
@@ -120,166 +152,155 @@ extension SettingsScreen {
                 mcp.copySocketPath()
             }
         }
+    }
 
-        Spacing()
-
-        // Group 2: Approved Clients & Pending Approvals
+    @UIBuilder private func renderMCPClientTable() -> Void {
+        let mcp = appState.mcpService
         let hasPendingSelection = mcp.selectedPending != nil
-        let hasApprovedSelection = !hasPendingSelection && mcp.selectedApproved != nil
-        let mcpErrorReserve: Float = mcp.errorMessage.isEmpty ? 0 : 24
-        let clientsTableH = max(130, (UI.contentRegionAvail.y - 68 - mcpErrorReserve).rounded(.down))
+        TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+        TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
+        TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.42)
+        TableSetupColumn("Last Activity", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 102)
+        TableSetupScrollFreeze(cols: 0, rows: 1)
+        TableHeadersRow()
 
-        PlatinumGroupBox("Clients", width: width) {
-            ListTable(
-                "##mcp_clients_table",
-                columns: 4,
-                size: ImVec2(boxInnerWidth, clientsTableH)
-            ) {
-                TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
-                TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.42)
-                TableSetupColumn("Last Activity", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 102)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+        let pending = mcp.pendingApprovals
+        let approved = mcp.approvedClients
+        if pending.isEmpty && approved.isEmpty {
+            TableNextRow()
+            TableNextColumn()
+            TextDisabled("No MCP clients yet. Click Agent Instructions\u{2026} to connect an AI assistant.")
+            TableNextColumn()
+            TableNextColumn()
+            TableNextColumn()
+        } else {
+            // Pending approval requests first so new connection prompts stand out immediately
+            ForEachIndex(0..<pending.count) { i in
+                let row = pending[i]
+                let isSelected = (mcp.selectedPendingID == row.id)
+                let textCol = UI.platinumRowTextColor(selected: isSelected)
+                let statusCol = isSelected ? textCol : UI.platinumWarningTextColor
+                ListTableRow(selected: isSelected)
 
-                let pending = mcp.pendingApprovals
-                let approved = mcp.approvedClients
-                if pending.isEmpty && approved.isEmpty {
-                    TableNextRow()
-                    TableNextColumn()
-                    TextDisabled("No MCP clients yet. Click Agent Instructions\u{2026} to connect an AI assistant.")
-                    TableNextColumn()
-                    TableNextColumn()
-                    TableNextColumn()
-                } else {
-                    // Pending approval requests first so new connection prompts stand out immediately
-                    ForEachIndex(0..<pending.count) { i in
-                        let row = pending[i]
-                        let isSelected = (mcp.selectedPendingID == row.id)
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
-                        let statusCol = isSelected ? textCol : UI.platinumWarningTextColor
-                        ListTableRow(selected: isSelected)
-
-                        TableNextColumn()
-                        let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
-                        Selectable(
-                            "\(label)##mcp_pend_\(row.id)",
-                            selected: .constant(isSelected),
-                            flags: ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
-                            )
-                        ) {
-                            mcp.selectedPendingID = row.id
-                            mcp.selectedApprovedID = nil
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-                        .contextMenu {
-                            let _ = {
-                                mcp.selectedPendingID = row.id
-                                mcp.selectedApprovedID = nil
-                            }()
-                            MenuItem("Approve") { mcp.approveSelectedPending() }
-                            MenuItem("Deny") { mcp.denySelectedPending() }
-                        }
-
-                        TableNextColumn()
-                        Text("Pending")
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), statusCol)
-
-                        TableNextColumn()
-                        Text(row.transportDescription)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text(Self.mcpTimeFormatter.string(from: row.requestedAt))
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                    }
-
-                    // Approved clients
-                    ForEachIndex(0..<approved.count) { i in
-                        let row = approved[i]
-                        let isSelected = (!hasPendingSelection && mcp.selectedApprovedID == row.id)
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
-                        ListTableRow(selected: isSelected)
-
-                        TableNextColumn()
-                        let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
-                        Selectable(
-                            "\(label)##mcp_appr_\(row.id)",
-                            selected: .constant(isSelected),
-                            flags: ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
-                            )
-                        ) {
-                            mcp.selectedApprovedID = row.id
-                            mcp.selectedPendingID = nil
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-                        .contextMenu {
-                            let _ = {
-                                mcp.selectedApprovedID = row.id
-                                mcp.selectedPendingID = nil
-                            }()
-                            MenuItem("Revoke") { mcp.revokeSelectedApproved() }
-                        }
-
-                        TableNextColumn()
-                        Text("Approved")
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text("Approved \(Self.mcpDateTimeFormatter.string(from: row.approvedAt))")
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text(Self.mcpDateTimeFormatter.string(from: row.lastSeenAt))
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                    }
+                TableNextColumn()
+                let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
+                Selectable(
+                    "\(label)##mcp_pend_\(row.id)",
+                    selected: .constant(isSelected),
+                    flags: ImGuiSelectableFlags(
+                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                        ImGuiSelectableFlags_AllowOverlap.rawValue
+                    )
+                ) {
+                    mcp.selectedPendingID = row.id
+                    mcp.selectedApprovedID = nil
                 }
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                .contextMenu {
+                    let _ = {
+                        mcp.selectedPendingID = row.id
+                        mcp.selectedApprovedID = nil
+                    }()
+                    MenuItem("Approve") { mcp.approveSelectedPending() }
+                    MenuItem("Deny") { mcp.denySelectedPending() }
+                }
+
+                TableNextColumn()
+                Text("Pending")
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), statusCol)
+
+                TableNextColumn()
+                Text(row.transportDescription)
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                TableNextColumn()
+                Text(Self.mcpTimeFormatter.string(from: row.requestedAt))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
             }
 
-            Spacing()
+            // Approved clients
+            ForEachIndex(0..<approved.count) { i in
+                let row = approved[i]
+                let isSelected = (!hasPendingSelection && mcp.selectedApprovedID == row.id)
+                let textCol = UI.platinumRowTextColor(selected: isSelected)
+                ListTableRow(selected: isSelected)
 
-            let footerOriginX = UI.cursorPos.x
-            let approveW: Float = 80
-            let denyW: Float = 68
-            let revokeW: Float = 74
-            let buttonsW = approveW + denyW + revokeW + 16
+                TableNextColumn()
+                let label = row.version.isEmpty ? row.displayName : "\(row.displayName) \(row.version)"
+                Selectable(
+                    "\(label)##mcp_appr_\(row.id)",
+                    selected: .constant(isSelected),
+                    flags: ImGuiSelectableFlags(
+                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                        ImGuiSelectableFlags_AllowOverlap.rawValue
+                    )
+                ) {
+                    mcp.selectedApprovedID = row.id
+                    mcp.selectedPendingID = nil
+                }
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                .contextMenu {
+                    let _ = {
+                        mcp.selectedApprovedID = row.id
+                        mcp.selectedPendingID = nil
+                    }()
+                    MenuItem("Revoke") { mcp.revokeSelectedApproved() }
+                }
 
-            let agentLabel = "Agent Instructions\u{2026}"
-            let agentBtnW = max(150, ceil(UI.calcTextSize(agentLabel).x + 24))
-            Button("\(agentLabel)##mcp_agent_instructions", size: ImVec2(agentBtnW, 0)) { [self] in
-                appState.openMCPAgentInstructions()
-            }
-            .tooltip("Step-by-step setup for Claude, Codex, Cursor, VS Code, and other AI assistants")
+                TableNextColumn()
+                Text("Approved")
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-            SameLine(spacing: 0)
-            SetCursorPosX(max(UI.cursorPos.x + 8, footerOriginX + boxInnerWidth - buttonsW))
-            BeginDisabled(!hasPendingSelection) {
-                Button("Approve##mcp_approve", size: ImVec2(approveW, 0)) {
-                    mcp.approveSelectedPending()
-                }
-                SameLine(spacing: 8)
-                Button("Deny##mcp_deny", size: ImVec2(denyW, 0)) {
-                    mcp.denySelectedPending()
-                }
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(!hasApprovedSelection) {
-                Button("Revoke##mcp_revoke", size: ImVec2(revokeW, 0)) {
-                    mcp.revokeSelectedApproved()
-                }
+                TableNextColumn()
+                Text("Approved \(Self.mcpDateTimeFormatter.string(from: row.approvedAt))")
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                TableNextColumn()
+                Text(Self.mcpDateTimeFormatter.string(from: row.lastSeenAt))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
             }
         }
+    }
 
-        renderPaneError(mcp.errorMessage)
+    @UIBuilder private func renderMCPClientButtons(width boxInnerWidth: Float) -> Void {
+        let mcp = appState.mcpService
+        let hasPendingSelection = mcp.selectedPending != nil
+        let hasApprovedSelection = !hasPendingSelection && mcp.selectedApproved != nil
+        let footerOriginX = UI.cursorPos.x
+        let approveW: Float = 80
+        let denyW: Float = 68
+        let revokeW: Float = 74
+        let buttonsW = approveW + denyW + revokeW + 16
+
+        let agentLabel = "Agent Instructions\u{2026}"
+        let agentBtnW = max(150, ceil(UI.calcTextSize(agentLabel).x + 24))
+        Button("\(agentLabel)##mcp_agent_instructions", size: ImVec2(agentBtnW, 0)) { [self] in
+            appState.openMCPAgentInstructions()
+        }
+        .tooltip("Step-by-step setup for Claude, Codex, Cursor, VS Code, and other AI assistants")
+
+        SameLine(spacing: 0)
+        SetCursorPosX(max(UI.cursorPos.x + 8, footerOriginX + boxInnerWidth - buttonsW))
+        BeginDisabled(!hasPendingSelection) {
+            Button("Approve##mcp_approve", size: ImVec2(approveW, 0)) {
+                mcp.approveSelectedPending()
+            }
+            SameLine(spacing: 8)
+            Button("Deny##mcp_deny", size: ImVec2(denyW, 0)) {
+                mcp.denySelectedPending()
+            }
+        }
+        SameLine(spacing: 8)
+        BeginDisabled(!hasApprovedSelection) {
+            Button("Revoke##mcp_revoke", size: ImVec2(revokeW, 0)) {
+                mcp.revokeSelectedApproved()
+            }
+        }
     }
 }

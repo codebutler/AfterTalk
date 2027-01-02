@@ -120,11 +120,6 @@ func aftertalk_p2p_stop()
 @_extern(wasm, module: "aftertalk_gui", name: "aftertalk_p2p_action")
 func aftertalk_p2p_action(_ actionJsonPtr: UnsafeRawPointer?, _ actionJsonLen: Int32)
 
-/// Passes a pasted WebRTC SDP offer/answer code (`aftertalk-offer:` / `aftertalk-answer:`)
-/// to `BrowserP2PBridge`.
-@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_p2p_accept_signal")
-func aftertalk_p2p_accept_signal(_ codePtr: UnsafeRawPointer?, _ codeLen: Int32)
-
 /// Sends one raw Long-Header AppleTalk DDP datagram (`13...599` bytes) from WASI
 /// `P2PRouterPort` / `P2PAppleTalkService` out over `peerID`'s browser WebRTC `"ddp"`
 /// DataChannel or same-browser `BroadcastChannel` tunnel (`docs/P2P_PROTOCOL.md` §4.3, §6.1).
@@ -639,6 +634,8 @@ final class WASIVNetRegistry: @unchecked Sendable {
 
 // MARK: - Browser P2P Bridge Installation
 
+/// Connects to peers through the page's JavaScript.
+///
 /// Connects `AppleTalkP2P.P2PManager` on WASI directly to `scripts/wasm/demo/p2p-bridge.mjs`
 /// (`NostrRelayPool` + standard browser `RTCPeerConnection` DataChannels + optional `BroadcastChannel`).
 enum WASIP2PBridge {
@@ -758,12 +755,6 @@ enum WASIP2PBridge {
                 )
                 bytes.withUnsafeBytes { buf in
                     aftertalk_p2p_update_config(buf.baseAddress, Int32(buf.count))
-                }
-            },
-            onAcceptSignal: { code in
-                let bytes = Array(code.utf8)
-                bytes.withUnsafeBytes { buf in
-                    aftertalk_p2p_accept_signal(buf.baseAddress, Int32(buf.count))
                 }
             },
             onActionJSON: { json in

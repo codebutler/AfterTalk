@@ -12,6 +12,7 @@ import ClassicMacArchives
 
 // MARK: - Main Scene
 
+/// All windows of the app, drawn once per frame on the Mac, Linux and in the browser.
 @MainActor
 struct AfterTalkScene: Scene {
     let state: AppState
@@ -30,6 +31,26 @@ struct AfterTalkScene: Scene {
         state.followToolsTunnel()
         state.chatRoomService.noteInput()
 
+        renderAssistantAndAbout()
+        renderMainAndSettingsWindows()
+        renderToolWindows()
+        renderServiceActivityWindows()
+        renderRemoteControlWindows()
+        renderServerDialogs()
+        renderFileWindows()
+        renderRemoteDialogs()
+
+        // Global dialogs (shown on top of any screen)
+        ServerAddressDialog(state: state).render()
+        if state.login.server == nil {
+            ConnectingDialog(state: state).render()
+        }
+        CleartextPasswordAlert(state: state).render()
+        CloseDuringTransferAlert(state: state).render()
+        ErrorAlertDialog(state: state).render()
+    }
+
+    private func renderAssistantAndAbout() {
         // Render Platinum Widget Gallery if launched with --widget-gallery
         if state.showWidgetGallery {
             WidgetGalleryScreen(appState: state).render()
@@ -51,7 +72,9 @@ struct AfterTalkScene: Scene {
             UpdateDialog(appState: state).render()
         }
         #endif
+    }
 
+    private func renderMainAndSettingsWindows() {
         // Render Unified Main "AfterTalk" Window (Toolbar Strip + Zoom-collapsible Chooser)
         if state.showMainWindow {
             MainWindowScreen(state: state).render()
@@ -71,8 +94,10 @@ struct AfterTalkScene: Scene {
         if state.showSettings {
             SettingsScreen(appState: state).render()
         }
+    }
 
-        // Render live operational & monitoring windows
+    /// The live monitoring windows of file sharing, printing and AppleTalk, and the tools.
+    private func renderToolWindows() {
         if state.showMountedVolumes {
             MountedVolumesScreen(appState: state).render()
         }
@@ -125,6 +150,9 @@ struct AfterTalkScene: Scene {
             }
         }
         #endif
+    }
+
+    private func renderServiceActivityWindows() {
         if state.showRetroProxyLog {
             ProxyActivityScreen(appState: state).render()
         }
@@ -153,6 +181,10 @@ struct AfterTalkScene: Scene {
         if state.showMCPAgentInstructions {
             MCPAgentInstructionsScreen(appState: state).render()
         }
+    }
+
+    /// Each window that shows or controls another Mac. Closed ones are removed, and their connections ended.
+    private func renderRemoteControlWindows() {
         for remoteWin in state.anaService.remoteWindows {
             if remoteWin.isOpen {
                 ANARemoteScreenView(window: remoteWin, appState: state).render()
@@ -189,7 +221,9 @@ struct AfterTalkScene: Scene {
             state.timbuktuService.remoteWindows.removeAll { !$0.isOpen }
             state.timbuktuService.handleClosedRemoteWindows(closedTB)
         }
+    }
 
+    private func renderServerDialogs() {
         // Render Login dialog if connecting to a new server
         if let server = state.login.server {
             LoginScreen(state: state, server: server).render()
@@ -207,7 +241,10 @@ struct AfterTalkScene: Scene {
                 state.dismissVolumeSelect()
             }
         }
+    }
 
+    /// Finder, disk image and Get Info windows. Closed ones are removed.
+    private func renderFileWindows() {
         // Render all open Finder browser windows (across multiple volumes & servers)
         for session in state.browserSessions {
             if session.isOpen {
@@ -247,7 +284,9 @@ struct AfterTalkScene: Scene {
             }
         }
         state.connectionInfoWindows.removeAll { !$0.isOpen }
+    }
 
+    private func renderRemoteDialogs() {
         // Render Host Switcher, Add Remote Host, Add Admin Key, TOFU Trust Certificate, and Remote Folder Browser modals
         if state.remoteHost.showSwitcher {
             HostSwitcherDialog(appState: state).render()
@@ -275,15 +314,6 @@ struct AfterTalkScene: Scene {
         if state.timbuktuService.showFlashNoteModal {
             TimbuktuFlashNoteDialog(appState: state).render()
         }
-
-        // Global dialogs (shown on top of any screen)
-        ServerAddressDialog(state: state).render()
-        if state.login.server == nil {
-            ConnectingDialog(state: state).render()
-        }
-        CleartextPasswordAlert(state: state).render()
-        CloseDuringTransferAlert(state: state).render()
-        ErrorAlertDialog(state: state).render()
     }
 }
 

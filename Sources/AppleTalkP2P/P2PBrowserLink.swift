@@ -93,7 +93,6 @@ public struct WASIP2PBridgeHooks: Sendable {
     public let onStart: @Sendable (String, String, String, String, [String], [String], [(peerID: String, displayName: String)]) -> Void
     public let onStop: @Sendable () -> Void
     public let onUpdateConfig: @Sendable (String, String, String, String, [String], [String]) -> Void
-    public let onAcceptSignal: @Sendable (String) -> Void
     public let onActionJSON: @Sendable (String) -> Void
     /// Sends one raw Long-Header AppleTalk DDP datagram (`13...599` bytes) to `peerID`
     /// over its WebRTC `"ddp"` DataChannel or same-browser `BroadcastChannel` link.
@@ -109,7 +108,6 @@ public struct WASIP2PBridgeHooks: Sendable {
         onStart: @escaping @Sendable (String, String, String, String, [String], [String], [(peerID: String, displayName: String)]) -> Void,
         onStop: @escaping @Sendable () -> Void,
         onUpdateConfig: @escaping @Sendable (String, String, String, String, [String], [String]) -> Void,
-        onAcceptSignal: @escaping @Sendable (String) -> Void,
         onActionJSON: @escaping @Sendable (String) -> Void,
         onSendDDP: @escaping @Sendable (String, Data) -> Void = { _, _ in },
         onSendControl: @escaping @Sendable (String, Data) -> Void = { _, _ in },
@@ -118,7 +116,6 @@ public struct WASIP2PBridgeHooks: Sendable {
         self.onStart = onStart
         self.onStop = onStop
         self.onUpdateConfig = onUpdateConfig
-        self.onAcceptSignal = onAcceptSignal
         self.onActionJSON = onActionJSON
         self.onSendDDP = onSendDDP
         self.onSendControl = onSendControl

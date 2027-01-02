@@ -244,7 +244,7 @@ public struct STARTTLSStateMachine: Sendable {
             // RFC 3501 §6.2.1: tagged `OK` response confirms immediate TLS negotiation.
             if upper.hasPrefix("A001 OK") {
                 phase = .upgraded
-                return .upgradeToTLS(initialServerGreeting: savedGreeting)
+                return .upgradeToTLS(initialServerGreeting: Self.withoutCapabilities(savedGreeting))
             }
             if upper.hasPrefix("A001 ") {
                 throw STARTTLSError.unexpectedResponse(protocol: .imap, line: line)
@@ -254,6 +254,22 @@ public struct STARTTLSStateMachine: Sendable {
         default:
             return nil
         }
+    }
+
+    /// Removes the `[CAPABILITY ...]` part of a greeting. What a server can do before TLS, such as `LOGINDISABLED`, no
+    /// longer holds after it, and must be forgotten (RFC 3501 §6.2.1).
+    private static func withoutCapabilities(_ greeting: Data) -> Data {
+        let bytes = [UInt8](greeting)
+        // The response code comes right after the status (RFC 3501 §7.1).
+        guard let start = bytes.firstIndex(of: UInt8(ascii: "[")),
+              let end = bytes[start...].firstIndex(of: UInt8(ascii: "]")),
+              ["* OK ", "* PREAUTH "].contains(String(decoding: bytes[..<start], as: UTF8.self).uppercased()),
+              String(decoding: bytes[start..<end], as: UTF8.self).uppercased().hasPrefix("[CAPABILITY") else {
+            return greeting
+        }
+        var rest = bytes[(end + 1)...]
+        if rest.first == UInt8(ascii: " ") { rest = rest.dropFirst() }
+        return Data(bytes[..<start] + rest)
     }
 
     // MARK: - POP3 (RFC 2595 §4 / RFC 1939 §3)

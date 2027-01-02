@@ -311,6 +311,8 @@ public protocol UpdateManifestFetching: Sendable {
 /// Maximum accepted manifest size (real manifests are ~2–4 KB).
 let maxManifestBytes = 1 * 1024 * 1024
 
+/// Reads the list of released versions from a local file.
+///
 /// Reads `file://` manifests (used by `aft update --manifest-url file:///…` and tests) on a
 /// dedicated Dispatch queue so the cooperative thread pool never performs blocking file I/O.
 public struct FileUpdateManifestFetcher: UpdateManifestFetching {
@@ -392,6 +394,8 @@ public struct URLSessionUpdateManifestFetcher: UpdateManifestFetching {
 }
 #endif
 
+/// Fetches the list of released versions.
+///
 /// Platform default fetcher: `file://` → ``FileUpdateManifestFetcher``; `https://` → `URLSession`
 /// on macOS, SwiftNIO + NIOSSL elsewhere (zero `libcurl` for `--static-swift-stdlib` Linux builds).
 public struct DefaultUpdateManifestFetcher: UpdateManifestFetching {

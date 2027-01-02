@@ -18,6 +18,7 @@ import AfterTalkClient
 import SwiftImGui
 import CImGui
 
+/// The main window, with the toolbar above the Network Map or the Chooser.
 @MainActor
 struct MainWindowScreen: Screen {
     let state: AppState

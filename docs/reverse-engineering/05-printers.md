@@ -174,12 +174,22 @@ Verified in `CODE_DW31_8157`, `8159`, `8166`, `8168`, `8170`, `8178`, `8188`, `8
   - **MISSING IN AFTERTALK:** `PCL3Decoder.swift:412-439` implements `*b M`, `*b Y`, `*b V`, `*b W` (including lowercase combined continuation), but **has no handler for `case (0x2A, 0x62, 0x58)` (`ESC * b <n> X`)**, silently discarding horizontal X-offsets and left-aligning indented raster bands.
 - **DeskWriter-specific status/quality extensions (safely ignored by `PCL3Decoder`):** `ESC * r 1 Q` (print quality), `ESC * o 3 D` / `ESC * o 0 D` (depletion/shingling), `ESC * o 12i12n13i12N` + `ESC * o S` (status/config query), `ESC * r +3 K` / `+2 K` / `0 K`, `ESC & p 0 A`.
 
-### 3.3 EPSON Stylus (`EPSONLQ2`), from documents only
+### 3.3 EPSON Stylus with an AppleTalk card (`EPSONLQ2`)
 
-No EPSON driver was available to open, so this rests on published sources, not on a binary or a real printer.
+**Test setup for §§3.3, 3.5, 4.6 and 4.7 ([#676](https://github.com/codebutler/AfterTalk/issues/676), January 2027).**
+All 13 starter files matched the byte counts and SHA-256 values in the issue. We installed the drivers on disposable Mac OS 8.1 (Basilisk II) and 9.0.4 (SheepShaver) disks. The Macs used EtherTalk on an isolated Linux bridge. For the card printers, a temporary build of `aft print serve --type deskwriter --output-format raw` let us change the NBP type, status and model reply and record PAP writes. For sharing, a second Mac ran the same vendor software as the host. The test document was a SimpleText window containing `aft test`. **No physical printer was tried.** Fork hashes below are SHA-256 of the indicated fork alone.
+
+**SC 1520(AT) 5.12E**, Mac OS 8.1, VISE Easy Install from `sc1520`. Resource fork `191ae2be0c472314eed8b6ef4908ae2c48a3fc49aaa6bcf64695ec1a1ceb1f8c`.
+
+- The Chooser looked up the type in `STR  -4096`, `EPSONLQ2`. A PAP status of `status: idle` got the printer listed but failed the model check. With `status: idle CR model: Stylus COLOR 1520 CR` (CR denotes one byte, no padding around it), the Chooser accepted the printer. See `Xprt 329` offset `0x1c94` for the `model: ` field and `STR# -8191` for the name.
+- At 360 dpi, plain paper, colour, the driver sent a **3,577-byte** PAP job (SHA-256 `ac916f0ea683863f6236a6f050516126d96fd008fe56393c58fe10b3aab22147`). The raw spool file matched the concatenated writes. It starts with `ESC ( R 08 00 00 REMOTE1`, commands `AP`, `SN`, `EX`, then `ESC 00 00 00`. Only then come `ESC @`, graphics mode `ESC ( G`, unit `ESC ( U` with value 10, page length and margins. The sample uses uncompressed one-row `ESC .` raster records.
+- After the final row come `CR FF`, `ESC ( e 02 00 00 02`, `ESC @`, another `ESC ( R 08 00 00 REMOTE1`, `AP 02 00 00 01`, `LD 00 00` and `ESC 00 00 00`. Here two-digit numbers are hex. AfterTalk's generic `ESCP2Encoder` starts and ends with the reset, omits both remote blocks and uses compressed graphics. Whether the card requires these extra commands or confirms EOF remains open.
+- The VISE installer data fork names `EPSON Stylus(AT)` (creator `J3AT`, offset 1,184,631) separately from `SC 1520(AT)` (`JL2a`, offset 1,180,459). Easy Install produced only the latter network driver. The former's lookup and job boundaries remain unverified.
+
+**Published references and generic driver policy**
 
 - **NBP type `EPSONLQ2`, PAP.** Axis' OfficeBasic manual tells Mac users to pick "EPSONLQ2" for EPSON inkjets and "DeskWriter" for HP inkjets, and passes the data on unchanged. Gutenprint's FAQ shows the queue `pap://*/Stylus%20PHOTO%20EX/EPSONLQ2`.
-- **Language: ESC/P 2**, *EPSON ESC/P Reference Manual* (December 1997): `ESC @` (C-50), `ESC ( G` (C-169), `ESC ( U` (C-172), `ESC ( v` (C-39), `ESC .` with run length compression (C-193).
+- **Language: ESC/P 2**, *EPSON ESC/P Reference Manual* (December 1997): `ESC @` (R-4), `ESC ( G` (C-169), `ESC ( U` (C-50), `ESC ( v` (C-39), `ESC .` (C-172), `ESC r` (C-193).
 - **The end of a job may never be confirmed.** netatalk-admins (1997, messages 0801 and 0809) describes a Stylus COLOR 800 that takes the whole job, never ends its side, and stays busy until it is unplugged. netatalk's `pap` has `-E` for such printers. AfterTalk waits 10 seconds after the last data and then sends `CloseConn`.
 - **Left out on purpose:** USB-era models want `ESC 01 @EJL 1284.4` first (Gutenprint manual, chapter 5). Nothing says that a LocalTalk card accepts it.
 
@@ -193,7 +203,14 @@ Seen live: Apple's `CSW 6000 Series` 3.1.1 (from a Mac OS 9.0.4 installation, fo
 - **Start of a job:** `ESC %-12345X@PJL ENTER LANGUAGE=PCL3GUI LF`, `ESC E`, `ESC & l 1 H`, `ESC * o 7 W 08 09 00 00 07 01 00`, `ESC & l -2 H` (load a sheet). Each write has the PAP EOF flag, so a server must read on until `CloseConn`.
 - **No picture was captured.** The driver first says that the ink cartridges need to be aligned; after Continue it sends the `ESC * o 7 W` part, shows "15% Complete Sending Page #1" and closes the connection. This was the same in color, in draft quality, without ColorSync and in the foreground. The cause is unknown.
 - **The page itself is not taken from Apple's driver.** foomatic's printer list calls this printer equivalent to the DeskJet 800 series. AfterTalk sends what Martin Lottermoser's `pcl3` 3.3 driver (Ghostscript, `contrib/pcl3`) sends to a DeskJet 850C, and what was reported to work there (`doc/reports.txt`): `ESC * r -4 U` or `1 U`, 300 dpi, `ESC & l 0 L`. Margins from `pclcap.c`: 6.4 mm at the sides, 1 mm above, 11.7 mm below.
-- **Color StyleWriter 4100 and 4500** use the driver `CSW 4000 Series (AT)`, which was not available to open. Their NBP type is unknown.
+
+### 3.5 Color StyleWriter 4100 and 4500 (`ColorStyleWriter4000`)
+
+Apple's UK Easy Install on Mac OS 8.1 requests **four disks**. Strip the 84-byte Disk Copy header from each image. The extra images in the same `FloppyImages` directory are `CSW_4000_Series_Disk_3.image` and `CSW_4000_Series_Disk_4.image` (fonts). The installed `CSW 4000 Series (AT)` B1-1.0.3 has resource fork `e883fa4d8deaf7f1722ff3ee96997528e2314a6ee47d4b38385cfcaa571a764e` and data fork `5610603b80235d7bf82b2ce79c9dc74ae141f407d63913eebd2a1e4358282065`.
+
+- **Discovery.** The live NBP lookup was `=:ColorStyleWriter4000@*` (`STR# -4080`, item 2). The Chooser listed the PAP server with `status: idle` including the space (`STR# -8102`, item 10). The disk 1 Read Me recommends foreground printing on LocalTalk.
+- **Identification.** The driver writes `ESC * r 0 K` (`PACK -4096` at 9686 and `CODE -8135` at 2518). `STR# -8147` items 13 and 16 contain `C5882A` and `C5881A` with trailing NULs. With the probe configured to return the bare ID followed by CR, Setup showed StyleWriter 4100 in the first run and StyleWriter 4500 in the second. Setup also allows manual selection. The exact reply framing and model validation during printing remain unresolved.
+- **Print attempt.** Both foreground jobs sent `ESC & b 9 W` with `JOB Owner`, `ESC & b 17 W` with `DOCUMENT untitled`, then the model query. The driver waited at “status: printing.” No raster reached the probe. `CODE -8156` contains the universal exit sequence at `0xeae` and `PCL3GUI` at `0xeed`. The required status transitions, PAP EOF handling and page encoding still need a successful trace. This evidence covers the built-in ports only.
 
 ---
 
@@ -349,6 +366,48 @@ The driver's own `PREC 0` has a taller page (792 × 576), but no job used it.
 **Images.** 300 dots per inch are 25 dots for 6 points, so AfterTalk cuts an image at multiples of 25 dots and into bands of 50 rows. Then all pieces start and end on whole points.
 
 **How far it was tried** (emulated Macs, January 2027). A text of three pages and a picture from `aft print send` appear in PrintMonitor, and when they are printed, the driver says "Identifying printer" and sends `84 01 85 81 00 81 83 40 C3` to the serial port. It does the same with a job from Apple's driver on another Mac. Then it waits for an answer. The printers' serial protocol is not known, so no page was printed.
+
+---
+
+### 4.6 Canon BJC-4550 sharing (ADSP)
+
+Two Mac OS 8.1 guests used Canon 1.00B from the two BJC-4550 floppies. The installed `BJC-4550(Server)` resource fork before setup was `5926f6c9c0be1d4792fc8c1f01b45e562de295b01e6410e040b2a3d9ca77e189`.
+
+- On the host choose **BJC-4550 → Modem Port → Share → Setup**. On the client choose **BJC-4550(Server)**. The host registered `BJC-4550 Server:BJC-4550.Backgrounder@*` and the client found it. The object and type match `STR  -8189` and `STR  -4096` respectively.
+- `PRNT -8173` refers to `.DSP` at `0x3cf`. The 68k control blocks set `csCode` to `0xfb` at `0xa10` (listener init), `0xf9` at `0xde8` (listen), `0xfd` at `0xe64` (open), `0xf6` at `0x1026` (read) and `0xf5` at `0x1112` (write). The live transfer used DDP type 7, ADSP open controls 1/3/2 and EOM-delimited data (*Inside AppleTalk*, 2nd ed., ch. 12, “Connection Opening” and “Data Transfer”). The first data packets carried 302 bytes each after the 13-byte ADSP header. The document text appeared in the stream.
+- The receiving Mac created `System Folder:Canon Spool Folder:Spool File001`, type/creator `Cf01/Cso1`. Its 53,782-byte data fork contains a QuickDraw picture at 512 (version 2 marker at 522, text at 657). The 922-byte resource fork includes `Page 1` with big-endian values 512 and 726, a 120-byte `PREC 1`, `Stng` and `STR ` resources. The destination needs a driver-specific spool file.
+- A repeat attempt reported error 400, server unavailable. The record layout, acknowledgements, repeat-job behaviour and serial output still need verification. The BJC-2100 3.42 archive unpacked to a separate installer. Its network behaviour remains unknown.
+
+### 4.7 EPSON Stylus COLOR 880 sharing (ATP)
+
+The 6.40E installer requires PowerPC. Two Mac OS 9.0.4 guests used `sc880_v64`. `Extensions:Epson Folder:EPSON Printer Server` (`appe/J6SV`) data fork `4cd6897420bf6d28f6192c05e4f0fd82d300d4da2f335ae6e1d3da45341348d8` imports `OTRegisterName` and `OTRcvURequest` (offsets `0xa6c`, `0xa82`) and names `ATPEndpoint` at `0xf394`.
+
+Follow `NETWK_3.HTM` on the host, **SC 880 → Modem Port → Setup → Share this Printer**. The second Mac's SC 880 port list showed `Shared Stylus COLOR 880`. Its NBP lookup used **`EPSON Stylus COLOR 880`** even though SC 880 has an `EPSONLQ2` string in `STR  -4096`.
+
+**One passwordless transfer**, DDP type 3, ATP XO requests with bitmap `ff` and four zero ATP user bytes throughout (*Inside AppleTalk*, 2nd ed., ch. 9, transaction request and response packets). Sizes exclude the eight-byte ATP header. Each row is a new transaction. The host pulls the forks from the client.
+
+| Requester | Request bytes | Response bytes | Observed payload |
+|---|---:|---:|---|
+| Client | 202 | 4 | Request begins `04 01`, then the Pascal share name |
+| Host | 4 | 8 | Reply starts `00 05 03 00` |
+| Host | 260 | 4 | Reply `00 05 05 00` |
+| Client | 108 | 58 | Request begins `00 01`, then the name |
+| Client | 212 | 4 | Request begins `01 01`, then the name. Reply `00 06 00 00` |
+| Host | 4 | 578 + 270 | `00 06 04 00` followed by the data fork |
+| Host | 4 | 7 × 578 + 499 | `00 06 04 00` followed by a resource fork |
+
+The two-byte values 5 and 6 varied between jobs. The receiver saved three `PFIL/J5MT` files under `System Folder:PrintMonitor Documents:EPSON Spool Folder6:`. For the last job the 844 data bytes matched the saved fork byte for byte, including a QuickDraw v2 marker at 656 and text at 773. Of 13 resources in the 4,541-byte wire fork, 12 matched the saved resources exactly. `PREC 505` shrank from 146 to 10 bytes on disk. The other resources were `PREC 40–45, 50, 506, 600`, `ESRC 0`, `PRVW 99` and `CSCN 0`.
+
+**Submitting a job from AfterTalk.** The host accepts commands 0 and 1 without the preliminary command 4 exchange on a passwordless share. Offsets below start at the first ATP payload byte. Multi-byte fields are big-endian.
+
+- Both commands start with the opcode, byte 1 and the Pascal NBP object at offset 2. For command 0 the requested size at 72 is 54. Expect a four-byte zero result and 54 bytes of server information.
+- For command 1 put 1 at 73, creator and type at 74 and 78, fork lengths at 86 and 90, Mac timestamps at 94 and 98, `ffff` at 142 and a Pascal spool filename at 148. The first two bytes of the four-byte reply identify the transfer and the remaining two were zero on success.
+- The host uses another socket to pull data first and resources second with four zero bytes per request. A two-page 9,348-byte data fork took three pulls of 4,616, 4,616 and 116 bytes. Prefix each response with the transfer ID and `00 00` for continuation or `04 00` for the last block of that fork. The flag is independent of ATP EOM, which terminates each response (*Inside AppleTalk*, ch. 9, p. 9-10).
+- The data fork starts with a 120-byte TPrint, a 16-bit page count and space for 129 four-byte offsets, including the end of file. Pages start at 638. Each has an eight-byte rectangle followed by a version 2 PICT. PREC 41 mirrors the table and PREC 44 mirrors the header. PREC 40 carries the document name at 14 and the application at 270. PREC 50 describes available paper sizes. ESRC 0 uses four-character tags and 32-bit lengths including the eight-byte header. PNam, MNam and UNam hold paper, media and user. Omitting the settings and paper list allowed transfer but produced an essential resource error in Monitor3.
+
+**Live check with SC 880 6.40E.** On isolated EtherTalk the compiled `aft` found the share at 65495.69.245 and reported its status. With the queue held, CLI text, an IPP PNG through AirPrint, MCP `print_send` text and a multi-block CLI document created four PFIL/J5MT files on the Mac (754, 3,256, 742 and 7,736 data bytes respectively, each with a 3,454-byte resource fork after local conversion). EPSON Monitor3 displayed all four titles with Letter, plain paper and one copy. Starting the queue drained all four files without the earlier resource alert. This verifies submission to the sharing Mac. No physical printer was tried.
+
+Password exchange, exact meanings of the remaining control fields and physical serial printing remain open. Canon submission from AfterTalk is still unverified.
 
 ---
 

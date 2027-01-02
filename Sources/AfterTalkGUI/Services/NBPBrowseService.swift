@@ -18,6 +18,7 @@ import PAPProtocol
 import Shared
 import SwiftImGui
 
+/// Finds AppleTalk servers, printers and other devices on every network.
 @MainActor
 final class NBPBrowseService {
     @State var isBrowsing: Bool = false

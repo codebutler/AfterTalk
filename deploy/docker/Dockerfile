@@ -14,6 +14,12 @@
 #     -v aftertalk_state:/var/lib/aftertalk \
 #     -v /srv/shares:/srv/shares \
 #     ghcr.io/codebutler/aftertalk
+#
+# NET_RAW and host networking are only needed for the raw-frame transports (EtherTalk AF_PACKET,
+# LToUDP/Bonjour/SLP multicast, NetBoot). A TCP/IP-only deployment (AFP over DSI on 548, MacIP) needs
+# neither: drop NET_RAW, replace `--network host` with a bridge network publishing just the ports you
+# serve (e.g. `-p 548:548`), and keep NET_BIND_SERVICE only to bind ports below 1024. This narrows the
+# container's reach to the services you actually expose.
 
 # Where aft comes from, "source" or "release". Docker only builds the stage that is used.
 ARG AFT_FROM=source

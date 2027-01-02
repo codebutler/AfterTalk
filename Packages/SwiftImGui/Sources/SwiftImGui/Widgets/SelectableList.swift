@@ -164,67 +164,13 @@ public struct SelectableList: UIComponent {
                 if let id = _rowID?(i) { id.withCString { ImGui.PushID($0) } } else { ImGui.PushID(Int32(i)) }
 
                 if let headerTitle = _rowSectionHeader?(i) {
-                    if i > 0 {
-                        ImGui.Dummy(ImVec2(0, 2))
-                    }
-                    if let hdrFont = _sectionHeaderFont {
-                        ImGui.PushFont(hdrFont)
-                    }
-                    let cursor = ImGui.GetCursorScreenPos()
-                    let availX = ImGui.GetContentRegionAvail().x
-                    let textSz = ImGui.CalcTextSize(headerTitle)
-                    let drawTop = (i > 0)
-                    let rowH = drawTop ? max(21.0, textSz.y + 7.0) : max(20.0, textSz.y + 6.0)
-                    let winActive = PlatinumIsWindowActive()
-                    var advanceH = rowH
-                    if let dl = ImGui.GetWindowDrawList() {
-                        // Authentic Mac OS 9 Appearance Manager beveled Platinum list header bar,
-                        // flush edge-to-edge against the list box's inner frame (and scrollbar).
-                        let clipMin = dl.pointee.GetClipRectMin()
-                        let clipMax = dl.pointee.GetClipRectMax()
-                        let x1 = floor(clipMin.x)
-                        let x2 = ceil(clipMax.x)
-                        let padY = ImGui.GetStyle().pointee.WindowPadding.y
-                        let y1 = drawTop ? floor(cursor.y) : floor(cursor.y - max(0.0, padY - 1.0))
-                        let y2 = y1 + rowH
-                        platinum_draw_list_header_cell(
-                            dl,
-                            Int32(x1), Int32(y1), Int32(x2), Int32(y2),
-                            winActive, false, false,
-                            drawTop, false, false
-                        )
-                        let textCol: ImU32 = winActive
-                            ? ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1.0)
-                            : ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
-                        let tx = floor(cursor.x + _rowInset)
-                        let innerTop = drawTop ? (y1 + 2.0) : (y1 + 1.0)
-                        let innerBot = y2 - 2.0
-                        let ty = floor(innerTop + (innerBot - innerTop - textSz.y) * 0.5)
-                        headerTitle.withCString { cstr in
-                            dl.pointee.AddText(ImVec2(tx, ty), textCol, cstr, nil)
-                        }
-                        advanceH = max(0.0, y2 - cursor.y + 2.0)
-                    }
-                    if _sectionHeaderFont != nil {
-                        ImGui.PopFont()
-                    }
-                    ImGui.Dummy(ImVec2(availX, advanceH))
+                    drawSectionHeader(headerTitle, isFirst: i == 0)
                     ImGui.PopID()
                     continue
                 }
 
                 if _rowIsDivider?(i) == true {
-                    let cursor = ImGui.GetCursorScreenPos()
-                    let availX = ImGui.GetContentRegionAvail().x
-                    if let dl = ImGui.GetWindowDrawList() {
-                        // Position the 2px etched Platinum separator symmetrically between
-                        // the visual baseline of the previous row and the top of the next row.
-                        let x1 = Int32(floor(cursor.x))
-                        let x2 = Int32(ceil(cursor.x + availX))
-                        let y = Int32(floor(cursor.y - 1.0))
-                        platinum_draw_separator(dl, x1, y, x2, y + 1, PlatinumIsWindowActive())
-                    }
-                    ImGui.Dummy(ImVec2(availX, 3.0))
+                    drawDivider()
                     ImGui.PopID()
                     continue
                 }
@@ -290,41 +236,7 @@ public struct SelectableList: UIComponent {
                 }
 
                 if !disabled, let rowContextMenu = _rowContextMenu {
-                    let io = ImGui.GetIO()
-                    let keyboardMenuKey = navFocused && !io.pointee.WantTextInput && (
-                        ImGui.IsKeyPressed(ImGuiKey_Menu, false) ||
-                        (io.pointee.KeyShift && ImGui.IsKeyPressed(ImGuiKey_F10, false))
-                    )
-                    if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
-                        let popupKey = "##sellist_\(rowID)"
-                        if itemHovered && ImGui.IsMouseReleased(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue)) {
-                            selection.setIfChanged(Int32(i))
-                            NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
-                        } else if keyboardMenuKey {
-                            selection.setIfChanged(Int32(i))
-                            let rectMin = ImGui.GetItemRectMin()
-                            let rectMax = ImGui.GetItemRectMax()
-                            NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImVec2(rectMin.x + 12, rectMax.y))
-                        }
-                        if NativeWindowManager.shared.isPopupOpen(id: popupKey) {
-                            NativeWindowManager.shared.enqueueMenuPopup(id: popupKey) {
-                                rowContextMenu(i)
-                            }
-                        }
-                    } else {
-                        if keyboardMenuKey {
-                            selection.setIfChanged(Int32(i))
-                            ImGui.OpenPopup("##sellist_ctx", 0)
-                        }
-                        if ImGui.BeginPopupContextItem(nil, ImGuiPopupFlags(ImGuiPopupFlags_MouseButtonRight.rawValue)) {
-                            rowContextMenu(i)
-                            ImGui.EndPopup()
-                        }
-                        if ImGui.BeginPopup("##sellist_ctx", 0) {
-                            rowContextMenu(i)
-                            ImGui.EndPopup()
-                        }
-                    }
+                    offerContextMenu(row: i, rowID: rowID, hovered: itemHovered, navFocused: navFocused, menu: rowContextMenu)
                 }
 
                 // Render custom content on the same line as the selectable
@@ -363,53 +275,160 @@ public struct SelectableList: UIComponent {
                 PlatinumDrawFocusRing(dl, rect.min, rect.max, true)
             }
 
-            // Keyboard list navigation (Home / End / PageUp / PageDown + Classic Mac Type-Ahead)
-            // when any row in this SelectableList holds keyboard focus.
-            let noPopupOpen: Bool = {
-                if NativeWindowManager.shared.isEnabled
-                    && NativeWindowManager.shared.currentRenderingOverlayKey == nil
-                    && NativeWindowManager.shared.hasOpenMenuOrComboPopup {
-                    return false
-                }
-                return !ImGui.IsPopupOpen("", ImGuiPopupFlags(ImGuiPopupFlags_AnyPopupId.rawValue))
-            }()
+            navigateByKeyboard(
+                from: focusedRowIndex, rowIDs: rowIDs, selectableIndices: selectableIndices, listID: listID, minRowH: minRowH
+            )
+        }
+    }
 
-            if let focusedIdx = focusedRowIndex,
-               !selectableIndices.isEmpty,
-               noPopupOpen,
-               !ImGui.GetIO().pointee.WantTextInput {
-                let currentPos = selectableIndices.firstIndex(of: focusedIdx) ?? 0
-                let visibleRows = max(1, Int(ImGui.GetWindowHeight() / max(16.0, minRowH + ImGui.GetStyle().pointee.ItemSpacing.y)))
-                var targetRow: Int? = nil
+    @MainActor private func drawSectionHeader(_ headerTitle: String, isFirst: Bool) {
+        if !isFirst {
+            ImGui.Dummy(ImVec2(0, 2))
+        }
+        if let hdrFont = _sectionHeaderFont {
+            ImGui.PushFont(hdrFont)
+        }
+        let cursor = ImGui.GetCursorScreenPos()
+        let availX = ImGui.GetContentRegionAvail().x
+        let textSz = ImGui.CalcTextSize(headerTitle)
+        let drawTop = !isFirst
+        let rowH = drawTop ? max(21.0, textSz.y + 7.0) : max(20.0, textSz.y + 6.0)
+        let winActive = PlatinumIsWindowActive()
+        var advanceH = rowH
+        if let dl = ImGui.GetWindowDrawList() {
+            // Authentic Mac OS 9 Appearance Manager beveled Platinum list header bar,
+            // flush edge-to-edge against the list box's inner frame (and scrollbar).
+            let clipMin = dl.pointee.GetClipRectMin()
+            let clipMax = dl.pointee.GetClipRectMax()
+            let x1 = floor(clipMin.x)
+            let x2 = ceil(clipMax.x)
+            let padY = ImGui.GetStyle().pointee.WindowPadding.y
+            let y1 = drawTop ? floor(cursor.y) : floor(cursor.y - max(0.0, padY - 1.0))
+            let y2 = y1 + rowH
+            platinum_draw_list_header_cell(
+                dl,
+                Int32(x1), Int32(y1), Int32(x2), Int32(y2),
+                winActive, false, false,
+                drawTop, false, false
+            )
+            let textCol: ImU32 = winActive
+                ? ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1.0)
+                : ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
+            let tx = floor(cursor.x + _rowInset)
+            let innerTop = drawTop ? (y1 + 2.0) : (y1 + 1.0)
+            let innerBot = y2 - 2.0
+            let ty = floor(innerTop + (innerBot - innerTop - textSz.y) * 0.5)
+            headerTitle.withCString { cstr in
+                dl.pointee.AddText(ImVec2(tx, ty), textCol, cstr, nil)
+            }
+            advanceH = max(0.0, y2 - cursor.y + 2.0)
+        }
+        if _sectionHeaderFont != nil {
+            ImGui.PopFont()
+        }
+        ImGui.Dummy(ImVec2(availX, advanceH))
+    }
 
-                if ImGui.IsKeyPressed(ImGuiKey_Home, false) {
-                    targetRow = selectableIndices.first
-                } else if ImGui.IsKeyPressed(ImGuiKey_End, false) {
-                    targetRow = selectableIndices.last
-                } else if ImGui.IsKeyPressed(ImGuiKey_PageUp, true) {
-                    let nextPos = max(0, currentPos - visibleRows)
-                    targetRow = selectableIndices[nextPos]
-                } else if ImGui.IsKeyPressed(ImGuiKey_PageDown, true) {
-                    let nextPos = min(selectableIndices.count - 1, currentPos + visibleRows)
-                    targetRow = selectableIndices[nextPos]
-                } else if let labelProvider = _typeAheadLabels {
-                    let typed = UI.typedCharacters
-                    if !typed.isEmpty {
-                        let labels = (0..<count).map { labelProvider($0) ?? "" }
-                        targetRow = KeyboardNavState.shared.matchListTypeAhead(
-                            listID: listID,
-                            typed: typed,
-                            labels: labels,
-                            isSelectable: { isRowSelectable($0) },
-                            currentIndex: focusedIdx
-                        )
-                    }
-                }
+    @MainActor private func drawDivider() {
+        let cursor = ImGui.GetCursorScreenPos()
+        let availX = ImGui.GetContentRegionAvail().x
+        if let dl = ImGui.GetWindowDrawList() {
+            // Position the 2px etched Platinum separator symmetrically between
+            // the visual baseline of the previous row and the top of the next row.
+            let x1 = Int32(floor(cursor.x))
+            let x2 = Int32(ceil(cursor.x + availX))
+            let y = Int32(floor(cursor.y - 1.0))
+            platinum_draw_separator(dl, x1, y, x2, y + 1, PlatinumIsWindowActive())
+        }
+        ImGui.Dummy(ImVec2(availX, 3.0))
+    }
 
-                if let targetRow, let targetID = rowIDs[targetRow] {
-                    selection.setIfChanged(Int32(targetRow))
-                    CImGui_SetNavID(targetID)
+    /// Opens the menu at the pointer, or below the row that has the keyboard focus.
+    @MainActor private func offerContextMenu(row i: Int, rowID: ImGuiID, hovered itemHovered: Bool, navFocused: Bool, menu rowContextMenu: @escaping @MainActor (Int) -> Void) {
+        let io = ImGui.GetIO()
+        let keyboardMenuKey = navFocused && !io.pointee.WantTextInput && (
+            ImGui.IsKeyPressed(ImGuiKey_Menu, false) ||
+            (io.pointee.KeyShift && ImGui.IsKeyPressed(ImGuiKey_F10, false))
+        )
+        if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+            let popupKey = "##sellist_\(rowID)"
+            if itemHovered && ImGui.IsMouseReleased(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue)) {
+                selection.setIfChanged(Int32(i))
+                NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
+            } else if keyboardMenuKey {
+                selection.setIfChanged(Int32(i))
+                let rectMin = ImGui.GetItemRectMin()
+                let rectMax = ImGui.GetItemRectMax()
+                NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImVec2(rectMin.x + 12, rectMax.y))
+            }
+            if NativeWindowManager.shared.isPopupOpen(id: popupKey) {
+                NativeWindowManager.shared.enqueueMenuPopup(id: popupKey) {
+                    rowContextMenu(i)
                 }
+            }
+        } else {
+            if keyboardMenuKey {
+                selection.setIfChanged(Int32(i))
+                ImGui.OpenPopup("##sellist_ctx", 0)
+            }
+            if ImGui.BeginPopupContextItem(nil, ImGuiPopupFlags(ImGuiPopupFlags_MouseButtonRight.rawValue)) {
+                rowContextMenu(i)
+                ImGui.EndPopup()
+            }
+            if ImGui.BeginPopup("##sellist_ctx", 0) {
+                rowContextMenu(i)
+                ImGui.EndPopup()
+            }
+        }
+    }
+
+    @MainActor private func navigateByKeyboard(from focusedRowIndex: Int?, rowIDs: [Int: ImGuiID], selectableIndices: [Int], listID: ImGuiID, minRowH: Float) {
+        // Keyboard list navigation (Home / End / PageUp / PageDown + Classic Mac Type-Ahead)
+        // when any row in this SelectableList holds keyboard focus.
+        let noPopupOpen: Bool = {
+            if NativeWindowManager.shared.isEnabled
+                && NativeWindowManager.shared.currentRenderingOverlayKey == nil
+                && NativeWindowManager.shared.hasOpenMenuOrComboPopup {
+                return false
+            }
+            return !ImGui.IsPopupOpen("", ImGuiPopupFlags(ImGuiPopupFlags_AnyPopupId.rawValue))
+        }()
+
+        if let focusedIdx = focusedRowIndex,
+           !selectableIndices.isEmpty,
+           noPopupOpen,
+           !ImGui.GetIO().pointee.WantTextInput {
+            let currentPos = selectableIndices.firstIndex(of: focusedIdx) ?? 0
+            let visibleRows = max(1, Int(ImGui.GetWindowHeight() / max(16.0, minRowH + ImGui.GetStyle().pointee.ItemSpacing.y)))
+            var targetRow: Int? = nil
+
+            if ImGui.IsKeyPressed(ImGuiKey_Home, false) {
+                targetRow = selectableIndices.first
+            } else if ImGui.IsKeyPressed(ImGuiKey_End, false) {
+                targetRow = selectableIndices.last
+            } else if ImGui.IsKeyPressed(ImGuiKey_PageUp, true) {
+                let nextPos = max(0, currentPos - visibleRows)
+                targetRow = selectableIndices[nextPos]
+            } else if ImGui.IsKeyPressed(ImGuiKey_PageDown, true) {
+                let nextPos = min(selectableIndices.count - 1, currentPos + visibleRows)
+                targetRow = selectableIndices[nextPos]
+            } else if let labelProvider = _typeAheadLabels {
+                let typed = UI.typedCharacters
+                if !typed.isEmpty {
+                    let labels = (0..<count).map { labelProvider($0) ?? "" }
+                    targetRow = KeyboardNavState.shared.matchListTypeAhead(
+                        listID: listID,
+                        typed: typed,
+                        labels: labels,
+                        isSelectable: { isRowSelectable($0) },
+                        currentIndex: focusedIdx
+                    )
+                }
+            }
+
+            if let targetRow, let targetID = rowIDs[targetRow] {
+                selection.setIfChanged(Int32(targetRow))
+                CImGui_SetNavID(targetID)
             }
         }
     }

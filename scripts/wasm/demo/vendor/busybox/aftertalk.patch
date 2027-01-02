@@ -20,7 +20,7 @@
    console.log("sh.wasm yore imports:", yoreNames.join(", "));
 --- a/vendor/busybox/wasi-compat/ash-aftertalk.patch
 +++ b/vendor/busybox/wasi-compat/ash-aftertalk.patch
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,113 @@
 +--- a/shell/ash.c
 ++++ b/shell/ash.c
 +@@ -369,6 +369,9 @@
@@ -124,6 +124,16 @@
 + 	*bufp = out;
 + 	return n;
 + }
++@@ -15796,6 +15845,9 @@
++ 		}
++ 	}
++ 	fs->gmp->trap_ptr = fs->gmp->trap;
+++	/* AfterTalk: the copies of descriptors that the parent made for its redirections are
+++	 * not here. Undoing these at exit failed, and the error led back to exit, for ever. */
+++	fs->gvp->redirlist = NULL;
++ 
++ 	/* Set global variables */
++ 	ASSIGN_CONST_PTR(&ash_ptr_to_globals_misc, fs->gmp);
 --- a/vendor/busybox/wasi-compat/yore_spawn.c
 +++ b/vendor/busybox/wasi-compat/yore_spawn.c
 @@ -90,6 +90,17 @@

@@ -250,8 +250,8 @@ extension SettingsScreen {
         Spacing()
 
         let tools = WASIMCPBridge.shared.toolDescriptors
-        let tableH = max(140, (UI.contentRegionAvail.y - PlatinumGroupBox.chromeHeight()).rounded(.down))
-        PlatinumGroupBox("Registered Tools (\(tools.count))", width: width) {
+        PlatinumGroupBox("Registered Tools (\(tools.count))", width: width, height: max(180, LayoutBounds.availableHeight())) {
+            let tableH = max(140, LayoutBounds.availableHeight().rounded(.down))
             ListTable(
                 "##wasi_mcp_tools_table",
                 columns: 2,
@@ -303,6 +303,7 @@ private struct YoreFSMountSnapshot: Decodable {
     let hasRegisteredCredentials: Bool?
 }
 
+/// Asks the page around the app to mount volumes, which only the page with the virtual LAN can do.
 @MainActor
 final class FSKitMountService {
     static let extensionBundleID = "com.codebutler.aftertalk.fs"

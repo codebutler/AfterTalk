@@ -20,6 +20,8 @@ import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
 
+/// The pages of the Settings window.
+///
 /// Stable Settings pane identifiers whose raw values match `AppState.selectedSettingsTab`
 /// (preserved for MCP `gui_dispatch`, menus, toolbar shortcuts, and screenshot QA).
 enum SettingsPane: Int32 {
@@ -47,6 +49,7 @@ typealias SettingsMonitorAction = ServiceHeaderAction
 /// Primary Start / Stop / Cancel service button placed consistently at the top-right of service panes.
 typealias SettingsServiceControl = ServiceHeaderControl
 
+/// The Settings window: a list of pages and the selected page.
 @MainActor
 struct SettingsScreen: Screen {
     let appState: AppState
@@ -524,22 +527,31 @@ struct SettingsScreen: Screen {
         )
     }
 
-    /// Anchors a `ClassicSoftwareLinks` footer consistently at the very bottom of any Settings pane or tab.
-    @UIBuilder func renderBottomSoftwareLinks(
-        prefix: String,
-        links: [ExternalLinkItem],
+    /// Renders an optional pane error and/or bottom software links inside a `BottomDockedLayout`
+    /// footer without introducing duplicate leading spacing.
+    @UIBuilder func renderPaneFooter(
+        error: String = "",
+        linksPrefix: String? = nil,
+        links: [ExternalLinkItem] = [],
         conjunction: String? = nil,
         suffix: String? = nil
     ) -> Void {
-        let itemGap = UI.itemSpacing.y
-        let linkRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 1
-        let pad = UI.contentRegionAvail.y - linkRowH
-        if pad > itemGap * 2 {
-            Dummy(size: ImVec2(0, (pad - itemGap).rounded(.down)))
-        } else {
+        let hasError = !error.isEmpty
+        let hasLinks = linksPrefix != nil && !links.isEmpty
+        if hasError {
+            ErrorText(error)
+        }
+        if hasError && hasLinks {
             Spacing()
         }
-        ClassicSoftwareLinks(prefix: prefix, links: links, conjunction: conjunction, suffix: suffix)
+        if let linksPrefix, !links.isEmpty {
+            ClassicSoftwareLinks(
+                prefix: linksPrefix,
+                links: links,
+                conjunction: conjunction,
+                suffix: suffix
+            )
+        }
     }
 
     /// Consistent wrapped error text footer for any Settings pane.

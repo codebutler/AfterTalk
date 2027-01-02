@@ -9,6 +9,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 
+/// The Time Activity window: which computers asked for the time.
 @MainActor
 struct TimeActivityScreen: Screen {
     let appState: AppState
@@ -84,15 +85,12 @@ struct TimeActivityScreen: Screen {
 
             let rows = filteredRows
 
-            // Main scrollable Platinum data-browser table leaving room for footer bar
-            ContentRegion { avail in
-                let footerReserve: Float = 30
-                let tableH = max(110, avail.y - footerReserve)
-
+            // Main scrollable Platinum data-browser table above auto-measured footer bar
+            BottomDockedLayout("##time_live_activity_layout", spacing: 8, minContentHeight: 110) { tableH in
                 ListTable(
                     "##time_live_activity_table",
                     columns: 4,
-                    size: ImVec2(avail.x, tableH)
+                    size: ImVec2(UI.contentRegionAvail.x, tableH)
                 ) {
                     TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
                     TableSetupColumn("Protocol", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 86)
@@ -118,44 +116,43 @@ struct TimeActivityScreen: Screen {
                         Text(row.detailLabel)
                     }
                 }
-            }
+            } footer: { [self] in
+                ContentRegion { [self] avail in
+                    let originX = UI.cursorPos.x
+                    let filterW: Float = 96
+                    let clearW: Float = 68
+                    let controlsW = filterW + clearW + 8
 
-            Spacing()
-            ContentRegion { [self] avail in
-                let originX = UI.cursorPos.x
-                let filterW: Float = 96
-                let clearW: Float = 68
-                let controlsW = filterW + clearW + 8
+                    let footerSummary: String = {
+                        if rows.isEmpty && !timeServer.recentSyncs.isEmpty {
+                            return "No requests match the filter."
+                        }
+                        if !timeServer.isRunning && rows.isEmpty {
+                            return "Start the server to answer Tardis / TimeLord and Mac OS 8.5–9 Date & Time requests."
+                        }
+                        if rows.isEmpty {
+                            return "No time sync requests recorded yet."
+                        }
+                        let tlCount = Int(min(timeServer.timeLordRequests, UInt64(Int.max)))
+                        let sntpCount = Int(min(timeServer.sntpRequests, UInt64(Int.max)))
+                        return "TimeLord: \(PlatinumForm.plural(tlCount, "request")), SNTP: \(PlatinumForm.plural(sntpCount, "request"))"
+                    }()
+                    Caption(footerSummary).alignTextToFramePadding()
 
-                let footerSummary: String = {
-                    if rows.isEmpty && !timeServer.recentSyncs.isEmpty {
-                        return "No requests match the filter."
-                    }
-                    if !timeServer.isRunning && rows.isEmpty {
-                        return "Start the server to answer Tardis / TimeLord and Mac OS 8.5–9 Date & Time requests."
-                    }
-                    if rows.isEmpty {
-                        return "No time sync requests recorded yet."
-                    }
-                    let tlCount = Int(min(timeServer.timeLordRequests, UInt64(Int.max)))
-                    let sntpCount = Int(min(timeServer.sntpRequests, UInt64(Int.max)))
-                    return "TimeLord: \(PlatinumForm.plural(tlCount, "request")), SNTP: \(PlatinumForm.plural(sntpCount, "request"))"
-                }()
-                Caption(footerSummary).alignTextToFramePadding()
+                    SameLine(spacing: 0)
+                    SetCursorPosX(max(originX + 240, originX + avail.x - controlsW))
+                    Combo(
+                        "##time_act_filter",
+                        currentItem: timeServer.$activityFilterIndex,
+                        items: Self.filterLabels
+                    )
+                    .itemWidth(filterW)
 
-                SameLine(spacing: 0)
-                SetCursorPosX(max(originX + 240, originX + avail.x - controlsW))
-                Combo(
-                    "##time_act_filter",
-                    currentItem: timeServer.$activityFilterIndex,
-                    items: Self.filterLabels
-                )
-                .itemWidth(filterW)
-
-                SameLine(spacing: 8)
-                BeginDisabled(timeServer.recentSyncs.isEmpty) { [self] in
-                    Button("Clear##time_act_clear", size: ImVec2(clearW, 0)) { [self] in
-                        timeServer.clearActivityLog()
+                    SameLine(spacing: 8)
+                    BeginDisabled(timeServer.recentSyncs.isEmpty) { [self] in
+                        Button("Clear##time_act_clear", size: ImVec2(clearW, 0)) { [self] in
+                            timeServer.clearActivityLog()
+                        }
                     }
                 }
             }

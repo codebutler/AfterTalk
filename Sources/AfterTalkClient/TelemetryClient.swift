@@ -152,6 +152,8 @@ public enum TelemetryError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
+/// Whether telemetry was sent.
+///
 /// Outcome returned by ``TelemetryClient/sendAppOpenedIfAllowed(surface:environment:isDebugBuild:)``
 /// and ``TelemetryClient/sendHeartbeatIfAllowed(surface:environment:isDebugBuild:)``.
 public enum TelemetrySendResult: Sendable, Equatable {
@@ -811,6 +813,8 @@ public enum TelemetryEnvironmentPolicy {
 
 // MARK: - HTTP Transport Abstraction
 
+/// Sends telemetry over HTTP.
+///
 /// Minimal HTTP POST transport used by ``TelemetryClient`` so network delivery can be
 /// implemented natively per platform and tested end-to-end against loopback servers.
 public protocol TelemetryHTTPTransport: Sendable {
@@ -880,6 +884,8 @@ public struct NIOTelemetryHTTPTransport: TelemetryHTTPTransport, Sendable {
 
 // MARK: - Telemetry Client Actor
 
+/// Sends anonymous usage data: one event when the app starts, and one each day while it runs.
+///
 /// Actor coordinating anonymous launch and 24-hour heartbeat telemetry for AfterTalk
 /// via TelemetryDeck Ingest API v3.
 ///

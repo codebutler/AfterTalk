@@ -59,50 +59,52 @@ extension SettingsScreen {
         let fieldX = PlatinumForm.labelColumnX(labels: ["Room Name:"], startX: 0, gap: 10)
         let fieldWidth = max(140, innerWidth - fieldX)
 
-        PlatinumGroupBox("Chat Room", width: width) { [self] in
-            BeginDisabled(chat.isRunning || chat.isStarting) { [self] in
-                Text("Room Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: fieldX)
-                SetNextItemWidth(fieldWidth)
-                InputText("##chat_room_name", text: Binding(
-                    get: { chat.roomName },
-                    set: { chat.roomName = $0; chat.persistConfig() }
-                ))
+        BottomDockedLayout("##settings_chat_pane", spacing: 8) { [self] _ in
+            PlatinumGroupBox("Chat Room", width: width) { [self] in
+                BeginDisabled(chat.isRunning || chat.isStarting) { [self] in
+                    Text("Room Name:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: fieldX)
+                    SetNextItemWidth(fieldWidth)
+                    InputText("##chat_room_name", text: Binding(
+                        get: { chat.roomName },
+                        set: { chat.roomName = $0; chat.persistConfig() }
+                    ))
+                }
+                if let problem = chat.problem { ErrorText(problem) }
+                Caption("In every room, people see your Computer Name, \"\(chat.nickname)\". You can change it in Network.", wrapped: true)
             }
-            if let problem = chat.problem { ErrorText(problem) }
-            Caption("In every room, people see your Computer Name, \"\(chat.nickname)\". You can change it in Network.", wrapped: true)
-        }
 
-        Spacing()
+            Spacing()
 
         #if !os(WASI)
-        PlatinumGroupBox("Lobby", width: width) { [self] in
-            Checkbox("Show the Lobby", value: Binding(
-                get: { appState.p2pService.lobbyEnabled },
-                set: { appState.p2pService.lobbyEnabled = $0; appState.p2pService.applySettingsChanges() }
-            ))
-            Caption(
-                "A room shared with your peers, and with their peers. While its window is open, everyone in it sees the "
-                    + "name \"\(chat.nickname)\", also people you don't know. Macs on your network find the room too.",
-                wrapped: true
-            )
-            Checkbox("Accept messages from people who are not my trusted peers", value: Binding(
-                get: { appState.p2pService.lobbyMessagesFromAnyone },
-                set: { appState.p2pService.lobbyMessagesFromAnyone = $0; appState.p2pService.applySettingsChanges() }
-            ))
-            .tooltip("When this is off, only your peers and people you wrote to first can write to you alone.")
-            Button("Blocked Computers...") { [self] in chat.showsBlocks = true }
-            blockedComputers
-        }
+            PlatinumGroupBox("Lobby", width: width) { [self] in
+                Checkbox("Show the Lobby", value: Binding(
+                    get: { appState.p2pService.lobbyEnabled },
+                    set: { appState.p2pService.lobbyEnabled = $0; appState.p2pService.applySettingsChanges() }
+                ))
+                Caption(
+                    "A room shared with your peers, and with their peers. While its window is open, everyone in it sees the "
+                        + "name \"\(chat.nickname)\", also people you don't know. Macs on your network find the room too.",
+                    wrapped: true
+                )
+                Checkbox("Accept messages from people who are not my trusted peers", value: Binding(
+                    get: { appState.p2pService.lobbyMessagesFromAnyone },
+                    set: { appState.p2pService.lobbyMessagesFromAnyone = $0; appState.p2pService.applySettingsChanges() }
+                ))
+                .tooltip("When this is off, only your peers and people you wrote to first can write to you alone.")
+                Button("Blocked Computers...") { [self] in chat.showsBlocks = true }
+                blockedComputers
+            }
         #endif
 
-        renderPaneError(chat.errorMessage.isEmpty ? chat.networkWarning : chat.errorMessage)
-
-        renderBottomSoftwareLinks(
-            prefix: "Vintage Mac software:",
-            links: [
-                ExternalLinkItem(label: "GlobalTalk Chat (System 7+)", url: "https://github.com/kalleboo/GlobalTalk-Chat/releases"),
-            ]
-        )
+            renderPaneError(chat.errorMessage.isEmpty ? chat.networkWarning : chat.errorMessage)
+        } footer: { [self] in
+            renderPaneFooter(
+                linksPrefix: "Vintage Mac software:",
+                links: [
+                    ExternalLinkItem(label: "GlobalTalk Chat (System 7+)", url: "https://github.com/kalleboo/GlobalTalk-Chat/releases"),
+                ]
+            )
+        }
     }
 }

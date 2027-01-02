@@ -13,6 +13,7 @@ import Logging
 
 // MARK: - SLPAFPBrowser Native Backend
 
+/// The running search of `SLPAFPBrowser`.
 private final class SLPAFPNativeState {
     let userAgent = SLPUserAgent()
 }

@@ -8,6 +8,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 
+/// Says that an archive was unpacked, with any warnings.
 @MainActor
 struct UnpackSummaryBanner: Screen {
     let session: BrowserSession

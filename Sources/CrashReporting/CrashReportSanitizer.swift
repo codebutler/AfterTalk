@@ -18,6 +18,8 @@ public import Sentry
 
 // MARK: - Crash Report Sanitizer
 
+/// Removes personal data from crash reports.
+///
 /// Strips PII, credentials, network addresses, hostnames, AppleTalk names/zones, peer IDs,
 /// home directory usernames, and CLI arguments from crash reports before transmission.
 ///
@@ -54,7 +56,7 @@ public enum CrashReportSanitizer {
         "imagewriter",
         "deskwriter",
         "stylewriter",
-        "epsonlq2",
+        "epsonlq2", "epson stylus color 880",
         "colorstylewriter6000",
         "lwselect300",
         "workstation",

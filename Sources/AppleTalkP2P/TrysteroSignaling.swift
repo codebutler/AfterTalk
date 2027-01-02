@@ -418,6 +418,10 @@ final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unc
     private var accumulated = ByteBuffer()
     private var waitingBytes = 0
     private var isPaused = false
+    /// A ping that arrived while the channel could not be written, held so its pong goes out once
+    /// writability returns rather than being lost (RFC 6455 §5.5.2). Only the newest is kept; §5.5.3
+    /// lets a single pong answer the pings before it.
+    private var pendingPong: ByteBuffer?
     /// Idle periods in a row without anything from the relay, not even a pong.
     private var silentPeriods = 0
     /// The connection is closed when this many periods passed in silence, all but the first after a ping.
@@ -469,15 +473,38 @@ final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unc
                 accumulated.clear()
             }
         case .ping:
-            var pongData = frame.unmaskedData
-            let pong = WebSocketFrame(fin: true, opcode: .pong, maskKey: Self.randomMaskKey(), data: pongData)
-            context.writeAndFlush(wrapOutboundOut(pong), promise: nil)
-            pongData.clear()
+            // While the outbound buffer is over its high-water mark, a pong would only pile on more
+            // unwritten data, so hold the newest ping's payload and answer once the channel drains
+            // (see channelWritabilityChanged). A single pong answers the pings before it (RFC 6455
+            // §5.5.3). This mirrors the LAN WebSocket server's ping handling.
+            guard context.channel.isWritable else {
+                pendingPong = frame.unmaskedData
+                break
+            }
+            sendPong(frame.unmaskedData, on: context)
         case .connectionClose:
             context.close(promise: nil)
         default:
             break
         }
+    }
+
+    /// Sends a held pong once the channel can take writes again, so a ping that arrived during
+    /// backpressure is still answered and the relay does not close the connection on a missed
+    /// keepalive (RFC 6455 §5.5.2).
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        if context.channel.isWritable, let payload = pendingPong {
+            pendingPong = nil
+            sendPong(payload, on: context)
+        }
+        context.fireChannelWritabilityChanged()
+    }
+
+    private func sendPong(_ payload: ByteBuffer, on context: ChannelHandlerContext) {
+        var data = payload
+        let pong = WebSocketFrame(fin: true, opcode: .pong, maskKey: Self.randomMaskKey(), data: data)
+        context.writeAndFlush(wrapOutboundOut(pong), promise: nil)
+        data.clear()
     }
 
     private func handle(_ text: String, on channel: any Channel) {

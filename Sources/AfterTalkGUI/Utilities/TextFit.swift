@@ -7,6 +7,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 
+/// Shortens text that does not fit.
 enum TextFit {
     /// Shortens `text` to one line of at most `maxWidth`.
     @MainActor

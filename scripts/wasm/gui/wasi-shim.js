@@ -69,8 +69,9 @@ export function createWasiShim(options = {}) {
     }
     return map.size > 0 ? map : undefined;
   };
-  const emitPut = (path, node) => {
-    if (onMutate) onMutate({ op: 'put', path, node });
+  /** `from` is the old path of a renamed entry. */
+  const emitPut = (path, node, from) => {
+    if (onMutate) onMutate({ op: 'put', path, node, from });
   };
   const emitDelete = (path) => {
     if (onMutate) onMutate({ op: 'delete', path });
@@ -607,13 +608,13 @@ export function createWasiShim(options = {}) {
           const suffix = oldPath === src ? '' : oldPath.slice(src.length);
           const nextPath = dst + suffix;
           vfs.set(nextPath, v);
-          emitPut(nextPath, v);
+          emitPut(nextPath, v, oldPath);
         }
       } else {
         vfs.delete(src);
         emitDelete(src);
         vfs.set(dst, node);
-        emitPut(dst, node);
+        emitPut(dst, node, src);
       }
       return ERRNO_SUCCESS;
     },
@@ -831,13 +832,13 @@ export function createWasiShim(options = {}) {
           const suffix = p === src ? '' : p.slice(src.length);
           const nextPath = dst + suffix;
           vfs.set(nextPath, v);
-          emitPut(nextPath, v);
+          emitPut(nextPath, v, p);
         }
       } else {
         vfs.delete(src);
         emitDelete(src);
         vfs.set(dst, node);
-        emitPut(dst, node);
+        emitPut(dst, node, src);
       }
     },
     hydrateEntries(entries) {

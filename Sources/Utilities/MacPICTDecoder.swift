@@ -39,7 +39,12 @@ public struct DecodedPICT: Sendable, Equatable {
     public let height: Int
     /// Decoded straight-alpha RGBA8888 pixel buffer (`width * height * 4` bytes).
     public let rgba: [UInt8]
-    /// Embedded JPEG or PNG bytes extracted from a `CompressedQuickTime` (`0x8200`) opcode, if any.
+    /// The JPEG and PNG files of all `CompressedQuickTime` (`0x8200`) opcodes, in the order in which they are drawn.
+    ///
+    /// The decoder can't read them. ``rgba`` shows a crossed box in the place of each, unless the files were decoded
+    /// elsewhere and passed to ``MacPICTDecoder/decode(_:hasFileHeader:embeddedImages:)``.
+    public let embeddedImages: [Data]
+    /// The JPEG or PNG file that is the whole picture: the only one in it, with nothing else drawn.
     public let embeddedImageData: Data?
     /// Format label for any `CompressedQuickTime` payload (`"JPEG"`, `"PNG"`, or `"QuickTime"`).
     public let embeddedImageFormat: String?
@@ -56,6 +61,7 @@ public struct DecodedPICT: Sendable, Equatable {
         width: Int,
         height: Int,
         rgba: [UInt8],
+        embeddedImages: [Data] = [],
         embeddedImageData: Data? = nil,
         embeddedImageFormat: String? = nil,
         extractedText: [String] = [],
@@ -67,10 +73,28 @@ public struct DecodedPICT: Sendable, Equatable {
         self.width = width
         self.height = height
         self.rgba = rgba
+        self.embeddedImages = embeddedImages
         self.embeddedImageData = embeddedImageData
         self.embeddedImageFormat = embeddedImageFormat
         self.extractedText = extractedText
         self.opcodeCount = opcodeCount
+    }
+}
+
+/// The pixels of an image file, with 4 bytes (RGBA) for each.
+public struct DecodedPICTImage: Sendable {
+    let rgba: [UInt8]
+    let width: Int
+    let height: Int
+
+    /// Returns `nil` if there are fewer bytes than the size needs.
+    public init?(rgba: [UInt8], width: Int, height: Int) {
+        guard width > 0, height > 0, width <= MacPICTDecoder.maxPixels / height, rgba.count >= width * height * 4 else {
+            return nil
+        }
+        self.rgba = rgba
+        self.width = width
+        self.height = height
     }
 }
 
@@ -112,7 +136,7 @@ public enum MacPICTDecoder {
     }
 
     /// 8-bit sRGB pixel color used by the internal software rasterizer.
-    private struct RGB {
+    private struct RGB: Equatable {
         var r: UInt8
         var g: UInt8
         var b: UInt8
@@ -146,8 +170,21 @@ public enum MacPICTDecoder {
         decode(data, hasFileHeader: hasFileHeader, pixelWorkLimit: maxPixelWork)
     }
 
+    /// Decodes a picture again and draws the image files in it, which the caller has decoded.
+    ///
+    /// - Parameter embeddedImages: One entry for each of ``DecodedPICT/embeddedImages``, `nil` for a file that
+    ///   could not be decoded.
+    public static func decode(_ data: Data, hasFileHeader: Bool? = nil, embeddedImages: [DecodedPICTImage?]) -> DecodedPICT? {
+        decode(data, hasFileHeader: hasFileHeader, pixelWorkLimit: maxPixelWork, images: embeddedImages)
+    }
+
     /// Decodes a picture with an explicit rasterizer work limit (see ``maxPixelWork``).
-    static func decode(_ data: Data, hasFileHeader: Bool? = nil, pixelWorkLimit: Int) -> DecodedPICT? {
+    ///
+    /// - Parameter omitsQuickTimeNotice: Leaves out the text for Macs without QuickTime from the start.
+    static func decode(
+        _ data: Data, hasFileHeader: Bool? = nil, pixelWorkLimit: Int, images: [DecodedPICTImage?] = [],
+        omitsQuickTimeNotice: Bool = false
+    ) -> DecodedPICT? {
         let pictStart: Int
         let hadHeader: Bool
         let header: ProbedHeader
@@ -206,7 +243,11 @@ public enum MacPICTDecoder {
         var isExtendedV2 = false
         /// Whether the picture's own pixels are too many for the canvas, so that only a part of it would be drawn.
         var isTooLargeToDraw = false
-        var embeddedImageData: Data?
+        var embeddedImages: [Data] = []
+        /// Whether an image leaves a margin, or is cropped or clipped.
+        var isImageOnlyPart = false
+        /// Whether the text for Macs without QuickTime was drawn before the first image was found.
+        var hasDrawnNotice = false
         var embeddedImageFormat: String?
         var extractedText: [String] = []
         var opcodeCount = 0
@@ -228,6 +269,15 @@ public enum MacPICTDecoder {
         func draw(_ kind: QuickDrawShape.Kind, in rect: QDRect, verb: UInt16) {
             let shape = QuickDrawShape(kind, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom)
             canvas.drawShape(shape, paint: paint(verb: verb), pen: verb == 0 ? penSize : nil)
+        }
+        func drawText(_ bytes: [UInt8]?) {
+            guard let bytes, let text = MacRomanCodec.decode(bytes), !text.isEmpty else { return }
+            extractedText.append(text)
+            if isQuickTimeNotice(text) {
+                if omitsQuickTimeNotice || !embeddedImages.isEmpty { return }
+                hasDrawnNotice = true
+            }
+            canvas.drawText(text, x: textPos.x, baselineY: textPos.y, size: textSize, color: fgColor)
         }
         func drawPolygon(_ points: [(x: Int, y: Int)], verb: UInt16) {
             // Going through the points takes time also when none is on the canvas, and one byte draws them all again.
@@ -263,13 +313,9 @@ public enum MacPICTDecoder {
 
             case 0x0001: // Clip: Region record (rgnSize: UInt16, rgnBBox: Rect, optional scan data)
                 guard let rgnSize = reader.readUInt16Checked(), rgnSize >= 2 else { break }
-                let bodyLen = Int(rgnSize) - 2
-                if bodyLen >= 8, let r = reader.readRectChecked() {
-                    canvas.clipRect = r
-                    reader.skip(bodyLen - 8)
-                } else {
-                    reader.skip(bodyLen)
-                }
+                let end = min(data.count, reader.cursor + Int(rgnSize) - 2)
+                if let region = Region(&reader, end: end, canvas: &canvas) { canvas.clip = region }
+                reader.cursor = end
 
             case 0x0002: // BkPat (8-byte 8x8 1-bit background pattern)
                 backgroundPatternColor = nil
@@ -399,37 +445,19 @@ public enum MacPICTDecoder {
                 let x = Int(reader.readInt16())
                 let count = Int(reader.readUInt8())
                 textPos = (x: x, y: y)
-                if let textBytes = reader.readBytes(count) {
-                    let str = MacRomanCodec.decode(textBytes) ?? ""
-                    if !str.isEmpty {
-                        extractedText.append(str)
-                        canvas.drawText(str, x: x, baselineY: y, size: textSize, color: fgColor)
-                    }
-                }
+                drawText(reader.readBytes(count))
 
             case 0x0029: // DHText (unsigned 8-bit dh + 1-byte count + MacRoman text bytes)
                 let dh = Int(reader.readUInt8())
                 let count = Int(reader.readUInt8())
                 textPos.x = advance(textPos.x, by: dh)
-                if let textBytes = reader.readBytes(count) {
-                    let str = MacRomanCodec.decode(textBytes) ?? ""
-                    if !str.isEmpty {
-                        extractedText.append(str)
-                        canvas.drawText(str, x: textPos.x, baselineY: textPos.y, size: textSize, color: fgColor)
-                    }
-                }
+                drawText(reader.readBytes(count))
 
             case 0x002A: // DVText (unsigned 8-bit dv + 1-byte count + MacRoman text bytes)
                 let dv = Int(reader.readUInt8())
                 let count = Int(reader.readUInt8())
                 textPos.y = advance(textPos.y, by: dv)
-                if let textBytes = reader.readBytes(count) {
-                    let str = MacRomanCodec.decode(textBytes) ?? ""
-                    if !str.isEmpty {
-                        extractedText.append(str)
-                        canvas.drawText(str, x: textPos.x, baselineY: textPos.y, size: textSize, color: fgColor)
-                    }
-                }
+                drawText(reader.readBytes(count))
 
             case 0x002B: // DHDVText (unsigned 8-bit dh, dv + 1-byte count + MacRoman text bytes)
                 let dh = Int(reader.readUInt8())
@@ -437,13 +465,7 @@ public enum MacPICTDecoder {
                 let count = Int(reader.readUInt8())
                 textPos.x = advance(textPos.x, by: dh)
                 textPos.y = advance(textPos.y, by: dv)
-                if let textBytes = reader.readBytes(count) {
-                    let str = MacRomanCodec.decode(textBytes) ?? ""
-                    if !str.isEmpty {
-                        extractedText.append(str)
-                        canvas.drawText(str, x: textPos.x, baselineY: textPos.y, size: textSize, color: fgColor)
-                    }
-                }
+                drawText(reader.readBytes(count))
 
             case 0x002C, 0x002D, 0x002E: // fontName (2+len), lineJustify (10), glyphState (2+len)
                 if opcode == 0x002D {
@@ -576,6 +598,8 @@ public enum MacPICTDecoder {
                 decodeDirectBits(
                     reader: &reader,
                     hasRegion: opcode == 0x009B,
+                    fg: fgColor,
+                    bg: bgColor,
                     canvas: &canvas
                 )
 
@@ -628,7 +652,14 @@ public enum MacPICTDecoder {
                 let start = reader.cursor
                 if opcode == 0x8200, let sub = data.safeSubdata(offset: start, length: len) {
                     if let extracted = extractEmbeddedQuickTimeImage(from: sub) {
-                        embeddedImageData = extracted.data
+                        let placement = QuickTimePlacement(payload: sub, canvas: &canvas)
+                        if !placement.isWholePicture(of: canvas) { isImageOnlyPart = true }
+                        if embeddedImages.count < images.count {
+                            drawQuickTimeImage(
+                                images[embeddedImages.count], at: placement, fg: fgColor, bg: bgColor, canvas: &canvas
+                            )
+                        }
+                        embeddedImages.append(extracted.data)
                         embeddedImageFormat = extracted.format
                     } else if embeddedImageFormat == nil {
                         embeddedImageFormat = "QuickTime"
@@ -646,6 +677,18 @@ public enum MacPICTDecoder {
             }
         }
 
+        var embeddedImageData: Data?
+        if images.isEmpty, !embeddedImages.isEmpty {
+            if !hasDrawnNotice, !isImageOnlyPart, embeddedImages.count == 1, canvas.rgba.allSatisfy({ $0 == 255 }) {
+                embeddedImageData = embeddedImages[0]
+            } else {
+                // Go through it again, now without the notice, or with a box in the place of each image.
+                return decode(
+                    data, hasFileHeader: hasFileHeader, pixelWorkLimit: pixelWorkLimit,
+                    images: hasDrawnNotice ? [] : embeddedImages.map { _ in nil }, omitsQuickTimeNotice: true
+                )
+            }
+        }
         if isTooLargeToDraw, embeddedImageData == nil { return nil }
         return DecodedPICT(
             version: header.version,
@@ -654,6 +697,7 @@ public enum MacPICTDecoder {
             width: width,
             height: height,
             rgba: canvas.rgba,
+            embeddedImages: embeddedImages,
             embeddedImageData: embeddedImageData,
             embeddedImageFormat: embeddedImageFormat,
             extractedText: extractedText,
@@ -765,11 +809,7 @@ public enum MacPICTDecoder {
             return
         }
 
-        if hasRegion {
-            if let rgnSize = reader.readUInt16Checked(), rgnSize >= 2 {
-                reader.skip(Int(rgnSize) - 2)
-            }
-        }
+        let mask = hasRegion ? readMask(&reader, canvas: &canvas) : nil
 
         // QuickDraw stores PackBits rows uncompressed whenever rowBytes < 8.
         let usePackBits = packed && rowBytes >= 8
@@ -807,16 +847,6 @@ public enum MacPICTDecoder {
             }
         }
 
-        // Nearest-neighbor blit from srcRect into dstRect respecting transfer mode transparency.
-        let copySrcW = max(1, srcRect.width)
-        let copySrcH = max(1, srcRect.height)
-        let copyDstW = dstRect.width
-        let copyDstH = dstRect.height
-        guard copyDstW > 0, copyDstH > 0 else { return }
-
-        // QuickDraw srcOr (1) and transparent (36) modes leave background pixels untouched.
-        let transparentWhite = (mode & 0x07) == 1 || (mode & 0x3F) == 36
-
         // `rowBytes` and `bounds` are independent fields of the BitMap/PixMap record, so a malformed
         // picture can claim more pixels per row than its rows hold. Only pixels backed by row data
         // are drawn; the rest of the destination keeps its previous contents.
@@ -827,50 +857,30 @@ public enum MacPICTDecoder {
         }
         let readableW = min(srcW, storedPixelsPerRow)
 
-        // `dstRect` is any Int16 Rect (up to 65535 x 65535); walk only its visible part.
-        guard let visible = canvas.visiblePart(of: dstRect), canvas.charge(visible.width * visible.height) else {
-            return
-        }
-        for dy in (visible.top - dstRect.top)..<(visible.bottom - dstRect.top) {
-            let sy = (srcRect.top - bounds.top) + scale(dy, by: copySrcH, over: copyDstH)
-            guard sy >= 0, sy < srcH else { continue }
+        canvas.copyBits(
+            bounds: bounds, readableWidth: readableW, from: srcRect, to: dstRect, mode: mode, mask: mask, fg: fg, bg: bg
+        ) { sx, sy in
             let rowBase = sy * rowBytes
-
-            for dx in (visible.left - dstRect.left)..<(visible.right - dstRect.left) {
-                let sx = (srcRect.left - bounds.left) + scale(dx, by: copySrcW, over: copyDstW)
-                guard sx >= 0, sx < readableW else { continue }
-
-                let color: RGB
-                let isBg: Bool
-                if !isPixMap {
-                    // 1-bit BitMap: MSB-first bit order; bit 1 = fgColor, bit 0 = bgColor.
-                    let byte = pixels[rowBase + (sx >> 3)]
-                    let bit = (byte >> (7 - (sx & 7))) & 1
-                    isBg = (bit == 0)
-                    color = bit == 1 ? fg : bg
-                } else {
-                    let idx: Int
-                    switch pixelSize {
-                    case 1:
-                        let byte = pixels[rowBase + (sx >> 3)]
-                        idx = Int((byte >> (7 - (sx & 7))) & 1)
-                    case 2:
-                        let byte = pixels[rowBase + (sx >> 2)]
-                        idx = Int((byte >> (6 - (sx & 3) * 2)) & 0x03)
-                    case 4:
-                        let byte = pixels[rowBase + (sx >> 1)]
-                        idx = Int((sx & 1) == 0 ? (byte >> 4) : (byte & 0x0F))
-                    default:
-                        idx = sx < rowBytes ? Int(pixels[rowBase + sx]) : 0
-                    }
-                    color = idx < palette.count ? palette[idx] : RGB(r: 0, g: 0, b: 0)
-                    isBg = (color.r == bg.r && color.g == bg.g && color.b == bg.b)
-                }
-
-                if transparentWhite && isBg { continue }
-                canvas.setPixel(qdX: dstRect.left + dx, qdY: dstRect.top + dy, color: color)
+            func bits(_ size: Int) -> Int {
+                // The leftmost pixel is in the highest bits.
+                let perByte = 8 / size
+                return Int(pixels[rowBase + sx / perByte]) >> ((perByte - 1 - sx % perByte) * size) & ((1 << size) - 1)
             }
+            guard isPixMap else { return .bit(bits(1) == 1) }
+            let index = switch pixelSize {
+            case 1, 2, 4: bits(pixelSize)
+            default: Int(pixels[rowBase + sx])
+            }
+            return .color(index < palette.count ? palette[index] : RGB(r: 0, g: 0, b: 0))
         }
+    }
+
+    /// Reads the region that limits `BitsRgn`, `PackBitsRgn` and `DirectBitsRgn`, in the coordinates of the destination.
+    private static func readMask(_ reader: inout ByteReader, canvas: inout CanvasBuffer) -> Region? {
+        guard let size = reader.readUInt16Checked(), size >= 2 else { return nil }
+        let end = min(reader.data.count, reader.cursor + Int(size) - 2)
+        defer { reader.cursor = end }
+        return Region(&reader, end: end, canvas: &canvas)
     }
 
     /// Decodes `DirectBitsRect` (`0x009A`) and `DirectBitsRgn` (`0x009B`) direct-RGB opcodes.
@@ -889,6 +899,8 @@ public enum MacPICTDecoder {
     private static func decodeDirectBits(
         reader: inout ByteReader,
         hasRegion: Bool,
+        fg: RGB,
+        bg: RGB,
         canvas: inout CanvasBuffer
     ) {
         // Full 50-byte PixMap starts with 4-byte baseAddr sentinel (0x000000FF).
@@ -916,15 +928,11 @@ public enum MacPICTDecoder {
 
         guard let srcRect = reader.readRectChecked(),
               let dstRect = reader.readRectChecked(),
-              let _ = reader.readUInt16Checked() else {
+              let mode = reader.readUInt16Checked() else {
             return
         }
 
-        if hasRegion {
-            if let rgnSize = reader.readUInt16Checked(), rgnSize >= 2 {
-                reader.skip(Int(rgnSize) - 2)
-            }
-        }
+        let mask = hasRegion ? readMask(&reader, canvas: &canvas) : nil
 
         // Inside Macintosh: Imaging with QuickDraw, Ch. 4 (p. 4-53) & Appendix A (p. A-19):
         // packType == 0 selects default packing whenever rowBytes >= 8 (packType 3 for 16-bit,
@@ -1043,27 +1051,11 @@ public enum MacPICTDecoder {
             }
         }
 
-        // Blit srcRect -> dstRect.
-        let copySrcW = max(1, srcRect.width)
-        let copySrcH = max(1, srcRect.height)
-        let copyDstW = dstRect.width
-        let copyDstH = dstRect.height
-        guard copyDstW > 0, copyDstH > 0 else { return }
-
-        // `dstRect` is any Int16 Rect (up to 65535 x 65535); walk only its visible part.
-        guard let visible = canvas.visiblePart(of: dstRect), canvas.charge(visible.width * visible.height) else {
-            return
-        }
-        for dy in (visible.top - dstRect.top)..<(visible.bottom - dstRect.top) {
-            let sy = (srcRect.top - bounds.top) + scale(dy, by: copySrcH, over: copyDstH)
-            guard sy >= 0, sy < srcH else { continue }
-            for dx in (visible.left - dstRect.left)..<(visible.right - dstRect.left) {
-                let sx = (srcRect.left - bounds.left) + scale(dx, by: copySrcW, over: copyDstW)
-                guard sx >= 0, sx < srcW else { continue }
-                let idx = (sy * srcW + sx) * 4
-                let color = RGB(r: rowRGBA[idx], g: rowRGBA[idx + 1], b: rowRGBA[idx + 2])
-                canvas.setPixel(qdX: dstRect.left + dx, qdY: dstRect.top + dy, color: color)
-            }
+        canvas.copyBits(
+            bounds: bounds, readableWidth: srcW, from: srcRect, to: dstRect, mode: mode, mask: mask, fg: fg, bg: bg
+        ) { sx, sy in
+            let index = (sy * srcW + sx) * 4
+            return .color(RGB(r: rowRGBA[index], g: rowRGBA[index + 1], b: rowRGBA[index + 2]))
         }
     }
 
@@ -1195,6 +1187,106 @@ public enum MacPICTDecoder {
         return nil
     }
 
+    /// Whether `text` is a line of the notice that QuickTime puts into a picture for Macs without QuickTime:
+    /// "QuickTime™ and a Photo - JPEG decompressor are needed to see this picture."
+    private static func isQuickTimeNotice(_ text: String) -> Bool {
+        text.hasPrefix("QuickTime\u{2122} and a") || text.hasSuffix(" decompressor") || text.hasPrefix("are needed to see this picture")
+    }
+
+    /// Where and how a compressed image is drawn.
+    ///
+    /// Layout of `CompressedQuickTime` (*Inside Macintosh: QuickTime*, ch. 3, "Compressed Picture Opcodes"): version (2),
+    /// matrix (36), matte size (4), matte rectangle (8), transfer mode (2), source rectangle (8), accuracy (4),
+    /// mask region size (4), matte, mask region, image description, image.
+    private struct QuickTimePlacement {
+        /// The part of the image that is drawn.
+        let source: QDRect
+        /// Its place in the picture, `nil` if the payload gives none.
+        let target: QDRect?
+        let mode: UInt16
+        let mask: Region?
+        /// The size of the whole image (`ImageDescription`, bytes 32 to 35), 0 if it is missing.
+        let imageSize: (width: Int, height: Int)
+
+        /// Rotated images are drawn upright.
+        init(payload: Data, canvas: inout CanvasBuffer) {
+            var reader = ByteReader(data: Data(payload), pictStart: 0, cursor: 2)
+            // The matrix has 16.16 numbers, except for its third column.
+            let matrix = (0..<9).map { _ in Double(Int32(bitPattern: reader.readUInt32())) / 65536 }
+            let matteSize = reader.readUInt32()
+            reader.skip(8)
+            mode = reader.readUInt16()
+            source = reader.readRectChecked() ?? QDRect(top: 0, left: 0, bottom: 0, right: 0)
+            reader.skip(4)
+            let maskSize = Int(min(reader.readUInt32(), 0xFFFF))
+            reader.skip(Int(min(matteSize, UInt32(reader.remaining))))
+            let maskEnd = min(payload.count, reader.cursor + maskSize)
+            if maskSize >= 10 {
+                _ = reader.readUInt16()
+                mask = Region(&reader, end: maskEnd, canvas: &canvas)
+            } else {
+                mask = nil
+            }
+            reader.cursor = maskEnd
+            reader.skip(32)
+            let width = Int(reader.readUInt16())
+            imageSize = (width, Int(reader.readUInt16()))
+
+            func place(_ value: Int, scale: Double, offset: Double) -> Int {
+                Int(min(max((Double(value) * scale + offset).rounded(), -32768), 32767))
+            }
+            let target = QDRect(
+                top: place(source.top, scale: matrix[4], offset: matrix[7]),
+                left: place(source.left, scale: matrix[0], offset: matrix[6]),
+                bottom: place(source.bottom, scale: matrix[4], offset: matrix[7]),
+                right: place(source.right, scale: matrix[0], offset: matrix[6])
+            )
+            self.target = target.width > 0 && target.height > 0 ? target : nil
+        }
+
+        /// Whether the image file by itself looks like the picture: all of it is drawn, over the whole canvas.
+        func isWholePicture(of canvas: CanvasBuffer) -> Bool {
+            guard let target else { return true }
+            func covers(_ rect: QDRect) -> Bool {
+                rect.top <= canvas.bounds.top && rect.left <= canvas.bounds.left
+                    && rect.bottom >= canvas.bounds.bottom && rect.right >= canvas.bounds.right
+            }
+            let isCropped = imageSize.width > 0 && imageSize.height > 0
+                && (source.width < imageSize.width || source.height < imageSize.height)
+            let isClipped = canvas.clip.map { !$0.bands.isEmpty || !covers($0.bounds) } ?? false
+            return covers(target) && target.width == canvas.width && target.height == canvas.height
+                && mask == nil && !isCropped && !isClipped
+        }
+    }
+
+    /// Draws a decoded image in its place, or a crossed box if it is `nil`.
+    private static func drawQuickTimeImage(
+        _ image: DecodedPICTImage?, at placement: QuickTimePlacement, fg: RGB, bg: RGB, canvas: inout CanvasBuffer
+    ) {
+        guard let image else {
+            guard let target = placement.target else { return }
+            let gray = RGB(r: 0xDD, g: 0xDD, b: 0xDD), black = RGB(r: 0, g: 0, b: 0)
+            let solid = [UInt8](repeating: 0xFF, count: 8)
+            canvas.fillRectSolid(target, color: gray)
+            canvas.frameRect(target, penW: 1, penH: 1, pattern: solid, fg: black, bg: black)
+            for (from, to) in [(target.left, target.right - 1), (target.right - 1, target.left)] {
+                canvas.drawLine(
+                    x0: from, y0: target.top, x1: to, y1: target.bottom - 1, penW: 1, penH: 1, pattern: solid, fg: black, bg: black
+                )
+            }
+            return
+        }
+        let whole = QDRect(top: 0, left: 0, bottom: image.height, right: image.width)
+        let source = placement.source
+        canvas.copyBits(
+            bounds: whole, readableWidth: image.width, from: source.width > 0 && source.height > 0 ? source : whole,
+            to: placement.target ?? canvas.bounds, mode: placement.mode, mask: placement.mask, fg: fg, bg: bg
+        ) { x, y in
+            let index = (y * image.width + x) * 4
+            return .color(RGB(r: image.rgba[index], g: image.rgba[index + 1], b: image.rgba[index + 2]))
+        }
+    }
+
     // MARK: - Helpers & Opcode Skipper
 
     /// Maps Classic Basic QuickDraw 8-color constants (`FgColor` `0x000E` / `BkColor` `0x000F`)
@@ -1242,6 +1334,13 @@ public enum MacPICTDecoder {
             return ([UInt8](repeating: 0xFF, count: 8), RGB(r: rgb[0], g: rgb[2], b: rgb[4]))
         }
         return (bits, nil)
+    }
+
+    /// A pixel of a bitmap that is copied into the picture.
+    private enum SourcePixel {
+        /// A pixel of a `BitMap`: black, which takes the foreground color, or white, which takes the background color.
+        case bit(Bool)
+        case color(RGB)
     }
 
     /// How a shape changes the pixels it covers.
@@ -1466,7 +1565,9 @@ public enum MacPICTDecoder {
         let height: Int
         var originX: Int
         var originY: Int
-        var clipRect: QDRect?
+        var clip: Region? { didSet { clipRun = nil } }
+        /// The last run of pixels looked up in `clip`: all of them are visible, or none.
+        private var clipRun: (y: Int, columns: Range<Int>, isVisible: Bool)?
         var rgba: [UInt8]
         /// Rasterizer work left for this picture (see `MacPICTDecoder.maxPixelWork`).
         private var remainingWork: Int
@@ -1481,6 +1582,107 @@ public enum MacPICTDecoder {
             self.originY = originY
             // QuickDraw GrafPorts default to an opaque white canvas.
             self.rgba = [UInt8](repeating: 255, count: width * height * 4)
+        }
+
+        var bounds: QDRect { QDRect(top: originY, left: originX, bottom: originY + height, right: originX + width) }
+
+        /// Whether the clipping region leaves the pixel visible. Most calls ask about the pixel next to the last one.
+        private mutating func isInsideClip(_ x: Int, _ y: Int) -> Bool {
+            guard let clip else { return true }
+            if let clipRun, clipRun.y == y, clipRun.columns.contains(x) { return clipRun.isVisible }
+            let spans = clip.spans(onRow: y)
+            // The number of runs that start at or left of the pixel
+            var low = 0, high = spans.count
+            while low < high {
+                let middle = (low + high) / 2
+                if spans[middle].lowerBound <= x { low = middle + 1 } else { high = middle }
+            }
+            let isVisible = low > 0 && x < spans[low - 1].upperBound
+            let start = low == 0 ? Int.min : isVisible ? spans[low - 1].lowerBound : spans[low - 1].upperBound
+            let end = isVisible ? spans[low - 1].upperBound : low < spans.count ? spans[low].lowerBound : Int.max
+            clipRun = (y, start..<end, isVisible)
+            return isVisible
+        }
+
+        /// Copies a part of a bitmap into a rectangle of the picture, like `CopyBits`.
+        ///
+        /// - Parameters:
+        ///   - bounds: The coordinates of the bitmap.
+        ///   - readableWidth: How many pixels of each row there are.
+        ///   - pixel: Returns the pixel in a column and row of the bitmap, both from 0.
+        mutating func copyBits(
+            bounds: QDRect, readableWidth: Int, from source: QDRect, to target: QDRect, mode: UInt16, mask: Region?,
+            fg: RGB, bg: RGB, pixel: (Int, Int) -> SourcePixel
+        ) {
+            // `target` is any Int16 Rect (up to 65535 x 65535); walk only its visible part.
+            guard target.width > 0, target.height > 0, let visible = visiblePart(of: target),
+                  charge(visible.width * visible.height) else { return }
+            let sourceWidth = max(1, source.width), sourceHeight = max(1, source.height)
+            for y in visible.top..<visible.bottom {
+                let sy = source.top - bounds.top + scale(y - target.top, by: sourceHeight, over: target.height)
+                guard sy >= 0, sy < bounds.height else { continue }
+                let columns = visible.left..<visible.right
+                let spans = mask?.spans(onRow: y) ?? [columns]
+                guard mask == nil || charge(spans.count) else { return }
+                for span in spans {
+                    for x in span.clamped(to: columns) {
+                        let sx = source.left - bounds.left + scale(x - target.left, by: sourceWidth, over: target.width)
+                        guard sx >= 0, sx < readableWidth else { continue }
+                        combine(pixel(sx, sy), qdX: x, qdY: y, mode: mode, fg: fg, bg: bg)
+                    }
+                }
+            }
+        }
+
+        /// Draws one pixel of a bitmap in a source transfer mode (*Inside Macintosh: Imaging with QuickDraw*, ch. 3,
+        /// "Boolean Transfer Modes With 1-Bit Pixels", and ch. 4, "Boolean Transfer Modes With Color Pixels").
+        ///
+        /// Modes 0 to 7 are copy, or, xor and bic (clear), then the same with the source inverted. Black pixels act and
+        /// white ones leave the picture alone. For colors QuickDraw combines the bits, where black is 0 in each channel.
+        private mutating func combine(_ source: SourcePixel, qdX: Int, qdY: Int, mode: UInt16, fg: RGB, bg: RGB) {
+            // `ditherCopy` (64) is added to another mode.
+            let mode = mode & 0x3F
+            let isInverted = mode < 8 && mode & 4 != 0
+            let operation = mode < 8 ? mode & 3 : 0
+            switch source {
+            case .bit(let bit):
+                let isBlack = bit != isInverted
+                switch operation {
+                case 0:
+                    // 36 is `transparent`: the background color is not drawn.
+                    if isBlack || mode != 36 { setPixel(qdX: qdX, qdY: qdY, color: isBlack ? fg : bg) }
+                case 1: if isBlack { setPixel(qdX: qdX, qdY: qdY, color: fg) }
+                case 2: if isBlack { changePixel(qdX: qdX, qdY: qdY) { old, _ in ~old } }
+                default: if isBlack { setPixel(qdX: qdX, qdY: qdY, color: bg) }
+                }
+            case .color(var color):
+                if mode == 36, color == bg { return }
+                if isInverted { color = RGB(r: ~color.r, g: ~color.g, b: ~color.b) }
+                let (r, g, b) = (color.r, color.g, color.b)
+                switch operation {
+                case 0: setPixel(qdX: qdX, qdY: qdY, color: color)
+                case 1: changePixel(qdX: qdX, qdY: qdY, r: r, g: g, b: b) { $0 & $1 }
+                case 2: changePixel(qdX: qdX, qdY: qdY, r: r, g: g, b: b) { $0 ^ ~$1 }
+                default: changePixel(qdX: qdX, qdY: qdY, r: r, g: g, b: b) { $0 | ~$1 }
+                }
+            }
+        }
+
+        private mutating func changePixel(
+            qdX: Int, qdY: Int, r: UInt8 = 0, g: UInt8 = 0, b: UInt8 = 0, _ change: (UInt8, UInt8) -> UInt8
+        ) {
+            guard let index = visibleIndex(qdX: qdX, qdY: qdY) else { return }
+            rgba[index] = change(rgba[index], r)
+            rgba[index + 1] = change(rgba[index + 1], g)
+            rgba[index + 2] = change(rgba[index + 2], b)
+        }
+
+        /// Where the pixel is in `rgba`, or `nil` if it is outside of the picture or the clipping region.
+        private mutating func visibleIndex(qdX: Int, qdY: Int) -> Int? {
+            let x = qdX - originX
+            let y = qdY - originY
+            guard x >= 0, x < width, y >= 0, y < height, isInsideClip(qdX, qdY) else { return nil }
+            return (y * width + x) * 4
         }
 
         /// Reserves `pixels` units of rasterizer work before an operation starts.
@@ -1505,7 +1707,7 @@ public enum MacPICTDecoder {
                 bottom: min(originY + height, rect.bottom),
                 right: min(originX + width, rect.right)
             )
-            if let clip = clipRect {
+            if let clip = clip?.bounds {
                 part.top = max(part.top, clip.top)
                 part.left = max(part.left, clip.left)
                 part.bottom = min(part.bottom, clip.bottom)
@@ -1515,15 +1717,7 @@ public enum MacPICTDecoder {
         }
 
         mutating func setPixel(qdX: Int, qdY: Int, color: RGB) {
-            if let clip = clipRect {
-                guard qdX >= clip.left, qdX < clip.right, qdY >= clip.top, qdY < clip.bottom else {
-                    return
-                }
-            }
-            let x = qdX - originX
-            let y = qdY - originY
-            guard x >= 0, x < width, y >= 0, y < height else { return }
-            let idx = (y * width + x) * 4
+            guard let idx = visibleIndex(qdX: qdX, qdY: qdY) else { return }
             rgba[idx] = color.r
             rgba[idx + 1] = color.g
             rgba[idx + 2] = color.b
@@ -1563,12 +1757,7 @@ public enum MacPICTDecoder {
             guard let visible = visiblePart(of: rect), charge(visible.width * visible.height) else { return }
             for y in visible.top..<visible.bottom {
                 for x in visible.left..<visible.right {
-                    let cx = x - originX
-                    let cy = y - originY
-                    let idx = (cy * width + cx) * 4
-                    rgba[idx] = 255 &- rgba[idx]
-                    rgba[idx + 1] = 255 &- rgba[idx + 1]
-                    rgba[idx + 2] = 255 &- rgba[idx + 2]
+                    changePixel(qdX: x, qdY: y) { old, _ in ~old }
                 }
             }
         }
@@ -1700,8 +1889,7 @@ public enum MacPICTDecoder {
                 for x in span { setPixel(qdX: x, qdY: y, color: (row >> (7 - (x & 7))) & 1 == 1 ? fg : bg) }
             case .invert:
                 for x in span {
-                    let index = ((y - originY) * width + x - originX) * 4
-                    for channel in index..<(index + 3) { rgba[channel] = 255 &- rgba[channel] }
+                    changePixel(qdX: x, qdY: y) { old, _ in ~old }
                 }
             }
         }

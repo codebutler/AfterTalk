@@ -17,6 +17,7 @@ import SwiftImGui
 import CImGui
 
 #if !AFTERTALK_MAC_APP_STORE
+/// The Software Update dialog where Sparkle is not used.
 @MainActor
 struct UpdateDialog: Screen {
     let appState: AppState

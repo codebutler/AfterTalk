@@ -833,9 +833,13 @@ extension StandaloneMCPBackend {
                 throw AfterTalkMCPError.operationFailed("Failed to decode '\(file.filename)' as a QuickDraw PICT image.")
             }
             if includeImage {
-                // A JPEG inside the picture is handed on as it is. Of other QuickTime formats there is no image.
+                // A JPEG inside the picture is handed on as it is, after the drawings beside it if there are any.
+                // Of other QuickTime formats there is no image.
                 if let converted = MacClipboardCodec.classicPICTToHostPNG(data) {
                     media.append(.image(converted.png, mimeType: "image/png"))
+                    for file in pict.embeddedImages.prefix(8) where file.starts(with: [0xFF, 0xD8]) {
+                        media.append(.image(file, mimeType: "image/jpeg"))
+                    }
                 } else if let converted = MacClipboardCodec.classicPICTToHostJPEG(data) {
                     media.append(.image(converted.jpeg, mimeType: "image/jpeg"))
                 }

@@ -95,6 +95,7 @@ struct BonjourAFPServer: Identifiable, Equatable, Sendable {
 }
 
 #if os(macOS)
+/// Why a server found with Bonjour did not tell about itself.
 private enum BonjourProbeError: Error, Sendable {
     case timeout
     case noEndpoint
@@ -128,6 +129,7 @@ private final class OnceContinuation<T: Sendable>: Sendable {
     }
 }
 
+/// What a server found with Bonjour has told about itself.
 private struct BonjourProbeOutcome: Sendable {
     var resolvedHost: String?
     var port: UInt16
@@ -139,6 +141,7 @@ private struct BonjourProbeOutcome: Sendable {
     var didParseServerInfo: Bool
 }
 
+/// Finds AFP servers with Bonjour.
 @MainActor
 final class BonjourAFPBrowser {
     private let logger = Logger(label: "com.codebutler.aftertalk.gui.bonjour")
@@ -719,6 +722,7 @@ final class BonjourAFPBrowser {
     }
 }
 #else
+/// Finds AFP servers with Bonjour.
 @MainActor
 final class BonjourAFPBrowser {
     @State var isBrowsing: Bool = false

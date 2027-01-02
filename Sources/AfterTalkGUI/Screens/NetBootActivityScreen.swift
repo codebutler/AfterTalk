@@ -10,6 +10,7 @@ import CImGui
 import SwiftImGui
 import NetBootServer
 
+/// The NetBoot Activity window: which computers start up from this one.
 @MainActor
 struct NetBootActivityScreen: Screen {
     let appState: AppState
@@ -98,16 +99,12 @@ struct NetBootActivityScreen: Screen {
 
             let rows = filteredRows
 
-            // Main scrollable Platinum data-browser table leaving room for footer bar
-            // (`avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`).
-            ContentRegion { avail in
-                let footerReserve: Float = 30
-                let tableH = max(110, avail.y - footerReserve)
-
+            // Main scrollable Platinum data-browser table above auto-measured footer bar
+            BottomDockedLayout("##netboot_live_activity_layout", spacing: 8, minContentHeight: 110) { tableH in
                 ListTable(
                     "##netboot_live_activity_table",
                     columns: 5,
-                    size: ImVec2(avail.x, tableH)
+                    size: ImVec2(UI.contentRegionAvail.x, tableH)
                 ) {
                     TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
                     TableSetupColumn("Protocol", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
@@ -139,46 +136,45 @@ struct NetBootActivityScreen: Screen {
                         Text(row.detailLabel).tooltip(row.detailLabel)
                     }
                 }
-            }
+            } footer: { [self] in
+                ContentRegion { [self] avail in
+                    let originX = UI.cursorPos.x
+                    let filterW: Float = 96
+                    let clearW: Float = 68
+                    let controlsW = filterW + clearW + 8
 
-            Spacing()
-            ContentRegion { [self] avail in
-                let originX = UI.cursorPos.x
-                let filterW: Float = 96
-                let clearW: Float = 68
-                let controlsW = filterW + clearW + 8
+                    let footerSummary: String = {
+                        if rows.isEmpty && !netBoot.recentActivity.isEmpty {
+                            return "No events match the filter."
+                        }
+                        if rows.isEmpty {
+                            return "No NetBoot client activity recorded yet. Hold 'N' on a PowerPC Mac or boot AppleTalk on an Apple IIgs/IIe."
+                        }
+                        var parts: [String] = ["Showing \(PlatinumForm.plural(rows.count, "event"))"]
+                        if netBoot.enablePowerPCNetBoot {
+                            parts.append("\(PlatinumForm.plural(netBoot.discoveredImages.count, "PowerPC image")) on \(netBoot.serverIPText)")
+                        }
+                        if netBoot.apple2Running {
+                            parts.append("\(PlatinumForm.plural(netBoot.apple2BootFiles.count, "Apple II file")) \(NetworkInterfaceDisplay.summary(of: netBoot.apple2Networks))")
+                        }
+                        return parts.joined(separator: ", ")
+                    }()
+                    Caption(footerSummary).alignTextToFramePadding()
 
-                let footerSummary: String = {
-                    if rows.isEmpty && !netBoot.recentActivity.isEmpty {
-                        return "No events match the filter."
-                    }
-                    if rows.isEmpty {
-                        return "No NetBoot client activity recorded yet. Hold 'N' on a PowerPC Mac or boot AppleTalk on an Apple IIgs/IIe."
-                    }
-                    var parts: [String] = ["Showing \(PlatinumForm.plural(rows.count, "event"))"]
-                    if netBoot.enablePowerPCNetBoot {
-                        parts.append("\(PlatinumForm.plural(netBoot.discoveredImages.count, "PowerPC image")) on \(netBoot.serverIPText)")
-                    }
-                    if netBoot.apple2Running {
-                        parts.append("\(PlatinumForm.plural(netBoot.apple2BootFiles.count, "Apple II file")) \(NetworkInterfaceDisplay.summary(of: netBoot.apple2Networks))")
-                    }
-                    return parts.joined(separator: ", ")
-                }()
-                Caption(footerSummary).alignTextToFramePadding()
+                    SameLine(spacing: 0)
+                    SetCursorPosX(max(originX + 260, originX + avail.x - controlsW))
+                    Combo(
+                        "##netboot_act_filter",
+                        currentItem: netBoot.$activityFilterIndex,
+                        items: Self.filterLabels
+                    )
+                    .itemWidth(filterW)
 
-                SameLine(spacing: 0)
-                SetCursorPosX(max(originX + 260, originX + avail.x - controlsW))
-                Combo(
-                    "##netboot_act_filter",
-                    currentItem: netBoot.$activityFilterIndex,
-                    items: Self.filterLabels
-                )
-                .itemWidth(filterW)
-
-                SameLine(spacing: 8)
-                BeginDisabled(netBoot.recentActivity.isEmpty) { [self] in
-                    Button("Clear##netboot_act_clear", size: ImVec2(clearW, 0)) { [self] in
-                        netBoot.clearActivityLog()
+                    SameLine(spacing: 8)
+                    BeginDisabled(netBoot.recentActivity.isEmpty) { [self] in
+                        Button("Clear##netboot_act_clear", size: ImVec2(clearW, 0)) { [self] in
+                            netBoot.clearActivityLog()
+                        }
                     }
                 }
             }

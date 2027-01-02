@@ -8,6 +8,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 
+/// What is entered and selected in the widget gallery.
 @MainActor
 final class WidgetGalleryState {
     static let shared = WidgetGalleryState()
@@ -63,6 +64,7 @@ struct CDEFBox: Screen {
     }
 }
 
+/// Shows every control of the interface library side by side, for screenshots.
 @MainActor
 struct WidgetGalleryScreen: Screen {
     let appState: AppState

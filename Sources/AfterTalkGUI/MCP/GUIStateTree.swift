@@ -16,6 +16,7 @@ import Utilities
 
 private typealias Value = MCP.Value
 
+/// Describes what the app shows and runs, as the MCP resource `aftertalk://gui/state/{+path}`.
 @MainActor
 struct GUIStateTree {
     let app: AppState

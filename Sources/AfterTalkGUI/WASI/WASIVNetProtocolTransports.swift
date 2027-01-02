@@ -167,6 +167,8 @@ final class WASITimbuktuTCPTransportProvider: TimbuktuTransportProvider, @unchec
 
 // MARK: - 2. Apple Network Assistant / ARD 1.x over Virtual UDP (Port 3283)
 
+/// Carries Network Assistant packets over UDP in the browser build.
+///
 /// WASI virtual-network ``ANADatagramTransport`` carrying 4-byte-header `NetCommander` packets
 /// over ``WASIVNetUDPSocket`` (IPv4 UDP port `3283`, max `1450` B payload).
 ///
@@ -257,6 +259,8 @@ final class WASIANAUDPTransport: ANADatagramTransport, @unchecked Sendable {
 
 // MARK: - 3. Program Linking `eppc://` Virtual TCP Byte Stream (TCP 3031)
 
+/// A connection for Apple events over TCP in the browser build.
+///
 /// ``EPPCByteStream`` backed by ``WASIVNetTCPConnection`` so ``EPPCClient`` executes its full
 /// Mac OS 9.2.2 `'PPCT'` v0 handshake, COBS-ZPE 20-byte-trailer framing, PBKDF2-DES auth,
 /// chained 16-byte-inner HMAC-SHA1 verification, `'LPRT'`/`'LRSP'` listing, and AppleEvent
@@ -388,19 +392,9 @@ actor WASILPRServer {
     /// Returns `"pdf"` if `data` already begins with `%PDF-`, `"postscript"` if it looks like
     /// PostScript (`%!`), or wraps plain text as PostScript so Ghostscript WASM always yields PDF.
     nonisolated static func prepareBrowserPayload(for job: LPRReceivedJob) -> (payloadKind: String, payloadData: Data) {
-        let prefix = job.data.prefix(64)
-        let asciiHead = String(decoding: prefix, as: UTF8.self)
-        if asciiHead.hasPrefix("%PDF-") {
-            return ("pdf", job.data)
-        }
-        if asciiHead.hasPrefix("%!") || asciiHead.contains("%!PS") {
-            return ("postscript", job.data)
-        }
-        // Check for optional leading PJL / Ctrl-D (0x04) before `%!PS` from LaserWriter drivers.
-        if let firstNonCtrl = job.data.firstIndex(where: { $0 >= 0x20 }),
-           String(decoding: job.data[firstNonCtrl...].prefix(8), as: UTF8.self).hasPrefix("%!") {
-            return ("postscript", Data(job.data[firstNonCtrl...]))
-        }
+        let document = PrinterJobLanguage.document(in: job.data)
+        if document.starts(with: Data("%PDF-".utf8)) { return ("pdf", document) }
+        if document.starts(with: Data("%!".utf8)) { return ("postscript", document) }
         return ("postscript", wrapPlainTextAsPostScript(job.data, title: job.title))
     }
 
@@ -504,6 +498,8 @@ actor WASILPRServer {
 
 // MARK: - 5. RFC 1504 AURP over Virtual UDP (Port 387)
 
+/// Carries AURP over UDP in the browser build.
+///
 /// WASI virtual-network ``AURPWireLink`` backed by ``WASIVNetUDPSocket`` (UDP port `387`,
 /// RFC 1504 §2.5), enabling `AURPTunnelService` and `AURPRouterPort` to peer with `10.0.2.0/24`
 /// guests or public AURP routers (GlobalTalk / Apple Internet Router / jrouter) over Wisp UDP.

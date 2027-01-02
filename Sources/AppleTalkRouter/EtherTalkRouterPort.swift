@@ -87,67 +87,13 @@ public actor EtherTalkRouterPort: RouterPort {
             }
         }
 
-        let dev: any RawFrameDevice
-        let mac: MacAddress
-        if let injectedDevice, let injectedMac {
-            dev = injectedDevice
-            mac = injectedMac
-        } else {
-            #if os(WASI)
-            throw AppleTalkIOError.rawDevicesUnavailable
-            #else
-            dev = try await PlatformFactory.createRawEthernetDeviceAsync(
-                interface: config.interface,
-                promiscuous: true
-            )
-            guard openGeneration == gen else {
-                dev.close()
-                throw CancellationError()
-            }
-            do {
-                if let deviceMac = dev.hardwareAddressBytes {
-                    mac = MacAddress(bytes: deviceMac)
-                } else {
-                    mac = try MacAddress(bytes: PlatformFactory.macAddress(for: config.interface))
-                }
-            } catch {
-                dev.close()
-                throw error
-            }
-            #endif
-        }
-
+        let (dev, mac) = try await openDevice(generation: gen)
         self.device = dev
         self.sourceMac = mac
         self.isOpen = true
 
-        // Start receive loop before AARP probing so collision replies are observed immediately.
-        // Live RawEthernetIO (BPFDevice / AFPacketDevice) uses event-driven kqueue/epoll via
-        // RawFrameSource instead of polling readFrames() on the actor executor.
-        #if !os(WASI)
-        if let rawIO = dev as? any RawEthernetIO {
-            let source = RawFrameSource(device: rawIO)
-            self.frameSource = source
-            source.start()
-            self.rxTask = Task { [weak self] in
-                for await frame in source.frames {
-                    guard !Task.isCancelled else { break }
-                    await self?.handleFrame(frame, onPacket: onPacket)
-                }
-                if !Task.isCancelled {
-                    portLogger.error("Port '\(self?.id ?? "")' no longer receives: reading from the interface failed")
-                }
-            }
-        } else {
-            self.rxTask = Task { [weak self] in
-                await self?.runReceiveLoop(device: dev, onPacket: onPacket)
-            }
-        }
-        #else
-        self.rxTask = Task { [weak self] in
-            await self?.runReceiveLoop(device: dev, onPacket: onPacket)
-        }
-        #endif
+        // Before AARP probing, so that collision replies are observed immediately.
+        startReceiving(from: dev, onPacket: onPacket)
 
         // Inside AppleTalk, 2nd Ed., Ch. 3 (pp. 3-9–3-11, "Provisional Node Acquisition") &
         // Ch. 8 (p. 8-16): only authoritative `.seed` ports immediately acquire an address in
@@ -184,6 +130,63 @@ public actor EtherTalkRouterPort: RouterPort {
         }
     }
 
+    /// The injected device, or the one of the configured interface, with its hardware address.
+    private func openDevice(generation: UInt64) async throws -> (device: any RawFrameDevice, mac: MacAddress) {
+        if let injectedDevice, let injectedMac { return (injectedDevice, injectedMac) }
+        #if os(WASI)
+        throw AppleTalkIOError.rawDevicesUnavailable
+        #else
+        let dev = try await PlatformFactory.createRawEthernetDeviceAsync(
+            interface: config.interface,
+            promiscuous: true
+        )
+        guard openGeneration == generation else {
+            dev.close()
+            throw CancellationError()
+        }
+        do {
+            if let deviceMac = dev.hardwareAddressBytes {
+                return (dev, MacAddress(bytes: deviceMac))
+            }
+            return (dev, try MacAddress(bytes: PlatformFactory.macAddress(for: config.interface)))
+        } catch {
+            dev.close()
+            throw error
+        }
+        #endif
+    }
+
+    private func startReceiving(
+        from dev: any RawFrameDevice, onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void
+    ) {
+        // Live RawEthernetIO (BPFDevice / AFPacketDevice) uses event-driven kqueue/epoll via
+        // RawFrameSource instead of polling readFrames() on the actor executor.
+        #if !os(WASI)
+        if let rawIO = dev as? any RawEthernetIO {
+            let source = RawFrameSource(device: rawIO)
+            self.frameSource = source
+            source.start()
+            self.rxTask = Task { [weak self] in
+                for await frame in source.frames {
+                    guard !Task.isCancelled else { break }
+                    await self?.handleFrame(frame, onPacket: onPacket)
+                }
+                if !Task.isCancelled {
+                    portLogger.error("Port '\(self?.id ?? "")' no longer receives: reading from the interface failed")
+                }
+            }
+        } else {
+            self.rxTask = Task { [weak self] in
+                await self?.runReceiveLoop(device: dev, onPacket: onPacket)
+            }
+        }
+        #else
+        self.rxTask = Task { [weak self] in
+            await self?.runReceiveLoop(device: dev, onPacket: onPacket)
+        }
+        #endif
+    }
+
     public func updateAddress(network: UInt16, node: UInt8) async throws {
         guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
         let candidate = try await acquireAddress(in: network...network, preferredNode: node)
@@ -199,108 +202,57 @@ public actor EtherTalkRouterPort: RouterPort {
         guard isOpen, let device, let sourceMac else {
             throw AppleTalkIOError.deviceNotOpen
         }
-
         let ddpBytes = Self.bytes(of: datagram)
 
-        switch target {
-        case .phase1Broadcast:
-            // EtherTalk Phase 1 broadcast: Ethernet II 0x809B to FF:FF:FF:FF:FF:FF with 3-byte LLAP dst 0xFF.
-            let frame = EtherTalkFramer.buildPhase1AppleTalkFrame(
-                destination: EtherTalkConstants.phase1BroadcastMac,
+        func send(to destination: MacAddress) throws {
+            try device.writeFrame(EtherTalkFramer.buildAppleTalkFrame(
+                destination: destination,
                 source: sourceMac,
-                destinationNode: 0xFF,
-                sourceNode: address.node,
-                lapType: 0x02,
-                ddpPayload: ddpBytes
-            )
-            try device.writeFrame(frame)
-            return
-
-        case .phase1DirectLink(let bytes, let node):
-            let destMac = bytes.count == 6 ? MacAddress(bytes: bytes) : EtherTalkConstants.phase1BroadcastMac
-            let frame = EtherTalkFramer.buildPhase1AppleTalkFrame(
-                destination: destMac,
+                payload: ddpBytes
+            ))
+        }
+        // EtherTalk Phase 1: Ethernet II 0x809B with a 3-byte LLAP header.
+        func sendPhase1(to destination: MacAddress, node: UInt8) throws {
+            try device.writeFrame(EtherTalkFramer.buildPhase1AppleTalkFrame(
+                destination: destination,
                 source: sourceMac,
                 destinationNode: node,
                 sourceNode: address.node,
                 lapType: 0x02,
                 ddpPayload: ddpBytes
-            )
-            try device.writeFrame(frame)
-            return
+            ))
+        }
 
+        switch target {
+        case .phase1Broadcast:
+            try sendPhase1(to: EtherTalkConstants.phase1BroadcastMac, node: 0xFF)
+        case .phase1DirectLink(let bytes, let node):
+            try sendPhase1(
+                to: bytes.count == 6 ? MacAddress(bytes: bytes) : EtherTalkConstants.phase1BroadcastMac, node: node
+            )
         case .broadcast:
-            let frame = EtherTalkFramer.buildAppleTalkFrame(
-                destination: EtherTalkConstants.broadcastMac,
-                source: sourceMac,
-                payload: ddpBytes
-            )
-            try device.writeFrame(frame)
-            return
-
+            try send(to: EtherTalkConstants.broadcastMac)
         case .zoneMulticast(let zone):
-            let destMac = MacAddress(bytes: ZIPZoneMulticast.ethernetAddress(for: zone))
-            let frame = EtherTalkFramer.buildAppleTalkFrame(
-                destination: destMac,
-                source: sourceMac,
-                payload: ddpBytes
-            )
-            try device.writeFrame(frame)
-            return
-
+            try send(to: MacAddress(bytes: ZIPZoneMulticast.ethernetAddress(for: zone)))
         case .directLink(let bytes):
-            let destMac = bytes.count == 6 ? MacAddress(bytes: bytes) : EtherTalkConstants.broadcastMac
-            let frame = EtherTalkFramer.buildAppleTalkFrame(
-                destination: destMac,
-                source: sourceMac,
-                payload: ddpBytes
-            )
-            try device.writeFrame(frame)
-            return
-
+            try send(to: bytes.count == 6 ? MacAddress(bytes: bytes) : EtherTalkConstants.broadcastMac)
         case .unicast(let nextHop):
             if nextHop.node == 0xFF || nextHop.node == 0x00 {
-                let frame = EtherTalkFramer.buildAppleTalkFrame(
-                    destination: EtherTalkConstants.broadcastMac,
-                    source: sourceMac,
-                    payload: ddpBytes
-                )
-                try device.writeFrame(frame)
+                try send(to: EtherTalkConstants.broadcastMac)
                 return
             }
-
             let key = AppleTalkAddress(network: nextHop.network, node: nextHop.node, socket: 0)
             if unresolvedDatagrams[key] != nil {
                 // Keep the order of datagrams to one destination.
                 holdUntilResolved(ddpBytes, for: key)
-                return
+            } else if let cached = macTable.address(of: key) {
+                try send(to: cached)
+            } else if phase1TransitionEnabled, nextHop.network == address.network,
+                      let cachedPhase1 = phase1MacTable[nextHop.node] {
+                try sendPhase1(to: cachedPhase1, node: nextHop.node)
+            } else {
+                holdUntilResolved(ddpBytes, for: key)
             }
-            if let cached = macTable.address(of: key) {
-                let frame = EtherTalkFramer.buildAppleTalkFrame(
-                    destination: cached,
-                    source: sourceMac,
-                    payload: ddpBytes
-                )
-                try device.writeFrame(frame)
-                return
-            }
-
-            if phase1TransitionEnabled,
-               nextHop.network == address.network,
-               let cachedPhase1 = phase1MacTable[nextHop.node] {
-                let frame = EtherTalkFramer.buildPhase1AppleTalkFrame(
-                    destination: cachedPhase1,
-                    source: sourceMac,
-                    destinationNode: nextHop.node,
-                    sourceNode: address.node,
-                    lapType: 0x02,
-                    ddpPayload: ddpBytes
-                )
-                try device.writeFrame(frame)
-                return
-            }
-
-            holdUntilResolved(ddpBytes, for: key)
         }
     }
 

@@ -15,6 +15,7 @@ import AfterTalkClient
 import AppleTalkP2P
 import RetroProxy
 
+/// The Setup Assistant for the first start.
 @MainActor
 struct SetupWizardScreen: Screen {
     let appState: AppState
@@ -271,193 +272,220 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderSystemNetworkStep(width: Float) -> Void {
-        let fskit = appState.fskitService
-        let isLinux = appState.mountUIPlatform == .linux
-
-        if isLinux {
+        if appState.mountUIPlatform == .linux {
             Text("Configure Linux disk mounting and command-line integration.")
                 .wrapped()
             Spacing()
 
-            PlatinumGroupBox("Mounted Volumes", width: width) { [self] in
-                let fuseStatus = fskit.linuxFuseStatus
-                Text("Status: \(fuseStatus.overallStatusText)")
-                if let hint = fuseStatus.guidanceText {
-                    Caption(hint, wrapped: true)
-                }
-                Spacing()
-                let labelX = PlatinumForm.labelColumnX(labels: ["Mount Folder:"], startX: 0, gap: 10)
-                let chooseW: Float = 82
-                let inputW = max(140, width - 20 - labelX - chooseW - 8)
-                let dirBinding = Binding<String>(
-                    get: { wizard.linuxMountBaseDirectory },
-                    set: { wizard.linuxMountBaseDirectory = $0 }
-                )
-                Text("Mount Folder:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelX)
-                SetNextItemWidth(inputW)
-                InputText("##wiz_linux_mount", text: dirBinding)
-                SameLine(spacing: 8)
-                Button("Choose...##wiz_linux_dir", size: ImVec2(chooseW, 0)) { [self] in
-                    let wizard = self.wizard
-                    PlatformBridge.chooseOpenURLsAsync(
-                        title: "Choose Default Mount Folder",
-                        prompt: "Select Folder",
-                        canChooseFiles: false,
-                        canChooseDirectories: true,
-                        allowsMultipleSelection: false
-                    ) { urls in
-                        if let url = urls.first {
-                            wizard.linuxMountBaseDirectory = url.path
-                        }
-                    }
-                }
-            }
+            renderLinuxMounts(width: width)
         } else {
             Text("Install AfterTalk's Helper, Finder Driver, and command-line tool.")
                 .wrapped()
             Spacing()
 
-            PlatinumGroupBox("macOS System Integration", width: width) { [self] in
-                let innerW = width - 20
-                let helperStatus = fskit.helperStatus
-                let extStatus = fskit.extensionStatus
-                let inApps = fskit.isRunningFromApplications
-
-                if !PlatformBridge.supportsPrivilegedHelper {
-                    let btnW: Float = 124
-                    Text("AfterTalk Helper: Not Available").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: innerW - btnW)
-                    BeginDisabled(true) {
-                        Button("Install Helper", size: ImVec2(btnW, 0)) {}
-                    }
-                    Caption(
-                        "Only available in the macOS desktop app."
-                    )
-
-                    Spacing()
-
-                    Text("Finder Driver: Not Available").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: innerW - btnW)
-                    BeginDisabled(true) {
-                        Button("Enable Driver...", size: ImVec2(btnW, 0)) {}
-                    }
-                    Caption(
-                        "Requires macOS 15.4 or later."
-                    )
-                } else if !inApps && (helperStatus != .enabled || (extStatus != .enabled && extStatus != .unavailable)) {
-                    Text("Move AfterTalk to /Applications to install the Helper and Finder Driver.")
-                        .wrapped()
-                    Spacing()
-                    let moveBtnLabel = "Move to Applications & Restart"
-                    let moveBtnW = max(218, ceil(UI.calcTextSize(moveBtnLabel).x + 24))
-                    BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
-                        Button(moveBtnLabel, size: ImVec2(moveBtnW, 0)) { [self] in
-                            appState.moveToApplicationsAndRestart(fromWizard: true)
-                        }
-                    }
-                } else {
-                    // Helper row: keep the inline status concise and guarantee the button never overlaps text
-                    let helperShortStatus: String = {
-                        switch helperStatus {
-                        case .error: return "Unavailable"
-                        default: return helperStatus.label
-                        }
-                    }()
-                    let helperLine = "AfterTalk Helper: \(helperShortStatus)"
-                    let helperAction: (label: String, minWidth: Float, run: () -> Void)? = {
-                        switch helperStatus {
-                        case .requiresApproval:
-                            return ("Open System Settings...", 172, { fskit.openSystemExtensionSettings() })
-                        case .notRegistered, .checking, .error:
-                            return ("Install Helper", 124, { fskit.registerHelperDaemon() })
-                        case .enabled, .notFound:
-                            return nil
-                        }
-                    }()
-                    if let action = helperAction {
-                        let btnW = max(action.minWidth, ceil(UI.calcTextSize(action.label).x + 24))
-                        let textW = UI.calcTextSize(helperLine).x
-                        if textW + 12 <= innerW - btnW {
-                            Text(helperLine).alignTextToFramePadding()
-                            SameLine(offsetFromStartX: innerW - btnW)
-                        } else {
-                            Text(helperLine).wrapped()
-                            Dummy(size: ImVec2(0, 0))
-                            SameLine(offsetFromStartX: innerW - btnW)
-                        }
-                        BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) {
-                            Button(action.label, size: ImVec2(btnW, 0)) {
-                                action.run()
-                            }
-                        }
-                    } else {
-                        Text(helperLine).wrapped()
-                    }
-                    let helperCaption: String = {
-                        switch helperStatus {
-                        case .requiresApproval:
-                            return "Approve AfterTalk Helper in System Settings > Login Items & Extensions."
-                        case .notFound:
-                            return "The helper service is missing from this build."
-                        default:
-                            return "Ethernet access and Finder mounts."
-                        }
-                    }()
-                    Caption(helperCaption, wrapped: true)
-
-                    Spacing()
-
-                    // Finder Driver row
-                    let extShortStatus: String = {
-                        switch extStatus {
-                        case .error: return "Unavailable"
-                        default: return extStatus.label
-                        }
-                    }()
-                    let extLine = "Finder Driver: \(extShortStatus)"
-                    if extStatus != .enabled && extStatus != .unavailable {
-                        let btnLabel = "Enable Driver..."
-                        let btnW = max(124, ceil(UI.calcTextSize(btnLabel).x + 24))
-                        let textW = UI.calcTextSize(extLine).x
-                        if textW + 12 <= innerW - btnW {
-                            Text(extLine).alignTextToFramePadding()
-                            SameLine(offsetFromStartX: innerW - btnW)
-                        } else {
-                            Text(extLine).wrapped()
-                            Dummy(size: ImVec2(0, 0))
-                            SameLine(offsetFromStartX: innerW - btnW)
-                        }
-                        BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) {
-                            Button(btnLabel, size: ImVec2(btnW, 0)) {
-                                fskit.openSystemExtensionSettings()
-                            }
-                        }
-                    } else {
-                        Text(extLine).wrapped()
-                    }
-                    let extCaption: String = {
-                        switch extStatus {
-                        case .unavailable:
-                            return "Requires macOS 15.4 or later."
-                        case .error(let msg):
-                            return PlatinumForm.friendlyError(msg)
-                        default:
-                            return "Show the disks of vintage Macs in Finder."
-                        }
-                    }()
-                    Caption(extCaption, wrapped: true)
-                }
-
-                if let helperError = fskit.helperErrorMessage, !helperError.isEmpty {
-                    Spacing()
-                    ErrorText(helperError)
-                }
-            }
+            renderMacIntegration(width: width)
         }
 
         Spacing()
 
+        renderCommandLineTool(width: width)
+    }
+
+    @UIBuilder
+    private func renderLinuxMounts(width: Float) -> Void {
+        let fskit = appState.fskitService
+        PlatinumGroupBox("Mounted Volumes", width: width) { [self] in
+            let fuseStatus = fskit.linuxFuseStatus
+            Text("Status: \(fuseStatus.overallStatusText)")
+            if let hint = fuseStatus.guidanceText {
+                Caption(hint, wrapped: true)
+            }
+            Spacing()
+            let labelX = PlatinumForm.labelColumnX(labels: ["Mount Folder:"], startX: 0, gap: 10)
+            let chooseW: Float = 82
+            let inputW = max(140, width - 20 - labelX - chooseW - 8)
+            let dirBinding = Binding<String>(
+                get: { wizard.linuxMountBaseDirectory },
+                set: { wizard.linuxMountBaseDirectory = $0 }
+            )
+            Text("Mount Folder:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelX)
+            SetNextItemWidth(inputW)
+            InputText("##wiz_linux_mount", text: dirBinding)
+            SameLine(spacing: 8)
+            Button("Choose...##wiz_linux_dir", size: ImVec2(chooseW, 0)) { [self] in
+                let wizard = self.wizard
+                PlatformBridge.chooseOpenURLsAsync(
+                    title: "Choose Default Mount Folder",
+                    prompt: "Select Folder",
+                    canChooseFiles: false,
+                    canChooseDirectories: true,
+                    allowsMultipleSelection: false
+                ) { urls in
+                    if let url = urls.first {
+                        wizard.linuxMountBaseDirectory = url.path
+                    }
+                }
+            }
+        }
+    }
+
+    @UIBuilder
+    private func renderMacIntegration(width: Float) -> Void {
+        let fskit = appState.fskitService
+        PlatinumGroupBox("macOS System Integration", width: width) { [self] in
+            let innerW = width - 20
+            let helperStatus = fskit.helperStatus
+            let extStatus = fskit.extensionStatus
+
+            if !PlatformBridge.supportsPrivilegedHelper {
+                renderMacIntegrationUnavailable(innerW: innerW)
+            } else if !fskit.isRunningFromApplications
+                && (helperStatus != .enabled || (extStatus != .enabled && extStatus != .unavailable)) {
+                Text("Move AfterTalk to /Applications to install the Helper and Finder Driver.")
+                    .wrapped()
+                Spacing()
+                let moveBtnLabel = "Move to Applications & Restart"
+                let moveBtnW = max(218, ceil(UI.calcTextSize(moveBtnLabel).x + 24))
+                BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                    Button(moveBtnLabel, size: ImVec2(moveBtnW, 0)) { [self] in
+                        appState.moveToApplicationsAndRestart(fromWizard: true)
+                    }
+                }
+            } else {
+                renderHelper(innerW: innerW)
+                Spacing()
+                renderFinderDriver(innerW: innerW)
+            }
+
+            if let helperError = fskit.helperErrorMessage, !helperError.isEmpty {
+                Spacing()
+                ErrorText(helperError)
+            }
+        }
+    }
+
+    @UIBuilder
+    private func renderMacIntegrationUnavailable(innerW: Float) -> Void {
+        let btnW: Float = 124
+        Text("AfterTalk Helper: Not Available").alignTextToFramePadding()
+        SameLine(offsetFromStartX: innerW - btnW)
+        BeginDisabled(true) {
+            Button("Install Helper", size: ImVec2(btnW, 0)) {}
+        }
+        Caption(
+            "Only available in the macOS desktop app."
+        )
+
+        Spacing()
+
+        Text("Finder Driver: Not Available").alignTextToFramePadding()
+        SameLine(offsetFromStartX: innerW - btnW)
+        BeginDisabled(true) {
+            Button("Enable Driver...", size: ImVec2(btnW, 0)) {}
+        }
+        Caption(
+            "Requires macOS 15.4 or later."
+        )
+    }
+
+    /// What the helper is doing, with a button at the right if there is something to do about it.
+    @UIBuilder
+    private func renderHelper(innerW: Float) -> Void {
+        let fskit = appState.fskitService
+        let helperStatus = fskit.helperStatus
+        let helperShortStatus: String = {
+            switch helperStatus {
+            case .error: return "Unavailable"
+            default: return helperStatus.label
+            }
+        }()
+        let helperLine = "AfterTalk Helper: \(helperShortStatus)"
+        let helperAction: (label: String, minWidth: Float, run: () -> Void)? = {
+            switch helperStatus {
+            case .requiresApproval:
+                return ("Open System Settings...", 172, { fskit.openSystemExtensionSettings() })
+            case .notRegistered, .checking, .error:
+                return ("Install Helper", 124, { fskit.registerHelperDaemon() })
+            case .enabled, .notFound:
+                return nil
+            }
+        }()
+        if let action = helperAction {
+            renderStatus(helperLine, button: action.label, minWidth: action.minWidth, innerW: innerW, action: action.run)
+        } else {
+            Text(helperLine).wrapped()
+        }
+        let helperCaption: String = {
+            switch helperStatus {
+            case .requiresApproval:
+                return "Approve AfterTalk Helper in System Settings > Login Items & Extensions."
+            case .notFound:
+                return "The helper service is missing from this build."
+            default:
+                return "Ethernet access and Finder mounts."
+            }
+        }()
+        Caption(helperCaption, wrapped: true)
+    }
+
+    /// The same for the extension that shows disks in Finder.
+    @UIBuilder
+    private func renderFinderDriver(innerW: Float) -> Void {
+        let fskit = appState.fskitService
+        let extStatus = fskit.extensionStatus
+        let extShortStatus: String = {
+            switch extStatus {
+            case .error: return "Unavailable"
+            default: return extStatus.label
+            }
+        }()
+        let extLine = "Finder Driver: \(extShortStatus)"
+        if extStatus != .enabled && extStatus != .unavailable {
+            renderStatus(extLine, button: "Enable Driver...", minWidth: 124, innerW: innerW) {
+                fskit.openSystemExtensionSettings()
+            }
+        } else {
+            Text(extLine).wrapped()
+        }
+        let extCaption: String = {
+            switch extStatus {
+            case .unavailable:
+                return "Requires macOS 15.4 or later."
+            case .error(let msg):
+                return PlatinumForm.friendlyError(msg)
+            default:
+                return "Show the disks of vintage Macs in Finder."
+            }
+        }()
+        Caption(extCaption, wrapped: true)
+    }
+
+    /// Draws a status line with its button at the right, on a line of its own if both don't fit.
+    @UIBuilder
+    private func renderStatus(
+        _ line: String, button label: String, minWidth: Float, innerW: Float, action: @escaping () -> Void
+    ) -> Void {
+        let btnW = max(minWidth, ceil(UI.calcTextSize(label).x + 24))
+        let textW = UI.calcTextSize(line).x
+        if textW + 12 <= innerW - btnW {
+            Text(line).alignTextToFramePadding()
+            SameLine(offsetFromStartX: innerW - btnW)
+        } else {
+            Text(line).wrapped()
+            Dummy(size: ImVec2(0, 0))
+            SameLine(offsetFromStartX: innerW - btnW)
+        }
+        BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) {
+            Button(label, size: ImVec2(btnW, 0)) {
+                action()
+            }
+        }
+    }
+
+    @UIBuilder
+    private func renderCommandLineTool(width: Float) -> Void {
+        let fskit = appState.fskitService
         PlatinumGroupBox("Command-Line Tool (aft)", width: width) {
             let innerW = width - 20
             let cliStatus = fskit.cliSymlinkStatus
@@ -553,18 +581,15 @@ struct SetupWizardScreen: Screen {
                 SetNextItemWidth(pathW)
                 InputText("##wiz_fs_path", text: pathBinding)
                 SameLine(spacing: 8)
-                Button("Choose...##wiz_fs_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    let wizard = self.wizard
-                    PlatformBridge.chooseOpenURLsAsync(
-                        title: "Choose Folder to Share",
-                        prompt: "Select Folder",
-                        canChooseFiles: false,
-                        canChooseDirectories: true,
-                        allowsMultipleSelection: false
-                    ) { urls in
-                        if let url = urls.first {
-                            wizard.draft.sharedFolderPath = url.path
-                            wizard.draft.sharedVolumeName = url.lastPathComponent.isEmpty ? "Public" : url.lastPathComponent
+                BeginDisabled(!PlatformBridge.supportsSharedFolderPicker) { [self] in
+                    Button("Choose...##wiz_fs_choose", size: ImVec2(chooseW, 0)) { [self] in
+                        let wizard = self.wizard
+                        PlatformBridge.pickSharedFolders(
+                            readOnly: wizard.draft.fileSharingReadOnly, allowsMultipleSelection: false
+                        ) { picked in
+                            guard let folder = picked.first else { return }
+                            wizard.draft.sharedFolderPath = folder.path
+                            wizard.draft.sharedVolumeName = folder.name
                             wizard.draft.sharedFolderExists = true
                         }
                     }
@@ -604,17 +629,19 @@ struct SetupWizardScreen: Screen {
                 SetNextItemWidth(pathW)
                 InputText("##wiz_prn_out", text: outBinding)
                 SameLine(spacing: 8)
-                Button("Choose...##wiz_prn_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    let wizard = self.wizard
-                    PlatformBridge.chooseOpenURLsAsync(
-                        title: "Choose Print Output Folder",
-                        prompt: "Select Folder",
-                        canChooseFiles: false,
-                        canChooseDirectories: true,
-                        allowsMultipleSelection: false
-                    ) { urls in
-                        if let url = urls.first {
-                            wizard.draft.printOutputDirectory = url.path
+                BeginDisabled(!PlatformBridge.supportsFolderPaths) { [self] in
+                    Button("Choose...##wiz_prn_choose", size: ImVec2(chooseW, 0)) { [self] in
+                        let wizard = self.wizard
+                        PlatformBridge.chooseOpenURLsAsync(
+                            title: "Choose Print Output Folder",
+                            prompt: "Select Folder",
+                            canChooseFiles: false,
+                            canChooseDirectories: true,
+                            allowsMultipleSelection: false
+                        ) { urls in
+                            if let url = urls.first {
+                                wizard.draft.printOutputDirectory = url.path
+                            }
                         }
                     }
                 }

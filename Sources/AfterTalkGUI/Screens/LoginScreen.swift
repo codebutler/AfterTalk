@@ -9,6 +9,7 @@ import CImGui
 import AFPProtocol
 import Foundation
 
+/// The login dialog of an AFP server.
 @MainActor
 struct LoginScreen: Screen {
     let state: AppState

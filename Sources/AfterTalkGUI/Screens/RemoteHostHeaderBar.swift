@@ -12,6 +12,7 @@
 import Foundation
 import SwiftImGui
 
+/// The banner that says which other computer the app manages.
 @MainActor
 struct RemoteHostHeaderBar: Screen {
     let session: RemoteHostSession

@@ -88,17 +88,19 @@ struct ANACopyItemsModal: Screen {
                     }
                 }
                 SameLine(spacing: 8)
-                Button("Choose Folder...", size: ImVec2(124, 0)) { [self] in
-                    let ana = self.ana
-                    PlatformBridge.chooseOpenURLsAsync(
-                        title: "Choose Folder to Copy",
-                        prompt: "Choose",
-                        canChooseFiles: false,
-                        canChooseDirectories: true,
-                        allowsMultipleSelection: false
-                    ) { urls in
-                        if let first = urls.first {
-                            ana.copyItemsSourcePathDraft = first.path
+                BeginDisabled(!PlatformBridge.supportsFolderPaths) { [self] in
+                    Button("Choose Folder...", size: ImVec2(124, 0)) { [self] in
+                        let ana = self.ana
+                        PlatformBridge.chooseOpenURLsAsync(
+                            title: "Choose Folder to Copy",
+                            prompt: "Choose",
+                            canChooseFiles: false,
+                            canChooseDirectories: true,
+                            allowsMultipleSelection: false
+                        ) { urls in
+                            if let first = urls.first {
+                                ana.copyItemsSourcePathDraft = first.path
+                            }
                         }
                     }
                 }

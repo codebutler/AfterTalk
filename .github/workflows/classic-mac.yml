@@ -104,7 +104,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
-          mkdir snow && curl -fsSL https://codeload.github.com/twvd/snow/tar.gz/refs/tags/v1.6.0 | tar xz -C snow --strip-components 1
+          # Pin the exact commit of Snow v1.6.0 (0cf99602023b2546310b7d358eed83e8b4169756); a tag can be
+          # moved, and GitHub's auto-generated tarball checksums are not guaranteed stable, so fetch by SHA.
+          mkdir snow && curl -fsSL https://codeload.github.com/twvd/snow/tar.gz/0cf99602023b2546310b7d358eed83e8b4169756 | tar xz -C snow --strip-components 1
           sed -i 's/vec!\[0; 36\]/vec![0; 37]/; s/cmd\[4\]\.min(36)/cmd[4].min(37)/' snow/core/src/mac/scsi/ethernet.rs
           test "$(grep -c 37 snow/core/src/mac/scsi/ethernet.rs)" -ge 2
           cd snow && cargo build --release --bin snowemu && cp target/release/snowemu ..

@@ -75,6 +75,7 @@ private struct SavedServerReplaced: LocalizedError {
     }
 }
 
+/// Logs in to an AFP server and changes its password.
 @MainActor
 final class LoginController {
     /// The server the login window is open for.

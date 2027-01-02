@@ -359,7 +359,7 @@ public actor ARAPSession {
             physicalInitCommand: configuration.physicalModemInit
         )
         self.mnpLink = MNP4LinkStateMachine(localParameters: configuration.mnpParameters)
-        self.phase = (configuration.modemMode == .directRawMNP4) ? .mnpNegotiation : .awaitingCarrier
+        self.phase = .awaitingCarrier
     }
 
     /// Current immutable snapshot of this session's state and traffic counters.
@@ -508,6 +508,11 @@ public actor ARAPSession {
             return
         }
 
+        // Without modem commands, a call begins with the first bytes.
+        if phase == .awaitingCarrier {
+            phase = .mnpNegotiation
+            notifyUpdate()
+        }
         await feedMNP4Bytes(chunk)
     }
 

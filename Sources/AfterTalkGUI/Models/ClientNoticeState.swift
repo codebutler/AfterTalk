@@ -8,6 +8,7 @@
 import Foundation
 import AFPProtocol
 
+/// The messages of one server: its greeting, broadcasts and shutdown warnings.
 @MainActor
 final class ClientNoticeState {
     var serverName: String

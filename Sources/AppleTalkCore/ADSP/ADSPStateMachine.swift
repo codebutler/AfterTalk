@@ -1099,82 +1099,11 @@ public struct ADSPStateMachine: Sendable {
 
         case .control:
             if let code = packet.header.descriptor.controlCode {
-                switch code {
-                case .probeOrAck:
-                    // Probe (AckRequest=1, 0xC0) is answered in step 4 below (p. 12-14).
-                    break
-
-                case .closeAdvice:
-                    // Verify Close Connection Advice is properly sequenced ("Connection closing",
-                    // p. 12-39): if PktFirstByteSeq == RecvSeq, close immediately; if within
-                    // the live receive window ahead of RecvSeq, defer until delayed data arrives;
-                    // otherwise discard stale/bogus Close Advice.
-                    let closeSeq = packet.header.firstByteSeq
-                    if closeSeq == recvSeq {
-                        isPeerClosed = true
-                        transitionToClosed()
-                        actions.append(.closed(nil))
-                        return actions
-                    } else if ADSPSequence.inClosedRange(closeSeq, from: recvSeq, to: recvSeq &+ UInt32(recvWindow)) {
-                        pendingPeerCloseSeq = closeSeq
-                    }
-
-                case .forwardReset:
-                    // Per "Forward resets" (p. 12-10): accept iff RecvSeq <= PktFirstByteSeq <= RecvSeq + RecvWdw.
-                    let resetSeq = packet.header.firstByteSeq
-                    let windowUpper = recvSeq &+ UInt32(recvWindow)
-                    if ADSPSequence.inClosedRange(resetSeq, from: recvSeq, to: windowUpper) {
-                        deliveredQueue.removeAll()
-                        deliveredSeqCount = 0
-                        outOfOrderBuffer.removeAll()
-                        consecutiveOutOfOrderCount = 0
-                        pendingPeerCloseSeq = nil
-                        recvSeq = resetSeq
-                        actions.append(.forwardResetReceived)
-                    }
-                    // Always reply with Forward Reset Ack (0x87) carrying current RecvSeq —
-                    // even when the Forward Reset was disregarded as out of range (p. 12-10).
-                    let ack = makeControlPacket(.forwardResetAck, ackRequest: false)
-                    actions.append(.send(packet: ack, to: source))
-                    sentImmediateReply = true
-
-                case .forwardResetAck:
-                    if pendingForwardResetSeq != nil {
-                        // Valid iff SendSeq <= PktNextRecvSeq <= SendWdwSeq + 1 ("Forward resets", p. 12-10).
-                        if ADSPSequence.inClosedRange(packet.header.nextRecvSeq, from: sendSeq, to: sendWindowEnd) {
-                            pendingForwardResetSeq = nil
-                            // Apply the peer's newly reclaimed receive window immediately.
-                            if updateSendWindow(nextRecvSeq: packet.header.nextRecvSeq, recvWindow: packet.header.recvWindow) {
-                                windowExpanded = true
-                                actions.append(.sendSpaceAvailable)
-                            }
-                            actions.append(.forwardResetAcknowledged)
-                        }
-                    }
-
-                case .retransmitAdvice:
-                    // Peer advises immediate retransmission starting at PktNextRecvSeq
-                    // ("Control packets", p. 12-15).
-                    if pendingForwardResetSeq == nil && hasUnackedSendData {
-                        let startSeq = ADSPSequence.inClosedRange(
-                            packet.header.nextRecvSeq,
-                            from: firstRtmtSeq,
-                            to: sendSeq
-                        ) ? packet.header.nextRecvSeq : firstRtmtSeq
-                        let rtmt = buildRetransmitActions(
-                            from: startSeq,
-                            to: source,
-                            maxPackets: Self.maxRetransmitBurstPackets
-                        ).actions
-                        if !rtmt.isEmpty {
-                            actions.append(contentsOf: rtmt)
-                            sentImmediateReply = true
-                        }
-                    }
-
-                case .openRequest, .openAck, .openRequestAndAck, .openDenial:
-                    break
-                }
+                let answer = handleControl(code, packet, from: source)
+                actions.append(contentsOf: answer.actions)
+                if answer.isClosed { return actions }
+                if answer.sentImmediateReply { sentImmediateReply = true }
+                if answer.windowExpanded { windowExpanded = true }
             }
 
         case .open, .attention, .attentionAck:
@@ -1224,6 +1153,99 @@ public struct ADSPStateMachine: Sendable {
         }
 
         return actions
+    }
+
+    /// What a control packet led to.
+    private struct ControlAnswer {
+        var actions: [ADSPAction] = []
+        /// Something went back to the peer already, so it needs no further acknowledgment.
+        var sentImmediateReply = false
+        var windowExpanded = false
+        /// The peer closed the connection.
+        var isClosed = false
+    }
+
+    private mutating func handleControl(
+        _ code: ADSPControlCode, _ packet: ADSPPacket, from source: AppleTalkAddress
+    ) -> ControlAnswer {
+        var answer = ControlAnswer()
+        switch code {
+        case .probeOrAck:
+            // Probe (AckRequest=1, 0xC0) is answered in step 4 below (p. 12-14).
+            break
+
+        case .closeAdvice:
+            // Verify Close Connection Advice is properly sequenced ("Connection closing",
+            // p. 12-39): if PktFirstByteSeq == RecvSeq, close immediately; if within
+            // the live receive window ahead of RecvSeq, defer until delayed data arrives;
+            // otherwise discard stale/bogus Close Advice.
+            let closeSeq = packet.header.firstByteSeq
+            if closeSeq == recvSeq {
+                isPeerClosed = true
+                transitionToClosed()
+                answer.actions.append(.closed(nil))
+                answer.isClosed = true
+            } else if ADSPSequence.inClosedRange(closeSeq, from: recvSeq, to: recvSeq &+ UInt32(recvWindow)) {
+                pendingPeerCloseSeq = closeSeq
+            }
+
+        case .forwardReset:
+            // Per "Forward resets" (p. 12-10): accept iff RecvSeq <= PktFirstByteSeq <= RecvSeq + RecvWdw.
+            let resetSeq = packet.header.firstByteSeq
+            let windowUpper = recvSeq &+ UInt32(recvWindow)
+            if ADSPSequence.inClosedRange(resetSeq, from: recvSeq, to: windowUpper) {
+                deliveredQueue.removeAll()
+                deliveredSeqCount = 0
+                outOfOrderBuffer.removeAll()
+                consecutiveOutOfOrderCount = 0
+                pendingPeerCloseSeq = nil
+                recvSeq = resetSeq
+                answer.actions.append(.forwardResetReceived)
+            }
+            // Always reply with Forward Reset Ack (0x87) carrying current RecvSeq —
+            // even when the Forward Reset was disregarded as out of range (p. 12-10).
+            let ack = makeControlPacket(.forwardResetAck, ackRequest: false)
+            answer.actions.append(.send(packet: ack, to: source))
+            answer.sentImmediateReply = true
+
+        case .forwardResetAck:
+            if pendingForwardResetSeq != nil {
+                // Valid iff SendSeq <= PktNextRecvSeq <= SendWdwSeq + 1 ("Forward resets", p. 12-10).
+                if ADSPSequence.inClosedRange(packet.header.nextRecvSeq, from: sendSeq, to: sendWindowEnd) {
+                    pendingForwardResetSeq = nil
+                    // Apply the peer's newly reclaimed receive window immediately.
+                    if updateSendWindow(nextRecvSeq: packet.header.nextRecvSeq, recvWindow: packet.header.recvWindow) {
+                        answer.windowExpanded = true
+                        answer.actions.append(.sendSpaceAvailable)
+                    }
+                    answer.actions.append(.forwardResetAcknowledged)
+                }
+            }
+
+        case .retransmitAdvice:
+            // Peer advises immediate retransmission starting at PktNextRecvSeq
+            // ("Control packets", p. 12-15).
+            if pendingForwardResetSeq == nil && hasUnackedSendData {
+                let startSeq = ADSPSequence.inClosedRange(
+                    packet.header.nextRecvSeq,
+                    from: firstRtmtSeq,
+                    to: sendSeq
+                ) ? packet.header.nextRecvSeq : firstRtmtSeq
+                let rtmt = buildRetransmitActions(
+                    from: startSeq,
+                    to: source,
+                    maxPackets: Self.maxRetransmitBurstPackets
+                ).actions
+                if !rtmt.isEmpty {
+                    answer.actions.append(contentsOf: rtmt)
+                    answer.sentImmediateReply = true
+                }
+            }
+
+        case .openRequest, .openAck, .openRequestAndAck, .openDenial:
+            break
+        }
+        return answer
     }
 
     /// Handle a retransmitted `OpenReq` or `OpenReqAck` arriving while already `.open`

@@ -16,6 +16,7 @@ import CImGui
 import AfterTalkClient
 import ClassicMacArchives
 
+/// The dialogs that follow a drop on the Network Map.
 @MainActor
 struct NetworkMapDropDialogs: Screen {
     let state: AppState

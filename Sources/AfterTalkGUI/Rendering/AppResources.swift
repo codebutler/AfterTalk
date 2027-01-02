@@ -20,6 +20,7 @@
 import Foundation
 import AfterTalkClient
 
+/// Finds the bundled fonts and icons in each way that the app is built.
 enum AppResources {
     #if os(Linux) && SWIFT_PACKAGE
     static let bundle: Bundle = locateLinuxResourceBundle()

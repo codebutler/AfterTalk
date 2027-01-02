@@ -495,6 +495,9 @@ public enum ANAPPMDecoder {
         try decode([UInt8](data))
     }
 
+    /// The longest side of a picture that is read. One above ``ANAConstants/maxScreenDimension`` is made smaller.
+    private static let maxPictureDimension = 16_384
+
     /// Decode a binary `P6` PPM `[UInt8]` buffer into an opaque straight-alpha `ANARGBAImage`.
     public static func decode(_ bytes: [UInt8]) throws -> ANARGBAImage {
         guard bytes.count >= 11 else {
@@ -515,8 +518,7 @@ public enum ANAPPMDecoder {
         let maxval = try readHeaderInt(bytes, pos: &pos, fieldName: "maxval")
 
         guard width > 0, height > 0,
-              width <= ANAConstants.maxScreenDimension,
-              height <= ANAConstants.maxScreenDimension else {
+              width <= maxPictureDimension, height <= maxPictureDimension else {
             throw ANAHostCaptureError.invalidPPM("Unsupported PPM dimensions \(width)x\(height)")
         }
         guard maxval >= 1 && maxval <= 65535 else {
@@ -536,6 +538,12 @@ public enum ANAPPMDecoder {
         guard bytes.count - pos >= expectedRasterBytes else {
             throw ANAHostCaptureError.invalidPPM(
                 "Truncated PPM pixel raster: expected \(expectedRasterBytes) bytes, got \(bytes.count - pos)"
+            )
+        }
+
+        if max(width, height) > ANAConstants.maxScreenDimension {
+            return try reduced(
+                bytes, rasterStart: pos, width: width, height: height, maxval: maxval, bytesPerSample: bytesPerSample
             )
         }
 
@@ -586,6 +594,32 @@ public enum ANAPPMDecoder {
 
         do {
             return try ANARGBAImage(width: width, height: height, rgba: rgba)
+        } catch {
+            throw ANAHostCaptureError.invalidPPM("\(error)")
+        }
+    }
+
+    /// Reads a picture that is too large for the protocol, such as that of a 5K display, and makes it smaller.
+    private static func reduced(
+        _ bytes: [UInt8], rasterStart: Int, width: Int, height: Int, maxval: Int, bytesPerSample: Int
+    ) throws -> ANARGBAImage {
+        let size = ANAPixelConverter.computeCaptureSize(
+            sourceWidth: width, sourceHeight: height, maxWidth: nil, maxHeight: nil
+        )
+        var rgba = [UInt8](repeating: 0xFF, count: size.width * size.height * 4)
+        for y in 0..<size.height {
+            let row = rasterStart + y * height / size.height * width * 3 * bytesPerSample
+            for x in 0..<size.width {
+                let source = row + x * width / size.width * 3 * bytesPerSample
+                for channel in 0..<3 {
+                    let at = source + channel * bytesPerSample
+                    let sample = bytesPerSample == 1 ? Int(bytes[at]) : Int(bytes[at]) << 8 | Int(bytes[at + 1])
+                    rgba[(y * size.width + x) * 4 + channel] = UInt8(min(255, sample * 255 / maxval))
+                }
+            }
+        }
+        do {
+            return try ANARGBAImage(width: size.width, height: size.height, rgba: rgba)
         } catch {
             throw ANAHostCaptureError.invalidPPM("\(error)")
         }
@@ -978,9 +1012,11 @@ public enum ANALinuxCaptureParser {
     /// The scale for `grim -s`: how many pixels of the picture one unit of the compositor's coordinates gets.
     ///
     /// Without it `grim` uses the scale of the display, so the picture can be larger than the limits even if the
-    /// window is not.
+    /// window is not. If nothing limits the size, the result is `nil` unless the screen is larger than what the
+    /// protocol allows. The scale of a display isn't always known, so ``ANAPPMDecoder`` also makes pictures smaller.
     static func grimScale(for target: ANAResolvedCaptureTarget, maxWidth: Int?, maxHeight: Int?) -> Double? {
-        guard target.width > 0, target.height > 0, maxWidth != nil || maxHeight != nil else { return nil }
+        guard target.width > 0, target.height > 0 else { return nil }
+        if maxWidth == nil, maxHeight == nil, max(target.width, target.height) <= ANAConstants.maxScreenDimension { return nil }
         let size = ANAPixelConverter.computeCaptureSize(
             sourceWidth: target.width, sourceHeight: target.height, maxWidth: maxWidth, maxHeight: maxHeight
         )

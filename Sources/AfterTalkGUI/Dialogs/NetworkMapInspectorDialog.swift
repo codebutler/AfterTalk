@@ -21,6 +21,7 @@ import SwiftImGui
 import CImGui
 import AfterTalkClient
 
+/// The Get Info window of a computer or printer on the network.
 @MainActor
 struct NetworkMapInspectorDialog: Screen {
     static let iconPickerModalName = "Choose Icon###nm_choose_icon_modal"
@@ -723,7 +724,7 @@ struct NetworkMapInspectorDialog: Screen {
         if let nbpList = info?.nbpEntities {
             let knownTypes: Set<String> = [
                 "afpserver", "mls 2.0", "mls 1.0", "ppctoolbox", "workstation",
-                "laserwriter", "imagewriter", "lq", "deskwriter", "epsonlq2", "colorstylewriter6000", "lwselect300", "timelord",
+                "laserwriter", "imagewriter", "lq", "deskwriter", "epsonlq2", "epson stylus color 880", "colorstylewriter6000", "lwselect300", "timelord",
                 "ipgateway", "ipaddress", "timbuktu host", "timbuktu host windows", "timbuktu",
             ]
             let gameTypes = Set(node.gameLobbies.map { $0.nbpType.lowercased() })

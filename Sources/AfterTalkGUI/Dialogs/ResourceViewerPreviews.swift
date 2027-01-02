@@ -20,6 +20,7 @@ import Utilities
 
 // MARK: - Shared Platinum Canvas Helpers
 
+/// Draws what the resource previews have in common.
 private enum ResEditCanvasStyle {
     /// Draws a classic subtle transparency checkerboard inside `rect`.
     static func drawCheckerboard(

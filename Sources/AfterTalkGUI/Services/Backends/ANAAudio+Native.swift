@@ -9,13 +9,14 @@
 import Foundation
 import AppleNetworkAssistant
 
+/// The computer's microphone and speaker.
 final class PlatformAudioDevices: LiveAudioDevices {
     private var capture: ANAAudioCapture?
     private var player: ANAAudioPlayer?
 
     var captureRequestStatus: String? { nil }
 
-    var captureError: String? { capture?.failure?.description }
+    var captureError: String? { (capture?.failure ?? player?.failure)?.description }
 
     func startCapture(sampleRateHz: Double) async throws -> AsyncStream<[Float]> {
         let capture = ANAAudioCapture(sampleRateHz: sampleRateHz)

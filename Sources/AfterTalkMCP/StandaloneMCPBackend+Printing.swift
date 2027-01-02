@@ -58,7 +58,7 @@ extension StandaloneMCPBackend {
                 let family = ClassicPrinterType.from(nbpType: resolved.nbpType)
                 let status: String?
                 if queryStatus, let driver = try? PrinterDrivers.driver(forPrinter: resolved.nbpType) {
-                    status = try? await driver.status(of: resolved.address, over: PrinterLink(client)).text
+                    status = try? await driver.status(of: resolved.address, over: PrinterLink(client, object: resolved.name)).text
                 } else {
                     status = nil
                 }
@@ -91,7 +91,7 @@ extension StandaloneMCPBackend {
                     let family = ClassicPrinterType.from(nbpType: tuple.type)
                     let status: String?
                     if queryStatus, let driver = try? PrinterDrivers.driver(forPrinter: tuple.type) {
-                        status = try? await driver.status(of: sls, over: PrinterLink(client)).text
+                        status = try? await driver.status(of: sls, over: PrinterLink(client, object: tuple.object)).text
                     } else {
                         status = nil
                     }
@@ -163,7 +163,7 @@ extension StandaloneMCPBackend {
         let requestedFamily = try printerType.map { token in
             guard let family = ClassicPrinterType.from(cliToken: token) else {
                 throw AfterTalkMCPError.invalidArgument(
-                    "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, stylewriter, epson, csw6500, or lw300."
+                    "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, stylewriter, epson, sc880, csw6500, or lw300."
                 )
             }
             return family
@@ -195,7 +195,7 @@ extension StandaloneMCPBackend {
             let targetFamily = requestedFamily ?? ClassicPrinterType.from(nbpType: resolved.nbpType) ?? .laserWriter
             let payload = try await Self.preparePrintJob(source, for: targetFamily, color: color)
             try await PrinterDrivers.driver(for: targetFamily).send(
-                payload, to: resolved.address, over: PrinterLink(client), status: nil, progress: nil
+                payload, to: resolved.address, over: PrinterLink(client, object: resolved.name), status: nil, progress: nil
             )
             return .object([
                 "printer": .string(resolved.name),

@@ -302,6 +302,8 @@ public struct SyntaxHighlightedCodeEditor: UIComponent {
     }
 }
 
+/// Text with colors that can be read, selected and copied, but not edited.
+///
 /// A reusable declarative read-only multiline text view with syntax highlighting,
 /// native text selection (`Cmd+A` / mouse drag / double-click), clipboard copy (`Cmd+C`),
 /// Platinum CDEF 24 scrolling, and an optional right-click context menu.

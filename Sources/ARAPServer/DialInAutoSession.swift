@@ -160,12 +160,8 @@ public actor DialInAutoSession {
             return
         }
 
-        if arapConfig.modemMode == .directRawMNP4 {
-            phase = .detectingProtocol
-            connectSpeed = arapConfig.baudRate
-        } else {
-            phase = .awaitingCarrier
-        }
+        if arapConfig.modemMode == .directRawMNP4 { connectSpeed = arapConfig.baudRate }
+        phase = .awaitingCarrier
         publishPreHandoffSnapshot()
 
         let incoming = await stream.incomingBytes()
@@ -254,6 +250,11 @@ public actor DialInAutoSession {
             return
         }
 
+        // Without modem commands, a call begins with the first bytes.
+        if phase == .awaitingCarrier {
+            phase = .detectingProtocol
+            publishPreHandoffSnapshot()
+        }
         await detectProtocol(data)
     }
 

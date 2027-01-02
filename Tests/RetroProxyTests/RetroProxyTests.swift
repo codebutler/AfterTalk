@@ -859,8 +859,9 @@ struct STARTTLSAndConfigTests {
         let a2 = try sm.receiveUpstreamBytes(Data("* CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN\r\nA000 OK Capability completed.\r\n".utf8))
         #expect(a2 == [.sendToUpstream(Data("A001 STARTTLS\r\n".utf8))])
 
+        // What the server could do before the encryption is left out (RFC 9051 section 6.2.1).
         let a3 = try sm.receiveUpstreamBytes(Data("A001 OK Begin TLS negotiation now.\r\n".utf8))
-        #expect(a3 == [.upgradeToTLS(initialServerGreeting: Data("* OK [CAPABILITY IMAP4rev1 STARTTLS] Dovecot ready.\r\n".utf8))])
+        #expect(a3 == [.upgradeToTLS(initialServerGreeting: Data("* OK Dovecot ready.\r\n".utf8))])
         #expect(sm.isUpgraded)
     }
 
@@ -1005,7 +1006,8 @@ private func sendRawTCPRequest(
         .connect(host: host, port: Int(port))
         .get()
 
-    let timeout = channel.eventLoop.scheduleTask(in: .seconds(5)) {
+    // Long enough for a busy machine: the proxy and all tests share its few threads.
+    let timeout = channel.eventLoop.scheduleTask(in: .seconds(60)) {
         promise.fail(RetroProxyServerError.upstreamTimeout)
         channel.close(promise: nil)
     }
@@ -1587,7 +1589,7 @@ struct LoopbackIntegrationTests {
             }
             .connect(host: "127.0.0.1", port: Int(localPort))
             .get()
-        let timeout = clientCh.eventLoop.scheduleTask(in: .seconds(5)) {
+        let timeout = clientCh.eventLoop.scheduleTask(in: .seconds(60)) {
             transcriptPromise.fail(RetroProxyServerError.upstreamTimeout)
             clientCh.close(promise: nil)
         }

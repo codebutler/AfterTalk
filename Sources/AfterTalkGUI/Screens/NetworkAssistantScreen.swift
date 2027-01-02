@@ -22,6 +22,7 @@ import Utilities
 
 // MARK: - Shared Classic Mac OS 9 Network Assistant Modals (Hosted Inside Chooser)
 
+/// The Network Assistant dialogs of the Chooser.
 @MainActor
 struct ANAActionModals: Screen {
     let appState: AppState
@@ -233,6 +234,7 @@ struct ANAActionModals: Screen {
 
 // MARK: - Dedicated Platinum Remote Screen Window (Observe & Control)
 
+/// A window that shows another Mac's screen with Apple Network Assistant, and can control it.
 @MainActor
 struct ANARemoteScreenView: Screen {
     let window: ANARemoteScreenWindow
@@ -271,163 +273,16 @@ struct ANARemoteScreenView: Screen {
                sizeCondition: .always) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .anaRemoteScreen(window) }
 
-            // Keyboard-accessible toggle out of Control Mode back to Observe Mode (Cmd+Shift+O)
-            KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: [.command, .shift]) { [self] in
-                if window.isControlMode { ana.setControlMode(false, of: window) }
-            }
-            // 1× native PNG screenshot (Cmd+Shift+S) and live GIF recording toggle (Cmd+Shift+R)
-            KeyboardShortcut(ImGuiKey(ImGuiKey_S.rawValue), modifiers: [.command, .shift]) { [self] in
-                _ = window.capture.saveScreenshot(computerName: window.computerName)
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_R.rawValue), modifiers: [.command, .shift]) { [self] in
-                window.capture.toggleRecording(computerName: window.computerName)
-            }
+            renderShortcuts()
 
             let machine = ana.machines.first(where: { $0.id == window.machineID })
-            let ppcHost = appState.matchingPPCHost(for: window)
-            let icons = SystemIconTextures.shared
             let contentOrigin = UI.cursorPos
             let stripHeight = RemoteToolbarMetrics.sunkenStripHeight
 
-            // Single-row Classic Mac OS 9 Platinum toolbar flush above the sunken content well (matching MainWindowScreen)
-            RemoteControlToolbarBar(
-                windowKey: "ana_\(window.id.uuidString)",
-                totalWidth: displayW,
-                computerName: window.computerName,
-                capture: window.capture,
-                isControlMode: window.isControlMode,
-                canControl: true,
-                canSendKeys: window.isControlMode && !window.isScreenLocked,
-                sunkenContentWell: true,
-                onSelectMode: { [self] control in
-                    ana.setControlMode(control, of: window)
-                },
-                onSendKeyCombo: { [self] combo in
-                    ana.sendSpecialKeyCombo(combo, to: window)
-                },
-                canPullClipboard: ppcHost != nil && !window.isClipboardBusy,
-                canPushClipboard: ppcHost != nil && !window.isClipboardBusy,
-                canTypeClipboard: window.isControlMode && !window.isScreenLocked && !window.isClipboardBusy,
-                canAutoSyncClipboard: ppcHost != nil,
-                autoSyncClipboard: window.$autoSyncClipboard,
-                onPullClipboard: { [self] in
-                    appState.pullClipboard(from: .anaKeystrokes(window: window))
-                },
-                onPushClipboard: { [self] in
-                    appState.pushClipboard(to: .anaKeystrokes(window: window))
-                },
-                onTypeClipboard: { [self] in
-                    ana.typeClipboard(to: window)
-                }
-            ) { [self] toolsX, toolsY in
-                SetCursorPos(ImVec2(toolsX, toolsY))
-                RemoteToolbarIconButton(
-                    id: "##ana_lock_btn_\(window.id.uuidString)",
-                    icon: window.isScreenLocked ? icons.remoteLock16 : icons.remoteUnlock16,
-                    enabled: machine != nil,
-                    toggled: window.isScreenLocked,
-                    tooltip: window.isScreenLocked ? "Unlock Screen Curtain" : "Lock Screen Curtain..."
-                ) { [self] in
-                    guard let m = machine else { return }
-                    if window.isScreenLocked {
-                        ana.setScreenLocked(for: m, locked: false, message: "", useHelper: useHelper(for: m))
-                    } else {
-                        window.curtainMessageDraft = window.curtainMessage
-                        window.showLockCurtainModal = true
-                    }
-                }
-
-                SetCursorPos(ImVec2(toolsX + RemoteToolbarMetrics.iconButtonWidth + RemoteToolbarMetrics.itemSpacing, toolsY))
-                RemoteToolbarMenuButton(
-                    id: "##ana_actions_btn_\(window.id.uuidString)",
-                    icon: icons.remoteActions16,
-                    tooltip: "Actions"
-                ) { [self] in
-                    MenuItem("Share Screen...") { [self] in
-                        if let m = machine {
-                            ana.openShareScreenDialog(for: m)
-                        }
-                    }
-                    Separator()
-                    MenuItem("Copy Items...") { [self] in
-                        window.showCopyItemsModal = true
-                    }
-                    MenuItem("Quit Applications...") { [self] in
-                        window.showQuitAppsModal = true
-                    }
-                    Separator()
-                    MenuItem("Send Message...") { [self] in
-                        window.messageBodyDraft = ""
-                        window.showSendMessageModal = true
-                    }
-                    MenuItem("Text Chat...") { [self] in
-                        if let m = machine {
-                            ana.openTextChat(for: m, useHelper: useHelper(for: m))
-                        }
-                    }
-                    MenuItem("Audio Announce / Talk...") { [self] in
-                        if let m = machine {
-                            ana.audioController.open(for: m)
-                        }
-                    }
-                    Separator()
-                    MenuItem("Computer Info...") { [self] in
-                        if let m = machine {
-                            ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
-                        }
-                    }
-                    MenuItem("Refresh Screen") { [self] in
-                        ana.requestFullFrameRefresh(for: window)
-                    }
-                }
-            }
+            renderToolbar(machine: machine, displayW: displayW)
             appState.pollANAAutoSyncClipboard(for: window)
 
-            // Edge-to-edge 1× native remote Mac framebuffer directly inside the WDEF 64 sunken content well
-            // (matching `MainWindowScreen` with zero redundant inner frame, zero double-border, and zero edge gaps).
-            SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + stripHeight))
-            let screenOrigin = UI.cursorScreenPos
-            TapArea("##ana_remote_canvas_\(window.id.uuidString)", size: ImVec2(displayW, displayH), navFocusable: false) { [self] in
-                Canvas(width: displayW, height: displayH) { dl, rect in
-                    let x0 = rect.minX.rounded(.down)
-                    let y0 = rect.minY.rounded(.down)
-
-                    // Clip strictly to the exact 640×480 WDEF 64 interior rect so WindowBorderSize never
-                    // clips 1pt off the left/right edges of the framebuffer.
-                    dl.pointee.PushClipRect(ImVec2(x0, y0), ImVec2(x0 + displayW, y0 + displayH), false)
-
-                    // Dark viewport matte (visible only before the first remote frame arrives)
-                    dl.pointee.AddRectFilled(
-                        ImVec2(x0, y0),
-                        ImVec2(x0 + displayW, y0 + displayH),
-                        IM_COL32(0x16, 0x16, 0x1A, 0xFF),
-                        0, 0
-                    )
-
-                    // 1× native remote Mac framebuffer flush against the WDEF 64 sunken well border
-                    if window.screenTextureID != ImTextureID_Invalid {
-                        dl.pointee.AddImage(
-                            ImTextureRef(window.screenTextureID),
-                            ImVec2(x0, y0),
-                            ImVec2(x0 + displayW, y0 + displayH),
-                            ImVec2(0, 0),
-                            ImVec2(1, 1),
-                            0xFFFFFFFF
-                        )
-                    }
-
-                    dl.pointee.PopClipRect()
-                }
-            }
-            .onHover { [self] hovered in
-                handleRemoteMouseInput(
-                    hovered: hovered,
-                    origin: screenOrigin,
-                    displayW: displayW,
-                    displayH: displayH
-                )
-            }
-            .styleVar(ImGuiStyleVar(ImGuiStyleVar_ItemSpacing.rawValue), ImVec2(0, 0))
+            renderRemoteScreen(displayW: displayW, displayH: displayH, at: ImVec2(contentOrigin.x, contentOrigin.y + stripHeight))
 
             // Forward keyboard events when this Remote Screen window is focused and in Control mode.
             OnWindowFocused { [self] in
@@ -437,63 +292,227 @@ struct ANARemoteScreenView: Screen {
             // Restore standard Platinum dialog padding for per-window modals inside this zero-padding window
             // without advancing the parent window's auto-resize cursor by an extra ItemSpacing.y below the well.
             SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y))
-            Group { [self] in
-                ANAMessageModal(
-                    name: "Send Message###ana_win_msg_\(window.id.uuidString)",
-                    trigger: window.$showSendMessageModal,
-                    computerName: window.computerName,
-                    draft: window.$messageBodyDraft
-                ) { [self] in
-                    guard let machine else { return }
-                    ana.sendMessage(to: machine, body: window.messageBodyDraft, useHelper: useHelper(for: machine))
-                }
-                ANALockModal(
-                    name: "Lock Screen###ana_win_lock_\(window.id.uuidString)",
-                    trigger: window.$showLockCurtainModal,
-                    computerName: window.computerName,
-                    draft: window.$curtainMessageDraft
-                ) { [self] in
-                    guard let machine else { return }
-                    ana.setScreenLocked(
-                        for: machine,
-                        locked: true,
-                        message: window.curtainMessageDraft,
-                        useHelper: useHelper(for: machine)
-                    )
-                }
-                ANACopyItemsModal(
-                    appState: appState,
-                    popupID: "Copy Items###ana_win_copy_\(window.id.uuidString)",
-                    trigger: window.$showCopyItemsModal,
-                    targetMachine: machine
-                )
-                ANAQuitAppsModal(
-                    appState: appState,
-                    popupID: "Quit Applications###ana_win_quit_\(window.id.uuidString)",
-                    trigger: window.$showQuitAppsModal,
-                    targetMachine: machine
-                )
-                ANAInventoryModal(
-                    name: "Computer Info###ana_win_inv_\(window.id.uuidString)",
-                    trigger: window.$showInventoryModal,
-                    report: ana.inventoryModalReport
-                )
-                // All remote windows share one trigger, so only the window of this computer may use it.
-                if !appState.mainWindowShowsANADialogs, ana.shareScreen.targetMachine?.id == window.machineID {
-                    ANAShareScreenModal(appState: appState)
-                }
-                RemoteRecordingLimitAlert(
-                    windowKey: "ana_\(window.id.uuidString)", computerName: window.computerName, capture: window.capture
-                )
-            }
-            .styleVar(
-                ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),
-                ImVec2(8, 6)
-            )
+            renderModals(machine: machine)
             SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + stripHeight + displayH))
         }
         .forwardsKeyboard(capturingRemoteKeys)
         .edgeToEdge()
+    }
+
+    @UIBuilder private func renderShortcuts() -> Void {
+        // Keyboard-accessible toggle out of Control Mode back to Observe Mode (Cmd+Shift+O)
+        KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: [.command, .shift]) { [self] in
+            if window.isControlMode { ana.setControlMode(false, of: window) }
+        }
+        // 1× native PNG screenshot (Cmd+Shift+S) and live GIF recording toggle (Cmd+Shift+R)
+        KeyboardShortcut(ImGuiKey(ImGuiKey_S.rawValue), modifiers: [.command, .shift]) { [self] in
+            _ = window.capture.saveScreenshot(computerName: window.computerName)
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_R.rawValue), modifiers: [.command, .shift]) { [self] in
+            window.capture.toggleRecording(computerName: window.computerName)
+        }
+    }
+
+    @UIBuilder private func renderToolbar(machine: ANALabMachine?, displayW: Float) -> Void {
+        let ppcHost = appState.matchingPPCHost(for: window)
+        let icons = SystemIconTextures.shared
+
+        // Single-row Classic Mac OS 9 Platinum toolbar flush above the sunken content well (matching MainWindowScreen)
+        RemoteControlToolbarBar(
+            windowKey: "ana_\(window.id.uuidString)",
+            totalWidth: displayW,
+            computerName: window.computerName,
+            capture: window.capture,
+            isControlMode: window.isControlMode,
+            canControl: true,
+            canSendKeys: window.isControlMode && !window.isScreenLocked,
+            sunkenContentWell: true,
+            onSelectMode: { [self] control in
+                ana.setControlMode(control, of: window)
+            },
+            onSendKeyCombo: { [self] combo in
+                ana.sendSpecialKeyCombo(combo, to: window)
+            },
+            canPullClipboard: ppcHost != nil && !window.isClipboardBusy,
+            canPushClipboard: ppcHost != nil && !window.isClipboardBusy,
+            canTypeClipboard: window.isControlMode && !window.isScreenLocked && !window.isClipboardBusy,
+            canAutoSyncClipboard: ppcHost != nil,
+            autoSyncClipboard: window.$autoSyncClipboard,
+            onPullClipboard: { [self] in
+                appState.pullClipboard(from: .anaKeystrokes(window: window))
+            },
+            onPushClipboard: { [self] in
+                appState.pushClipboard(to: .anaKeystrokes(window: window))
+            },
+            onTypeClipboard: { [self] in
+                ana.typeClipboard(to: window)
+            }
+        ) { [self] toolsX, toolsY in
+            SetCursorPos(ImVec2(toolsX, toolsY))
+            RemoteToolbarIconButton(
+                id: "##ana_lock_btn_\(window.id.uuidString)",
+                icon: window.isScreenLocked ? icons.remoteLock16 : icons.remoteUnlock16,
+                enabled: machine != nil,
+                toggled: window.isScreenLocked,
+                tooltip: window.isScreenLocked ? "Unlock Screen Curtain" : "Lock Screen Curtain..."
+            ) { [self] in
+                guard let m = machine else { return }
+                if window.isScreenLocked {
+                    ana.setScreenLocked(for: m, locked: false, message: "", useHelper: useHelper(for: m))
+                } else {
+                    window.curtainMessageDraft = window.curtainMessage
+                    window.showLockCurtainModal = true
+                }
+            }
+
+            SetCursorPos(ImVec2(toolsX + RemoteToolbarMetrics.iconButtonWidth + RemoteToolbarMetrics.itemSpacing, toolsY))
+            RemoteToolbarMenuButton(
+                id: "##ana_actions_btn_\(window.id.uuidString)",
+                icon: icons.remoteActions16,
+                tooltip: "Actions"
+            ) { [self] in
+                MenuItem("Share Screen...") { [self] in
+                    if let m = machine {
+                        ana.openShareScreenDialog(for: m)
+                    }
+                }
+                Separator()
+                MenuItem("Copy Items...") { [self] in
+                    window.showCopyItemsModal = true
+                }
+                MenuItem("Quit Applications...") { [self] in
+                    window.showQuitAppsModal = true
+                }
+                Separator()
+                MenuItem("Send Message...") { [self] in
+                    window.messageBodyDraft = ""
+                    window.showSendMessageModal = true
+                }
+                MenuItem("Text Chat...") { [self] in
+                    if let m = machine {
+                        ana.openTextChat(for: m, useHelper: useHelper(for: m))
+                    }
+                }
+                MenuItem("Audio Announce / Talk...") { [self] in
+                    if let m = machine {
+                        ana.audioController.open(for: m)
+                    }
+                }
+                Separator()
+                MenuItem("Computer Info...") { [self] in
+                    if let m = machine {
+                        ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
+                    }
+                }
+                MenuItem("Refresh Screen") { [self] in
+                    ana.requestFullFrameRefresh(for: window)
+                }
+            }
+        }
+    }
+
+    @UIBuilder private func renderRemoteScreen(displayW: Float, displayH: Float, at position: ImVec2) -> Void {
+        // Edge-to-edge 1× native remote Mac framebuffer directly inside the WDEF 64 sunken content well
+        // (matching `MainWindowScreen` with zero redundant inner frame, zero double-border, and zero edge gaps).
+        SetCursorPos(position)
+        let screenOrigin = UI.cursorScreenPos
+        TapArea("##ana_remote_canvas_\(window.id.uuidString)", size: ImVec2(displayW, displayH), navFocusable: false) { [self] in
+            Canvas(width: displayW, height: displayH) { dl, rect in
+                let x0 = rect.minX.rounded(.down)
+                let y0 = rect.minY.rounded(.down)
+
+                // Clip strictly to the exact 640×480 WDEF 64 interior rect so WindowBorderSize never
+                // clips 1pt off the left/right edges of the framebuffer.
+                dl.pointee.PushClipRect(ImVec2(x0, y0), ImVec2(x0 + displayW, y0 + displayH), false)
+
+                // Dark viewport matte (visible only before the first remote frame arrives)
+                dl.pointee.AddRectFilled(
+                    ImVec2(x0, y0),
+                    ImVec2(x0 + displayW, y0 + displayH),
+                    IM_COL32(0x16, 0x16, 0x1A, 0xFF),
+                    0, 0
+                )
+
+                // 1× native remote Mac framebuffer flush against the WDEF 64 sunken well border
+                if window.screenTextureID != ImTextureID_Invalid {
+                    dl.pointee.AddImage(
+                        ImTextureRef(window.screenTextureID),
+                        ImVec2(x0, y0),
+                        ImVec2(x0 + displayW, y0 + displayH),
+                        ImVec2(0, 0),
+                        ImVec2(1, 1),
+                        0xFFFFFFFF
+                    )
+                }
+
+                dl.pointee.PopClipRect()
+            }
+        }
+        .onHover { [self] hovered in
+            handleRemoteMouseInput(
+                hovered: hovered,
+                origin: screenOrigin,
+                displayW: displayW,
+                displayH: displayH
+            )
+        }
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_ItemSpacing.rawValue), ImVec2(0, 0))
+    }
+
+    @UIBuilder private func renderModals(machine: ANALabMachine?) -> Void {
+        Group { [self] in
+            ANAMessageModal(
+                name: "Send Message###ana_win_msg_\(window.id.uuidString)",
+                trigger: window.$showSendMessageModal,
+                computerName: window.computerName,
+                draft: window.$messageBodyDraft
+            ) { [self] in
+                guard let machine else { return }
+                ana.sendMessage(to: machine, body: window.messageBodyDraft, useHelper: useHelper(for: machine))
+            }
+            ANALockModal(
+                name: "Lock Screen###ana_win_lock_\(window.id.uuidString)",
+                trigger: window.$showLockCurtainModal,
+                computerName: window.computerName,
+                draft: window.$curtainMessageDraft
+            ) { [self] in
+                guard let machine else { return }
+                ana.setScreenLocked(
+                    for: machine,
+                    locked: true,
+                    message: window.curtainMessageDraft,
+                    useHelper: useHelper(for: machine)
+                )
+            }
+            ANACopyItemsModal(
+                appState: appState,
+                popupID: "Copy Items###ana_win_copy_\(window.id.uuidString)",
+                trigger: window.$showCopyItemsModal,
+                targetMachine: machine
+            )
+            ANAQuitAppsModal(
+                appState: appState,
+                popupID: "Quit Applications###ana_win_quit_\(window.id.uuidString)",
+                trigger: window.$showQuitAppsModal,
+                targetMachine: machine
+            )
+            ANAInventoryModal(
+                name: "Computer Info###ana_win_inv_\(window.id.uuidString)",
+                trigger: window.$showInventoryModal,
+                report: ana.inventoryModalReport
+            )
+            // All remote windows share one trigger, so only the window of this computer may use it.
+            if !appState.mainWindowShowsANADialogs, ana.shareScreen.targetMachine?.id == window.machineID {
+                ANAShareScreenModal(appState: appState)
+            }
+            RemoteRecordingLimitAlert(
+                windowKey: "ana_\(window.id.uuidString)", computerName: window.computerName, capture: window.capture
+            )
+        }
+        .styleVar(
+            ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),
+            ImVec2(8, 6)
+        )
     }
 
     // MARK: - Remote Input Mapping (Control Mode)

@@ -15,7 +15,7 @@ Every cryptographic derivation, Nostr event envelope, JSON schema, WebRTC DataCh
 | **Low-Latency DDP Priority Queue** | `Sources/AppleTalkP2P/P2PGameModeScheduler.swift` | `Sources/AppleTalkP2P/P2PGameModeScheduler.swift` (compiled into WASI) |
 | **Network Number Remapping** | `Sources/AppleTalkP2P/NetworkNumberRemapper.swift` | `Sources/AppleTalkP2P/NetworkNumberRemapper.swift` (compiled into WASI) |
 | **Orchestration & WASI Bridge** | `Sources/AppleTalkP2P/P2PManager.swift`, `P2PManager+Trust.swift`, `P2PManager+LANBridge.swift` (both builds), `P2PManager+Signaling.swift`, `P2PManager+Links.swift` | the same shared files, `Sources/AppleTalkP2P/P2PManager+Browser.swift`, `Sources/AfterTalkGUI/WASI/WASIVNetBridge.swift`, `Sources/AfterTalkGUI/WASI/WASIVirtualEnvironment.swift`, `scripts/wasm/demo/aftertalk-host.mjs` |
-| **Router Exterior Port & Isolation** | `Sources/AppleTalkRouter/AppleTalkRouter.swift`, `Sources/AppleTalkRouter/RouterConfiguration.swift` | `Sources/AppleTalkRouter/AppleTalkRouter.swift`, `Sources/AppleTalkRouter/EtherTalkRouterPort.swift` (safe `.softSeed` `wasm0` bridge) |
+| **Router Exterior Port & Isolation** | `Sources/AppleTalkRouter/AppleTalkRouter+Forwarding.swift`, `Sources/AppleTalkRouter/AppleTalkRouter+Exterior.swift`, `Sources/AppleTalkRouter/RouterConfiguration.swift` | `Sources/AppleTalkRouter/AppleTalkRouter+Forwarding.swift`, `Sources/AppleTalkRouter/AppleTalkRouter+Exterior.swift`, `Sources/AppleTalkRouter/EtherTalkRouterPort.swift` (safe `.softSeed` `wasm0` bridge) |
 | **Lobby** | `Sources/AfterTalkChat/Lobby/` | |
 | **Golden Vectors & Interop Tests** | `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift`, `Tests/AppleTalkP2PTests/LiveP2PIntegrationTests.swift`, `Tests/AppleTalkP2PTests/P2PWebDemoWasm0BridgeTests.swift` | `scripts/wasm/demo/p2p-crypto.test.mjs`, `scripts/wasm/demo/p2p-nostr.test.mjs`, `scripts/wasm/demo/p2p-bridge.test.mjs`, `scripts/wasm/demo/verify-p2p-interop.mjs` |
 
@@ -427,9 +427,9 @@ isInitiator(localPeerID, remotePeerID) := localPeerID.lowercased() > remotePeerI
 - **Polite peer (`isInitiator == false`, lexicographically lower `peerID`):** Closes its superseded pending `PeerConnection`, removes any stale session, accepts the initiator's SDP offer, gathers ICE, and publishes `"answer"` with the initiator's `sessionNonce`.
 - **Late offers:** Relays do not keep the order of events, so the polite peer's superseded offer can arrive after its answer. The offerer ignores an offer whose `timestamp` is not later than that of the answer it has accepted from the same peer.
 
-### 3.6 Manual Pairing Codes (Web Demo)
+### 3.6 Pairing Codes for Tests (Web Demo)
 
-Two browsers can also connect without a relay: one shows an offer code, the other answers with an answer code, and people copy both by hand. A code is `aftertalk-offer:` or `aftertalk-answer:` and the unpadded Base64url (RFC 4648 §5) of
+The web demo's own tests connect two browsers without a relay: one makes an offer code, the other answers with an answer code. Only the page's test interface (`window.afterTalkDemo.p2p`) makes and takes these codes. The app refuses them, because it has no place to show the answer. A code is `aftertalk-offer:` or `aftertalk-answer:` and the unpadded Base64url (RFC 4648 §5) of
 
 ```json
 { "version": 4, "peerId": "<64-hex sender ID>", "message": "<Base64 of a signed message, label aftertalk.pairing-code.v2>" }
@@ -507,11 +507,11 @@ In the browser `/demo/`, `BrowserP2PBridge` connects the in-browser `L2EthernetS
     2. **Host-only standalone peers** (Internet Nostr Public Guests and Trusted Peers with `allowRouterBridge == false`) attach strictly to `P2PAppleTalkService` via `PeerChannelLinkFanout` and are bridged solely to `WASIVirtualEnvironment.node` (`standaloneP2PVirtualMAC = 02:AF:7C:...`), keeping local `wasm0` Classic Mac VMs 100% isolated from unbridged guests while preserving direct Chooser/AFP/WebMCP access to AfterTalk's own services.
 - **Standalone JS Mode (Fallback / Unit Tests without WASI Router):**
   - When `routedLinkMode` is `false` (standalone JS harnesses/tests), `BrowserP2PBridge` performs EtherTalk Phase 2 ↔ raw DDP adaptation and proxy AARP directly against `L2EthernetSwitch` (`"ddp"` DataChannel) and sends a minimal `"ctrl"` `hello` JSON message.
-- **Optional Same-Browser Multi-Tab Shortcut & Manual Copy/Paste SDP:**
+- **Optional Same-Browser Multi-Tab Shortcut & Pairing Codes for Tests:**
   - Same-origin tabs also discover each other offline via `BroadcastChannel("aftertalk-demo-p2p-v<version>:<roomName>")` (`hello` / `hello-ack` / `ddp` / `ctrl` / `bye` in `routedLinkMode`, or `eth` in standalone JS mode; 3-second heartbeat, 12-second stale pruning). The channel name contains the protocol version (§3.0), so tabs on different versions are not linked.
-  - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or one `"aftertalk-l2"` channel with Ethernet frames in standalone JS mode) for testing without a relay (§3.6).
+  - Pairing codes (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or one `"aftertalk-l2"` channel with Ethernet frames in standalone JS mode) for testing without a relay (§3.6).
 - **WASI C-ABI Bridge (`WASIVNetBridge.swift` ↔ `aftertalk-host.mjs`):**
-  - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_accept_signal`, `aftertalk_p2p_send_ddp`, `aftertalk_p2p_send_ctrl`.
+  - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_send_ddp`, `aftertalk_p2p_send_ctrl`.
   - JS → WASI exports: `aftertalk_p2p_set_identity_json`, `aftertalk_p2p_on_state_json` (peers, verified directory cards, per-relay statuses), `aftertalk_p2p_on_inbox_json` (unsealed & signature-verified inbox message delivery into WASI `P2PManager`), `aftertalk_p2p_on_ddp_rx`, `aftertalk_p2p_on_ctrl_rx`.
 
 ### 4.4 Encryption of the Channels (`SessionSecrets`, `RecordSealer`, `RecordOpener`)

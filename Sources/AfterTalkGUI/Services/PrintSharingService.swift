@@ -14,12 +14,14 @@ import PAPProtocol
 import Shared
 import SwiftImGui
 
+/// How a print job has arrived.
 enum PrintJobTransport: String, Equatable {
     case pap = "PAP"
     case lpr = "LPR"
     case airPrint = "AirPrint"
 }
 
+/// A print job that a virtual printer has received.
 struct ReceivedPrintJobRecord: Identifiable, Equatable {
     let id: UUID
     let title: String
@@ -63,6 +65,7 @@ struct ReceivedPrintJobRecord: Identifiable, Equatable {
     }
 }
 
+/// What is done with the print jobs that arrive.
 enum PrintDestinationKind: Int32, CaseIterable {
     case savePDF = 0
     case savePNG = 1
@@ -79,6 +82,7 @@ enum PrintDestinationKind: Int32, CaseIterable {
     }
 }
 
+/// Runs the virtual printers and the AirPrint bridge, and keeps their settings.
 @MainActor
 final class PrintSharingService {
     static let settings = StoredSettings<PrintSharingService>(

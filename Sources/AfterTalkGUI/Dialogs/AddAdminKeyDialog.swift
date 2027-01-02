@@ -12,6 +12,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 
+/// Makes a key with which another computer can be paired to manage this one.
 @MainActor
 struct AddAdminKeyDialog: Screen {
     let appState: AppState

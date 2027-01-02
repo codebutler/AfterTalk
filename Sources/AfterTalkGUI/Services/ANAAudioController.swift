@@ -15,7 +15,7 @@ import AppleNetworkAssistant
 protocol LiveAudioDevices {
     /// Shown while the microphone is starting, when that can wait for the user.
     var captureRequestStatus: String? { get }
-    /// Why the microphone stopped by itself, such as permission taken away in the browser.
+    /// Why the microphone or the speaker stopped by itself, such as permission taken away in the browser.
     var captureError: String? { get }
 
     func startCapture(sampleRateHz: Double) async throws -> AsyncStream<[Float]>

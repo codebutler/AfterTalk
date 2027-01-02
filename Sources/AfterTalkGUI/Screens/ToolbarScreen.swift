@@ -45,6 +45,7 @@ struct ToolbarEdge: Screen {
 
 // MARK: - Unified 48x42 Icon-Only Main Toolbar Strip
 
+/// The toolbar of the main window.
 @MainActor
 struct MainToolbarStrip: Screen {
     let appState: AppState

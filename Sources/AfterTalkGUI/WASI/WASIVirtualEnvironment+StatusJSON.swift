@@ -388,36 +388,7 @@ extension WASIVirtualEnvironment {
             )
         }
 
-        let webAudio = WASIWebAudioBridge.shared
-        let anaAudioSnap: ANAAudioSnapshot?
-        if let audioCtrl = appState?.anaService.audioController {
-            let txLvl = Double(Int((audioCtrl.txLevel * 1000).rounded())) / 1000.0
-            let rxLvl = Double(Int((audioCtrl.rxLevel * 1000).rounded())) / 1000.0
-            anaAudioSnap = ANAAudioSnapshot(
-                isOpen: audioCtrl.isOpen,
-                isStreaming: audioCtrl.isStreaming,
-                mode: audioCtrl.selectedMode.rawValue,
-                sourceIndex: audioCtrl.sourceIndex,
-                codec: audioCtrl.selectedCompression.cliName,
-                targetMachineName: audioCtrl.targetMachineName,
-                packetsSent: audioCtrl.packetsSent,
-                packetsReceived: audioCtrl.packetsReceived,
-                txLevel: txLvl,
-                rxLevel: rxLvl,
-                statusLine: audioCtrl.statusLine,
-                webAudio: WebAudioSnapshot(
-                    isCapturing: webAudio.isCapturing,
-                    isPlaying: webAudio.isPlaying,
-                    rxFrames: webAudio.rxFrames,
-                    rxSamples: webAudio.rxSamples,
-                    txFrames: webAudio.txFrames,
-                    txSamples: webAudio.txSamples,
-                    lastError: webAudio.lastError
-                )
-            )
-        } else {
-            anaAudioSnap = nil
-        }
+        let anaAudioSnap = audioSnapshot(of: appState)
 
         let retro = appState?.retroProxyService
         let macip = appState?.macIPGatewayService
@@ -427,66 +398,11 @@ extension WASIVirtualEnvironment {
             SLPServerSnapshot(name: s.displayName, host: s.host, port: s.port)
         }
 
-        let printing = appState?.printSharingService
-        let printJobs = (printing?.receivedJobs ?? []).map { j in
-            PrintJobSnapshot(
-                id: j.id.uuidString,
-                title: j.title,
-                fromAddress: j.fromAddress,
-                byteCount: j.byteCount,
-                format: j.format,
-                detail: j.detail,
-                outputPath: WASIExplicitNull(j.outputPath),
-                printerType: j.printerType.rawValue
-            )
-        }
-        let printServerSnap = PrintServerSnapshot(
-            isRunning: printing?.isRunning ?? false,
-            isStarting: printing?.isStarting ?? false,
-            printerName: printing?.printerName ?? "",
-            boundAddress: printing?.networks.first?.addressText ?? "",
-            enableLPR: printing?.enableLPR ?? false,
-            boundLPRAddress: printing?.boundLPRAddress ?? "",
-            boundLPRPort: printing?.boundLPRPort ?? 0,
-            statusMessage: printing?.statusMessage ?? "",
-            errorMessage: printing?.errorMessage ?? "",
-            jobs: printJobs
-        )
+        let printServerSnap = printServerSnapshot(of: appState)
 
-        let webMCPSnap: WebMCPSnapshot? = (appState?.mcpService).map { mcp in
-            WebMCPSnapshot(
-                isListening: mcp.isListening,
-                browserSupported: mcp.webMCPBrowserSupported,
-                apiVariant: mcp.webMCPAPIVariant,
-                registeredToolCount: mcp.registeredToolCount,
-                statusMessage: mcp.statusMessage,
-                showActivityWindow: appState?.showMCPActivity ?? false,
-                activityCount: mcp.recentActivity.count,
-                recentActivity: mcp.recentActivity.prefix(20).map { entry in
-                    WebMCPActivitySnapshot(
-                        clientName: entry.clientName,
-                        operation: entry.operation,
-                        detail: entry.detail,
-                        succeeded: entry.succeeded
-                    )
-                }
-            )
-        }
+        let webMCPSnap = webMCPSnapshot(of: appState)
 
-        let timeServerSnap: TimeServerSnapshot? = (appState?.timeServerService).map { ts in
-            TimeServerSnapshot(
-                isRunning: ts.isRunning,
-                isStarting: ts.isStarting,
-                timeLordRunning: ts.timeLordRunning,
-                timeLordAddress: ts.timeLordNetworks.first?.addressText ?? "",
-                timeLordRequests: ts.timeLordRequests,
-                sntpRunning: ts.sntpRunning,
-                sntpBoundPort: WASIExplicitNull(ts.sntpBoundPort),
-                sntpRequests: ts.sntpRequests,
-                statusMessage: ts.statusMessage,
-                errorMessage: ts.errorMessage
-            )
-        }
+        let timeServerSnap = timeServerSnapshot(of: appState)
 
         let ppcSnap: PPCSnapshot? = (appState?.ppcService).map { ppc in
             PPCSnapshot(
@@ -526,42 +442,12 @@ extension WASIVirtualEnvironment {
             )
         }
 
-        let mapSnap = appState?.buildNetworkMapSnapshot()
-        let totalNodePackets = mapSnap?.nodes
-            .filter { $0.kind != .hub }
-            .reduce(UInt64(0)) { $0 &+ $1.packetCounter } ?? 0
-        let totalPeerFlowPackets = mapSnap?.peerFlows
-            .reduce(UInt64(0)) { $0 &+ $1.packetCounter } ?? 0
-        let activePeerPulseCount = appState?.networkMapState.activePulses
-            .filter(\.isPeerToPeer).count ?? 0
-        let networkMapStatus = NetworkMapStatusSnapshot(
-            viewMode: appState?.mainWindowViewMode.rawValue ?? "map",
-            orientation: appState?.networkMapState.orientation.rawValue ?? "topDown",
-            nodeCount: mapSnap?.nodes.count ?? 0,
-            deviceCount: mapSnap?.deviceCount ?? 0,
-            zoneCount: mapSnap?.zoneCount ?? 0,
-            activeFabrics: mapSnap?.activeFabrics.map(\.rawValue) ?? [],
-            nodeTitles: mapSnap?.nodes.map(\.title) ?? [],
-            inspectorOpen: appState?.networkMapState.isInspectorOpen ?? false,
-            activePulseCount: appState?.networkMapState.activePulses.count ?? 0,
-            activePeerPulseCount: activePeerPulseCount,
-            activeLEDCount: appState?.networkMapState.nodeLEDs.count ?? 0,
-            needsAnimationFrame: appState?.networkMapState.needsAnimationFrame ?? false,
-            totalNodePackets: totalNodePackets,
-            totalPeerFlowPackets: totalPeerFlowPackets
-        )
+        let networkMapStatus = networkMapSnapshot(of: appState)
 
         let effectiveRouterSnap = (appState?.routerService.isRunning == true)
             ? appState?.routerService.snapshot
             : p2p?.autoBridgeRouterSnapshot
-        var aliasMap: [String: [String]] = [:]
-        if let aliasesByPeer = p2p?.snapshot.activeAliases {
-            for (pid, list) in aliasesByPeer {
-                aliasMap[pid] = list.map { alias in
-                    "\(alias.remoteRange.start)-\(alias.remoteRange.end)->\(alias.localAliasRange.start)-\(alias.localAliasRange.end)"
-                }
-            }
-        }
+        let aliasMap = aliasRanges(of: p2p)
         let routedFlowCount = AppleTalkInterfaceTrafficRegistry.shared.routedFlowSnapshot().peerFlows.count
 
         let snapshot = DemoStatusSnapshot(
@@ -636,6 +522,142 @@ extension WASIVirtualEnvironment {
 
         let encoder = JSONEncoder()
         return (try? encoder.encode(snapshot)) ?? Data("{}".utf8)
+    }
+
+    private func audioSnapshot(of appState: AppState?) -> ANAAudioSnapshot? {
+        guard let audioCtrl = appState?.anaService.audioController else { return nil }
+        let webAudio = WASIWebAudioBridge.shared
+        let txLvl = Double(Int((audioCtrl.txLevel * 1000).rounded())) / 1000.0
+        let rxLvl = Double(Int((audioCtrl.rxLevel * 1000).rounded())) / 1000.0
+        return ANAAudioSnapshot(
+            isOpen: audioCtrl.isOpen,
+            isStreaming: audioCtrl.isStreaming,
+            mode: audioCtrl.selectedMode.rawValue,
+            sourceIndex: audioCtrl.sourceIndex,
+            codec: audioCtrl.selectedCompression.cliName,
+            targetMachineName: audioCtrl.targetMachineName,
+            packetsSent: audioCtrl.packetsSent,
+            packetsReceived: audioCtrl.packetsReceived,
+            txLevel: txLvl,
+            rxLevel: rxLvl,
+            statusLine: audioCtrl.statusLine,
+            webAudio: WebAudioSnapshot(
+                isCapturing: webAudio.isCapturing,
+                isPlaying: webAudio.isPlaying,
+                rxFrames: webAudio.rxFrames,
+                rxSamples: webAudio.rxSamples,
+                txFrames: webAudio.txFrames,
+                txSamples: webAudio.txSamples,
+                lastError: webAudio.lastError
+            )
+        )
+    }
+
+    private func printServerSnapshot(of appState: AppState?) -> PrintServerSnapshot {
+        let printing = appState?.printSharingService
+        let printJobs = (printing?.receivedJobs ?? []).map { j in
+            PrintJobSnapshot(
+                id: j.id.uuidString,
+                title: j.title,
+                fromAddress: j.fromAddress,
+                byteCount: j.byteCount,
+                format: j.format,
+                detail: j.detail,
+                outputPath: WASIExplicitNull(j.outputPath),
+                printerType: j.printerType.rawValue
+            )
+        }
+        return PrintServerSnapshot(
+            isRunning: printing?.isRunning ?? false,
+            isStarting: printing?.isStarting ?? false,
+            printerName: printing?.printerName ?? "",
+            boundAddress: printing?.networks.first?.addressText ?? "",
+            enableLPR: printing?.enableLPR ?? false,
+            boundLPRAddress: printing?.boundLPRAddress ?? "",
+            boundLPRPort: printing?.boundLPRPort ?? 0,
+            statusMessage: printing?.statusMessage ?? "",
+            errorMessage: printing?.errorMessage ?? "",
+            jobs: printJobs
+        )
+    }
+
+    private func webMCPSnapshot(of appState: AppState?) -> WebMCPSnapshot? {
+        return (appState?.mcpService).map { mcp in
+            WebMCPSnapshot(
+                isListening: mcp.isListening,
+                browserSupported: mcp.webMCPBrowserSupported,
+                apiVariant: mcp.webMCPAPIVariant,
+                registeredToolCount: mcp.registeredToolCount,
+                statusMessage: mcp.statusMessage,
+                showActivityWindow: appState?.showMCPActivity ?? false,
+                activityCount: mcp.recentActivity.count,
+                recentActivity: mcp.recentActivity.prefix(20).map { entry in
+                    WebMCPActivitySnapshot(
+                        clientName: entry.clientName,
+                        operation: entry.operation,
+                        detail: entry.detail,
+                        succeeded: entry.succeeded
+                    )
+                }
+            )
+        }
+    }
+
+    private func timeServerSnapshot(of appState: AppState?) -> TimeServerSnapshot? {
+        return (appState?.timeServerService).map { ts in
+            TimeServerSnapshot(
+                isRunning: ts.isRunning,
+                isStarting: ts.isStarting,
+                timeLordRunning: ts.timeLordRunning,
+                timeLordAddress: ts.timeLordNetworks.first?.addressText ?? "",
+                timeLordRequests: ts.timeLordRequests,
+                sntpRunning: ts.sntpRunning,
+                sntpBoundPort: WASIExplicitNull(ts.sntpBoundPort),
+                sntpRequests: ts.sntpRequests,
+                statusMessage: ts.statusMessage,
+                errorMessage: ts.errorMessage
+            )
+        }
+    }
+
+    private func networkMapSnapshot(of appState: AppState?) -> NetworkMapStatusSnapshot {
+        let mapSnap = appState?.buildNetworkMapSnapshot()
+        let totalNodePackets = mapSnap?.nodes
+            .filter { $0.kind != .hub }
+            .reduce(UInt64(0)) { $0 &+ $1.packetCounter } ?? 0
+        let totalPeerFlowPackets = mapSnap?.peerFlows
+            .reduce(UInt64(0)) { $0 &+ $1.packetCounter } ?? 0
+        let activePeerPulseCount = appState?.networkMapState.activePulses
+            .filter(\.isPeerToPeer).count ?? 0
+        return NetworkMapStatusSnapshot(
+            viewMode: appState?.mainWindowViewMode.rawValue ?? "map",
+            orientation: appState?.networkMapState.orientation.rawValue ?? "topDown",
+            nodeCount: mapSnap?.nodes.count ?? 0,
+            deviceCount: mapSnap?.deviceCount ?? 0,
+            zoneCount: mapSnap?.zoneCount ?? 0,
+            activeFabrics: mapSnap?.activeFabrics.map(\.rawValue) ?? [],
+            nodeTitles: mapSnap?.nodes.map(\.title) ?? [],
+            inspectorOpen: appState?.networkMapState.isInspectorOpen ?? false,
+            activePulseCount: appState?.networkMapState.activePulses.count ?? 0,
+            activePeerPulseCount: activePeerPulseCount,
+            activeLEDCount: appState?.networkMapState.nodeLEDs.count ?? 0,
+            needsAnimationFrame: appState?.networkMapState.needsAnimationFrame ?? false,
+            totalNodePackets: totalNodePackets,
+            totalPeerFlowPackets: totalPeerFlowPackets
+        )
+    }
+
+    /// The networks of each peer that have other numbers here.
+    private func aliasRanges(of p2p: P2PService?) -> [String: [String]] {
+        var aliasMap: [String: [String]] = [:]
+        if let aliasesByPeer = p2p?.snapshot.activeAliases {
+            for (pid, list) in aliasesByPeer {
+                aliasMap[pid] = list.map { alias in
+                    "\(alias.remoteRange.start)-\(alias.remoteRange.end)->\(alias.localAliasRange.start)-\(alias.localAliasRange.end)"
+                }
+            }
+        }
+        return aliasMap
     }
 
     func statusJSON(appState: AppState?) -> String {

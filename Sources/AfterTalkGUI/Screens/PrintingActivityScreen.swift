@@ -14,6 +14,7 @@ import SwiftImGui
 import PAPProtocol
 import AirPrintBridge
 
+/// The Printing Activity window: virtual printers, their queues and received jobs.
 @MainActor
 struct PrintingActivityScreen: Screen {
     let appState: AppState
@@ -38,167 +39,9 @@ struct PrintingActivityScreen: Screen {
 
             let destKind = PrintDestinationKind(rawValue: printing.destinationKind) ?? .savePDF
 
-            // Consistent Activity window header: icon + status + Settings... + Start/Stop
-            ContentRegion { [self] avail in
-                let headerTitle: String
-                let headerSubtitle: String
-                let headerControl: ServiceHeaderControl
+            renderHeader(destination: destKind)
 
-                if printing.isAnyRunning {
-                    if printing.isRunning && printing.isAirPrintRunning {
-                        headerTitle = "Virtual Printers & AirPrint are on."
-                    } else if printing.isAirPrintRunning {
-                        headerTitle = "AirPrint Bridge is on."
-                    } else {
-                        let activeCount = printing.enabledPrinterTypes.count + (printing.enableLPR ? 1 : 0)
-                        headerTitle = activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on."
-                    }
-
-                    var subtitleParts: [String] = []
-                    if printing.isRunning {
-                        let ifaceDetail: String = {
-                            if printing.livePrinters != nil || !printing.networks.isEmpty {
-                                return NetworkInterfaceDisplay.status(of: printing.networks)
-                            }
-                            if !printing.boundLPRAddress.isEmpty {
-                                return "LPR \(printing.boundLPRAddress)"
-                            }
-                            return "AppleTalk PAP"
-                        }()
-                        subtitleParts.append("\(ifaceDetail), \(destinationSummary(destKind))")
-                    }
-                    if printing.isAirPrintRunning {
-                        let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
-                        subtitleParts.append("AirPrint \(addr) (\(PlatinumForm.plural(printing.sharedAirPrintPrinters.count, "printer")))")
-                    }
-                    headerSubtitle = subtitleParts.joined(separator: ", ")
-                    headerControl = .running { [self] in printing.stopAllPrintServices() }
-                } else if printing.isAnyStarting {
-                    headerTitle = printing.isAirPrintStarting && !printing.isStarting
-                        ? "Starting AirPrint Bridge..."
-                        : "Starting Virtual Printers and AirPrint..."
-                    headerSubtitle = printing.isAirPrintStarting && !printing.isStarting
-                        ? "Binding IPP 2.0 listener and advertising via Bonjour..."
-                        : "Registering AppleTalk printers via NBP..."
-                    headerControl = .starting { [self] in printing.stopAllPrintServices() }
-                } else {
-                    headerTitle = "Virtual Printers and AirPrint are off."
-                    if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual Printers are off." {
-                        headerSubtitle = printing.statusMessage
-                    } else {
-                        headerSubtitle = "Start virtual printers or AirPrint Bridge here, or configure in Settings > Printing."
-                    }
-                    let canStart = printing.canStartVirtualPrinters
-                        || printing.canStartAirPrintBridge
-                    headerControl = .stopped(canStart: canStart) { [self] in
-                        printing.startEnabledPrintServices(on: appState.serviceNetworks)
-                    }
-                }
-
-                ServiceHeaderBar(
-                    id: "printing_act",
-                    icon: SystemIconTextures.shared.laserWriter32,
-                    title: headerTitle,
-                    subtitle: headerSubtitle,
-                    width: avail.x,
-                    secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Printing Settings") { [self] in
-                        appState.openPrintingSettingsWindow()
-                    },
-                    serviceControl: headerControl
-                )
-            }
-
-            // Active virtual printers & AirPrint Bridge status summary box (classic Geneva grid)
-            ContentRegion { [self] avail in
-                let boxWidth = max(300, avail.x)
-                let boxInnerWidth = boxWidth - 20
-                let col2X = (boxInnerWidth * 0.34).rounded(.down)
-                let col3X = (boxInnerWidth * 0.68).rounded(.down)
-
-                PlatinumGroupBox("Printers & Bridges", width: boxWidth) { [self] in
-                    GenevaScope { [self] in
-                        let row1Y = UI.cursorPos.y
-                        let originX = UI.cursorPos.x
-
-                        renderPrinterStatusCell(
-                            name: "LaserWriter",
-                            printerType: .laserWriter,
-                            enabled: printing.enableLaserWriter,
-                            isRunning: printing.isRunning,
-                            activeDetail: "Active"
-                        )
-                        SameLine(spacing: 0)
-                        SetCursorPos(ImVec2(originX + col2X, row1Y))
-                        renderPrinterStatusCell(
-                            name: "ImageWriter II",
-                            printerType: .imageWriterII,
-                            enabled: printing.enableImageWriterII,
-                            isRunning: printing.isRunning,
-                            activeDetail: "Active"
-                        )
-                        SameLine(spacing: 0)
-                        SetCursorPos(ImVec2(originX + col3X, row1Y))
-                        renderPrinterStatusCell(
-                            name: "ImageWriter LQ",
-                            printerType: .imageWriterLQ,
-                            enabled: printing.enableImageWriterLQ,
-                            isRunning: printing.isRunning,
-                            activeDetail: "Active"
-                        )
-
-                        let row2Y = UI.cursorPos.y
-                        renderPrinterStatusCell(
-                            name: "DeskWriter",
-                            printerType: .deskWriter,
-                            enabled: printing.enableDeskWriter,
-                            isRunning: printing.isRunning,
-                            activeDetail: "Active"
-                        )
-                        SameLine(spacing: 0)
-                        SetCursorPos(ImVec2(originX + col2X, row2Y))
-                        renderPrinterStatusCell(
-                            name: "StyleWriter",
-                            printerType: .styleWriter,
-                            enabled: printing.enableStyleWriter,
-                            isRunning: printing.isRunning,
-                            activeDetail: "Active"
-                        )
-                        SameLine(spacing: 0)
-                        SetCursorPos(ImVec2(originX + col3X, row2Y))
-                        let lprActiveDetail: String = {
-                            if !printing.boundLPRAddress.isEmpty {
-                                return printing.boundLPRAddress
-                            }
-                            return "Port \(printing.lprPort)"
-                        }()
-                        renderPrinterStatusCell(
-                            name: "LPR",
-                            printerType: nil,
-                            enabled: printing.enableLPR,
-                            isRunning: printing.isRunning,
-                            activeDetail: lprActiveDetail
-                        )
-
-                        // Row 3: AirPrint / IPP 2.0 Bridge live status summary
-                        let airPrintSharedCount = printing.sharedAirPrintPrinters.count
-                        let airPrintDetail: String = {
-                            let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
-                            let names = printing.sharedAirPrintPrinters.map(\.displayName).joined(separator: ", ")
-                            if names.isEmpty {
-                                return addr
-                            }
-                            return "\(addr), \(PlatinumForm.plural(airPrintSharedCount, "printer")) (\(names))"
-                        }()
-                        renderPrinterStatusCell(
-                            name: "AirPrint Bridge",
-                            printerType: nil,
-                            enabled: printing.enableAirPrintBridge && airPrintSharedCount > 0,
-                            isRunning: printing.isAirPrintRunning,
-                            activeDetail: airPrintDetail
-                        )
-                    }
-                }
-            }
+            renderPrinterStatus()
 
             Spacing()
 
@@ -226,17 +69,14 @@ struct PrintingActivityScreen: Screen {
                 return !printing.errorMessage.isEmpty ? printing.errorMessage : printing.airPrintErrorMessage
             }()
             let showError = !combinedError.isEmpty
-            // `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`.
-            let bottomReserve: Float = DialogButtonBar.reservedHeight(hasDefaultButton: false) + (showError ? 24 : 0)
 
             // Main scrollable AppleShare IP–style multi-column table of recent print jobs
-            ContentRegion { [self] avail in
-                let tableH = max(110, avail.y - bottomReserve)
-
+            BottomDockedLayout("##printing_activity_layout", spacing: 0, minContentHeight: 110) { [self] tableH in
+                let tableW = UI.contentRegionAvail.x
                 if printing.receivedJobs.isEmpty {
                     ListWell(
                         "##printers_jobs_empty",
-                        size: ImVec2(avail.x, tableH)
+                        size: ImVec2(tableW, tableH)
                     ) {
                         TextDisabled("No print jobs received yet.")
                         TextDisabled("Print from a vintage Mac (PAP/LPR) or an iOS/macOS device (AirPrint).")
@@ -245,164 +85,338 @@ struct PrintingActivityScreen: Screen {
                     ListTable(
                         "##printers_recent_jobs_table",
                         columns: 6,
-                        size: ImVec2(avail.x, tableH)
+                        size: ImVec2(tableW, tableH)
                     ) { [self] in
-                        TableSetupColumn("Job Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
-                        TableSetupColumn("Printer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 124)
-                        TableSetupColumn("Transport", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                        TableSetupColumn("Source / User", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.21)
-                        TableSetupColumn("Format / Output", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.21)
-                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
+                        renderJobTable(destination: destKind)
+                    }
+                }
+            } footer: { [self] in
+                if showError {
+                    Spacing()
+                    ErrorText(combinedError)
+                }
 
-                        // A menu of a row can clear the list while the rows are drawn.
-                        let jobs = printing.receivedJobs
-                        ForEachIndex(0..<jobs.count) { [self] i in
-                            let job = jobs[i]
-                            let isSelected = (printing.selectedJobIndex == Int32(i))
-                            let textCol = UI.platinumRowTextColor(selected: isSelected)
+                renderButtons(destination: destKind)
+            }
+        }
+    }
 
-                            ListTableRow(selected: isSelected)
+    @UIBuilder private func renderHeader(destination destKind: PrintDestinationKind) -> Void {
+        // Consistent Activity window header: icon + status + Settings... + Start/Stop
+        ContentRegion { [self] avail in
+            let headerTitle: String
+            let headerSubtitle: String
+            let headerControl: ServiceHeaderControl
 
-                            // Column 1: Job Name
-                            TableNextColumn()
-                            Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(14, 14))
-                            SameLine(spacing: 5)
-                            let selFlags = ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue |
-                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                            )
-                            let selBinding = Binding<Bool>(
-                                get: { isSelected },
-                                set: { if $0 { printing.selectedJobIndex = Int32(i) } }
-                            )
-                            Selectable("\(job.title)##pjob_\(i)", selected: selBinding, flags: selFlags)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .onDoubleClicked { [self] in
-                                    printing.selectedJobIndex = Int32(i)
-                                    printing.openSelectedJob()
-                                }
-                                .contextMenu { [self] in
-                                    let _ = { printing.selectedJobIndex = Int32(i) }()
-                                    let hasOutput = (job.outputPath != nil)
-                                    MenuItem("Open Output", enabled: hasOutput) {
-                                        printing.openSelectedJob()
-                                    }
-                                    MenuItem("Reveal Output", enabled: hasOutput) {
-                                        printing.revealSelectedJob()
-                                    }
-                                    if destKind != .cupsPrinter {
-                                        MenuItem("Open Output Folder") {
-                                            printing.openOutputFolder()
-                                        }
-                                    }
-                                    Separator()
-                                    MenuItem("Clear History") {
-                                        printing.clearJobHistory()
-                                    }
-                                }
+            if printing.isAnyRunning {
+                if printing.isRunning && printing.isAirPrintRunning {
+                    headerTitle = "Virtual Printers & AirPrint are on."
+                } else if printing.isAirPrintRunning {
+                    headerTitle = "AirPrint Bridge is on."
+                } else {
+                    let activeCount = printing.enabledPrinterTypes.count + (printing.enableLPR ? 1 : 0)
+                    headerTitle = activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on."
+                }
 
-                            // Column 2: Printer Type
-                            TableNextColumn()
-                            Image(
-                                textureID: SystemIconTextures.shared.printerIcon(for: job.printerType, large: false),
-                                size: ImVec2(14, 14)
-                            )
-                            SameLine(spacing: 5)
-                            Text(job.printerType.displayName)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                            // Column 3: Transport (PAP / LPR / AirPrint)
-                            TableNextColumn()
-                            Text(job.transport.rawValue)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                            // Column 4: Source / User
-                            TableNextColumn()
-                            let sourceText: String = {
-                                if job.transport == .lpr || job.transport == .airPrint {
-                                    return job.userHost ?? job.fromAddress
-                                }
-                                return job.fromAddress
-                            }()
-                            let sourceTooltip: String = {
-                                switch job.transport {
-                                case .lpr:
-                                    let queueName = (job.queue?.isEmpty == false) ? job.queue! : "lp"
-                                    return "LPR from \(sourceText), Queue: \(queueName)"
-                                case .airPrint:
-                                    let targetName = (job.queue?.isEmpty == false) ? job.queue! : job.printerType.displayName
-                                    return "AirPrint (IPP 2.0) from \(sourceText) to \(targetName)"
-                                case .pap:
-                                    return "AppleTalk PAP from \(job.fromAddress)"
-                                }
-                            }()
-                            Text(sourceText)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .tooltip(sourceTooltip)
-
-                            // Column 5: Format / Output
-                            TableNextColumn()
-                            let formatSummary: String = {
-                                if job.format == "Error" {
-                                    return "Error"
-                                }
-                                if job.byteCount > 0 {
-                                    return "\(job.format), \(Formatters.formatSize(Int64(job.byteCount)))"
-                                }
-                                return job.format
-                            }()
-                            let formatColor: ImVec4 = (!isSelected && job.format == "Error")
-                                ? UI.platinumErrorTextColor
-                                : textCol
-                            Text(formatSummary)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), formatColor)
-                                .tooltip(job.detail)
-
-                            // Column 6: Time
-                            TableNextColumn()
-                            Text(Self.timeFormatter.string(from: job.receivedAt))
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                var subtitleParts: [String] = []
+                if printing.isRunning {
+                    let ifaceDetail: String = {
+                        if printing.livePrinters != nil || !printing.networks.isEmpty {
+                            return NetworkInterfaceDisplay.status(of: printing.networks)
                         }
-                    }
+                        if !printing.boundLPRAddress.isEmpty {
+                            return "LPR \(printing.boundLPRAddress)"
+                        }
+                        return "AppleTalk PAP"
+                    }()
+                    subtitleParts.append("\(ifaceDetail), \(destinationSummary(destKind))")
+                }
+                if printing.isAirPrintRunning {
+                    let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
+                    subtitleParts.append("AirPrint \(addr) (\(PlatinumForm.plural(printing.sharedAirPrintPrinters.count, "printer")))")
+                }
+                headerSubtitle = subtitleParts.joined(separator: ", ")
+                headerControl = .running { [self] in printing.stopAllPrintServices() }
+            } else if printing.isAnyStarting {
+                headerTitle = printing.isAirPrintStarting && !printing.isStarting
+                    ? "Starting AirPrint Bridge..."
+                    : "Starting Virtual Printers and AirPrint..."
+                headerSubtitle = printing.isAirPrintStarting && !printing.isStarting
+                    ? "Binding IPP 2.0 listener and advertising via Bonjour..."
+                    : "Registering AppleTalk printers via NBP..."
+                headerControl = .starting { [self] in printing.stopAllPrintServices() }
+            } else {
+                headerTitle = "Virtual Printers and AirPrint are off."
+                if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual Printers are off." {
+                    headerSubtitle = printing.statusMessage
+                } else {
+                    headerSubtitle = "Start virtual printers or AirPrint Bridge here, or configure in Settings > Printing."
+                }
+                let canStart = printing.canStartVirtualPrinters
+                    || printing.canStartAirPrintBridge
+                headerControl = .stopped(canStart: canStart) { [self] in
+                    printing.startEnabledPrintServices(on: appState.serviceNetworks)
                 }
             }
 
-            if showError {
-                Spacing()
-                ErrorText(combinedError)
-            }
-
-            let canOpenJob = (printing.selectedJob?.outputPath != nil)
-            var leadingButtons: [DialogButton] = [
-                DialogButton("LaserWriter Utility...", minWidth: 136) { [self] in
-                    appState.openLaserWriterUtilityWindow()
-                }
-            ]
-            if destKind != .cupsPrinter {
-                leadingButtons.append(
-                    DialogButton("Open Folder", minWidth: 96) { [self] in
-                        printing.openOutputFolder()
-                    }
-                )
-            }
-            DialogButtonBar(
-                leading: leadingButtons,
-                trailing: [
-                    DialogButton("Clear History", minWidth: 96, enabled: !printing.receivedJobs.isEmpty) { [self] in
-                        printing.clearJobHistory()
-                    },
-                    DialogButton("Reveal Output", minWidth: 100, enabled: canOpenJob) { [self] in
-                        printing.revealSelectedJob()
-                    },
-                    DialogButton("Open Output", minWidth: 96, enabled: canOpenJob) { [self] in
-                        printing.openSelectedJob()
-                    },
-                ]
+            ServiceHeaderBar(
+                id: "printing_act",
+                icon: SystemIconTextures.shared.laserWriter32,
+                title: headerTitle,
+                subtitle: headerSubtitle,
+                width: avail.x,
+                secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Printing Settings") { [self] in
+                    appState.openPrintingSettingsWindow()
+                },
+                serviceControl: headerControl
             )
         }
+    }
+
+    @UIBuilder private func renderPrinterStatus() -> Void {
+        // Active virtual printers & AirPrint Bridge status summary box (classic Geneva grid)
+        ContentRegion { [self] avail in
+            let boxWidth = max(300, avail.x)
+            let boxInnerWidth = boxWidth - 20
+            let col2X = (boxInnerWidth * 0.34).rounded(.down)
+            let col3X = (boxInnerWidth * 0.68).rounded(.down)
+
+            PlatinumGroupBox("Printers & Bridges", width: boxWidth) { [self] in
+                GenevaScope { [self] in
+                    let row1Y = UI.cursorPos.y
+                    let originX = UI.cursorPos.x
+
+                    renderPrinterStatusCell(
+                        name: "LaserWriter",
+                        printerType: .laserWriter,
+                        enabled: printing.enableLaserWriter,
+                        isRunning: printing.isRunning,
+                        activeDetail: "Active"
+                    )
+                    SameLine(spacing: 0)
+                    SetCursorPos(ImVec2(originX + col2X, row1Y))
+                    renderPrinterStatusCell(
+                        name: "ImageWriter II",
+                        printerType: .imageWriterII,
+                        enabled: printing.enableImageWriterII,
+                        isRunning: printing.isRunning,
+                        activeDetail: "Active"
+                    )
+                    SameLine(spacing: 0)
+                    SetCursorPos(ImVec2(originX + col3X, row1Y))
+                    renderPrinterStatusCell(
+                        name: "ImageWriter LQ",
+                        printerType: .imageWriterLQ,
+                        enabled: printing.enableImageWriterLQ,
+                        isRunning: printing.isRunning,
+                        activeDetail: "Active"
+                    )
+
+                    let row2Y = UI.cursorPos.y
+                    renderPrinterStatusCell(
+                        name: "DeskWriter",
+                        printerType: .deskWriter,
+                        enabled: printing.enableDeskWriter,
+                        isRunning: printing.isRunning,
+                        activeDetail: "Active"
+                    )
+                    SameLine(spacing: 0)
+                    SetCursorPos(ImVec2(originX + col2X, row2Y))
+                    renderPrinterStatusCell(
+                        name: "StyleWriter",
+                        printerType: .styleWriter,
+                        enabled: printing.enableStyleWriter,
+                        isRunning: printing.isRunning,
+                        activeDetail: "Active"
+                    )
+                    SameLine(spacing: 0)
+                    SetCursorPos(ImVec2(originX + col3X, row2Y))
+                    let lprActiveDetail: String = {
+                        if !printing.boundLPRAddress.isEmpty {
+                            return printing.boundLPRAddress
+                        }
+                        return "Port \(printing.lprPort)"
+                    }()
+                    renderPrinterStatusCell(
+                        name: "LPR",
+                        printerType: nil,
+                        enabled: printing.enableLPR,
+                        isRunning: printing.isRunning,
+                        activeDetail: lprActiveDetail
+                    )
+
+                    // Row 3: AirPrint / IPP 2.0 Bridge live status summary
+                    let airPrintSharedCount = printing.sharedAirPrintPrinters.count
+                    let airPrintDetail: String = {
+                        let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
+                        let names = printing.sharedAirPrintPrinters.map(\.displayName).joined(separator: ", ")
+                        if names.isEmpty {
+                            return addr
+                        }
+                        return "\(addr), \(PlatinumForm.plural(airPrintSharedCount, "printer")) (\(names))"
+                    }()
+                    renderPrinterStatusCell(
+                        name: "AirPrint Bridge",
+                        printerType: nil,
+                        enabled: printing.enableAirPrintBridge && airPrintSharedCount > 0,
+                        isRunning: printing.isAirPrintRunning,
+                        activeDetail: airPrintDetail
+                    )
+                }
+            }
+        }
+    }
+
+    @UIBuilder private func renderJobTable(destination destKind: PrintDestinationKind) -> Void {
+        TableSetupColumn("Job Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
+        TableSetupColumn("Printer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 124)
+        TableSetupColumn("Transport", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+        TableSetupColumn("Source / User", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.21)
+        TableSetupColumn("Format / Output", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.21)
+        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+        TableSetupScrollFreeze(cols: 0, rows: 1)
+        TableHeadersRow()
+
+        // A menu of a row can clear the list while the rows are drawn.
+        let jobs = printing.receivedJobs
+        ForEachIndex(0..<jobs.count) { [self] i in
+            let job = jobs[i]
+            let isSelected = (printing.selectedJobIndex == Int32(i))
+            let textCol = UI.platinumRowTextColor(selected: isSelected)
+
+            ListTableRow(selected: isSelected)
+
+            // Column 1: Job Name
+            TableNextColumn()
+            Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(14, 14))
+            SameLine(spacing: 5)
+            let selFlags = ImGuiSelectableFlags(
+                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                ImGuiSelectableFlags_AllowOverlap.rawValue |
+                ImGuiSelectableFlags_AllowDoubleClick.rawValue
+            )
+            let selBinding = Binding<Bool>(
+                get: { isSelected },
+                set: { if $0 { printing.selectedJobIndex = Int32(i) } }
+            )
+            Selectable("\(job.title)##pjob_\(i)", selected: selBinding, flags: selFlags)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                .onDoubleClicked { [self] in
+                    printing.selectedJobIndex = Int32(i)
+                    printing.openSelectedJob()
+                }
+                .contextMenu { [self] in
+                    let _ = { printing.selectedJobIndex = Int32(i) }()
+                    let hasOutput = (job.outputPath != nil)
+                    MenuItem("Open Output", enabled: hasOutput) {
+                        printing.openSelectedJob()
+                    }
+                    MenuItem("Reveal Output", enabled: hasOutput) {
+                        printing.revealSelectedJob()
+                    }
+                    if destKind != .cupsPrinter {
+                        MenuItem("Open Output Folder") {
+                            printing.openOutputFolder()
+                        }
+                    }
+                    Separator()
+                    MenuItem("Clear History") {
+                        printing.clearJobHistory()
+                    }
+                }
+
+            // Column 2: Printer Type
+            TableNextColumn()
+            Image(
+                textureID: SystemIconTextures.shared.printerIcon(for: job.printerType, large: false),
+                size: ImVec2(14, 14)
+            )
+            SameLine(spacing: 5)
+            Text(job.printerType.displayName)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+            // Column 3: Transport (PAP / LPR / AirPrint)
+            TableNextColumn()
+            Text(job.transport.rawValue)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+            // Column 4: Source / User
+            TableNextColumn()
+            let sourceText: String = {
+                if job.transport == .lpr || job.transport == .airPrint {
+                    return job.userHost ?? job.fromAddress
+                }
+                return job.fromAddress
+            }()
+            let sourceTooltip: String = {
+                switch job.transport {
+                case .lpr:
+                    let queueName = (job.queue?.isEmpty == false) ? job.queue! : "lp"
+                    return "LPR from \(sourceText), Queue: \(queueName)"
+                case .airPrint:
+                    let targetName = (job.queue?.isEmpty == false) ? job.queue! : job.printerType.displayName
+                    return "AirPrint (IPP 2.0) from \(sourceText) to \(targetName)"
+                case .pap:
+                    return "AppleTalk PAP from \(job.fromAddress)"
+                }
+            }()
+            Text(sourceText)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                .tooltip(sourceTooltip)
+
+            // Column 5: Format / Output
+            TableNextColumn()
+            let formatSummary: String = {
+                if job.format == "Error" {
+                    return "Error"
+                }
+                if job.byteCount > 0 {
+                    return "\(job.format), \(Formatters.formatSize(Int64(job.byteCount)))"
+                }
+                return job.format
+            }()
+            let formatColor: ImVec4 = (!isSelected && job.format == "Error")
+                ? UI.platinumErrorTextColor
+                : textCol
+            Text(formatSummary)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), formatColor)
+                .tooltip(job.detail)
+
+            // Column 6: Time
+            TableNextColumn()
+            Text(Self.timeFormatter.string(from: job.receivedAt))
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+        }
+    }
+
+    @UIBuilder private func renderButtons(destination destKind: PrintDestinationKind) -> Void {
+        let canOpenJob = (printing.selectedJob?.outputPath != nil)
+        var leadingButtons: [DialogButton] = [
+            DialogButton("LaserWriter Utility...", minWidth: 136) { [self] in
+                appState.openLaserWriterUtilityWindow()
+            }
+        ]
+        if destKind != .cupsPrinter {
+            leadingButtons.append(
+                DialogButton("Open Folder", minWidth: 96) { [self] in
+                    printing.openOutputFolder()
+                }
+            )
+        }
+        DialogButtonBar(
+            leading: leadingButtons,
+            trailing: [
+                DialogButton("Clear History", minWidth: 96, enabled: !printing.receivedJobs.isEmpty) { [self] in
+                    printing.clearJobHistory()
+                },
+                DialogButton("Reveal Output", minWidth: 100, enabled: canOpenJob) { [self] in
+                    printing.revealSelectedJob()
+                },
+                DialogButton("Open Output", minWidth: 96, enabled: canOpenJob) { [self] in
+                    printing.openSelectedJob()
+                },
+            ]
+        )
     }
 
     @UIBuilder private func renderPrinterStatusCell(

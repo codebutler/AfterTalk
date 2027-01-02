@@ -1628,7 +1628,12 @@ public struct AppleScriptParser: Sendable {
                 baseExpr = .objectRef(.property(name: word, of: .root), location: loc)
             } else {
                 baseExpr = try parsePrimary()
-                if case .identifier(let word, _) = baseExpr { propertyName = AppleScriptToken.bareName(word) }
+                switch baseExpr {
+                case .identifier(let word, _): propertyName = AppleScriptToken.bareName(word)
+                // `«class pnam» of file 1`, as AppleScript shows a property that is in no dictionary.
+                case .rawChevron(let code, _): propertyName = "«\(code)»"
+                default: break
+                }
             }
             if let propertyName, matchContainerWord() {
                 let containerExpr = try nested {
@@ -1668,9 +1673,19 @@ public struct AppleScriptParser: Sendable {
     private func isSelectorStart(offset: Int) -> Bool {
         switch peek(offset: offset).kind {
         case .integer, .string, .lparen: return true
+        case .minus where isSubtraction(offset: offset): return false
         case .minus: if case .integer = peek(offset: offset + 1).kind { return true } else { return false }
         default: return checkWord("id", offset: offset) || checkWord("named", offset: offset)
         }
+    }
+
+    /// Whether the minus at `offset` subtracts from a variable that has the name of a class, as in `line - 1` after
+    /// `set line to 5`. The space after the minus tells it from the negative index in `line -1`.
+    private func isSubtraction(offset: Int) -> Bool {
+        let (minus, next) = (peek(offset: offset), peek(offset: offset + 1))
+        guard minus.kind == .minus, minus.utf8Range.upperBound < next.utf8Range.lowerBound,
+              let word = peek(offset: offset - 1).lowercasedWord else { return false }
+        return names.value.variables.contains(word)
     }
 
     /// Reads one end of a range. A negative number counts from the end: `items 2 thru -1`.
@@ -1704,7 +1719,7 @@ public struct AppleScriptParser: Sendable {
         }
 
         // 3. Class + selector: `disk 1`, `file "ReadMe"`, `file named "ReadMe"`, `window id 5`, `items 1 thru 3`, `disks` (plural)
-        if let (cls, words, isPlural) = elementClass(offset: 0) {
+        if let (cls, words, isPlural) = elementClass(offset: 0), !isSubtraction(offset: words) {
             let saved = cursor
             for _ in 0..<words { advance() }
 
@@ -2031,6 +2046,7 @@ public struct AppleScriptParser: Sendable {
         let isRecord: Bool = {
             if case .word = current.kind, peek().kind == .colon { return true }
             if case .string = current.kind, peek().kind == .colon { return true }
+            if case .rawChevron = current.kind, peek().kind == .colon { return true }
             return false
         }()
 
@@ -2041,6 +2057,7 @@ public struct AppleScriptParser: Sendable {
                 switch current.kind {
                 case .word(let w): keyName = AppleScriptToken.bareName(w); advance()
                 case .string(let s): keyName = s; advance()
+                case .rawChevron(let code): keyName = "«\(code)»"; advance()
                 default:
                     throw AppleScriptError.parseError(
                         message: "Expected record key name before ':'",

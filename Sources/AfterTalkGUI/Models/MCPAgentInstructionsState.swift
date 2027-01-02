@@ -13,6 +13,7 @@ import Foundation
 import AfterTalkClient
 import SwiftImGui
 
+/// What is selected in the Agent Setup Instructions window.
 @MainActor
 final class MCPAgentInstructionsState {
     /// Selected agent tab index into `MCPAgentKind.allCases`.

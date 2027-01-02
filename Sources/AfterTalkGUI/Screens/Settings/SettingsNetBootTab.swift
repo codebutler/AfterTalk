@@ -15,11 +15,6 @@ import CImGui
 extension SettingsScreen {
     // MARK: - Pane 7: NetBoot Server
 
-    /// Vertical space reserved below a tab's bottom `ListTable` inside its `PlatinumGroupBox`
-    /// (`PlatinumGroupBox` bottom padding + margin + spacing + `ClassicSoftwareLinks` row) so
-    /// both NetBoot tabs leave the exact same gap above the bottom links row.
-    private static let netBootBottomLinksReserve: Float = 32
-
     @UIBuilder func renderNetBootHeader(width: Float) -> Void {
         let title: String
         let subtitle: String
@@ -104,6 +99,112 @@ extension SettingsScreen {
         let ppcDisabled = locked || !netBoot.enablePowerPCNetBoot
 
         // Group 1: Boot Server configuration (ProxyDHCP BSDP + TFTP + AFP)
+        renderNetBootServer(width: innerWidth, labelColX: labelColX, disabled: ppcDisabled)
+
+        Spacing()
+
+        // Group 2: Optional Classic NetBoot 1.0 BOOTP (macnc) — Disabled by default
+        renderNetBoot1(width: innerWidth, labelColX: labelColX, fieldWidth: fieldWidth, disabled: ppcDisabled)
+
+        Spacing()
+
+        // Group 3: Discovered NetBoot Images (.nbi / Mac OS ROM + .img) — stretches cleanly to fill remaining height
+        let nbEmptyCaption = "No .nbi bundles or 'Mac OS ROM' + '*.img' sets found in the selected folder."
+
+        BottomDockedLayout("##netboot_ppc_pane", spacing: 8, minContentHeight: 120) { [self] boxAvailH in
+            PlatinumGroupBox("NetBoot Images", width: innerWidth, height: boxAvailH) { [self] in
+                let chooseW: Float = 76
+                let rescanW: Float = 66
+                let folderFieldW = max(120, imgFieldWidth - chooseW - rescanW - 12)
+
+                BeginDisabled(ppcDisabled) { [self] in
+                    let dirBinding = Binding<String>(
+                        get: { netBoot.imagesDirectory },
+                        set: { netBoot.imagesDirectory = $0; netBoot.persistConfig() }
+                    )
+                    Text("Images Folder:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: imgLabelColX)
+                    SetNextItemWidth(folderFieldW)
+                    InputText("##netboot_images_dir", text: dirBinding)
+                    SameLine(spacing: 6)
+                    Button("Choose...##netboot_choose", size: ImVec2(chooseW, 0)) { [self] in
+                        appState.chooseNetBootImagesDirectory()
+                    }
+                }
+                SameLine(spacing: 6)
+                Button("Rescan##netboot_rescan", size: ImVec2(rescanW, 0)) { [self] in
+                    netBoot.rescanImages()
+                }
+
+                Spacing()
+
+                BottomDockedLayout(
+                    "##netboot_ppc_images",
+                    spacing: 4,
+                    minContentHeight: 68,
+                    anchorFooterToBottom: false
+                ) { [self] nbImagesTableH in
+                    ListTable(
+                        "##netboot_images_table",
+                        columns: 4,
+                        size: ImVec2(boxInnerWidth, nbImagesTableH)
+                    ) { [self] in
+                        TableSetupColumn("Image Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                        TableSetupColumn("Kind / Arch", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
+                        TableSetupColumn("Booter / System", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                        TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.10)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
+
+                        let images = netBoot.discoveredImages
+                        ForEachIndex(0..<images.count) { i in
+                            let img = images[i]
+                            TableNextRow()
+
+                            TableNextColumn()
+                            Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
+                            SameLine(spacing: 5)
+                            Text(img.name)
+
+                            TableNextColumn()
+                            let kindText = img.id.kind?.displayName ?? "Mac OS 9"
+                            Text("\(kindText) (\(img.architecture))")
+
+                            TableNextColumn()
+                            let sysSize = Formatters.formatSize(Int64(min(img.systemImageSizeBytes, UInt64(Int64.max))))
+                            Text("\(img.folderName), \(sysSize)")
+
+                            TableNextColumn()
+                            Text(img.isDefault ? "Default" : (img.isEnabled ? "Ready" : "Off"))
+                        }
+                    }
+                } footer: { [self] in
+                    if netBoot.discoveredImages.isEmpty {
+                        Caption(nbEmptyCaption, wrapped: true)
+                    }
+                }
+            }
+        } footer: { [self] in
+            renderPaneFooter(
+                error: netBoot.errorMessage,
+                linksPrefix: "NetBoot images:",
+                links: [
+                    ExternalLinkItem(
+                        label: "NetBoot for Mac OS 9",
+                        url: "https://macintoshgarden.org/apps/mac-os-x-netinstall-images-and-software-updates"
+                    ),
+                    ExternalLinkItem(
+                        label: "Mac OS X Server 1.x (NetBoot 1.0)",
+                        url: "https://macintoshgarden.org/apps/mac-os-x-server-12v3"
+                    ),
+                ]
+            )
+        }
+
+        renderNetBootReservationsModal(locked: ppcDisabled)
+    }
+
+    @UIBuilder private func renderNetBootServer(width innerWidth: Float, labelColX: Float, disabled ppcDisabled: Bool) -> Void {
         PlatinumGroupBox("Boot Server (ProxyDHCP BSDP + TFTP + AFP)", width: innerWidth) { [self] in
             BeginDisabled(ppcDisabled) { [self] in
                 let ipFieldW: Float = 124
@@ -167,10 +268,9 @@ extension SettingsScreen {
                 )
             }
         }
+    }
 
-        Spacing()
-
-        // Group 2: Optional Classic NetBoot 1.0 BOOTP (macnc) — Disabled by default
+    @UIBuilder private func renderNetBoot1(width innerWidth: Float, labelColX: Float, fieldWidth: Float, disabled ppcDisabled: Bool) -> Void {
         let nb1Caption = netBoot.enableNetBoot1
             ? "Strictly ignores non-Apple DHCP/BOOTP traffic. Configure only a non-overlapping IP range or MAC reservations outside your router's DHCP pool."
             : "Disabled by default for LAN safety. Only needed for 1999 B&W G3 / early iMac G3 Open Firmware lacking BSDP."
@@ -249,103 +349,6 @@ extension SettingsScreen {
 
             Caption(nb1Caption, wrapped: true)
         }
-
-        Spacing()
-
-        // Group 3: Discovered NetBoot Images (.nbi / Mac OS ROM + .img) — stretches cleanly to fill remaining height
-        let nbEmptyCaption = "No .nbi bundles or 'Mac OS ROM' + '*.img' sets found in the selected folder."
-        let nbErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
-
-        PlatinumGroupBox("NetBoot Images", width: innerWidth) { [self] in
-            let chooseW: Float = 76
-            let rescanW: Float = 66
-            let folderFieldW = max(120, imgFieldWidth - chooseW - rescanW - 12)
-
-            BeginDisabled(ppcDisabled) { [self] in
-                let dirBinding = Binding<String>(
-                    get: { netBoot.imagesDirectory },
-                    set: { netBoot.imagesDirectory = $0; netBoot.persistConfig() }
-                )
-                Text("Images Folder:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: imgLabelColX)
-                SetNextItemWidth(folderFieldW)
-                InputText("##netboot_images_dir", text: dirBinding)
-                SameLine(spacing: 6)
-                Button("Choose...##netboot_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    appState.chooseNetBootImagesDirectory()
-                }
-            }
-            SameLine(spacing: 6)
-            Button("Rescan##netboot_rescan", size: ImVec2(rescanW, 0)) { [self] in
-                netBoot.rescanImages()
-            }
-
-            Spacing()
-
-            let nbEmptyReserve: Float = netBoot.discoveredImages.isEmpty
-                ? (UI.itemSpacing.y + ceil(UI.calcTextSize(nbEmptyCaption, font: AppFonts.geneva, wrapWidth: boxInnerWidth).y))
-                : 0
-            let nbImagesTableH = max(
-                68,
-                (UI.contentRegionAvail.y - Self.netBootBottomLinksReserve - nbEmptyReserve - nbErrorReserve).rounded(.down)
-            )
-
-            ListTable(
-                "##netboot_images_table",
-                columns: 4,
-                size: ImVec2(boxInnerWidth, nbImagesTableH)
-            ) { [self] in
-                TableSetupColumn("Image Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                TableSetupColumn("Kind / Arch", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
-                TableSetupColumn("Booter / System", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.10)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
-
-                let images = netBoot.discoveredImages
-                ForEachIndex(0..<images.count) { i in
-                    let img = images[i]
-                    TableNextRow()
-
-                    TableNextColumn()
-                    Image(textureID: SystemIconTextures.shared.volume16, size: ImVec2(14, 14))
-                    SameLine(spacing: 5)
-                    Text(img.name)
-
-                    TableNextColumn()
-                    let kindText = img.id.kind?.displayName ?? "Mac OS 9"
-                    Text("\(kindText) (\(img.architecture))")
-
-                    TableNextColumn()
-                    let sysSize = Formatters.formatSize(Int64(min(img.systemImageSizeBytes, UInt64(Int64.max))))
-                    Text("\(img.folderName), \(sysSize)")
-
-                    TableNextColumn()
-                    Text(img.isDefault ? "Default" : (img.isEnabled ? "Ready" : "Off"))
-                }
-            }
-
-            if netBoot.discoveredImages.isEmpty {
-                Caption(nbEmptyCaption, wrapped: true)
-            }
-        }
-
-        renderNetBootReservationsModal(locked: ppcDisabled)
-        renderPaneError(netBoot.errorMessage)
-
-        renderBottomSoftwareLinks(
-            prefix: "NetBoot images:",
-            links: [
-                ExternalLinkItem(
-                    label: "NetBoot for Mac OS 9",
-                    url: "https://macintoshgarden.org/apps/mac-os-x-netinstall-images-and-software-updates"
-                ),
-                ExternalLinkItem(
-                    label: "Mac OS X Server 1.x (NetBoot 1.0)",
-                    url: "https://macintoshgarden.org/apps/mac-os-x-server-12v3"
-                ),
-            ]
-        )
     }
 
     // MARK: - NetBoot 1.0 Static Reservations Modal
@@ -482,6 +485,116 @@ extension SettingsScreen {
         let a2Disabled = locked || !netBoot.enableApple2
 
         // Group 1: a2boot AppleTalk Boot Responder & AFP 1.1/2.0 ProDOS Volume
+        renderApple2BootServer(
+            width: innerWidth, labelColX: labelColX, fieldWidth: fieldWidth, locked: locked, disabled: a2Disabled
+        )
+
+        Spacing()
+
+        // Group 2: Discovered Stage 0–2 Apple II Boot Files
+        let a2Caption = "Place 'ProDOS16 Boot Blocks', 'Apple //e Boot Blocks', and 'ProDOS16 Image' in the Boot Folder. Paired AFP startup files are served from an A2FILES subfolder if present."
+        let filesByKind = Dictionary(uniqueKeysWithValues: netBoot.apple2BootFiles.map { ($0.kind, $0) })
+
+        BottomDockedLayout("##netboot_a2_pane", spacing: 8, minContentHeight: 140) { [self] boxAvailH in
+            PlatinumGroupBox("Stage 0–2 Boot Block Files (NBP Types)", width: innerWidth, height: boxAvailH) { [self] in
+                let chooseW: Float = 76
+                let rescanW: Float = 66
+                let folderFieldW = max(120, bootFolderFieldWidth - chooseW - rescanW - 12)
+
+                BeginDisabled(a2Disabled) { [self] in
+                    let bootDirBinding = Binding<String>(
+                        get: { netBoot.apple2BootDirectory },
+                        set: { netBoot.apple2BootDirectory = $0; netBoot.persistConfig() }
+                    )
+                    Text("Boot Folder:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: bootFolderLabelColX)
+                    SetNextItemWidth(folderFieldW)
+                    InputText("##netboot_a2_dir", text: bootDirBinding)
+                    SameLine(spacing: 6)
+                    Button("Choose...##netboot_a2_choose", size: ImVec2(chooseW, 0)) { [self] in
+                        appState.chooseNetBootApple2BootDirectory()
+                    }
+                }
+                SameLine(spacing: 6)
+                Button("Rescan##netboot_a2_rescan", size: ImVec2(rescanW, 0)) { [self] in
+                    netBoot.rescanImages()
+                }
+
+                Spacing()
+
+                BottomDockedLayout(
+                    "##netboot_a2_files",
+                    spacing: 4,
+                    minContentHeight: 78,
+                    anchorFooterToBottom: false
+                ) { a2TableH in
+                    ListTable(
+                        "##netboot_a2_files_table",
+                        columns: 4,
+                        size: ImVec2(boxInnerWidth, a2TableH)
+                    ) {
+                        TableSetupColumn("Boot Stage", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.25)
+                        TableSetupColumn("NBP Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.23)
+                        TableSetupColumn("File", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                        TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.18)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
+
+                        let allKinds = A2BootFileKind.allCases
+                        ForEachIndex(0..<allKinds.count) { i in
+                            let kind = allKinds[i]
+                            let found = filesByKind[kind]
+                            TableNextRow()
+
+                            TableNextColumn()
+                            Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(14, 14))
+                            SameLine(spacing: 5)
+                            Text(kind.stageLabel)
+
+                            TableNextColumn()
+                            Text(kind.nbpType)
+
+                            TableNextColumn()
+                            Text(found?.fileName ?? kind.displayName)
+
+                            TableNextColumn()
+                            if let found {
+                                let sz = Formatters.formatSize(Int64(min(found.sizeBytes, UInt64(Int64.max))))
+                                Text("\(found.blockCount) blk, \(sz)")
+                            } else {
+                                TextDisabled("Missing")
+                            }
+                        }
+                    }
+                } footer: {
+                    Caption(a2Caption, wrapped: true)
+                }
+            }
+        } footer: { [self] in
+            renderPaneFooter(
+                error: netBoot.errorMessage.isEmpty ? netBoot.networkWarning : netBoot.errorMessage,
+                linksPrefix: "Boot files & system software:",
+                links: [
+                    ExternalLinkItem(
+                        label: "AppleShare 3.0",
+                        url: "https://macintoshgarden.org/apps/appleshare-30"
+                    ),
+                    ExternalLinkItem(
+                        label: "GS/OS System 6.0.1",
+                        url: "https://macintoshgarden.org/apps/gsos-v402-system-601"
+                    ),
+                    ExternalLinkItem(
+                        label: "ProDOS 8",
+                        url: "https://prodos8.com/"
+                    ),
+                ]
+            )
+        }
+    }
+
+    @UIBuilder private func renderApple2BootServer(
+        width innerWidth: Float, labelColX: Float, fieldWidth: Float, locked: Bool, disabled a2Disabled: Bool
+    ) -> Void {
         PlatinumGroupBox("Apple II Boot Server (a2boot NBP/ATP + AFP 1.1/2.0)", width: innerWidth) { [self] in
             BeginDisabled(a2Disabled) { [self] in
                 // Zone + Socket
@@ -579,106 +692,5 @@ extension SettingsScreen {
                 ErrorText(validation)
             }
         }
-
-        Spacing()
-
-        // Group 2: Discovered Stage 0–2 Apple II Boot Files
-        let a2Caption = "Place 'ProDOS16 Boot Blocks', 'Apple //e Boot Blocks', and 'ProDOS16 Image' in the Boot Folder. Paired AFP startup files are served from an A2FILES subfolder if present."
-        let a2ErrorReserve: Float = (netBoot.errorMessage + netBoot.networkWarning).isEmpty ? 0 : 24
-        let filesByKind = Dictionary(uniqueKeysWithValues: netBoot.apple2BootFiles.map { ($0.kind, $0) })
-
-        PlatinumGroupBox("Stage 0–2 Boot Block Files (NBP Types)", width: innerWidth) { [self] in
-            let chooseW: Float = 76
-            let rescanW: Float = 66
-            let folderFieldW = max(120, bootFolderFieldWidth - chooseW - rescanW - 12)
-
-            BeginDisabled(a2Disabled) { [self] in
-                let bootDirBinding = Binding<String>(
-                    get: { netBoot.apple2BootDirectory },
-                    set: { netBoot.apple2BootDirectory = $0; netBoot.persistConfig() }
-                )
-                Text("Boot Folder:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: bootFolderLabelColX)
-                SetNextItemWidth(folderFieldW)
-                InputText("##netboot_a2_dir", text: bootDirBinding)
-                SameLine(spacing: 6)
-                Button("Choose...##netboot_a2_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    appState.chooseNetBootApple2BootDirectory()
-                }
-            }
-            SameLine(spacing: 6)
-            Button("Rescan##netboot_a2_rescan", size: ImVec2(rescanW, 0)) { [self] in
-                netBoot.rescanImages()
-            }
-
-            Spacing()
-
-            let a2CaptionReserve = UI.itemSpacing.y + ceil(UI.calcTextSize(a2Caption, font: AppFonts.geneva, wrapWidth: boxInnerWidth).y)
-            let a2TableH = max(
-                78,
-                (UI.contentRegionAvail.y - Self.netBootBottomLinksReserve - a2CaptionReserve - a2ErrorReserve).rounded(.down)
-            )
-
-            ListTable(
-                "##netboot_a2_files_table",
-                columns: 4,
-                size: ImVec2(boxInnerWidth, a2TableH)
-            ) {
-                TableSetupColumn("Boot Stage", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.25)
-                TableSetupColumn("NBP Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.23)
-                TableSetupColumn("File", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.18)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
-
-                let allKinds = A2BootFileKind.allCases
-                ForEachIndex(0..<allKinds.count) { i in
-                    let kind = allKinds[i]
-                    let found = filesByKind[kind]
-                    TableNextRow()
-
-                    TableNextColumn()
-                    Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(14, 14))
-                    SameLine(spacing: 5)
-                    Text(kind.stageLabel)
-
-                    TableNextColumn()
-                    Text(kind.nbpType)
-
-                    TableNextColumn()
-                    Text(found?.fileName ?? kind.displayName)
-
-                    TableNextColumn()
-                    if let found {
-                        let sz = Formatters.formatSize(Int64(min(found.sizeBytes, UInt64(Int64.max))))
-                        Text("\(found.blockCount) blk, \(sz)")
-                    } else {
-                        TextDisabled("Missing")
-                    }
-                }
-            }
-
-            Caption(a2Caption, wrapped: true)
-        }
-
-        renderPaneError(netBoot.errorMessage.isEmpty ? netBoot.networkWarning : netBoot.errorMessage)
-
-        renderBottomSoftwareLinks(
-            prefix: "Boot files & system software:",
-            links: [
-                ExternalLinkItem(
-                    label: "AppleShare 3.0",
-                    url: "https://macintoshgarden.org/apps/appleshare-30"
-                ),
-                ExternalLinkItem(
-                    label: "GS/OS System 6.0.1",
-                    url: "https://macintoshgarden.org/apps/gsos-v402-system-601"
-                ),
-                ExternalLinkItem(
-                    label: "ProDOS 8",
-                    url: "https://prodos8.com/"
-                ),
-            ]
-        )
     }
 }

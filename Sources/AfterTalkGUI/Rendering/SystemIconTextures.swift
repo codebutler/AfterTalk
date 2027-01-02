@@ -439,7 +439,7 @@ final class SystemIconTextures {
             let tex = large ? imageWriter32 : imageWriter16
             if tex != ImTextureID_Invalid { return tex }
             return large ? laserWriter32 : laserWriter16
-        case .deskWriter, .styleWriter, .epsonStylus, .colorStyleWriter6500:
+        case .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter6500:
             let tex = large ? styleWriter32 : styleWriter16
             if tex != ImTextureID_Invalid { return tex }
             if styleWriter32 != ImTextureID_Invalid { return styleWriter32 }

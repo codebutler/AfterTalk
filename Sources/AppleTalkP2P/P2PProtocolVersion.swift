@@ -46,47 +46,6 @@ public enum P2PVersionProblem: Equatable, Sendable {
     }
 }
 
-/// A manual WebRTC offer or answer code of the Web Demo (`docs/P2P_PROTOCOL.md` §3.0): a prefix,
-/// then JSON in unpadded base64url (RFC 4648 §5). `p2p-bridge.mjs` makes and reads these codes. Swift
-/// checks only the version and that a message is there, so that the Add Peer dialog can refuse a code
-/// before it saves a request.
-struct P2PManualPairingCode {
-    private struct Fields: Decodable {
-        /// Codes from before version 3 have none.
-        let version: Int?
-        let peerId: String
-        /// The signed offer or answer in Base64. Codes from before version 4 have none.
-        let message: String?
-    }
-
-    private let body: Substring
-
-    /// - Returns: nil if `text` is not a pairing code but, for example, a peer code.
-    init?(_ text: String) {
-        guard let prefix = ["aftertalk-offer:", "aftertalk-answer:"].first(where: text.hasPrefix) else { return nil }
-        body = text.dropFirst(prefix.count)
-    }
-
-    /// Throws if the code cannot be read or has another protocol version.
-    /// - Returns: Who made the code.
-    @discardableResult
-    func checkVersion() throws -> String {
-        var base64 = String(body.map { $0 == "-" ? "+" : $0 == "_" ? "/" : $0 })
-        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
-        guard let json = Data(base64Encoded: base64),
-              let fields = try? JSONDecoder().decode(Fields.self, from: json) else {
-            throw P2PIdentityError.unreadablePairingCode
-        }
-        if let problem = P2PVersionProblem(peerVersion: fields.version ?? 1) {
-            throw P2PIdentityError.incompatibleVersion(problem)
-        }
-        guard let message = fields.message.flatMap({ Data(base64Encoded: $0) }), !message.isEmpty else {
-            throw P2PIdentityError.unreadablePairingCode
-        }
-        return fields.peerId.lowercased()
-    }
-}
-
 /// Bounds how many version notices a node sends, because anybody can ask for one.
 struct P2PVersionNoticeLimiter {
     static let perPeerInterval: Duration = .seconds(10)

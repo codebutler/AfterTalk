@@ -25,6 +25,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
+import Utilities
 
 // MARK: - Service Classification & Entity Model
 
@@ -186,13 +187,13 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
     /// Per *Inside AppleTalk, Second Edition* (1990), Chapter 7 (pp. 7-3–7-4), NBP entity types are
     /// 1–32 byte MacRoman strings registered by each network service or multiplayer game host.
     public static func category(forType rawType: String) -> NBPServiceCategory {
-        let lower = asciiLowercased(trimWhitespace(rawType))
+        let lower = asciiLowercased(rawType.trimmingWhitespace())
         switch lower {
         case "afpserver":
             return .fileServer
         case "workstation", "ppctoolbox", "macintosh", "a/ux":
             return .workstation
-        case "laserwriter", "imagewriter", "deskjet", "stylewriter", "lq", "epsonlq2", "colorstylewriter6000", "lwselect300":
+        case "laserwriter", "imagewriter", "deskjet", "stylewriter", "lq", "epsonlq2", "epson stylus color 880", "colorstylewriter6000", "lwselect300":
             return .printer
         case "timbuktu", "timbuktu host", "timbuktu host windows", "timbuktu pro", "mls 2.0", "network assistant", "apple network assistant", "snmp agent", "appleevent":
             return .remoteAdmin
@@ -237,7 +238,7 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
 
     /// Map a well-known Classic Mac NBP type name to a human-readable service or game title.
     public static func friendlyTypeName(forType rawType: String) -> String {
-        let trimmed = trimWhitespace(rawType)
+        let trimmed = rawType.trimmingWhitespace()
         switch asciiLowercased(trimmed) {
         case "afpserver": return "File Server"
         case "workstation": return "Workstation"
@@ -375,7 +376,7 @@ public struct NBPZoneInspectionResult: Equatable, Sendable {
     ) -> [NBPZoneEntity] {
         let inZone = entities(inZone: zone)
 
-        let cleanType = typeFilter.map(trimWhitespace) ?? ""
+        let cleanType = typeFilter.map { $0.trimmingWhitespace() } ?? ""
         let byType: [NBPZoneEntity]
         if cleanType.isEmpty || cleanType == "=" {
             byType = inZone
@@ -385,7 +386,7 @@ public struct NBPZoneInspectionResult: Equatable, Sendable {
             }
         }
 
-        let needle = asciiLowercased(trimWhitespace(searchText))
+        let needle = asciiLowercased(searchText.trimmingWhitespace())
         let matched: [NBPZoneEntity]
         if needle.isEmpty {
             matched = byType
@@ -490,10 +491,10 @@ public struct NBPDiscoverQuery: Equatable, Sendable {
         all: Bool = false,
         timeout: Double = 3.0
     ) {
-        let trimmedObj = trimWhitespace(name)
+        let trimmedObj = name.trimmingWhitespace()
         self.object = trimmedObj.isEmpty ? "=" : trimmedObj
 
-        let trimmedType = type.map(trimWhitespace) ?? ""
+        let trimmedType = type.map { $0.trimmingWhitespace() } ?? ""
         if !trimmedType.isEmpty {
             self.type = trimmedType
         } else if all {
@@ -653,7 +654,7 @@ extension AppleTalkZoneDiscovery {
             zones: zones.filter(isOwn) + zones.filter { !isOwn($0) },
             // The lookup leaves out spaces around a name, and a host compares accents by Table D-2, so such names
             // are found among all.
-            object: trimWhitespace(name) == name && name.utf8.allSatisfy { $0 < 0x80 } ? name : "=",
+            object: name.trimmingWhitespace() == name && name.utf8.allSatisfy { $0 < 0x80 } ? name : "=",
             type: types.count == 1 ? types[0] : "=",
             targetZone: targetZone,
             interface: interface,
@@ -746,8 +747,8 @@ extension AppleTalkZoneDiscovery {
         retryInterval: Duration = .seconds(1),
         remainingTime: ((NBPZoneEntity) -> Duration?)? = nil
     ) async throws -> [NBPZoneEntity] {
-        let cleanObj = trimWhitespace(object).isEmpty ? "=" : trimWhitespace(object)
-        let cleanType = trimWhitespace(type).isEmpty ? "=" : trimWhitespace(type)
+        let cleanObj = object.trimmingWhitespace().isEmpty ? "=" : object.trimmingWhitespace()
+        let cleanType = type.trimmingWhitespace().isEmpty ? "=" : type.trimmingWhitespace()
         // Zone names are used as they are. Some begin with a space to be first in the list, and the router compares
         // all characters.
         let cleanTargetZone = targetZone.map { isBlank($0) ? "" : $0 }
@@ -765,18 +766,83 @@ extension AppleTalkZoneDiscovery {
             socket: replySocket
         )
 
-        struct ZoneProbe {
-            let nbpID: UInt8
-            let zone: String
-            let packet: Data
-            let destinations: [AppleTalkAddress]
+        let probeBatches = makeProbeBatches(
+            router: router, zones: zones, targetZone: cleanTargetZone, object: cleanObj, type: cleanType,
+            localAddress: localAddress, replyAddr: replyAddr
+        )
+        var replies = NBPReplyCollector(
+            object: cleanObj, type: cleanType, localAddress: localAddress, replySocket: replySocket,
+            interface: interface, remainingTime: remainingTime
+        )
+        let batchCount = max(1, probeBatches.count)
+        // Distribute total timeout evenly across batches (minimum 100ms per batch if multiple batches).
+        let perBatchTimeout: Duration = batchCount == 1
+            ? timeout
+            : max(.milliseconds(100), timeout / batchCount)
+
+        for (batchIndex, batch) in probeBatches.enumerated() {
+            guard !Task.isCancelled, replies.stopAt == nil else { break }
+            replies.zoneByID = Dictionary(uniqueKeysWithValues: batch.map { ($0.nbpID, $0.zone) })
+
+            // Send initial probe burst for this batch before starting the reply collection timer,
+            // so sending large batches (up to 255 zones) never consumes the reply window.
+            try await send(batch, from: replySocket, io: io)
+            var lastSend = ContinuousClock.now
+            let fullDeadline = lastSend + perBatchTimeout
+            var batchDeadline: ContinuousClock.Instant { replies.stopAt.map { min($0, fullDeadline) } ?? fullDeadline }
+
+            while !Task.isCancelled && ContinuousClock.now < batchDeadline {
+                if ContinuousClock.now - lastSend >= retryInterval {
+                    try await send(batch, from: replySocket, io: io)
+                    lastSend = ContinuousClock.now
+                }
+
+                let stepDeadline = min(batchDeadline, lastSend + retryInterval)
+                if let datagram = try await readDatagram(from: io, inbox: inbox, until: stepDeadline) {
+                    replies.add(datagram)
+                } else if ContinuousClock.now < stepDeadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+
+            if batchIndex + 1 < probeBatches.count, replies.stopAt == nil {
+                try await waitUntilQuiet(
+                    &replies, io: io, inbox: inbox, atMost: max(.seconds(2), perBatchTimeout)
+                )
+            }
+
+            // Drain any replies already queued in the inbox even if the batch deadline elapsed
+            // during heavy scheduler load.
+            for datagram in inbox?.drainBuffered() ?? [] {
+                replies.add(datagram)
+            }
         }
 
-        // Partition target zones into batches of <= 255 so every active probe has a unique non-zero 8-bit NBP ID.
-        let probeBatches: [[ZoneProbe]]
+        return NBPZoneInspectionResult.sortEntities(replies.entities, by: .name, ascending: true)
+    }
+
+    /// One lookup in one zone, as it goes out.
+    private struct ZoneProbe {
+        let nbpID: UInt8
+        let zone: String
+        let packet: Data
+        let destinations: [AppleTalkAddress]
+    }
+
+    /// Makes the lookups for all zones, in batches of at most 255, so that every active probe has a
+    /// unique non-zero 8-bit NBP ID.
+    private static func makeProbeBatches(
+        router: AppleTalkRouterInfo?,
+        zones: [String],
+        targetZone: String?,
+        object: String,
+        type: String,
+        localAddress: AppleTalkAddress,
+        replyAddr: AppleTalkAddress
+    ) -> [[ZoneProbe]] {
         if let router {
             let targetZones: [String]
-            if let explicit = cleanTargetZone, !explicit.isEmpty {
+            if let explicit = targetZone, !explicit.isEmpty {
                 // Ch. 7 p. 7-11: substitute ThisZone for "*" on extended networks before sending BrRq.
                 targetZones = [router.effectiveNBPZone(for: explicit)]
             } else {
@@ -808,8 +874,8 @@ extension AppleTalkZoneDiscovery {
                     let id = nextID
                     nextID = nextID == 255 ? 1 : (nextID + 1)
                     let pkt = NBPBuilder.broadcastRequestPacket(
-                        object: cleanObj,
-                        type: cleanType,
+                        object: object,
+                        type: type,
                         zone: effectiveZone,
                         id: id,
                         address: replyAddr
@@ -819,13 +885,13 @@ extension AppleTalkZoneDiscovery {
                 batches.append(batch)
                 offset = end
             }
-            probeBatches = batches
+            return batches
         } else {
             let id = UInt8.random(in: 1...255)
             // Ch. 7 p. 7-9: routerless single network broadcasts LkUp (fn 2) with zone "*".
             let pkt = NBPBuilder.lookupPacket(
-                object: cleanObj,
-                type: cleanType,
+                object: object,
+                type: type,
                 zone: "*",
                 id: id,
                 address: replyAddr
@@ -836,147 +902,124 @@ extension AppleTalkZoneDiscovery {
             if localAddress.network != 0 {
                 dests.append(AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket))
             }
-            probeBatches = [[ZoneProbe(nbpID: id, zone: "*", packet: pkt, destinations: dests)]]
+            return [[ZoneProbe(nbpID: id, zone: "*", packet: pkt, destinations: dests)]]
         }
+    }
 
-        var seenKeys = Set<String>()
-        var results: [NBPZoneEntity] = []
-        // When to stop because of what was found.
-        var stopAt: ContinuousClock.Instant?
-        let batchCount = max(1, probeBatches.count)
-        // Distribute total timeout evenly across batches (minimum 100ms per batch if multiple batches).
-        let perBatchTimeout: Duration = batchCount == 1
-            ? timeout
-            : max(.milliseconds(100), timeout / batchCount)
-
-        for (batchIndex, batch) in probeBatches.enumerated() {
-            guard !Task.isCancelled, stopAt == nil else { break }
-
-            var zoneByID: [UInt8: String] = [:]
-            zoneByID.reserveCapacity(batch.count)
-            for probe in batch {
-                zoneByID[probe.nbpID] = probe.zone
-            }
-
-            /// Process one received DDP datagram against the active batch's `zoneByID` map.
-            /// Returns `true` when the datagram is an NBP `LkUp-Reply` matching this batch's
-            /// reply socket, local address, and one of this batch's in-flight 8-bit NBP IDs.
-            @discardableResult
-            func processDatagram(_ datagram: AppleTalkDatagram) -> Bool {
-                // Verify DDP protocol type, local destination socket, and local node/network
-                // so promiscuous captures (LocalAppleTalkService) never admit other nodes' replies.
-                guard datagram.protocolType == DDPConstants.protocolNBP,
-                      datagram.destinationSocket == replySocket,
-                      isAddressedToLocalNode(datagram, localAddress: localAddress),
-                      datagram.payload.count >= 2 else {
-                    return false
-                }
-
-                // Byte 0 high nibble must be 3 (LkUp-Reply); byte 1 is echoed NBP ID (Ch. 7 Fig. 7-1).
-                let base = datagram.payload.startIndex
-                guard (datagram.payload[base] >> 4) == NBPConstants.lookupReply else { return false }
-                let replyID = datagram.payload[base + 1]
-                guard let queriedZone = zoneByID[replyID] else { return false }
-
-                let tuples = NBPParser.parseLookupReply(datagram.payload)
-                for tuple in tuples {
-                    // Guard against non-conforming responders ignoring object/type wildcards.
-                    guard AppleTalkNameCodec.matchesNBPField(pattern: cleanObj, value: tuple.object),
-                          AppleTalkNameCodec.matchesNBPField(pattern: cleanType, value: tuple.type) else {
-                        continue
-                    }
-                    let entity = NBPZoneEntity(
-                        tuple: tuple,
-                        resolvedZone: queriedZone,
-                        interface: interface
-                    )
-                    let normObj = AppleTalkNameCodec.normalizedBytes(entity.object)
-                    let normType = AppleTalkNameCodec.normalizedBytes(entity.type)
-                    let normZone = AppleTalkNameCodec.normalizedBytes(entity.zone)
-                    let dedupeKey = "\(entity.network).\(entity.node).\(entity.socket)|\(normObj)|\(normType)|\(normZone)"
-                    if seenKeys.insert(dedupeKey).inserted {
-                        results.append(entity)
-                        if let remaining = remainingTime?(entity) {
-                            let end = ContinuousClock.now + remaining
-                            stopAt = stopAt.map { min($0, end) } ?? end
-                        }
-                    }
-                }
-                return true
-            }
-
-            // Send initial probe burst for this batch before starting the reply collection timer,
-            // so sending large batches (up to 255 zones) never consumes the reply window.
-            for probe in batch {
-                for dest in probe.destinations {
-                    try await io.sendDDP(
-                        destination: dest,
-                        sourceSocket: replySocket,
-                        protocolType: DDPConstants.protocolNBP,
-                        payload: probe.packet
-                    )
-                }
-            }
-
-            var lastSend = ContinuousClock.now
-            let fullDeadline = lastSend + perBatchTimeout
-            var batchDeadline: ContinuousClock.Instant { stopAt.map { min($0, fullDeadline) } ?? fullDeadline }
-
-            while !Task.isCancelled && ContinuousClock.now < batchDeadline {
-                if ContinuousClock.now - lastSend >= retryInterval {
-                    for probe in batch {
-                        for dest in probe.destinations {
-                            try await io.sendDDP(
-                                destination: dest,
-                                sourceSocket: replySocket,
-                                protocolType: DDPConstants.protocolNBP,
-                                payload: probe.packet
-                            )
-                        }
-                    }
-                    lastSend = ContinuousClock.now
-                }
-
-                let stepDeadline = min(batchDeadline, lastSend + retryInterval)
-                if let datagram = try await readDatagram(from: io, inbox: inbox, until: stepDeadline) {
-                    processDatagram(datagram)
-                } else if ContinuousClock.now < stepDeadline {
-                    try await Task.sleep(for: .milliseconds(10))
-                }
-            }
-
-            // Inside AppleTalk Ch. 7 Fig. 7-1 (p. 7-14) & Ch. 8 (pp. 8-7–8-8):
-            // NBP IDs are 8-bit (1...255), so querying >255 zones across multiple batches on the
-            // same reply socket reuses NBP IDs in subsequent batches. Before starting the next
-            // batch, drain any replies still queued in the transport or inbox reader pump (e.g.,
-            // from a late retransmission burst under heavy scheduler or ASan load) until matching
-            // replies go quiet. Otherwise stale LkUp-Reply tuples echoing zone "*" from batch N
-            // can collide with batch N+1's reused NBP IDs and be misattributed to batch N+1's zones.
-            if batchIndex + 1 < probeBatches.count, stopAt == nil {
-                let quietWindow: Duration = .milliseconds(100)
-                let drainCap = ContinuousClock.now + max(.seconds(2), perBatchTimeout)
-                var quietDeadline = min(drainCap, ContinuousClock.now + quietWindow)
-                while !Task.isCancelled && ContinuousClock.now < quietDeadline {
-                    if let datagram = try await readDatagram(from: io, inbox: inbox, until: quietDeadline) {
-                        if processDatagram(datagram) {
-                            quietDeadline = min(drainCap, ContinuousClock.now + quietWindow)
-                        }
-                    } else {
-                        break
-                    }
-                }
-            }
-
-            // Drain any replies already queued in the inbox even if the batch deadline elapsed
-            // during heavy scheduler load.
-            if let inbox {
-                for datagram in inbox.drainBuffered() {
-                    processDatagram(datagram)
-                }
+    private static func send(
+        _ batch: [ZoneProbe], from replySocket: UInt8, io: any AppleTalkDatagramIO
+    ) async throws {
+        for probe in batch {
+            for destination in probe.destinations {
+                try await io.sendDDP(
+                    destination: destination,
+                    sourceSocket: replySocket,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: probe.packet
+                )
             }
         }
+    }
 
-        return NBPZoneInspectionResult.sortEntities(results, by: .name, ascending: true)
+    /// Takes the replies that still arrive for a batch, until none came for 100 ms.
+    ///
+    /// Inside AppleTalk Ch. 7 Fig. 7-1 (p. 7-14) & Ch. 8 (pp. 8-7–8-8):
+    /// NBP IDs are 8-bit (1...255), so querying >255 zones across multiple batches on the
+    /// same reply socket reuses NBP IDs in subsequent batches. Before starting the next
+    /// batch, drain any replies still queued in the transport or inbox reader pump (e.g.,
+    /// from a late retransmission burst under heavy scheduler or ASan load) until matching
+    /// replies go quiet. Otherwise stale LkUp-Reply tuples echoing zone "*" from batch N
+    /// can collide with batch N+1's reused NBP IDs and be misattributed to batch N+1's zones.
+    private static func waitUntilQuiet(
+        _ replies: inout NBPReplyCollector,
+        io: any AppleTalkDatagramIO,
+        inbox: AppleTalkDatagramInbox?,
+        atMost limit: Duration
+    ) async throws {
+        let quietWindow: Duration = .milliseconds(100)
+        let drainCap = ContinuousClock.now + limit
+        var quietDeadline = min(drainCap, ContinuousClock.now + quietWindow)
+        while !Task.isCancelled && ContinuousClock.now < quietDeadline {
+            guard let datagram = try await readDatagram(from: io, inbox: inbox, until: quietDeadline) else { break }
+            if replies.add(datagram) {
+                quietDeadline = min(drainCap, ContinuousClock.now + quietWindow)
+            }
+        }
+    }
+
+    /// The names found by one lookup, without those that answered twice.
+    private struct NBPReplyCollector {
+        let object: String
+        let type: String
+        let localAddress: AppleTalkAddress
+        let replySocket: UInt8
+        let interface: String
+        let remainingTime: ((NBPZoneEntity) -> Duration?)?
+        /// The zones of the batch that is out now, by the NBP ID of their probes.
+        var zoneByID: [UInt8: String] = [:]
+        private(set) var entities: [NBPZoneEntity] = []
+        /// When to stop because of what was found.
+        private(set) var stopAt: ContinuousClock.Instant?
+        private var seenKeys = Set<String>()
+
+        init(
+            object: String, type: String, localAddress: AppleTalkAddress, replySocket: UInt8,
+            interface: String, remainingTime: ((NBPZoneEntity) -> Duration?)?
+        ) {
+            self.object = object
+            self.type = type
+            self.localAddress = localAddress
+            self.replySocket = replySocket
+            self.interface = interface
+            self.remainingTime = remainingTime
+        }
+
+        /// Takes the names from one received datagram.
+        /// - Returns: Whether it is an NBP `LkUp-Reply` to this reply socket, local address, and one of
+        ///   this batch's in-flight 8-bit NBP IDs.
+        @discardableResult
+        mutating func add(_ datagram: AppleTalkDatagram) -> Bool {
+            // Verify DDP protocol type, local destination socket, and local node/network
+            // so promiscuous captures (LocalAppleTalkService) never admit other nodes' replies.
+            guard datagram.protocolType == DDPConstants.protocolNBP,
+                  datagram.destinationSocket == replySocket,
+                  AppleTalkZoneDiscovery.isAddressedToLocalNode(datagram, localAddress: localAddress),
+                  datagram.payload.count >= 2 else {
+                return false
+            }
+
+            // Byte 0 high nibble must be 3 (LkUp-Reply); byte 1 is echoed NBP ID (Ch. 7 Fig. 7-1).
+            let base = datagram.payload.startIndex
+            guard (datagram.payload[base] >> 4) == NBPConstants.lookupReply else { return false }
+            let replyID = datagram.payload[base + 1]
+            guard let queriedZone = zoneByID[replyID] else { return false }
+
+            let tuples = NBPParser.parseLookupReply(datagram.payload)
+            for tuple in tuples {
+                // Guard against non-conforming responders ignoring object/type wildcards.
+                guard AppleTalkNameCodec.matchesNBPField(pattern: object, value: tuple.object),
+                      AppleTalkNameCodec.matchesNBPField(pattern: type, value: tuple.type) else {
+                    continue
+                }
+                let entity = NBPZoneEntity(
+                    tuple: tuple,
+                    resolvedZone: queriedZone,
+                    interface: interface
+                )
+                let normObj = AppleTalkNameCodec.normalizedBytes(entity.object)
+                let normType = AppleTalkNameCodec.normalizedBytes(entity.type)
+                let normZone = AppleTalkNameCodec.normalizedBytes(entity.zone)
+                let dedupeKey = "\(entity.network).\(entity.node).\(entity.socket)|\(normObj)|\(normType)|\(normZone)"
+                if seenKeys.insert(dedupeKey).inserted {
+                    entities.append(entity)
+                    if let remaining = remainingTime?(entity) {
+                        let end = ContinuousClock.now + remaining
+                        stopAt = stopAt.map { min($0, end) } ?? end
+                    }
+                }
+            }
+            return true
+        }
     }
 
     /// One-shot InterPoll-style inspection: acquires an AppleTalk address, probes `A-ROUTER`
@@ -1085,15 +1128,7 @@ private enum ComparisonOrder {
     case descending
 }
 
-private func isBlank(_ s: String) -> Bool { trimWhitespace(s).isEmpty }
-
-private func trimWhitespace(_ s: String) -> String {
-    guard let first = s.firstIndex(where: { !$0.isWhitespace }),
-          let last = s.lastIndex(where: { !$0.isWhitespace }) else {
-        return ""
-    }
-    return String(s[first...last])
-}
+private func isBlank(_ s: String) -> Bool { s.trimmingWhitespace().isEmpty }
 
 private func asciiLowercased(_ s: String) -> String {
     var out = ""

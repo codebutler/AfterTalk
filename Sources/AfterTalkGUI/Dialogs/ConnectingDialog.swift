@@ -6,6 +6,7 @@
 import SwiftImGui
 import CImGui
 
+/// Shows that a connection is being made.
 @MainActor
 struct ConnectingDialog: Screen {
     let state: AppState

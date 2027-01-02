@@ -23,6 +23,8 @@ enum LoginItemState: Equatable {
     }
 }
 
+/// Which window it is, to choose where it opens when all windows share one canvas.
+///
 /// Logical desktop window role used by single-canvas hosts (such as WebAssembly) to choose
 /// non-overlapping initial window placement, while native multi-window hosts return `nil`.
 enum DesktopWindowRole {
@@ -46,6 +48,8 @@ enum PlatformCapabilities {
     static var supportsSoftwareUpdates: Bool { PlatformBridge.supportsSoftwareUpdates }
 }
 
+/// What the app needs from the operating system or the browser.
+///
 /// Shared facade for OS/host integration (clipboard, file pickers/downloads, URL opening,
 /// PNG encoding/decoding, resource loading, appearance, and transport factories).
 @MainActor
@@ -121,6 +125,11 @@ enum PlatformBridge {
         if png == nil, let jpeg = content.jpegImage, let size = JPEGFrame.size(of: jpeg),
            size.width <= MacPICTDecoder.maxPixels / size.height, let image = await decodeImageAsync(jpeg) {
             png = MacIconParser.encodePNG(rgba: Data(image.rgba), width: image.width, height: image.height)
+        }
+        // Here there was no decoder for a JPEG beside other content, so the picture has a box in its place.
+        if png != nil, let pict = content.rawFlavors.first(where: { $0.type == MacScrapFlavor.typePICT }),
+           let drawn = await PICTImages.draw(in: pict.data) {
+            png = MacIconParser.encodePNG(rgba: Data(drawn.rgba), width: drawn.width, height: drawn.height)
         }
         let isImageMissing = png == nil && content.jpegImage != nil
         guard content.text != nil || png != nil else {

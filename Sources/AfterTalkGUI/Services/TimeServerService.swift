@@ -13,6 +13,7 @@ import Shared
 import TimeServer
 import SwiftImGui
 
+/// A request for the time, in the Time Activity window.
 struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
     let id: String
     let protocolLabel: String
@@ -21,6 +22,7 @@ struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
     let timestamp: Date
 }
 
+/// Runs the time server and keeps its settings.
 @MainActor
 final class TimeServerService {
     static let settings = StoredSettings<TimeServerService>(
@@ -254,76 +256,5 @@ final class TimeServerService {
         } else {
             statusMessage = parts.joined(separator: ", ")
         }
-    }
-
-    /// Seed deterministic demo state for visual QA screenshots.
-    func seedDemo(interfaces: [String]) {
-        let now = Date()
-        enableTimeLord = true
-        timeZoneModeIndex = 0
-        enableSNTP = true
-        sntpPortText = "123"
-        isStarting = false
-        isRunning = true
-        timeLordRunning = true
-        timeLordNetworks = interfaces.enumerated().map { index, interface in
-            AppleTalkServedNetwork(
-                interface: interface, address: AppleTalkAddress(network: 65280, node: UInt8(index + 1), socket: 204)
-            )
-        }
-        timeLordWarning = ""
-        sntpRunning = true
-        sntpBoundPort = 123
-        sntpWarning = ""
-        errorMessage = ""
-        timeLordRequests = 8
-        sntpRequests = 6
-        updateStatusSummary()
-        recentSyncs = [
-            UnifiedTimeSyncRow(
-                id: "demo-1",
-                protocolLabel: "SNTP",
-                clientLabel: "192.168.199.10:123",
-                detailLabel: "NTPv3, UDP",
-                timestamp: now.addingTimeInterval(-8)
-            ),
-            UnifiedTimeSyncRow(
-                id: "demo-2",
-                protocolLabel: "TimeLord",
-                clientLabel: "Quadra 800 (65280.42.250)",
-                detailLabel: "ATP, at boot",
-                timestamp: now.addingTimeInterval(-45)
-            ),
-            UnifiedTimeSyncRow(
-                id: "demo-3",
-                protocolLabel: "TimeLord",
-                clientLabel: "Macintosh SE/30 (65280.19.248)",
-                detailLabel: "ATP, in chooser",
-                timestamp: now.addingTimeInterval(-210)
-            ),
-            UnifiedTimeSyncRow(
-                id: "demo-4",
-                protocolLabel: "SNTP",
-                clientLabel: "192.168.1.84:123",
-                detailLabel: "NTPv4, UDP",
-                timestamp: now.addingTimeInterval(-620)
-            ),
-        ]
-    }
-
-    func clearDemo() {
-        isRunning = false
-        isStarting = false
-        timeLordRunning = false
-        timeLordNetworks = []
-        timeLordWarning = ""
-        sntpRunning = false
-        sntpBoundPort = nil
-        sntpWarning = ""
-        errorMessage = ""
-        timeLordRequests = 0
-        sntpRequests = 0
-        recentSyncs = []
-        statusMessage = "Time Server is off."
     }
 }

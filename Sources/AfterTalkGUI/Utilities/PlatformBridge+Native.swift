@@ -386,10 +386,35 @@ extension PlatformBridge {
         #else
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["notify-send", "--app-name=AfterTalk", "--", title, body]
+        // Most Linux notification servers render the body as Pango markup, so a peer-supplied name
+        // reaching it must have markup metacharacters escaped (as GLib's g_markup_escape_text does),
+        // or `<`/`&` in an untrusted name would corrupt the notification or inject markup. `--` only
+        // stops notify-send option parsing; the summary (title) is plain text, not markup.
+        process.arguments = ["notify-send", "--app-name=AfterTalk", "--", title, Self.markupEscaped(body)]
         try? process.run()
         #endif
     }
+
+    #if !os(macOS)
+    /// Escape the predefined XML/Pango entities so untrusted text shown in a Linux notification
+    /// body (Pango markup) renders literally and cannot inject markup. Mirrors `g_markup_escape_text`
+    /// (quotes as numeric references, matching GLib). Not a grammar parse — a fixed per-character map.
+    static func markupEscaped(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.count)
+        for ch in text {
+            switch ch {
+            case "&": out += "&amp;"
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            case "\"": out += "&#34;"
+            case "'": out += "&#39;"
+            default: out.append(ch)
+            }
+        }
+        return out
+    }
+    #endif
 
     /// Open a file URL or web URL using the host desktop handler.
     static func openURL(_ url: URL) {
@@ -417,10 +442,14 @@ extension PlatformBridge {
 
     // MARK: - File Panels
 
+    /// Whether a folder that the user picks has a path.
+    nonisolated static var supportsFolderPaths: Bool { true }
+
     static var supportsSharedFolderPicker: Bool { true }
 
     static func pickSharedFolders(
         readOnly: Bool,
+        allowsMultipleSelection: Bool = true,
         completion: @escaping @MainActor ([(name: String, path: String, readOnly: Bool)]) -> Void
     ) {
         chooseOpenURLsAsync(
@@ -428,7 +457,7 @@ extension PlatformBridge {
             prompt: "Share Folder",
             canChooseFiles: false,
             canChooseDirectories: true,
-            allowsMultipleSelection: true
+            allowsMultipleSelection: allowsMultipleSelection
         ) { urls in
             completion(urls.map { url in
                 let name = url.lastPathComponent.isEmpty ? "Shared" : url.lastPathComponent

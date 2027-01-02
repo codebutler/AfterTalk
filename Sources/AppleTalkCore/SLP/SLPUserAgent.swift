@@ -175,17 +175,35 @@ public struct SLPUserAgent: Sendable {
             )
         }
 
-        // Parse & deduplicate replies by normalized `(host, port)`, preferring entries that carry
-        // an explicit `?NAME=` display name and preferring SLPv2 over SLPv1 on ties.
+        var (servers, named) = Self.servers(in: collectedReplies, scopes: scopes, afpOnly: afpOnly)
+        if fetchMissingNames {
+            await fetchNames(of: &servers, except: named, scopes: scopes, timeout: timeout)
+        }
+
+        return servers.values.sorted { a, b in
+            let cmp = a.name.localizedCaseInsensitiveCompare(b.name)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return a.id < b.id
+        }
+    }
+
+    /// Parse & deduplicate replies by normalized `(host, port)`, preferring entries that carry
+    /// an explicit `?NAME=` display name and preferring SLPv2 over SLPv1 on ties.
+    /// - Returns: The servers by that key, and the keys of those with an explicit name.
+    private static func servers(
+        in replies: [(packet: SLPPacket, responderHost: String, responderPort: UInt16)],
+        scopes: [String],
+        afpOnly: Bool
+    ) -> (servers: [String: SLPDiscoveredServer], named: Set<String>) {
         var byKey: [String: SLPDiscoveredServer] = [:]
         var hasExplicitName = Set<String>()
 
-        replies: for (reply, responderHost, _) in collectedReplies {
+        reading: for (reply, responderHost, _) in replies {
             guard case .srvRply(let srvRply) = reply.body, srvRply.errorCode == SLPErrorCode.ok.rawValue else {
                 continue
             }
             for entry in srvRply.entries {
-                guard byKey.count < Self.maxServers else { break replies }
+                guard byKey.count < Self.maxServers else { break reading }
                 guard let parsed = SLPServiceURL.parse(entry.url) else { continue }
                 if afpOnly && !parsed.isAFPOverTCP { continue }
                 guard let host = parsed.host, !host.isEmpty else { continue }
@@ -234,46 +252,46 @@ public struct SLPUserAgent: Sendable {
                 }
             }
         }
+        return (byKey, hasExplicitName)
+    }
 
-        // Follow-up unicast `AttrRqst` (RFC 2608 §10.3 / RFC 2165 §12) for any server whose URL
-        // omitted `?NAME=`, checking `NAME` and `server-name` attributes.
-        if fetchMissingNames {
-            // Ask several at once and for at most `timeout` in all; the others keep the name made from their address.
-            var unnamed = byKey.filter { !hasExplicitName.contains($0.key) && !$0.value.responderAddress.isEmpty }
-                .sorted { $0.key < $1.key }[...]
-            let deadline = ContinuousClock.now + timeout
-            await withTaskGroup(of: (String, [SLPAttribute]?).self) { group in
-                func askNext() {
-                    let remaining = deadline - .now
-                    guard remaining > .zero, let (key, server) = unnamed.popFirst() else { return }
-                    group.addTask {
-                        (key, try? await self.queryAttributes(
-                            urlOrServiceType: server.url,
-                            from: server.responderAddress,
-                            port: self.targetPort,
-                            scopes: scopes,
-                            version: server.slpVersion,
-                            timeout: min(.seconds(1), remaining)
-                        ))
-                    }
-                }
-                for _ in 0..<Self.maxConcurrentNameQueries { askNext() }
-                for await (key, attributes) in group {
-                    askNext()
-                    guard let attributes else { continue }
-                    byKey[key]?.attributes = attributes
-                    if let name = attributes.first(where: { ["name", "server-name"].contains($0.tag.lowercased()) })?.firstValue,
-                       !name.isEmpty {
-                        byKey[key]?.name = name
-                    }
+    /// Asks the servers that are not in `named` for their `NAME` or `server-name` attribute, with a unicast
+    /// `AttrRqst` (RFC 2608 §10.3 / RFC 2165 §12).
+    private func fetchNames(
+        of servers: inout [String: SLPDiscoveredServer],
+        except named: Set<String>,
+        scopes: [String],
+        timeout: Duration
+    ) async {
+        // Ask several at once and for at most `timeout` in all; the others keep the name made from their address.
+        var unnamed = servers.filter { !named.contains($0.key) && !$0.value.responderAddress.isEmpty }
+            .sorted { $0.key < $1.key }[...]
+        let deadline = ContinuousClock.now + timeout
+        await withTaskGroup(of: (String, [SLPAttribute]?).self) { group in
+            func askNext() {
+                let remaining = deadline - .now
+                guard remaining > .zero, let (key, server) = unnamed.popFirst() else { return }
+                group.addTask {
+                    (key, try? await self.queryAttributes(
+                        urlOrServiceType: server.url,
+                        from: server.responderAddress,
+                        port: self.targetPort,
+                        scopes: scopes,
+                        version: server.slpVersion,
+                        timeout: min(.seconds(1), remaining)
+                    ))
                 }
             }
-        }
-
-        return byKey.values.sorted { a, b in
-            let cmp = a.name.localizedCaseInsensitiveCompare(b.name)
-            if cmp != .orderedSame { return cmp == .orderedAscending }
-            return a.id < b.id
+            for _ in 0..<Self.maxConcurrentNameQueries { askNext() }
+            for await (key, attributes) in group {
+                askNext()
+                guard let attributes else { continue }
+                servers[key]?.attributes = attributes
+                if let name = attributes.first(where: { ["name", "server-name"].contains($0.tag.lowercased()) })?.firstValue,
+                   !name.isEmpty {
+                    servers[key]?.name = name
+                }
+            }
         }
     }
 
