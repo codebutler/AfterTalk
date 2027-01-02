@@ -99,30 +99,7 @@ extension StandaloneMCPBackend {
 
         // 3. Serverless P2P peers (trusted & public directory peers)
         if lowerType == nil || lowerType == "p2p" {
-            if let mgr = try? await ensureP2PManager() {
-                let snap = await mgr.snapshot()
-                for peer in snap.trustedPeers {
-                    let connState = snap.connectionStates[peer.peerID].map { "\($0)" } ?? "offline"
-                    p2pPeers.append(.object([
-                        "peer_id": .string(peer.peerID),
-                        "fingerprint": .string(peer.fingerprint),
-                        "display_name": .string(peer.displayName),
-                        "zone": .string(peer.zoneName),
-                        "state": .string(connState),
-                        "trusted": .bool(true),
-                    ]))
-                }
-                for dirPeer in snap.directoryPeers where !snap.trustedPeers.contains(where: { $0.peerID == dirPeer.peerID }) {
-                    p2pPeers.append(.object([
-                        "peer_id": .string(dirPeer.peerID),
-                        "fingerprint": .string(dirPeer.fingerprint),
-                        "display_name": .string(dirPeer.displayName),
-                        "zone": .string(dirPeer.zoneName),
-                        "is_public": .bool(dirPeer.isPublicOpen),
-                        "trusted": .bool(false),
-                    ]))
-                }
-            }
+            p2pPeers = await peerValues()
         }
 
         // 4. AppleTalk NBP / InterPoll
@@ -137,54 +114,14 @@ extension StandaloneMCPBackend {
             }
             if let opened {
                 do {
-                    let effectiveType = gamesOnly ? "=" : (nbpType ?? "AFPServer")
-                    let effectiveObject = nbpObject ?? "="
-                    let effectiveAllZones = (zone == "*") || (gamesOnly && zone == nil)
-                    let (_, inspection) = try await withCleanup({ await opened.io.close() }) {
-                        try await AppleTalkZoneDiscovery.inspectNetwork(
-                            interface: opened.interface,
-                            io: opened.io,
-                            replySocket: 0x20,
-                            object: effectiveObject,
-                            type: effectiveType,
-                            targetZone: zone == "*" ? nil : zone,
-                            queryAllZones: effectiveAllZones,
-                            probeTimeout: .milliseconds(350),
-                            queryTimeout: timeoutDur,
-                            lookupTimeout: timeoutDur
-                        )
-                    }
-                    zones = inspection.zones
-                    var entityValues: [Value] = []
-                    let filteredEntities = gamesOnly
-                        ? inspection.entities.filter(\.isGameLobby)
-                        : inspection.entities
-                    for entity in filteredEntities {
-                        let addrStr = "\(entity.network).\(entity.node).\(entity.socket)"
-                        entityValues.append(.object([
-                            "object": .string(entity.object),
-                            "type": .string(entity.type),
-                            "category": .string(entity.category.rawValue),
-                            "zone": .string(entity.zone),
-                            "address": .string(addrStr),
-                            "network": .int(Int(entity.network)),
-                            "node": .int(Int(entity.node)),
-                            "socket": .int(Int(entity.socket)),
-                        ]))
-                        if entity.isGameLobby {
-                            gameLobbies.append(.object([
-                                "game_title": .string(entity.friendlyTypeName),
-                                "lobby_name": .string(entity.object),
-                                "nbp_type": .string(entity.type),
-                                "zone": .string(entity.zone),
-                                "address": .string(addrStr),
-                                "network": .int(Int(entity.network)),
-                                "node": .int(Int(entity.node)),
-                                "socket": .int(Int(entity.socket)),
-                            ]))
-                        }
-                    }
-                    nbpEntities = entityValues
+                    (zones, nbpEntities, gameLobbies) = try await lookUpEntities(
+                        on: opened,
+                        object: nbpObject ?? "=",
+                        type: gamesOnly ? "=" : (nbpType ?? "AFPServer"),
+                        zone: zone,
+                        gamesOnly: gamesOnly,
+                        timeout: timeoutDur
+                    )
                 } catch {
                     if lowerType != nil { throw error }
                 }
@@ -203,51 +140,141 @@ extension StandaloneMCPBackend {
         ]
 
         if groupByMachine {
-            var machines: [String: [String: Value]] = [:]
-            for ent in nbpEntities {
-                guard let obj = ent.objectValue,
-                      let name = obj["object"]?.stringValue,
-                      let type = obj["type"]?.stringValue,
-                      let addr = obj["address"]?.stringValue else { continue }
-                let key = name.lowercased()
-                var card = machines[key] ?? [
-                    "name": .string(name),
-                    "zone": obj["zone"] ?? .string("*"),
-                    "appletalk_endpoints": .array([]),
-                    "capabilities": .array([]),
-                ]
-                var eps = card["appletalk_endpoints"]?.arrayValue ?? []
-                eps.append(.object(["type": .string(type), "address": .string(addr)]))
-                card["appletalk_endpoints"] = .array(eps)
-                var caps = Set(card["capabilities"]?.arrayValue?.compactMap(\.stringValue) ?? [])
-                caps.insert(type)
-                card["capabilities"] = .array(caps.sorted().map { .string($0) })
-                card["has_saved_credentials"] = .bool(saved.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame })
-                machines[key] = card
-            }
-            for s in saved {
-                let key = s.name.lowercased()
-                if machines[key] == nil {
-                    machines[key] = [
-                        "name": .string(s.name),
-                        "saved_server_key": .string(s.key),
-                        "transport": .string(s.transportType),
-                        "host": .string(s.host),
-                        "port": .int(Int(s.port)),
-                        "has_saved_credentials": .bool(!s.password.isEmpty || s.isGuest),
-                        "capabilities": .array([.string("AFPServer")]),
-                    ]
-                }
-            }
-            result["machines"] = .array(machines.values.sorted {
-                ($0["name"]?.stringValue ?? "") < ($1["name"]?.stringValue ?? "")
-            }.map { .object($0) })
+            result["machines"] = .array(Self.machineCards(entities: nbpEntities, saved: saved))
         }
 
         let summary = Value.object(result)
         lastDiscoverySummary = summary
         await eventBus.notifyResourceUpdated("aftertalk://network/topology")
         return summary
+    }
+
+    /// Trusted peers, then those in the public directory that are not trusted.
+    private func peerValues() async -> [Value] {
+        guard let mgr = try? await ensureP2PManager() else { return [] }
+        var p2pPeers: [Value] = []
+        let snap = await mgr.snapshot()
+        for peer in snap.trustedPeers {
+            let connState = snap.connectionStates[peer.peerID].map { "\($0)" } ?? "offline"
+            p2pPeers.append(.object([
+                "peer_id": .string(peer.peerID),
+                "fingerprint": .string(peer.fingerprint),
+                "display_name": .string(peer.displayName),
+                "zone": .string(peer.zoneName),
+                "state": .string(connState),
+                "trusted": .bool(true),
+            ]))
+        }
+        for dirPeer in snap.directoryPeers where !snap.trustedPeers.contains(where: { $0.peerID == dirPeer.peerID }) {
+            p2pPeers.append(.object([
+                "peer_id": .string(dirPeer.peerID),
+                "fingerprint": .string(dirPeer.fingerprint),
+                "display_name": .string(dirPeer.displayName),
+                "zone": .string(dirPeer.zoneName),
+                "is_public": .bool(dirPeer.isPublicOpen),
+                "trusted": .bool(false),
+            ]))
+        }
+        return p2pPeers
+    }
+
+    /// Asks the network for names, and returns its zones, the names found and the games among them.
+    private func lookUpEntities(
+        on opened: OpenedAppleTalkIO,
+        object: String,
+        type: String,
+        zone: String?,
+        gamesOnly: Bool,
+        timeout: Duration
+    ) async throws -> (zones: [String], entities: [Value], gameLobbies: [Value]) {
+        let (_, inspection) = try await withCleanup({ await opened.io.close() }) {
+            try await AppleTalkZoneDiscovery.inspectNetwork(
+                interface: opened.interface,
+                io: opened.io,
+                replySocket: 0x20,
+                object: object,
+                type: type,
+                targetZone: zone == "*" ? nil : zone,
+                queryAllZones: (zone == "*") || (gamesOnly && zone == nil),
+                probeTimeout: .milliseconds(350),
+                queryTimeout: timeout,
+                lookupTimeout: timeout
+            )
+        }
+        var entityValues: [Value] = []
+        var gameLobbies: [Value] = []
+        let filteredEntities = gamesOnly
+            ? inspection.entities.filter(\.isGameLobby)
+            : inspection.entities
+        for entity in filteredEntities {
+            let addrStr = "\(entity.network).\(entity.node).\(entity.socket)"
+            entityValues.append(.object([
+                "object": .string(entity.object),
+                "type": .string(entity.type),
+                "category": .string(entity.category.rawValue),
+                "zone": .string(entity.zone),
+                "address": .string(addrStr),
+                "network": .int(Int(entity.network)),
+                "node": .int(Int(entity.node)),
+                "socket": .int(Int(entity.socket)),
+            ]))
+            if entity.isGameLobby {
+                gameLobbies.append(.object([
+                    "game_title": .string(entity.friendlyTypeName),
+                    "lobby_name": .string(entity.object),
+                    "nbp_type": .string(entity.type),
+                    "zone": .string(entity.zone),
+                    "address": .string(addrStr),
+                    "network": .int(Int(entity.network)),
+                    "node": .int(Int(entity.node)),
+                    "socket": .int(Int(entity.socket)),
+                ]))
+            }
+        }
+        return (inspection.zones, entityValues, gameLobbies)
+    }
+
+    /// One card for each Mac: what it offers on AppleTalk, and whether a password is saved for it.
+    private static func machineCards(entities nbpEntities: [Value], saved: [SavedServer]) -> [Value] {
+        var machines: [String: [String: Value]] = [:]
+        for ent in nbpEntities {
+            guard let obj = ent.objectValue,
+                  let name = obj["object"]?.stringValue,
+                  let type = obj["type"]?.stringValue,
+                  let addr = obj["address"]?.stringValue else { continue }
+            let key = name.lowercased()
+            var card = machines[key] ?? [
+                "name": .string(name),
+                "zone": obj["zone"] ?? .string("*"),
+                "appletalk_endpoints": .array([]),
+                "capabilities": .array([]),
+            ]
+            var eps = card["appletalk_endpoints"]?.arrayValue ?? []
+            eps.append(.object(["type": .string(type), "address": .string(addr)]))
+            card["appletalk_endpoints"] = .array(eps)
+            var caps = Set(card["capabilities"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+            caps.insert(type)
+            card["capabilities"] = .array(caps.sorted().map { .string($0) })
+            card["has_saved_credentials"] = .bool(saved.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame })
+            machines[key] = card
+        }
+        for s in saved {
+            let key = s.name.lowercased()
+            if machines[key] == nil {
+                machines[key] = [
+                    "name": .string(s.name),
+                    "saved_server_key": .string(s.key),
+                    "transport": .string(s.transportType),
+                    "host": .string(s.host),
+                    "port": .int(Int(s.port)),
+                    "has_saved_credentials": .bool(!s.password.isEmpty || s.isGuest),
+                    "capabilities": .array([.string("AFPServer")]),
+                ]
+            }
+        }
+        return machines.values.sorted {
+            ($0["name"]?.stringValue ?? "") < ($1["name"]?.stringValue ?? "")
+        }.map { .object($0) }
     }
 
     public func probeTarget(
@@ -308,9 +335,8 @@ extension StandaloneMCPBackend {
             pingPayloadSize: payloadSize
         )
 
-        var probeTarget: RemoteHostProbeTarget
+        let probeTarget: RemoteHostProbeTarget
         var ioFactory: RemoteHostDatagramIOFactory? = nil
-
         if mode == "tcp" {
             probeTarget = RemoteHostProbeTarget(
                 id: "mcp:tcp:\(effectiveHost)",
@@ -323,54 +349,12 @@ extension StandaloneMCPBackend {
                 eppcPort: (wanted.contains("ppc") || runDeep) ? 3031 : nil
             )
         } else {
-            var txSpec = transport ?? TransportSpec()
-            txSpec.type = mode
-            // The target is found by name or address below, so a name here must not stand for a TCP host.
-            txSpec.host = nil
-            if txSpec.interface == nil, let iface = savedMatch?.interface {
-                txSpec.interface = iface
-            }
-            let tx = try resolveAppleTalkTransport(txSpec)
-            let runtimeMode: RuntimeMode = configuration.useXPC ? .xpc : .standalone
-            let iface = tx.appleTalkInterface ?? NetworkInterfaces.defaultEthernetInterface()
-
-            var net: UInt16?
-            var nd: UInt8?
-            var afpSock: UInt8?
-            var title = savedMatch?.name ?? effectiveHost
-            var zone = "*"
-            if let full = try? AddressParser.parseAddress(effectiveHost) {
-                net = full.network
-                nd = full.node
-                if full.socket != 0 { afpSock = full.socket }
-                title = "\(full.network).\(full.node)"
-            } else if let pair = try? AddressParser.parseAddressWithoutSocket(effectiveHost) {
-                net = pair.network
-                nd = pair.node
-                title = "\(pair.network).\(pair.node)"
-            } else {
-                let parsed = NBPNameParser.parse(effectiveHost)
-                title = parsed.object
-                zone = parsed.zone
-            }
-
-            probeTarget = RemoteHostProbeTarget(
-                id: "mcp:at:\(title)",
-                title: title,
-                zone: zone,
-                fabricLabel: NetworkMapSnapshot.fabric(forInterface: iface).displayName,
-                interfaceName: iface,
-                appleTalkNetwork: net,
-                appleTalkNode: nd,
-                afpSocket: afpSock
+            (probeTarget, ioFactory) = try appleTalkProbeTarget(
+                host: effectiveHost,
+                saved: savedMatch,
+                transport: transport,
+                mode: mode
             )
-            ioFactory = { socket in
-                try AppleTalkDatagramOpener.make(
-                    transport: tx,
-                    mode: runtimeMode,
-                    replySocket: socket
-                ).io
-            }
         }
 
         var hostInfo = await RemoteHostInspectorService.probePassive(
@@ -432,6 +416,63 @@ extension StandaloneMCPBackend {
         out["summary"] = .string(hostInfo.formattedPlainTextSummary())
 
         return .object(out)
+    }
+
+    /// What to probe on an AppleTalk network, and how to open sockets there.
+    private func appleTalkProbeTarget(
+        host effectiveHost: String,
+        saved savedMatch: SavedServer?,
+        transport: TransportSpec?,
+        mode: String?
+    ) throws -> (target: RemoteHostProbeTarget, ioFactory: RemoteHostDatagramIOFactory) {
+        var txSpec = transport ?? TransportSpec()
+        txSpec.type = mode
+        // The target is found by name or address below, so a name here must not stand for a TCP host.
+        txSpec.host = nil
+        if txSpec.interface == nil, let iface = savedMatch?.interface {
+            txSpec.interface = iface
+        }
+        let tx = try resolveAppleTalkTransport(txSpec)
+        let runtimeMode: RuntimeMode = configuration.useXPC ? .xpc : .standalone
+        let iface = tx.appleTalkInterface ?? NetworkInterfaces.defaultEthernetInterface()
+
+        var net: UInt16?
+        var nd: UInt8?
+        var afpSock: UInt8?
+        var title = savedMatch?.name ?? effectiveHost
+        var zone = "*"
+        if let full = try? AddressParser.parseAddress(effectiveHost) {
+            net = full.network
+            nd = full.node
+            if full.socket != 0 { afpSock = full.socket }
+            title = "\(full.network).\(full.node)"
+        } else if let pair = try? AddressParser.parseAddressWithoutSocket(effectiveHost) {
+            net = pair.network
+            nd = pair.node
+            title = "\(pair.network).\(pair.node)"
+        } else {
+            let parsed = NBPNameParser.parse(effectiveHost)
+            title = parsed.object
+            zone = parsed.zone
+        }
+
+        let probeTarget = RemoteHostProbeTarget(
+            id: "mcp:at:\(title)",
+            title: title,
+            zone: zone,
+            fabricLabel: NetworkMapSnapshot.fabric(forInterface: iface).displayName,
+            interfaceName: iface,
+            appleTalkNetwork: net,
+            appleTalkNode: nd,
+            afpSocket: afpSock
+        )
+        return (probeTarget, { socket in
+            try AppleTalkDatagramOpener.make(
+                transport: tx,
+                mode: runtimeMode,
+                replySocket: socket
+            ).io
+        })
     }
 
     /// The network of a `transport` without a type: `"tcp"`, or `nil` for AppleTalk. A setting that only an
