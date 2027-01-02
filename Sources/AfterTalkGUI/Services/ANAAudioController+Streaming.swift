@@ -78,6 +78,7 @@ extension ANAAudioController {
         try await endingAudio(of: session) {
             if source == 1 && !wavPath.isEmpty {
                 try await sendWAVFile(at: wavPath, session: session, config: config)
+                captureError = devices.captureError
             } else {
                 let microphone = try await startMicrophone(config: config)
                 defer { if streamGeneration == generation { devices.stopCapture() } }

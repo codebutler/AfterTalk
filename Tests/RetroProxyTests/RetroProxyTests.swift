@@ -859,8 +859,9 @@ struct STARTTLSAndConfigTests {
         let a2 = try sm.receiveUpstreamBytes(Data("* CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN\r\nA000 OK Capability completed.\r\n".utf8))
         #expect(a2 == [.sendToUpstream(Data("A001 STARTTLS\r\n".utf8))])
 
+        // What the server could do before the encryption is left out (RFC 9051 section 6.2.1).
         let a3 = try sm.receiveUpstreamBytes(Data("A001 OK Begin TLS negotiation now.\r\n".utf8))
-        #expect(a3 == [.upgradeToTLS(initialServerGreeting: Data("* OK [CAPABILITY IMAP4rev1 STARTTLS] Dovecot ready.\r\n".utf8))])
+        #expect(a3 == [.upgradeToTLS(initialServerGreeting: Data("* OK Dovecot ready.\r\n".utf8))])
         #expect(sm.isUpgraded)
     }
 

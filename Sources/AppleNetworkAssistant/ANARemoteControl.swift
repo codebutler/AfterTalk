@@ -371,7 +371,9 @@ extension ANASession {
         let startGen = currentFramebuffer?.generation ?? 0
         let startTiles = totalScreenTilesApplied
         var lastGen = startGen
-        var lastUpdateTime: ContinuousClock.Instant? = nil
+        // A picture that is there already, from before or from the lines above, only has to settle: a still screen sends
+        // nothing more.
+        var lastUpdateTime: ContinuousClock.Instant? = screenPictureComplete && !requestRefresh ? .now : nil
         let deadline = ContinuousClock.now + timeout
 
         while ContinuousClock.now < deadline {

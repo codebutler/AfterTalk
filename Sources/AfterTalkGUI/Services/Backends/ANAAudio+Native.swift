@@ -15,7 +15,7 @@ final class PlatformAudioDevices: LiveAudioDevices {
 
     var captureRequestStatus: String? { nil }
 
-    var captureError: String? { capture?.failure?.description }
+    var captureError: String? { (capture?.failure ?? player?.failure)?.description }
 
     func startCapture(sampleRateHz: Double) async throws -> AsyncStream<[Float]> {
         let capture = ANAAudioCapture(sampleRateHz: sampleRateHz)

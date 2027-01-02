@@ -66,7 +66,7 @@ struct AppleScriptProgramCommands: Sendable {
             for item in suite.classes {
                 // A plural is a class of its own with the plural flag on its first property, or a property with the
                 // flag and the name.
-                let isPlural = item.properties.contains { $0.isPlural && Self.split($0.name).words.isEmpty }
+                let isPlural = item.isPlural
                 var names = [(Self.split(item.name), isPlural)]
                 names += item.properties.filter(\.isPlural).map { (Self.split($0.name), true) }
                 // As in the resolver, the plural with an `s` works if the dictionary has none.

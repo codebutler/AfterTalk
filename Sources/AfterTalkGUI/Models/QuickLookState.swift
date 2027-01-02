@@ -685,7 +685,23 @@ final class QuickLookController {
                 formatLabel: decoded.formatLabel,
                 totalBytes: Int64(data.count)
             ))
-            if let embedded = decoded.pict.embeddedImageData,
+            if !decoded.pict.embeddedImages.isEmpty, decoded.pict.embeddedImageData == nil {
+                loadTask = Task { @MainActor [weak self] in
+                    guard let drawn = await PICTImages.draw(in: data, decoded: decoded.pict), let self,
+                          !Task.isCancelled, gen == self.loadGeneration, self.isOpen,
+                          let drawnTexture = Self.uploadRGBATexture(drawn.rgba, width: drawn.width, height: drawn.height)
+                    else { return }
+                    self.releaseActiveResources()
+                    self.content = .image(QuickLookImagePreview(
+                        textureID: drawnTexture,
+                        width: drawn.width,
+                        height: drawn.height,
+                        rgba: drawn.rgba,
+                        formatLabel: decoded.formatLabel,
+                        totalBytes: Int64(data.count)
+                    ))
+                }
+            } else if let embedded = decoded.pict.embeddedImageData,
                PlatformBridge.decodeImage(embedded) == nil {
                 loadTask = Task { @MainActor [weak self] in
                     guard let self,
@@ -901,7 +917,8 @@ final class QuickLookController {
     ) async -> (texID: ImTextureID, width: Int, height: Int, rgba: [UInt8], pict: DecodedPICT, formatLabel: String)? {
         // A picture from someone else can be made to take seconds, so not on the main actor.
         let decoding = Task.detached(priority: .userInitiated) { MacPICTDecoder.decode(data, hasFileHeader: hasFileHeader) }
-        guard let pict = await decoding.value else { return nil }
+        guard var pict = await decoding.value else { return nil }
+        if let drawn = await PICTImages.draw(in: data, decoded: pict) { pict = drawn }
         var finalRGBA = pict.rgba
         var finalW = pict.width
         var finalH = pict.height

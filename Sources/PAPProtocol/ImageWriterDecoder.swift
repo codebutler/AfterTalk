@@ -292,14 +292,14 @@ public struct ImageWriterDecoder: Sendable {
     ) rethrows -> ImageWriterDecodeResult {
         let dpi = options.model.canvasDPI
         let pageWidth = max(16, Int((options.pageWidthInches * Double(dpi)).rounded()))
-        let pageHeight = max(16, Int((options.pageHeightInches * Double(dpi)).rounded()))
+        var pageHeight = max(16, Int((options.pageHeightInches * Double(dpi)).rounded()))
         let baseLeftX = options.marginLeftInches * Double(dpi)
         let baseTopY = options.marginTopInches * Double(dpi)
 
         var budget = RasterJobBudget(limits: limits)
         // Every page starts as a copy-on-write copy of this blank sheet, so a page that receives
         // no ink (a bare form feed) costs no pixel memory.
-        let blankPage = makeBlankPage(width: pageWidth, height: pageHeight, dpi: dpi)
+        var blankPage = makeBlankPage(width: pageWidth, height: pageHeight, dpi: dpi)
         var currentPage = blankPage
 
         // Printer mechanical & formatting state (ImageWriter II Tech Ref Ch. 3–5 defaults)
@@ -325,17 +325,33 @@ public struct ImageWriterDecoder: Sendable {
 
         /// Whether the last line feed ejected a full page and nothing has moved or printed since.
         var pageEndedByItself = false
+        /// Whether line feeds moved the paper over the edge of a sheet, but not yet to the first line of the next one.
+        var isAboveFirstLine = false
+        /// The length of the next sheets, if `ESC H` changed it in the middle of a sheet.
+        var nextPageHeight: Int?
+
+        func startNextPage() {
+            if let height = nextPageHeight, height != pageHeight, budget.chargeWork(pageWidth * height) {
+                pageHeight = height
+                blankPage = makeBlankPage(width: pageWidth, height: height, dpi: dpi)
+            }
+            nextPageHeight = nil
+            currentPage = blankPage
+        }
 
         func commitPageAndAdvance() throws {
             pageEndedByItself = false
+            isAboveFirstLine = false
             if budget.reservePage(width: pageWidth, height: pageHeight) {
                 try onPage(currentPage)
             }
-            currentPage = blankPage
+            startNextPage()
             cursorX = effectiveLeftMarginX()
             cursorY = baseTopY
         }
 
+        /// Moves the paper by one line. Line feeds alone move it by whole sheets: 66 lines of 1/6 inch are 11 inches,
+        /// so what is left of the distance at the edge of a sheet counts on the next one.
         func performLineFeed() throws {
             pageEndedByItself = false
             let deltaY = lineSpacingInches * Double(dpi)
@@ -343,13 +359,22 @@ public struct ImageWriterDecoder: Sendable {
                 cursorY = max(0.0, cursorY - deltaY)
             } else {
                 cursorY += deltaY
-                if cursorY >= Double(pageHeight) - baseTopY && currentPage.hasInk {
-                    try commitPageAndAdvance()
-                    pageEndedByItself = true
-                } else if cursorY >= Double(pageHeight) {
-                    // A page of blank lines is not printed, but the text after it starts at the top again.
-                    cursorY = baseTopY
+                if cursorY >= Double(pageHeight) {
+                    let remainder = cursorY - Double(pageHeight)
+                    let column = cursorX
+                    // A page of blank lines is not printed.
+                    if currentPage.hasInk {
+                        try commitPageAndAdvance()
+                        cursorX = column
+                        pageEndedByItself = true
+                    } else {
+                        startNextPage()
+                    }
+                    cursorY = remainder
+                    isAboveFirstLine = true
                 }
+                // A hair of rounding must not make a line count as above the first one.
+                if cursorY >= baseTopY - 0.5 { isAboveFirstLine = false }
             }
         }
 
@@ -478,9 +503,11 @@ public struct ImageWriterDecoder: Sendable {
                 case 0x0A: // LF - advance paper by current line spacing
                     try performLineFeed()
                 case 0x0C: // FF - eject current page
-                    if pageEndedByItself && !currentPage.hasInk {
-                        // The text filled its page exactly, and this ends the same page.
+                    if (isAboveFirstLine || pageEndedByItself) && !currentPage.hasInk {
+                        // The text filled its page exactly, or up to the first line of the next one, and this ends the
+                        // same page.
                         pageEndedByItself = false
+                        isAboveFirstLine = false
                         cursorX = effectiveLeftMarginX()
                         cursorY = baseTopY
                     } else {
@@ -613,7 +640,12 @@ public struct ImageWriterDecoder: Sendable {
                         cursorX = effectiveLeftMarginX() + Double(count) * stepX
                         state = .normal
                     case .formLengthH:
-                        // Form length acknowledged; canvas keeps configured paper height.
+                        // ESC H nnnn: nnnn/144 inch from one sheet to the next. Apple's driver sends it for the paper
+                        // size that the user chose. Nothing shorter than 1 inch or longer than 22 inches is paper.
+                        if (144...3168).contains(count) {
+                            nextPageHeight = Int((Double(count) / 144 * Double(dpi)).rounded())
+                            if !currentPage.hasInk { startNextPage() }
+                        }
                         state = .normal
                     case .graphicsG, .graphicsS:
                         state = count > 0 ? .read8PinGraphics(remaining: count) : .normal
