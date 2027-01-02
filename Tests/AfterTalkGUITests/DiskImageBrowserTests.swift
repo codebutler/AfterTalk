@@ -1,6 +1,7 @@
 // DiskImageBrowserTests.swift
 // AfterTalkGUITests
 
+import AFPProtocol
 import CImGui
 import SwiftImGui
 import Testing
