@@ -198,17 +198,14 @@ public actor LobbyRoom {
         guard !earlier.isEmpty, earlierSearch == nil, await lobby.peerCount > 0, let server, earlierSearch == nil else { return }
         let lines = earlier
         earlier = []
-        earlierSearch = Task { [weak self, lobby] in
+        earlierSearch = Task { [lobby] in
             for line in lines.reversed() {
                 guard !Task.isCancelled, let name = line.picture, await lobby.showsByItself(line),
                       let picture = await lobby.picture(name, of: line.id), !Task.isCancelled else { continue }
                 await server.show(picture, of: line.id)
-                await self?.opened(line.id)
             }
         }
     }
-
-    private func opened(_ stamp: LobbyStamp) { closed[stamp] = nil }
 
     /// The picture of a trusted peer, if it comes soon.
     private func friendsPicture(of line: LobbyLine) async -> ChatPicture? {
