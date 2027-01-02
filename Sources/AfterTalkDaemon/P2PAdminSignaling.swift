@@ -170,6 +170,80 @@ struct AdminOfferLog {
     }
 }
 
+// MARK: - Connecting to the Relays Only While Someone May Manage This Computer
+
+/// Runs a ``P2PAdminSignalingServer`` while a computer may manage this one or has an open invite to it.
+///
+/// The relays see the address of every computer that connects to them, so a daemon that nobody can sign in
+/// to stays away from them.
+public actor P2PAdminListener {
+    private let dispatcher: RemoteAdminDispatcher
+    private let makeServer: @Sendable () -> P2PAdminSignalingServer
+    private let checkInterval: Duration
+    private var server: P2PAdminSignalingServer?
+    private var checks: Task<Void, Never>?
+    private var isStopped = false
+
+    /// - Parameter checkInterval: `aft daemon invite` and `aft daemon keys revoke` run in another process
+    ///   and only change `daemon.json`, so this is how long they take to have an effect.
+    public init(
+        dispatcher: RemoteAdminDispatcher,
+        daemonIdentity: NodeIdentity,
+        relayURLs: [String],
+        checkInterval: Duration = .seconds(2),
+        onOpenTunnelChannel: LocalAdminControlServer.TunnelOpenHandler? = nil
+    ) {
+        self.dispatcher = dispatcher
+        self.checkInterval = checkInterval
+        makeServer = {
+            P2PAdminSignalingServer(
+                dispatcher: dispatcher, daemonIdentity: daemonIdentity, relayURLs: relayURLs,
+                onOpenTunnelChannel: onOpenTunnelChannel
+            )
+        }
+    }
+
+    /// Whether it uses the relays now.
+    public var isListening: Bool { server != nil }
+
+    /// Connects at once if someone may manage this computer, and otherwise as soon as someone may.
+    public func start() async {
+        guard checks == nil, !isStopped else { return }
+        let interval = checkInterval
+        checks = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self else { return }
+                await self.update()
+            }
+        }
+        await update()
+    }
+
+    public func stop() async {
+        isStopped = true
+        checks?.cancel()
+        checks = nil
+        let old = server
+        server = nil
+        await old?.stop()
+    }
+
+    private func update() async {
+        let isNeeded = await dispatcher.canAnyoneConnect()
+        guard !isStopped, isNeeded != (server != nil) else { return }
+        if isNeeded {
+            let new = makeServer()
+            server = new
+            await new.start()
+        } else {
+            let old = server
+            server = nil
+            await old?.stop()
+        }
+    }
+}
+
 // MARK: - Daemon-Side P2P Admin Signaling Server
 
 /// Listens on Nostr WebSocket relays for incoming WebRTC `"admin"` DataChannel
