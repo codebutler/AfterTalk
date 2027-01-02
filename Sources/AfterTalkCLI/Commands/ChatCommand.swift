@@ -84,7 +84,7 @@ struct ChatCommand: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "serve",
             abstract: "Open a chat room and show what people write",
-            discussion: "With --join you can write in the room, one message per line. '/me waves' tells what you do."
+            discussion: "With --join you can write in the room, one message per line. '/me waves' tells what you do, and '/picture photo.png' sends a picture."
         )
 
         @OptionGroup var parent: ChatCommand
@@ -135,7 +135,17 @@ struct ChatCommand: AsyncParsableCommand {
             if config.nickname != nil {
                 Task {
                     while let line = await TerminalHelpers.readLineAsync() {
-                        do { try await server.post(line) } catch { complain(error) }
+                        let command = "/picture "
+                        do {
+                            if line.hasPrefix(command) {
+                                let path = line.dropFirst(command.count).trimmingCharacters(in: .whitespaces)
+                                try await server.visit(showing: ChatPicture(path: (path as NSString).expandingTildeInPath))
+                            } else {
+                                try await server.post(line)
+                            }
+                        } catch {
+                            complain(error)
+                        }
                     }
                 }
             }

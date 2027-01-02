@@ -19,7 +19,7 @@ import time
 import traceback
 import wave
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -31,6 +31,7 @@ PROGRAM = Path(__file__).resolve().parents[2] / "classic" / "build" / "AfterTalk
 # Where the icon of the program in front is in the menu bar.
 MENU_ICON = {"mac-os-8.1": "24x18+606+1", "mac-os-9.0.4": "20x18+559+1"}
 NAME = "AfterTalk Chat"
+PICTURE = "Sunny Hill"
 ROOM = "Test Room"
 PEOPLE = {"Ada": "system-6.0.8", "Grace": "system-7.5.5", "Alan": "mac-os-8.1", "Edsger": "mac-os-9.0.4"}
 # Typed as a name, and how it looks.
@@ -52,8 +53,26 @@ def named(blob: bytes, name: str) -> bytes:
     return bytes(header) + blob[128:]
 
 
+def picture_file() -> bytes:
+    """A PICT file of 160 by 120 dots as MacBinary: a yellow sun over a green hill, with the old opcodes that System 6
+    has too (Imaging With QuickDraw, appendix A)."""
+    def shape(opcode: int, color: int, *rect: int) -> bytes:  # Top, left, bottom, right
+        return struct.pack(">BL", 0x0E, color) + struct.pack(">B4h", opcode, *rect)
+    frame = struct.pack(">4h", 0, 0, 120, 160)
+    body = frame + b"\x11\x01" + b"\x01" + struct.pack(">H", 10) + frame
+    body += shape(0x31, 273, 0, 0, 120, 160) + shape(0x51, 69, 15, 90, 65, 140) + shape(0x51, 341, 70, -30, 200, 190) + b"\xFF"
+    data = bytes(512) + struct.pack(">H", len(body) + 2) + body
+    header = bytearray(128)
+    header[65:73] = b"PICTttxt"
+    struct.pack_into(">L", header, 83, len(data))
+    return named(bytes(header) + data.ljust((len(data) + 127) // 128 * 128, b"\0"), PICTURE)
+
+
 def install(mac: Mac, program: Path) -> None:
+    (program.parent / "picture.bin").write_bytes(picture_file())
     with HFSDisk(mac.disk) as disk:
+        # Where the dialog for files shows it first, or after Command-D.
+        disk.add_macbinary(":System Folder:" if isinstance(mac, SnowMac) else ":Desktop Folder:", program.parent / "picture.bin")
         if isinstance(mac, SnowMac):
             disk.add_macbinary(":System Folder:", program)
         else:
@@ -340,10 +359,10 @@ def use_answers(macs: Dict[str, Mac], away: List[str], room: Server) -> bool:
                 mac.move(172, 10)
                 mac._x(["xdotool", "mousedown", "1"])
                 time.sleep(1.5)
-                mac._glide((172, 10), (192, 75))
+                mac._glide((172, 10), (192, 91))
                 time.sleep(1)
-                mac._glide((192, 75), (400, 75))
-                mac._glide((400, 75), (400, 123))
+                mac._glide((192, 91), (400, 91))
+                mac._glide((400, 91), (400, 139))
                 mac.screenshot("react-menu")
                 mac._x(["xdotool", "mouseup", "1"])
                 room.wait_for(f"{shown(name)} reacted 🎉 to {HOST}: “Pizza?”", 20, since)
@@ -354,6 +373,115 @@ def use_answers(macs: Dict[str, Mac], away: List[str], room: Server) -> bool:
     for mac in macs.values():
         mac.screenshot("answers")
     return ok
+
+
+def use_pictures(macs: Dict[str, Mac], room: Server, work: Path) -> bool:
+    """A picture from the computer, which must survive scrolling and selecting, then one from each Mac."""
+    ok = True
+    new_page(room)
+    photo = work / "photo.png"
+    subprocess.run(["convert", "-size", "600x400", "gradient:blue-yellow", "-fill", "#00FF00", "-draw", "circle 300,200 300,60", str(photo)],
+                   check=True)
+    room.type(f"/picture {photo}")
+    time.sleep(25)  # 30 KB for a Mac with colors
+    for name, mac in macs.items():
+        mac.screenshot("picture")
+        if not isinstance(mac, SnowMac) and count_green(mac) < 1500:
+            log(f"PROBLEM {name}: the picture is not there")
+            ok = False
+    for text in ("One", "Two", "Three"):
+        room.type(text)
+    time.sleep(5)
+    for name, mac in macs.items():
+        mac.screenshot("picture-scrolled")
+        mac.key("super+a" if isinstance(mac, SnowMac) else "alt+a")
+        if not isinstance(mac, SnowMac):  # Its screen is scaled
+            mac.move(40, 60)
+            mac._x(["xdotool", "mousedown", "1"])
+            time.sleep(0.5)
+            mac._glide((40, 60), (200, 250))
+            mac._x(["xdotool", "mouseup", "1"])
+            time.sleep(1)
+            mac.screenshot("picture-selected")
+            if count_green(mac) < 1000:
+                log(f"PROBLEM {name}: the picture is gone after selecting over it")
+                ok = False
+            mac.click(150, 288)
+    for name, mac in macs.items():
+        size = "320 x 240" if name == "Edsger" else "160 x 120"
+        for attempt in range(3):  # An emulator can miss a key or a move of the pointer
+            since = room.size()
+            paste_screen(mac) if name == "Edsger" else choose_picture(mac)
+            try:
+                room.wait_for(f"{shown(name)}: [Picture, {size}]", 45, since)
+                break
+            except Exception as error:
+                log(f"{name}, attempt {attempt + 1}: {error}")
+                mac.screenshot("picture-failed")
+                mac.key("Escape")
+                time.sleep(1)
+                mac.key("super+a" if isinstance(mac, SnowMac) else "alt+a", "BackSpace")  # What was typed or pasted instead
+        else:
+            log(f"PROBLEM {name}: sent no picture")
+            ok = False
+        time.sleep(20)
+        for other in macs.values():
+            other.screenshot(f"picture-from-{name.lower()}")
+            if name != "Edsger" and not isinstance(other, SnowMac) and count_sky(other) < 5000:
+                log(f"PROBLEM {name}: the picture looks wrong on another Mac")
+                ok = False
+    return ok
+
+
+def paste_screen(mac: Mac) -> None:
+    """Put a picture of the screen on the clipboard (Command-Control-Shift-3) and paste it."""
+    held = ("alt", "ctrl", "shift")
+    for key in held:
+        mac._x(["xdotool", "keydown", key])
+        time.sleep(0.3)
+    mac.key("3")
+    time.sleep(0.5)
+    for key in reversed(held):
+        mac._x(["xdotool", "keyup", key])
+    time.sleep(5)
+    mac.key("alt+v")
+
+
+def choose_picture(mac: Mac) -> None:
+    """Send the picture file with Chat > Send Picture."""
+    scale = 800 / 512 if isinstance(mac, SnowMac) else 1  # How large Snow shows the Mac's screen
+    menu, item = (int(172 * scale), int(10 * scale)), (int(192 * scale), int(59 * scale))
+    mac._glide((int(172 * scale), int(100 * scale)), menu)  # Snow can miss a single move
+    time.sleep(1)
+    mac._x(["xdotool", "mousedown", "1"])
+    time.sleep(1.5)
+    mac._glide(menu, item)
+    mac.screenshot("picture-menu")
+    mac._x(["xdotool", "mouseup", "1"])
+    time.sleep(4)
+    if not isinstance(mac, SnowMac):
+        mac.key("alt+d")  # The desktop
+    time.sleep(3)
+    mac.type(PICTURE[:2].lower())
+    time.sleep(1)
+    mac.screenshot("picture-file")
+    mac.key("Return")
+
+
+def count_green(mac: Mac) -> int:
+    """The dots of pure green in the transcript."""
+    return count_dots(mac, lambda red, green, blue: red < 60 and green > 180 and blue < 60)
+
+
+def count_sky(mac: Mac) -> int:
+    """The dots in the blue of the sky of the picture file."""
+    return count_dots(mac, lambda red, green, blue: red < 60 and 110 < green < 200 and blue > 200)
+
+
+def count_dots(mac: Mac, matches: Callable[[int, int, int], bool]) -> int:
+    pixels = mac.pixels()
+    return sum(matches(*pixels[i:i + 3])
+               for y in range(45, 265) for i in range(((y - MENU_BAR_ROWS) * mac.width + 12) * 3, ((y - MENU_BAR_ROWS) * mac.width + 320) * 3, 3))
 
 
 def new_page(room: Server) -> None:
@@ -529,7 +657,7 @@ def main() -> int:
                 # without sound stops for ever at the first word.
                 speaker = macs["Alan"]
                 if speaker.sound:
-                    speaker.choose_menu((172, 10), (192, 130), "speak")
+                    speaker.choose_menu((172, 10), (192, 146), "speak")
                     time.sleep(5)
                     before = speaker.sound.stat().st_size if speaker.sound.exists() else 0
                     for text in ("This is a test", "And one more [[volm 0]] test"):
@@ -563,6 +691,8 @@ def main() -> int:
                 if not use_styles({name: macs[name] for name in joined}, away, room):
                     ok = False
                 if not use_answers({name: macs[name] for name in joined}, away, room):
+                    ok = False
+                if not use_pictures({name: macs[name] for name in joined}, room, work):
                     ok = False
                 # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
                 text = "Look at http://example.com/ (and not at http://)."

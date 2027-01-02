@@ -18,6 +18,14 @@ enum SelectableTextContent: Equatable {
     case styled(DecodedMacStyledText)
 }
 
+/// A picture below a paragraph of a `SelectableText`.
+struct SelectableTextPicture: Equatable {
+    let id: UInt32
+    let size: ImVec2
+
+    static func == (a: Self, b: Self) -> Bool { (a.id, a.size.x, a.size.y) == (b.id, b.size.x, b.size.y) }
+}
+
 /// The selection of one `SelectableText`, and its laid out lines. Keep it as long as the text shows.
 @MainActor
 final class SelectableTextState {
@@ -91,6 +99,8 @@ struct SelectableText: Screen {
     private let width: Float
     private let state: SelectableTextState
     private var extraMenuItems: (() -> Void)?
+    private var pictures: [Int: SelectableTextPicture] = [:]
+    private var texture: (UInt32) -> ImTextureID? = { _ in nil }
     private var hangs = false
 
     init(_ id: String, _ content: SelectableTextContent, width: Float, state: SelectableTextState) {
@@ -104,6 +114,14 @@ struct SelectableText: Screen {
     func menu(@UIBuilder _ items: @escaping () -> Void) -> SelectableText {
         var copy = self
         copy.extraMenuItems = items
+        return copy
+    }
+
+    /// Pictures by the number of the paragraph that they are below, from 0. One that is too wide for the text is made smaller.
+    func pictures(_ pictures: [Int: SelectableTextPicture], texture: @escaping (UInt32) -> ImTextureID?) -> SelectableText {
+        var copy = self
+        copy.pictures = pictures
+        copy.texture = texture
         return copy
     }
 
@@ -136,10 +154,14 @@ struct SelectableText: Screen {
         var pieces: [Piece] = []
         var height: Float = 0
         var y: Float = 0
+        /// What is below it, in the size in which it is drawn.
+        var picture: SelectableTextPicture?
+        var pictureX: Float = 0
     }
 
     fileprivate struct Layout {
         let content: SelectableTextContent
+        let pictures: [Int: SelectableTextPicture]
         let width: Float
         let characters: [Character]
         let lines: [Line]
@@ -182,7 +204,7 @@ struct SelectableText: Screen {
 
     private func currentLayout() -> Layout {
         let width = max(80, self.width.rounded(.down))
-        if let layout = state.layout, layout.width == width, layout.content == content { return layout }
+        if let layout = state.layout, layout.width == width, layout.content == content, layout.pictures == pictures { return layout }
         if state.layout?.content != content {
             state.anchor = 0
             state.focus = 0
@@ -202,6 +224,18 @@ struct SelectableText: Screen {
         let selection = state.selection
         let visible = (dl.pointee.GetClipRectMin().y - origin.y)...(dl.pointee.GetClipRectMax().y - origin.y)
 
+        for line in layout.lines {
+            guard let picture = line.picture, let texture = texture(picture.id) else { continue }
+            let top = line.y + line.height + Self.pictureGap
+            guard top + picture.size.y >= visible.lowerBound, top <= visible.upperBound else { continue }
+            let corner = ImVec2(origin.x + line.pictureX, origin.y + top)
+            let end = ImVec2(corner.x + picture.size.x, corner.y + picture.size.y)
+            dl.pointee.AddImage(ImTextureRef(texture), corner, end, ImVec2(0, 0), ImVec2(1, 1), 0xFFFF_FFFF)
+            // The selected line break has the picture with it.
+            if selection.lowerBound <= line.end, selection.upperBound > line.end {
+                dl.pointee.AddRectFilled(corner, end, selectionColor & 0x00FF_FFFF | 0x8000_0000, 0, 0)
+            }
+        }
         for line in layout.lines where line.y + line.height >= visible.lowerBound && line.y <= visible.upperBound {
             if selection.lowerBound <= line.end && selection.upperBound > line.start && !selection.isEmpty {
                 let x0 = Self.x(of: max(selection.lowerBound, line.start), in: line)
@@ -396,9 +430,14 @@ struct SelectableText: Screen {
         var characters: [Character] = []
         var line = Line(start: 0, end: 0)
         var penX: Float = 0
+        var paragraphNumber = 0
         /// Where the further lines of this paragraph start. `nil` until its second run.
         var indent: Float?
 
+        func addPicture() {
+            line.picture = picture(below: paragraphNumber, width: width - (indent ?? 0))
+            line.pictureX = indent ?? 0
+        }
         func endLine() {
             line.end = characters.count
             lines.append(line)
@@ -435,6 +474,8 @@ struct SelectableText: Screen {
             for (index, paragraph) in runCharacters.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 if index > 0 {
                     line.height = max(line.height, run.lineHeight)
+                    addPicture()
+                    paragraphNumber += 1
                     indent = nil
                     endLine()
                     characters.append("\n")
@@ -465,6 +506,7 @@ struct SelectableText: Screen {
                 }
             }
         }
+        addPicture()
         endLine()
 
         let lineGap: Float = if case .styled = content { 2 } else { 0 }
@@ -473,8 +515,17 @@ struct SelectableText: Screen {
             lines[i].height = max(lines[i].height, 12)
             lines[i].y = y
             y += lines[i].height + lineGap
+            if let picture = lines[i].picture { y += picture.size.y + Self.pictureGap * 2 }
         }
-        return Layout(content: content, width: width, characters: characters, lines: lines, height: y)
+        return Layout(content: content, pictures: pictures, width: width, characters: characters, lines: lines, height: y)
+    }
+
+    private static let pictureGap: Float = 3
+
+    private func picture(below paragraph: Int, width: Float) -> SelectableTextPicture? {
+        guard let picture = pictures[paragraph] else { return nil }
+        guard picture.size.x > width else { return picture }
+        return SelectableTextPicture(id: picture.id, size: ImVec2(width, max(1, (picture.size.y * width / picture.size.x).rounded())))
     }
 
     /// Splits a paragraph into words and the blanks between them.

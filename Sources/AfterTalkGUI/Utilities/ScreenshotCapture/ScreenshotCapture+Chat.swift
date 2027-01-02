@@ -45,6 +45,18 @@ extension ScreenshotCapture {
             NativeWindowManager.shared.dismissAllPopups()
             await waitFrames(150)
 
+            chat.seedDemo(interface: "en0", hasPicture: true)
+            chat.openDemoWindow()
+            await waitFrames(350)
+            await snap("chat-picture.png", in: folder, focusedOnly: true)
+            chat.windows.first?.ask(about: ChatRoomService.demoPicture)
+            await waitFrames(350)
+            await snap("chat-send-picture.png", in: folder)
+            NativeWindowManager.shared.dismissAllModals()
+            chat.windows.first?.closeDraftPicture()
+            await waitFrames(150)
+            chat.seedDemo(interface: "en0")
+
             chat.openDemoLobby()
             await waitFrames(350)
             await snap("chat-lobby.png", in: folder, focusedOnly: true)

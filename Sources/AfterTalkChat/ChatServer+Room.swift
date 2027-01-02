@@ -32,6 +32,18 @@ struct RoomDesk {
         var lastNumber: UInt32 = 0
         var lastEvent: UInt32 = 0
         var lastUsed: ContinuousClock.Instant
+        /// The picture that the Mac is sending, or has sent and not posted yet.
+        var upload: Upload?
+    }
+
+    /// A picture that comes in pieces.
+    struct Upload {
+        let number: UInt32
+        let size: ChatPicture.Size
+        let depth: ChatPicture.Depth
+        var bytes = Data()
+
+        var total: Int { ChatPicture.MacDots.rowBytes(size.width, depth) * size.height }
     }
 
     /// A message to one person. It belongs to the programs it is for and not to their nicknames, so that
@@ -107,6 +119,8 @@ struct RoomDesk {
         let recent = gone.filter { now - $0.value.lastUsed < .seconds(600) }
             .sorted { $0.value.lastUsed > $1.value.lastUsed }.prefix(500)
         let kept = Set(recent.map(\.key))
+        // Up to 77 KB each, which is too much to wait for somebody who may not come back.
+        for client in gone.keys { visits[client]?.upload = nil }
         for client in gone.keys where !kept.contains(client) {
             visits[client] = nil
         }
@@ -131,9 +145,9 @@ extension ChatServer {
                 let client = try visit(id, from: node)
                 room.setIdle(isIdle, in: id, now: now())
                 await poll(id, client, after: after, people: people, typing: typing, wait: wait, question)
-            case .post(let id, let number, let to, let about, let kind, let text, let styles):
+            case .post(let id, let number, let to, let about, let kind, let text, let styles, let picture):
                 let client = try visit(id, from: node)
-                try await post(text, styles, to: to, about: about, kind: kind, number: number, client: client, session: id, question)
+                try await post(text, styles, to: to, about: about, kind: kind, picture: picture, number: number, client: client, session: id, question)
             case .people(let id, let from):
                 _ = try visit(id, from: node)
                 let people = people(for: id)
@@ -151,6 +165,15 @@ extension ChatServer {
                 _ = try visit(id, from: node)
                 await answer(Data(), to: question)
                 await setTyping(isTyping, to: to, in: id)
+            case .getPicture(let id, let event, let depth, let offset):
+                let client = try visit(id, from: node)
+                // Nobody gets the picture of a message to somebody else.
+                guard room.quote(event) != nil || !desk.letters(for: client, after: event &- 1).filter({ $0.number == event }).isEmpty,
+                      let dots = room.album.dots(event, depth) else { throw .line }
+                await answer(RoomAnswer.picture(dots, from: offset, limit: question.replySize), to: question)
+            case .putPicture(let id, let number, let size, let depth, let offset, let data):
+                let client = try visit(id, from: node)
+                try await answer(take(data, at: offset, of: RoomDesk.Upload(number: number, size: size, depth: depth), from: client), to: question)
             }
         } catch {
             await reply(Data(), userBytes: error.userBytes, to: question)
@@ -209,8 +232,32 @@ extension ChatServer {
         ), to: question)
     }
 
+    /// Adds a piece to a picture that a Mac sends, and answers how much is there (4). One that came before is there
+    /// already. Each Mac has one picture on its way, which ends when it starts another.
+    private func take(
+        _ data: Data, at offset: Int, of new: RoomDesk.Upload, from client: RoomDesk.Client
+    ) throws(RoomProtocol.Result) -> Data {
+        guard !room.isShared else { throw .picture }
+        guard (1...ChatPicture.MacDots.maxSentWidth).contains(new.size.width),
+              (1...ChatPicture.MacDots.maxSentHeight).contains(new.size.height) else { throw .request }
+        var upload = desk.visits[client]?.upload ?? new
+        if (upload.number, upload.size, upload.depth) != (new.number, new.size, new.depth) { upload = new }
+        if offset == upload.bytes.count { upload.bytes += data.prefix(upload.total - offset) }
+        desk.visits[client]?.upload = upload
+        var answer = Data()
+        answer.appendUInt32BE(UInt32(upload.bytes.count))
+        return answer
+    }
+
+    /// The picture that a Mac has sent under this number, if all of it is there.
+    private func sentPicture(_ number: UInt32, by client: RoomDesk.Client) throws(ChatRoom.Problem) -> ChatPicture {
+        guard let upload = desk.visits[client]?.upload, upload.number == number, upload.bytes.count == upload.total,
+              let picture = ChatPicture(.init(size: upload.size, depth: upload.depth, bytes: upload.bytes)) else { throw .picture }
+        return picture
+    }
+
     private func post(
-        _ text: String, _ styles: ChatStyles, to: UInt32, about: UInt32, kind: RoomRequest.PostKind, number: UInt32,
+        _ text: String, _ styles: ChatStyles, to: UInt32, about: UInt32, kind: RoomRequest.PostKind, picture: UInt32, number: UInt32,
         client: RoomDesk.Client, session: UInt32, _ question: Question
     ) async throws(RoomProtocol.Result) {
         guard var visit = desk.visits[client] else { throw .session }
@@ -218,6 +265,8 @@ extension ChatServer {
             do throws(ChatRoom.Problem) {
                 if to == 0, kind == .reaction {
                     try room.react(text, to: about, in: session, now: now(), date: clock())
+                } else if to == 0, kind == .picture {
+                    try room.post(sentPicture(picture, by: client), about: about, in: session, now: now(), date: clock())
                 } else if to == 0 {
                     try room.post(
                         text, styles: styles, isAction: kind == .action, about: about, in: session, now: now(), date: clock()
@@ -228,25 +277,34 @@ extension ChatServer {
                         return await reply(Data(), userBytes: RoomProtocol.Result.person.userBytes, to: question)
                     }
                     let all = desk.letters(between: client, addressee)
-                    let quote = all.first { $0.number == about && ($0.kind == .message || $0.kind == .action) }
+                    let quote = all.first { $0.number == about && [.message, .action, .picture].contains($0.kind) }
                         .map { ChatQuote(line: about, nickname: $0.nickname, text: $0.text) }
                     var text = text, eventKind: RoomEvent.Kind = kind == .action ? .action : .message
                     if kind == .reaction {
                         guard let emoji = ChatReaction.emoji(text) else { throw ChatRoom.Problem.text(.notAnEmoji) }
                         guard quote != nil else { throw ChatRoom.Problem.line }
-                        let last = all.last { $0.about?.line == about && $0.from == visit.person && $0.text == emoji && $0.kind != .message }
+                        let last = all.last { $0.about?.line == about && $0.from == visit.person && $0.text == emoji && [.reaction, .reactionBack].contains($0.kind) }
                         (text, eventKind) = (emoji, last?.kind == .reaction ? .reactionBack : .reaction)
                     }
-                    let message = try room.whisper(text, styles: styles, in: session, now: now(), date: clock())
+                    var message = (number: UInt32(0), text: "", styles: ChatStyles.plain), size: ChatPicture.Size?
+                    if kind == .picture {
+                        let picture = try sentPicture(picture, by: client)
+                        message.number = try room.whisper(picture, in: session, now: now(), date: clock())
+                        message.text = ChatPicture.text(for: picture.size)
+                        (eventKind, size) = (.picture, picture.size)
+                    } else {
+                        message = try room.whisper(text, styles: styles, in: session, now: now(), date: clock())
+                    }
                     desk.add(RoomDesk.Letter(event: RoomEvent(
                         number: message.number, time: macTime(clock()), kind: eventKind,
                         isMine: false, from: visit.person, to: to, nickname: me.nickname, text: message.text,
-                        styles: message.styles, about: quote
+                        styles: message.styles, about: quote, picture: size
                     ), from: client, to: addressee))
                 }
             } catch {
                 throw RoomProtocol.Result(error)
             }
+            if kind == .picture { visit.upload = nil }
             visit.lastNumber = number
             visit.lastEvent = room.lastNumber
             desk.visits[client] = visit
@@ -314,13 +372,15 @@ extension ChatServer {
             case .presence(.timedOut): .lost
             case .reaction(true): .reaction
             case .reaction(false): .reactionBack
+            case .picture: .picture
             }
+            let picture: ChatPicture.Size? = if case .picture(let size) = line.event { size } else { nil }
             let isMine = line.user == user
             return RoomEvent(
                 number: line.id, time: macTime(line.date), kind: kind, isMine: isMine,
                 mentionsMe: !isMine && isMentioned(nickname, in: line.text), from: line.user,
                 nickname: room.isShared ? LobbyRoom.shortName(line.nickname, here: computerNickname) : line.nickname,
-                text: line.text, styles: line.styles, about: line.about
+                text: line.text, styles: line.styles, about: line.about, picture: picture
             )
         }
         if let client {

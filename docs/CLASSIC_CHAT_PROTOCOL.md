@@ -27,14 +27,17 @@ GlobalTalk Chat, which speak another protocol and find a room by another type of
 | 1 | Info | ALO | nothing | kind (1: 1 Lobby, 2 room), people (2), name (`pstr`), note (`text`) |
 | 2 | Join | XO | nonce (4), nickname (`pstr`), Mac model (`pstr`, may be empty) | session (4), me (4), run (4), start (4), note (`text`) |
 | 3 | Poll | ALO | session (4), run (4), after (4), people version (4), wait (1, seconds, at most 20), flags (1, bit 0 = idle), typing mark (4) | run (4), people version (4), more (1), count (1), events, typing mark (4), writers (1, at most 8), then for each person (4), to me (1) |
-| 4 | Post | XO | session (4), number (4), to (4, 0 = the room), about (4, an event or 0), kind (1: 0 message, 1 action, 2 reaction), text (`text`), styles | event (4) |
+| 4 | Post | XO | session (4), number (4), to (4, 0 = the room), about (4, an event or 0), kind (1: 0 message, 1 action, 2 reaction, 3 picture), text (`text`), styles, for a picture its number (4) | event (4) |
 | 5 | People | ALO | session (4), version (4), from (2) | version (4), total (2), count (2), entries |
 | 6 | Leave | XO | session (4) | nothing |
 | 7 | Typing | ALO | session (4), to (4, 0 = the room), typing (1) | nothing |
+| 8 | Get picture | ALO | session (4), event (4), depth (1), offset (4) | size of all dots in bytes (4), dots from the offset on |
+| 9 | Put picture | ALO | session (4), number (4), width (2), height (2), depth (1), offset (4), dots | bytes received (4) |
 
 An event: number (4), time (4, seconds since 1904, local), kind (1: 1 message, 2 action, 3 came, 4 left,
-5 connection lost, 6 note, 7 reaction, 8 reaction taken back), flags (1, bit 0 = mine, bit 1 = mentions me), from (4), to (4), nickname (`pstr`),
-text (`text`), styles, about (4, an event or 0), quote (`pstr`, empty if it is about nothing).
+5 connection lost, 6 note, 7 reaction, 8 reaction taken back, 9 picture), flags (1, bit 0 = mine, bit 1 = mentions me), from (4), to (4), nickname (`pstr`),
+text (`text`), styles, about (4, an event or 0), quote (`pstr`, empty if it is about nothing),
+for a picture its width (2) and height (2) on the Mac's screen.
 
 The styles of a text: count (1, at most 19), then for each stretch its length in bytes (2, not 0) and its look (1). The
 stretches follow each other from the start of the text, plain ones included, and what comes after the last one is plain. So
@@ -50,7 +53,8 @@ It also stands for the one who uses AfterTalk there and has its name: then it ha
 person, who has no other entry. The one that hosts the room comes first, then the others by name.
 
 Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast, 5 full, 6 text empty or too long,
-7 no such person, 8 bad request, 9 no such message to react to.
+7 no such person, 8 bad request, 9 no such message or picture,
+10 no pictures here, or the picture is not complete.
 
 ## 3. Nothing twice, nothing lost
 
@@ -89,12 +93,30 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   not have that event any more, the message goes out without a quote.
 - **A reaction** is a Post of kind 2 whose text is one emoji, without what only changes its look. The same one by
   the same person again takes it back, so the Mac needs no list of its own. A message takes at most 8 different ones.
-- Only messages and actions can be answered. In messages to one person, both must belong to the same two people:
+- Only messages, actions and pictures can be answered. In messages to one person, both must belong to the same two people:
   for anything else the answer is result 9, so nobody can use `about` to read what was not meant for them.
 - `about` in an event is 0 if the room does not have the other one, for example after it expired in the Lobby.
 - The Mac shows a reaction as a line of its own. Macs with GlobalTalk Chat get words, such as `(to Ada: "Lunch?") Sure`.
 
-## 6. Signals that are not kept
+## 6. Pictures
+
+- A Mac never opens a picture file that somebody else made. The room draws each picture for it, in the size and the
+  colors that the Mac can show. So the Mac only copies dots to its screen, and a bad file can do it no harm.
+- **Dots** are what QuickDraw's `CopyBits` takes, row by row from the top. Each row is a whole number of words. Depth 1
+  has a bit for each dot, and a set one is black (Inside Macintosh, Volume I, p. 143). Depth 8 has a byte for each, an
+  entry in the system's table of 256 colors. Other depths make a bad request.
+- **Getting one.** The event has kind 9, a text such as `[Picture, 400 x 300]` and the size on the Mac, at most 200 by
+  150 dots. The Mac asks for the dots when the picture comes onto the screen, one answer after the other, and can throw
+  them away at any time to ask again. The size in bytes must fit width, height and depth. Otherwise the Mac drops them.
+- **Sending one.** The Mac makes it at most 320 by 240 dots large and sends the dots in pieces, in order, under a number
+  that it chose. The answer says how much the room has, and that is where the next piece starts. So any piece can be
+  repeated. Then it posts a message of kind 3 with that number. Each Mac has one picture on its way: a new number ends
+  the one before.
+- The room keeps the last 50 pictures of a conversation and at most 32 MB, none larger than 640 by 480 dots. For older
+  ones Get picture has result 9, and the Mac leaves the empty frame. Pictures of messages to one person go to these two only.
+- The Lobby takes no pictures yet: result 10. Macs with GlobalTalk Chat get the text.
+
+## 7. Signals that are not kept
 
 - **Typing.** A Mac says when somebody starts to write, again every 4 seconds while they go on, and when the field is
   empty. The room forgets it after 8 seconds without a word, when the message is there, and when they leave. A new
@@ -111,14 +133,14 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   shows the message in bold, and calls for attention if the window isn't in front.
 - Macs with GlobalTalk Chat neither send nor get any of this.
 
-## 7. Limits and safety
+## 8. Limits and safety
 
 - A session belongs to the node and network that opened it. It ends after 90 seconds without a request.
 - The room removes control characters, and limits messages, joins and sessions for each Mac.
 - Both sides check every length against the packet. A Mac drops an answer that doesn't add up.
 - Everything is sent in the clear on the local network, direct messages too. The app says so.
 
-## 8. Characters on the Mac
+## 9. Characters on the Mac
 
 - The Mac has glyphs for what MacRoman has, for about 1,500 more characters (Central European, Turkish, Greek, Cyrillic,
   Vietnamese, symbols) and for 1,368 emoji. It shows `?` for others, such as Chinese.
@@ -130,7 +152,7 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 - The Mac underlines web addresses in a blue that no message can have. That is how it finds the one that was clicked.
 - Macs with GlobalTalk Chat take MacRoman only, and no styles. The room sends them the names of emoji, such as `:tada:`.
 
-## 8. The Lobby
+## 10. The Lobby
 
 - Peers share one room, the Lobby (docs/P2P_PROTOCOL.md section 11.6). Info has kind 1 for it. Only Macs on the same
   cable find it and get answers.
@@ -139,7 +161,7 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 - Events name people from other computers with both names, as in `eric/bob`, and who uses AfterTalk there with the
   name of the computer alone. If that is also the name of the computer that hosts the room, it is `eric/AfterTalk`.
 
-## 9. Not done yet
+## 11. Not done yet
 
-- Pictures and files are planned.
+- Files are planned, and pictures in the Lobby.
 - Nobody can write to one person at another computer that shares the Lobby.

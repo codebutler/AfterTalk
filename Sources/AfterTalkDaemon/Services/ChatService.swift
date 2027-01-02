@@ -11,6 +11,7 @@ public import AppleTalkP2P
 /// A chat room that classic Macs join with GlobalTalk Chat.
 final class ChatService: ManagedService {
     static let kind = DaemonServiceKind.chat
+    static let fileParameters = ["picture"]
 
     let id: String
     private let server: ChatServer
@@ -49,9 +50,21 @@ public enum ChatRoomActions {
             let lines = await server.snapshot().lines.filter { $0.id > after }.suffix(limit)
             return ["messages": .array(lines.map(DaemonServiceSnapshots.encodeChatLine))]
         case "send_message":
-            let (text, styles) = try message(in: params)
             let answered = try DaemonServiceConfigParser.optionalInteger(params["reply_to"], "reply_to") as UInt32?
             let line = try DaemonServiceConfigParser.optionalInteger(params["react_to"], "react_to") as UInt32?
+            if let path = params["picture"] {
+                guard params["text"] == nil, params["runs"] == nil, line == nil else {
+                    throw DaemonError.invalidArgument("A 'picture' goes alone, or with 'reply_to'.")
+                }
+                guard let path = path.stringValue, !path.isEmpty else { throw DaemonError.invalidArgument("'picture' must be the path of a file.") }
+                do {
+                    try await server.visit(showing: ChatPicture(path: path), about: answered ?? 0)
+                } catch let error as ChatServerError {
+                    throw DaemonError.invalidArgument(error.localizedDescription)
+                }
+                return ["sent": .bool(true)]
+            }
+            let (text, styles) = try message(in: params)
             guard answered == nil || line == nil else {
                 throw DaemonError.invalidArgument("Use either 'reply_to' or 'react_to', not both.")
             }

@@ -712,9 +712,9 @@ struct ANAWireAndFramebufferTests {
         // - tile 1: 4-color pattern (512+ bytes, split across packet 1 & packet 2)
         // - tile 32: row 1 col 0 solid blue (starts right after split continuation in packet 2)
         // - tile 64: raw 15-bit RLE (>1400 bytes, uses splitTailOffset == -1 across packet 3 & packet 4)
-        let red555 = ANAMacSystemPalette.packRGB555(r: 255, g: 0, b: 0)
-        let green555 = ANAMacSystemPalette.packRGB555(r: 0, g: 255, b: 0)
-        let blue555 = ANAMacSystemPalette.packRGB555(r: 0, g: 0, b: 255)
+        let red555 = MacSystemPalette.packRGB555(r: 255, g: 0, b: 0)
+        let green555 = MacSystemPalette.packRGB555(r: 0, g: 255, b: 0)
+        let blue555 = MacSystemPalette.packRGB555(r: 0, g: 0, b: 255)
 
         let t0Data = try ANATileCodec.encodeTile(
             tileIndex: 0,

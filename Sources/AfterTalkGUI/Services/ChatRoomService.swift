@@ -6,6 +6,7 @@
 
 import AfterTalkChat
 import AppleTalkCore
+import CImGui
 import Foundation
 import SwiftImGui
 
@@ -203,7 +204,7 @@ final class ChatRoomService {
     }
 
     /// Asks the room for its state now, after something was written.
-    private func refresh() async {
+    func refresh() async {
         guard let server else { return }
         let snapshot = await server.snapshot()
         if self.server === server { show(snapshot) }
@@ -213,6 +214,7 @@ final class ChatRoomService {
         self.snapshot = snapshot
         guard let window = windows.first(where: \.isOwn), window.phase == .joined else { return }
         window.typing = snapshot.typing
+        window.pictures = snapshot.pictures
         let macs = Dictionary(snapshot.sessions.map { ($0.user, $0.macModel) }) { $0 ?? $1 }
         window.show(
             snapshot.lines, people: ChatPersonRow.list(
@@ -486,6 +488,8 @@ final class ChatRoomService {
         guard windows.contains(where: { !$0.isOpen }) else { return }
         for window in windows where !window.isOpen {
             window.runner.stop()
+            window.pictures = [:]
+            window.closeDraftPicture()
             if window.isOwn, let server { Task { await server.leave() } }
         }
         windows.removeAll { !$0.isOpen }
@@ -501,7 +505,7 @@ final class ChatRoomService {
     // MARK: - Screenshots
 
     /// Shows an open room with people in it, without a network.
-    func seedDemo(interface: String) {
+    func seedDemo(interface: String, hasPicture: Bool = false) {
         let now = Date()
         var room = ChatRoom()
         var messages = 0
@@ -536,6 +540,10 @@ final class ChatRoomService {
         try? room.react("🎉", to: question + 1, in: grace, date: now - 100)
         try? room.react("🎉", to: question + 1, in: alan, date: now - 95)
         try? room.post("It goes to the Quadra too.", about: question + 2, in: grace, date: now - 90)
+        if hasPicture {
+            try? room.post(Self.demoPicture, in: alan, now: .now + .seconds(60), date: now - 60) // Not too fast
+            try? room.react("👀", to: room.lines.last?.id ?? 0, in: workshop, date: now - 50)
+        }
         room.setIdle(true, in: alan)
         roomName = "Lounge"
         computerName = { "Workshop" }
@@ -760,6 +768,21 @@ final class ChatWindow: Identifiable {
 
     let transcriptState = SelectableTextState()
     private(set) var transcript: ChatTranscript = ChatTranscript([])
+    /// The pictures of the lines that have one.
+    var pictures: [UInt32: ChatPicture] = [:] {
+        didSet {
+            for (line, texture) in textures where pictures[line] != oldValue[line] {
+                Self.destroy(texture)
+                textures[line] = nil
+            }
+        }
+    }
+    var textures: [UInt32: ImTextureID] = [:]
+    /// What the user is about to send.
+    var draftPicture: ChatPicture?
+    var draftTexture: ImTextureID?
+    /// Opens the dialog for it at the next frame.
+    @State var asksPicture: Bool = false
     private var shownNote = ""
     /// The window shows the last line at the next frame.
     var scrollsToEnd = false
@@ -846,7 +869,7 @@ final class ChatWindow: Identifiable {
 
     private func makeTranscript() {
         shownNote = lastLine
-        transcript = ChatTranscript(lines, note: lastLine, nickname: nickname, computer: computerName)
+        transcript = ChatTranscript(lines, hasPicture: { pictures[$0] != nil }, note: lastLine, nickname: nickname, computer: computerName)
     }
 
     /// The new lines that call the user by name. Without what was said before they came.

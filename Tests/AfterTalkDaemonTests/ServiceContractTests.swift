@@ -143,6 +143,7 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
                 Request("send_message", { _ in ["text": .string("/me waves")] }),
                 Request("send_message", { _ in ["text": .string(" ")] }),
                 Request("send_message", { _ in [:] }),
+                Request("send_message", { here in ["picture": .string(here.folder + "/missing.png")] }),
                 Request("list_messages", { _ in ["after": .int(1)] }),
                 Request("list_messages", { _ in ["limit": .int(0)] }),
             ]

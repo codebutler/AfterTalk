@@ -624,6 +624,8 @@ let serviceContractAnswers: [String: String] = [
         error: The message is empty.
         # send_message
         error: 'text' or 'runs' is required for send_message.
+        # send_message
+        error: This is not a picture that AfterTalk can open.
         # list_messages
         messages[0].date = *
         messages[0].id = 2

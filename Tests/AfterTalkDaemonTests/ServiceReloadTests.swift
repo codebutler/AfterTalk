@@ -203,6 +203,27 @@ struct ServiceReloadTests {
         await supervisor.shutdown()
     }
 
+    @Test func aRemoteClientSendsOnlyPicturesFromItsFolders() async throws {
+        let (folder, options) = try home()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shared = folder.appendingPathComponent("shared"), secret = folder.appendingPathComponent("secret.png")
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        try Data().write(to: secret)
+        try FileManager.default.createSymbolicLink(at: shared.appendingPathComponent("link.png"), withDestinationURL: secret)
+        var config = DaemonConfig(hostName: "Test")
+        config.remoteManagement.allowedBrowseRoots = [shared.path]
+        let supervisor = DaemonSupervisor(config: config, options: options)
+        for path in [secret.path, shared.appendingPathComponent("link.png").path, shared.path + "/../secret.png"] {
+            let error = await #expect(throws: DaemonError.self) {
+                _ = try await supervisor.serviceAction(
+                    serviceID: "chat", action: "send_message", params: ["picture": .string(path)], secrets: .remoteClient
+                )
+            }
+            #expect(error?.localizedDescription.contains("outside") == true, "\(path): \(String(describing: error))")
+        }
+        await supervisor.shutdown()
+    }
+
     @Test("A folder around the daemon's own files is shared without them")
     func sharedParent() async throws {
         let (folder, options) = try home()

@@ -21,7 +21,7 @@ from live_chat_app import NAME, PROGRAM, ROOT, WHITE, install, join, named, say 
 from live_mac import Mac, Network, Server, print_screenshots, wait_until  # noqa: E402
 
 ROOM = "Lounge"
-HOST = "Ada"
+HOST = "Workshop"
 STARTUP_PANEL = (0xDD, 0xDD, 0xDD)
 MACS = {"Grace": "mac-os-9.0.4", "Alan": "mac-os-8.1"}
 
@@ -48,9 +48,7 @@ def main() -> int:
     macs: Dict[str, Mac] = {}
     booted: List[Mac] = []
     with Network("aftp") as network:
-        # The computer's name is above the people.
-        command = ["unshare", "--uts", "sh", "-c", 'hostname Studio && exec "$@"', "aft", str(args.aft.resolve()),
-                   "chat", "serve", "--name", ROOM, "--nickname", HOST, "--interface", network.add_host_port("ch")]
+        command = [str(args.aft.resolve()), "chat", "serve", "--name", ROOM, "--join", "--computer-name", HOST, "--interface", network.add_host_port("ch")]
         room = Server("chat room", command, work / "room.log", takes_input=True)
         try:
             room.wait_for("is open", 30)
@@ -71,13 +69,13 @@ def main() -> int:
             join(alan, "Alan", room)
             say(alan, "/me waves", room, "* Alan waves")
             time.sleep(50)
-            say(alan, "Ada, did the new ImageWriter ribbon arrive?", room, "Alan: Ada, did")
+            say(alan, f"{HOST}, did the new ImageWriter ribbon arrive?", room, f"Alan: {HOST}, did")
             time.sleep(70)
             room.type("Yes, and it prints again! 🎉 I put the page in the shared folder.")
             time.sleep(50)
             say(alan, "Nice :thumbsup: I will copy it to the Quadra. :floppy_disk:", room, "Alan: Nice")
             time.sleep(50)
-            say(grace, "@Ada can you print one for me too?", room, "Grace: @Ada")
+            say(grace, f"@{HOST} can you print one for me too?", room, f"Grace: @{HOST}")
             time.sleep(5)
             for mac in macs.values():
                 mac.move(mac.width - 2, mac.height // 2)  # The pointer is not in the way there

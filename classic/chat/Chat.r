@@ -60,10 +60,11 @@ resource 'MENU' (130) {
 };
 
 resource 'MENU' (131) {
-    131, textMenuProc, 0x7FFFFFEF, enabled, "Chat",
+    131, textMenuProc, 0x7FFFFFDF, enabled, "Chat",
     {
         "Send Direct Message", noIcon, "D", noMark, plain;
         "Emoji", noIcon, "E", noMark, plain;
+        "Send Picture\0xC9", noIcon, noKey, noMark, plain;
         "Reply", noIcon, "Y", noMark, plain;
         "React", noIcon, noKey, noMark, plain;
         "-", noIcon, noKey, noMark, plain;

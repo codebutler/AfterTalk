@@ -22,6 +22,8 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
         case presence(ChatPresence)
         /// Someone chose an emoji for the line in ``ChatLine/about``, or took it back. The text is the emoji.
         case reaction(isOn: Bool)
+        /// The text says only that there is one, for programs that can't show it (``ChatPicture/text(for:)``).
+        case picture(ChatPicture.Size)
     }
 
     /// Starts at 1 and goes up from line to line. A number is left out for each message to one person
@@ -59,7 +61,7 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
     /// The line as people read it, without its time.
     public var summary: String {
         switch event {
-        case .message: "\(nickname): \(fullText)"
+        case .message, .picture: "\(nickname): \(fullText)"
         case .action: "* \(nickname) \(fullText)"
         case .reaction(true): "\(nickname) reacted \(text) to \(about?.summary ?? "")"
         case .reaction(false): "\(nickname) took back \(text) from \(about?.summary ?? "")"
@@ -231,6 +233,8 @@ public struct ChatRoom: Sendable {
         case line
         case tooFast
         case full
+        /// This room takes none.
+        case picture
     }
 
     /// The messages and logins that one Mac may still send. It fills up with time (a token bucket).
@@ -255,6 +259,8 @@ public struct ChatRoom: Sendable {
     private var nextUser: UInt32 = 1
     /// Oldest first.
     public private(set) var lines: [ChatLine] = []
+    /// Of lines and of messages to one person.
+    var album = ChatAlbum()
     /// The places in the Lobby of the lines that are there too.
     private var stamps: [UInt32: LobbyStamp] = [:]
 
@@ -454,11 +460,42 @@ public struct ChatRoom: Sendable {
         add(isAction ? .action : .message, user: session.user, text: line, styles: styles.moved(from: text, to: line), about: quote, date: date)
     }
 
+    /// Adds a picture to the history.
+    public mutating func post(
+        _ picture: ChatPicture, about: UInt32 = 0, in id: UInt32, now: ContinuousClock.Instant = .now, date: Date
+    ) throws(Problem) {
+        let session = try check(picture, in: id, now: now, date: date)
+        let quote = about == 0 ? nil : quote(about)
+        album.add(picture, as: nextLine)
+        add(.picture(picture.size), user: session.user, text: ChatPicture.text(for: picture.size), about: quote, date: date)
+    }
+
+    /// Gives a picture to one person the next number, like ``whisper(_:styles:in:now:date:)``.
+    mutating func whisper(
+        _ picture: ChatPicture, in id: UInt32, now: ContinuousClock.Instant, date: Date
+    ) throws(Problem) -> UInt32 {
+        _ = try check(picture, in: id, now: now, date: date)
+        album.add(picture, as: nextLine)
+        defer { nextLine += 1 }
+        return nextLine
+    }
+
+    private mutating func check(
+        _ picture: ChatPicture, in id: UInt32, now: ContinuousClock.Instant, date: Date
+    ) throws(Problem) -> ChatSession {
+        guard let session = sessionsByID[id] else { throw .session }
+        guard !isShared else { throw .picture }
+        try spend(session.node, now: now)
+        setIdle(false, in: id, now: now)
+        usersByID[session.user]?.lastActive = date
+        return session
+    }
+
     /// What is quoted of a line that someone wrote, or `nil` if there is none with this number.
     public func quote(_ id: UInt32) -> ChatQuote? {
         guard let line = lines(after: id &- 1).first, line.id == id else { return nil }
         switch line.event {
-        case .message, .action: return ChatQuote(line: id, nickname: line.nickname, text: line.text)
+        case .message, .action, .picture: return ChatQuote(line: id, nickname: line.nickname, text: line.text)
         case .presence, .reaction: return nil
         }
     }
@@ -716,7 +753,9 @@ public struct ChatRoom: Sendable {
         // Who came and went makes room before what people wrote, unless there is little of it.
         var oldest = 0
         if lines.count(where: \.isPresence) > limits.lines / 4 { oldest = lines.firstIndex(where: \.isPresence) ?? 0 }
-        stamps[lines.remove(at: oldest).id] = nil
+        let gone = lines.remove(at: oldest).id
+        stamps[gone] = nil
+        album.remove(gone)
     }
 
     /// Forgets the user who has been gone for longest if there are too many. Returns the sessions that ended,

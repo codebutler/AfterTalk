@@ -1,9 +1,9 @@
 // Connection.c
 // One chat room, reached over AppleTalk with the protocol in docs/CLASSIC_CHAT_PROTOCOL.md.
 //
-// A connection has five requests, each with its own memory: one that waits for news, one that sends what the
-// person wrote, one for the list of people, one that says that the person is writing, and one to join and leave. They run in the background, and
-// `RunConnections` looks at them from the event loop.
+// A connection has six requests, each with its own memory: one that waits for news, one that sends what the person
+// wrote, one for the list of people, one that says that the person is writing, one for pictures, and one to join and
+// leave. They run in the background, and `RunConnections` looks at them from the event loop.
 //
 // References:
 // - docs/CLASSIC_CHAT_PROTOCOL.md
@@ -13,15 +13,16 @@
 
 enum {
     kVersion = 1,
-    kJoin = 2, kPoll = 3, kPost = 4, kPeople = 5, kLeave = 6, kTyping = 7,
+    kJoin = 2, kPoll = 3, kPost = 4, kPeople = 5, kLeave = 6, kTyping = 7, kGetPicture = 8, kPutPicture = 9,
 
-    kOK = 0, kWrongVersion, kNoSession, kBadName, kTooFast, kFull, kNoText, kNoPerson, kBadRequest, kNoLine,
+    kOK = 0, kWrongVersion, kNoSession, kBadName, kTooFast, kFull, kNoText, kNoPerson, kBadRequest, kNoLine, kNoPicture,
 
     kPollSeconds = 10,
     kPackets = 4,               // For news and people. Answers use only as many as a request has room for
     kQueue = 4,                 // Messages that can wait to be sent
     kMaxPeople = 250,
     kMaxWriters = 8,
+    kPiece = 512,               // Bytes of a picture in one request
     kTypingTicks = 4 * kTicksPerSecond,  // Between two words that the person still writes. The room forgets it after twice that
     kStuckTicks = 90 * kTicksPerSecond,
     kDrainTicks = 5 * kTicksPerSecond,
@@ -42,10 +43,21 @@ typedef struct {
     long to, number;
     unsigned long about;
     PostKind kind;
+    unsigned long picture;      // Its number, if it is one
     short length;
     unsigned char text[kMaxText];
     unsigned char styles[kStylesSize];
 } Outgoing;
+
+// A picture on its way to the room, which gets the message about it afterwards.
+typedef struct {
+    Handle dots;                // NULL if there is none
+    short width, height, depth;
+    long size, sent;
+    unsigned long number;       // Our own count
+    long to;
+    unsigned long about;
+} Upload;
 
 // `kDraining`: the window is closed, and the last messages are still on their way.
 typedef enum { kFinding, kJoining, kJoined, kDraining, kLeaving, kGone } State;
@@ -82,6 +94,14 @@ struct Connection {
     struct { long person; Boolean isToMe; } writers[kMaxWriters];
 
     Request poll, post, list, typing, door;
+
+    Request picture;            // Gets a picture that is on the screen, or sends a piece of `upload`
+    Boolean isSending;          // Which of the two
+    unsigned long gettingNumber;
+    short gettingDepth;
+    long gettingOffset, nextPicture;
+    Upload upload;
+    unsigned long uploads;
     long nextNumber;
     short queued;
     Outgoing queue[kQueue];
@@ -243,6 +263,8 @@ static void Dispose(Connection *connection) {
     if (connection->list.reply != NULL) DisposePtr(connection->list.reply);
     if (connection->typing.reply != NULL) DisposePtr(connection->typing.reply);
     if (connection->door.reply != NULL) DisposePtr(connection->door.reply);
+    if (connection->picture.reply != NULL) DisposePtr(connection->picture.reply);
+    if (connection->upload.dots != NULL) DisposeHandle(connection->upload.dots);
     if (connection->people != NULL) DisposeHandle(connection->people);
     if (connection->loading != NULL) DisposeHandle(connection->loading);
     DisposePtr((Ptr)connection);
@@ -265,7 +287,7 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     connection->people = NewHandle(0);
     connection->loading = NewHandle(0);
     if (!Prepare(&connection->poll, kPackets) || !Prepare(&connection->list, kPackets)
-        || !Prepare(&connection->typing, 1) || !Prepare(&connection->post, 1) || !Prepare(&connection->door, 1)
+        || !Prepare(&connection->picture, kPackets) || !Prepare(&connection->typing, 1) || !Prepare(&connection->post, 1) || !Prepare(&connection->door, 1)
         || connection->people == NULL || connection->loading == NULL) {
         Dispose(connection);
         return NULL;
@@ -273,19 +295,22 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     return connection;
 }
 
+static Boolean HasUnsent(const Connection *connection) { return connection->queued > 0 || connection->upload.dots != NULL; }
+
 static void Leave(Connection *connection) {
     connection->state = kLeaving;
-    if (connection->queued > 0) gLostMessage = true;
+    if (HasUnsent(connection)) gLostMessage = true;
     if (connection->isLookingUp && connection->lookup.ioResult == kCallRunning) ATLookupKill(&connection->lookup);
     Kill(&connection->poll);
     Kill(&connection->post);
     Kill(&connection->list);
     Kill(&connection->typing);
+    Kill(&connection->picture);
     Kill(&connection->door);
 }
 
 void LeaveRoom(Connection *connection) {
-    if (connection->state != kJoined || connection->queued == 0) {
+    if (connection->state != kJoined || !HasUnsent(connection)) {
         Leave(connection);
         return;
     }
@@ -294,7 +319,7 @@ void LeaveRoom(Connection *connection) {
 }
 
 static void RunDraining(Connection *connection) {
-    if (connection->queued == 0 || Ticks() > connection->nextTry) Leave(connection);
+    if (!HasUnsent(connection) || Ticks() > connection->nextTry) Leave(connection);
 }
 
 static void RunLeaving(Connection *connection) {
@@ -304,7 +329,7 @@ static void RunLeaving(Connection *connection) {
     }
     // All of them, because each look also notes the end.
     if (!IsIdle(&connection->poll) | !IsIdle(&connection->post) | !IsIdle(&connection->list)
-        | !IsIdle(&connection->typing) | !IsIdle(&connection->door)) return;
+        | !IsIdle(&connection->typing) | !IsIdle(&connection->picture) | !IsIdle(&connection->door)) return;
     if (connection->state == kLeaving && connection->session != 0) {
         connection->state = kGone;
         Begin(&connection->door);
@@ -499,8 +524,9 @@ static void RunJoining(Connection *connection) {
     Kill(&connection->list);
     Kill(&connection->post);
     Kill(&connection->typing);
+    Kill(&connection->picture);
     if (!IsIdle(&connection->poll) | !IsIdle(&connection->list) | !IsIdle(&connection->post)
-        | !IsIdle(&connection->typing)) return;
+        | !IsIdle(&connection->typing) | !IsIdle(&connection->picture)) return;
     connection->peopleLoading = 0;
     Begin(&connection->door);
     Put(&connection->door, connection->nonce, 4);
@@ -552,6 +578,8 @@ static void ReadNews(Connection *connection, Reader *answer) {
         event.styles = GetStyles(answer);
         event.about = Get(answer, 4);
         GetName(answer, event.quote, 63);
+        event.width = event.kind == kEventPicture ? Get(answer, 2) : 0;
+        event.height = event.kind == kEventPicture ? Get(answer, 2) : 0;
         if (answer->isBad) return;
         // Never twice, whatever the room sends.
         if (event.number <= connection->lastEvent) continue;
@@ -615,6 +643,7 @@ static void RunQueue(Connection *connection) {
         case kNoPerson:
             ShowNote(connection, connection->queue[0].to, "\pThis person has left, so your message was not sent.");
             break;
+        case kNoPicture: ShowNote(connection, connection->queue[0].to, "\pThe picture was lost on its way. Send it again."); break;
         case kNoLine: ShowNote(connection, connection->queue[0].to, "\pThis message can't have that reaction."); break;
         default:
             if (result < 0) {
@@ -642,11 +671,107 @@ static void RunQueue(Connection *connection) {
         request->end += next->length;
         BlockMove((Ptr)next->styles, (Ptr)request->end, 1 + 3 * next->styles[0]);
         request->end += 1 + 3 * next->styles[0];
+        if (next->kind == kPostPicture) Put(request, next->picture, 4);
         connection->nextSend = Ticks() + kTicksPerSecond / 2;
         if (Start(connection, request, kPost, true) != noErr) {
             connection->nextSend = Ticks() + kTicksPerSecond;
             Failed(connection);
         }
+    }
+}
+
+// MARK: - Pictures
+
+static void DropUpload(Connection *connection, ConstStringPtr why) {
+    if (connection->upload.dots != NULL) DisposeHandle(connection->upload.dots);
+    connection->upload.dots = NULL;
+    if (why != NULL) ShowNote(connection, connection->upload.to, why);
+}
+
+Boolean SendDots(Connection *connection, long to, unsigned long about, Handle dots, short width, short height, short depth) {
+    Upload *upload = &connection->upload;
+    short i;
+    if (connection->isOver || upload->dots != NULL) return false;
+    // The room keeps one picture for each Mac, until the message with its number is there.
+    for (i = 0; i < connection->queued; i++) if (connection->queue[i].kind == kPostPicture) return false;
+    upload->dots = dots;
+    upload->width = width;
+    upload->height = height;
+    upload->depth = depth;
+    upload->size = GetHandleSize(dots);
+    upload->sent = 0;
+    upload->number = ++connection->uploads;
+    upload->to = to;
+    upload->about = about;
+    return true;
+}
+
+// The room has all of it, and now gets the message.
+static void PostUpload(Connection *connection) {
+    const Upload *upload = &connection->upload;
+    if (!SendText(connection, upload->to, upload->about, kPostPicture, NULL, 0, NULL)) return;  // Once there is room
+    connection->queue[connection->queued - 1].picture = upload->number;
+    DropUpload(connection, NULL);
+}
+
+static void PictureEnded(Connection *connection, short result, Reader *answer) {
+    connection->nextPicture = 0;
+    if (result < 0) {
+        // Lost: the same piece goes again. So does the same question.
+        connection->nextPicture = Ticks() + kTicksPerSecond;
+        Failed(connection);
+    } else if (result == kNoSession) {
+        SessionEnded(connection);
+    } else if (connection->isSending) {
+        long sent = Get(answer, 4);
+        if (connection->upload.dots == NULL) return;
+        if (result == kNoPicture) DropUpload(connection, "\pPictures can't be sent in this room.");
+        else if (result != kOK || answer->isBad) DropUpload(connection, "\pThe room did not take your picture.");
+        else if (sent >= 0 && sent <= connection->upload.size) connection->upload.sent = sent;
+    } else if (result == kOK) {
+        long total = Get(answer, 4);
+        TakePicture(connection, connection->gettingNumber, connection->gettingDepth, connection->gettingOffset, total,
+                    answer->at, answer->isBad ? 0 : answer->end - answer->at);
+    } else {
+        LosePicture(connection, connection->gettingNumber);
+    }
+}
+
+static void RunPictures(Connection *connection) {
+    Request *request = &connection->picture;
+    Upload *upload = &connection->upload;
+    short result;
+    Reader answer;
+    if (Ended(request, &result, &answer)) PictureEnded(connection, result, &answer);
+    if (request->isRunning || (connection->state != kJoined && connection->state != kDraining)) return;
+    if (upload->dots != NULL && upload->sent >= upload->size) PostUpload(connection);
+    if (Ticks() < connection->nextPicture) return;
+    Begin(request);
+    Put(request, connection->session, 4);
+    if (upload->dots != NULL && upload->sent < upload->size) {
+        long length = upload->size - upload->sent;
+        if (length > kPiece) length = kPiece;
+        Put(request, upload->number, 4);
+        Put(request, upload->width, 2);
+        Put(request, upload->height, 2);
+        Put(request, upload->depth, 1);
+        Put(request, upload->sent, 4);
+        BlockMove(*upload->dots + upload->sent, (Ptr)request->end, length);
+        request->end += length;
+        connection->isSending = true;
+    } else if (connection->state == kJoined && WantedPicture(connection, &connection->gettingNumber,
+                                                             &connection->gettingDepth, &connection->gettingOffset)) {
+        Put(request, connection->gettingNumber, 4);
+        Put(request, connection->gettingDepth, 1);
+        Put(request, connection->gettingOffset, 4);
+        connection->isSending = false;
+    } else {
+        // Looking at every picture is too much for each turn of the event loop.
+        connection->nextPicture = Ticks() + kTicksPerSecond / 4;
+        return;
+    }
+    if (Start(connection, request, connection->isSending ? kPutPicture : kGetPicture, false) != noErr) {
+        connection->nextPicture = Ticks() + kTicksPerSecond;
     }
 }
 
@@ -734,11 +859,11 @@ Boolean SendText(Connection *connection, long to, unsigned long about, PostKind 
     last->kind = kind;
     last->number = connection->nextNumber++;
     last->length = length > kMaxText ? kMaxText : length;
-    BlockMove((Ptr)text, (Ptr)last->text, last->length);
+    if (length > 0) BlockMove((Ptr)text, (Ptr)last->text, last->length);
     last->styles[0] = 0;
     if (styles != NULL) BlockMove((Ptr)styles, (Ptr)last->styles, 1 + 3 * styles[0]);
     // The message itself tells the room that the person has finished.
-    if (kind != kPostReaction) connection->isTyping = connection->wantsTyping = false;
+    if (kind == kPostMessage || kind == kPostAction) connection->isTyping = connection->wantsTyping = false;
     return true;
 }
 
@@ -753,6 +878,7 @@ void RunConnections(void) {
         case kJoined: RunJoined(connection); break;
         case kDraining: break;
         }
+        RunPictures(connection);
         RunQueue(connection);
         if (connection->state == kDraining) RunDraining(connection);
     }

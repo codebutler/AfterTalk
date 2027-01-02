@@ -14,6 +14,7 @@ import TestSupport
 import MCP
 import AfterTalkMCP
 import AppleNetworkAssistant
+import Utilities
 
 @Suite("MCP ANA Share Screen Tool Tests")
 struct ANAShareScreenMCPTests {
@@ -133,7 +134,7 @@ struct ANAShareScreenMCPTests {
         #expect((decoded["packets_sent"] as? Int ?? 0) >= 1)
 
         let receivedFB = try #require(await agent.receivedSharedScreenFramebuffer())
-        let expected = ANAMacSystemPalette.unpackRGB555(ANAMacSystemPalette.packRGB555(r: 0x20, g: 0x90, b: 0xE0))
+        let expected = MacSystemPalette.unpackRGB555(MacSystemPalette.packRGB555(r: 0x20, g: 0x90, b: 0xE0))
         #expect(receivedFB.rgba[0] == expected.r)
         #expect(receivedFB.rgba[1] == expected.g)
         #expect(receivedFB.rgba[2] == expected.b)

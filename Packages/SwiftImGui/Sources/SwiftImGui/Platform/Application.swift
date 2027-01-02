@@ -865,6 +865,15 @@ public final class Application {
     /// What to finish before the program ends, once it may quit. It goes on drawing and handling events meanwhile.
     @MainActor public static var onFinishQuitting: (@MainActor () async -> Void)?
     @MainActor private static var isFinishing = false
+
+    /// The picture that another program copied, if it offers it as PNG.
+    @MainActor public static func clipboardPNG() -> Data? {
+        var size = 0
+        guard let bytes = SDL_GetClipboardData("image/png", &size) else { return nil }
+        defer { SDL_free(bytes) }
+        return size > 0 ? Data(bytes: bytes, count: size) : nil
+    }
+
     /// The app's menus. There is no menu bar here, but Ctrl with the key of a menu item runs the item.
     @MainActor public static var menus: [any MenuBarElement] = []
     /// Whether the focused window takes all keys with Ctrl itself, because it controls another computer.

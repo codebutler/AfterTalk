@@ -119,7 +119,7 @@ struct ANAShareScreenTests {
         // Verify every pixel matches exact RGB555 quantization.
         let expectedRGB555 = img1.toRGB555()
         for i in 0..<(160 * 128) {
-            let (er, eg, eb) = ANAMacSystemPalette.unpackRGB555(expectedRGB555[i])
+            let (er, eg, eb) = MacSystemPalette.unpackRGB555(expectedRGB555[i])
             let off = i * 4
             #expect(fb.rgba[off] == er)
             #expect(fb.rgba[off + 1] == eg)
@@ -141,7 +141,7 @@ struct ANAShareScreenTests {
         for pkt in frame3.packets {
             _ = try fb.apply(pkt)
         }
-        let expected0 = ANAMacSystemPalette.unpackRGB555(ANAMacSystemPalette.packRGB555(r: 0x10, g: 0xF0, b: 0x30))
+        let expected0 = MacSystemPalette.unpackRGB555(MacSystemPalette.packRGB555(r: 0x10, g: 0xF0, b: 0x30))
         #expect(fb.rgba[0] == expected0.r)
         #expect(fb.rgba[1] == expected0.g)
         #expect(fb.rgba[2] == expected0.b)
@@ -190,8 +190,8 @@ struct ANAShareScreenTests {
                 _ = try fb.apply(try ANAWireCodec.decodeScreenPacket(wire))
             }
             // Spot-check top-left solid quadrant against Mac System Palette nearest entry.
-            let expectedIdx = ANAMacSystemPalette.nearestIndex(r: img.rgba[0], g: img.rgba[1], b: img.rgba[2])
-            let expectedRGB = ANAMacSystemPalette.entries[Int(expectedIdx)]
+            let expectedIdx = MacSystemPalette.nearestIndex(r: img.rgba[0], g: img.rgba[1], b: img.rgba[2])
+            let expectedRGB = MacSystemPalette.entries[Int(expectedIdx)]
             #expect(fb.rgba[0] == expectedRGB.r)
             #expect(fb.rgba[1] == expectedRGB.g)
             #expect(fb.rgba[2] == expectedRGB.b)
@@ -215,7 +215,7 @@ struct ANAShareScreenTests {
             for pkt in f1.packets {
                 _ = try fb.apply(try ANAWireCodec.decodeScreenPacket(ANAWireCodec.encodeScreenPacket(pkt)))
             }
-            let expected0 = ANAMacSystemPalette.unpackRGB555(ANAMacSystemPalette.packRGB555(r: img.rgba[0], g: img.rgba[1], b: img.rgba[2]))
+            let expected0 = MacSystemPalette.unpackRGB555(MacSystemPalette.packRGB555(r: img.rgba[0], g: img.rgba[1], b: img.rgba[2]))
             #expect(fb.rgba[0] == expected0.r)
             #expect(fb.rgba[1] == expected0.g)
             #expect(fb.rgba[2] == expected0.b)
@@ -447,8 +447,8 @@ struct ANAShareScreenTests {
         if let receivedFB {
             #expect(receivedFB.width == 160)
             #expect(receivedFB.height == 128)
-            let expected0 = ANAMacSystemPalette.unpackRGB555(
-                ANAMacSystemPalette.packRGB555(r: image.rgba[0], g: image.rgba[1], b: image.rgba[2])
+            let expected0 = MacSystemPalette.unpackRGB555(
+                MacSystemPalette.packRGB555(r: image.rgba[0], g: image.rgba[1], b: image.rgba[2])
             )
             #expect(receivedFB.rgba[0] == expected0.r)
             #expect(receivedFB.rgba[1] == expected0.g)
@@ -861,7 +861,7 @@ struct ANAShareScreenTests {
         )
         try await share.stream(from: captureStream, duration: .seconds(5))
         let settleDeadline = ContinuousClock.now + .seconds(3)
-        let expectedBR = ANAMacSystemPalette.unpackRGB555(ANAMacSystemPalette.packRGB555(r: 0xF8, g: 0xE0, b: 0x10))
+        let expectedBR = MacSystemPalette.unpackRGB555(MacSystemPalette.packRGB555(r: 0xF8, g: 0xE0, b: 0x10))
         let brOff = (120 * 160 + 150) * 4
         while ContinuousClock.now < settleDeadline {
             if (await share.stats).acksReceived >= 1,
@@ -884,7 +884,7 @@ struct ANAShareScreenTests {
 
         // Verify both top-left and bottom-right animated pixels arrived accurately on the mock Mac!
         let receivedFB = try #require(await agent.receivedSharedScreenFramebuffer())
-        let expectedTL = ANAMacSystemPalette.unpackRGB555(ANAMacSystemPalette.packRGB555(r: 0x10, g: 0xE8, b: 0x28))
+        let expectedTL = MacSystemPalette.unpackRGB555(MacSystemPalette.packRGB555(r: 0x10, g: 0xE8, b: 0x28))
         #expect(receivedFB.rgba[0] == expectedTL.r)
         #expect(receivedFB.rgba[1] == expectedTL.g)
         #expect(receivedFB.rgba[2] == expectedTL.b)
