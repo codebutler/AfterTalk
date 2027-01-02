@@ -2,7 +2,7 @@
 // AppleTalkRouter
 
 import Foundation
-public import AppleTalkCore
+import AppleTalkCore
 
 /// What the router looks like from outside, for `aft`, the app and tests.
 extension AppleTalkRouter {

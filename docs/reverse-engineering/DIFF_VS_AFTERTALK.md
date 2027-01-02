@@ -31,7 +31,7 @@ This document aggregates every verified **MATCH**, **MISMATCH — FIX REQUIRED**
 | **HIGH** | MISMATCH | `Sources/MacIPGateway/MacIPGateway.swift#L547-L556` | NBP Proxy ARP answers unassigned on-subnet IPs, breaking MacTCP 2.0.6 Manual-IP `Atlk_probe` (`0x0834`); restrict Proxy ARP to `gatewayIP` and `!configuration.subnet.contains(requestedIP)`. |
 | **HIGH** | MISMATCH | `Sources/TimeServer/TimeLordServer.swift#L41` | Defaults to `.gmt` instead of `.local`: `Timelord 1.4` (`DRVR 45` @ `0x04b0`) serves local `Time` (`0x020C`) and `tardis 1.6` (`NETW 128` @ `0x02aa`) calls `_SetDateTime` raw without PRAM GMT offset. |
 | **LOW** | MISMATCH | `Sources/TimeServer/TimeLordWire.swift#L355-L360,L394` | Missing `tardis 1.6` periodic context byte `0x02` (`.periodic`, `"Prdc"`). |
-| **LOW** | MISMATCH | `Sources/AppleTalkRouter/AppleTalkRouter.swift#L459-L468` | AIR 3.0.1 (`actChkNet` @ `0x1086`) initial non-seed/soft-seed probe sends RDR `0x02` rather than RTMP Request `0x01`. |
+| **LOW** | MISMATCH | `Sources/AppleTalkRouter/AppleTalkRouter+Seeding.swift` | AIR 3.0.1 (`actChkNet` @ `0x1086`) initial non-seed/soft-seed probe sends RDR `0x02` rather than RTMP Request `0x01`. |
 | — | MATCH | TimeLord ATP, InterPoll NBP/AEP/ZIP, MacIP DDP-22/sock-72/MTU-576, AIR RTMP/ZIP/AURP UDP-387 | Verified matching authentic Classic Mac binaries. |
 
 
@@ -129,7 +129,7 @@ This document aggregates every verified **MATCH**, **MISMATCH — FIX REQUIRED**
 | **HIGH** | MISMATCH | `BOOTPWire.swift` | Multi-chunk BSDP Option 43 replies (>255B) must split only on complete sub-option boundaries because `Startup Disk 9.2.6` does not pre-concatenate RFC 3396 Option 43 chunks. |
 | **MEDIUM** | MISMATCH | `Sources/AppleTalkCore/SLP/SLPUserAgent.swift#L402-L409,L449-L456` | SLPv1 `SrvRqst` passes `["DEFAULT"]` verbatim instead of `[]` (empty scope per RFC 2165). |
 | — | MISSING | `Sources/AppleTalkCore/SLP/` | Optional: SLP Directory Agent (`DAAdvert`/`SrvReg`/`SrvDeReg`/`SrvAck`) and SLPv1 service-specific multicast (`224.0.1.35 + hash`) / broadcast fallback. |
-| — | MATCH | `SLPProtocol.swift`, `SLPServiceAgent.swift`, `TFTPWire.swift`, `BSDPServer.swift` | SLPv2 header/MTU/flags/`239.255.255.253`/bare `"afp"`/`afp:/at/`/`SAAdvert` are 100% MATCH; BSDP Option 43 sub-options `1–11` & TFTP `OACK` (`blksize`/`tsize`/`timeout`) are MATCH. |
+| — | MATCH | `SLPCodec.swift`, `SLPServiceAgent.swift`, `TFTPWire.swift`, `BSDPServer.swift` | SLPv2 header/MTU/flags/`239.255.255.253`/bare `"afp"`/`afp:/at/`/`SAAdvert` are 100% MATCH; BSDP Option 43 sub-options `1–11` & TFTP `OACK` (`blksize`/`tsize`/`timeout`) are MATCH. |
 
 
 ---

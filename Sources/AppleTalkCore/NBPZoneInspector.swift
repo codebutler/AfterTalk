@@ -983,7 +983,7 @@ extension AppleTalkZoneDiscovery {
             // so promiscuous captures (LocalAppleTalkService) never admit other nodes' replies.
             guard datagram.protocolType == DDPConstants.protocolNBP,
                   datagram.destinationSocket == replySocket,
-                  NBPZoneInspector.isAddressedToLocalNode(datagram, localAddress: localAddress),
+                  AppleTalkZoneDiscovery.isAddressedToLocalNode(datagram, localAddress: localAddress),
                   datagram.payload.count >= 2 else {
                 return false
             }

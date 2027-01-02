@@ -49,7 +49,7 @@ public actor AppleTalkRouter {
 
     /// Bounded queue with one consumer between a port and the forwarder, so datagrams are handled
     /// in the order they arrived and a flood cannot pile up tasks.
-    private struct PacketQueue {
+    struct PacketQueue {
         let continuation: AsyncStream<IncomingRouterPacket>.Continuation
         let consumer: Task<Void, Never>
 
@@ -222,7 +222,7 @@ public actor AppleTalkRouter {
     }
 
     /// Opens `port` so that its packets go to `packetQueue` and its peer's routes to this router.
-    func open(_ port: any RouterPort, packetQueue: PacketQueue) async throws -> AppleTalkAddress {
+    private func open(_ port: any RouterPort, packetQueue: PacketQueue) async throws -> AppleTalkAddress {
         try await port.open(
             onPacket: { [continuation = packetQueue.continuation] packet in
                 continuation.yield(packet)
