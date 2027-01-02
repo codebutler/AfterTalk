@@ -3,7 +3,7 @@
 // registration and dispatch bridge for AfterTalk's live WASI MCP tool surface.
 //
 // Supports WebMCP specification surfaces:
-//   1. `document.modelContext.registerTool(tool, { signal })` (current W3C / Chrome 152+ API)
+//   1. `document.modelContext.registerTool(tool, { signal })` (current W3C / Chrome 150+ API)
 //   2. `navigator.modelContext.registerTool(...)` / `provideContext({ tools })` (legacy fallback)
 //
 // When the host browser does not expose `modelContext`, WebMCP stays unavailable
@@ -80,6 +80,7 @@ export function installWebMCPBridge({
     return host.callMCPTool(name, args, {
       clientName,
       timeoutMs: options.timeoutMs,
+      fromAgent: true,
     });
   }
 
@@ -113,8 +114,13 @@ export function installWebMCPBridge({
     ? 'document.modelContext'
     : (modelContext ? 'navigator.modelContext' : '');
 
-  let isWebMCPActive = false;
   let apiVariant = '';
+  const isActive = () => registeredToolNames.length > 0;
+  const reportStatus = () => host.setWebMCPBrowserStatus?.({
+    available: isActive(),
+    registeredCount: registeredToolNames.length,
+    apiVariant,
+  });
 
   if (modelContext && typeof modelContext === 'object') {
     if (typeof modelContext.registerTool === 'function') {
@@ -130,8 +136,12 @@ export function installWebMCPBridge({
             ? modelContext.registerTool(spec, registerOptions)
             : modelContext.registerTool(spec);
           if (handle && typeof handle.then === 'function') {
+            // The browser can refuse later, for example where a page in a frame may not offer tools.
             handle.catch((err) => {
               onLog?.(`Failed to register WebMCP tool '${spec.name}': ${err?.message || err}`);
+              const index = registeredToolNames.indexOf(spec.name);
+              if (index >= 0) registeredToolNames.splice(index, 1);
+              reportStatus();
             });
           }
           registeredToolNames.push(spec.name);
@@ -148,7 +158,6 @@ export function installWebMCPBridge({
           onLog?.(`Failed to register WebMCP tool '${spec.name}': ${err?.message || err}`);
         }
       }
-      isWebMCPActive = registeredToolNames.length > 0;
     } else if (typeof modelContext.provideContext === 'function') {
       apiVariant = 'provideContext';
       try {
@@ -156,6 +165,8 @@ export function installWebMCPBridge({
         if (handle && typeof handle.then === 'function') {
           handle.catch((err) => {
             onLog?.(`Failed to provide WebMCP context: ${err?.message || err}`);
+            registeredToolNames.length = 0;
+            reportStatus();
           });
         }
         for (const spec of webMCPToolSpecs) {
@@ -168,33 +179,28 @@ export function installWebMCPBridge({
         } else if (typeof modelContext.clearContext === 'function') {
           disposers.push(() => modelContext.clearContext());
         }
-        isWebMCPActive = registeredToolNames.length > 0;
       } catch (err) {
         onLog?.(`Failed to provide WebMCP context: ${err?.message || err}`);
       }
     }
   }
 
-  host.setWebMCPBrowserStatus?.({
-    available: isWebMCPActive,
-    registeredCount: isWebMCPActive ? registeredToolNames.length : 0,
-    apiVariant,
-  });
+  reportStatus();
 
-  if (isWebMCPActive) {
+  if (isActive()) {
     onLog?.(`WebMCP active (${registeredToolNames.length} tools registered via ${contextHost}.${apiVariant})`);
   } else {
     onLog?.('WebMCP unavailable (browser does not expose modelContext)');
   }
 
   return {
-    isWebMCPActive,
+    get isWebMCPActive() { return isActive(); },
     contextHost,
     apiVariant,
-    registeredTools: [...registeredToolNames],
+    get registeredTools() { return [...registeredToolNames]; },
     status() {
       return {
-        isWebMCPActive,
+        isWebMCPActive: isActive(),
         contextHost,
         apiVariant,
         totalTools: tools.length,

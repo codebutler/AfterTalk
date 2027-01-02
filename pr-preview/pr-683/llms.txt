@@ -19,7 +19,7 @@
 - [Remote control](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/remote/): See and control a vintage Mac’s screen, show it yours, chat, copy files and more.
 - [Program Linking & AppleScript](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 - [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/retro-proxy/): Browse today’s websites on a vintage Mac, and use classic email, chat and news programs with modern servers.
-- [Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/peers/): Link your vintage Mac network to a friend’s over the internet with an invite code.
+- [Peer Sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/peers/): Link your vintage Mac network to a friend’s over the internet with an invite code.
 - [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/remote-daemon/): Run AfterTalk on a Raspberry Pi, a server or a spare Mac without a screen, and manage it from your browser, Terminal or an AI assistant.
 - [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/routing/): Connect AppleTalk networks with each other, such as LocalTalk with Ethernet, or over the internet with AURP and GlobalTalk.
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/dial-in/): Connect a vintage Mac by serial cable or modem, or give a Mac that has only AppleTalk access to the internet.
@@ -31,7 +31,7 @@
 
 ## Developers
 
-- [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/cli/): Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Internet Peering, Time, NetBoot, Classic Mac archives, and MCP.
+- [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/cli/): Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Peer Sharing, Time, NetBoot, Classic Mac archives, and MCP.
 - [MCP & AI assistants](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/mcp/): Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 - [WebAssembly](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/embed/): Run AfterTalk’s AppleTalk and file sharing engine in a web browser, for web apps and in-browser Classic Mac emulators.
 - [Contributing](https://codebutler.github.io/AfterTalk/pr-preview/pr-683/docs/contributing/): How AfterTalk is structured, how to build and test locally with SwiftPM and XcodeGen, and how to submit a pull request.
