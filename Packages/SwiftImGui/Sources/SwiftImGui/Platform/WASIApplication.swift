@@ -22,7 +22,7 @@ public final class Application {
     public var initialWindowSize: (width: Int32, height: Int32) = (1280, 800)
     public var appName: String?
 
-    nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
+    @MainActor public static var pendingFramebufferCapturePath: String?
 
     @MainActor public static var onDropFile: ((URL) -> Void)?
     @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
@@ -36,6 +36,7 @@ public final class Application {
 
     /// Thread-safe dirty flag set when asynchronous background I/O (such as incoming/outgoing
     /// EtherTalk frames) arrives between frames and should wake the browser render loop.
+    /// The browser module has one thread.
     nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
 
     /// Requests that the host keep advancing animation frames while an active visual animation runs.

@@ -23,7 +23,7 @@ public final class Application {
     public var appName: String?
 
     /// If set, the next Metal main-window frame is written to this PNG path after encoding.
-    nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
+    @MainActor public static var pendingFramebufferCapturePath: String?
 
     /// Optional completion callback invoked after `pendingFramebufferCapturePath` is written.
     @MainActor internal static var pendingFramebufferCaptureCompletion: (() -> Void)?
@@ -73,6 +73,7 @@ public final class Application {
     @MainActor public static private(set) var needsAnimationFrame: Bool = false
 
     private static let redrawLock = NSLock()
+    /// Only used while holding `redrawLock`.
     nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
 
     /// Requests that the render loop stay awake for active view animations until they settle.
@@ -844,7 +845,7 @@ import CSDL3
 public final class Application {
     /// Shared singleton instance.
     public static let shared = Application()
-    nonisolated(unsafe) private static var activeInstance: Application?
+    @MainActor private static var activeInstance: Application?
 
     /// When `false`, each top-level `Window(...)` owns its own native `SDL_Window` (Wayland/X11).
     public var showsMainWindow = true
@@ -852,7 +853,7 @@ public final class Application {
     public var appName: String?
 
     /// If set, the next OpenGL main-window frame is written to this PNG path.
-    nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
+    @MainActor public static var pendingFramebufferCapturePath: String?
 
     @MainActor public static var onDropFile: ((URL) -> Void)?
     @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
@@ -870,6 +871,7 @@ public final class Application {
     @MainActor public static var forwardsControlKeys: () -> Bool = { false }
     @MainActor public static private(set) var needsAnimationFrame: Bool = false
     private static let redrawLock = NSLock()
+    /// Only used while holding `redrawLock`.
     nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
     @MainActor private static var pendingSnapshots: [(url: URL, focusedOnly: Bool, completion: (() -> Void)?)] = []
 

@@ -540,7 +540,7 @@ final class BonjourAFPBrowser {
         return (host, connected.port)
     }
 
-    private struct ConnectedProbe: @unchecked Sendable {
+    private struct ConnectedProbe: Sendable {
         let connection: NWConnection
         let host: String?
         let port: UInt16

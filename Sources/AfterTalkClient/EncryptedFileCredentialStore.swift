@@ -75,7 +75,7 @@ public enum EncryptedCredentialKeySource: Sendable {
 /// Docker containers without a desktop Keychain. Supports both `SavedServer`
 /// credentials via ``CredentialStoring`` and arbitrary named daemon secrets
 /// (AFP users, ARAP users, P2P identity passphrases, etc.).
-public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked Sendable {
+public final class EncryptedFileCredentialStore: CredentialStoring {
 
     // MARK: - Wire Format Constants
 
@@ -109,10 +109,14 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
 
     public let vaultURL: URL
     private let keySource: EncryptedCredentialKeySource
-    private let lock = NSLock()
-    /// The last PBKDF2 result. Deriving it again for every read would take a large part of a
-    /// second each time. Guarded by `lock`.
-    private var derivedKey: (salt: Data, key: SymmetricKey)?
+    /// The last PBKDF2 result. Deriving it again for every read would take a large part of a second each time.
+    /// Its lock also lets only one thread at a time read or change the vault.
+    private let derivedKey = Locked<DerivedKey?>(nil)
+
+    private struct DerivedKey {
+        let salt: Data
+        let key: SymmetricKey
+    }
 
     /// Creates an encrypted file credential store at `vaultURL`.
     ///
@@ -192,8 +196,8 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     }
 
     public func removeAll(serverKey: String) throws {
-        try withMutationLock {
-            var payload = try loadPayloadLocked()
+        try withMutationLock { derivedKey in
+            var payload = try loadPayload(derivedKey: &derivedKey)
             var changed = false
             for kind in CredentialKind.allCases {
                 let key = Self.serverSecretKey(serverKey: serverKey, kind: kind)
@@ -202,7 +206,7 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
                 }
             }
             if changed {
-                try savePayloadLocked(payload)
+                try savePayload(payload, derivedKey: &derivedKey)
             }
         }
     }
@@ -212,12 +216,12 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     /// Ensures the key file (if `.keyFile`) and an initialized empty vault exist
     /// on disk with strict `0600` permissions.
     public func ensureInitialized() throws {
-        try withMutationLock {
+        try withMutationLock { derivedKey in
             if !FileManager.default.fileExists(atPath: vaultURL.path) {
-                try savePayloadLocked(VaultPayload())
+                try savePayload(VaultPayload(), derivedKey: &derivedKey)
             } else {
                 // Validate that existing vault can be decrypted with current key source.
-                _ = try loadPayloadLocked()
+                _ = try loadPayload(derivedKey: &derivedKey)
             }
         }
     }
@@ -226,54 +230,54 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     ///
     /// Storing an empty string removes the key so empty secrets are never persisted.
     public func setSecret(_ value: String, forKey key: String) throws {
-        try withMutationLock {
-            var payload = try loadPayloadLocked()
+        try withMutationLock { derivedKey in
+            var payload = try loadPayload(derivedKey: &derivedKey)
             if value.isEmpty {
                 payload.secrets.removeValue(forKey: key)
             } else {
                 payload.secrets[key] = value
             }
-            try savePayloadLocked(payload)
+            try savePayload(payload, derivedKey: &derivedKey)
         }
     }
 
     /// Reads a named secret from the encrypted vault, returning `nil` if absent.
     public func getSecret(forKey key: String) throws -> String? {
-        try lock.withLock {
-            let payload = try loadPayloadLocked()
+        try derivedKey.withLock { derivedKey in
+            let payload = try loadPayload(derivedKey: &derivedKey)
             return payload.secrets[key]
         }
     }
 
     /// Removes a named secret from the encrypted vault.
     public func removeSecret(forKey key: String) throws {
-        try withMutationLock {
-            var payload = try loadPayloadLocked()
+        try withMutationLock { derivedKey in
+            var payload = try loadPayload(derivedKey: &derivedKey)
             if payload.secrets.removeValue(forKey: key) != nil {
-                try savePayloadLocked(payload)
+                try savePayload(payload, derivedKey: &derivedKey)
             }
         }
     }
 
     /// Lists all secret keys currently stored in the vault (never returns values).
     public func listSecretKeys() throws -> [String] {
-        try lock.withLock {
-            let payload = try loadPayloadLocked()
+        try derivedKey.withLock { derivedKey in
+            let payload = try loadPayload(derivedKey: &derivedKey)
             return payload.secrets.keys.sorted()
         }
     }
 
-    // MARK: - Internal Encryption / Decryption (Caller Holds `lock`)
+    // MARK: - Internal Encryption / Decryption (Caller Holds the Lock)
 
     /// Holds both locks for a read-modify-write of the vault. The file lock keeps another
     /// process (daemon, CLI, desktop app) from saving an older copy over this change.
-    private func withMutationLock<T>(_ body: () throws -> T) throws -> T {
-        try lock.withLock {
-            try InterProcessFileLock.withExclusiveLock(for: vaultURL, body)
+    private func withMutationLock(_ body: (inout DerivedKey?) throws -> Void) throws {
+        try derivedKey.withLock { derivedKey in
+            try InterProcessFileLock.withExclusiveLock(for: vaultURL) { try body(&derivedKey) }
         }
     }
 
-    private func loadPayloadLocked() throws -> VaultPayload {
+    private func loadPayload(derivedKey: inout DerivedKey?) throws -> VaultPayload {
         guard FileManager.default.fileExists(atPath: vaultURL.path) else {
             return VaultPayload()
         }
@@ -313,7 +317,7 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
         let ciphertext = raw.subdata(in: bodyStart..<tagStart)
         let tag = raw.subdata(in: tagStart..<raw.count)
 
-        let key = try resolveSymmetricKeyForDecryption(kdfMode: kdfMode, salt: salt)
+        let key = try resolveSymmetricKeyForDecryption(kdfMode: kdfMode, salt: salt, derivedKey: &derivedKey)
 
         let sealedBox: ChaChaPoly.SealedBox
         do {
@@ -338,7 +342,7 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
         }
     }
 
-    private func savePayloadLocked(_ payload: VaultPayload) throws {
+    private func savePayload(_ payload: VaultPayload, derivedKey: inout DerivedKey?) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let plaintext: Data
@@ -348,7 +352,7 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
             throw EncryptedCredentialStoreError.ioFailure("Failed to encode vault payload: \(error.localizedDescription)")
         }
 
-        let (kdfMode, salt, key) = try resolveSymmetricKeyForEncryption()
+        let (kdfMode, salt, key) = try resolveSymmetricKeyForEncryption(derivedKey: &derivedKey)
 
         // Construct the 42-byte AAD header: magic (8) || version (1) || kdfMode (1) || salt (32).
         var header = Data()
@@ -377,7 +381,9 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
         try Self.writeAtomically0600(data: output, to: vaultURL)
     }
 
-    private func resolveSymmetricKeyForEncryption() throws -> (kdfMode: UInt8, salt: Data, key: SymmetricKey) {
+    private func resolveSymmetricKeyForEncryption(
+        derivedKey: inout DerivedKey?
+    ) throws -> (kdfMode: UInt8, salt: Data, key: SymmetricKey) {
         switch keySource {
         case .symmetricKey(let key):
             return (Self.kdfModeRawKey, Data(repeating: 0, count: Self.saltLength), key)
@@ -387,29 +393,33 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
         case .passphrase(let passphrase):
             // The nonce is new for every write, so the salt and key may stay the same.
             let salt = derivedKey?.salt ?? Self.randomBytes(count: Self.saltLength)
-            return (Self.kdfModePassphrasePBKDF2, salt, passphraseKeyLocked(passphrase, salt: salt))
+            return (Self.kdfModePassphrasePBKDF2, salt, passphraseKey(passphrase, salt: salt, derivedKey: &derivedKey))
         }
     }
 
-    private func resolveSymmetricKeyForDecryption(kdfMode: UInt8, salt: Data) throws -> SymmetricKey {
+    private func resolveSymmetricKeyForDecryption(
+        kdfMode: UInt8, salt: Data, derivedKey: inout DerivedKey?
+    ) throws -> SymmetricKey {
         switch (keySource, kdfMode) {
         case (.symmetricKey(let key), Self.kdfModeRawKey):
             return key
         case (.keyFile(let keyURL), Self.kdfModeRawKey):
             return try loadExistingKeyFile(at: keyURL)
         case (.passphrase(let passphrase), Self.kdfModePassphrasePBKDF2):
-            return passphraseKeyLocked(passphrase, salt: salt)
+            return passphraseKey(passphrase, salt: salt, derivedKey: &derivedKey)
         default:
             throw EncryptedCredentialStoreError.authenticationFailed
         }
     }
 
-    private func passphraseKeyLocked(_ passphrase: String, salt: Data) -> SymmetricKey {
+    private func passphraseKey(
+        _ passphrase: String, salt: Data, derivedKey: inout DerivedKey?
+    ) -> SymmetricKey {
         if let derivedKey, derivedKey.salt == salt { return derivedKey.key }
         let key = PBKDF2.sha256Key(
             password: Data(passphrase.utf8), salt: salt, iterations: Self.pbkdf2Iterations
         )
-        derivedKey = (salt, key)
+        derivedKey = DerivedKey(salt: salt, key: key)
         return key
     }
 

@@ -341,6 +341,7 @@ public protocol CrashReportingPreferencesStore: Sendable {
 /// On macOS, when an App Group suite is configured, writes are mirrored to both the primary
 /// `UserDefaults` domain and the shared App Group suite so `AfterTalkFS.appex` and
 /// `AfterTalkHelper` honor the user's Settings toggle from `AfterTalk.app`.
+/// Safe to share: `UserDefaults` may be used from any thread, but is not marked `Sendable`.
 public struct UserDefaultsCrashReportingPreferencesStore: CrashReportingPreferencesStore, @unchecked Sendable {
     /// Default `UserDefaults` key for the opt-out boolean toggle (`true` by default).
     public static let enabledDefaultsKey = "AfterTalkGUI.CrashReportingEnabled"

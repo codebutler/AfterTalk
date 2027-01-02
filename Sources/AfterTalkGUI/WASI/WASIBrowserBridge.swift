@@ -130,6 +130,7 @@ struct WASIHostWorkArea {
 /// Holds browser-loaded font TTF bytes, pre-decoded 32x32/16x16 Classic Mac RGBA icons,
 /// and live host appearance/focus flags registered by JS before `wasi_gui_init`.
 enum WASIAssetRegistry {
+    // The browser module has one thread, so nothing here needs a lock.
     nonisolated(unsafe) static var assets: [String: Data] = [:]
     nonisolated(unsafe) static var iconsRGBA: [String: (rgba: [UInt8], width: Int, height: Int)] = [:]
     nonisolated(unsafe) static var systemPrefersDark: Bool = false
@@ -404,7 +405,7 @@ final class WASIBrowserFilePicker {
 ///
 /// Bridges non-PNG raster image decoding (JPEG, GIF, WebP, BMP, QuickTime-embedded JPEG
 /// inside PICT, etc.) to the browser's native `createImageBitmap` + `getImageData()` pipeline.
-final class WASIBrowserImageDecoder: @unchecked Sendable {
+final class WASIBrowserImageDecoder: @unchecked Sendable { // The browser module has one thread.
     static let shared = WASIBrowserImageDecoder()
 
     private var nextReqID: UInt32 = 1
@@ -551,6 +552,7 @@ private struct BrowserDesktopScene: Scene {
 /// `FileSharingService`, `NodeIdentity`, etc.) survives full browser page reloads
 /// regardless of `swift-corelibs-foundation`'s `CFPreferences` flush cadence on WASI.
 private enum WASIUserDefaultsPersistence {
+    // The browser module has one thread, so these need no lock.
     nonisolated(unsafe) static var lastWrittenData: Data?
     nonisolated(unsafe) static var elapsedSinceCheck: Float = 0
 
@@ -622,6 +624,7 @@ private enum WASIUserDefaultsPersistence {
 
 // MARK: - Reactor Global State & C ABI Exports
 
+// The browser module has one thread, so these need no lock.
 nonisolated(unsafe) var wasiRuntimeReady = false
 nonisolated(unsafe) var wasiAppState: AppState?
 nonisolated(unsafe) private var g_application: Application?

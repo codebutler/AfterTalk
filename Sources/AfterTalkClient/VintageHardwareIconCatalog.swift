@@ -305,6 +305,7 @@ public struct VintageHardwareHostIdentity: Sendable, Equatable, Hashable {
 /// Backed by `UserDefaults` (JSON dictionary `[String: String]`) so overrides persist
 /// identically on macOS, Linux, and WASI (where `WASIUserDefaultsPersistence` mirrors
 /// `UserDefaults.standard` into IndexedDB).
+/// Safe to share: `UserDefaults` may be used from any thread, but is not marked `Sendable`.
 public struct VintageHardwareIconOverrideStore: @unchecked Sendable {
     /// `UserDefaults` key storing the JSON-encoded `[String: String]` override map.
     public static let userDefaultsKey = "AfterTalkGUI.HardwareIconOverrides.v1"
