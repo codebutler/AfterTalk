@@ -608,7 +608,9 @@ final class PrintSharingService: Sendable {
             }
         }
         try await updateHostedPrinters(run, configuration: configuration, make: make)
-        showPrinters(await livePrinters())
+        let printers = await livePrinters()
+        try run.checkWanted()
+        showPrinters(printers)
         showStarted()
         await run.poll {
             do {
