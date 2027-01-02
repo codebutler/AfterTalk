@@ -376,8 +376,9 @@ struct BrowserOnServerTests {
                 ((try? FileManager.default.contentsOfDirectory(atPath: setup.root.path))?.count ?? 0) < 400
             }
             window.cancelDelete()
-            try await waitUntil { !window.isOperationRunning }
-            #expect(!window.items.isEmpty && window.items.count < 400)
+            // On a slow computer the list comes in later: the window waits only 3 s for it (`finishAfterCancel`).
+            try await waitUntil { !window.isOperationRunning && window.items.count < 400 }
+            #expect(!window.items.isEmpty)
             #expect(window.operationError.isEmpty)
             await window.close(closeVolume: true)
         }
