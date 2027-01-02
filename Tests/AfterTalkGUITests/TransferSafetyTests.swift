@@ -121,10 +121,10 @@ struct TransferSafetyTests {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         func unpack(_ entries: [MacZipEntry]) throws {
-            try BrowserSession.writeMacZipArchiveLocally(
-                MacZipArchive(entries: entries), multiRootWrapperFolderName: "Archive Folder", to: folder,
-                totalBytes: 1, onStatus: { _, _, _ in }
+            let archive = try ClassicMacUnpacker.unpack(
+                dataFork: MacZipArchive.encode(entries), filename: "Archive.zip", options: .outerArchiveOnly
             )
+            _ = try BrowserSession.writeUnpackedResultLocally(archive, to: folder, onStatus: { _, _, _ in })
         }
         func contents(_ path: String) throws -> String {
             String(decoding: try Data(contentsOf: folder.appendingPathComponent(path)), as: UTF8.self)

@@ -299,7 +299,7 @@ extension WASIMCPBridge {
         } else if encoding == "utf8" {
             resolvedEncoding = "utf8"
             contentText = String(decoding: sliced, as: UTF8.self)
-        } else if encoding == "macroman" || (encoding == "auto" && (fileType == "TEXT" || Self.looksLikeText(sliced))) {
+        } else if encoding == "macroman" || (encoding == "auto" && (fileType == "TEXT" || sliced.looksLikeText)) {
             resolvedEncoding = "macroman"
             contentText = (MacRomanCodec.decode(sliced) ?? String(decoding: sliced, as: UTF8.self))
                 .replacingOccurrences(of: "\r", with: "\n")

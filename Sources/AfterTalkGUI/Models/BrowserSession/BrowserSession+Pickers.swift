@@ -81,11 +81,11 @@ extension BrowserSession {
             if let appState { openDiskImages([item], appState: appState) }
         case .stuffIt:
             unpackHereOrIntoFolder(title: "Unpack StuffIt Archive", prompt: "Unpack Here") {
-                self.extractStuffItItem(item, toLocalDirectory: $0)
+                self.unpackRemoteItem(item, allLayers: false, toLocalDirectory: $0)
             }
         case .macZip:
             unpackHereOrIntoFolder(title: "Unpack Mac .zip Into Folder", prompt: "Unpack Here") {
-                self.unpackMacZipItem(item, toLocalDirectory: $0)
+                self.unpackRemoteItem(item, allLayers: false, toLocalDirectory: $0)
             }
         case .macBinary, .binHex:
             unpackHereOrIntoFolder(title: "Unpack Archive Into Folder", prompt: "Unpack Here") {
@@ -96,7 +96,7 @@ extension BrowserSession {
 
     func unpackAllLayers(of item: AFPFileInfo) {
         unpackHereOrIntoFolder(title: "Unpack All Archive Layers", prompt: "Unpack Here") {
-            self.unpackAllLayersRemoteItem(item, toLocalDirectory: $0)
+            self.unpackRemoteItem(item, allLayers: true, toLocalDirectory: $0)
         }
     }
 
