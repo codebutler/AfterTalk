@@ -290,7 +290,7 @@ extension StandaloneMCPBackend {
         } else if lowerEnc == "macroman" || lowerEnc == "utf8" {
             shouldDecodeText = true
         } else {
-            shouldDecodeText = !isResource && (fileType == "TEXT" || Self.looksLikeText(rawData))
+            shouldDecodeText = !isResource && (fileType == "TEXT" || rawData.looksLikeText)
         }
 
         var out: [String: Value] = [
@@ -338,7 +338,7 @@ extension StandaloneMCPBackend {
                     + "Read it in parts with the tool afp_read_file or mac_decode_media, or copy it with afp_transfer."
             )
         }
-        let isText = fileType == "TEXT" || Self.looksLikeText(data)
+        let isText = fileType == "TEXT" || data.looksLikeText
         return (data, isText ? Self.macText(data) : nil)
     }
 
@@ -1168,17 +1168,6 @@ extension StandaloneMCPBackend {
             "creation_date": info.creationDate.map { .string(ISO8601DateFormatter().string(from: $0)) } ?? .null,
             "modification_date": info.modificationDate.map { .string(ISO8601DateFormatter().string(from: $0)) } ?? .null,
         ])
-    }
-
-    private static func looksLikeText(_ data: Data) -> Bool {
-        guard !data.isEmpty else { return true }
-        let sample = data.prefix(512)
-        var bad = 0
-        for b in sample {
-            if b == 0 { return false }
-            if b < 0x09 || (b > 0x0D && b < 0x20) { bad += 1 }
-        }
-        return bad * 10 < sample.count
     }
 }
 

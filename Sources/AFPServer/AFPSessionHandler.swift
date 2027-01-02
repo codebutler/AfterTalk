@@ -234,15 +234,23 @@ public actor AFPSessionHandler {
         let staleForkRefs = openForks
             .filter { $0.value.volumeID == volumeID }
             .sorted { $0.key < $1.key }
-        var toClose: [OpenFork] = []
-        for (ref, fork) in staleForkRefs {
-            openForks.removeValue(forKey: ref)
-            shared.byteRangeLocks.release(sessionID: id, forkRef: ref)
-            toClose.append(fork)
-        }
-        for fork in toClose {
-            try? await fork.handle.close(reason: .cleanup)
-        }
+        for (ref, _) in staleForkRefs { openForks.removeValue(forKey: ref) }
+        for (ref, fork) in staleForkRefs { try? await close(fork, ref, reason: .cleanup) }
+    }
+
+    /// Closes a fork that is no longer in ``openForks``, and ends its locks and its access and deny modes
+    /// (*Inside AppleTalk, 2nd Ed.*, p. 13-56).
+    func close(_ fork: OpenFork, _ forkRef: UInt16, reason: ForkCloseReason) async throws {
+        await endLocks(of: fork, forkRef)
+        defer { shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef) }
+        try await fork.handle.close(reason: reason)
+    }
+
+    /// Whoever gets a lock next must read what was written under it, so collected writes go first. The locks don't wait
+    /// for the close itself, which a volume may never answer, unless it has to try a failed write again.
+    private func endLocks(of fork: OpenFork, _ forkRef: UInt16) async {
+        do { try await fork.handle.writePending() } catch { return }
+        shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
     }
 
     /// Resolve an open `VolumeID` against both this session's `openVolumes` set and the live
@@ -266,8 +274,7 @@ public actor AFPSessionHandler {
         guard let fork = openForks[forkRef] else { return nil }
         guard let entry = shared.volume(id: fork.volumeID) else {
             openForks.removeValue(forKey: forkRef)
-            shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
-            try? await fork.handle.close(reason: .cleanup)
+            try? await close(fork, forkRef, reason: .cleanup)
             return nil
         }
         guard effectiveAccess(for: entry) != .hidden else {
@@ -403,15 +410,14 @@ public actor AFPSessionHandler {
         }
     }
 
-    /// Close every open fork exactly once, in fork reference order, each
-    /// after the previous one's close completed. The forks are taken out of
+    /// Close every open fork exactly once, those of one volume in fork reference
+    /// order, each after the previous one's close completed. The forks are taken out of
     /// the table first, so nothing can close them again; a caller arriving
     /// while they close waits for the same closes, and forks opened since
     /// (by a command that finished late) are closed after them.
     ///
     /// The session's token (`FPGetSessionToken`) ends here too, also when no fork is open.
     func closeForks() async {
-        shared.byteRangeLocks.release(sessionID: id)
         shared.removeSessionTokens(for: id)
         sessionToken = nil
         enumeration = nil
@@ -423,15 +429,24 @@ public actor AFPSessionHandler {
             }
             guard !openForks.isEmpty else {
                 openVolumes.removeAll()
+                shared.byteRangeLocks.release(sessionID: id)
                 return
             }
-            let forks = openForks.sorted { $0.key < $1.key }.map(\.value)
+            let forks = openForks.sorted { $0.key < $1.key }
             openForks.removeAll()
             openVolumes.removeAll()
-            shared.byteRangeLocks.release(sessionID: id)
             forkClosingTurn += 1
             forkClosing = (forkClosingTurn, Task {
-                for fork in forks { try? await fork.handle.close(reason: .cleanup) }
+                // Each volume by itself, so that one that doesn't answer holds up no other. On one volume in turn: the
+                // browser stores a whole file for each write, so two at once could undo each other.
+                await withTaskGroup { group in
+                    for forks in Dictionary(grouping: forks, by: \.value.volumeID).values {
+                        group.addTask {
+                            for (ref, fork) in forks { await self.endLocks(of: fork, ref) }
+                            for (ref, fork) in forks { try? await self.close(fork, ref, reason: .cleanup) }
+                        }
+                    }
+                }
             })
         }
     }

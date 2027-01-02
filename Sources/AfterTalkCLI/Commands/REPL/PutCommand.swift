@@ -152,8 +152,15 @@ struct Put: AsyncParsableCommand {
     /// restoring data forks, resource forks, 32-byte FinderInfo, folder structure, and timestamps.
     private func uploadMacZip(state: CLIState, localURL: URL, remoteRootName: String) async throws {
         let rawData = try Data(contentsOf: localURL)
-        let archive = try MacZipArchive.parse(rawData)
-        guard !archive.entries.isEmpty else {
+        guard MacZipArchive.isZip(rawData) else {
+            throw ValidationError("'\(localURL.lastPathComponent)' is not a .zip archive.")
+        }
+        let archive = try ClassicMacUnpacker.unpack(
+            dataFork: rawData, filename: localURL.lastPathComponent, options: .outerArchiveOnly
+        )
+        // Nothing is uploaded unless everything can be.
+        if archive.skippedEntryCount > 0 { throw ValidationError(archive.warnings.joined(separator: "\n")) }
+        guard !archive.nodes.isEmpty else {
             print("ZIP archive '\(localURL.lastPathComponent)' is empty.")
             return
         }
@@ -161,18 +168,21 @@ struct Put: AsyncParsableCommand {
         guard let volumeID = await state.currentVolumeID else {
             throw ValidationError("No AFP volume is currently open.")
         }
-        let upload = try await MacZipUpload(
+        let folderName = remoteRootName.trimmingWhitespace()
+        let written = try await ClassicMacAFPUnpackUploader.upload(
+            archive,
             client: state.afpClient,
             volumeID: volumeID,
             directoryID: state.currentDirectoryID,
-            rootName: remoteRootName.trimmingCharacters(in: .whitespacesAndNewlines)
+            wrapMultipleRoots: false,
+            folderName: folderName.isEmpty ? nil : folderName,
+            mergesFolders: true
         )
-        for entry in archive.entries {
-            try await upload.add(entry)
-        }
-        try await upload.restoreFolderInfo()
 
-        let adNote = archive.hasMacOSXMetadata ? " [__MACOSX AppleDouble restored]" : ""
-        print("Unpacked Mac .zip: \(localURL.lastPathComponent) (\(upload.summary))\(adNote)")
+        func count(_ number: Int, _ noun: String) -> String { "\(number) \(noun)\(number == 1 ? "" : "s")" }
+        let rsrcInfo = written.resourceForkBytes > 0 ? " +\(REPLHelpers.formatSize(written.resourceForkBytes)) rsrc" : ""
+        let adNote = MacZipArchive.containsMacOSXMetadata(rawData) ? " [__MACOSX AppleDouble restored]" : ""
+        print("Unpacked Mac .zip: \(localURL.lastPathComponent) (\(count(written.filesWritten, "file")), "
+            + "\(count(written.directoriesCreated, "folder")), \(REPLHelpers.formatSize(written.dataForkBytes))\(rsrcInfo))\(adNote)")
     }
 }

@@ -329,79 +329,6 @@ extension BrowserSession {
         RemoteNaming.unique(base: base, used: &usedLowercased, longNames: longNames)
     }
 
-    /// Upload an in-memory `ClassicMacFile` (data fork, resource fork, FinderInfo, timestamps) directly to AFP.
-    nonisolated static func uploadClassicMacFile(
-        client: AFPClient,
-        volumeID: UInt16,
-        directoryID: UInt32,
-        file: ClassicMacFile,
-        remoteName: String,
-        totalBytes: Int64,
-        doneBytes: inout Int64,
-        onStatus: @escaping @Sendable (String, Int64, Int64) -> Void
-    ) async throws {
-        guard file.dataFork.count <= Int(Int32.max), file.resourceFork.count <= Int(Int32.max) else {
-            throw BrowserTransferError.fileTooLarge(Int64(max(file.dataFork.count, file.resourceFork.count)))
-        }
-
-        try await Self.createFile(client: client, volumeID: volumeID, directoryID: directoryID, name: remoteName)
-        let chunkSize = max(1, await client.maximumWriteSize)
-
-        do {
-            for (isRes, forkData) in [(false, file.dataFork), (true, file.resourceFork)] where !forkData.isEmpty {
-                let forkRef = try await client.openFork(
-                    volumeID: volumeID,
-                    directoryID: directoryID,
-                    path: remoteName,
-                    resourceFork: isRes,
-                    accessMode: .write
-                )
-                do {
-                    var offset = 0
-                    while offset < forkData.count {
-                        try Task.checkCancellation()
-                        let end = min(offset + chunkSize, forkData.count)
-                        let chunk = forkData.subdata(in: offset..<end)
-                        _ = try await client.write(forkRefNum: forkRef, offset: Int32(offset), data: chunk)
-                        offset = end
-                        doneBytes += Int64(chunk.count)
-                        onStatus(remoteName, doneBytes, totalBytes)
-                    }
-                    try await client.flushFork(forkRef)
-                    try? await client.closeFork(forkRef)
-                } catch {
-                    try? await client.closeFork(forkRef)
-                    throw error
-                }
-            }
-        } catch {
-            await removePartialFile(client: client, volumeID: volumeID, directoryID: directoryID, name: remoteName)
-            throw error
-        }
-
-        try await client.setFileDirParams(
-            volumeID: volumeID,
-            directoryID: directoryID,
-            path: remoteName,
-            finderInfo: file.finderInfo.forNewItem,
-            creationDate: file.creationDate,
-            modificationDate: file.modificationDate
-        )
-
-        if file.isProtected {
-            let lockBits: AFPFileInfo.FileAttributes = [.writeInhibit, .renameInhibit, .deleteInhibit]
-            try await client.setAttributes(
-                volumeID: volumeID,
-                directoryID: directoryID,
-                path: remoteName,
-                isDirectory: false,
-                attributes: lockBits,
-                set: true
-            )
-        }
-    }
-
-
     nonisolated static func readCompleteFork(
         client: AFPClient,
         volumeID: UInt16,
@@ -479,42 +406,6 @@ extension BrowserSession {
         } catch {
             try? await client.closeFork(forkRef)
             throw error
-        }
-    }
-
-    /// Creates a file. The request runs to its end even when the transfer is cancelled, so that a
-    /// file the server did create is always known and removed again.
-    nonisolated static func createFile(
-        client: AFPClient, volumeID: UInt16, directoryID: UInt32, name: String
-    ) async throws {
-        try await finishAfterCancel {
-            try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: name)
-        } late: {
-            try? await client.delete(volumeID: volumeID, directoryID: directoryID, path: name)
-        }
-    }
-
-    /// Delete a file this app created but could not finish. Runs in its own task because the
-    /// transfer's task is already cancelled when the user presses Stop.
-    nonisolated static func removePartialFile(
-        client: AFPClient, volumeID: UInt16, directoryID: UInt32, name: String
-    ) async {
-        try? await finishAfterCancel {
-            func fileID() async throws -> UInt32 {
-                try await client.getFileDirParams(volumeID: volumeID, directoryID: directoryID, path: name).nodeID
-            }
-            var busyFile: UInt32?
-            for _ in 0..<10 {
-                do {
-                    // Someone else may have given the name to another file by now.
-                    if let busyFile, try await fileID() != busyFile { return }
-                    return try await client.delete(volumeID: volumeID, directoryID: directoryID, path: name)
-                } catch AFPError.afpError(let code, _) where code == AFPResultCode.fileBusy.rawValue {
-                    // The server opened the file only now, after the transfer had stopped waiting. It is closed next.
-                    if busyFile == nil { busyFile = try await fileID() }
-                    try await Task.sleep(for: .seconds(1))
-                }
-            }
         }
     }
 
@@ -661,7 +552,7 @@ extension BrowserSession {
         let fileHandle = try FileHandle(forReadingFrom: localURL)
         defer { try? fileHandle.close() }
 
-        try await Self.createFile(client: client, volumeID: volumeID, directoryID: directoryID, name: remoteFileName)
+        try await client.createFileToFill(volumeID: volumeID, directoryID: directoryID, name: remoteFileName)
         do {
             let forkRef = try await client.openFork(
                 volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
@@ -714,9 +605,7 @@ extension BrowserSession {
                 }
             }
         } catch {
-            await Self.removePartialFile(
-                client: client, volumeID: volumeID, directoryID: directoryID, name: remoteFileName
-            )
+            await client.removePartialFile(volumeID: volumeID, directoryID: directoryID, name: remoteFileName)
             throw error
         }
 

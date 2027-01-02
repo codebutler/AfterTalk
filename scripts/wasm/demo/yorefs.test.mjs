@@ -592,3 +592,29 @@ test('a server can only list names that are names', async () => {
   yorefs.mount('/Volumes/V', { list: async () => hostile.map((name) => ({ name, type: 'file' })), stat: async () => null });
   assert.deepEqual((await yorefs.readdir('/Volumes/V')).map((e) => e.name), ['ok.txt']);
 });
+
+test('aft shows names from servers without control characters', async () => {
+  const name = 'Evil\x1b[2J\x9b31m';
+  const answer = (value, isError = false) => ({ isError, content: [{ type: 'text', text: JSON.stringify(value) }] });
+  const show = async (args, results) => {
+    const callMCPTool = async (tool) => results[tool];
+    const { stdout, stderr } = await runAftCommand(args, { callMCPTool });
+    return stdout + stderr;
+  };
+  assert.match(
+    await show(['talk', 'discover'], { talk_discover: answer({ entities: [{ object: name, type: 'AFPServer', address: '1.2.3' }] }) }),
+    /^Evil\?\[2J\?31m /m,
+  );
+  assert.equal(
+    await show(['talk', 'discover'], { talk_discover: answer({ error: `No ${name}` }, true) }),
+    'aft: No Evil?[2J?31m\n',
+  );
+  // A file's own contents stay as they are.
+  assert.equal(
+    await show(['afp', 'cat', 'Mac', 'HD', '/a'], {
+      afp_connect: answer({ session_id: 's' }),
+      afp_read_file: answer({ content: `${name}\n`, encoding: 'utf8', bytes_returned: 9, total_bytes: 9 }),
+    }),
+    `${name}\n`,
+  );
+});

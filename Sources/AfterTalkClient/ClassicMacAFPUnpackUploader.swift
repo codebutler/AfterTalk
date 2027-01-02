@@ -76,6 +76,9 @@ public enum ClassicMacAFPUnpackUploader {
     ///     `directoryID` to avoid name collisions; if `nil`, the directory is enumerated automatically.
     ///   - wrapMultipleRoots: When `true` and `result.nodes.count > 1`, wraps all top-level nodes
     ///     inside a fresh folder named from ``ClassicMacUnpackResult/suggestedWrapperFolderName``.
+    ///   - folderName: A folder for everything, instead of that one. Used as it is when `mergesFolders` is set and it exists.
+    ///   - mergesFolders: Whether an unpacked folder is added to one of the same name that is already on the server.
+    ///     Otherwise it gets a new name. Files never replace others.
     ///   - onProgress: Optional callback `(currentItemName, bytesWrittenSoFar, totalBytes)`.
     public static func upload(
         _ result: ClassicMacUnpackResult,
@@ -84,176 +87,154 @@ public enum ClassicMacAFPUnpackUploader {
         directoryID: UInt32,
         existingLowercasedNames: Set<String>? = nil,
         wrapMultipleRoots: Bool = true,
+        folderName: String? = nil,
+        mergesFolders: Bool = false,
         onProgress: (@Sendable (String, Int64, Int64) -> Void)? = nil
     ) async throws -> ClassicMacUnpackWriteSummary {
-        guard !result.nodes.isEmpty else {
-            return ClassicMacUnpackWriteSummary(
-                rootNames: [],
-                filesWritten: 0,
-                directoriesCreated: 0,
-                dataForkBytes: 0,
-                resourceForkBytes: 0
-            )
-        }
+        var run = Run(
+            client: client, volumeID: volumeID, mergesFolders: mergesFolders,
+            totalBytes: max(1, result.totalBytes), onProgress: onProgress
+        )
+        guard !result.nodes.isEmpty else { return run.summary(rootNames: []) }
 
-        var usedRootNames: Set<String>
-        if let provided = existingLowercasedNames {
-            usedRootNames = provided
+        var target: Folder
+        if let existingLowercasedNames, !mergesFolders {
+            target = Folder(id: directoryID, usedNames: existingLowercasedNames)
         } else {
-            let existing = (try? await client.enumerate(volumeID: volumeID, directoryID: directoryID)) ?? []
-            usedRootNames = Set(existing.map { $0.name.lowercased() })
+            target = try await run.existingFolder(directoryID)
         }
 
-        let totalBytes = max(Int64(1), result.totalBytes)
+        var rootNames: [String] = []
+        if let folderName, let existing = target.takeFolderToMerge(named: folderName) {
+            target = try await run.existingFolder(existing.id)
+            rootNames = [existing.name]
+        } else if folderName != nil || (wrapMultipleRoots && result.nodes.count > 1) {
+            // A name that the caller chose is not cut to 31 characters: newer servers allow longer ones.
+            let name = folderName
+                ?? uniqueRemoteName(base: result.suggestedWrapperFolderName, usedLowercased: &target.usedNames)
+            target = Folder(id: try await client.createDirectory(volumeID: volumeID, directoryID: directoryID, name: name))
+            run.directoriesCreated += 1
+            rootNames = [name]
+        }
+        let isInNewRoot = !rootNames.isEmpty
+        for node in result.nodes {
+            let name = try await run.uploadNode(node, into: &target, depth: 0)
+            if !isInNewRoot { rootNames.append(name) }
+        }
+        return run.summary(rootNames: rootNames)
+    }
+
+    /// A folder on the server that gets files.
+    private struct Folder {
+        let id: UInt32
+        /// Lowercased names of what is in it. Different names can become the same once they are cut to 31 characters.
+        var usedNames: Set<String> = []
+        /// The folders that were in it before and that no unpacked folder was added to yet.
+        var foldersToMerge: [(id: UInt32, name: String)] = []
+
+        /// Takes the folder of this name out of ``foldersToMerge``. A server on Linux can have one more whose name
+        /// differs only in case. The exact name goes first, and the others are no longer a match after that: the next
+        /// unpacked folder whose name is the same once it is cut needs a number.
+        mutating func takeFolderToMerge(named name: String) -> (id: UInt32, name: String)? {
+            let index = foldersToMerge.firstIndex { $0.name == name }
+                ?? foldersToMerge.firstIndex { $0.name.lowercased() == name.lowercased() }
+            guard let index else { return nil }
+            let folder = foldersToMerge[index]
+            foldersToMerge.removeAll { $0.name.lowercased() == name.lowercased() }
+            return folder
+        }
+    }
+
+    /// One upload and what it has written so far.
+    private struct Run {
+        let client: AFPClient
+        let volumeID: UInt16
+        let mergesFolders: Bool
+        let totalBytes: Int64
+        let onProgress: (@Sendable (String, Int64, Int64) -> Void)?
         var doneBytes: Int64 = 0
         var filesWritten = 0
         var directoriesCreated = 0
-        var dataBytesWritten: Int64 = 0
-        var rsrcBytesWritten: Int64 = 0
+        var dataForkBytes: Int64 = 0
+        var resourceForkBytes: Int64 = 0
 
-        let targetDirID: UInt32
-        var targetUsedNames: Set<String>
-        var createdRootNames: [String] = []
-
-        if wrapMultipleRoots && result.nodes.count > 1 {
-            let wrapperName = uniqueRemoteName(
-                base: result.suggestedWrapperFolderName,
-                usedLowercased: &usedRootNames
+        func summary(rootNames: [String]) -> ClassicMacUnpackWriteSummary {
+            ClassicMacUnpackWriteSummary(
+                rootNames: rootNames, filesWritten: filesWritten, directoriesCreated: directoriesCreated,
+                dataForkBytes: dataForkBytes, resourceForkBytes: resourceForkBytes
             )
-            targetDirID = try await client.createDirectory(
-                volumeID: volumeID,
-                directoryID: directoryID,
-                name: wrapperName
-            )
-            directoriesCreated += 1
-            createdRootNames.append(wrapperName)
-            targetUsedNames = []
-        } else {
-            targetDirID = directoryID
-            targetUsedNames = usedRootNames
         }
 
-        let isWrapped = (targetDirID != directoryID)
+        func existingFolder(_ id: UInt32) async throws -> Folder {
+            var folder = Folder(id: id)
+            for item in try await client.enumerate(volumeID: volumeID, directoryID: id) {
+                folder.usedNames.insert(item.name.lowercased())
+                if mergesFolders, item.isDirectory { folder.foldersToMerge.append((item.nodeID, item.name)) }
+            }
+            return folder
+        }
 
-        for node in result.nodes {
+        /// Uploads one unpacked file, or a folder with everything in it. Returns its name on the server.
+        mutating func uploadNode(
+            _ node: ClassicMacUnpackedNode, into folder: inout Folder, depth: Int
+        ) async throws -> String {
+            guard depth < maxDirectoryDepth else {
+                throw ClassicMacArchiveError.archiveLimitExceeded(
+                    "Directory nesting exceeded \(maxDirectoryDepth) levels during AFP upload"
+                )
+            }
             try Task.checkCancellation()
-            let topName = try await uploadNode(
-                node,
-                client: client,
-                volumeID: volumeID,
-                directoryID: targetDirID,
-                usedNames: &targetUsedNames,
-                depth: 0,
-                totalBytes: totalBytes,
-                doneBytes: &doneBytes,
-                filesWritten: &filesWritten,
-                directoriesCreated: &directoriesCreated,
-                dataBytesWritten: &dataBytesWritten,
-                rsrcBytesWritten: &rsrcBytesWritten,
-                onProgress: onProgress
-            )
-            if !isWrapped {
-                createdRootNames.append(topName)
-            }
-        }
 
-        return ClassicMacUnpackWriteSummary(
-            rootNames: createdRootNames,
-            filesWritten: filesWritten,
-            directoriesCreated: directoriesCreated,
-            dataForkBytes: dataBytesWritten,
-            resourceForkBytes: rsrcBytesWritten
-        )
-    }
-
-    /// Recursively upload one unpacked node (file or directory) into `directoryID`.
-    private static func uploadNode(
-        _ node: ClassicMacUnpackedNode,
-        client: AFPClient,
-        volumeID: UInt16,
-        directoryID: UInt32,
-        usedNames: inout Set<String>,
-        depth: Int,
-        totalBytes: Int64,
-        doneBytes: inout Int64,
-        filesWritten: inout Int,
-        directoriesCreated: inout Int,
-        dataBytesWritten: inout Int64,
-        rsrcBytesWritten: inout Int64,
-        onProgress: (@Sendable (String, Int64, Int64) -> Void)?
-    ) async throws -> String {
-        guard depth < maxDirectoryDepth else {
-            throw ClassicMacArchiveError.archiveLimitExceeded(
-                "Directory nesting exceeded \(maxDirectoryDepth) levels during AFP upload"
-            )
-        }
-        try Task.checkCancellation()
-
-        switch node {
-        case .file(let file):
-            let remoteName = uniqueRemoteName(base: file.filename, usedLowercased: &usedNames)
-            try await uploadFile(
-                file,
-                remoteName: remoteName,
-                client: client,
-                volumeID: volumeID,
-                directoryID: directoryID,
-                totalBytes: totalBytes,
-                doneBytes: &doneBytes,
-                onProgress: onProgress
-            )
-            filesWritten += 1
-            dataBytesWritten += Int64(file.dataFork.count)
-            rsrcBytesWritten += Int64(file.resourceFork.count)
-            return remoteName
-
-        case .directory(let dir):
-            let remoteDirName = uniqueRemoteName(base: dir.name, usedLowercased: &usedNames)
-            onProgress?(remoteDirName, doneBytes, totalBytes)
-            let newDirID = try await client.createDirectory(
-                volumeID: volumeID,
-                directoryID: directoryID,
-                name: remoteDirName
-            )
-            directoriesCreated += 1
-
-            var childUsed: Set<String> = []
-            for child in dir.children {
-                _ = try await uploadNode(
-                    child,
-                    client: client,
-                    volumeID: volumeID,
-                    directoryID: newDirID,
-                    usedNames: &childUsed,
-                    depth: depth + 1,
-                    totalBytes: totalBytes,
-                    doneBytes: &doneBytes,
-                    filesWritten: &filesWritten,
-                    directoriesCreated: &directoriesCreated,
-                    dataBytesWritten: &dataBytesWritten,
-                    rsrcBytesWritten: &rsrcBytesWritten,
-                    onProgress: onProgress
+            switch node {
+            case .file(let file):
+                let name = uniqueRemoteName(base: file.filename, usedLowercased: &folder.usedNames)
+                try await uploadFile(
+                    file, remoteName: name, client: client, volumeID: volumeID, directoryID: folder.id,
+                    totalBytes: totalBytes, doneBytes: &doneBytes, onProgress: onProgress
                 )
-            }
+                filesWritten += 1
+                dataForkBytes += Int64(file.dataFork.count)
+                resourceForkBytes += Int64(file.resourceFork.count)
+                return name
 
-            // Restore directory FinderInfo and timestamps AFTER writing all children so child
-            // creation does not overwrite the directory's original modification date.
-            if dir.finderInfo != nil || dir.creationDate != nil || dir.modificationDate != nil {
-                try await client.setFileDirParams(
-                    volumeID: volumeID,
-                    directoryID: directoryID,
-                    path: remoteDirName,
-                    finderInfo: dir.finderInfo?.forNewItem,
-                    creationDate: dir.creationDate,
-                    modificationDate: dir.modificationDate
-                )
+            case .directory(let directory):
+                let wantedName = MacRomanCodec.sanitizeFilename(directory.name, forHFSPlus: false)
+                let name: String
+                var inner: Folder
+                if let existing = folder.takeFolderToMerge(named: wantedName) {
+                    name = existing.name
+                    inner = try await existingFolder(existing.id)
+                } else {
+                    name = uniqueRemoteName(base: directory.name, usedLowercased: &folder.usedNames)
+                    onProgress?(name, doneBytes, totalBytes)
+                    inner = Folder(id: try await client.createDirectory(
+                        volumeID: volumeID, directoryID: folder.id, name: name
+                    ))
+                    directoriesCreated += 1
+                }
+                for child in directory.children {
+                    _ = try await uploadNode(child, into: &inner, depth: depth + 1)
+                }
+
+                // Comes last, because writing into a folder changes its modification date.
+                if directory.finderInfo != nil || directory.creationDate != nil || directory.modificationDate != nil {
+                    try await client.setFileDirParams(
+                        volumeID: volumeID,
+                        directoryID: folder.id,
+                        path: name,
+                        finderInfo: directory.finderInfo?.forNewItem,
+                        creationDate: directory.creationDate,
+                        modificationDate: directory.modificationDate
+                    )
+                }
+                return name
             }
-            return remoteDirName
         }
     }
 
     /// Upload a single ``ClassicMacFile`` (both forks, 32-byte FinderInfo, dates, and lock bits) to AFP.
-    private static func uploadFile(
+    /// When that fails or is cancelled, the file is removed again.
+    public static func uploadFile(
         _ file: ClassicMacFile,
         remoteName: String,
         client: AFPClient,
@@ -261,7 +242,7 @@ public enum ClassicMacAFPUnpackUploader {
         directoryID: UInt32,
         totalBytes: Int64,
         doneBytes: inout Int64,
-        onProgress: (@Sendable (String, Int64, Int64) -> Void)?
+        onProgress: (@Sendable (String, Int64, Int64) -> Void)? = nil
     ) async throws {
         guard file.dataFork.count <= Int(Int32.max), file.resourceFork.count <= Int(Int32.max) else {
             throw ClassicMacArchiveError.archiveLimitExceeded(
@@ -269,17 +250,15 @@ public enum ClassicMacAFPUnpackUploader {
             )
         }
 
-        try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: remoteName)
+        try await client.createFileToFill(volumeID: volumeID, directoryID: directoryID, name: remoteName)
         do {
             try await fillFile(
                 file, remoteName: remoteName, client: client, volumeID: volumeID, directoryID: directoryID,
                 totalBytes: totalBytes, doneBytes: &doneBytes,
                 onProgress: onProgress)
         } catch {
-            // Half a file is worse than none. A cancelled task can't send requests, so another one does.
-            await Task {
-                try? await client.delete(volumeID: volumeID, directoryID: directoryID, path: remoteName)
-            }.value
+            // Half a file is worse than none.
+            await client.removePartialFile(volumeID: volumeID, directoryID: directoryID, name: remoteName)
             throw error
         }
     }

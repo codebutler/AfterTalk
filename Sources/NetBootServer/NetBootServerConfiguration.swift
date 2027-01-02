@@ -563,12 +563,7 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         for spec in reservationSpecs {
             let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let parts = trimmed.split(separator: "=", maxSplits: 1).map {
-                String($0).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            guard parts.count == 2,
-                  let mac = NetBootMACAddress(string: parts[0]),
-                  let ip = NetBootIPv4(string: parts[1]) else {
+            guard let (mac, ip) = NetBoot1StaticReservationEntry.reservation(from: trimmed) else {
                 throw NetBootConfigError.invalidNetBoot1Reservation(trimmed)
             }
             reservations[mac] = ip

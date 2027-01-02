@@ -66,15 +66,22 @@ build() {
   cd "${srcdir}/AfterTalk-${pkgver}"
 
   export AFTERTALK_ENABLE_LINUX_GUI=1
-  swift build -c release --product aft
-  swift build -c release --product AfterTalkGUI
+  # With Swift's own libraries inside: whoever installs the package doesn't need Swift.
+  swift build -c release --static-swift-stdlib --product aft
+  # Swift keeps its two C++ archives outside the folder of its static libraries (see scripts/package-linux.sh). Only
+  # they get linked from here, or the linker would take the shared libraries beside them.
+  local swift_lib
+  swift_lib="$(swift -print-target-info | sed -n 's/.*"runtimeResourcePath" *: *"\(.*\)".*/\1/p')/linux"
+  mkdir -p "${srcdir}/swift-cxx"
+  ln -sf "${swift_lib}"/libswiftCxx*.a "${srcdir}/swift-cxx/"
+  swift build -c release --static-swift-stdlib -Xlinker "-L${srcdir}/swift-cxx" --product AfterTalkGUI
 }
 
 package() {
   cd "${srcdir}/AfterTalk-${pkgver}"
 
   local bin_dir
-  bin_dir="$(AFTERTALK_ENABLE_LINUX_GUI=1 swift build -c release --show-bin-path)"
+  bin_dir="$(AFTERTALK_ENABLE_LINUX_GUI=1 swift build -c release --static-swift-stdlib --show-bin-path)"
 
   install -Dm755 "${bin_dir}/aft" "${pkgdir}/usr/bin/aft"
   install -Dm755 "${bin_dir}/AfterTalkGUI" "${pkgdir}/usr/bin/AfterTalkGUI"

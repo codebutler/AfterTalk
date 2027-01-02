@@ -332,7 +332,7 @@ struct NetworkMapDropDialogs: Screen {
                 do {
                     // Only the outer layer, like the listing above; archives inside stay archives.
                     let result = try ClassicMacUnpacker.unpack(
-                        dataFork: data, filename: archiveName, options: ClassicMacUnpackOptions(maxDepth: 1)
+                        dataFork: data, filename: archiveName, options: .outerArchiveOnly
                     )
                     _ = try BrowserSession.writeUnpackedResultLocally(
                         result, to: dirURL, onStatus: { _, _, _ in }

@@ -298,20 +298,9 @@ final class NetBootSharingService {
     }
 
     var parsedNetBoot1Reservations: (map: [NetBootMACAddress: NetBootIPv4], invalidToken: String?) {
-        let trimmed = netBoot1ReservationsText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return ([:], nil) }
         var map: [NetBootMACAddress: NetBootIPv4] = [:]
-        // Accept comma-, semicolon-, or whitespace-separated MAC=IP entries without regexes.
-        let rawEntries = trimmed.split(whereSeparator: { $0 == "," || $0 == ";" || $0.isNewline })
-        for entry in rawEntries {
-            let token = entry.trimmingCharacters(in: .whitespaces)
-            if token.isEmpty { continue }
-            let parts = token.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2,
-                  let mac = NetBootMACAddress(string: String(parts[0])),
-                  let ip = NetBootIPv4(string: String(parts[1])) else {
-                return ([:], token)
-            }
+        for pair in NetBoot1StaticReservationEntry.pairs(in: netBoot1ReservationsText) {
+            guard let (mac, ip) = NetBoot1StaticReservationEntry.reservation(from: pair) else { return ([:], pair) }
             map[mac] = ip
         }
         return (map, nil)

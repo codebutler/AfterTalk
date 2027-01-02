@@ -62,59 +62,6 @@ public enum AddressParser {
               let pair = try? parseAddressWithoutSocket(text) else { return nil }
         return AppleTalkAddress(network: pair.network, node: pair.node, socket: 0)
     }
-
-    /// Parse an NBP tuple from string format
-    /// Accepts: "name:type@zone" or partial forms
-    /// Wildcards: "=" matches any name, "*" matches any zone
-    public static func parseNBPTuple(_ text: String) -> NBPLookupTuple {
-        var name = "="
-        var type = "AFPServer"
-        var zone = "*"
-
-        // Split by @ for zone
-        let atParts = text.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
-        let beforeAt = String(atParts[0])
-
-        if atParts.count > 1 {
-            zone = String(atParts[1])
-        }
-
-        // Split by : for name and type
-        let colonParts = beforeAt.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        if !colonParts.isEmpty {
-            let nameStr = String(colonParts[0])
-            if !nameStr.isEmpty {
-                name = nameStr
-            }
-        }
-
-        if colonParts.count > 1 {
-            let typeStr = String(colonParts[1])
-            if !typeStr.isEmpty {
-                type = typeStr
-            }
-        }
-
-        return NBPLookupTuple(object: name, type: type, zone: zone)
-    }
-}
-
-/// NBP lookup tuple for queries
-public struct NBPLookupTuple: Sendable {
-    public let object: String
-    public let type: String
-    public let zone: String
-
-    public init(object: String = "=", type: String = "AFPServer", zone: String = "*") {
-        self.object = object
-        self.type = type
-        self.zone = zone
-    }
-
-    /// String representation
-    public var description: String {
-        "\(object):\(type)@\(zone)"
-    }
 }
 
 // MARK: - AppleTalkAddress Extensions

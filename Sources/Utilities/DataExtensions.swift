@@ -13,6 +13,14 @@ public import Foundation
 // MARK: - Data Extensions for Binary Reading
 
 public extension Data {
+    /// Whether the first 512 bytes look like text: no zero byte, and fewer than a tenth control characters.
+    var looksLikeText: Bool {
+        let sample = prefix(512)
+        guard !sample.contains(0) else { return false }
+        let controlCharacters = sample.count { $0 < 0x09 || ($0 > 0x0D && $0 < 0x20) }
+        return sample.isEmpty || controlCharacters * 10 < sample.count
+    }
+
     /// Read a byte at a 0-based relative offset (safe on Data slices with startIndex != 0)
     func byte(at offset: Int) -> UInt8? {
         guard offset >= 0, offset < count else { return nil }
