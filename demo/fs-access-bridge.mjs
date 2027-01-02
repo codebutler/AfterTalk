@@ -904,7 +904,19 @@ export class FileSystemAccessBridge {
       src.parts.slice(0, -1).join('/') === dst.parts.slice(0, -1).join('/') &&
       src.leaf.toLowerCase() === dst.leaf.toLowerCase();
 
-    if (!isCaseOnlySameParent) {
+    if (isCaseOnlySameParent) {
+      // A disk that tells upper and lower case apart can hold both names, as two files. On other disks
+      // asking for the new name finds the old file, so only the list of names can tell.
+      const names = new Set();
+      try {
+        for await (const [name] of src.parent.entries()) names.add(name);
+      } catch (e) {
+        throw mapDomError(e);
+      }
+      if (names.has(src.leaf) && names.has(dst.leaf)) {
+        throw new FSAccessError('EXISTS', `Destination already exists: ${newRelPath}`);
+      }
+    } else {
       const dstExisting = await tryGetChildEntry(dst.parent, dst.leaf).catch((e) => { throw mapDomError(e); });
       if (dstExisting) {
         throw new FSAccessError('EXISTS', `Destination already exists: ${newRelPath}`);

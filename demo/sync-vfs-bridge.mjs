@@ -117,6 +117,22 @@ export function createSab(dataBytes = DEFAULT_DATA_BYTES) {
   return new SharedArrayBuffer(DATA_OFFSET + dataBytes);
 }
 
+/** The offset for `write` that stands for the end of the file, wherever it is by then (`O_APPEND`). */
+export const AT_END = -1;
+
+/** `position`, a position in a file, in memory that other workers can share. */
+export function sharedPosition(position) {
+  if (position.buffer instanceof SharedArrayBuffer) return position;
+  const shared = new BigInt64Array(new SharedArrayBuffer(8));
+  shared.set(position);
+  return shared;
+}
+
+/** Moves `position` on from `from` by `count` bytes. False when another program has moved it since `from` was read. */
+export function movedOn(position, from, count) {
+  return Atomics.compareExchange(position, 0, from, from + BigInt(count)) === from;
+}
+
 export function viewsOf(buffer, byteOffset = 0, byteLength = buffer.byteLength - byteOffset) {
   return {
     ctrl: new Int32Array(buffer, byteOffset, HEADER_SLOTS),
@@ -453,9 +469,10 @@ export class SyncVfsClient {
     this._round(OP.MOVE, { path: src, argLen: dstBytes.length, data: dstBytes }, src);
   }
 
-  readStdin(size) {
+  /** `stream` is the number of one of the servicer's `streams`. Without these, there is only the standard input. */
+  readStdin(size, stream = 0) {
     const want = Math.min(size, this.capacity);
-    const { bytes } = this._round(OP.READ_STDIN, { argLen: want }, '<stdin>');
+    const { bytes } = this._round(OP.READ_STDIN, { argLen: want, offset: stream }, '<stdin>');
     return bytes;
   }
 
@@ -480,8 +497,8 @@ export class SyncVfsClient {
     return decodeResponse(this._v).wrote;
   }
 
-  pollStdinMs(ms) {
-    encodeRequest(this._v, OP.POLL_STDIN_MS, { argLen: ms });
+  pollStdinMs(ms, stream = 0) {
+    encodeRequest(this._v, OP.POLL_STDIN_MS, { argLen: ms, offset: stream });
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
     this._onGo();
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
@@ -502,61 +519,62 @@ export class SyncVfsClient {
       : Atomics.load(this._v.ctrl, I_SIGNAL);
   }
 
-  writeStdout(bytes) {
+  writeStdout(bytes, stream = 1) {
     if (bytes.length > this.capacity) bytes = bytes.subarray(0, this.capacity);
     this._v.data.set(bytes, 0);
     this._v.ctrl[I_OP] = OP.WRITE_STDOUT;
     this._v.ctrl[I_REQ_LEN] = bytes.length;
+    this._v.ctrl[I_ARG_OFF] = stream;
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
     this._onGo();
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
     return decodeResponse(this._v).wrote;
   }
 
-  spawn(argbufBytes, argc) {
+  spawn(argbufBytes, argc, descriptors) {
     encodeSpawn(this._v, argbufBytes, argc);
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
-    this._onGo();
+    this._onGo(undefined, descriptors);
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
     const res = decodeResponse(this._v);
     if (res.status !== 0) return 127;
     return decodeSpawnResult(this._v);
   }
 
-  spawnPipeline(pipelineBuf, nstages) {
+  spawnPipeline(pipelineBuf, nstages, descriptors) {
     encodeSpawnPipeline(this._v, pipelineBuf, nstages);
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
-    this._onGo();
+    this._onGo(undefined, descriptors);
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
     const res = decodeResponse(this._v);
     if (res.status !== 0) return 127;
     return decodeSpawnResult(this._v);
   }
 
-  spawnRedirect(buf, argc, nredirs) {
+  spawnRedirect(buf, argc, nredirs, descriptors) {
     encodeSpawnRedirect(this._v, buf, argc, nredirs);
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
-    this._onGo();
+    this._onGo(undefined, descriptors);
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
     const res = decodeResponse(this._v);
     if (res.status !== 0) return 127;
     return decodeSpawnResult(this._v);
   }
 
-  forkRun(blockBytes, bg) {
+  forkRun(blockBytes, bg, descriptors) {
     const longBlock = encodeFork(this._v, OP.FORK_RUN, blockBytes, bg);
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
-    this._onGo(longBlock);
+    this._onGo(longBlock, descriptors);
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
     const res = decodeResponse(this._v);
     if (res.status !== 0) return -1;
     return decodeSpawnResult(this._v);
   }
 
-  forkCapture(blockBytes) {
+  forkCapture(blockBytes, descriptors) {
     const longBlock = encodeFork(this._v, OP.FORK_CAPTURE, blockBytes, 0);
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
-    this._onGo(longBlock);
+    this._onGo(longBlock, descriptors);
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
     if (this._v.ctrl[I_STATUS] !== 0) return { error: true };
     const status = this._v.ctrl[I_ARG_LEN];
@@ -577,10 +595,10 @@ export class SyncVfsClient {
     return { captured, status };
   }
 
-  forkPipeline(buf, bg) {
+  forkPipeline(buf, bg, descriptors) {
     const longBlock = encodeFork(this._v, OP.FORK_PIPELINE, buf, bg);
     Atomics.store(this._v.ctrl, I_TURN, TURN_SERVICER);
-    this._onGo(longBlock);
+    this._onGo(longBlock, descriptors);
     Atomics.wait(this._v.ctrl, I_TURN, TURN_SERVICER);
     const res = decodeResponse(this._v);
     if (res.status !== 0) return -1;
@@ -604,6 +622,8 @@ export function createServicer(sab, vfs, opts = {}) {
   const doForkPipeline = opts.forkPipeline;
   const doStdoutWrite = opts.stdoutWrite;
   const doStdinReadable = opts.stdinReadable;
+  /** For a forked shell: what its `HostStream`s read and write. */
+  const { streams } = opts;
 
   let stdinBuf = new Uint8Array(0);
   let stdinEof = false;
@@ -615,7 +635,7 @@ export function createServicer(sab, vfs, opts = {}) {
     Atomics.notify(v.ctrl, I_TURN);
   };
 
-  async function service(longBlock) {
+  async function service(longBlock, descriptors) {
     // Acquire barrier pairing with worker's Atomics.store(TURN, TURN_SERVICER).
     Atomics.load(v.ctrl, I_TURN);
     let result = {};
@@ -623,8 +643,12 @@ export function createServicer(sab, vfs, opts = {}) {
       const req = decodeRequest(v);
       switch (req.op) {
         case OP.READ_STDIN: {
+          if (streams) {
+            result = { bytes: await streams[req.offset].read(req.argLen) ?? new Uint8Array(0) };
+            break;
+          }
           if (stdinBuf.length === 0 && !stdinEof) {
-            const chunk = readStdin ? await readStdin() : null;
+            const chunk = readStdin ? await readStdin(req.argLen) : null;
             if (chunk == null) stdinEof = true;
             else stdinBuf = chunk;
           }
@@ -676,13 +700,19 @@ export function createServicer(sab, vfs, opts = {}) {
           break;
         }
         case OP.POLL_STDIN_MS: {
+          if (streams) {
+            result = { wrote: await streams[req.offset].waitReadable(req.argLen) ? 1 : 0 };
+            break;
+          }
           let ready = stdinBuf.length > 0 || stdinEof;
           if (!ready && doStdinReadable) ready = await doStdinReadable(req.argLen);
           result = { wrote: ready ? 1 : 0 };
           break;
         }
         case OP.POLL_STDIN: {
-          result = { wrote: stdinBuf.length > 0 || stdinEof ? 1 : 0 };
+          let ready = stdinBuf.length > 0 || stdinEof;
+          if (!ready && doStdinReadable) ready = await doStdinReadable(0);
+          result = { wrote: ready ? 1 : 0 };
           break;
         }
         case OP.GET_WINSIZE: {
@@ -694,7 +724,8 @@ export function createServicer(sab, vfs, opts = {}) {
         }
         case OP.WRITE_STDOUT: {
           const outBytes = v.data.slice(0, v.ctrl[I_REQ_LEN]);
-          if (doStdoutWrite) await doStdoutWrite(outBytes);
+          if (streams) await streams[v.ctrl[I_ARG_OFF]].write(outBytes);
+          else if (doStdoutWrite) await doStdoutWrite(outBytes);
           result = { wrote: outBytes.length };
           break;
         }
@@ -740,7 +771,7 @@ export function createServicer(sab, vfs, opts = {}) {
           let exitCode = 127;
           if (doSpawn) {
             try {
-              exitCode = await doSpawn(argv, cwd, env);
+              exitCode = await doSpawn(argv, cwd, env, descriptors);
             } catch {
               exitCode = 1;
             }
@@ -754,7 +785,7 @@ export function createServicer(sab, vfs, opts = {}) {
           let pipeExitCode = 127;
           if (doSpawnPipeline) {
             try {
-              pipeExitCode = await doSpawnPipeline(stages, cwd, env);
+              pipeExitCode = await doSpawnPipeline(stages, cwd, env, descriptors);
             } catch {
               pipeExitCode = 1;
             }
@@ -768,7 +799,7 @@ export function createServicer(sab, vfs, opts = {}) {
           let rdExitCode = 127;
           if (doSpawnRedirect) {
             try {
-              rdExitCode = await doSpawnRedirect(rdArgv, redirs, cwd, env);
+              rdExitCode = await doSpawnRedirect(rdArgv, redirs, cwd, env, descriptors);
             } catch {
               rdExitCode = 1;
             }
@@ -782,7 +813,7 @@ export function createServicer(sab, vfs, opts = {}) {
           let forkExitCode = -1;
           if (doForkRun) {
             try {
-              forkExitCode = await doForkRun(block, bg);
+              forkExitCode = await doForkRun(block, bg, descriptors);
             } catch {
               forkExitCode = -1;
             }
@@ -796,7 +827,7 @@ export function createServicer(sab, vfs, opts = {}) {
           forkCaptured = null;
           if (doForkCapture) {
             try {
-              forkCaptured = await doForkCapture(capBlock);
+              forkCaptured = await doForkCapture(capBlock, descriptors);
             } catch {
               // Reported to the shell below.
             }
@@ -818,7 +849,7 @@ export function createServicer(sab, vfs, opts = {}) {
           let plExitCode = -1;
           if (doForkPipeline) {
             try {
-              plExitCode = await doForkPipeline(blocks, plBg);
+              plExitCode = await doForkPipeline(blocks, plBg, descriptors);
             } catch {
               plExitCode = -1;
             }
@@ -1133,8 +1164,8 @@ export function createYoreFSAdapter(yorefs) {
         await bufferFor(p); // Creates the file.
         return 0;
       }
-      const start = Math.max(0, offset | 0);
       await edit(p, false, (buffer) => {
+        const start = offset === AT_END ? buffer.size : Math.max(0, offset | 0);
         resize(buffer, Math.max(buffer.size, start + bytes.length));
         buffer.bytes.set(bytes, start);
       });

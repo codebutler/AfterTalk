@@ -23,9 +23,11 @@
 import { AFT_SUBCOMMANDS, runAftCommand } from './aft-cli.mjs';
 import { runXattrCommand } from './xattr-cli.mjs';
 import {
+  AT_END,
   createSab,
   createServicer,
   createYoreFSAdapter,
+  movedOn,
   raiseSignal,
 } from './sync-vfs-bridge.mjs';
 import { dirname, normalizePath } from './yorefs.mjs';
@@ -164,10 +166,25 @@ function makeSinkQueue() {
     drain() {
       return [...chunks.splice(0), ...late.splice(0)];
     },
-    read() {
-      if (chunks.length > 0) return Promise.resolve(chunks.shift());
+    /** At most `size` bytes. What is left is for the next reader, which may be another program. */
+    read(size = Infinity) {
+      if (chunks.length > 0) {
+        const chunk = chunks.shift();
+        if (chunk.length <= size) return Promise.resolve(chunk);
+        chunks.unshift(chunk.subarray(size));
+        return Promise.resolve(chunk.subarray(0, size));
+      }
       if (isEof) return Promise.resolve(null);
-      return new Promise((resolve) => { waiter = resolve; });
+      return new Promise((resolve) => {
+        waiter = (bytes) => {
+          if (bytes && bytes.length > size) {
+            chunks.unshift(bytes.subarray(size));
+            resolve(bytes.subarray(0, size));
+          } else {
+            resolve(bytes);
+          }
+        };
+      });
     },
     waitReadable(ms) {
       if (chunks.length > 0 || isEof) return Promise.resolve(true);
@@ -182,6 +199,123 @@ function makeSinkQueue() {
     },
   };
 }
+
+/** The names in `/dev` that stand for a descriptor of the program that opens them. */
+const STD_DEVICES = new Map([['/dev/stdin', 0], ['/dev/stdout', 1], ['/dev/stderr', 2]]);
+
+// ── What a Descriptor Stands For ────────────────────────────────────────────
+// A stream is `{ read(size), waitReadable(ms), write(bytes), isTty }`. `read` gives null at the end, and `write`
+// may return a promise of the time when there is room for more. `fromTerminal` marks the keyboard input.
+
+const EMPTY_STREAM = {
+  read: () => Promise.resolve(null),
+  waitReadable: () => Promise.resolve(true),
+  write: () => {},
+  isTty: false,
+};
+
+/** How much a pipe takes before its writer has to wait. Linux has the same limit (pipe(7)). */
+const PIPE_CAPACITY = 64 * 1024;
+
+/**
+ * A pipe between two programs. Writing to it when its reader has ended calls `onBroken`, which must stop the
+ * writer, as SIGPIPE would.
+ */
+function makePipe(onBroken) {
+  const queue = makeSinkQueue();
+  let length = 0;
+  let isClosed = false;
+  let waiting = [];
+  const letWritersGo = () => {
+    for (const resolve of waiting.splice(0)) resolve();
+  };
+  return {
+    isPipe: true,
+    isTty: false,
+    async read(size) {
+      const bytes = await queue.read(size);
+      length -= bytes?.length ?? 0;
+      if (length < PIPE_CAPACITY) letWritersGo();
+      return bytes;
+    },
+    waitReadable: (ms) => queue.waitReadable(ms),
+    write(bytes) {
+      if (isClosed) {
+        onBroken();
+        return undefined;
+      }
+      length += bytes.length;
+      queue.push(bytes);
+      return length < PIPE_CAPACITY ? undefined : new Promise((resolve) => { waiting.push(resolve); });
+    },
+    /** The writer has ended. */
+    end: () => queue.eof(),
+    /** The reader has ended. */
+    close() {
+      isClosed = true;
+      queue.drain();
+      letWritersGo();
+    },
+  };
+}
+
+function bytesStream(bytes, position = new BigInt64Array(1)) {
+  return {
+    ...EMPTY_STREAM,
+    read(size = Infinity) {
+      const pos = Number(position[0]);
+      if (pos >= bytes.length) return Promise.resolve(null);
+      const chunk = bytes.subarray(pos, pos + Math.min(size, READ_SIZE));
+      position[0] += BigInt(chunk.length);
+      return Promise.resolve(chunk);
+    },
+  };
+}
+
+const READ_SIZE = 16384;
+
+/** A file that the shell has open, from the place where the shell or its last program was. */
+function fileStream(vfs, { path, position, append }) {
+  let lastWrite = Promise.resolve();
+  let hasWritten = false;
+  let error = null;
+  return {
+    ...EMPTY_STREAM,
+    async read(size = Infinity) {
+      let from;
+      let bytes;
+      // When another program has read the same bytes meanwhile, they are its own.
+      do {
+        from = Atomics.load(position, 0);
+        bytes = await vfs.read(path, Number(from), Math.min(size, READ_SIZE));
+      } while (!movedOn(position, from, bytes.length));
+      return bytes.length > 0 ? bytes : null;
+    },
+    write(bytes) {
+      hasWritten = true;
+      lastWrite = lastWrite.then(async () => {
+        if (error) return;
+        // Another program may write here at the same time, so this takes its place in the file first.
+        await vfs.write(path, append ? AT_END : Number(Atomics.add(position, 0, BigInt(bytes.length))), bytes);
+        if (append) Atomics.store(position, 0, BigInt((await vfs.stat(path))?.size ?? 0));
+      }).catch((err) => { error = err; });
+      return lastWrite;
+    },
+    /** Stores what was written. Fails when the file system refuses it. */
+    async store() {
+      await lastWrite;
+      if (error) throw error;
+      if (hasWritten) await vfs.close(path);
+    },
+    path,
+  };
+}
+
+/** What a shell's descriptors stand for when nothing has redirected them. */
+const PLAIN_DESCRIPTORS = {
+  fds: [[0, 0], [1, 1], [2, 2]],
+  entries: [{ stream: 0 }, { stream: 1 }, { stream: 2 }],
+};
 
 // ── Cooked/Raw TTY Line Discipline (for foreground applets & fullscreen TUIs) ─
 
@@ -737,7 +871,11 @@ export class BusyBoxShell {
       },
     });
 
-    const rootSpawnEnv = this._makeSpawnEnv((b) => this._emitStdout(b), null, true);
+    const rootSpawnEnv = this._makeSpawnEnv([
+      { ...EMPTY_STREAM, isTty: true, fromTerminal: true },
+      { ...EMPTY_STREAM, isTty: true, write: (b) => this._emitStdout(b) },
+      { ...EMPTY_STREAM, isTty: true, write: (b) => this._emitStderr(b) },
+    ]);
 
     const servicer = createServicer(sab, this._vfsAdapter, {
       terminal: this._controllingTerminal,
@@ -767,7 +905,7 @@ export class BusyBoxShell {
     worker.onMessage((m) => {
       if (this._disposed) return;
       if (m.t === 'go') {
-        void servicer.service(m.longBlock);
+        void servicer.service(m.longBlock, m.descriptors);
       } else if (m.t === 'out') {
         if (!this._booted) return; // Suppress BusyBox's internal startup banner
         this._emitStdout(m.b);
@@ -1008,7 +1146,10 @@ export class BusyBoxShell {
   async _runBusyBoxApplet(ctx, isFullscreen) {
     const sab = createSab();
     const servicer = createServicer(sab, this._vfsAdapter, {
-      stdin: () => ctx.stdin.read(),
+      // A line from the terminal is for this program. From a file or a pipe, the next one reads what this one leaves.
+      stdin: (size) => ctx.stdin.read(ctx.stdinIsTty === false ? size : undefined),
+      stdinReadable: ctx.stdinIsTty === false ? (ms) => ctx.stdin.waitReadable(ms) : undefined,
+      stdoutWrite: (b) => ctx.stdout.write(b),
       stdinIsTty: ctx.stdinIsTty !== false,
       terminal: ctx.terminal,
       winsize: () => ({ cols: this._winCols, rows: this._winRows }),
@@ -1018,7 +1159,7 @@ export class BusyBoxShell {
     this._childWorkers.add(worker);
 
     const ac = new AbortController();
-    this._fgAborters.add(ac);
+    if (!ctx.background) this._fgAborters.add(ac); // Ctrl-C is for the others.
 
     const argv = ctx.argv[0] === 'busybox' ? ctx.argv : ['busybox', ...ctx.argv];
     // The shell's exported variables. A program starts in the folder that `PWD` names.
@@ -1049,6 +1190,10 @@ export class BusyBoxShell {
       };
       ctx.signal?.addEventListener?.('abort', onAbort);
       ac.signal.addEventListener('abort', onAbort);
+      if (ctx.signal?.aborted) {
+        onAbort();
+        return;
+      }
 
       worker.onMessage((m) => {
         if (m.t === 'go') void servicer.service(m.longBlock);
@@ -1074,6 +1219,7 @@ export class BusyBoxShell {
         tty: ctx.tty !== false,
         stdinIsTty: ctx.stdinIsTty !== false,
         hasTerminal: Boolean(ctx.terminal),
+        blockingStdout: Boolean(ctx.stdout.isPipe),
       });
     });
   }
@@ -1098,179 +1244,174 @@ export class BusyBoxShell {
     return kept;
   }
 
-  _makeSpawnEnv(emit, stdinRead, tty = true) {
-    const interactive = stdinRead === null;
-    const withStdin = interactive
-      ? (fn) => this._withForeground(fn)
-      : (fn) => fn({ read: stdinRead });
-    const eofRead = () => Promise.resolve(null);
+  /**
+   * How a shell starts programs and forks. `streams` is what it got from whoever started it: its descriptors stand
+   * for these, by number, or for files that it has opened itself. Every function gets them as `descriptors`
+   * (see busybox-worker.mjs), because a program starts with the descriptors of its shell (POSIX 2.12).
+   *
+   * @param {object} [options]
+   * @param {AbortSignal} [options.signal] - Stops all that this shell has started
+   * @param {boolean} [options.background] - Whether Ctrl-C leaves it alone
+   */
+  _makeSpawnEnv(streams, { signal, background = false } = {}) {
+    const isInteractive = !background && streams.some((stream) => stream.fromTerminal);
 
-    const spawn = async (argv, cwd, env) => {
-      const pwd = cwd || this.cwd;
-      if (cwd) this._updateCwd(cwd);
-      return withStdin((q) =>
-        this._runCommand({
-          argv,
-          env,
-          cwd: pwd,
-          stdin: { read: () => q.read() },
-          stdout: { write: (b) => emit(b) },
-          stderr: { write: (b) => this._emitStderr(b) },
-          tty,
-          stdinIsTty: interactive,
-          terminal: this._controllingTerminal,
-        }).catch((err) => {
-          this._emitStderr(enc.encode(`${argv[0]}: ${err?.message || err}\n`));
-          return 1;
-        }),
-      );
+    /** Calls `fn` with this shell's streams. Keys go to what it starts, until that ends. */
+    const withStreams = (fn) => {
+      if (!isInteractive) return fn(streams);
+      return this._withForeground((q) => fn(streams.map((stream) => (stream.fromTerminal
+        ? { ...stream, read: (size) => q.read(size), waitReadable: (ms) => q.waitReadable(ms) }
+        : stream))));
     };
 
-    const spawnPipeline = async (stages, cwd, env) => {
-      const pwd = cwd || this.cwd;
-      if (cwd) this._updateCwd(cwd);
-      return withStdin(async (q) => {
-        const pipes = stages.slice(0, -1).map(() => makeSinkQueue());
-        const aborters = stages.map(() => new AbortController());
-        const runs = stages.map((argv, i) => {
-          const isLast = i === stages.length - 1;
-          const stageStdin = i === 0 ? () => q.read() : () => pipes[i - 1].read();
-          const stageStdout = isLast
-            ? { write: (b) => emit(b) }
-            : { write: (b) => pipes[i].push(b) };
-          return this._runCommand({
-            argv,
-            env,
-            cwd: pwd,
-            stdin: { read: stageStdin },
-            stdout: stageStdout,
-            stderr: { write: (b) => this._emitStderr(b) },
-            tty: isLast ? tty : false,
-            stdinIsTty: i === 0 && interactive,
-            terminal: this._controllingTerminal,
-            signal: aborters[i].signal,
-          })
-            .catch((err) => {
-              this._emitStderr(enc.encode(`${argv[0]}: ${err?.message || err}\n`));
-              return 1;
-            })
-            .then((code) => {
-              if (!isLast) pipes[i].eof();
-              for (let j = 0; j < i; j++) aborters[j].abort();
-              return code;
-            });
-        });
-        const codes = await Promise.all(runs);
-        return codes[codes.length - 1];
+    /**
+     * Calls `run` with what the descriptors stand for: a map from descriptor to stream. Afterwards what was written
+     * is stored.
+     */
+    const withOpenFiles = ({ fds, entries } = PLAIN_DESCRIPTORS, run) => withStreams(async (own) => {
+      const opened = entries.map((entry) => {
+        if (entry.stream !== undefined) return own[entry.stream];
+        if (entry.bytes) return bytesStream(entry.bytes, entry.position);
+        if (entry.terminal) return this._terminalStream();
+        return fileStream(this._vfsAdapter, entry);
       });
+      const open = new Map(fds.map(([fd, index]) => [fd, opened[index]]));
+      let exitCode = await run(open);
+      for (const stream of opened) {
+        try {
+          await stream.store?.();
+        } catch (err) {
+          open.get(2)?.write(enc.encode(`sh: can't save '${stream.path}': ${err?.message || err}\n`));
+          exitCode ||= 1;
+        }
+      }
+      return exitCode;
+    });
+
+    const runProgram = ({ argv, cwd, env, stdin = EMPTY_STREAM, stdout = EMPTY_STREAM, stderr = EMPTY_STREAM, stop = signal }) =>
+      this._runCommand({
+        argv,
+        env,
+        cwd,
+        stdin,
+        stdout,
+        stderr,
+        tty: stdout.isTty,
+        stdinIsTty: stdin.isTty,
+        terminal: this._controllingTerminal,
+        signal: stop,
+        background,
+      }).catch((err) => {
+        stderr.write(enc.encode(`${argv[0]}: ${err?.message || err}\n`));
+        return 1;
+      });
+
+    /**
+     * Connects `count` stages with pipes, starts them with `runStage(index, { stdin, stdout, signal })`, and gives
+     * the exit code of the last one. Without `stdin` or `stdout`, a stage has that of the whole pipeline.
+     */
+    const runStages = async (count, runStage) => {
+      const aborters = Array.from({ length: count }, () => new AbortController());
+      const stopAll = () => aborters.forEach((ac) => ac.abort());
+      signal?.addEventListener('abort', stopAll);
+      const pipes = aborters.slice(0, -1).map((ac) => makePipe(() => ac.abort()));
+      const codes = await Promise.all(aborters.map(async (ac, i) => {
+        const code = await runStage(i, { stdin: pipes[i - 1], stdout: pipes[i], signal: ac.signal });
+        pipes[i]?.end();
+        pipes[i - 1]?.close();
+        return code;
+      }));
+      signal?.removeEventListener('abort', stopAll);
+      return codes.at(-1);
     };
 
-    const spawnRedirect = async (argv, redirs, cwd, env) => {
+    const spawn = (argv, cwd, env, descriptors) => {
       const pwd = cwd || this.cwd;
       if (cwd) this._updateCwd(cwd);
-      return withStdin(async (q) => {
-        const source = (read, isTty = false) => ({ read, isTty });
-        const bytesSource = (bytes) => {
-          let off = 0;
-          return source(() => {
-            if (off >= bytes.length) return Promise.resolve(null);
-            const chunk = bytes.subarray(off, off + 16384);
-            off += chunk.length;
-            return Promise.resolve(chunk);
-          });
+      return withOpenFiles(descriptors, (open) =>
+        runProgram({ argv, env, cwd: pwd, stdin: open.get(0), stdout: open.get(1), stderr: open.get(2) }));
+    };
+
+    const spawnPipeline = (stages, cwd, env, descriptors) => {
+      const pwd = cwd || this.cwd;
+      if (cwd) this._updateCwd(cwd);
+      return withOpenFiles(descriptors, (open) => runStages(stages.length, (i, pipes) => runProgram({
+        argv: stages[i],
+        env,
+        cwd: pwd,
+        stdin: pipes.stdin ?? open.get(0),
+        stdout: pipes.stdout ?? open.get(1),
+        stderr: open.get(2),
+        stop: pipes.signal,
+      })));
+    };
+
+    const spawnRedirect = (argv, redirs, cwd, env, descriptors) => {
+      const pwd = cwd || this.cwd;
+      if (cwd) this._updateCwd(cwd);
+      // Redirections apply in order (POSIX 2.7): `>f 2>&1` is not `2>&1 >f`.
+      return withOpenFiles(descriptors, async (open) => {
+        const fail = (message) => {
+          open.get(2)?.write(enc.encode(`sh: ${message}\n`));
+          return 1;
         };
-        const closed = { ...source(eofRead), write: () => {} };
-        /** What each descriptor stands for. Redirections apply in order (POSIX 2.7): `>f 2>&1` is not `2>&1 >f`. */
-        const fds = new Map([
-          [0, source(() => q.read(), interactive)],
-          [1, { write: (b) => emit(b), isTty: tty }],
-          [2, { write: (b) => this._emitStderr(b), isTty: true }],
-        ]);
         const files = [];
 
         for (const { fd, op, path } of redirs) {
           if (op === 3) {
-            fds.set(fd, bytesSource(enc.encode(path))); // The text of a here-document.
+            open.set(fd, bytesStream(enc.encode(path))); // The text of a here-document.
             continue;
           }
           if (op === 4) {
-            const copied = path === '-' ? closed : fds.get(Number(path));
-            if (!copied) {
-              this._emitStderr(enc.encode(`sh: ${path}: bad file descriptor\n`));
-              return 1;
-            }
-            fds.set(fd, copied);
+            const copied = path === '-' ? EMPTY_STREAM : open.get(Number(path));
+            if (!copied) return fail(`${path}: bad file descriptor`);
+            open.set(fd, copied);
             continue;
           }
           const targetPath = resolveAgainstCwd(pwd, path);
-          if (targetPath === '/dev/tty') {
-            fds.set(fd, op === 2
-              ? source(this._controllingTerminal.read, true)
-              : { write: (b) => (fd === 2 ? this._emitStderr(b) : this._emitStdout(b)), isTty: true });
+          if (STD_DEVICES.has(targetPath)) {
+            const device = open.get(STD_DEVICES.get(targetPath));
+            if (!device) return fail(`can't open ${path}: no such device`);
+            open.set(fd, device);
+          } else if (targetPath === '/dev/tty') {
+            open.set(fd, this._terminalStream());
+          } else if (targetPath === '/dev/null') {
+            open.set(fd, EMPTY_STREAM);
           } else if (op === 2) {
-            if (targetPath === '/dev/null') {
-              fds.set(fd, source(eofRead));
-              continue;
-            }
             try {
               await this.saveFiles();
-              fds.set(fd, bytesSource(await this.yorefs.readFile(targetPath)));
+              open.set(fd, bytesStream(await this.yorefs.readFile(targetPath)));
             } catch {
-              this._emitStderr(enc.encode(`sh: can't open ${path}: no such file\n`));
-              return 1;
+              return fail(`can't open ${path}: no such file`);
             }
           } else {
+            // The shell opens redirections before it runs the command (POSIX 2.9.1), so a folder that isn't there
+            // stops it here. Writing the file at the end would make the folder.
+            const parent = dirname(targetPath);
+            if (parent === '/dev') return fail(`can't create ${path}: Permission denied`);
+            const folder = await this.yorefs.stat(parent).catch(() => null);
+            if (folder?.type !== 'dir') return fail(`can't create ${path}: nonexistent directory`);
             const file = { chunks: [], path: targetPath, append: op === 1 };
             files.push(file);
-            fds.set(fd, {
-              write: (b) => file.chunks.push(b instanceof Uint8Array ? b.slice() : enc.encode(String(b))),
-              isTty: false,
+            open.set(fd, {
+              ...EMPTY_STREAM,
+              write: (b) => { file.chunks.push(b instanceof Uint8Array ? b.slice() : enc.encode(String(b))); },
             });
           }
         }
 
-        // The shell opens redirections before it runs the command (POSIX 2.9.1), so a folder that isn't there
-        // stops it here. Writing the file at the end would make the folder.
-        for (const { fd, op, path } of redirs) {
-          if (op !== 0 && op !== 1) continue;
-          const parent = dirname(resolveAgainstCwd(pwd, path));
-          const folder = parent === '/dev' ? { type: 'dir' } : await this.yorefs.stat(parent).catch(() => null);
-          if (folder?.type !== 'dir') {
-            this._emitStderr(enc.encode(`sh: can't create ${path}: nonexistent directory\n`));
-            return 1;
-          }
-        }
-
-        const stdin = fds.get(0);
-        const stdout = fds.get(1);
-        const stderr = fds.get(2);
-        let exitCode = 0;
-        try {
-          exitCode = await this._runCommand({
-            argv,
-            env,
-            cwd: pwd,
-            stdin: { read: stdin.read ?? eofRead },
-            stdout: { write: stdout.write ?? (() => {}) },
-            stderr: { write: stderr.write ?? (() => {}) },
-            tty: Boolean(stdout.isTty),
-            stdinIsTty: Boolean(stdin.isTty),
-            terminal: this._controllingTerminal,
-          });
-        } catch (err) {
-          this._emitStderr(enc.encode(`${argv[0]}: ${err?.message || err}\n`));
-          exitCode = 1;
-        }
-
+        const stderr = open.get(2);
+        let exitCode = await runProgram({
+          argv, env, cwd: pwd, stdin: open.get(0), stdout: open.get(1), stderr,
+        });
         for (const col of files) {
-          if (col.path === '/dev/null') continue;
           const combined = concatBytes(col.chunks);
           try {
             await this.saveFiles();
             if (col.append) await this.yorefs.appendFile(col.path, combined);
             else await this.yorefs.writeFile(col.path, combined);
           } catch (err) {
-            this._emitStderr(enc.encode(`${col.path}: ${err?.message || err}\n`));
+            stderr?.write(enc.encode(`${col.path}: ${err?.message || err}\n`));
             exitCode = 1;
           }
         }
@@ -1278,137 +1419,135 @@ export class BusyBoxShell {
       });
     };
 
-    const runForkChild = (block, { childEmit, childStdinRead, terminalFg = false, childTty = true, childStdinReadable }) =>
-      new Promise((resolve) => {
-        const childSab = createSab();
-        const childEnv = this._makeSpawnEnv(childEmit, terminalFg ? null : childStdinRead, childTty);
-        const childServicer = createServicer(childSab, this._vfsAdapter, {
-          stdin: childStdinRead,
-          stdinReadable: childStdinReadable,
-          terminal: this._controllingTerminal,
-          winsize: () => ({ cols: this._winCols, rows: this._winRows }),
-          ...childEnv,
-          stdoutWrite: (b) => childEmit(b),
-        });
+    /**
+     * Runs `block` in a new shell, with the streams `own` and the descriptors of this one, but with `replaced`
+     * (descriptor -> stream) instead of some of them.
+     */
+    const runForkChild = async (block, own, { fds, entries } = PLAIN_DESCRIPTORS, replaced = new Map(), options = {}) => {
+      const childStreams = [];
+      const childEntries = [];
+      const origins = []; // The stream or the entry here that each of `childEntries` stands for.
+      const childFds = fds.map(([fd, index]) => {
+        const entry = entries[index];
+        const origin = replaced.get(fd) ?? (entry.stream !== undefined ? own[entry.stream] : entry);
+        let childIndex = origins.indexOf(origin);
+        if (childIndex < 0) {
+          childIndex = origins.push(origin) - 1;
+          childEntries.push(origin === entry
+            ? entry
+            : { stream: childStreams.push(origin) - 1, isTty: origin.isTty });
+        }
+        return [fd, childIndex];
+      });
+      const streamOf = (fd) => {
+        const entry = childEntries[childFds.find(([childFd]) => childFd === fd)?.[1]];
+        return entry?.stream !== undefined ? childStreams[entry.stream] : null;
+      };
 
-        spawnRuntimeWorker().then((w) => {
-          this._childWorkers.add(w);
-          const ac = new AbortController();
-          this._fgAborters.add(ac);
-          let settled = false;
-          const done = (code) => {
-            if (settled) return;
-            settled = true;
-            ac.signal.removeEventListener('abort', onAbort);
-            this._fgAborters.delete(ac);
-            this._childWorkers.delete(w);
-            w.terminate();
-            resolve(code);
-          };
-          const onAbort = () => {
-            done(130);
-            void this.saveFiles();
-          };
-          ac.signal.addEventListener('abort', onAbort);
-
-          w.onMessage((m) => {
-            if (m.t === 'go') void childServicer.service(m.longBlock);
-            else if (m.t === 'out') childEmit(m.b);
-            else if (m.t === 'err') this._emitStderr(m.b);
-            else if (m.t === 'exit') done(m.code ?? 0);
-          });
-          w.onError(() => done(127));
-          w.postMessage({
-            mode: 'sh',
-            module: this._assets.shModule,
-            sab: childSab,
-            argv: ['sh', '--fs'],
-            env: {
-              HOME: this.home,
-              USER: 'aftertalk',
-              PATH: '/bin',
-              PWD: this.cwd,
-              TERM: 'xterm-256color',
-            },
-            cwd: this.cwd,
-            forkBlock: block,
-            blockingStdout: true,
-            hasTerminal: true,
-            tty: childTty,
-            stdinIsTty: terminalFg,
-          });
-        }).catch(() => resolve(127));
+      const inBackground = background || Boolean(options.background);
+      const ac = new AbortController();
+      const childSab = createSab();
+      const childServicer = createServicer(childSab, this._vfsAdapter, {
+        streams: childStreams,
+        terminal: this._controllingTerminal,
+        winsize: () => ({ cols: this._winCols, rows: this._winRows }),
+        ...this._makeSpawnEnv(childStreams, { signal: ac.signal, background: inBackground }),
       });
 
-    const forkRun = async (block, bg) => {
-      if (bg) {
-        void runForkChild(block, {
-          childEmit: (b) => this._emitStdout(b),
-          childStdinRead: eofRead,
-          childTty: true,
-        });
-        return 0;
+      let w;
+      try {
+        w = await spawnRuntimeWorker();
+      } catch {
+        return 127;
       }
-      if (!interactive) {
-        return runForkChild(block, {
-          childEmit: emit,
-          childStdinRead: stdinRead,
-          childTty: tty,
+      return new Promise((resolve) => {
+        this._childWorkers.add(w);
+        if (!inBackground) this._fgAborters.add(ac);
+        const stop = options.signal ?? (options.background ? undefined : signal);
+        const stopChild = () => ac.abort();
+        let settled = false;
+        const done = (code) => {
+          if (settled) return;
+          settled = true;
+          stop?.removeEventListener('abort', stopChild);
+          this._fgAborters.delete(ac);
+          this._childWorkers.delete(w);
+          w.terminate();
+          resolve(code);
+        };
+        ac.signal.addEventListener('abort', () => {
+          done(130);
+          void this.saveFiles();
         });
-      }
-      return this._withForeground((q) =>
-        runForkChild(block, {
-          childEmit: emit,
-          childStdinRead: () => q.read(),
-          terminalFg: true,
-          childTty: true,
-        }),
-      );
+        stop?.addEventListener('abort', stopChild);
+        if (stop?.aborted || this._disposed) {
+          stopChild();
+          return;
+        }
+
+        w.onMessage((m) => {
+          if (m.t === 'go') {
+            void childServicer.service(m.longBlock, m.descriptors);
+          } else if (m.t === 'err') {
+            (streamOf(2) ?? own[2])?.write(m.b);
+          } else if (m.t === 'exit') {
+            done(m.code ?? 0);
+          }
+        });
+        w.onError(() => done(127));
+        w.postMessage({
+          mode: 'sh',
+          module: this._assets.shModule,
+          sab: childSab,
+          argv: ['sh', '--fs'],
+          env: {
+            HOME: this.home,
+            USER: 'aftertalk',
+            PATH: '/bin',
+            PWD: this.cwd,
+            TERM: 'xterm-256color',
+          },
+          cwd: this.cwd,
+          forkBlock: block,
+          hasTerminal: true,
+          tty: Boolean(streamOf(1)?.isTty),
+          stdinIsTty: Boolean(streamOf(0)?.isTty),
+          descriptors: { fds: childFds, entries: childEntries },
+        });
+      });
     };
 
-    const forkCapture = async (block) => {
+    /** The descriptors that read the keyboard read nothing in `$(...)` and in the background. */
+    const withoutKeyboard = (own) => own.map((stream) => (stream.fromTerminal ? EMPTY_STREAM : stream));
+
+    const forkRun = async (block, bg, descriptors) => {
+      if (bg) {
+        void runForkChild(block, withoutKeyboard(streams), descriptors, undefined, { background: true });
+        return 0;
+      }
+      return withStreams((own) => runForkChild(block, own, descriptors));
+    };
+
+    const forkCapture = async (block, descriptors) => {
       const chunks = [];
-      const status = await runForkChild(block, {
-        childEmit: (b) => chunks.push(b instanceof Uint8Array ? b.slice() : enc.encode(String(b))),
-        childStdinRead: eofRead,
-        childTty: false,
-      });
+      const output = { ...EMPTY_STREAM, write: (b) => { chunks.push(b); } };
+      const status = await runForkChild(block, withoutKeyboard(streams), descriptors, new Map([[1, output]]));
       return { captured: concatBytes(chunks), status };
     };
 
-    const forkPipeline = async (blocks, bg) => {
-      const execPipe = async (q) => {
-        const pipes = blocks.slice(0, -1).map(() => makeSinkQueue());
-        const runs = blocks.map((block, i) => {
-          const isLast = i === blocks.length - 1;
-          const stageStdin = i === 0 ? (q ? () => q.read() : eofRead) : () => pipes[i - 1].read();
-          const stageReadable = i === 0
-            ? (q ? (ms) => q.waitReadable(ms) : undefined)
-            : (ms) => pipes[i - 1].waitReadable(ms);
-          const stageEmit = isLast
-            ? (bg ? (b) => this._emitStdout(b) : emit)
-            : (b) => pipes[i].push(b);
-          return runForkChild(block, {
-            childEmit: stageEmit,
-            childStdinRead: stageStdin,
-            childStdinReadable: stageReadable,
-            childTty: isLast ? (bg ? true : tty) : false,
-          }).then((code) => {
-            if (!isLast) pipes[i].eof();
-            return code;
-          });
-        });
-        const codes = await Promise.all(runs);
-        return codes[codes.length - 1];
-      };
+    const forkPipeline = async (blocks, bg, descriptors) => {
+      const run = (own) => runStages(blocks.length, (i, pipes) => {
+        const replaced = new Map();
+        if (pipes.stdin) replaced.set(0, pipes.stdin);
+        if (pipes.stdout) replaced.set(1, pipes.stdout);
+        return runForkChild(blocks[i], own, descriptors, replaced, { background: Boolean(bg), signal: pipes.signal });
+      });
       if (bg) {
-        void execPipe(null);
+        void run(withoutKeyboard(streams));
         return 0;
       }
-      if (!interactive) {
-        return execPipe(stdinRead ? { read: stdinRead, waitReadable: () => Promise.resolve(true) } : null);
-      }
-      return this._withForeground((q) => execPipe(q));
+      // All stages get the keys from the same queue.
+      return withStreams((own) => run(own.map((stream) => ({ ...stream, fromTerminal: false }))));
     };
 
     return {
@@ -1418,6 +1557,16 @@ export class BusyBoxShell {
       forkRun,
       forkCapture,
       forkPipeline,
+    };
+  }
+
+  _terminalStream() {
+    return {
+      ...EMPTY_STREAM,
+      isTty: true,
+      read: () => this._controllingTerminal.read(),
+      waitReadable: (ms) => this._controllingTerminal.readable(ms),
+      write: (b) => this._controllingTerminal.write(b),
     };
   }
 
