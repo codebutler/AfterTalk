@@ -245,8 +245,7 @@ struct ChatServerTests {
     }
 }
 
-// One test waits for up to two minutes, for when the machine stands still.
-@Suite("Chat client and server", .timeLimit(.minutes(5)))
+@Suite("Chat client and server", .timeLimit(.minutes(1)))
 struct ChatClientTests {
     /// Three clients of the real client code, each on a node of its own.
     @Test func threePeopleTalk() async throws {
