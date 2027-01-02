@@ -178,7 +178,7 @@ struct LobbyRoomTests {
         #expect(line.isClosed && atZoe.pictures.isEmpty)
         try await zoe.room.showPicture(of: line.id)
         #expect(await zoe.room.snapshot?.pictures == [line.id: picture.inLobby])
-        #expect(await mac.messages.contains("Eric/AfterTalk: [Picture, 64 x 48]"))
+        #expect(await eventually { await mac.messages.contains("Eric/AfterTalk: [Picture, 64 x 48]") })
         await #expect(throws: LobbyService.Problem.noPicture) { try await zoe.room.showPicture(of: line.id + 1) }
         await mac.leave()
         for computer in [eric, dana, zoe] { await computer.stop() }
