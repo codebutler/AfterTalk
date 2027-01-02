@@ -66,15 +66,16 @@ build() {
   cd "${srcdir}/AfterTalk-${pkgver}"
 
   export AFTERTALK_ENABLE_LINUX_GUI=1
-  swift build -c release --product aft
-  swift build -c release --product AfterTalkGUI
+  # With Swift's own libraries inside: whoever installs the package doesn't need Swift.
+  swift build -c release --static-swift-stdlib --product aft
+  swift build -c release --static-swift-stdlib --product AfterTalkGUI
 }
 
 package() {
   cd "${srcdir}/AfterTalk-${pkgver}"
 
   local bin_dir
-  bin_dir="$(AFTERTALK_ENABLE_LINUX_GUI=1 swift build -c release --show-bin-path)"
+  bin_dir="$(AFTERTALK_ENABLE_LINUX_GUI=1 swift build -c release --static-swift-stdlib --show-bin-path)"
 
   install -Dm755 "${bin_dir}/aft" "${pkgdir}/usr/bin/aft"
   install -Dm755 "${bin_dir}/AfterTalkGUI" "${pkgdir}/usr/bin/AfterTalkGUI"

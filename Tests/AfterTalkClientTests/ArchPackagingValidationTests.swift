@@ -91,6 +91,11 @@ struct ArchPackagingValidationTests {
             #expect(content.contains("install=aftertalk.install"))
         }
 
+        // The package names no Swift runtime in `depends`, so every build has it inside.
+        for line in pkgbuild.split(separator: "\n") where line.contains("swift build") {
+            #expect(line.contains("--static-swift-stdlib"), "\(line)")
+        }
+
         #expect(pkgbuildBin.contains("source_x86_64="))
         #expect(pkgbuildBin.contains("source_aarch64="))
 

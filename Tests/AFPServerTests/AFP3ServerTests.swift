@@ -45,6 +45,10 @@ struct AFP3ServerTests {
         private var fileLengths: [String: Int64] = ["huge.bin": 0]
         private var rsrcLengths: [String: Int64] = ["huge.bin": 0]
         private var chunks: [String: [(offset: Int64, data: Data)]] = [:]
+        /// Called before each write. With it, forks collect small writes, as in the browser.
+        private var beforeWrite: (@Sendable () async -> Void)?
+
+        func collectWrites(beforeWrite: @escaping @Sendable () async -> Void) { self.beforeWrite = beforeWrite }
 
         init(
             name: String = "BigVol",
@@ -127,7 +131,8 @@ struct AFP3ServerTests {
 
         func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
             guard fileLengths[path] != nil else { throw AFPVolumeError.objectNotFound }
-            return SparseForkHandle(volume: self, key: path, isResourceFork: resourceFork)
+            let fork = SparseForkHandle(volume: self, key: path, isResourceFork: resourceFork)
+            return beforeWrite == nil ? fork : WriteCoalescingForkHandle(fork, idleTime: .seconds(3600))
         }
 
         func readSparse(key: String, isResource: Bool, offset: Int64, length: Int32) -> Data {
@@ -155,7 +160,8 @@ struct AFP3ServerTests {
             return out
         }
 
-        func writeSparse(key: String, isResource: Bool, offset: Int64, data: Data) -> Int64 {
+        func writeSparse(key: String, isResource: Bool, offset: Int64, data: Data) async -> Int64 {
+            await beforeWrite?()
             let storeKey = isResource ? "\(key)#rsrc" : key
             chunks[storeKey, default: []].append((offset: offset, data: data))
             let newEnd = offset + Int64(data.count)
@@ -923,6 +929,57 @@ struct AFP3ServerTests {
         #expect(readBE64(eofLockResp.payload, at: 0) == UInt64(bigOffset))
         let eofUnlockResp = await send(buildLockExt(flags: 0x01, ref: forkRef1, offset: bigOffset, length: UInt64.max), to: handler1, session: session1)
         #expect(eofUnlockResp.errorCode == 0)
+    }
+
+    private enum LockEnd: CaseIterable { case unlock, close, session }
+
+    @Test("Locked bytes are stored before the lock ends", arguments: LockEnd.allCases)
+    private func lockOutlivesCollectedWrites(end: LockEnd) async throws {
+        let volume = Sparse64Volume(name: "Vol")
+        let config = AFPServerConfig(
+            serverName: "Host", enableAppleTalk: false, enableTCP: true, allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
+        )
+        let shared = AFPServerSharedState(volumes: [volume], volumeAccess: config.volumeAccess)
+        let sessions = [StubSession(clientDescription: "writer"), StubSession(clientDescription: "reader")]
+        let handlers = sessions.enumerated().map { index, session in
+            AFPSessionHandler(session: session, id: UInt32(index + 1), config: config, volumes: [volume], shared: shared)
+        }
+        func send(_ payload: [UInt8], writeData: Data? = nil, by index: Int) async -> AFPServerResponse {
+            await self.send(Data(payload), writeData: writeData, to: handlers[index], session: sessions[index])
+        }
+        func lock(_ fork: UInt16, unlock: Bool = false, by index: Int) async -> Int32 {
+            await send([0x3B, unlock ? 1 : 0] + be16(fork) + be64(0) + be64(3), by: index).errorCode
+        }
+        let results = Locked<[Int32]>([])
+        let readerFork = Locked<UInt16>(0)
+        await volume.collectWrites {
+            let result = await lock(readerFork.withLock { $0 }, by: 1)
+            results.withLock { $0.append(result) }
+        }
+        var forks: [UInt16] = []
+        for index in 0...1 {
+            #expect(await send([UInt8](buildLoginExt(version: "AFP3.2", uam: "No User Authent", user: "")), by: index).errorCode == 0)
+            #expect(await send([UInt8](buildOpenVol(bitmap: 0x0020, name: "Vol")), by: index).errorCode == 0)
+            let reply = await send([0x1A, 0] + be16(1) + be32(2) + be16(0) + be16(3) + utf8Path("huge.bin"), by: index)
+            #expect(reply.errorCode == 0)
+            forks.append(readBE16(reply.payload, at: 2))
+        }
+        readerFork.withLock { $0 = forks[1] }
+
+        #expect(await lock(forks[0], by: 0) == 0)
+        let write = [0x3D, 0] + be16(forks[0]) + be64(0) + be64(3)
+        #expect(await send(write, writeData: Data("new".utf8), by: 0).errorCode == 0)
+        #expect(results.withLock { $0 }.isEmpty)
+        switch end {
+        case .unlock: #expect(await lock(forks[0], unlock: true, by: 0) == 0)
+        case .close: #expect(await send([0x04, 0] + be16(forks[0]), by: 0).errorCode == 0)
+        case .session: await handlers[0].closeForks()
+        }
+        // The other Mac asked while the bytes were on their way.
+        #expect(results.withLock { $0 } == [AFPResultCode.lockErr.rawValue])
+        #expect(await lock(forks[1], by: 1) == 0)
+        #expect(await send([0x3C, 0] + be16(forks[1]) + be64(0) + be64(3), by: 1).payload == Data("new".utf8))
     }
 
     // MARK: - 6. FPGetSessionToken, FPDisconnectOldSession, FPSyncDir/Fork, FPZzzzz, UTF-8 FPMapID/MapName, UnixPrivs

@@ -1528,7 +1528,8 @@ private final class ExecutionContext {
         switch ordinal {
         case .first: return items[0]
         case .last: return items[items.count - 1]
-        case .middle: return items[items.count / 2]
+        // Half the count, rounded up: item 2 of 4 (AppleScript Language Guide, "Reference Forms", Middle).
+        case .middle: return items[(items.count - 1) / 2]
         case .some: return items[Int.random(in: 0..<items.count)]
         case .every: return .list(items)
         case .second: return items[try resolveAppleScriptIndex(2, count: items.count, at: loc)]

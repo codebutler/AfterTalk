@@ -783,6 +783,13 @@ struct AppleScriptEngineTests {
         #expect(seen == ["1", "2", "3"])
     }
 
+    @Test("'middle item' rounds half the count up", arguments: [
+        ("{1}", 1), ("{1, 2}", 1), ("{1, 2, 3}", 2), ("{1, 2, 3, 4}", 2), ("{1, 2, 3, 4, 5}", 3),
+    ])
+    func middleItem(list: String, expected: Int) async throws {
+        #expect(try await AppleScriptInterpreter.run("middle item of \(list)").formattedResult == "\(expected)")
+    }
+
     @Test func listItemWithVariableIndexIsSet() async throws {
         #expect(try await evaluate("""
         set theList to {1, 2, 3}

@@ -486,8 +486,14 @@ static OSErr Finish(Offer *offer) {
         error = HDelete(offer->volume, offer->folder, offer->name);
         if (error == fnfErr) error = noErr;
     }
-    if (error == noErr) error = HRename(offer->volume, offer->folder, offer->part, offer->name);
-    if (error == noErr) offer->part[0] = 0;
+    if (error == noErr) {
+        // The file is complete, and the one that it replaces is gone: from here on it stays, even if it keeps this name.
+        if (HRename(offer->volume, offer->folder, offer->part, offer->name) != noErr) {
+            CopyString(offer->name, offer->part, 31);
+            ShowFileNote(offer, "\p is what you received. It could not be renamed.");
+        }
+        offer->part[0] = 0;
+    }
     FlushVol(NULL, offer->volume);
     return error;
 }

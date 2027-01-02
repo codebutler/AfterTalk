@@ -234,15 +234,16 @@ public actor AFPSessionHandler {
         let staleForkRefs = openForks
             .filter { $0.value.volumeID == volumeID }
             .sorted { $0.key < $1.key }
-        var toClose: [OpenFork] = []
-        for (ref, fork) in staleForkRefs {
-            openForks.removeValue(forKey: ref)
-            shared.byteRangeLocks.release(sessionID: id, forkRef: ref)
-            toClose.append(fork)
-        }
-        for fork in toClose {
-            try? await fork.handle.close(reason: .cleanup)
-        }
+        for (ref, _) in staleForkRefs { openForks.removeValue(forKey: ref) }
+        for (ref, fork) in staleForkRefs { try? await close(fork, ref, reason: .cleanup) }
+    }
+
+    /// Closes a fork that is no longer in ``openForks``, and then ends its locks and its access and deny modes
+    /// (*Inside AppleTalk, 2nd Ed.*, p. 13-56), also when closing failed. In this order, because some volumes store the
+    /// last writes only now, and whoever gets the lock next must read them.
+    func close(_ fork: OpenFork, _ forkRef: UInt16, reason: ForkCloseReason) async throws {
+        defer { shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef) }
+        try await fork.handle.close(reason: reason)
     }
 
     /// Resolve an open `VolumeID` against both this session's `openVolumes` set and the live
@@ -266,8 +267,7 @@ public actor AFPSessionHandler {
         guard let fork = openForks[forkRef] else { return nil }
         guard let entry = shared.volume(id: fork.volumeID) else {
             openForks.removeValue(forKey: forkRef)
-            shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
-            try? await fork.handle.close(reason: .cleanup)
+            try? await close(fork, forkRef, reason: .cleanup)
             return nil
         }
         guard effectiveAccess(for: entry) != .hidden else {
@@ -411,7 +411,6 @@ public actor AFPSessionHandler {
     ///
     /// The session's token (`FPGetSessionToken`) ends here too, also when no fork is open.
     func closeForks() async {
-        shared.byteRangeLocks.release(sessionID: id)
         shared.removeSessionTokens(for: id)
         sessionToken = nil
         enumeration = nil
@@ -423,15 +422,15 @@ public actor AFPSessionHandler {
             }
             guard !openForks.isEmpty else {
                 openVolumes.removeAll()
+                shared.byteRangeLocks.release(sessionID: id)
                 return
             }
-            let forks = openForks.sorted { $0.key < $1.key }.map(\.value)
+            let forks = openForks.sorted { $0.key < $1.key }
             openForks.removeAll()
             openVolumes.removeAll()
-            shared.byteRangeLocks.release(sessionID: id)
             forkClosingTurn += 1
             forkClosing = (forkClosingTurn, Task {
-                for fork in forks { try? await fork.handle.close(reason: .cleanup) }
+                for (ref, fork) in forks { try? await close(fork, ref, reason: .cleanup) }
             })
         }
     }

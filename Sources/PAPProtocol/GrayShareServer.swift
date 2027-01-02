@@ -875,6 +875,8 @@ public struct GrayShareSessionHandler: Sendable {
             let candidate = token ^ 0x0080_0000
             spoolToken = candidate == 0 ? 1 : candidate
         }
+        // A new spool file is empty, also if the session never finished the one before.
+        resetSpoolBuffers()
         activeSpoolToken = spoolToken
         var body = Data(capacity: 4)
         appendBE32(spoolToken, to: &body)
