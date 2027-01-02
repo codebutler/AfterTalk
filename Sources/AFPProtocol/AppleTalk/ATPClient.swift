@@ -324,10 +324,11 @@ actor ATPClient {
 /// Nothing answered an ATP request after every retry: the responder is
 /// gone, unreachable or too slow. Distinct from an AFP error so a caller can
 /// report a timeout rather than a protocol failure.
-public struct ATPResponseTimeout: Error, CustomStringConvertible, Sendable {
+public struct ATPResponseTimeout: LocalizedError, CustomStringConvertible, Sendable {
     public let attempts: Int
     public init(attempts: Int) { self.attempts = attempts }
     public var description: String { "no ATP response after \(attempts) attempts" }
+    public var errorDescription: String? { "The server did not answer." }
 }
 
 // Note: AEPConstants is now defined in AEPPacketBuilder.swift

@@ -632,6 +632,14 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("10e-quit-with-services-alert.png", in: outputDir, focusedOnly: true)
         appState.answerCloseDuringTransferPrompt(false)
+
+        // 10f. The alert when quitting would stop a backup
+        appState.closeDuringTransferPrompt = CloseDuringTransferPrompt(
+            quittingWith: [], services: [], backups: ["Quadra 800"]
+        )
+        await waitFrames(300)
+        await snap("10f-quit-during-backup-alert.png", in: outputDir, focusedOnly: true)
+        appState.answerCloseDuringTransferPrompt(false)
     }
 
     /// The Server Address dialog for each transport.
