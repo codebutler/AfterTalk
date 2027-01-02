@@ -147,7 +147,8 @@ public enum CrashReportSanitizer {
     public static func sanitizeString(_ input: String) -> String {
         guard !input.isEmpty else { return input }
 
-        var text = input
+        // The passes below end a name at a quote. The apostrophe in "Jane's Mac" isn't one.
+        var text = hideApostrophes(input)
         // Pass 1: Sensitive URLs and embedded user:pass@ URL credentials
         text = redactURLsAndCredentials(text)
         // Pass 2: Home directory prefixes (/Users/<name>/, /home/<name>/, C:\Users\<name>\)
@@ -158,14 +159,36 @@ public enum CrashReportSanitizer {
         text = redactCLIFlagsAndKeyValues(text)
         // Pass 5: Token-level redaction (IPv6, IPv4, AppleTalk net.node.socket, Tailscale/mDNS hosts, Nostr npub/nsec)
         text = redactNetworkAndPeerTokens(text)
-        return text
+        return text.replacingOccurrences(of: String(hiddenApostrophe), with: "'")
+    }
+
+    /// Stands for an apostrophe inside a word while the passes run. From Unicode's private use area, so that no text
+    /// has it.
+    private static let hiddenApostrophe: Character = "\u{E027}"
+
+    /// Replaces every `'` that belongs to a word by ``hiddenApostrophe``: one between two letters or digits ("Jane's"),
+    /// and one after a word when no quote is open ("James' Mac").
+    private static func hideApostrophes(_ input: String) -> String {
+        guard input.contains("'") else { return input }
+        var chars = Array(input)
+        var isQuoteOpen = false
+        for i in chars.indices where chars[i] == "'" {
+            let followsWord = i > 0 && (chars[i - 1].isLetter || chars[i - 1].isNumber)
+            let precedesWord = i + 1 < chars.count && (chars[i + 1].isLetter || chars[i + 1].isNumber)
+            if followsWord && (precedesWord || !isQuoteOpen) {
+                chars[i] = hiddenApostrophe
+            } else {
+                isQuoteOpen.toggle()
+            }
+        }
+        return String(chars)
     }
 
     /// Sanitizes a filesystem path, replacing home directory prefixes with `~/` and redacting
     /// any embedded IPs, hostnames, or AppleTalk identifiers.
     public static func sanitizePath(_ path: String) -> String {
         guard !path.isEmpty else { return path }
-        return sanitizeString(redactHomeDirectories(path))
+        return sanitizeString(redactHomeDirectories(hideApostrophes(path)))
     }
 
     // MARK: - Pass 1: URLs & Credentials

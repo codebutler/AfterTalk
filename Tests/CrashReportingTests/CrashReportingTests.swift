@@ -136,6 +136,22 @@ struct CrashReportingTests {
         #expect(scrubbed.contains("AfterTalk 1.2.3"))
     }
 
+    @Test("An apostrophe inside a name doesn't end it, and a quote still does", arguments: [
+        ("connecting to Jane's Mac:AFPServer@Home failed", "connecting to [REDACTED_NBP] failed"),
+        ("connecting to Mac:AFPServer@Jane's failed", "connecting to [REDACTED_NBP] failed"),
+        ("connecting to Jane's:Custom@* failed", "connecting to [REDACTED_NBP] failed"),
+        ("open /Volumes/Jane's Disk/file.txt", "open /Volumes/[REDACTED]/file.txt"),
+        ("open /Users/o'brien/file.txt", "open ~/file.txt"),
+        ("afp://jane's-mac/Share failed", "afp://[REDACTED] failed"),
+        ("connecting to James' Mac:AFPServer@Home failed", "connecting to [REDACTED_NBP] failed"),
+        ("can't open 'Mac:AFPServer@Home' now", "can't open '[REDACTED_NBP]' now"),
+        ("it can't be read", "it can't be read"),
+    ])
+    func apostrophes(input: String, expected: String) {
+        #expect(CrashReportSanitizer.sanitizeString(input) == expected)
+        #expect(CrashReportSanitizer.sanitizePath(input) == expected)
+    }
+
     @Test("The name of a printer is redacted once its NBP type is known")
     func printerNames() {
         CrashReportSanitizer.addNBPTypes(["Test Printer 880"])
