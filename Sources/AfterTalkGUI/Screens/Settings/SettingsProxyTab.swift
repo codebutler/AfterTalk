@@ -54,7 +54,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Proxy Activity") { [self] in
-                appState.openRetroProxyLogWindow()
+                appState.openActivityWindow(of: appState.retroProxyService)
             },
             serviceControl: control
         )

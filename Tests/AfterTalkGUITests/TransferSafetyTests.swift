@@ -104,7 +104,7 @@ struct TransferSafetyTests {
         let app = AppState()
         app.fileSharingService.volumes = []
         app.showSettings = true
-        app.selectedSettingsTab = SettingsPane.appleShare.rawValue
+        app.selectedSettingsPane = .appleShare
         let browser = BrowserSession(
             client: AFPClient(transport: DemoNoOpAFPTransport()), volumeID: 1,
             volumeName: "Macintosh HD", serverName: "Quadra", ownsVolume: false, isReadOnly: true
@@ -248,7 +248,7 @@ struct TransferSafetyTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let sharing = FileSharingService(persistsSettings: false)
-        let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
+        let networks = try AppleTalkNetworks.only(.appleTalk(LToUDPLink(port: try FreePort.udp())))
         sharing.volumes = [SharedVolumeConfig(name: "Files", path: folder.path)]
         sharing.enableTCP = true
         sharing.tcpHost = "127.0.0.1"
@@ -544,8 +544,8 @@ struct TransferSafetyTests {
     @Test("A backup of a saved AppleTalk server uses its network, name and zone")
     func backupOfSavedTunnel() throws {
         let saved = SavedServer(
-            name: "Quadra", transportType: "aurp", host: "5.10.250", port: 3870, interface: "192.0.2.1",
-            aurpLocalPort: 4387, isGuest: true, username: "", lastVolume: "Disk")
+            name: "Quadra", transportType: "aurp", host: "5.10.250", port: 0,
+            interface: "aurp://192.0.2.1:3870?localPort=4387", isGuest: true, username: "", lastVolume: "Disk")
         var job = AFPBackupJobConfig(
             name: "Q", transport: AFPBackupTransportConfig(
                 transportType: "aurp", host: "5.10.250", port: 3870, savedServerKey: saved.key),

@@ -132,7 +132,7 @@ struct VolumeSelectScreen: Screen {
                         headline: labels.volumeSelectDisabledCaption,
                         actions: [
                             PlatinumBannerAction(labels.volumeSelectSettingsButton) { [self] in
-                                state.openFinderIntegrationWindow()
+                                state.openSettingsWindow(.finder)
                             }
                         ],
                         explicitWidth: availW

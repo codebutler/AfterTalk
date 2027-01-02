@@ -84,7 +84,9 @@ enum PrintDestinationKind: Int32, CaseIterable {
 
 /// Runs the virtual printers and the AirPrint bridge, and keeps their settings.
 @MainActor
-final class PrintSharingService {
+final class PrintSharingService: Sendable {
+    let activityWindow = ActivityWindow(name: "printers", title: "Printing Activity", otherNames: ["printing_activity"])
+
     static let settings = StoredSettings<PrintSharingService>(
         key: "AfterTalkGUI.PrintSharingConfig.v1",
         fields: [

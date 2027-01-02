@@ -54,7 +54,7 @@ final class AppleTalkPingService {
     }
 
     func start(
-        transport: AppleTalkToolTransportSpec,
+        transport: AppleTalkToolNetwork,
         localNode: UInt8
     ) {
         let query = target.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -98,7 +98,7 @@ final class AppleTalkPingService {
             return
         }
 
-        let ifaceSpec = transport.interfaceSpec
+        let ifaceSpec = transport.link.interface
         let ifaceLabel = transport.displayLabel
         let clientSocket = AEPConstants.defaultClientSocket
 

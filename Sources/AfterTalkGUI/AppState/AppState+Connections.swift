@@ -75,17 +75,10 @@ extension AppState: LoginHost {
     /// Construct the appropriate `AFPTransport` for `selection` honoring XPC helper settings.
     func makeAFPTransport(for selection: ServerSelection) throws -> any AFPTransport {
         try links.checkIsOn(selection.transport)
-        let useXPC: Bool = {
-            switch selection.transport {
-            case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)
-            case .ltoUDP, .tashTalk, .aurp: return false
-            case .tcp: return shouldUseHelper(forInterface: nil)
-            }
-        }()
         return try PlatformBridge.makeAFPTransport(
             for: selection,
             localNode: links.localNodeNumber,
-            useXPC: useXPC
+            useXPC: shouldUseHelper(forInterface: selection.transport.network.appleTalkInterface)
         )
     }
 
@@ -419,7 +412,7 @@ extension AppState: LoginHost {
     /// Mount the active Platinum Finder browser session's volume in the host OS (FSKit on macOS, FUSE on Linux).
     func mountFocusedSessionInFinder() {
         guard fskitService.extensionStatus.isWorking else {
-            openFinderIntegrationWindow()
+            openSettingsWindow(.finder)
             showError(
                 title: mountLabels.mountUnavailableAlertTitle,
                 message: mountLabels.mountUnavailableAlertMessage
@@ -457,20 +450,10 @@ extension AppState: LoginHost {
         networkMonitor = nil
         #endif
         discovery.stop()
-        fileSharingService.stop(persistStop: false)
-        printSharingService.stopAllPrintServices(persistStop: false)
-        macIPGatewayService.stop(persistStop: false)
-        timeServerService.stop(persistStop: false)
-        chatRoomService.stop(persistStop: false)
-        chatRoomService.leaveAllRooms()
-        netBootService.stop(persistStop: false)
-        arapService.stop(persistStop: false)
-        retroProxyService.stopAll(persistStop: false)
-        routerService.stop(persistStop: false)
         #if !os(WASI)
         let lobby = p2pService.manager?.lobby
         #endif
-        p2pService.stop(persistStop: false)
+        stopServicesForQuitting()
         let mounts = fskitService.stopAllManagedMounts()
         let remoteScreens = [anaService.stopAll(), timbuktuService.stopAll()]
         helperMonitor.disconnect()

@@ -65,24 +65,14 @@ struct GUIStateTree {
         case .closeDuringTransfer: return "close_during_transfer_alert"
         case .widgetGallery: return "widget_gallery"
         case .settings: return "settings"
-        case .appleShareActivity: return "appleshare_activity"
-        case .backupActivity: return "backup_activity"
-        case .printers: return "printers"
+        case .activity(let window): return window.name
         case .laserWriterUtility: return "laserwriter_utility"
         case .mountedVolumes: return "mounted_volumes"
         case .appleTalkTools: return "appletalk_tools"
-        case .routerActivity: return "router_activity"
         case .programLinking: return "program_linking"
         case .scriptEditor: return "script_editor"
         case .helperMonitor: return "helper_monitor"
-        case .p2pActivity: return "p2p_activity"
-        case .retroProxyLog: return "retro_proxy_log"
-        case .timeActivity: return "time_activity"
-        case .chatActivity: return "chat_activity"
         case .chatRoom(let window): return "chat_room:\(window.id.uuidString)"
-        case .netBootActivity: return "netboot_activity"
-        case .arapActivity: return "arap_activity"
-        case .mcpActivity: return "mcp_activity"
         case .mcpAgentInstructions: return "mcp_agent_instructions"
         case .anaRemoteScreen(let win): return "ana_remote:\(win.id.uuidString)"
         case .anaTextChat(let win): return "ana_chat:\(win.id.uuidString)"
@@ -114,7 +104,7 @@ struct GUIStateTree {
     }
 
     private var windows: Value {
-        .object([
+        var windows: [String: Value] = [
             "main_window": .bool(app.showMainWindow),
             "main_window_view": .string(app.mainWindowViewMode.rawValue),
             "compact_mode": .bool(app.isMainWindowCompact),
@@ -125,25 +115,14 @@ struct GUIStateTree {
             "setup_wizard": .bool(app.showSetupWizard),
             "about": .bool(app.showAbout),
             "settings": .bool(app.showSettings),
-            "settings_tab": .int(Int(app.selectedSettingsTab)),
-            "appleshare_activity": .bool(app.showAppleShareActivity),
-            "backup_activity": .bool(app.showBackupActivity),
-            "printers": .bool(app.showPrinters),
+            "settings_tab": .int(Int(app.selectedSettingsPane.rawValue)),
             "laserwriter_utility": .bool(app.showLaserWriterUtility),
             "mounted_volumes": .bool(app.showMountedVolumes),
             "appletalk_tools": .bool(app.showAppleTalkTools),
-            "router_activity": .bool(app.showRouterActivity),
             "program_linking": .bool(app.showProgramLinking),
             "script_editor": .bool(app.showScriptEditor),
             "helper_monitor": .bool(app.showHelperMonitor),
-            "p2p_activity": .bool(app.showP2PActivity),
-            "retro_proxy_log": .bool(app.showRetroProxyLog),
-            "time_activity": .bool(app.showTimeActivity),
-            "chat_activity": .bool(app.showChatActivity),
             "chat_rooms": .array(chatWindows),
-            "netboot_activity": .bool(app.showNetBootActivity),
-            "arap_activity": .bool(app.showARAPActivity),
-            "mcp_activity": .bool(app.showMCPActivity),
             "mcp_agent_instructions": .bool(app.showMCPAgentInstructions),
             "ana_remote_windows": .int(app.anaService.remoteWindows.filter(\.isOpen).count),
             "ana_share_screen_active": .bool(app.anaService.shareScreen.isSharing),
@@ -153,7 +132,9 @@ struct GUIStateTree {
             "remote_control_sessions": .array(remoteScreens),
             "browsers": .array(browsers),
             "disk_images": .array(diskImages),
-        ])
+        ]
+        for window in app.activityServices.map(\.activityWindow) { windows[window.name] = .bool(window.isOpen) }
+        return .object(windows)
     }
 
     private var browsers: [Value] {
@@ -296,9 +277,9 @@ struct GUIStateTree {
             "scheme_index": .int(app.appearance.schemeIndex),
             "appearance_mode": .int(Int(app.appearance.mode)),
             "pinned_toolbar_services": .array(
-                ToolbarServiceButton.allCases
+                app.toolbarServices.map(\.button)
                     .filter { app.pinnedToolbarServices.contains($0) }
-                    .map { .string($0.rawValue) }
+                    .map { .string($0.id) }
             ),
         ])
     }
@@ -324,20 +305,9 @@ struct GUIStateTree {
     }
 
     private var services: Value {
-        .object([
-            "file_sharing": .bool(app.fileSharingService.isRunning),
-            "backups": .bool(app.backupService.isSchedulerRunning),
-            "print_sharing": .bool(app.printSharingService.isRunning),
-            "airprint_bridge": .bool(app.printSharingService.isAirPrintRunning),
-            "router": .bool(app.routerService.isRunning),
-            "macip": .bool(app.macIPGatewayService.isRunning),
-            "time_server": .bool(app.timeServerService.isRunning),
-            "chat": .bool(app.chatRoomService.isRunning),
-            "netboot": .bool(app.netBootService.isRunning),
-            "retro_proxy": .bool(app.retroProxyService.isAnyRunning),
-            "arap": .bool(app.arapService.isRunning),
-            "p2p": .bool(app.p2pService.snapshot.isRunning),
-        ])
+        var services: [String: Value] = ["p2p": .bool(app.p2pService.isRunning)]
+        for service in app.mcpServices { services[service.mcpStateName] = .bool(service.isRunning) }
+        return .object(services)
     }
 
     private var mcp: Value {

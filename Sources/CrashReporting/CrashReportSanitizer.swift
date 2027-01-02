@@ -51,15 +51,8 @@ public enum CrashReportSanitizer {
 
     /// Known Classic Mac OS AppleTalk NBP entity types used to recognize `Object:Type@Zone`
     /// tuples unambiguously without false positives on C++ / Swift symbols.
-    private static let knownNBPTypes: Set<String> = [
+    private static let knownNBPTypes = Locked<Set<String>>([
         "afpserver",
-        "laserwriter",
-        "imagewriter",
-        "deskwriter",
-        "stylewriter",
-        "epsonlq2", "epson stylus color 880",
-        "colorstylewriter4000", "colorstylewriter6000",
-        "lwselect300",
         "workstation",
         "timelord",
         "ppctoolbox",
@@ -72,7 +65,15 @@ public enum CrashReportSanitizer {
         "netboot",
         "arap",
         "snmppower",
-    ]
+    ])
+
+    /// Adds the NBP types of printers, so that their names are redacted too. Programs that deal with printers call it
+    /// before ``CrashReportingService/startIfAllowed(config:store:environment:isDebugBuild:linuxUploadTransport:)``.
+    ///
+    /// This module doesn't know the printers itself, because the Finder extension and the helper use it too.
+    public static func addNBPTypes(_ types: [String]) {
+        knownNBPTypes.withLock { $0.formUnion(types.map { $0.lowercased() }) }
+    }
 
     /// URL schemes whose entire authority/path may contain hostnames, server names,
     /// AppleTalk addresses, share names, or invite tokens.
@@ -146,7 +147,8 @@ public enum CrashReportSanitizer {
     public static func sanitizeString(_ input: String) -> String {
         guard !input.isEmpty else { return input }
 
-        var text = input
+        // The passes below end a name at a quote. The apostrophe in "Jane's Mac" isn't one.
+        var text = hideApostrophes(input)
         // Pass 1: Sensitive URLs and embedded user:pass@ URL credentials
         text = redactURLsAndCredentials(text)
         // Pass 2: Home directory prefixes (/Users/<name>/, /home/<name>/, C:\Users\<name>\)
@@ -157,14 +159,36 @@ public enum CrashReportSanitizer {
         text = redactCLIFlagsAndKeyValues(text)
         // Pass 5: Token-level redaction (IPv6, IPv4, AppleTalk net.node.socket, Tailscale/mDNS hosts, Nostr npub/nsec)
         text = redactNetworkAndPeerTokens(text)
-        return text
+        return text.replacingOccurrences(of: String(hiddenApostrophe), with: "'")
+    }
+
+    /// Stands for an apostrophe inside a word while the passes run. From Unicode's private use area, so that no text
+    /// has it.
+    private static let hiddenApostrophe: Character = "\u{E027}"
+
+    /// Replaces every `'` that belongs to a word by ``hiddenApostrophe``: one between two letters or digits ("Jane's"),
+    /// and one after a word when no quote is open ("James' Mac").
+    private static func hideApostrophes(_ input: String) -> String {
+        guard input.contains("'") else { return input }
+        var chars = Array(input)
+        var isQuoteOpen = false
+        for i in chars.indices where chars[i] == "'" {
+            let followsWord = i > 0 && (chars[i - 1].isLetter || chars[i - 1].isNumber)
+            let precedesWord = i + 1 < chars.count && (chars[i + 1].isLetter || chars[i + 1].isNumber)
+            if followsWord && (precedesWord || !isQuoteOpen) {
+                chars[i] = hiddenApostrophe
+            } else {
+                isQuoteOpen.toggle()
+            }
+        }
+        return String(chars)
     }
 
     /// Sanitizes a filesystem path, replacing home directory prefixes with `~/` and redacting
     /// any embedded IPs, hostnames, or AppleTalk identifiers.
     public static func sanitizePath(_ path: String) -> String {
         guard !path.isEmpty else { return path }
-        return sanitizeString(redactHomeDirectories(path))
+        return sanitizeString(redactHomeDirectories(hideApostrophes(path)))
     }
 
     // MARK: - Pass 1: URLs & Credentials
@@ -257,7 +281,7 @@ public enum CrashReportSanitizer {
                 }
                 // Ensure the user part is not a known NBP type or protocol keyword, and `@` precedes a host char.
                 let passPart = String(chars[(cIdx + 1)..<i]).lowercased()
-                if knownNBPTypes.contains(passPart) {
+                if knownNBPTypes.withLock({ $0.contains(passPart) }) {
                     return nil
                 }
                 if i + 1 < n && (chars[i + 1].isLetter || chars[i + 1].isNumber || chars[i + 1] == "[") {
@@ -460,7 +484,7 @@ public enum CrashReportSanitizer {
                     if let cIdx = colonIdx, cIdx > lastRedactedEnd, cIdx + 1 < i {
                         let typeText = String(chars[(cIdx + 1)..<i]).trimmingCharacters(in: .whitespaces)
                         let typeLower = typeText.lowercased()
-                        let isKnownType = knownNBPTypes.contains(typeLower)
+                        let isKnownType = knownNBPTypes.withLock { $0.contains(typeLower) }
                         let looksLikeCompactNBP = !typeText.contains(" ")
                             && !typeText.isEmpty
                             && typeText.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }

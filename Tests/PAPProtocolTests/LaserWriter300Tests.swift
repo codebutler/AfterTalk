@@ -101,12 +101,12 @@ struct LaserWriter300Tests {
         var file = StyleWriterPrintFile()
         try file.appendText("Hello")
         let job = try #require(StyleWriterPrintFile.forks(of: file.job(title: "Letter")))
-        let laser = StyleWriterPrintFile.forks(job, for: .laserWriter300)
-        #expect(laser.data.dropFirst(12).prefix(120) == StyleWriterPrintFile.printRecord(for: .laserWriter300))
+        let laser = StyleWriterPrintFile.forks(job, for: StyleWriterPrintFile.Model.laserWriter300.driver)
+        #expect(laser.data.dropFirst(12).prefix(120) == StyleWriterPrintFile.Model.laserWriter300.record)
         #expect(StyleWriterPrintFile(dataFork: laser.data)?.pages == file.pages)
         #expect(StyleWriterPrintFile.names(inResourceFork: laser.resources).title == "Letter")
 
-        let back = StyleWriterPrintFile.forks(laser, for: .styleWriterII)
+        let back = StyleWriterPrintFile.forks(laser, for: StyleWriterPrintFile.Model.styleWriter.driver)
         #expect(back.data == job.data)
     }
 }

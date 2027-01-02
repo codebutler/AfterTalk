@@ -5,6 +5,7 @@
 
 #if !os(WASI)
 
+import Shared
 import Foundation
 import AFPProtocol
 import AFPSession
@@ -63,14 +64,13 @@ extension PlatformBridge {
     }
 
     nonisolated static func makeAppleTalkToolDatagramIO(
-        spec: AppleTalkToolTransportSpec,
+        network: AppleTalkToolNetwork,
         socket: UInt8,
         preferredNode: UInt8? = nil
     ) -> any AppleTalkDatagramIO {
-        let useXPC = if case .etherTalk(_, true) = spec { true } else { false }
-        return (try? AppleTalkDatagramOpener.make(
-            transport: spec.networkTransport,
-            mode: RuntimeMode(useXPC: useXPC),
+        (try? AppleTalkDatagramOpener.make(
+            transport: .appleTalk(network.link),
+            mode: RuntimeMode(useXPC: network.useXPC),
             replySocket: socket,
             preferredNode: preferredNode
         ).io) ?? LocalAppleTalkService()

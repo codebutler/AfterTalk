@@ -292,7 +292,7 @@ public struct RemoteHostPAPInfo: Codable, Equatable, Sendable {
         let lowerType = nbpType.lowercased()
         let isLW = lowerType == "laserwriter"
 
-        if lowerType == "imagewriter" || lowerType == "lq" {
+        if ClassicPrinterType.from(nbpType: nbpType)?.usesBinaryPAPStatus == true {
             return decodeImageWriterBitmask(raw: reply.rawStatus, nbpType: nbpType)
         }
 

@@ -1,66 +1,66 @@
 // NetworkTransport.swift
 // Shared
 //
-// Unified transport enum for all network transports (TCP, EtherTalk, LToUDP, AURP)
-// Used by CLI, helper daemon, and XPC protocol
+// How to reach a file server: TCP, or an AppleTalk network.
 
 #if os(WASI)
 public import FoundationEssentials
 #else
 public import Foundation
 #endif
+public import AppleTalkCore
 
-/// Network transport types for AFP connections
-public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStringConvertible {
-    /// AFP over TCP/DSI (port 548 default)
+/// The network that leads to an AFP server.
+public enum NetworkTransport: Sendable, Hashable, CustomStringConvertible {
+    /// AFP over TCP/DSI.
     case tcp(host: String, port: UInt16)
+    /// AFP over ASP, on any kind of AppleTalk network.
+    case appleTalk(any AppleTalkLink)
 
-    /// AFP over AppleTalk/ASP via EtherTalk (raw Ethernet frames)
-    case etherTalk(interface: String)
+    /// The name of TCP in options and settings, beside ``AppleTalkLinks/typeNames``.
+    public static let tcpTypeName = "tcp"
 
-    /// AFP over AppleTalk/ASP via LocalTalk over UDP multicast (default 239.192.76.84:1954)
-    case ltoUDP(group: String = "239.192.76.84", port: UInt16 = 1954)
+    /// What a person can choose as the transport.
+    public static let typeNames = [tcpTypeName] + AppleTalkLinks.typeNames
 
-    /// AFP over AppleTalk/ASP via RFC 1504 AURP over UDP (default port 387)
-    case aurp(peerHost: String, peerPort: UInt16 = 387, localPort: UInt16 = 387)
-
-    /// AFP over AppleTalk/ASP via native TashTalk USB LocalTalk serial port (1 Mbps, RTS/CTS)
-    case tashTalk(device: String)
-
-    /// Human-readable description
-    public var description: String {
+    /// The AppleTalk network. `nil` for TCP.
+    public var link: (any AppleTalkLink)? {
         switch self {
-        case .tcp(let host, let port):
-            return "tcp://\(host):\(port)"
-        case .etherTalk(let interface):
-            return "ethertalk://\(interface)"
-        case .ltoUDP(let group, let port):
-            return "ltoudp://\(group):\(port)"
-        case .aurp(let peerHost, let peerPort, _):
-            return "aurp://\(peerHost):\(peerPort)"
-        case .tashTalk(let device):
-            return "tashtalk://\(device)"
+        case .tcp: nil
+        case .appleTalk(let link): link
         }
     }
+
+    /// The interface name that services, settings and logs use for this transport, such as `"en0"`
+    /// or `"ltoudp://239.192.76.84:1954"`. `nil` for TCP.
+    public var appleTalkInterface: String? { link?.interface }
 
     /// The name of this kind of transport in options and settings, such as `"ltoudp"`.
-    public var typeName: String {
+    public var typeName: String { link?.typeName ?? Self.tcpTypeName }
+
+    public var description: String {
         switch self {
-        case .tcp: "tcp"
-        case .etherTalk: "ethertalk"
-        case .ltoUDP: "ltoudp"
-        case .aurp: "aurp"
-        case .tashTalk: "tashtalk"
+        case .tcp(let host, let port): "tcp://\(host):\(port)"
+        case .appleTalk(let link):
+            link.interface.contains("://") ? link.interface : "\(link.typeName)://\(link.interface)"
         }
     }
 
-    /// Whether this transport supports NBP discovery
-    public var supportsDiscovery: Bool {
+    public static func == (left: NetworkTransport, right: NetworkTransport) -> Bool {
+        switch (left, right) {
+        case (.tcp(let host, let port), .tcp(let otherHost, let otherPort)): host == otherHost && port == otherPort
+        case (.appleTalk(let link), .appleTalk(let other)): AnyHashable(link) == AnyHashable(other)
+        case (.tcp, .appleTalk), (.appleTalk, .tcp): false
+        }
+    }
+
+    public func hash(into hasher: inout Hasher) {
         switch self {
-        case .tcp:
-            return false  // TCP has no NBP
-        case .etherTalk, .ltoUDP, .aurp, .tashTalk:
-            return true
+        case .tcp(let host, let port):
+            hasher.combine(host)
+            hasher.combine(port)
+        case .appleTalk(let link):
+            hasher.combine(AnyHashable(link))
         }
     }
 }

@@ -101,7 +101,6 @@ extension AppState {
         stopStatusBar()
         stopTelemetryHeartbeat()
         updateService.stop()
-        mcpService.stop(persistStop: false)
         let finish = disconnectAll()
         // A server that no longer answers must not keep the program open.
         let (signals, signal) = AsyncStream.makeStream(of: Void.self)

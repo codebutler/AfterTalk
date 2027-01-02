@@ -3,21 +3,40 @@
 import AppleTalkCore
 import Foundation
 
+extension ClassicPrinterType {
+    /// EPSON Stylus COLOR 880 that EPSON Printer Server shares on Mac OS 9. The NBP type was seen on the network (§4.7).
+    public static let epsonShared = ClassicPrinterType(
+        token: "sc880",
+        displayName: "Shared EPSON SC 880",
+        nbpType: "EPSON Stylus COLOR 880",
+        kind: .inkjet, transport: "epsonATP", needsName: true,
+        jobFormat: .printFile(.epsonShared)
+    )
+}
+
+extension StyleWriterPrintFile.Model {
+    /// Intermediate PICTs for SC 880 6.40E. PREC 44 gives the printable rectangle and PREC 50 the sheet in dots (§4.7).
+    public static let epsonShared = Self(
+        name: "EPSON SC 880",
+        pageWidth: 594, pageHeight: 743, // 2,970 by 3,715 dots at 360 dpi
+        paper: [-9, -9, 783, 603], paperDots: [-45, -45, 3915, 3015],
+        mark: .init(offset: 116, bytes: Array("6Mz ".utf8)), // The driver's signature at the end of PREC 44
+        printRecord: { _ in EpsonSpool.printRecord() }
+    )
+}
+
 /// EPSON Printer Server pulls QuickDraw files over ATP (Inside AppleTalk, 2nd ed., ch. 9).
 /// The network card driver uses a different NBP type and PAP.
 struct EpsonSharedPrinterDriver: PrinterDriver {
     /// How long the Mac may take to ask for the last block again. Tests shorten it.
     var lastReleaseWait: Duration = .seconds(10)
 
-    /// NBP lookup observed with SC 880, §4.7.
-    func supports(nbpType: String) -> Bool {
-        ClassicPrinterType.from(nbpType: nbpType) == .epsonShared
-    }
+    let printers = [ClassicPrinterType.epsonShared]
 
     /// Use the same intermediate PICT pages as Printer Share. The SC 880 wrapper needs
     /// the resolved share name, which is available only at submission time (§4.7).
     func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
-        try await StyleWriterPrinterDriver().makeJob(from: file, for: .epsonShared, color: color)
+        try await StyleWriterPrinterDriver.makePrintFile(from: file, for: printer, color: color)
     }
 
     /// Command 0 requests the host's 54-byte information record after a four-byte result (§4.7).

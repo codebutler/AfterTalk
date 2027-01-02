@@ -27,14 +27,14 @@ struct ARAPActivityScreen: Screen {
     }()
 
     @UIBuilder var body: Void {
-        Window("Dial-In Activity\(AfterTalkWindowID.arapActivity)",
+        Window(arap.activityWindow.titleAndID,
                style: .utility,
-               open: appState.$showARAPActivity,
+               open: arap.activityWindow.$isOpen,
                size: ImVec2(780, 440),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(560, 320),
                maxSize: ImVec2(1400, 1000)) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .arapActivity }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(arap.activityWindow) }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
             ContentRegion { [self] avail in
@@ -65,7 +65,7 @@ struct ARAPActivityScreen: Screen {
                     subtitle: headerSubtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Dial-In Settings") { [self] in
-                        appState.openARAPSettingsWindow()
+                        appState.openSettingsWindow(.dialIn)
                     },
                     serviceControl: headerControl
                 )

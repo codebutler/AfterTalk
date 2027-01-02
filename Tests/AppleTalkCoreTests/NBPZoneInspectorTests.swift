@@ -478,7 +478,7 @@ struct NBPZoneInspectorTests {
                 node: 42,
                 socket: 250
             )
-            #expect(entity.category == expectedCategory)
+            #expect(NBPZoneEntity.category(forType: typeName) == expectedCategory)
             #expect(entity.friendlyTypeName == expectedFriendly)
             #expect(entity.echoAddress == AppleTalkAddress(network: 100, node: 42, socket: 4))
             #expect(entity.addressString == "100.42.250")

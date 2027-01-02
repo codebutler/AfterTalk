@@ -96,50 +96,41 @@ struct AURPTunnelID: Equatable {
 
 /// A server selected for connection
 struct ServerSelection {
-    enum Transport: Equatable {
-        case etherTalk(interface: String, address: AppleTalkAddress)
-        case ltoUDP(group: String, port: UInt16, address: AppleTalkAddress)
-        case tashTalk(device: String, address: AppleTalkAddress)
-        case aurp(peerHost: String, peerPort: UInt16, localPort: UInt16, address: AppleTalkAddress)
-        case tcp(host: String, port: UInt16)
+    /// How to reach it.
+    struct Transport: Equatable {
+        let network: NetworkTransport
+        /// The server's AppleTalk address. `nil` for TCP.
+        let address: AppleTalkAddress?
 
-        /// The network that leads to the server.
-        var network: NetworkTransport {
-            switch self {
-            case .etherTalk(let interface, _): .etherTalk(interface: interface)
-            case .ltoUDP(let group, let port, _): .ltoUDP(group: group, port: port)
-            case .tashTalk(let device, _): .tashTalk(device: device)
-            case .aurp(let peerHost, let peerPort, let localPort, _):
-                .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-            case .tcp(let host, let port): .tcp(host: host, port: port)
-            }
+        private init(network: NetworkTransport, address: AppleTalkAddress?) {
+            self.network = network
+            self.address = address
         }
 
-        /// The server's AppleTalk address. `nil` for TCP.
-        var address: AppleTalkAddress? {
-            switch self {
-            case .etherTalk(_, let address), .ltoUDP(_, _, let address), .tashTalk(_, let address),
-                 .aurp(_, _, _, let address):
-                address
-            case .tcp: nil
-            }
+        static func tcp(host: String, port: UInt16) -> Self {
+            Self(network: .tcp(host: host, port: port), address: nil)
+        }
+
+        static func appleTalk(_ link: any AppleTalkLink, _ address: AppleTalkAddress) -> Self {
+            Self(network: .appleTalk(link), address: address)
         }
 
         /// The address as this computer's own AppleTalk networks know it. `nil` for a server behind
         /// an AURP tunnel, which has its own numbering, and for TCP.
         var localAppleTalkAddress: AppleTalkAddress? {
-            if case .aurp = self { nil } else { address }
+            network.link?.isTunnel == true ? nil : address
         }
 
         /// The same way to another AppleTalk address.
-        func to(_ address: AppleTalkAddress) -> Transport {
-            switch self {
-            case .etherTalk(let interface, _): .etherTalk(interface: interface, address: address)
-            case .ltoUDP(let group, let port, _): .ltoUDP(group: group, port: port, address: address)
-            case .tashTalk(let device, _): .tashTalk(device: device, address: address)
-            case .aurp(let peerHost, let peerPort, let localPort, _):
-                .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort, address: address)
-            case .tcp: self
+        func to(_ address: AppleTalkAddress) -> Self {
+            network.link.map { .appleTalk($0, address) } ?? self
+        }
+
+        /// The address for people. The usual TCP port is left out.
+        var addressLabel: String {
+            switch network {
+            case .tcp(let host, let port): port == 548 ? host : "\(host):\(port)"
+            case .appleTalk: address?.description ?? ""
             }
         }
     }
@@ -163,22 +154,9 @@ struct ServerSelection {
     }
 
     var subtitle: String {
-        switch transport {
-        case .tcp(let host, let port):
-            let hostStr = port == 548 ? host : "\(host):\(port)"
-            return "\(hostStr), TCP/IP"
-        case .etherTalk(let iface, let addr) where PeerAppleTalkNode.isPeerInterface(iface):
-            return "\(addr.network).\(addr.node).\(addr.socket), Peer Sharing"
-        case .etherTalk(let iface, let addr):
-            return "\(addr.network).\(addr.node).\(addr.socket), AppleTalk (\(iface))"
-        case .ltoUDP(let group, let port, let addr):
-            return "\(addr.network).\(addr.node).\(addr.socket), LToUDP (\(group):\(port))"
-        case .tashTalk(let device, let addr):
-            let short = TashTalkConstants.shortDeviceName(for: device)
-            return "\(addr.network).\(addr.node).\(addr.socket), TashTalk (\(short))"
-        case .aurp(let peerHost, let peerPort, _, let addr):
-            return "\(addr.network).\(addr.node).\(addr.socket), AURP (\(peerHost):\(peerPort))"
-        }
+        guard let link = transport.network.link else { return "\(transport.addressLabel), TCP/IP" }
+        let detail = link.detail.map { " (\($0))" } ?? ""
+        return "\(transport.addressLabel), \(type(of: link).serverKind)\(detail)"
     }
 }
 
@@ -323,24 +301,15 @@ enum FocusedWindowKind {
     case closeDuringTransfer
     case widgetGallery
     case settings
-    case appleShareActivity
-    case backupActivity
-    case printers
+    /// The window of a service, such as "Time Activity".
+    case activity(ActivityWindow)
     case laserWriterUtility
     case mountedVolumes
     case appleTalkTools
-    case routerActivity
     case programLinking
     case scriptEditor
     case helperMonitor
-    case p2pActivity
-    case retroProxyLog
-    case timeActivity
-    case chatActivity
     case chatRoom(ChatWindow)
-    case netBootActivity
-    case arapActivity
-    case mcpActivity
     case mcpAgentInstructions
     case anaRemoteScreen(ANARemoteScreenWindow)
     case anaTextChat(ANAChatWindow)
@@ -371,23 +340,12 @@ enum AfterTalkWindowID {
     static let closeDuringTransfer = "###close_during_transfer"
     static let volumeSelect = "###volume_select"
     static let settings = "###settings"
-    static let appleShareActivity = "###appleshare_activity"
-    static let backupActivity = "###backup_activity"
-    static let printers = "###printers"
     static let laserWriterUtility = "###laserwriter_utility"
     static let mountedVolumes = "###mounted_volumes"
     static let appleTalkTools = "###appletalk_tools"
-    static let routerActivity = "###router_activity"
     static let programLinking = "###program_linking"
     static let scriptEditor = "###script_editor"
     static let helperMonitor = "###helper_monitor"
-    static let p2pActivity = "###p2p_activity"
-    static let retroProxyLog = "###retro_proxy_log"
-    static let timeActivity = "###time_activity"
-    static let chatActivity = "###chat_activity"
-    static let netBootActivity = "###netboot_activity"
-    static let arapActivity = "###arap_activity"
-    static let mcpActivity = "###mcp_activity"
     static let mcpAgentInstructions = "###mcp_agent_instructions"
     static let setupWizard = "###setup_wizard"
     static let about = "###about_aftertalk"

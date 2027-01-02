@@ -167,7 +167,7 @@ import ClassicMacFormats
         #expect(ResourceFork.getResource(from: fork, type: "PSEL", id: -8191)?.count == 274)
         // In Apple's file the two print records differ in the flag at byte 69 and the first word of `printX`.
         let inResources = [UInt8](ResourceFork.getResource(from: fork, type: "PREC", id: -6900) ?? Data())
-        #expect(zip([UInt8](StyleWriterPrintFile.printRecord()), inResources).enumerated().filter { $1.0 != $1.1 }.map(\.offset) == [69, 82])
+        #expect(zip([UInt8](StyleWriterPrintFile.Model.styleWriter.record), inResources).enumerated().filter { $1.0 != $1.1 }.map(\.offset) == [69, 82])
         #expect(StyleWriterPrintFile.names(inResourceFork: Data()).title == nil)
     }
 
@@ -198,7 +198,7 @@ import ClassicMacFormats
     @Test("A job names the color driver of the Mac that shares the printer", .timeLimit(.minutes(5)))
     func colorDriver() async throws {
         // `PREC 0` of `Color SW 1500` 2.2.1: version 15, wDev 0x6302, and 2 in prXInfo.
-        var record: [UInt8] = Array(StyleWriterPrintFile.printRecord())
+        var record: [UInt8] = Array(StyleWriterPrintFile.Model.styleWriter.record)
         (record[1], record[24], record[59]) = (15, 0x63, 2)
         let resources = [
             GrayShareSpoolResource(type: "PREC", id: 124, data: Data([22]) + Data("Color StyleWriter 1500".utf8)),
@@ -234,14 +234,14 @@ import ClassicMacFormats
     @Test("A saved job keeps the icon of its application for another driver")
     func keepsIcon() throws {
         let icon = Data(repeating: 0x5A, count: 64)
-        let first = StyleWriterPrintFile.Driver(name: "A", nbpType: "A", record: StyleWriterPrintFile.printRecord())
+        let first = StyleWriterPrintFile.Driver(name: "A", nbpType: "A", record: StyleWriterPrintFile.Model.styleWriter.record)
         let job = (
             data: StyleWriterPrintFile().dataFork(),
             resources: StyleWriterPrintFile.resourceFork(
                 title: "T", user: "U", pages: 0, driver: first, record: first.record, icon: icon
             )
         )
-        let forks = StyleWriterPrintFile.forks(job, for: .styleWriterII)
+        let forks = StyleWriterPrintFile.forks(job, for: StyleWriterPrintFile.Model.styleWriter.driver)
         #expect(ResourceFork.getResource(from: forks.resources, type: "ics#", id: 131).map { Data($0) } == icon)
         #expect(ResourceFork.getResource(from: forks.resources, type: "PREC", id: 124)?.first == 14)
     }

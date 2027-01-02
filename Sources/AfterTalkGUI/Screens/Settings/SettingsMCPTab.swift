@@ -57,7 +57,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open MCP Activity") { [self] in
-                appState.openMCPActivityWindow()
+                appState.openActivityWindow(of: appState.mcpService)
             },
             serviceControl: control
         )

@@ -616,7 +616,7 @@ public final class EmbedStation: VolumeCalling, Sendable {
             await transport.onAttention { [weak self] code in self?.attention(handle, code) }
             try await transport.connect()
             let info = try AFPServerInfo(data: try await transport.getServerStatus())
-            let afp = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "embed")), transport: transport)
+            let afp = AFPSession(config: AFPSessionConfig(transport: .appleTalk(EtherTalkLink(interface: "embed"))), transport: transport)
             try await afp.connect()
             guard session.open(afp, serverName: info.serverName) else {
                 throw EmbedFailure(status: .sessionLost, message: "the session ended while it opened")

@@ -566,7 +566,7 @@ extension ScreenshotCapture {
         await waitFrames(150)
 
         // 4. Settings -> Finder tab showing Classic Mac Archives auto-decode checkbox
-        appState.openFinderIntegrationWindow()
+        appState.openSettingsWindow(.finder)
         await waitFrames(350)
         await snap("04-settings-finder-archives.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false

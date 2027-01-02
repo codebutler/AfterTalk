@@ -355,11 +355,11 @@ public actor AirPrintBridge {
     private func locate(
         _ printer: AirPrintBridgedPrinterConfig, with driver: any PrinterDriver
     ) async throws -> (client: AppleTalkClient, printer: ResolvedPAPPrinter) {
-        // SC 880 address resolution performed an NBP lookup (§4.7). Another
+        // The address of a printer that needs its name was looked up (NBP). Another
         // cable may reuse the entire address, especially for network zero
         // (Inside AppleTalk, ch. 4). Fail closed if that cable goes away.
         let target = Self.resolverTarget(for: printer)
-        if printer.printerType == .epsonShared, !printer.interface.isEmpty,
+        if printer.printerType.needsName, !printer.interface.isEmpty,
            (try? AddressParser.parseAddress(target)) != nil {
             // A live interface can become secondary after discovery. Only
             // broadcast searches need the deduplicated serversByNetwork list.

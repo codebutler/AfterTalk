@@ -52,6 +52,14 @@ public enum ComputerName {
         return cut.isEmpty ? fallback : cut
     }
 
+    /// The AppleTalk zone of a computer that was given no other one. The networks of two linked peers then have a
+    /// zone each in the Chooser. A name that lookups take for any zone or their own one becomes ``fallback``
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 7 p. 7-6).
+    public static func zone(of name: String) -> String {
+        let name = fitted(name)
+        return ["*", "=", "≈"].contains(name) ? fallback : name
+    }
+
     /// `name` followed by a space and `word`. Cuts the name, not the word, if both don't fit in `maxBytes`.
     public static func adding(_ word: String, to name: String, maxBytes: Int = Self.maxBytes) -> String {
         let room = max(0, maxBytes - word.utf8.count - 1)

@@ -204,27 +204,29 @@ public enum AirPrintJobRenderer {
         }
 
         let format = AirPrintDocumentFormat.detect(declaredMimeType: declaredMimeType, data: documentData)
-        switch targetPrinterType {
-        case .laserWriter:
+        switch targetPrinterType.jobFormat {
+        case .postScript:
             return try renderForLaserWriter(
                 documentData: documentData,
                 format: format,
                 title: title,
                 colorMode: colorMode
             )
-        case .styleWriter, .epsonShared, .laserWriter300:
+        case .printFile(let model):
             return try renderForSharedPrinter(
                 targetPrinterType,
+                model: model,
                 documentData: documentData,
                 format: format,
                 title: title,
                 colorMode: colorMode
             )
-        case .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter4500, .colorStyleWriter6500:
+        case .raster(let printer):
             return try renderForRasterPrinter(
+                printer,
+                named: targetPrinterType.displayName,
                 documentData: documentData,
                 format: format,
-                targetPrinterType: targetPrinterType,
                 colorMode: colorMode
             )
         }
@@ -299,107 +301,36 @@ public enum AirPrintJobRenderer {
         }
     }
 
-    // MARK: - Vintage Raster Printers (ImageWriter II/LQ, DeskWriter, StyleWriter)
+    // MARK: - Dot matrix and inkjet printers with commands of their own
 
     private static func renderForRasterPrinter(
+        _ printer: RasterPrinterFormat,
+        named printerName: String,
         documentData: Data,
         format: AirPrintDocumentFormat,
-        targetPrinterType: ClassicPrinterType,
         colorMode: Bool
     ) throws -> AirPrintRenderedJob {
         if format == .plainText {
-            let text = String(data: documentData, encoding: .utf8)
-                ?? String(decoding: documentData, as: UTF8.self)
-            let wire: Data
-            switch targetPrinterType {
-            case .imageWriterII:
-                wire = VintagePrinterEncoder.encodeTextForImageWriterII(text)
-            case .imageWriterLQ:
-                wire = VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
-            case .deskWriter, .colorStyleWriter4500, .colorStyleWriter6500:
-                wire = VintagePrinterEncoder.encodeTextForDeskWriter(text)
-            case .epsonStylus:
-                wire = ESCP2Encoder.encodeText(text)
-            case .laserWriter, .styleWriter, .epsonShared, .laserWriter300: // Not raster printers
-                wire = try PrintOutputBackend.wrapPlainTextAsPostScript(text)
-            }
             return AirPrintRenderedJob(
-                wireData: wire,
+                wireData: printer.text(String(decoding: documentData, as: UTF8.self)),
                 sourceFormat: .plainText,
                 pageCount: 0,
-                summary: "Plain text -> \(targetPrinterType.displayName)"
+                summary: "Plain text -> \(printerName)"
             )
         }
 
-        let area = targetPrinterType.printableArea
         // A picture has no paper size, so it must also fit on one page.
         let isPicture = format == .png || format == .jpeg
-        // A sheet loses the edges that the printer can't reach. At the bottom, rows beyond them would move on to the
-        // next sheet.
-        func paper(for page: RasterPage) -> PCLPaper? {
-            // A landscape page is on its side: its long edge names the paper.
-            isPicture ? nil : PCLPaper(
-                holding: max(Double(page.height) / Double(page.dpiY), Double(page.width) / Double(page.dpiX))
-            )
-        }
-        func height(of page: RasterPage) -> Int {
-            if isPicture { return area.height }
-            guard let edges = targetPrinterType.sheetEdges(color: colorMode) else { return .max }
-            // A page shorter than Letter paper, such as a label, goes on a Letter sheet and keeps its size.
-            guard targetPrinterType == .epsonStylus else {
-                return Int((paper(for: page) ?? .letter).height * Double(area.dpi)) - edges
-            }
-            let sheet = max(11 * area.dpi, page.height * area.dpi / page.dpiY)
-            let rows = sheet - edges
-            // Whole bands, so that the last one doesn't reach past the edge either.
-            return rows / ESCP2Encoder.bandHeight * ESCP2Encoder.bandHeight
-        }
-
         // Convert each page before decoding the next, so only one full-size page is in memory.
         var combined = Data()
         var pageCount = 0
-        try forEachPage(documentData: documentData, format: format, dpi: area.dpi) { page in
+        try forEachPage(documentData: documentData, format: format, dpi: printer.dpi) { page in
+            let rows = isPicture ? printer.height : printer.rows(onSheetOf: page, color: colorMode)
             let scaled = page.sized(
-                maxWidth: area.width, maxHeight: min(height(of: page), maxPagePixels / area.width), dpi: area.dpi
+                maxWidth: printer.width, maxHeight: min(rows, maxPagePixels / printer.width), dpi: printer.dpi
             )
-            let dithered = scaled.dithered(color: colorMode)
-            let encoded: Data
-            switch targetPrinterType {
-            case .imageWriterII:
-                encoded = VintagePrinterEncoder.encodeImageForImageWriterII(
-                    dithered,
-                    colorMode: colorMode,
-                    pitch: .extended72,
-                    paper: paper(for: page)
-                )
-            case .imageWriterLQ:
-                encoded = VintagePrinterEncoder.encodeImageForImageWriterLQ(
-                    dithered,
-                    colorMode: colorMode,
-                    paper: paper(for: page)
-                )
-            case .colorStyleWriter4500:
-                encoded = VintagePrinterEncoder.encodeImageForColorStyleWriter4500(
-                    dithered, color: colorMode, paper: paper(for: page)
-                )
-            case .colorStyleWriter6500:
-                encoded = VintagePrinterEncoder.encodeImageForColorStyleWriter6500(
-                    dithered, color: colorMode, paper: paper(for: page)
-                )
-            case .deskWriter:
-                encoded = VintagePrinterEncoder.encodeImageForDeskWriter(
-                    dithered,
-                    colorMode: colorMode ? .cmy : .monochrome,
-                    compression: .tiffPackBits,
-                    dpi: area.dpi,
-                    setup: VintagePrinterEncoder.pageSetup(paper(for: page))
-                )
-            case .epsonStylus:
-                encoded = ESCP2Encoder.encodeImage(dithered, color: colorMode)
-            case .laserWriter, .styleWriter, .epsonShared, .laserWriter300: // Not raster printers
-                encoded = PostScriptPageEncoder.encode([dithered], title: "AirPrint", color: colorMode)
-            }
-            combined.append(encoded)
+            let paper = isPicture ? nil : PCLPaper(holding: page)
+            combined.append(printer.page(scaled.dithered(color: colorMode), colorMode, paper))
             pageCount += 1
             try checkWireSize(combined.count)
         }
@@ -408,21 +339,21 @@ public enum AirPrintJobRenderer {
             wireData: combined,
             sourceFormat: format,
             pageCount: pageCount,
-            summary: "\(format.rawValue) (\(pageCount)p) -> \(targetPrinterType.displayName)\(colorMode ? " Color" : "")"
+            summary: "\(format.rawValue) (\(pageCount)p) -> \(printerName)\(colorMode ? " Color" : "")"
         )
     }
 
-    // MARK: - StyleWriter or LaserWriter 300 shared by a Mac
+    // MARK: - Printers shared by a Mac
 
     /// Makes a print file. The Mac that shares the printer scales and dithers, so pages keep their grays and colors.
     private static func renderForSharedPrinter(
         _ printer: ClassicPrinterType,
+        model: StyleWriterPrintFile.Model,
         documentData: Data,
         format: AirPrintDocumentFormat,
         title: String,
         colorMode: Bool
     ) throws -> AirPrintRenderedJob {
-        let model = StyleWriterPrintFile.Model(printer) ?? .styleWriter
         var file = StyleWriterPrintFile(for: model)
         if format == .plainText {
             try file.appendText(String(data: documentData, encoding: .utf8) ?? String(decoding: documentData, as: UTF8.self))

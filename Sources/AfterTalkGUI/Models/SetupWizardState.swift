@@ -195,10 +195,6 @@ final class SetupWizardState {
             nextDraft.printOutputDirectory = appState.printSharingService.outputDirectory
         }
 
-        if !appState.p2pService.zoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            nextDraft.p2pZoneName = appState.p2pService.zoneName
-        }
-
         if !appState.links.tashTalkDevice.isEmpty {
             nextDraft.routerTashTalkDevice = appState.links.tashTalkDevice
         } else if let firstSerial = appState.links.serialDevices.first {
@@ -395,7 +391,7 @@ final class SetupWizardState {
 
         // Pin every service enabled in the Setup Assistant onto the floating toolbar
         // so anything enabled during first-run setup stays visible even if later toggled off.
-        appState.pinToolbarServices(ToolbarServiceButton.servicesEnabled(in: draft))
+        appState.pinToolbarServices(Set(appState.toolbarServices.filter { $0.isOn(in: draft) }.map(\.button)))
 
         // Mark completed, close wizard, and bring up main AfterTalk windows
         appState.completeSetupWizard()
@@ -451,8 +447,6 @@ final class SetupWizardState {
                 return !l.isEmpty && !l.hasPrefix("ltoudp://") && !l.hasPrefix("aurp://") && !l.hasPrefix("tashtalk://")
             } ?? "en0"
         }()
-        let zone = draft.routerZoneName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveZone = zone.isEmpty ? "AfterTalk" : zone
         let rangeStart = draft.routerRangeStart.trimmingCharacters(in: .whitespacesAndNewlines)
         let rangeEnd = draft.routerRangeEnd.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -463,7 +457,7 @@ final class SetupWizardState {
                 seedMode: routerSeedMode,
                 rangeStart: rangeStart.isEmpty ? "100" : rangeStart,
                 rangeEnd: rangeEnd.isEmpty ? "105" : rangeEnd,
-                zones: effectiveZone
+                zones: draft.routerZoneName
             )
         ]
         if draft.routerBridgeLToUDP && router.platformLabels.supportsLToUDP {
@@ -474,7 +468,7 @@ final class SetupWizardState {
                     seedMode: routerSeedMode,
                     rangeStart: "200",
                     rangeEnd: "200",
-                    zones: effectiveZone
+                    zones: draft.routerZoneName
                 )
             )
         }
@@ -488,7 +482,7 @@ final class SetupWizardState {
                     seedMode: routerSeedMode,
                     rangeStart: "300",
                     rangeEnd: "300",
-                    zones: effectiveZone
+                    zones: draft.routerZoneName
                 )
             )
         }
@@ -614,8 +608,6 @@ final class SetupWizardState {
 
     private func applyPeerSharing(appState: AppState) {
         let p2p = appState.p2pService
-        let cleanZone = draft.p2pZoneName.trimmingCharacters(in: .whitespacesAndNewlines)
-        p2p.zoneName = cleanZone.isEmpty ? "AfterTalk" : cleanZone
         p2p.visibilityIndex = draft.p2pVisibilityIndex
         p2p.lobbyEnabled = draft.enableLobby
         p2p.isEnabled = draft.enableP2P

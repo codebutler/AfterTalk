@@ -121,7 +121,7 @@ struct BrowserOnServerTests {
             let address = AppleTalkAddress(network: 1, node: 2, socket: 128)
             for (name, isSame) in [("Quadra", false), ("Test", true)] {
                 login.begin(
-                    for: ServerSelection(name: name, transport: .etherTalk(interface: "eth0", address: address)),
+                    for: ServerSelection(name: name, transport: .appleTalk(EtherTalkLink(interface: "eth0"), address)),
                     with: SavedLogin(isGuest: false, username: "alice", password: "pw")
                 )
                 try await waitUntil { !login.isConnecting }
@@ -241,6 +241,8 @@ struct BrowserOnServerTests {
             disk.copyItems(disk.items, to: window)
             try await waitUntil { !window.isTransferring }
             try await window.loadDirectory()
+            // The window also reads the folder itself after a copy, and the later reading counts.
+            try await waitUntil { !window.isLoading }
             #expect(window.items.map(\.name) == ["Read/Write"])
 
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-tests-\(UUID().uuidString)")
@@ -251,6 +253,7 @@ struct BrowserOnServerTests {
             window.uploadURLs([folder.appendingPathComponent("Read:Write")])
             try await waitUntil { !window.isTransferring }
             try await window.loadDirectory()
+            try await waitUntil { !window.isLoading }
             #expect(window.items.map(\.name).sorted() == ["Read/Write", "Read/Write 2"])
             #expect(window.operationError == "")
             await window.close(closeVolume: true)

@@ -53,8 +53,6 @@ struct AppleTalkLinkOptions: ParsableArguments {
 
 /// How to reach a file server. The command has `--host` itself, because some need it only at times.
 struct AFPConnectionOptions: ParsableArguments {
-    static let transports = ["tcp", "ethertalk", "ltoudp", "tashtalk", "aurp"]
-
     @Option(name: .shortAndLong, help: "TCP port number (default: 548)")
     var port: UInt16 = 548
 
@@ -70,10 +68,10 @@ struct AFPConnectionOptions: ParsableArguments {
     var localNode: UInt8?
 
     func validate() throws {
-        if let transport, !Self.transports.contains(transport.lowercased()) {
-            throw ValidationError("Invalid transport '\(transport)'. Use 'tcp', 'ethertalk', 'ltoudp', 'tashtalk', or 'aurp'.")
+        if let transport, !NetworkTransport.typeNames.contains(transport.lowercased()) {
+            throw ValidationError("Invalid transport '\(transport)'. Use \(alternatives(NetworkTransport.typeNames)).")
         }
-        if transport?.lowercased() == "aurp", link.aurp == nil, link.interface == nil {
+        if transport?.lowercased() == AURPLink.typeName, link.aurp == nil, link.interface == nil {
             throw ValidationError("--aurp <peer-host[:387]> is required when using --transport aurp.")
         }
     }

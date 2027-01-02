@@ -21,6 +21,8 @@ import SwiftImGui
 /// MainActor observable controller owning the live AfterTalkGUI MCP bridge.
 @MainActor
 final class MCPBridgeService {
+    let activityWindow = ActivityWindow(name: "mcp_activity", title: "MCP Activity")
+
     static let settings = StoredSettings<MCPBridgeService>(
         key: "AfterTalkGUI.MCPPreferences.v1",
         fields: [

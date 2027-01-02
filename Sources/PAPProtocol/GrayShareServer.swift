@@ -507,11 +507,11 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
     ]
 
     public init(
-        printerName: String = ClassicPrinterType.styleWriter.defaultPrinterName,
+        printerName: String = VirtualPrinter.styleWriter.name,
         nbpType: String = ClassicPrinterType.styleWriter.nbpType,
-        additionalNBPTypes: [String] = ClassicPrinterType.styleWriter.aliasNBPTypes,
+        additionalNBPTypes: [String] = VirtualPrinter.styleWriter.otherNBPTypes,
         zone: String = "*",
-        listenerSocket: UInt8 = ClassicPrinterType.styleWriter.defaultSLSSocket,
+        listenerSocket: UInt8 = VirtualPrinter.styleWriter.socket,
         password: String? = nil,
         capabilities: [UInt32: UInt32] = GrayShareServerConfiguration.defaultCapabilities,
         statusWord: UInt32 = 0,
@@ -759,7 +759,10 @@ public struct GrayShareSessionHandler: Sendable {
             let clientKey = "\(sourceAddress.network).\(sourceAddress.node)"
             // Classic Mac `EqualString(..., caseSens: false, diacSens: false)` (`0x05be`).
             if !loginThrottle.isLockedOut(clientKey),
-               candidate.caseInsensitiveCompare(expectedPassword) == .orderedSame {
+               constantTimeEqual(
+                   candidate.precomposedStringWithCanonicalMapping.lowercased().utf8,
+                   expectedPassword.precomposedStringWithCanonicalMapping.lowercased().utf8
+               ) {
                 isAuthenticated = true
                 return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.noError)
             } else {

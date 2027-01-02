@@ -6,6 +6,7 @@ import AppleTalkRouter
 import Foundation
 import Testing
 @testable import AfterTalkGUI
+import AppleTalkCore
 
 @MainActor
 @Suite("Router ports a platform can open")
@@ -28,24 +29,16 @@ struct RouterPortSupportTests {
     }
 
     @Test("The tools reach the network that an interface name stands for", arguments: [
-        "en0", "ltoudp://239.192.76.84:1954", "aurp://router.example:387", "tashtalk:///dev/ttyUSB0",
-        "p2p", "p2p:abc",
-    ])
-    func toolNetwork(interface: String) {
-        let spec = AppleTalkToolTransportSpec(interface: interface, useXPC: false)
-        let kind: AppleTalkToolTransportMode = switch spec {
-        case .etherTalk: .etherTalk
-        case .ltoUDP: .ltoUDP
-        case .aurp: .aurp
-        case .tashTalk: .tashTalk
-        case .peers: .peers
-        }
-        #expect(kind == ["en0": .etherTalk, "ltoudp": .ltoUDP, "aurp": .aurp, "tashtalk": .tashTalk, "p2p": .peers][
-            String(interface.prefix { $0 != ":" })
-        ])
-        // The name leads back to the same network.
-        #expect(AppleTalkToolTransportSpec(interface: spec.interfaceSpec, useXPC: false).networkTransport
-            == spec.networkTransport)
+        ("en0", .etherTalk), ("ltoudp://239.192.76.84:1999", .ltoUDP), ("tashtalk:///dev/ttyUSB0", .tashTalk),
+        ("aurp://router.example:388?localPort=4387", .aurp),
+    ] as [(String, AppleTalkToolTransportMode)])
+    func toolNetwork(interface: String, mode: AppleTalkToolTransportMode) throws {
+        let tools = AppleTalkResolverService()
+        tools.selectNetwork(of: interface)
+        #expect(tools.activeTransportMode == mode)
+        let network = try tools.buildTransportSpec(interface: interface, availableInterfaces: ["en0"], useXPC: true).get()
+        #expect(network.link.interface == interface)
+        #expect(network.useXPC == (mode == .etherTalk))
     }
 
     @Test("A saved port the browser cannot open stops the router with an error")
@@ -86,6 +79,16 @@ struct RouterPortSupportTests {
         router.ports = []
         router.ensureDefaultPorts(defaultInterface: "eth0")
         #expect(router.ports.map(\.kind) == (platform == .web ? [.etherTalk] : [.etherTalk, .ltoUDP]))
+    }
+
+    @Test("A port without a zone is in the zone named after this computer")
+    func defaultZone() throws {
+        let router = AppleTalkRouterService()
+        router.computerName = { "Attic, upstairs" }
+        let blank = RouterPortDraft(kind: .etherTalk, interface: "eth0")
+        #expect(try blank.toRouterPortConfig(index: 0, defaultZone: router.defaultZoneName).zones == ["Attic, upstairs"])
+        let named = RouterPortDraft(kind: .etherTalk, interface: "eth0", zones: "Lab, Den")
+        #expect(try named.toRouterPortConfig(index: 0, defaultZone: router.defaultZoneName).zones == ["Lab", "Den"])
     }
 
     @Test("An edited port is saved to itself when the list changed meanwhile")

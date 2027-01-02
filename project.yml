@@ -790,6 +790,7 @@ targets:
       - target: AppleTalkRouter
       - target: AFPServer
       - target: ClassicMacFormats
+      - target: PAPProtocol
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -1141,6 +1142,7 @@ targets:
           - "-enable-upcoming-feature"
           - "NonisolatedNonsendingByDefault"
     dependencies:
+      - target: AppleTalkCore
       - target: Utilities
       - package: swift-log
         product: Logging

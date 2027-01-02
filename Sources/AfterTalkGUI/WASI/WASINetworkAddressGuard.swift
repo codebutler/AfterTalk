@@ -7,7 +7,9 @@
 
 #if os(WASI)
 
+import AppleTalkCore
 import Foundation
+import Shared
 import Utilities
 
 /// Error thrown in the WASI web demo when a user attempts to connect over TCP/UDP
@@ -52,13 +54,9 @@ enum WASINetworkAddressGuard {
     /// `.aurp` peer host). Pure AppleTalk, LToUDP multicast, and serial transports
     /// are always allowed.
     nonisolated static func rejectionMessage(for selection: ServerSelection) -> String? {
-        switch selection.transport {
-        case .tcp(let host, _):
-            return rejectionMessage(for: host)
-        case .aurp(let peerHost, _, _, _):
-            return rejectionMessage(for: peerHost)
-        case .etherTalk, .ltoUDP, .tashTalk:
-            return nil
+        switch selection.transport.network {
+        case .tcp(let host, _): rejectionMessage(for: host)
+        case .appleTalk(let link): (link as? AURPLink).flatMap { rejectionMessage(for: $0.peerHost) }
         }
     }
 }

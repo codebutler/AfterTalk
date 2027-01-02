@@ -37,13 +37,13 @@ struct NetworkChoiceTests {
     func dialInBridge() throws {
         func port(_ transport: NetworkTransport) -> RouterPortConfig? { DialInCLIOptions.bridgePortConfig(for: transport) }
         #expect(port(.tcp(host: "mac", port: 548)) == nil)
-        #expect(port(.etherTalk(interface: "en0"))?.kind == .etherTalk)
-        #expect(port(.etherTalk(interface: "udp://127.0.0.1:15000"))?.kind == .udpEthernet)
-        let multicast = try #require(port(.ltoUDP(group: "239.1.2.3", port: 1999)))
+        #expect(port(.appleTalk(EtherTalkLink(interface: "en0")))?.kind == .etherTalk)
+        #expect(port(.appleTalk(EtherTalkLink(interface: "udp://127.0.0.1:15000")))?.kind == .udpEthernet)
+        let multicast = try #require(port(.appleTalk(LToUDPLink(group: "239.1.2.3", port: 1999))))
         #expect(multicast.kind == .ltoUDP)
         #expect(multicast.interface == "239.1.2.3:1999")
-        #expect(port(.tashTalk(device: "/dev/ttyUSB0"))?.interface == "/dev/ttyUSB0")
-        let tunnel = try #require(port(.aurp(peerHost: "10.0.0.1", peerPort: 388, localPort: 389)))
+        #expect(port(.appleTalk(TashTalkLink(device: "/dev/ttyUSB0")))?.interface == "/dev/ttyUSB0")
+        let tunnel = try #require(port(.appleTalk(AURPLink(peerHost: "10.0.0.1", peerPort: 388, localPort: 389))))
         #expect(tunnel.interface == "10.0.0.1:388")
         #expect(tunnel.localPort == 389)
         #expect([multicast, tunnel].allSatisfy { $0.seedMode == .nonSeed })

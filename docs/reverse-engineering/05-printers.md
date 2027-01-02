@@ -183,7 +183,7 @@ All 13 starter files matched the byte counts and SHA-256 values in the issue. We
 
 - The Chooser looked up the type in `STR  -4096`, `EPSONLQ2`. A PAP status of `status: idle` got the printer listed but failed the model check. With `status: idle CR model: Stylus COLOR 1520 CR` (CR denotes one byte, no padding around it), the Chooser accepted the printer. See `Xprt 329` offset `0x1c94` for the `model: ` field and `STR# -8191` for the name.
 - At 360 dpi, plain paper, colour, the driver sent a **3,577-byte** PAP job (SHA-256 `ac916f0ea683863f6236a6f050516126d96fd008fe56393c58fe10b3aab22147`). The raw spool file matched the concatenated writes. It starts with `ESC ( R 08 00 00 REMOTE1`, commands `AP`, `SN`, `EX`, then `ESC 00 00 00`. Only then come `ESC @`, graphics mode `ESC ( G`, unit `ESC ( U` with value 10, page length and margins. The sample uses uncompressed one-row `ESC .` raster records.
-- After the final row come `CR FF`, `ESC ( e 02 00 00 02`, `ESC @`, another `ESC ( R 08 00 00 REMOTE1`, `AP 02 00 00 01`, `LD 00 00` and `ESC 00 00 00`. Here two-digit numbers are hex. AfterTalk's generic `ESCP2Encoder` starts and ends with the reset, omits both remote blocks and uses compressed graphics. Whether the card requires these extra commands or confirms EOF remains open.
+- After the final row come `CR FF`, `ESC ( e 02 00 00 02`, `ESC @`, another `ESC ( R 08 00 00 REMOTE1`, `AP 02 00 00 01`, `LD 00 00` and `ESC 00 00 00`. Here two-digit numbers are hex. A text page and a full-color page (63,189 bytes) had the same start and end. The driver ends with an empty write that has the PAP EOF flag, and then closes the connection. AfterTalk's page uses the same commands for graphics mode, units, feeding, inks and `ESC .`, and the same form feed and `ESC @` at the end. It leaves out the two remote blocks on purpose: `REMOTE1` isn't in the *ESC/P Reference Manual*, Gutenprint 5.3.4 prints without it on the Stylus COLOR, 500, 800 and 1520 (`escp2/model/model_0`, `1`, `4` and `6.xml`), and a printer that doesn't know it would print its bytes as text.
 - The VISE installer data fork names `EPSON Stylus(AT)` (creator `J3AT`, offset 1,184,631) separately from `SC 1520(AT)` (`JL2a`, offset 1,180,459). Easy Install produced only the latter network driver. The former's lookup and job boundaries remain unverified.
 
 **Published references and generic driver policy**
@@ -209,11 +209,26 @@ Seen live: Apple's `CSW 6000 Series` 3.1.1 (from a Mac OS 9.0.4 installation, fo
 Apple's UK Easy Install on Mac OS 8.1 requests **four disks**. Strip the 84-byte Disk Copy header from each image. The extra images in the same `FloppyImages` directory are `CSW_4000_Series_Disk_3.image` and `CSW_4000_Series_Disk_4.image` (fonts). The installed `CSW 4000 Series (AT)` B1-1.0.3 has resource fork `e883fa4d8deaf7f1722ff3ee96997528e2314a6ee47d4b38385cfcaa571a764e` and data fork `5610603b80235d7bf82b2ce79c9dc74ae141f407d63913eebd2a1e4358282065`.
 
 - **Discovery.** The live NBP lookup was `=:ColorStyleWriter4000@*` (`STR# -4080`, item 2). The Chooser listed the PAP server with `status: idle` including the space (`STR# -8102`, item 10). The disk 1 Read Me recommends foreground printing on LocalTalk.
-- **Identification.** The driver writes `ESC * r 0 K` (`PACK -4096` at 9686 and `CODE -8135` at 2518). `STR# -8147` items 13 and 16 contain `C5882A` and `C5881A` with trailing NULs. With the probe configured to return the bare ID followed by CR, Setup showed StyleWriter 4100 in the first run and StyleWriter 4500 in the second. Setup also allows manual selection. The exact reply framing and model validation during printing remain unresolved.
-- **Print attempt.** Both foreground jobs sent `ESC & b 9 W` with `JOB Owner`, `ESC & b 17 W` with `DOCUMENT untitled`, then the model query. The driver waited at “status: printing.” No raster reached the probe. `CODE -8156` contains the universal exit sequence at `0xeae` and `PCL3GUI` at `0xeed`. The required status transitions, PAP EOF handling and page encoding still need a successful trace. This evidence covers the built-in ports only.
-- **What AfterTalk sends is not taken from Apple's driver**, because no page of it was ever seen. foomatic's printer list calls the 4100 "probably equivalent" to the DeskJet 600 and the 4500 to the DeskJet 690. AfterTalk sends what Martin Lottermoser's `pcl3` 3.3 (Ghostscript, `contrib/pcl3`) sends to those: `ESC E`, `ESC & l 0 L`, `ESC * p 0 Y`, 300 dpi, `ESC * r 1 U` or `-3 U`, without PJL. A DeskJet 697C printed such jobs (`doc/reports.txt`). Apple's driver sends its `ESC & b` commands before any PJL, so the printer starts out in PCL.
-- **Color is made of three inks on both.** A DeskJet 600 holds one cartridge, black or color, and has no four-ink mode (`ci_hpdj600` in `pclcap.c`). The 690C takes three planes too. Both printers have the same NBP type, and which ID means which model is not certain, so AfterTalk doesn't tell them apart. The cost is a mixed black in color jobs on a 4500, and that the AirPrint Bridge offers both in black only until color is turned on.
-- **Margins** (`hpdj6xx_and_8xx_sizes`, `hpdj680c_sizes`): 0.25 inches at the sides on Letter, 0.04 above, 0.46 below, and 0.13 more below in color.
+- **Status.** `PDEF 100` (and `CODE -8146` at `0x452`) reads `key: value;` items by the first letter of the key. Spaces and tabs after the colon are skipped, and the last item may end without a semicolon. Keys: `job`, `document`, `status`, `source`, and `e…` with eight hex digits of error bits. Status values: `idle`, `busy`, `waiting`, `Printer…`. While a connection is open the printer must say `busy`. After more than two `idle` answers the driver stops with error -27, "cancelled because of an AppleTalk error".
+- **Identification.** The driver writes `ESC * r 0 K` (`PACK -4096` at 9686 and `CODE -8135` at 2518) at the start of each job. The Chooser asks the same on a short connection of its own. The answer must be **11 bytes long when it starts with `C`**, otherwise 10, and is compared with the start of the names in `STR# -8147`. `C5882A` and five spaces give a StyleWriter **4100**, `C5881A` a **4500**. Setup also allows manual selection.
+- **Pages.** With these two answers right, the driver printed a text page (Setup on 4500) and two color pages (4100) from SimpleText to the end, in the foreground, normal quality, A4. We decoded the recorded jobs, and the pictures matched the documents. With the real ID of the 4500, a color job waits after `ESC & l 1 H` for something that the pretend printer doesn't answer. No write has the PAP EOF flag.
+
+The job, with data bytes in hex:
+
+| Part | Commands |
+|------|----------|
+| Name | `ESC & b 9 W` `JOB Owner`, `ESC & b <n> W` `DOCUMENT <title>`, `ESC * r 0 K` |
+| Start | 646 zero bytes, `ESC * o 5 W` `04 0D 00 2F 17`, `ESC %-12345X@PJL ENTER LANGUAGE=PCLSLEEK LF`, `ESC E`, `ESC & l 0 L`, `ESC * o 5 W` `04 09 00 00 00` |
+| Paper | `ESC & l 1 H`, `ESC * o 0 M`, `ESC & l 1 M`, `ESC & l 26 A` (A4), `ESC & l -2 H`, `ESC * b 2 B`, `ESC * o 5 W` `04 0C 00 00 00`, `ESC * o 1 D`, `ESC & l 0 E` |
+| Inks, black only | `ESC * g 8 W` `02 01` `0258 012C 0002`: one ink, 600 dpi across, 300 down, two levels |
+| Inks, color | `ESC * g 26 W` `02 04` `0258 012C 0002` and three times `012C 012C 0002`: black at 600 by 300 dpi, then cyan, magenta and yellow at 300 |
+| Picture | `ESC * p <y> Y`, `ESC * p <x> X` in 1/300 inch, `ESC * r 1 A`, `ESC * b 9 M`, and for each row `ESC * b <n> V` for every ink but the last and `W` for the last. `ESC * b +<n> Y` skips rows, `ESC * r b C` ends the picture |
+| End | `FF`, `ESC & b 16 W` `PML ` `04 00 06 01 04 01 05 01 04 20 01 03`, `ESC & l 1 H`, `ESC E`, `ESC %-12345X` |
+
+- **Four inks on both models.** The 4100 got black as its own ink too, also for a picture made only of grays (19,826 black dots, about 3,000 each of cyan and magenta, no yellow).
+- **Compression method 9** starts each ink from a row of zeros after `ESC * r 1 A`. A command byte is `1ooccccc` for a run (offset up to 2, count less 2 up to 30) or `0ooooccc` for literal bytes (offset up to 14, count less 1 up to 6). The largest value of a field means that more bytes follow, each added, until one isn't `FF`.
+- **What AfterTalk sends** is this job without the name part and the `PML` command, and with one picture for the whole page. It doesn't ask for the model, because the job is the same for both. What `ESC * o <n> W` sets isn't known, so AfterTalk sends Apple's bytes unchanged. The AirPrint Bridge still offers both models in black only until color is turned on, because a DeskJet 600, which the 4100 is like, holds one cartridge, black or color.
+- **Margins** are those of the DeskJet 600 series in Martin Lottermoser's `pcl3` 3.3 (`hpdj6xx_and_8xx_sizes`, `hpdj680c_sizes`): 0.25 inches at the sides on Letter, 0.04 above, 0.46 below, and 0.13 more below in color.
 
 ---
 
@@ -378,8 +393,63 @@ Two Mac OS 8.1 guests used Canon 1.00B from the two BJC-4550 floppies. The insta
 
 - On the host choose **BJC-4550 → Modem Port → Share → Setup**. On the client choose **BJC-4550(Server)**. The host registered `BJC-4550 Server:BJC-4550.Backgrounder@*` and the client found it. The object and type match `STR  -8189` and `STR  -4096` respectively.
 - `PRNT -8173` refers to `.DSP` at `0x3cf`. The 68k control blocks set `csCode` to `0xfb` at `0xa10` (listener init), `0xf9` at `0xde8` (listen), `0xfd` at `0xe64` (open), `0xf6` at `0x1026` (read) and `0xf5` at `0x1112` (write). The live transfer used DDP type 7, ADSP open controls 1/3/2 and EOM-delimited data (*Inside AppleTalk*, 2nd ed., ch. 12, “Connection Opening” and “Data Transfer”). The first data packets carried 302 bytes each after the 13-byte ADSP header. The document text appeared in the stream.
-- The receiving Mac created `System Folder:Canon Spool Folder:Spool File001`, type/creator `Cf01/Cso1`. Its 53,782-byte data fork contains a QuickDraw picture at 512 (version 2 marker at 522, text at 657). The 922-byte resource fork includes `Page 1` with big-endian values 512 and 726, a 120-byte `PREC 1`, `Stng` and `STR ` resources. The destination needs a driver-specific spool file.
-- A repeat attempt reported error 400, server unavailable. The record layout, acknowledgements, repeat-job behaviour and serial output still need verification. The BJC-2100 3.42 archive unpacked to a separate installer. Its network behaviour remains unknown.
+- The receiving Mac creates `System Folder:Canon Spool Folder:Spool File001`, type/creator `Cf01/Cso1`. Its data fork is the data of the job, unchanged (compared byte by byte, 54,578 bytes). Without `BJ PrintMonitor` in the Extensions folder, it takes jobs and says that it can't print them.
+- The BJC-2100 shares in the same way, with another description of the pages. See “BJC-2100” below.
+
+**Messages.** Recorded from `BJC-4550(Server)` on 8.1, and read from `PRNT -8173` (the sender) and `BJ Backgrounder` `CODE 3` and `6` (the receiver). Each ends with ADSP's EOM bit and starts with 302 bytes, big-endian:
+
+| Offset | Size | Meaning |
+|---|---|---|
+| 0 | 1 | 0 |
+| 1 | 1 | 0 before the job is accepted, 1 for the job itself |
+| 2 | 1 | Command |
+| 3 | 1 | 0 |
+| 4 | 4 | A number that depends on the command |
+| 8 | 4 | Length of the body after these 302 bytes |
+| 12 | 34 | User, a Pascal string, only in the hello |
+| 46 | 256 | Document, a Pascal string, only in the hello |
+
+Canon's sender leaves old memory in the unused parts of the strings. Zeros do as well.
+
+| Byte 1, 2 | From | Meaning |
+|---|---|---|
+| 0, 1 | sender | Hello, with the user and the document |
+| 0, 4 | receiver | Answer. The length field has the number of jobs that go first, and 0 means go on. While the sender waits, another answer comes when the number changes |
+| 1, 0 | sender | A piece of the data fork, at most 3,072 bytes. The number is 1 |
+| 1, 1 | sender | End of the data fork |
+| 1, 4 | sender | Resources. The number says how many. Each is type (4), id (2), size (2) and data. Canon sends two such messages |
+| 1, 255 | sender | The number is the length of the data fork. If it is right, the receiver answers 0, 4, else it closes the connection |
+| 1, 2 | sender | Print it. Then the sender closes the connection |
+
+The receiver reports a file error with an ADSP attention message, whose data is the Mac OS error number (2 bytes).
+
+**Data fork.** 512 zeros, then for each page a version 2 picture as large as the printable area, and 53,056 bytes that describe it:
+
+| Offset | Size | Meaning |
+|---|---|---|
+| 0 | 2, 2 | First row with ink and the row after the last one, in dots (360 dpi) |
+| 4 | 6 per row | 255 if the row has pixels in gray or color and 0 for black dots, lines and text; left end; right end. All 0 for a blank row |
+| after the last row | | Zeros, room for larger paper |
+| 51,000 | 8 | Color table header: seed (4), 0, and the number of colors minus 1, or -1 for an image with its own colors (`DirectBitsRect`) |
+| 51,008 | 2,048 | 256 entries: number, red, green, blue. Unused ones are white |
+
+Canon's driver adds 25 dots on each side of the ink. For text it used the full width of the page. AfterTalk says that all of the page has ink.
+
+**Resources.** First message: `PREC 1` (the print record, `TPrint`), `STR  0` (document), 1 (user), 2 (application), 3 (`BJC-4550`) and 5 (`Canon Back Grounder`). Second message: `Page -8192` (size of the largest picture), `Page -7840` (0), `Page 0` (number of pages), and `Page 1` and up with the start and the end of the picture in the data fork, 4 bytes each. The receiver adds `STR  4` and `Stng` resources about the port.
+
+**Print record** for US Letter: `rPage` (0, 0, 763, 592), `rPaper` (-8, -9, 784, 603), 3,815 by 2,960 dots, `wDev` `0xB302`. The word at offset 94 is the number of pages. For A4, the default of this version, `rPage` is (0, 0, 813, 576) and the page has 4,065 by 2,880 dots.
+
+**BJC-2100.** Driver 3.42, resource forks: `BJC-2100` `29de538c…49d0`, `BJC-2100(Server)` `fa32e3aa…6201`, `BJ Backgrounder` `40060b85…12cc`. Sharing can't be switched on in the emulator, because the driver first looks for a connected printer. So `BJC-2100(Server)` on 8.1 printed to a pretend host that we wrote from the messages above, registered as `BJC-2100 Server:BJC-2100.Backgrounder@*` (`STR  -4096`). It accepted the answers and sent two whole jobs, one page in color and two pages of text, on US Letter. The messages and their order are the same as for the BJC-4550. These parts differ:
+
+- **Data fork:** only the version 2 pictures, one after the other. There are no zeros before them and no description of the page after them. The recorded color picture is a `DirectBitsRect`, and text stays text.
+- **Resources, first message:** the same as above with `STR  3` `BJC-2100`, and also `cPin -8192` (`8801`), `Rdrt -8193` (360, 360: the resolution) and `sTan -8140` (names of the units in the dialog).
+- **Resources, second message:** `Page -8192` (size of the largest picture), `Page -7840` (now 6 bytes, all 0) and `Page 0` (number of pages).
+- **Resources, third message:** `Page 1`, always 12,800 bytes, describes all pages: `8002`, 18 zero bytes, then 24 bytes for each page. Of those, bytes 6 to 7 are 0 for a page of text and -1 for the page in color, 8 to 11 the start of the picture in the data fork, 12 to 15 its end, 16 to 19 the height of the page in dots (3,820), and the rest 0.
+- **Print record** for US Letter: `rPage` (0, 0, 764, 576), `rPaper` (-8, -17, 784, 595), 3,820 by 2,880 dots, `wDev` `0xB402`.
+
+Not known: the page description for more than 532 pages, which is all that fits, and what a real host prints.
+
+**What is not known.** `BJ PrintMonitor` lists the jobs with title, user and pages. But no page was ever printed: the `OutpHSS` component of `BJ Printing Module` drives the serial chip itself, with a protocol like LocalTalk's, and the emulator can't do that. The Mac then hangs, also with a job from Canon's own driver.
 
 ### 4.7 EPSON Stylus COLOR 880 sharing (ATP)
 
@@ -410,7 +480,7 @@ The two-byte values 5 and 6 varied between jobs. The receiver saved three `PFIL/
 
 **Live check with SC 880 6.40E.** On isolated EtherTalk the compiled `aft` found the share at 65495.69.245 and reported its status. With the queue held, CLI text, an IPP PNG through AirPrint, MCP `print_send` text and a multi-block CLI document created four PFIL/J5MT files on the Mac (754, 3,256, 742 and 7,736 data bytes respectively, each with a 3,454-byte resource fork after local conversion). EPSON Monitor3 displayed all four titles with Letter, plain paper and one copy. Starting the queue drained all four files without the earlier resource alert. This verifies submission to the sharing Mac. No physical printer was tried.
 
-Password exchange, exact meanings of the remaining control fields and physical serial printing remain open. Canon submission from AfterTalk is still unverified.
+Password exchange, exact meanings of the remaining control fields and physical serial printing remain open.
 
 ---
 

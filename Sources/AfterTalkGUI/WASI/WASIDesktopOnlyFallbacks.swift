@@ -49,6 +49,8 @@ struct MCPActivityEntry: Equatable, Identifiable, Sendable {
 /// shared `SettingsScreen`, `ToolbarScreen`, and `AppState` code needs zero `#if os(WASI)` guards.
 @MainActor
 final class MCPBridgeService {
+    let activityWindow = ActivityWindow(name: "mcp_activity", title: "MCP Activity")
+
     static let maxActivityEntries = 200
     static let settings = StoredSettings<MCPBridgeService>(
         key: "AfterTalkGUI.MCPPreferences.v1",
@@ -221,7 +223,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open MCP Activity") { [self] in
-                appState.openMCPActivityWindow()
+                appState.openActivityWindow(of: appState.mcpService)
             },
             serviceControl: control
         )
@@ -377,17 +379,7 @@ final class FSKitMountService {
     ) {
         _ = keepPasswordInKeychain
         let volumePassword = volumePassword ?? ""
-        let targetSpec: String = {
-            switch selection.transport {
-            case .etherTalk(_, let addr),
-                 .ltoUDP(_, _, let addr),
-                 .tashTalk(_, let addr),
-                 .aurp(_, _, _, let addr):
-                return "\(addr.network).\(addr.node).\(addr.socket)"
-            case .tcp(let host, let port):
-                return port == 548 ? host : "\(host):\(port)"
-            }
-        }()
+        let targetSpec = selection.transport.addressLabel
 
         let reqID = nextReqID
         nextReqID &+= 1

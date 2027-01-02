@@ -19,6 +19,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AfterTalkClient
+import PAPProtocol
 
 // MARK: - Live Interactive Network Map v2 Screen Body
 
@@ -678,16 +679,16 @@ struct NetworkMapView: Screen {
                 switch node.kind {
                 case .hub:
                     MenuItem("AppleShare Settings...") {
-                        state.openAppleShareSettingsWindow()
+                        state.openSettingsWindow(.appleShare)
                     }
                     MenuItem("Printing Activity...") {
-                        state.openPrintersWindow()
+                        state.openActivityWindow(of: state.printSharingService)
                     }
                     MenuItem("Router Settings...") {
-                        state.openRouterSettingsWindow()
+                        state.openSettingsWindow(.router)
                     }
                     MenuItem("MacIP Settings...") {
-                        state.openMacIPSettingsWindow()
+                        state.openSettingsWindow(.macIP)
                     }
                     MenuItem("Peers Settings...") {
                         state.openP2PSettingsWindow()
@@ -1326,12 +1327,12 @@ struct NetworkMapView: Screen {
     ) {
         if node.kind == .hub {
             switch capability {
-            case .afp: state.openAppleShareSettingsWindow()
-            case .pap: state.openPrintersWindow()
-            case .macIP: state.openMacIPSettingsWindow()
-            case .time: state.openTimeSettingsWindow()
+            case .afp: state.openSettingsWindow(.appleShare)
+            case .pap: state.openActivityWindow(of: state.printSharingService)
+            case .macIP: state.openSettingsWindow(.macIP)
+            case .time: state.openSettingsWindow(.time)
             case .chat: state.chatRoomService.openOwnRoom()
-            case .router: state.openRouterSettingsWindow()
+            case .router: state.openSettingsWindow(.router)
             case .p2p: state.openP2PSettingsWindow()
             case .ana, .timbuktu, .game, .ppc, .workstation, .other:
                 state.openSettingsWindow()
@@ -1520,11 +1521,11 @@ struct NetworkMapView: Screen {
         case .ana, .timbuktu: return icons.remoteControl16
         case .pap:
             if let node {
-                if node.rawServiceNames.contains(where: { NetworkMapSnapshot.isImageWriterNBPType($0) }),
+                if node.rawServiceNames.contains(where: { ClassicPrinterType.from(nbpType: $0)?.kind == .dotMatrix }),
                    icons.imageWriter16 != ImTextureID_Invalid {
                     return icons.imageWriter16
                 }
-                if node.rawServiceNames.contains(where: { VintageHardwareIconCatalog.isStyleWriterOrDeskWriterNBPType($0) }),
+                if node.rawServiceNames.contains(where: { VintageHardwareIconCatalog.printerIcon(forNBPType: $0) == .styleWriter }),
                    icons.styleWriter16 != ImTextureID_Invalid {
                     return icons.styleWriter16
                 }

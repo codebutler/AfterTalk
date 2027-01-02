@@ -143,9 +143,9 @@ struct PeerDiscoveryTests {
     func savedServer() throws {
         let app = AppState(isInteractiveMockMode: true)
         let address = AppleTalkAddress(network: 19606, node: 235, socket: 250)
-        func matches(_ interface: String, _ saved: SavedServer) -> Bool {
+        func matches(_ interface: String, _ saved: SavedServer) throws -> Bool {
             app.matchesSavedServer(saved, selection: ServerSelection(
-                name: "Bob's Mac", transport: .etherTalk(interface: interface, address: address)
+                name: "Bob's Mac", transport: .appleTalk(try #require(AppleTalkLinks.link(interface: interface)), address)
             ))
         }
         func saved(on interface: String?) -> SavedServer {
@@ -156,9 +156,9 @@ struct PeerDiscoveryTests {
         }
         let (bob, eve) = (PeerAppleTalkNode.interface(ofPeer: "B0B"), PeerAppleTalkNode.interface(ofPeer: "e4e"))
         #expect(NetworkInterfaceDisplay.shortLabel(for: bob) == "Peers")
-        #expect(matches(bob, saved(on: bob)))
-        #expect(!matches(eve, saved(on: bob)))
-        #expect(!matches(eve, saved(on: nil)))
+        #expect(try matches(bob, saved(on: bob)))
+        #expect(try !matches(eve, saved(on: bob)))
+        #expect(try !matches(eve, saved(on: nil)))
 
         // While Bob's server is listed, its own row replaces the saved one, and can be used to forget it.
         func listed(on interface: String) -> AfterTalkGUI.DiscoveredServer {
@@ -176,28 +176,25 @@ struct PeerDiscoveryTests {
         #expect(app.chooserServers.savedServer(for: listed(on: eve)) == nil)
 
         app.connectSavedServer(saved(on: bob))
-        guard case .etherTalk(let interface, let found)? = app.login.server?.transport else {
-            Issue.record("No login window for the server")
-            return
-        }
-        #expect(interface == bob)
-        #expect(found == address)
+        let transport = try #require(app.login.server?.transport, "No login window for the server")
+        #expect(transport == .appleTalk(try #require(PeersLink(interface: bob)), address))
     }
 
     #if os(macOS)
     @Test("Only volumes that the mount program can reach are offered to the Finder")
-    func finderMounts() {
+    func finderMounts() throws {
         let service = FSKitMountService()
         service.extensionStatus = .enabled
         let address = AppleTalkAddress(network: 19606, node: 235, socket: 250)
-        #expect(service.canMount(.etherTalk(interface: "en0", address: address)))
-        #expect(!service.canMount(.etherTalk(interface: PeerAppleTalkNode.interface, address: address)))
+        #expect(service.canMount(.appleTalk(EtherTalkLink(interface: "en0"), address)))
+        #expect(!service.canMount(.appleTalk(try #require(PeersLink()), address)))
     }
     #endif
 }
 
 /// A driver for one more kind of printer.
 private struct OtherDriver: PrinterDriver {
+    let printers: [ClassicPrinterType] = []
     func supports(nbpType: String) -> Bool { nbpType == "ColorShare" }
     func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data { Data() }
     func status(of printer: AppleTalkAddress, over link: PrinterLink) async throws -> PrinterStatus { .init(text: "") }

@@ -34,7 +34,7 @@ struct CustomizeToolbarDialog: Screen {
                 }
 
                 let icons = SystemIconTextures.shared
-                let services = ToolbarServiceButton.allCases
+                let services = appState.toolbarServices
                 let halfCount = (services.count + 1) / 2
                 let availW = UI.contentRegionAvail.x
                 let col2OffsetX: Float = 178
@@ -58,7 +58,7 @@ struct CustomizeToolbarDialog: Screen {
                     Caption("Unchecked services still appear automatically while running.", wrapped: true)
                 }
 
-                let isDefaultSet = appState.pinnedToolbarServices == ToolbarServiceButton.defaultPinned
+                let isDefaultSet = appState.pinnedToolbarServices == appState.defaultPinnedToolbarServices
                 DialogButtonBar(
                     leading: [
                         DialogButton("Reset to Defaults", minWidth: 132, enabled: !isDefaultSet) { [self] in
@@ -77,26 +77,27 @@ struct CustomizeToolbarDialog: Screen {
     }
 
     @UIBuilder private func renderServiceCheckbox(
-        _ service: ToolbarServiceButton,
+        _ service: any ToolbarService,
         icons: SystemIconTextures
     ) -> Void {
+        let button = service.button
         let pinnedBinding = Binding<Bool>(
-            get: { appState.isToolbarServicePinned(service) },
+            get: { appState.isToolbarServicePinned(button) },
             set: { newValue in
-                appState.setToolbarServicePinned(service, pinned: newValue)
+                appState.setToolbarServicePinned(button, pinned: newValue)
             }
         )
-        let iconTex = icons.serviceIcon16(for: service)
+        let iconTex = icons[keyPath: service.icon.small]
         let rowStartY = UI.cursorPos.y
         let iconOffsetY: Float = 2
         Group {
-            Checkbox("##pin_\(service.rawValue)", value: pinnedBinding)
+            Checkbox("##pin_\(button.id)", value: pinnedBinding)
             SameLine(spacing: 6)
             SetCursorPosY(rowStartY + iconOffsetY)
             Image(textureID: iconTex, size: ImVec2(16, 16))
             SameLine(spacing: 5)
             SetCursorPosY(rowStartY)
-            Text(service.toolbarLabel).alignTextToFramePadding()
+            Text(button.toolbarLabel).alignTextToFramePadding()
         }
     }
 }

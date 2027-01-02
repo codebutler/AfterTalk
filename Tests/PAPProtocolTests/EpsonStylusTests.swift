@@ -149,9 +149,9 @@ struct EpsonStylusTests {
     }
 
     @Test("A picture is printed at its own size, or smaller when it doesn't fit")
-    func sizes() async {
-        await onOwnThreads {
-            let area = ClassicPrinterType.epsonStylus.printableArea
+    func sizes() async throws {
+        try await onOwnThreads {
+            let area = try #require(ClassicPrinterType.epsonStylus.rasterFormat)
             // An inch of a 300 dpi page, and a whole Letter page that loses its margins.
             let inch = RasterPage(width: 300, height: 300, dpiX: 300, dpiY: 300).sized(maxWidth: area.width, dpi: area.dpi)
             #expect((inch.width, inch.height) == (360, 360) && inch.dpiX == 360)
@@ -171,8 +171,9 @@ struct EpsonStylusTests {
             // One inch of light gray, a quarter of the dots. Without dithering the page would be blank.
             let gray = RasterPage(width: 72, height: 72, dpiX: 72, dpiY: 72,
                                   background: RasterColor(r: 191, g: 191, b: 191))
-            let dots = gray.sized(maxWidth: 10_000, dpi: type.printableArea.dpi).dithered(color: false)
-            #expect(dots.width == type.printableArea.dpi)
+            let dpi = try #require(type.rasterFormat).dpi
+            let dots = gray.sized(maxWidth: 10_000, dpi: dpi).dithered(color: false)
+            #expect(dots.width == dpi)
             let black = stride(from: 0, to: dots.rgba.count, by: 4).count { dots.rgba[$0] == 0 }
             #expect(abs(Double(black) / Double(dots.width * dots.height) - 0.25) < 0.02)
 

@@ -52,26 +52,26 @@ struct ClassicPrintersTests {
         #expect(ClassicPrinterType.deskWriter.nbpType == "DeskWriter")
         // Authentic Classic Mac OS spaceless GrayShare NBP types (`STR -9001` / `PSEL -8192`)
         #expect(ClassicPrinterType.styleWriter.nbpType == "ColorStyleWriter2400")
-        #expect(ClassicPrinterType.styleWriter.aliasNBPTypes == ["StyleWriter1200", "ColorStyleWriterPro"])
+        #expect(ClassicPrinterType.styleWriter.virtual?.otherNBPTypes == ["StyleWriter1200", "ColorStyleWriterPro"])
         #expect(ClassicPrinterType.styleWriter.allNBPTypes.last == "StyleWriterII")
-        #expect(ClassicPrinterType.styleWriter.transport == .adspGrayShare)
-        #expect(ClassicPrinterType.laserWriter.transport == .pap)
+        #expect(ClassicPrinterType.styleWriter.transport == "adspGrayShare" && !ClassicPrinterType.styleWriter.speaksPAP)
+        #expect(ClassicPrinterType.laserWriter.transport == "pap" && ClassicPrinterType.laserWriter.speaksPAP)
 
         // Authentic binary PAP status for ImageWriter II/LQ (`PDEF 5` `FUN_0000137a` `_BitTst`)
         #expect(ClassicPrinterType.imageWriterII.usesBinaryPAPStatus == true)
         #expect(ClassicPrinterType.imageWriterLQ.usesBinaryPAPStatus == true)
-        #expect(ClassicPrinterType.imageWriterII.defaultIdleStatusBytes == Data([0x80, 0x00]))
-        #expect(ClassicPrinterType.imageWriterII.defaultBusyStatusBytes == Data([0x80, 0x80]))
-        #expect(ClassicPrinterType.imageWriterLQ.defaultIdleStatusBytes == Data([0x80, 0x00]))
-        #expect(ClassicPrinterType.imageWriterLQ.defaultBusyStatusBytes == Data([0x80, 0x80]))
+        #expect(ClassicPrinterType.imageWriterII.virtual?.idleStatusBytes == Data([0x80, 0x00]))
+        #expect(ClassicPrinterType.imageWriterII.virtual?.busyStatusBytes == Data([0x80, 0x80]))
+        #expect(ClassicPrinterType.imageWriterLQ.virtual?.idleStatusBytes == Data([0x80, 0x00]))
+        #expect(ClassicPrinterType.imageWriterLQ.virtual?.busyStatusBytes == Data([0x80, 0x80]))
         #expect(ImageWriterStatusBitmask.idleMonochrome == Data([0x00, 0x00]))
         #expect(ImageWriterStatusBitmask.encode(colorRibbon: false, sheetFeeder: true, busy: true) == Data([0x40, 0x80]))
 
         // Authentic DeskWriter PAP status (`PDEF 100` `FUN_00000b3c`/`0d48`/`0dfc`): CR-terminated, no space after ':'
-        #expect(ClassicPrinterType.deskWriter.defaultIdleStatus == "status:idle\r")
-        #expect(ClassicPrinterType.deskWriter.defaultBusyStatus == "status:busy\r")
-        #expect(ClassicPrinterType.deskWriter.defaultIdleStatusBytes == Data("status:idle\r".utf8))
-        #expect(ClassicPrinterType.deskWriter.defaultBusyStatusBytes == Data("status:busy\r".utf8))
+        #expect(ClassicPrinterType.deskWriter.virtual?.idleStatus == "status:idle\r")
+        #expect(ClassicPrinterType.deskWriter.virtual?.busyStatus == "status:busy\r")
+        #expect(ClassicPrinterType.deskWriter.virtual?.idleStatusBytes == Data("status:idle\r".utf8))
+        #expect(ClassicPrinterType.deskWriter.virtual?.busyStatusBytes == Data("status:busy\r".utf8))
 
         // CLI tokens (including authentic spaceless names AND backwards-compatible aliases)
         #expect(ClassicPrinterType.from(cliToken: "laserwriter") == .laserWriter)
@@ -100,19 +100,14 @@ struct ClassicPrintersTests {
         #expect(ClassicPrinterType.from(nbpType: "GrayShare") == .styleWriter)
 
         // Query gating: DSC only on LaserWriter; ESC ? device ID only on ImageWriter LQ
-        #expect(ClassicPrinterType.laserWriter.supportsPostScriptDSCQueries == true)
-        #expect(ClassicPrinterType.imageWriterII.supportsPostScriptDSCQueries == false)
-        #expect(ClassicPrinterType.imageWriterLQ.supportsPostScriptDSCQueries == false)
-        #expect(ClassicPrinterType.deskWriter.supportsPostScriptDSCQueries == false)
-        #expect(ClassicPrinterType.styleWriter.supportsPostScriptDSCQueries == false)
+        #expect(ClassicPrinterType.laserWriter.virtual?.queries == .postScript)
+        #expect(ClassicPrinterType.imageWriterII.virtual?.queries == VirtualPrinter.Queries.none)
+        #expect(ClassicPrinterType.imageWriterLQ.virtual?.queries == .imageWriterLQ)
+        #expect(ClassicPrinterType.styleWriter.virtual?.queries == VirtualPrinter.Queries.none)
 
-        #expect(ClassicPrinterType.imageWriterLQ.supportsImageWriterLQDeviceQuery == true)
-        #expect(ClassicPrinterType.imageWriterII.supportsImageWriterLQDeviceQuery == false)
-        #expect(ClassicPrinterType.laserWriter.supportsImageWriterLQDeviceQuery == false)
-
-        // Every printer type has a unique default listening socket
-        let sockets = Set(ClassicPrinterType.allCases.map(\.defaultSLSSocket))
-        #expect(sockets.count == ClassicPrinterType.allCases.count)
+        // Every virtual printer has a unique default listening socket
+        let sockets = Set(ClassicPrinterType.hostable.compactMap(\.virtual?.socket))
+        #expect(sockets.count == ClassicPrinterType.hostable.count)
 
         // Derived names strip redundant family suffix
         #expect(ClassicPrinterType.imageWriterII.derivedPrinterName(fromBaseName: "AfterTalk LaserWriter") == "AfterTalk ImageWriter II")
@@ -978,7 +973,7 @@ struct ClassicPrintersTests {
                 try await gsClient.commitJob(jobToken: spoolToken, cancel: false)
                 await gsClient.close()
 
-            case .epsonStylus, .epsonShared, .colorStyleWriter4500, .colorStyleWriter6500, .laserWriter300:
+            default:
                 Issue.record("AfterTalk can't pretend to be one")
             }
         }
@@ -1214,8 +1209,7 @@ struct ClassicPrintersTests {
 
     @Test("DeskWriter 3.1 bidirectional queries, ESC , c A header, and PCL3 Mode 9 delta-row")
     func deskWriterBidirectionalQueriesAndMode9DeltaRow() throws {
-        #expect(ClassicPrinterType.deskWriter.supportsDeskWriterDeviceQuery)
-        #expect(!ClassicPrinterType.laserWriter.supportsDeskWriterDeviceQuery)
+        #expect(ClassicPrinterType.deskWriter.virtual?.queries == .deskWriter)
 
         // 1. Verify DW 3.1 (AppleTalk) CODE 8157 query replies
         let q0 = PAPServer.deskWriterQueryReplies(for: Data("\u{1B}*r0K".utf8))

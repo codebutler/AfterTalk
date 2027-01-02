@@ -123,36 +123,37 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
         defaultTransportType: String? = nil
     ) throws -> (transport: Shared.NetworkTransport, serverAddress: AppleTalkAddress?) {
         typealias Opener = AppleTalkDatagramOpener
-        let host = Opener.given(host), aurpPeer = Opener.given(aurpPeer), serialDevice = Opener.given(serialDevice)
-        let ltoudpGroup = Opener.given(ltoudpGroup), interface = Opener.given(interface)
-        let defaultInterface = Opener.given(defaultInterface)
-        let named = interface.flatMap(Opener.network(ofInterface:))
-        let defaultNamed = defaultInterface.flatMap(Opener.network(ofInterface:))
+        // Text that is empty counts as not given.
+        let given = AppleTalkLinkSettings(
+            interface: interface, transport: type, ltoudpGroup: ltoudpGroup, aurp: aurpPeer,
+            aurpLocalPort: aurpLocalPort, serialDevice: serialDevice
+        )
+        let usual = AppleTalkLinkSettings(interface: defaultInterface, transport: defaultTransportType)
+        let host = AppleTalkLinkSettings.given(host)
+        let named = given.interface.flatMap(AppleTalkLinks.kind(ofInterface:))?.typeName
+        let defaultNamed = usual.interface.flatMap(AppleTalkLinks.kind(ofInterface:))?.typeName
 
         // The default is for a request that says nothing about its network, and naming a LAN interface does.
-        let defaultType = interface.map(Self.isLANInterfaceName) == true
-            ? nil : Opener.given(defaultTransportType)?.lowercased()
+        let defaultType = given.interface.map(Self.isLANInterfaceName) == true ? nil : usual.transport
 
-        var kind = if let type = Opener.given(type) {
-            type.lowercased()
-        } else if aurpPeer != nil {
-            "aurp"
-        } else if serialDevice != nil {
-            "tashtalk"
-        } else if ltoudpGroup != nil {
-            "ltoudp"
+        var kind = if let type = given.transport {
+            type
+        } else if let chosen = AppleTalkLinks.kinds.last(where: { $0.isChosen(by: given) }) {
+            chosen.typeName
         } else if let named {
             named
         } else if let host {
             // An AppleTalk address doesn't say which AppleTalk network it is on.
             NetworkInterfaces.detectTransport(from: host) == "tcp"
-                ? "tcp" : (defaultType == "tcp" ? nil : defaultType) ?? (interface == nil ? defaultNamed : nil) ?? "ethertalk"
+                ? "tcp" : (defaultType == "tcp" ? nil : defaultType) ?? (given.interface == nil ? defaultNamed : nil) ?? "ethertalk"
         } else {
-            defaultType ?? (interface == nil ? defaultNamed : nil) ?? "ethertalk"
+            defaultType ?? (given.interface == nil ? defaultNamed : nil) ?? "ethertalk"
         }
         if kind == "appletalk" { kind = "ethertalk" }
         // An interface that names no network is an Ethernet interface, or a bare LToUDP group.
-        let chosen = interface ?? ((defaultNamed ?? "ethertalk") == kind ? defaultInterface : nil)
+        let chosen = given.interface ?? ((defaultNamed ?? "ethertalk") == kind ? usual.interface : nil)
+        // For a kind that an interface such as `en0` says nothing about.
+        let ownInterface = chosen.flatMap { AppleTalkLinks.kind(ofInterface: $0) == nil ? nil : $0 }
 
         let transport: Shared.NetworkTransport
         do {
@@ -160,31 +161,32 @@ public struct DaemonTransportSpec: Codable, Equatable, Hashable, Sendable {
             case "tcp":
                 guard let host else { throw DaemonError.invalidArgument("TCP transport requires 'host'.") }
                 return (.tcp(host: host, port: port ?? 548), nil)
-            case "ethertalk":
-                transport = try Opener.resolveTransport(interface: chosen, transport: kind)
-            case "ltoudp":
-                let network = try Opener.resolveTransport(interface: chosen, ltoudpGroup: ltoudpGroup, transport: kind)
+            case LToUDPLink.typeName:
+                let network = try Opener.resolveTransport(interface: chosen, ltoudpGroup: given.ltoudpGroup, transport: kind)
                 // `port` belongs to a group only if that is not given with a port of its own.
-                if ltoudpGroup == nil, let port, case .ltoUDP(let group, _) = network {
-                    transport = .ltoUDP(group: group, port: port)
+                if given.ltoudpGroup == nil, let port, let link = network.link as? LToUDPLink {
+                    transport = .appleTalk(LToUDPLink(group: link.group, port: port))
                 } else {
                     transport = network
                 }
-            case "aurp":
-                let peer = chosen.flatMap { Opener.network(ofInterface: $0) == nil ? nil : $0 }
-                guard aurpPeer != nil || peer != nil else {
+            case AURPLink.typeName:
+                guard given.aurp != nil || ownInterface != nil else {
                     throw DaemonError.invalidArgument("AURP transport requires 'aurp_peer' (host[:port]).")
                 }
                 transport = try Opener.resolveTransport(
-                    interface: peer, aurp: aurpPeer, aurpLocalPort: aurpLocalPort, transport: kind
+                    interface: ownInterface, aurp: given.aurp, aurpLocalPort: aurpLocalPort, transport: kind
                 )
-            case "tashtalk":
-                let device = chosen.flatMap { Opener.network(ofInterface: $0) == nil ? nil : $0 }
-                transport = try Opener.resolveTransport(interface: device, serialDevice: serialDevice, transport: kind)
+            case TashTalkLink.typeName:
+                transport = try Opener.resolveTransport(
+                    interface: ownInterface, serialDevice: given.serialDevice, transport: kind
+                )
             default:
-                throw DaemonError.invalidArgument(
-                    "Unsupported transport type '\(kind)'. Expected tcp, ethertalk, ltoudp, aurp, or tashtalk."
-                )
+                guard AppleTalkLinks.kind(typeName: kind) != nil else {
+                    throw DaemonError.invalidArgument(
+                        "Unsupported transport type '\(kind)'. Expected \(Shared.NetworkTransport.typeNames.joined(separator: ", "))."
+                    )
+                }
+                transport = try Opener.resolveTransport(interface: chosen, transport: kind)
             }
         } catch let error as ServiceFactoryError {
             throw DaemonError.invalidArgument(error.localizedDescription)

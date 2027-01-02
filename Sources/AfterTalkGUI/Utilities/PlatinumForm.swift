@@ -13,6 +13,7 @@ import SwiftImGui
 import CImGui
 import AppleTalkCore
 import AfterTalkClient
+import Shared
 
 /// A short explanation in the small font.
 ///
@@ -548,29 +549,16 @@ enum PlatinumForm {
 
     /// Unified display label for a saved server across Chooser, menus, and toolbar.
     static func formatSavedServer(_ saved: SavedServer) -> String {
-        switch saved.transportType {
-        case "tcp":
-            let addr = saved.port == 548 ? saved.host : "\(saved.host):\(saved.port)"
-            if saved.name == saved.host || saved.name == addr {
-                return "\(addr) — TCP/IP"
-            }
-            return "\(saved.name) — \(addr)"
-        case "ethertalk":
-            if let iface = saved.interface, !iface.isEmpty {
-                let ifaceName = NetworkInterfaceDisplay.shortLabel(for: iface)
-                return "\(saved.name) — AppleTalk (\(ifaceName))"
-            }
-            return "\(saved.name) — AppleTalk \(saved.host)"
-        case "ltoudp":
-            return "\(saved.name) — LToUDP \(saved.host)"
-        case "aurp":
-            if let peer = saved.interface, !peer.isEmpty {
-                return "\(saved.name) — AURP (\(peer))"
-            }
-            return "\(saved.name) — AURP \(saved.host)"
-        default:
-            return saved.name
+        if let link = saved.link {
+            let place = link.shortServerLabel(
+                address: saved.host, interfaceName: NetworkInterfaceDisplay.shortLabel(for: link.interface)
+            )
+            return "\(saved.name) — \(place)"
         }
+        let address = saved.connectionDescription
+        guard saved.transportType == NetworkTransport.tcpTypeName, saved.name == saved.host || saved.name == address
+        else { return "\(saved.name) — \(address)" }
+        return "\(address) — TCP/IP"
     }
 
     /// Parses a dotted `network.node.socket` AppleTalk address string.

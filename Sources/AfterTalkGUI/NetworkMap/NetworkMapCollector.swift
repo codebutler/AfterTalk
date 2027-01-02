@@ -236,7 +236,7 @@ struct NetworkMapCollector {
 
         return NetworkMapPortInput(
             id: "port:\(fabric.rawValue):\(lower)",
-            label: portLabel(trimmed, fabric: fabric, isUDPEthernet: isUDPEthernet),
+            label: portLabel(trimmed, fabric: fabric),
             fabric: fabric,
             interfaceName: trimmed,
             networkSummary: networkSummary(trimmed, routerPort: routerPort, isUDPEthernet: isUDPEthernet),
@@ -247,31 +247,13 @@ struct NetworkMapCollector {
         )
     }
 
-    private func portLabel(_ trimmed: String, fabric: NetworkMapFabric, isUDPEthernet: Bool) -> String {
-        let lower = trimmed.lowercased()
+    private func portLabel(_ trimmed: String, fabric: NetworkMapFabric) -> String {
         switch fabric {
         case .localTalk:
-            if TashTalkConstants.isTashTalkInterface(trimmed) {
-                return "LocalTalk (TashTalk)"
-            } else if lower.hasPrefix(LToUDPConstants.interfacePrefix) {
-                return "LocalTalk (LToUDP)"
-            } else {
-                return "LocalTalk"
-            }
+            return AppleTalkLinks.kind(ofInterface: trimmed)?.cableName ?? "LocalTalk"
         case .etherTalk:
-            if isUDPEthernet {
-                let shortEndpoint: String
-                if lower.hasPrefix(UDPEthernetSpec.interfacePrefix) {
-                    shortEndpoint = String(trimmed.dropFirst(UDPEthernetSpec.interfacePrefix.count))
-                } else if lower.hasPrefix(UDPEthernetSpec.aliasPrefix) {
-                    shortEndpoint = String(trimmed.dropFirst(UDPEthernetSpec.aliasPrefix.count))
-                } else {
-                    shortEndpoint = trimmed
-                }
-                return "UDP Ethernet (\(shortEndpoint))"
-            } else {
-                return "EtherTalk (\(trimmed))"
-            }
+            let link = EtherTalkLink(interface: trimmed)
+            return link.isOverUDP ? link.title : "\(EtherTalkLink.name) (\(trimmed))"
         default:
             return NetworkInterfaceDisplay.shortLabel(for: trimmed)
         }

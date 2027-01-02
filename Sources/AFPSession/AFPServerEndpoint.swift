@@ -32,27 +32,19 @@ public struct AFPServerEndpoint: Sendable, Equatable {
         serialDevice: String? = nil,
         transport: String? = nil
     ) throws -> AFPServerEndpoint {
-        let transport = AppleTalkDatagramOpener.given(transport)
+        let options = AppleTalkLinkSettings(
+            interface: interface, transport: transport, ltoudp: ltoudp, ltoudpGroup: ltoudpGroup,
+            ltoudpPort: ltoudpPort, aurp: aurp, aurpLocalPort: aurpLocalPort, serialDevice: serialDevice
+        )
         // TCP doesn't use the Ethernet interface, so a name such as `en0` says nothing.
-        let hasAppleTalkOption = ltoudp || ltoudpPort != nil
-            || [ltoudpGroup, aurp, serialDevice].contains { AppleTalkDatagramOpener.given($0) != nil }
-            || (transport == nil && AppleTalkDatagramOpener.given(interface)
-                .flatMap(AppleTalkDatagramOpener.network(ofInterface:)) != nil)
-        let kind = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
+        let hasAppleTalkOption = AppleTalkLinks.kinds.contains { $0.isChosen(by: options) }
+            || (options.transport == nil && options.interface.flatMap(AppleTalkLinks.kind(ofInterface:)) != nil)
+        let kind = options.transport ?? NetworkInterfaces.detectTransport(from: host)
         if !hasAppleTalkOption, kind == "tcp" {
             return AFPServerEndpoint(transport: .tcp(host: host, port: port), address: nil)
         }
         return AFPServerEndpoint(
-            transport: try AppleTalkDatagramOpener.resolveTransport(
-                interface: interface,
-                ltoudp: ltoudp,
-                ltoudpGroup: ltoudpGroup,
-                ltoudpPort: ltoudpPort,
-                aurp: aurp,
-                aurpLocalPort: aurpLocalPort,
-                serialDevice: serialDevice,
-                transport: transport
-            ),
+            transport: try AppleTalkDatagramOpener.resolveTransport(options),
             address: try AddressParser.parseAddress(host)
         )
     }

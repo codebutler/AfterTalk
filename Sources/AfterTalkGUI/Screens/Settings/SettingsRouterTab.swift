@@ -56,7 +56,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Router Activity") { [self] in
-                appState.openRouterActivityWindow()
+                appState.openActivityWindow(of: appState.routerService)
             },
             serviceControl: control
         )
@@ -168,7 +168,8 @@ extension SettingsScreen {
                             if let zs = live?.zones, !zs.isEmpty {
                                 return zs.joined(separator: ", ")
                             }
-                            return draft.zones.isEmpty ? "—" : draft.zones
+                            if draft.seedMode == .nonSeed { return "—" }
+                            return draft.zones.allSatisfy(\.isWhitespace) ? router.defaultZoneName : draft.zones
                         }()
                         Text(zoneText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
@@ -397,7 +398,7 @@ extension SettingsScreen {
                 SetNextItemWidth(fieldW)
                 InputTextWithHint(
                     "##srport_modal_zones",
-                    hint: isNonExtended ? RouterPortConfig.defaultZoneName : "\(RouterPortConfig.defaultZoneName), Media Lab",
+                    hint: router.defaultZoneName,
                     text: zonesBinding
                 )
             }
@@ -470,7 +471,7 @@ extension SettingsScreen {
         case .ltoUDP:
             p.interface = "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
             p.rangeEnd = p.rangeStart
-            p.zones = RouterPortConfig.zoneNames(in: p.zones).first ?? RouterPortConfig.defaultZoneName
+            p.zones = RouterPortConfig.zoneNames(in: p.zones).first ?? ""
         case .tashTalk:
             appState.refreshSerialDevices()
             router.portModalUseCustomSerialPath = false
@@ -479,7 +480,7 @@ extension SettingsScreen {
                     ?? appState.links.tashTalkDevice
             }
             p.rangeEnd = p.rangeStart
-            p.zones = RouterPortConfig.zoneNames(in: p.zones).first ?? RouterPortConfig.defaultZoneName
+            p.zones = RouterPortConfig.zoneNames(in: p.zones).first ?? ""
         case .aurp, .p2p:
             p.seedMode = .nonSeed
         case .arap:

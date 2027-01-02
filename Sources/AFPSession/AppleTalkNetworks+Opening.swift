@@ -24,8 +24,9 @@ extension AppleTalkNetwork {
                 isServerNode: true
             )
         }
-        if case .etherTalk(let interface) = transport, mode == .xpc {
-            self.init(interface: interface) { try make($0).io }
+        // The node of the peers gives each server a socket, as the helper does.
+        if let link = transport.link, link is PeersLink || mode == .xpc && link.canUseHelper {
+            self.init(interface: link.interface) { try make($0).io }
         } else {
             let built = try make(AppleTalkNode.dynamicSockets.lowerBound)
             self.init(interface: built.interface, openSpec: built.openSpec, io: built.io)

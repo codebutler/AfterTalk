@@ -14,6 +14,7 @@ import AFPProtocol
 import AFPSession
 import Utilities
 import AfterTalkClient
+import PAPProtocol
 public import AfterTalkDaemon
 import TimeServer
 import Shared
@@ -433,8 +434,7 @@ extension StandaloneMCPBackend {
         txSpec.type = mode
         // The target is found by name or address below, so a name here must not stand for a TCP host.
         txSpec.host = nil
-        // For AURP, `interface` of a saved server is the remote router.
-        if transport != nil, txSpec.interface == nil, mode != "aurp", let saved = savedMatch, saved.transportType == mode {
+        if transport != nil, txSpec.interface == nil, let saved = savedMatch, saved.transportType == mode {
             txSpec.interface = saved.interface
         }
         let tx = try resolveAppleTalkTransport(txSpec)
@@ -486,7 +486,7 @@ extension StandaloneMCPBackend {
         let hasAppleTalkSetting = [
             transport?.interface, transport?.ltoudpGroup, transport?.aurpPeer, transport?.serialDevice,
         ]
-            .contains { AppleTalkDatagramOpener.given($0) != nil }
+            .contains { AppleTalkLinkSettings.given($0) != nil }
         return hasAppleTalkSetting || NetworkInterfaces.isAppleTalkTarget(target) ? nil : "tcp"
     }
 

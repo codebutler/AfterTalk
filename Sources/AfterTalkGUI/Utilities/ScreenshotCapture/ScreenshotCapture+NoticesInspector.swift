@@ -219,7 +219,7 @@ extension ScreenshotCapture {
     private static func captureTrustedPeersAndRequests(appState: AppState, outputDir: URL) async {
         // 2. Settings → P2P — Identity tab (first), then Trusted tab + Trusted Peer detail modal
         appState.p2pService.selectedPeersTab = 0
-        appState.selectedSettingsTab = 11
+        appState.selectedSettingsPane = .p2p
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
@@ -340,8 +340,8 @@ extension ScreenshotCapture {
 
         // 4e. P2P Activity window (Peers, Relays, Log)
         appState.p2pService.selectedActivityTab = 0
-        appState.showP2PActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
+        appState.p2pService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.p2pService.activityWindow.id)
         await waitFrames(350)
         await snap("04e-p2p-activity-peers.png", in: outputDir, focusedOnly: true)
         appState.p2pService.selectedActivityTab = 1
@@ -351,14 +351,14 @@ extension ScreenshotCapture {
         await waitFrames(250)
         await snap("04g-p2p-activity-log.png", in: outputDir, focusedOnly: true)
         appState.p2pService.selectedActivityTab = 0
-        appState.showP2PActivity = false
+        appState.p2pService.activityWindow.isOpen = false
     }
 
     /// Network settings, and the settings of a shared folder.
     private static func captureNetworkAndSharingSettings(appState: AppState, outputDir: URL) async {
         // 5. Settings — Network pane (Interfaces & Advanced tabs)
         appState.selectedNetworkSettingsTab = 0
-        appState.selectedSettingsTab = 0
+        appState.selectedSettingsPane = .appleTalk
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
@@ -370,7 +370,7 @@ extension ScreenshotCapture {
         appState.selectedNetworkSettingsTab = 0
 
         // 6. Settings — AppleShare tab (multi-column Shared Folders list) + Shared Folder edit modal
-        appState.selectedSettingsTab = 2
+        appState.selectedSettingsPane = .appleShare
         appState.fileSharingService.selectedVolumeIndex = 0
         await waitFrames(350)
         await snap("06-settings-appleshare-p2p.png", in: outputDir, focusedOnly: true)
@@ -420,11 +420,11 @@ extension ScreenshotCapture {
                 connectedSince: Date().addingTimeInterval(-2100)
             ),
         ]
-        appState.showAppleShareActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+        appState.fileSharingService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.fileSharingService.activityWindow.id)
         await waitFrames(400)
         await snap("07-appleshare-activity-p2p.png", in: outputDir, focusedOnly: true)
-        appState.showAppleShareActivity = false
+        appState.fileSharingService.activityWindow.isOpen = false
         appState.fileSharingService.isRunning = savedRunning
         appState.fileSharingService.startedAt = savedStartedAt
         appState.fileSharingService.connectedSessions = savedSessions
@@ -475,11 +475,11 @@ extension ScreenshotCapture {
         )
         appState.routerService.selectedPortIndex = Int32(appState.routerService.ports.count - 1)
         appState.routerService.selectedTabIndex = 0
-        appState.showRouterActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
+        appState.routerService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.routerService.activityWindow.id)
         await waitFrames(400)
         await snap("08-appletalk-router-p2p.png", in: outputDir, focusedOnly: true)
-        appState.showRouterActivity = false
+        appState.routerService.activityWindow.isOpen = false
         appState.routerService.clearDemo()
     }
 
@@ -553,7 +553,7 @@ extension ScreenshotCapture {
         ]
         sharing.selectedVolumeIndex = 1 // Highlight "Drop Box" ("Read-Only (global)")
 
-        appState.selectedSettingsTab = 2 // AppleShare
+        appState.selectedSettingsPane = .appleShare
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
 
@@ -650,7 +650,7 @@ extension ScreenshotCapture {
         ]
         sharing.selectedVolumeIndex = 1 // Highlight "Mac OS 9.2.2 Install" disk image
 
-        appState.selectedSettingsTab = 2 // AppleShare
+        appState.selectedSettingsPane = .appleShare
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
 
@@ -798,7 +798,7 @@ extension ScreenshotCapture {
         ]
         sharing.selectedVolumeIndex = 2 // Highlight "Snow Leopard HD" TCP Bridge
 
-        appState.selectedSettingsTab = 2 // AppleShare
+        appState.selectedSettingsPane = .appleShare
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
 

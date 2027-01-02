@@ -24,11 +24,10 @@ sudo -u aftertalk aft daemon config show
 sudo systemctl reload aftertalk-daemon
 ```
 
-The same goes for the Debian package. It doesn’t print a key when you install it, so create the first one yourself, and restart the daemon once so that it accepts connections:
+The same goes for the Debian package. It doesn’t print a key when you install it, so create the first one yourself:
 
 ```bash
 sudo -u aftertalk aft daemon invite --role admin --label "MacBook Pro"
-sudo systemctl restart aftertalk-daemon
 ```
 
 ### With Docker

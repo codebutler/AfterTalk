@@ -136,7 +136,7 @@ extension P2PManager {
             if let port = snap.ports.first(where: { !$0.kind.isExterior && $0.isSeeded }),
                let addr = port.address,
                let range = port.networkRange {
-                let zone = port.defaultZone ?? port.zones.first ?? resolvedLocalZoneName()
+                let zone = port.defaultZone ?? port.zones.first ?? config.zoneName
                 return (addr, range, zone)
             }
             try? await Task.sleep(for: .milliseconds(25))
@@ -145,7 +145,7 @@ extension P2PManager {
         if let port = snap.ports.first(where: { !$0.kind.isExterior && $0.isSeeded }),
            let addr = port.address,
            let range = port.networkRange {
-            let zone = port.defaultZone ?? port.zones.first ?? resolvedLocalZoneName()
+            let zone = port.defaultZone ?? port.zones.first ?? config.zoneName
             return (addr, range, zone)
         }
         return nil
@@ -204,7 +204,7 @@ extension P2PManager {
         await datagramService.setOccupiedRangesProvider { [weak self] peerKey in
             await self?.routerRanges(excludingPeer: peerKey) ?? []
         }
-        await datagramService.setLocalZone(resolvedLocalZoneName())
+        await datagramService.setLocalZone(config.zoneName)
         await datagramService.updateGameLobbySockets(activeGameLobbySockets)
 
         // Start and seed the safe `.softSeed` `wasm0` bridge router BEFORE opening browser

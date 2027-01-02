@@ -165,16 +165,11 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
         "\(object):\(type)@\(zone)"
     }
 
-    /// Functional category for this entity's NBP type.
-    public var category: NBPServiceCategory {
-        Self.category(forType: type)
-    }
-
     /// True when this NBP entity advertises a Classic Mac AppleTalk LAN multiplayer game lobby
     /// (e.g., Marathon, Marathon 2, Marathon Infinity, Bolo, Spectre Supreme, NetTrek, MazeWars+,
     /// Warcraft II, Myth, Strategic Conquest).
     public var isGameLobby: Bool {
-        category == .game
+        Self.category(forType: type) == .game
     }
 
     /// Human-friendly display label for well-known Classic Mac NBP entity types.
@@ -183,6 +178,9 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
     }
 
     /// Classify an NBP entity type string into an `NBPServiceCategory` using WASI-safe ASCII folding.
+    ///
+    /// Printers are recognized here only by words such as "writer". `NBPZoneEntity.category` in PAPProtocol knows all
+    /// that AfterTalk can print to.
     ///
     /// Per *Inside AppleTalk, Second Edition* (1990), Chapter 7 (pp. 7-3–7-4), NBP entity types are
     /// 1–32 byte MacRoman strings registered by each network service or multiplayer game host.
@@ -193,7 +191,7 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
             return .fileServer
         case "workstation", "ppctoolbox", "macintosh", "a/ux":
             return .workstation
-        case "laserwriter", "imagewriter", "deskjet", "stylewriter", "lq", "epsonlq2", "epson stylus color 880", "colorstylewriter4000", "colorstylewriter6000", "lwselect300":
+        case "deskjet":
             return .printer
         case "timbuktu", "timbuktu host", "timbuktu host windows", "timbuktu pro", "mls 2.0", "network assistant", "apple network assistant", "snmp agent", "appleevent":
             return .remoteAdmin

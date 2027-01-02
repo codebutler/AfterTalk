@@ -632,8 +632,8 @@ struct TashTalkTests {
         let configuration = SerialPortConfiguration(writeStallLimit: .milliseconds(400))
         // It is not looked for again before the test ends.
         let policy = TashTalkHotplugPolicy(initialRetryDelay: .seconds(600), maxRetryDelay: .seconds(600))
-        let first = TashTalkLink(name: "first", configuration: configuration, hotplugPolicy: policy)
-        let second = TashTalkLink(name: "second", configuration: configuration, hotplugPolicy: policy)
+        let first = TashTalkConnection(name: "first", configuration: configuration, hotplugPolicy: policy)
+        let second = TashTalkConnection(name: "second", configuration: configuration, hotplugPolicy: policy)
         try await first.open(device: path) { _ in }
         try await second.open(device: path) { _ in }
 

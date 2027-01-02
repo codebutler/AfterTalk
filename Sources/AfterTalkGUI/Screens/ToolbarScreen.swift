@@ -50,8 +50,7 @@ struct ToolbarEdge: Screen {
 struct MainToolbarStrip: Screen {
     let appState: AppState
     let isCompact: Bool
-    let visibleServices: [ToolbarServiceButton]
-    let serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState]
+    let visibleServices: [AppState.VisibleService]
 
     // Unified 48x42 large 32x32 icon-only Platinum bevel button metrics
     static let buttonSize = ImVec2(48, 42)
@@ -165,18 +164,17 @@ struct MainToolbarStrip: Screen {
             // 2. Separate hosted-services group (after clean gap)
             let servicesStartX = Self.padX + btnSize.x * 3 + Self.connectGap
             ForEachIndex(visibleServices.indices) { i in
-                let service = visibleServices[i]
-                let state = serviceStates[service] ?? .stopped
+                let (service, state) = visibleServices[i]
                 let btnX = servicesStartX + Float(i) * btnSize.x
                 SetCursorPos(ImVec2(btnX, rowY))
                 PlatinumBevelButton(
-                    "tb_\(service.rawValue)",
-                    icon: icons.serviceIcon32(for: service, active: state.isActiveForIcon),
+                    "tb_\(service.button.id)",
+                    icon: icons[keyPath: state.isActiveForIcon ? service.icon.large : service.icon.largeOff],
                     iconSize: 32,
                     size: btnSize,
                     badgeCount: state.pendingBadgeCount,
                     statusDot: serviceStatusDot(state),
-                    tooltip: serviceTooltip(service, state: state)
+                    tooltip: serviceTooltip(service.button, state: state)
                 ) { [self] in
                     renderServiceMenuItems(service, state: state)
                 }
@@ -249,7 +247,7 @@ struct MainToolbarStrip: Screen {
         }
         Separator()
         MenuItem(labels.toolbarSettingsItem) {
-            appState.openFinderIntegrationWindow()
+            appState.openSettingsWindow(.finder)
         }
     }
 
@@ -292,145 +290,20 @@ struct MainToolbarStrip: Screen {
     }
 
     @UIBuilder private func renderServiceMenuItems(
-        _ service: ToolbarServiceButton,
+        _ service: any ToolbarService,
         state: ToolbarServiceRuntimeState
     ) -> Void {
         let toggleBinding = Binding<Bool>(
             get: { state.isRunning },
             set: { _ in }
         )
-        let toggleTitle = state.isStarting ? "\(service.menuTitle) (Starting...)" : service.menuTitle
+        let menuTitle = service.button.menuTitle
+        let toggleTitle = state.isStarting ? "\(menuTitle) (Starting...)" : menuTitle
 
         MenuItem(toggleTitle, selected: toggleBinding, enabled: state.canToggle) {
-            appState.toggleService(service)
+            service.toggle(in: appState)
         }
 
-        switch service {
-        case .appleShare:
-            MenuItem("AppleShare Activity...") {
-                appState.openAppleShareActivityWindow()
-            }
-            Separator()
-            MenuItem("AppleShare Settings...") {
-                appState.openAppleShareSettingsWindow()
-            }
-
-        case .printing:
-            MenuItem("Printing Activity...") {
-                appState.openPrintersWindow()
-            }
-            MenuItem("LaserWriter Utility...") {
-                appState.openLaserWriterUtilityWindow()
-            }
-            Separator()
-            MenuItem("Printing Settings...") {
-                appState.openPrintingSettingsWindow()
-            }
-
-        case .peers:
-            let p2p = appState.p2pService
-            let pendingCount = state.pendingBadgeCount
-            MenuItem("Peers Activity...") {
-                appState.openP2PActivityWindow()
-            }
-            if pendingCount > 0 {
-                MenuItem("Pending Requests (\(pendingCount))...") {
-                    appState.openP2PSettingsWindow(tab: 2)
-                }
-            }
-            Separator()
-            MenuItem("Create Invite Link...") {
-                appState.openP2PSettingsWindow(tab: 0)
-                p2p.openCreateInviteModal()
-            }
-            Separator()
-            MenuItem("Peers Settings...") {
-                appState.openP2PSettingsWindow(tab: 0)
-            }
-
-        case .proxy:
-            MenuItem("Proxy Activity...") {
-                appState.openRetroProxyLogWindow()
-            }
-            Separator()
-            MenuItem("Retro Proxy Settings...") {
-                appState.openRetroProxySettingsWindow()
-            }
-
-        case .router:
-            MenuItem("Router Activity...") {
-                appState.openRouterActivityWindow()
-            }
-            Separator()
-            MenuItem("Router Settings...") {
-                appState.openRouterSettingsWindow()
-            }
-
-        case .macIP:
-            MenuItem("MacIP Leases...") {
-                appState.openMacIPLeasesWindow()
-            }
-            Separator()
-            MenuItem("MacIP Settings...") {
-                appState.openMacIPSettingsWindow()
-            }
-
-        case .time:
-            MenuItem("Time Activity...") {
-                appState.openTimeActivityWindow()
-            }
-            Separator()
-            MenuItem("Time Settings...") {
-                appState.openTimeSettingsWindow()
-            }
-
-        case .chat:
-            MenuItem("Open Chat Room", enabled: state.isRunning) {
-                appState.chatRoomService.openOwnRoom()
-            }
-            MenuItem("Open Lobby", enabled: appState.hasLobby) {
-                appState.chatRoomService.openLobby()
-            }
-            MenuItem("Chat Activity...") {
-                appState.openChatActivityWindow()
-            }
-            Separator()
-            MenuItem("Chat Settings...") {
-                appState.openChatSettingsWindow()
-            }
-
-        case .netBoot:
-            MenuItem("NetBoot Activity...") {
-                appState.openNetBootActivityWindow()
-            }
-            Separator()
-            MenuItem("NetBoot Settings...") {
-                appState.openNetBootSettingsWindow()
-            }
-
-        case .dialIn:
-            MenuItem("Dial-In Activity...") {
-                appState.openARAPActivityWindow()
-            }
-            Separator()
-            MenuItem("Dial-In Settings...") {
-                appState.openARAPSettingsWindow()
-            }
-
-        case .mcp:
-            let pendingCount = state.pendingBadgeCount
-            MenuItem("MCP Activity...") {
-                appState.openMCPActivityWindow()
-            }
-            if pendingCount > 0 {
-                MenuItem("Pending Approvals (\(pendingCount))...") {
-                    appState.openMCPSettingsWindow()
-                }
-            }
-            Separator()
-            MenuItem("MCP Settings...") {
-                appState.openMCPSettingsWindow()
-            }
-        }
+        service.menuItems(in: appState)
     }
 }

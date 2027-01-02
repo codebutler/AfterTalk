@@ -277,13 +277,6 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         self.forwardingPolicy = try c.decodeIfPresent(PortForwardingPolicy.self, forKey: .forwardingPolicy) ?? .unrestricted
     }
 
-    /// Default AppleTalk zone name seeded out of the box when no existing router is found.
-    ///
-    /// Multiple local ports (EtherTalk, LToUDP, TashTalk) may share the same zone name per
-    /// *Inside AppleTalk, Second Edition*, Ch. 7 (p. 7-10) and Ch. 8 (pp. 8-4, 8-8, 8-18–8-20)
-    /// as long as their network number ranges are disjoint.
-    public static let defaultZoneName: String = "AfterTalk"
-
     /// The zone names of a text with commas between them, without the spaces around each.
     public static func zoneNames(in text: String) -> [String] {
         text.split(separator: ",").map { $0.trimmingWhitespace() }.filter { !$0.isEmpty }
@@ -544,7 +537,6 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
 public struct AppleTalkRouterConfig: Equatable, Sendable {
     /// Canonical single-source-of-truth defaults shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
     public enum Defaults {
-        public static let defaultZoneName = RouterPortConfig.defaultZoneName
         public static let aurpLocalPort: UInt16 = AURPConstants.defaultPort
         public static let rtmpBroadcastInterval: Duration = .seconds(10)
         public static let rtmpValidityInterval: Duration = .seconds(20)

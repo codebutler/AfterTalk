@@ -9,8 +9,8 @@ import ClassicMacFormats
     func discovery() throws {
         let type = try #require(ClassicPrinterType.from(nbpType: "EPSON Stylus COLOR 880"))
         #expect(type == ClassicPrinterType.from(cliToken: "sc880"))
-        #expect(type.transport == .epsonATP)
-        #expect(!type.canBeHosted)
+        #expect(type.transport == "epsonATP")
+        #expect(type.virtual == nil)
         #expect(try PrinterDrivers.driver(for: type) is EpsonSharedPrinterDriver)
         #expect(try PrinterDrivers.driver(for: .epsonStylus) is RasterPAPPrinterDriver)
     }

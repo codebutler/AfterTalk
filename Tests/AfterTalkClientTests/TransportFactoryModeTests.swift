@@ -16,25 +16,25 @@ struct TransportFactoryModeTests {
     func validatePromiscuousCaptureInXPCMode() throws {
         #expect(throws: ServiceFactoryError.self) {
             try AppleTalkDatagramOpener.validatePromiscuousCapture(
-                transport: .etherTalk(interface: "en0"),
+                transport: .appleTalk(EtherTalkLink(interface: "en0")),
                 mode: .xpc
             )
         }
 
         try AppleTalkDatagramOpener.validatePromiscuousCapture(
-            transport: .etherTalk(interface: "en0"),
+            transport: .appleTalk(EtherTalkLink(interface: "en0")),
             mode: .standalone
         )
         try AppleTalkDatagramOpener.validatePromiscuousCapture(
-            transport: .ltoUDP(),
+            transport: .appleTalk(LToUDPLink()),
             mode: .xpc
         )
         try AppleTalkDatagramOpener.validatePromiscuousCapture(
-            transport: .tashTalk(device: "auto"),
+            transport: .appleTalk(TashTalkLink(device: "auto")),
             mode: .xpc
         )
         try AppleTalkDatagramOpener.validatePromiscuousCapture(
-            transport: .aurp(peerHost: "router.example"),
+            transport: .appleTalk(AURPLink(peerHost: "router.example")),
             mode: .xpc
         )
     }

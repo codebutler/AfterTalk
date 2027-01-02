@@ -110,7 +110,7 @@ extension ScreenshotCapture {
         // - Pinned: AppleShare (running -> full color), Printing (stopped -> 50% checkerboard),
         //   Peers (running + 2 pending badge -> full color)
         // - Unpinned auto-shown while active: Proxy (running -> full color)
-        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+        appState.pinnedToolbarServices = appState.defaultPinnedToolbarServices
         appState.fileSharingService.serverName = "AfterTalk Server"
         appState.computerName.choose("AfterTalk Server", save: false)
         appState.fileSharingService.volumes = [
@@ -175,7 +175,7 @@ extension ScreenshotCapture {
 
             // 6. Settings -> Application -> General (updated unified startup wording)
             appState.showMainWindow = false
-            appState.selectedSettingsTab = 9
+            appState.selectedSettingsPane = .appearance
             appState.selectedApplicationSettingsTab = 0
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)

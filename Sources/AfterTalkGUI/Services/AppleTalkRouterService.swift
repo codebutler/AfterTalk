@@ -27,6 +27,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
     var seedMode: RouterSeedMode
     var rangeStart: String
     var rangeEnd: String
+    /// Separated by commas. Blank for the default zone of ``AppleTalkRouterService``.
     var zones: String
     var localPort: String
 
@@ -37,7 +38,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
         seedMode: RouterSeedMode = .softSeed,
         rangeStart: String = "100",
         rangeEnd: String = "105",
-        zones: String = AppleTalkRouterConfig.Defaults.defaultZoneName,
+        zones: String = "",
         localPort: String = "\(AppleTalkRouterConfig.Defaults.aurpLocalPort)"
     ) {
         self.id = id
@@ -84,7 +85,8 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
         return "\(s)–\(e)"
     }
 
-    func toRouterPortConfig(index: Int) throws -> RouterPortConfig {
+    /// - Parameter defaultZone: The zone of a port that has none of its own.
+    func toRouterPortConfig(index: Int, defaultZone: String) throws -> RouterPortConfig {
         let trimmedIface = interface.trimmingCharacters(in: .whitespacesAndNewlines)
         switch kind {
         case .etherTalk:
@@ -103,7 +105,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
                 ? rangeStart
                 : "\(rangeStart)-\(rangeEnd)"
             let range = try RouterPortConfig.parseNetworkRange(rangeStr)
-            let zoneList = parsedZones
+            let zoneList = parsedZones.isEmpty ? [defaultZone] : parsedZones
             let cfg = RouterPortConfig(
                 id: trimmedIface,
                 kind: .etherTalk,
@@ -137,7 +139,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
                 ? rangeStart
                 : "\(rangeStart)-\(rangeEnd)"
             let range = try RouterPortConfig.parseNetworkRange(rangeStr)
-            let zoneList = parsedZones
+            let zoneList = parsedZones.isEmpty ? [defaultZone] : parsedZones
             let cfg = RouterPortConfig(
                 id: normalizedEndpoint,
                 kind: .udpEthernet,
@@ -164,7 +166,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
             }
             let range = try RouterPortConfig.parseNetworkRange(rangeStart)
             let singleRange = AppleTalkNetworkRange(start: range.start, end: range.start)
-            let zoneList = parsedZones
+            let zoneList = parsedZones.isEmpty ? [defaultZone] : parsedZones
             let cfg = RouterPortConfig(
                 id: "ltoudp",
                 kind: .ltoUDP,
@@ -193,7 +195,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
             }
             let range = try RouterPortConfig.parseNetworkRange(rangeStart)
             let singleRange = AppleTalkNetworkRange(start: range.start, end: range.start)
-            let zoneList = parsedZones
+            let zoneList = parsedZones.isEmpty ? [defaultZone] : parsedZones
             let cfg = RouterPortConfig(
                 id: portID,
                 kind: .tashTalk,
@@ -290,7 +292,9 @@ struct RouterActivityLogEntry: Identifiable, Sendable {
 
 /// Runs the AppleTalk router and keeps its settings.
 @MainActor
-final class AppleTalkRouterService {
+final class AppleTalkRouterService: Sendable {
+    let activityWindow = ActivityWindow(name: "router_activity", title: "Router Activity", otherNames: ["appletalk_router", "router"])
+
     private static let defaultsKey = "AfterTalkGUI.RouterPorts.v1"
     private static let autoStartDefaultsKey = "AfterTalkGUI.RouterAutoStart.v1"
     private static let phase1TransitionDefaultsKey = "AfterTalkGUI.RouterPhase1Transition.v1"
@@ -355,6 +359,11 @@ final class AppleTalkRouterService {
         isRunning ? router : nil
     }
 
+    /// The name of this computer.
+    var computerName: () -> String = { ComputerName.system }
+    /// The zone of ports without one. Everyone's own, so that two linked networks are not one zone.
+    var defaultZoneName: String { ComputerName.zone(of: computerName()) }
+
     init() {
         loadPersistedPorts()
     }
@@ -368,8 +377,7 @@ final class AppleTalkRouterService {
                 interface: iface,
                 seedMode: .softSeed,
                 rangeStart: "100",
-                rangeEnd: "105",
-                zones: AppleTalkRouterConfig.Defaults.defaultZoneName
+                rangeEnd: "105"
             ),
         ]
         if platformLabels.supportsLToUDP {
@@ -378,8 +386,7 @@ final class AppleTalkRouterService {
                 interface: "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)",
                 seedMode: .softSeed,
                 rangeStart: "200",
-                rangeEnd: "200",
-                zones: AppleTalkRouterConfig.Defaults.defaultZoneName
+                rangeEnd: "200"
             ))
         }
         selectedPortIndex = 0
@@ -511,7 +518,7 @@ final class AppleTalkRouterService {
         let nextBase = nextAvailableNetworkBase()
         let inheritedZone = ports
             .compactMap { RouterPortConfig.zoneNames(in: $0.zones).first }
-            .first ?? RouterPortConfig.defaultZoneName
+            .first ?? ""
         editingPortID = nil
         portModalDraft = RouterPortDraft(
             kind: .etherTalk,
@@ -545,7 +552,7 @@ final class AppleTalkRouterService {
         let editedIndex = ports.firstIndex { $0.id == editingPortID }
         let checkIdx = editedIndex ?? ports.count
         do {
-            _ = try portModalDraft.toRouterPortConfig(index: checkIdx)
+            _ = try portModalDraft.toRouterPortConfig(index: checkIdx, defaultZone: defaultZoneName)
         } catch {
             portModalError = error.localizedDescription
             return false
@@ -655,7 +662,7 @@ final class AppleTalkRouterService {
         let builtConfigs: [RouterPortConfig]
         do {
             builtConfigs = try ports.enumerated().map { idx, draft in
-                try draft.toRouterPortConfig(index: idx)
+                try draft.toRouterPortConfig(index: idx, defaultZone: defaultZoneName)
             }
             let routerConfig = try AppleTalkRouterConfig.build(
                 additionalPorts: builtConfigs,

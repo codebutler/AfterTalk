@@ -100,12 +100,7 @@ struct AppStatePartsTests {
             #expect(draft.validationFailureMessage() == "Enter a server name or IP address.")
             draft.host = "  mac.example "
             draft.port = ""
-            guard case .tcp(let host, let port)? = draft.validatedSelection()?.transport else {
-                Issue.record("Expected a TCP server")
-                return
-            }
-            #expect(host == "mac.example")
-            #expect(port == 548)
+            #expect(draft.validatedSelection()?.transport == .tcp(host: "mac.example", port: 548))
             for bad in ["0", "65536", "-1", "afp"] {
                 draft.port = bad
                 #expect(draft.validatedSelection() == nil, "\(bad)")
@@ -258,9 +253,9 @@ struct AppStatePartsTests {
             links.setOn(LToUDPConstants.interfaceString(), false)
             #expect(links.enabledNetworks == ["eth1", "eth2"])
             let address = AppleTalkAddress(network: 65280, node: 1, socket: 250)
-            #expect(throws: StartProblem.self) { try links.checkIsOn(.etherTalk(interface: "eth0", address: address)) }
-            #expect(throws: StartProblem.self) { try links.checkIsOn(.ltoUDP(group: "239.192.76.84", port: 1954, address: address)) }
-            try links.checkIsOn(.etherTalk(interface: "eth1", address: address))
+            #expect(throws: StartProblem.self) { try links.checkIsOn(.appleTalk(EtherTalkLink(interface: "eth0"), address)) }
+            #expect(throws: StartProblem.self) { try links.checkIsOn(.appleTalk(LToUDPLink(), address)) }
+            try links.checkIsOn(.appleTalk(EtherTalkLink(interface: "eth1"), address))
             try links.checkIsOn(.tcp(host: "127.0.0.1", port: 548))
             #expect(NetworkLinks(defaults: defaults).offInterfaces == ["eth0"])
             #expect(!NetworkLinks(defaults: defaults).enableLToUDP)
@@ -292,18 +287,16 @@ struct AppStatePartsTests {
     // MARK: - Chooser
 
     @Test("A saved server that is on the network is listed once, whatever the network", arguments: [
-        ("ethertalk", "eth0", 0, "eth0"),
-        ("ltoudp", LToUDPConstants.defaultMulticastGroup, LToUDPConstants.defaultPort, LToUDPConstants.interfaceString()),
-        ("tashtalk", "/dev/ttyUSB0", 0, TashTalkConstants.interfaceString(device: "/dev/ttyUSB0")),
-        ("aurp", "192.0.2.1", 387, AURPConstants.interfaceString(peerHost: "192.0.2.1")),
-    ] as [(String, String, UInt16, String)])
-    func savedServerListedOnce(transport: String, savedInterface: String, port: UInt16, interface: String) throws {
+        "eth0", LToUDPLink().interface, TashTalkLink(device: "/dev/ttyUSB0").interface, AURPLink(peerHost: "192.0.2.1").interface,
+    ])
+    func savedServerListedOnce(interface: String) throws {
+        let transport = try #require(AppleTalkLinks.link(interface: interface)).typeName
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let saved = SavedServerStore(fileURL: folder.appendingPathComponent("servers.json"))
         saved.seedDemo([SavedServer(
-            name: "Quadra", transportType: transport, host: "1.2.128", port: port, interface: savedInterface,
+            name: "Quadra", transportType: transport, host: "1.2.128", port: 0, interface: interface,
             isGuest: true, username: "", lastVolume: ""
         )])
         let discovery = ServerDiscovery()
@@ -539,7 +532,7 @@ struct AppStatePartsTests {
     @Test("The packet monitor can show only ADSP or only DDP", arguments: ["ADSP", "DDP"])
     func packetFilter(name: String) throws {
         let monitor = AppleTalkPacketMonitorService()
-        try GUIMCPBackend.applyPacketMonitorFilters([name.lowercased()], to: monitor)
+        try monitor.showOnly([name.lowercased()])
         #expect(monitor.enabledProtocols.map(\.displayLabel) == [name])
     }
 

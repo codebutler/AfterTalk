@@ -52,7 +52,7 @@ final class AppState {
     var pendingMainWindowSizeRestore: Bool = false
     @State var showCustomizeToolbar: Bool = false
     /// Persisted set of 1:1 service buttons pinned on the toolbar (and mirrored in the menu bar).
-    @State var pinnedToolbarServices: Set<ToolbarServiceButton> = ToolbarServiceButton.defaultPinned
+    @State var pinnedToolbarServices: Set<ToolbarServiceButton> = []
     /// Non-persisted hook used only by automated screenshot QA to open a toolbar popup menu.
     var demoOpenToolbarPopupID: String?
     @State var showSetupWizard: Bool = false
@@ -70,7 +70,7 @@ final class AppState {
     let setupWizard = SetupWizardState()
     @State var showWidgetGallery: Bool = false
     @State var showSettings: Bool = false
-    @State var selectedSettingsTab: Int32 = 0
+    @State var selectedSettingsPane: SettingsPane = .appleTalk
     @State var selectedNetworkSettingsTab: Int32 = 0 // 0 = Networks, 1 = TashTalk, 2 = Advanced
     @State var selectedApplicationSettingsTab: Int32 = 0 // 0 = General, 1 = Appearance
     @State var loginItemState: LoginItemState = .disabled
@@ -86,25 +86,14 @@ final class AppState {
     var isNetworkMapVisible: Bool {
         showMainWindow && !isMainWindowCompact && mainWindowViewMode == .map
     }
-    @State var showAppleShareActivity: Bool = false
-    @State var showBackupActivity: Bool = false
-    @State var showPrinters: Bool = false
     @State var showLaserWriterUtility: Bool = false
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
-    @State var showRouterActivity: Bool = false
     @State var showProgramLinking: Bool = false
     @State var showScriptEditor: Bool = false
     @State var showHelperMonitor: Bool = false
-    @State var showP2PActivity: Bool = false
-    @State var showRetroProxyLog: Bool = false
-    @State var showTimeActivity: Bool = false
-    @State var showChatActivity: Bool = false
     /// The room that is selected in the Chooser.
     @State var selectedChatRoomID: String?
-    @State var showNetBootActivity: Bool = false
-    @State var showARAPActivity: Bool = false
-    @State var showMCPActivity: Bool = false
     @State var showMCPAgentInstructions: Bool = false
     let mcpAgentInstructions = MCPAgentInstructionsState()
 
@@ -125,6 +114,13 @@ final class AppState {
     var preferFinderDestinationOnNextConnect: Bool = false
 
     // MARK: - Services (FSKit, File Sharing, Resolver, Helper Monitor)
+
+    /// Every service, in the order of the toolbar.
+    private(set) lazy var services = makeServices()
+    /// Those with a button on the toolbar.
+    private(set) lazy var settingsServices = services.compactMap { $0 as? any SettingsService }
+    private(set) lazy var activityServices = services.compactMap { $0 as? any ActivityService }
+    private(set) lazy var toolbarServices = services.compactMap { $0 as? any ToolbarService }
 
     /// The name of this computer in all services.
     let computerName = ComputerNameSetting()
@@ -273,6 +269,7 @@ final class AppState {
         anaService.computerName = { computerName.name }
         chatRoomService.computerName = { computerName.name }
         p2pService.computerName = { computerName.name }
+        routerService.computerName = { computerName.name }
         computerName.onChange = { [weak self] in self?.p2pService.updateName() }
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         macIPGatewayService.usesHelper = { [weak self] in self?.shouldUseHelper(forInterface: $0) ?? false }
@@ -331,7 +328,7 @@ final class AppState {
             mainWindowExpandedSize = ImVec2(storedW.rounded(), storedH.rounded())
         }
         mainWindowViewMode = MainWindowViewMode.load(from: defaults)
-        pinnedToolbarServices = ToolbarServiceButton.loadPinned(from: defaults)
+        pinnedToolbarServices = ToolbarServiceButton.loadPinned(from: defaults, of: toolbarServices.map(\.button))
         loginItemState = PlatformBridge.loginItemState()
         telemetryEnabled = UserDefaultsTelemetryPreferencesStore(defaults: defaults).isTelemetryEnabled
         crashReportingEnabled = UserDefaultsCrashReportingPreferencesStore(defaults: defaults).isCrashReportingEnabled
@@ -698,69 +695,6 @@ final class AppState {
         Task { await networks.refresh() }
     }
 
-    /// Start every background service whose persisted `autoStart` / `isEnabled` state is true.
-    func startPersistedBackgroundServices() {
-        if ProcessInfo.processInfo.environment["AFTERTALK_MOCK"] == "1"
-            || CommandLine.arguments.contains("--mock") {
-            return
-        }
-        if links.interfaces.isEmpty {
-            refreshInterfaces()
-        }
-
-        // P2P, MCP & Scheduled Backups
-        p2pService.startIfEnabled()
-        mcpService.startIfEnabled(appState: self)
-
-        // File Sharing (AppleShare)
-        if fileSharingService.autoStart && !fileSharingService.isRunning && !fileSharingService.isStarting {
-            fileSharingService.start(on: serviceNetworks)
-        }
-
-        // Virtual Classic AppleTalk Printers & AirPrint Bridge
-        if printSharingService.autoStart && !printSharingService.isRunning && !printSharingService.isStarting {
-            printSharingService.start(on: serviceNetworks)
-        }
-        if printSharingService.autoStartAirPrint && printSharingService.enableAirPrintBridge
-            && !printSharingService.isAirPrintRunning && !printSharingService.isAirPrintStarting {
-            printSharingService.startAirPrintBridge(on: serviceNetworks)
-        }
-
-        // Retro HTTP Proxy & TLS Bridge
-        retroProxyService.startIfAutoStartEnabled()
-
-        // Network Time Server
-        if timeServerService.autoStart && !timeServerService.isRunning && !timeServerService.isStarting {
-            timeServerService.start(on: serviceNetworks)
-        }
-
-        // Chat room
-        if chatRoomService.autoStart, !chatRoomService.isRunning, !chatRoomService.isStarting {
-            startChatRoom()
-        }
-
-        // MacIP Gateway
-        if macIPGatewayService.autoStart && !macIPGatewayService.isRunning && !macIPGatewayService.isStarting {
-            macIPGatewayService.start(on: serviceNetworks)
-        }
-
-        // AppleTalk Router
-        if routerService.autoStart && !routerService.isRunning && !routerService.isStarting {
-            routerService.ensureDefaultPorts(defaultInterface: links.defaultInterface)
-            routerService.start()
-        }
-
-        // Dial-In (ARAP) Server
-        if arapService.autoStart && !arapService.isRunning && !arapService.isStarting {
-            arapService.start()
-        }
-
-        // NetBoot Server
-        if netBootService.autoStart && !netBootService.isRunning && !netBootService.isStarting {
-            netBootService.start(on: serviceNetworks)
-        }
-    }
-
 
     // MARK: - Window Focus Storage
 
@@ -785,16 +719,7 @@ final class AppState {
         return false
         #else
         guard mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper else { return false }
-        if let iface = interface {
-            let lower = iface.lowercased()
-            // Peers, LToUDP, AURP, and TashTalk are direct userspace transports; never route through BPF Helper.
-            if PeerAppleTalkNode.isPeerInterface(iface)
-                || lower.hasPrefix(LToUDPConstants.interfacePrefix)
-                || lower.hasPrefix(AURPConstants.interfacePrefix)
-                || TashTalkConstants.isTashTalkInterface(iface) {
-                return false
-            }
-        }
+        if let interface, AppleTalkLinks.link(interface: interface)?.canUseHelper != true { return false }
         switch links.accessMode {
         case .direct:
             return false
@@ -810,20 +735,4 @@ final class AppState {
         #endif
     }
 
-    /// The running services that stop when the app quits, as the user knows them.
-    var activeBackgroundServiceNames: [String] {
-        let services: [(name: String, isRunning: Bool)] = [
-            ("AppleShare", fileSharingService.isRunning),
-            ("Virtual Printers", printSharingService.isRunning),
-            ("AirPrint Bridge", printSharingService.isAirPrintRunning),
-            ("MacIP Gateway", macIPGatewayService.isRunning),
-            ("Time Server", timeServerService.isRunning),
-            ("Chat Room", chatRoomService.isRunning),
-            ("NetBoot Server", netBootService.isRunning),
-            ("Dial-In Server", arapService.isRunning),
-            ("Retro Proxy", retroProxyService.isAnyRunning),
-            ("AppleTalk Router", routerService.isRunning),
-        ]
-        return services.filter(\.isRunning).map(\.name)
-    }
 }

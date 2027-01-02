@@ -22,13 +22,13 @@ import Foundation
 public enum PrintServerConfigError: Error, CustomStringConvertible, Equatable, Sendable {
     case unknownPrinterType(String)
     case noPrintersSelected
-    /// AfterTalk can print to this printer, but can't pretend to be one (``ClassicPrinterType/canBeHosted``).
+    /// AfterTalk can print to this printer, but can't pretend to be one (``ClassicPrinterType/virtual``).
     case printerCannotBeHosted(ClassicPrinterType)
 
     public var description: String {
         switch self {
         case .unknownPrinterType(let token):
-            return "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, stylewriter, epson, csw4500, csw6500, lw300, or all."
+            return "Unknown printer type '\(token)'. Expected \(ClassicPrinterType.tokenList), or all."
         case .noPrintersSelected:
             return "Select at least one classic printer type or enable LPR."
         case .printerCannotBeHosted(let type):
@@ -122,8 +122,8 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
         self.busyStatus = busyStatus
     }
 
-    /// Parse comma-separated or array tokens (`laserwriter`, `imagewriter`, `lq`, `deskwriter`,
-    /// `stylewriter`, or `all`) into an ordered, deduplicated `[ClassicPrinterType]`.
+    /// Parse comma-separated or array tokens (``ClassicPrinterType/from(cliToken:)``, or `all`) into an ordered,
+    /// deduplicated `[ClassicPrinterType]`.
     ///
     /// `all` stands for the printers that AfterTalk can pretend to be. Returns `[.laserWriter]` when `rawTokens` is empty.
     public static func parsePrinterTypes(_ rawTokens: [String]) throws -> [ClassicPrinterType] {
@@ -169,7 +169,7 @@ public struct PrintServerServiceConfiguration: Sendable, Equatable {
         busyStatus: String? = nil
     ) throws -> PrintServerServiceConfiguration {
         let types = try parsePrinterTypes(printerTypeTokens)
-        if let other = types.first(where: { !$0.canBeHosted }) {
+        if let other = types.first(where: { $0.virtual == nil }) {
             throw PrintServerConfigError.printerCannotBeHosted(other)
         }
         return PrintServerServiceConfiguration(

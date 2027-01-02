@@ -38,6 +38,8 @@ If the peer doesn’t answer within about a minute, AfterTalk tells you. The pee
 
 With **Bridge Local Macs** on for a friend, your vintage Macs and theirs appear in each other’s Chooser. AfterTalk takes care of the routing. It doesn’t disturb an AppleTalk router you already have: it learns from that router instead of replacing it. If you use [AfterTalk’s own router](/AfterTalk/docs/routing/), friends are connected through that one.
 
+In the Chooser, your friend’s Macs are listed in a zone of their own, named after the **Computer Name** of your friend’s computer. Your Macs are in a zone named after yours. To use another name, type it under **Zone** in **Settings → Peers**. If your network has an AppleTalk router, its zones are used instead.
+
 Your friend sees only Macs on the networks your computer is attached to. Before packets from a friend reach your Macs, AfterTalk checks them for errors and known attacks. See [Protection for old Macs](/AfterTalk/docs/routing/#protection-for-old-macs).
 
 If you’d rather set up the routing yourself, clear **Automatically bridge local AppleTalk LAN for bridged peers** in **Settings → Peers**. Sharing files and printers with friends works without it.

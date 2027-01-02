@@ -71,19 +71,14 @@ final class StatusBarController {
         onQuit: @escaping @MainActor () -> Void
     ) -> [TrayMenuItem] {
         let savedServers = Array(appState.savedServerStore.servers.prefix(12))
-        let serviceStates = appState.allToolbarServiceStates
-        let visibleServices = ToolbarServiceButton.visibleServices(
-            pinned: appState.pinnedToolbarServices,
-            states: serviceStates
-        )
+        let services = appState.visibleToolbarServices
 
         let snapshot = StatusBarMenuSnapshot(
             isMainWindowVisible: appState.showMainWindow,
             savedServers: savedServers.map {
                 StatusBarMenuItemRef(id: $0.key, title: PlatinumForm.formatSavedServer($0))
             },
-            visibleServices: visibleServices,
-            serviceStates: serviceStates
+            services: services.map { .init(button: $0.service.button, state: $0.state) }
         )
 
         let descriptors = StatusBarMenuBuilder.buildDescriptors(from: snapshot)
@@ -112,7 +107,7 @@ final class StatusBarController {
                         }
                     case .toggleService(let service):
                         // Toggle background services without stealing window focus.
-                        appState.toggleService(service)
+                        appState.service(for: service)?.toggle(in: appState)
                     case .openSettings:
                         Application.activate()
                         appState.openSettingsWindow()

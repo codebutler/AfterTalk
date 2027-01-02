@@ -68,27 +68,26 @@ final class GameLobbyWatcher {
     /// The network that leads to the game's host.
     private static func network(
         to target: NetworkMapGameLatencyMonitor.Target, app: AppState
-    ) -> AppleTalkToolTransportSpec? {
+    ) -> AppleTalkToolNetwork? {
         let interface = target.interfaceName.isEmpty ? app.links.defaultInterface : target.interfaceName
         guard !interface.isEmpty else { return nil }
-        let network = AppleTalkToolTransportSpec(
+        let network = AppleTalkToolNetwork(
             interface: interface, useXPC: app.shouldUseHelper(forInterface: interface)
         )
         // An AURP tunnel has one session with its peer, which belongs to the search for devices.
-        if case .aurp = network { return nil }
-        return network
+        return network.link.isTunnel ? nil : network
     }
 
     /// Sends one AEP Echo request (`DDP type 4`, SAS socket 4)
     /// and returns the round-trip time in milliseconds, or `nil` when no answer comes.
     private static func echoTime(
-        of target: NetworkMapGameLatencyMonitor.Target, through spec: AppleTalkToolTransportSpec
+        of target: NetworkMapGameLatencyMonitor.Target, through network: AppleTalkToolNetwork
     ) async -> Double? {
-        let io = spec.makeDatagramIO(socket: 241, preferredNode: nil)
+        let io = network.makeDatagramIO(socket: 241, preferredNode: nil)
         // On the links to peers, the socket has a number of its own.
         let clientSocket = (io as? AppleTalkHostSocket)?.number ?? 241
         do {
-            try await io.open(interface: spec.interfaceSpec, promiscuous: true)
+            try await io.open(interface: network.link.interface, promiscuous: true)
             let client = AEPPingClient(io: io)
             let config = AEPPingConfiguration(
                 count: 1,

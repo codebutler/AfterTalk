@@ -20,6 +20,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AfterTalkClient
+import PAPProtocol
 
 /// The Get Info window of a computer or printer on the network.
 @MainActor
@@ -761,13 +762,16 @@ struct NetworkMapInspectorDialog: Screen {
         if let nbpList = info?.nbpEntities {
             let knownTypes: Set<String> = [
                 "afpserver", "mls 2.0", "mls 1.0", "ppctoolbox", "workstation",
-                "laserwriter", "imagewriter", "lq", "deskwriter", "epsonlq2", "epson stylus color 880", "colorstylewriter4000", "colorstylewriter6000", "lwselect300", "timelord",
+                "timelord",
                 "ipgateway", "ipaddress", "timbuktu host", "timbuktu host windows", "timbuktu",
             ]
             let gameTypes = Set(node.gameLobbies.map { $0.nbpType.lowercased() })
             for ent in nbpList {
                 let lower = ent.type.lowercased()
-                guard !knownTypes.contains(lower), !gameTypes.contains(lower) else { continue }
+                // A printer with a network port is the "Printing" row above. One that a Mac shares needs a row with its
+                // name, because the Mac has others.
+                guard !knownTypes.contains(lower), !gameTypes.contains(lower),
+                      ClassicPrinterType.from(nbpType: ent.type)?.speaksPAP != true else { continue }
                 rows.append(ServiceDisplayRow(
                     icon: SystemIconTextures.shared.tools16,
                     title: ent.type,
@@ -845,19 +849,19 @@ struct NetworkMapInspectorDialog: Screen {
             return [
                 ActionItem(label: "AppleShare Settings...") {
                     state.closeNetworkMapInspector()
-                    state.openAppleShareSettingsWindow()
+                    state.openSettingsWindow(.appleShare)
                 },
                 ActionItem(label: "Printing Activity...") {
                     state.closeNetworkMapInspector()
-                    state.openPrintersWindow()
+                    state.openActivityWindow(of: state.printSharingService)
                 },
                 ActionItem(label: "Router Settings...") {
                     state.closeNetworkMapInspector()
-                    state.openRouterSettingsWindow()
+                    state.openSettingsWindow(.router)
                 },
                 ActionItem(label: "MacIP Settings...") {
                     state.closeNetworkMapInspector()
-                    state.openMacIPSettingsWindow()
+                    state.openSettingsWindow(.macIP)
                 },
                 ActionItem(label: "Peers Settings...") {
                     state.closeNetworkMapInspector()

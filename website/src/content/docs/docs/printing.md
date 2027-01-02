@@ -50,7 +50,7 @@ Whatever you print from the vintage Mac now comes out of that printer.
 
 ## Print on a vintage printer
 
-Open **Chooser → Printers** in AfterTalk, select the printer and click **Print File…**. Or drag a file onto the printer on the [Network Map](/AfterTalk/docs/network-map/). This works with LaserWriter, ImageWriter, DeskWriter, EPSON Stylus and Color StyleWriter 6500 printers on your AppleTalk network.
+Open **Chooser → Printers** in AfterTalk, select the printer and click **Print File…**. Or drag a file onto the printer on the [Network Map](/AfterTalk/docs/network-map/). This works with LaserWriter, ImageWriter, DeskWriter, EPSON Stylus and Color StyleWriter 4100, 4500 and 6500 printers on your AppleTalk network.
 
 ### Shared StyleWriters and LaserWriters 300
 
@@ -63,9 +63,11 @@ The printer then appears in AfterTalk, which can send it text and pictures. The 
 
 An EPSON Stylus COLOR 880 can be shared from Mac OS 9 in the same way, if the Mac uses version 6.40E of EPSON’s driver. Its pages are always US Letter.
 
+So can a Canon BJC-4550 or BJC-2100, from a Mac with Canon’s driver. In the Chooser, click the printer’s driver, select its port, click **Share…** and then **Setup**. The printer appears in AfterTalk as **BJC-4550 Server** or **BJC-2100 Server**, unless you gave it another name.
+
 ## Share vintage printers over AirPrint
 
-AfterTalk can make AppleTalk printers available to iPhones, iPads, Macs, Linux and Windows computers on your network, with no drivers to install. It works with LaserWriter, ImageWriter, DeskWriter, EPSON Stylus and Color StyleWriter 6500 printers.
+AfterTalk can make AppleTalk printers available to iPhones, iPads, Macs, Linux and Windows computers on your network, with no drivers to install. It works with LaserWriter, ImageWriter, DeskWriter, EPSON Stylus and Color StyleWriter 4100, 4500 and 6500 printers.
 
 1. Open **Settings → Printing → AirPrint Bridge**.
 2. Click **Discover** to find your printers, or **Add…** to enter one yourself.

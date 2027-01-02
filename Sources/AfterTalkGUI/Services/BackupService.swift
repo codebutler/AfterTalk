@@ -60,7 +60,9 @@ private final class WeakBackupServiceBox {
 
 /// Runs the scheduled backups and keeps their settings.
 @MainActor
-final class BackupService {
+final class BackupService: Sendable {
+    let activityWindow = ActivityWindow(name: "backup_activity", title: "Backup Activity", otherNames: ["backups_activity"])
+
     private static let autoStartDefaultsKey = "AfterTalkGUI.BackupSchedulerAutoStart.v1"
 
     /// Shared core manager actor (all business logic lives in `AfterTalkClient`).
@@ -320,7 +322,7 @@ final class BackupService {
         draftTransportIndex = Int32(Self.transportKeys.firstIndex(of: saved.transportType.lowercased()) ?? 0)
         draftHost = saved.host
         draftPort = "\(saved.port)"
-        draftInterface = saved.networkInterface ?? ""
+        draftInterface = saved.interface ?? ""
         draftIsGuest = saved.isGuest
         draftUsername = saved.username
         draftPassword = ""
@@ -519,7 +521,7 @@ final class BackupService {
                 "The address of this target is not the one of the saved server \u{201C}\(saved.name)\u{201D}.")
         }
         if type != "tcp" {
-            job.transport.interface = saved.networkInterface
+            job.transport.interface = saved.interface
             job.transport.serverName = saved.name
             job.transport.serverZone = saved.zone
         }
@@ -532,7 +534,7 @@ final class BackupService {
     ) async throws -> AppleTalkAddress? {
         guard let name = job.transport.serverName, let interface = transport.network.appleTalkInterface else { return nil }
         let zone = job.transport.serverZone
-        let network = AppleTalkToolTransportSpec(interface: interface, useXPC: useXPC)
+        let network = AppleTalkToolNetwork(interface: interface, useXPC: useXPC)
         do {
             let found = try await withAppleTalkClient(
                 network.makeDatagramIO(socket: AppleTalkNode.dynamicSockets.lowerBound), interface: interface,
@@ -561,55 +563,21 @@ final class BackupService {
     ) async throws -> AFPSession {
         let job = try Self.linked(job, to: appStateRef?.savedServerStore.servers ?? [])
         let tx = job.transport
-        let lowerTx = tx.transportType.lowercased()
         var selectionTransport: ServerSelection.Transport
-
-        switch lowerTx {
-        case "ethertalk":
-            guard let addr = try? AddressParser.parseAddress(tx.host) else {
+        if AppleTalkLinks.kind(typeName: tx.transportType) != nil {
+            guard let address = try? AddressParser.parseAddress(tx.host) else {
                 throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
             }
-            let iface = tx.interface ?? appStateRef?.links.defaultInterface ?? "en0"
-            selectionTransport = .etherTalk(interface: iface, address: addr)
-        case "ltoudp":
-            guard let addr = try? AddressParser.parseAddress(tx.host) else {
-                throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
-            }
-            let parsed = tx.interface.flatMap { LToUDPConstants.parseSpec($0) }
-            let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
-            let port = parsed?.port ?? LToUDPConstants.defaultPort
-            selectionTransport = .ltoUDP(group: group, port: port, address: addr)
-        case "tashtalk":
-            guard let addr = try? AddressParser.parseAddress(tx.host) else {
-                throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
-            }
-            let dev = tx.interface ?? appStateRef?.links.tashTalkDevice ?? ""
-            selectionTransport = .tashTalk(device: dev, address: addr)
-        case "aurp":
-            guard let addr = try? AddressParser.parseAddress(tx.host) else {
-                throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
-            }
-            guard let parsed = tx.interface.flatMap({ AURPConstants.parseSpec($0) }) else {
-                throw AFPBackupError.invalidConfiguration("Invalid remote router '\(tx.interface ?? "")'.")
-            }
-            selectionTransport = .aurp(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort,
-                address: addr
-            )
-        default:
+            let link = try (appStateRef?.links ?? NetworkLinks()).link(typeName: tx.transportType, interface: tx.interface)
+            selectionTransport = .appleTalk(link, address)
+        } else {
             selectionTransport = .tcp(host: tx.host, port: tx.port)
         }
 
         let localNode: UInt8 = tx.localNode ?? UInt8(appStateRef?.links.localNode ?? "1") ?? 1
-        let useXPC: Bool = {
-            guard let appState = appStateRef else { return false }
-            if case .etherTalk(let iface, _) = selectionTransport {
-                return appState.shouldUseHelper(forInterface: iface)
-            }
-            return false
-        }()
+        let useXPC = selectionTransport.network.link.flatMap { link in
+            appStateRef?.shouldUseHelper(forInterface: link.interface)
+        } ?? false
 
         if let address = try await currentAddress(of: job, on: selectionTransport, useXPC: useXPC) {
             selectionTransport = selectionTransport.to(address)

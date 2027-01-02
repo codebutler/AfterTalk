@@ -30,6 +30,7 @@ public struct DefaultSharedFolderResolution: Sendable, Codable, Equatable {
 public struct SetupWizardDraft: Sendable, Codable, Equatable {
     // AppleTalk Router (Real Vintage Mac Hardware)
     public var enableRouter: Bool
+    /// Blank for the zone named after the computer.
     public var routerZoneName: String
     /// Raw index matching `RouterSeedMode`: 0 = Soft-Seed (Recommended), 1 = Seed, 2 = Non-Seed.
     public var routerSeedModeIndex: Int32
@@ -72,7 +73,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
     public var enableP2P: Bool
     /// The name of this computer, for all services. Strangers can see it too.
     public var computerName: String
-    public var p2pZoneName: String
     /// Raw index matching `PeerVisibility.allCases` (0 = Unlisted, 1 = Discoverable, 2 = Public).
     public var p2pVisibilityIndex: Int32
 
@@ -93,7 +93,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
     public init(
         enableRouter: Bool = false,
-        routerZoneName: String = "AfterTalk",
+        routerZoneName: String = "",
         routerSeedModeIndex: Int32 = 0,
         routerBridgeLToUDP: Bool = true,
         routerBridgeTashTalk: Bool = false,
@@ -124,7 +124,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         enableTLSBridge: Bool = false,
         enableP2P: Bool = true,
         computerName: String = "AfterTalk",
-        p2pZoneName: String = "AfterTalk",
         p2pVisibilityIndex: Int32 = 1,
         enableChatRoom: Bool = true,
         enableLobby: Bool = true,
@@ -167,7 +166,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         self.enableTLSBridge = enableTLSBridge
         self.enableP2P = enableP2P
         self.computerName = computerName
-        self.p2pZoneName = p2pZoneName
         self.p2pVisibilityIndex = p2pVisibilityIndex
         self.enableChatRoom = enableChatRoom
         self.enableLobby = enableLobby
@@ -280,7 +278,7 @@ public enum SetupWizardDefaults {
         let printDir = defaultPrintOutputDirectory(homeDirectory: homeDirectory)
         return SetupWizardDraft(
             enableRouter: false,
-            routerZoneName: "AfterTalk",
+            routerZoneName: "",
             routerSeedModeIndex: 0, // Soft-Seed (safe default)
             routerBridgeLToUDP: true,
             routerBridgeTashTalk: false,
@@ -311,7 +309,6 @@ public enum SetupWizardDefaults {
             enableTLSBridge: false,
             enableP2P: true,
             computerName: ComputerName.fitted(hostName ?? ""),
-            p2pZoneName: "AfterTalk",
             p2pVisibilityIndex: 1, // Discoverable
             enableChatRoom: true,
             enableLobby: true,

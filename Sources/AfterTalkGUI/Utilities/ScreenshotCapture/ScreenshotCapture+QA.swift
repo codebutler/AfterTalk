@@ -148,7 +148,7 @@ extension ScreenshotCapture {
             appState.routerService.addAURPTunnel(peer: "air.globaltalk.example")
             appState.routerService.addAURPTunnel(peer: "192.168.1.50:387")
             appState.routerService.selectedAURPIndex = 0
-            appState.selectedSettingsTab = 0
+            appState.selectedSettingsPane = .appleTalk
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
@@ -295,7 +295,7 @@ extension ScreenshotCapture {
             SharedVolumeConfig(name: "Classic Software", path: "/Users/eric/Shared/Classic Software")
         ]
         appState.fileSharingService.selectedVolumeIndex = 0
-        appState.selectedSettingsTab = 2
+        appState.selectedSettingsPane = .appleShare
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
@@ -328,8 +328,8 @@ extension ScreenshotCapture {
         appState.fileSharingService.connectedClients = 2
         appState.fileSharingService.selectedSessionIndex = 0
         appState.fileSharingService.showServerInfo = true
-        appState.showAppleShareActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+        appState.fileSharingService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.fileSharingService.activityWindow.id)
         await waitFrames(300)
         await snap("13b-file-sharing-activity.png", in: outputDir, focusedOnly: true)
         appState.fileSharingService.isRunning = false
@@ -341,7 +341,7 @@ extension ScreenshotCapture {
         appState.fileSharingService.enableSLP = savedEnableSLP
         appState.fileSharingService.connectedSessions = []
         appState.fileSharingService.connectedClients = 0
-        appState.showAppleShareActivity = false
+        appState.fileSharingService.activityWindow.isOpen = false
     }
 
     /// Printing settings and the Printers window.
@@ -380,7 +380,7 @@ extension ScreenshotCapture {
             ),
         ]
         appState.printSharingService.selectedJobIndex = 0
-        appState.selectedSettingsTab = 3
+        appState.selectedSettingsPane = .printing
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
@@ -391,11 +391,11 @@ extension ScreenshotCapture {
         appState.printSharingService.isRunning = true
         appState.printSharingService.networks = Self.printingNetworks
         appState.printSharingService.boundLPRAddress = "192.168.1.42:515"
-        appState.showPrinters = true
-        SetWindowFocus.now(AfterTalkWindowID.printers)
+        appState.printSharingService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.printSharingService.activityWindow.id)
         await waitFrames(300)
         await snap("14a-printers.png", in: outputDir, focusedOnly: true)
-        appState.showPrinters = false
+        appState.printSharingService.activityWindow.isOpen = false
         appState.printSharingService.isRunning = false
         appState.printSharingService.networks = []
         appState.printSharingService.boundLPRAddress = ""
@@ -675,7 +675,7 @@ extension ScreenshotCapture {
         let savedMacIPSubnet = appState.macIPGatewayService.subnetCIDR
         let savedMacIPDNS = appState.macIPGatewayService.dnsServer
         appState.macIPGatewayService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
-        appState.selectedSettingsTab = 4
+        appState.selectedSettingsPane = .macIP
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
@@ -687,7 +687,7 @@ extension ScreenshotCapture {
         // 14c. Settings — Network Time Server tab (TimeLord ATP + SNTP/NTP)
         let savedTimePort = appState.timeServerService.sntpPortText
         appState.timeServerService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
-        appState.selectedSettingsTab = 5
+        appState.selectedSettingsPane = .time
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
@@ -697,35 +697,35 @@ extension ScreenshotCapture {
 
         // 14d. Settings — Retro Proxy & TLS Bridge tab + dedicated Retro Proxy Log window
         appState.retroProxyService.seedDemo(mode: .retro)
-        appState.selectedSettingsTab = 6
+        appState.selectedSettingsPane = .proxy
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
         await snap("14d-proxy-settings.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false
 
-        appState.showRetroProxyLog = true
-        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+        appState.retroProxyService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.retroProxyService.activityWindow.id)
         await waitFrames(300)
         await snap("14e-proxy-log.png", in: outputDir, focusedOnly: true)
-        appState.showRetroProxyLog = false
+        appState.retroProxyService.activityWindow.isOpen = false
         appState.retroProxyService.clearDemo()
         appState.showSettings = true
 
         // 14f. Settings — Dial-In (ARAP) tab + dedicated Dial-In Activity monitor window
         appState.arapService.seedDemo(active: true)
-        appState.selectedSettingsTab = 8
+        appState.selectedSettingsPane = .dialIn
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
         await snap("14f-arap-settings.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false
 
-        appState.showARAPActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.arapActivity)
+        appState.arapService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.arapService.activityWindow.id)
         await waitFrames(300)
         await snap("14g-arap-activity.png", in: outputDir, focusedOnly: true)
-        appState.showARAPActivity = false
+        appState.arapService.activityWindow.isOpen = false
         appState.arapService.clearDemo()
         appState.showSettings = true
     }
@@ -733,29 +733,29 @@ extension ScreenshotCapture {
     /// Finder, NetBoot and appearance settings.
     private static func captureFinderNetBootAndAppearanceSettings(appState: AppState, outputDir: URL) async {
         // 15. Settings — Finder tab
-        appState.selectedSettingsTab = 1
+        appState.selectedSettingsPane = .finder
         await waitFrames(300)
         await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
         // 15a. Settings — NetBoot tab + dedicated NetBoot Activity monitor window
         appState.netBootService.seedDemo(withNetBoot1: false)
-        appState.selectedSettingsTab = 7
+        appState.selectedSettingsPane = .netBoot
         await waitFrames(300)
         await snap("15a-settings-netboot.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false
 
         appState.netBootService.seedDemo(withNetBoot1: true)
         appState.netBootService.activityFilterIndex = 0
-        appState.showNetBootActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+        appState.netBootService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.netBootService.activityWindow.id)
         await waitFrames(300)
         await snap("15aa-netboot-activity.png", in: outputDir, focusedOnly: true)
-        appState.showNetBootActivity = false
+        appState.netBootService.activityWindow.isOpen = false
         appState.netBootService.clearDemo()
         appState.showSettings = true
 
         // 15b. Settings — Application -> Appearance tab (with color swatches!)
-        appState.selectedSettingsTab = 9
+        appState.selectedSettingsPane = .appearance
         appState.selectedApplicationSettingsTab = 1
         await waitFrames(300)
         await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
@@ -818,8 +818,8 @@ extension ScreenshotCapture {
         let routerIface = appState.links.defaultInterface.isEmpty ? "en0" : appState.links.defaultInterface
         appState.routerService.seedDemo(primaryInterface: routerIface)
         appState.routerService.selectedTabIndex = 0
-        appState.showRouterActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
+        appState.routerService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.routerService.activityWindow.id)
         await waitFrames(300)
         await snap("17c-router-ports.png", in: outputDir, focusedOnly: true)
         appState.routerService.selectedTabIndex = 1
@@ -835,7 +835,7 @@ extension ScreenshotCapture {
         await waitFrames(250)
         await snap("17g-router-firewall.png", in: outputDir, focusedOnly: true)
         appState.routerService.clearDemo()
-        appState.showRouterActivity = false
+        appState.routerService.activityWindow.isOpen = false
     }
 
     /// The helper monitor and the compact toolbar.

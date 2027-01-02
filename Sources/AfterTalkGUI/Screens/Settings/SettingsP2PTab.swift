@@ -53,7 +53,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Peers Activity") { [self] in
-                appState.openP2PActivityWindow()
+                appState.openActivityWindow(of: appState.p2pService)
             },
             serviceControl: control
         )
@@ -131,7 +131,7 @@ extension SettingsScreen {
             Text("Zone:").alignTextToFramePadding()
             SameLine(offsetFromStartX: labelColX)
             SetNextItemWidth(fieldWidth)
-            InputTextWithHint("##p2p_zone_name", hint: "AfterTalk", text: zoneBinding)
+            InputTextWithHint("##p2p_zone_name", hint: p2p.defaultZoneName, text: zoneBinding)
 
             let visBinding = Binding<Int32>(
                 get: { p2p.visibilityIndex },

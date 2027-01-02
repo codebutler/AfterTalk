@@ -15,7 +15,9 @@ import SwiftImGui
 /// The room is open whether or not someone at this computer is in it: opening its window enters it, and
 /// closing the window leaves it.
 @MainActor
-final class ChatRoomService {
+final class ChatRoomService: Sendable {
+    let activityWindow = ActivityWindow(name: "chat_activity", title: "Chat Activity")
+
     static let settings = StoredSettings<ChatRoomService>(
         key: "AfterTalkGUI.ChatRoomConfig.v1",
         fields: [

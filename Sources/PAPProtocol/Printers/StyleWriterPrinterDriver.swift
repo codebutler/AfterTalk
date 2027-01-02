@@ -13,15 +13,66 @@ public import Foundation
 public import AppleTalkCore
 import Utilities
 
+extension ClassicPrinterType {
+    /// Apple StyleWriters that a Mac shares, in color or not.
+    ///
+    /// NBP types, from the drivers' `STR -9001` and `PSEL -8192`: `StyleWriter 1200` 2.1.1 and `Color SW 1500` 2.2.1
+    /// look for `StyleWriter1200`, `Color SW 2500` 2.2.1 for `ColorStyleWriter2400`, `Color SW Pro` 1.5.2 for
+    /// `ColorStyleWriterPro`. `StyleWriterII` was seen on the network, from `Printer Share` 1.1.1 on System 7.5.5.
+    public static let styleWriter = ClassicPrinterType(
+        token: "stylewriter",
+        otherTokens: [
+            "stylewriter1200", "stylewriterii", "colorstylewriter", "colorstylewriter1500", "colorstylewriter2200",
+            "colorstylewriter2400", "colorstylewriter2500", "colorstylewriterpro", "grayshare", "printershare", "sw",
+            "sw1200", "csw2400", "cswpro",
+        ],
+        displayName: "Color StyleWriter",
+        nbpType: "ColorStyleWriter2400",
+        otherNBPTypes: ["StyleWriter1200", "ColorStyleWriterPro", "StyleWriterII"],
+        recognizedNBPTypes: [
+            "ColorStyleWriter", "ColorStyleWriter1500", "ColorStyleWriter2200", "ColorStyleWriter2500",
+            "Color StyleWriter", "Color StyleWriter Pro", "StyleWriter", "GrayShare",
+        ],
+        kind: .inkjet, transport: "adspGrayShare",
+        jobFormat: .printFile(.styleWriter),
+        virtual: .styleWriter
+    )
+}
+
+extension VirtualPrinter {
+    /// A Mac that shares a StyleWriter. ``GrayShareServer`` takes its jobs.
+    ///
+    /// It doesn't register `StyleWriterII`: Apple's `StyleWriter II` 1.2 would show this printer in the Chooser, but
+    /// fails to print to it.
+    public static let styleWriter = VirtualPrinter(
+        name: "AfterTalk StyleWriter", otherNBPTypes: ["StyleWriter1200", "ColorStyleWriterPro"], socket: 247,
+        fileExtension: "swraw", isSharedByMac: true,
+        decode: { data, _, onPage in
+            let result = try StyleWriterDecoder().decode(data, limits: .streaming, onPage: onPage)
+            return (result.isTruncated, result.summary)
+        }
+    )
+}
+
+extension StyleWriterPrintFile.Model {
+    /// The pages of `StyleWriter II` 1.2, 360 dots per inch.
+    public static let styleWriter = Self(
+        name: "StyleWriter",
+        pageWidth: StyleWriterPrintFile.pageWidth, pageHeight: 752,
+        paper: [-19, -17, 772, 594], paperDots: [-99, -89, 3860, 2970],
+        printRecord: { StyleWriterPrintFile.applePrintRecord(for: $0, device: 0x6402, bands: [1, 0]) }
+    )
+}
+
 /// Prints to StyleWriters and LaserWriters 300 that a Mac shares with Apple's Printer Share.
 ///
 /// These printers have no network port. The Mac takes a ``StyleWriterPrintFile`` over ADSP and prints it with its
 /// own driver, so this one never makes the printer's own data. A PAP `OpenConn` gets no answer from them.
 public struct StyleWriterPrinterDriver: PrinterDriver {
-    public init() {}
+    public let printers: [ClassicPrinterType]
 
-    public func supports(nbpType: String) -> Bool {
-        ClassicPrinterType.from(nbpType: nbpType)?.transport == .adspGrayShare
+    public init(_ printers: ClassicPrinterType...) {
+        self.printers = printers
     }
 
     /// Makes both forks of a print file, as ``StyleWriterPrintFile/job(title:)`` puts them together.
@@ -29,11 +80,16 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
     /// Takes text, images, and jobs that AfterTalk received for a StyleWriter.
     /// Without `color`, and for a LaserWriter 300 always, images become black dots.
     public func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
-        guard let model = StyleWriterPrintFile.Model(printer) else { throw PrintBackendError.printerNotSupported(printer) }
+        try await Self.makePrintFile(from: file, for: printer, color: color)
+    }
+
+    /// Makes a print file for any printer that a Mac shares. The drivers of other makers start with one too.
+    static func makePrintFile(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
+        guard let model = printer.printFile else { throw PrintBackendError.printerNotSupported(printer) }
         #if os(WASI)
-        return try Self.job(from: file, for: model, color: color)
+        return try job(from: file, for: model, color: color)
         #else
-        return try await PrintToolRunner.runBlocking { try Self.job(from: file, for: model, color: color) }
+        return try await PrintToolRunner.runBlocking { try job(from: file, for: model, color: color) }
         #endif
     }
 

@@ -260,7 +260,7 @@ public actor P2PManager {
         if new.relays != old.relays { relayChangesInProgress += 1 }
         #endif
         if config.zoneName != old.zoneName {
-            await datagramService.setLocalZone(resolvedLocalZoneName())
+            await datagramService.setLocalZone(config.zoneName)
             for session in activeSessions.values where session.routerPort == nil {
                 await sendStandaloneControlAnnouncement(on: session.linkFanout)
             }

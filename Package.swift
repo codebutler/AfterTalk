@@ -73,6 +73,7 @@ var packageTargets: [Target] = [
     .target(
         name: "Shared",
         dependencies: [
+            "AppleTalkCore",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
         ]
@@ -149,6 +150,7 @@ var packageTargets: [Target] = [
             "AppleTalkRouter",
             "AFPServer",
             "ClassicMacFormats",
+            "PAPProtocol",
             "Utilities",
             .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
@@ -982,8 +984,6 @@ if enableGUI {
             "Services/GUIMCPBackend.swift",
             "Services/GUIMCPBackend+GUIBridge.swift",
             "Services/GUIMCPBackend+PacketMonitor.swift",
-            "Services/GUIMCPBackend+ServiceActions.swift",
-            "Services/GUIMCPBackend+ServiceStatus.swift",
             "Services/GUIMCPBackend+Services.swift",
             "Services/FSKitMountService.swift",
         ])

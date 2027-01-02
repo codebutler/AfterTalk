@@ -141,6 +141,14 @@ xcodegen generate
 grep -i "error\|fail\|timeout" /tmp/test.log
 ```
 
+### Adding a Printer - One Description, One Line
+Everything that AfterTalk knows about a kind of printer is in its `ClassicPrinterType` in `Sources/PAPProtocol/Printers/`: names, NBP types, icon, and what its jobs look like. The Chooser, `aft`, AirPrint, the MCP tools, the Network Map, the peers' packet filter and the crash reports read it.
+1. Write the description beside its driver, or in a file of its own if `PAPPrinterDriver`, `RasterPAPPrinterDriver` or `StyleWriterPrinterDriver` can print to it.
+2. Give it to its driver in `PrinterDrivers.all`.
+3. Add its tests, and a word in `docs/REFERENCE.md` and `website/src/content/docs/docs/printing.md`.
+
+**NEVER** name a printer, its NBP type or its short name in other code. Ask the description, such as `printer.kind`. `PrinterDescriptionTests` fails otherwise.
+
 ### Shared Libraries First - NEVER Duplicate Logic Across CLI, GUI, and MCP
 **IMPORTANT**: Business logic, protocol codecs, transport opening, NBP/PAP/SLP/Bonjour resolution, AFP probing, resource fork/DTDB inspection, and service management **MUST** live in shared library targets under `Sources/`, never copy-pasted across frontends.
 1. **NEVER** duplicate protocol, transport, parsing, or inspection logic across `Sources/AfterTalkCLI/`, `Sources/AfterTalkGUI/`, and `Sources/AfterTalkMCP/`.
