@@ -11,6 +11,7 @@ import {
 import { buildBasiliskPrefs } from './basilisk-prefs.mjs';
 import { buildSheepShaverPrefs } from './sheepshaver-prefs.mjs';
 import { createEtherRingReader } from './basilisk-ether-ring.mjs';
+import { loadProgram } from './verified-program.mjs';
 
 const CLIPBOARD_DECODER = new TextDecoder();
 const ETHER_READ_BURST = 32;
@@ -307,7 +308,7 @@ async function boot({
     },
   };
 
-  const { default: emulator } = await import(engineUrl);
+  const emulator = await loadProgram(engineUrl);
   // emulator(module) runs the blocking Emscripten main loop; do not await.
   emulator(module).catch((err) => {
     // Tell the page, so the window shows an error instead of a frozen screen.
