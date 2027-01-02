@@ -609,18 +609,36 @@ public enum SVGRasterizer {
 
     // MARK: - SVG 1.1 §8.3 `<path d="...">` Character Lexer (No Regexes)
 
-    /// Character-level lexical state machine for W3C SVG 1.1 §8.3.9 path data grammar.
-    ///
-    /// Correctly handles compact SVG syntax without whitespace separators (such as
-    /// Hacker News's `y18.svg` path `m8.33 10.22-3.43-6.22h1.68...`, consecutive decimal
-    /// tokens `.5.5`, scientific notation `1e-3`, and compact arc flag digits `01`).
-    static func parseSVGPathData(_ d: String) -> [PathSegment] {
-        let chars = Array(d.unicodeScalars)
-        let count = chars.count
-        var i = 0
+    /// Reads the letters, numbers and flags of SVG path data.
+    private struct PathLexer {
+        private let chars: [UnicodeScalar]
+        private var i = 0
 
-        func skipSeparators() {
-            while i < count {
+        init(_ text: String) {
+            chars = Array(text.unicodeScalars)
+        }
+
+        /// Whether everything is read, apart from separators at the end.
+        mutating func isAtEnd() -> Bool {
+            skipSeparators()
+            return i >= chars.count
+        }
+
+        /// The command letter at this position, or nil if something else is there.
+        mutating func readCommand() -> UnicodeScalar? {
+            guard i < chars.count, Self.isCommandLetter(chars[i]) else { return nil }
+            defer { i += 1 }
+            return chars[i]
+        }
+
+        /// A point, as an offset from `origin` or by itself.
+        mutating func readPoint(from origin: Point?) -> Point? {
+            guard let x = readNumber(), let y = readNumber() else { return nil }
+            return origin.map { Point(x: $0.x + x, y: $0.y + y) } ?? Point(x: x, y: y)
+        }
+
+        private mutating func skipSeparators() {
+            while i < chars.count {
                 let v = chars[i].value
                 if v == 0x20 || v == 0x09 || v == 0x0A || v == 0x0D || v == 0x2C { // whitespace or ','
                     i += 1
@@ -630,7 +648,7 @@ public enum SVGRasterizer {
             }
         }
 
-        func isCommandLetter(_ s: UnicodeScalar) -> Bool {
+        private static func isCommandLetter(_ s: UnicodeScalar) -> Bool {
             switch s.value {
             case 0x4D, 0x6D, // M, m
                  0x4C, 0x6C, // L, l
@@ -648,26 +666,26 @@ public enum SVGRasterizer {
             }
         }
 
-        func isDigit(_ s: UnicodeScalar) -> Bool {
+        private static func isDigit(_ s: UnicodeScalar) -> Bool {
             s.value >= 0x30 && s.value <= 0x39
         }
 
-        func readNumber() -> Double? {
+        mutating func readNumber() -> Double? {
             skipSeparators()
-            guard i < count else { return nil }
+            guard i < chars.count else { return nil }
             let start = i
             var hasDigits = false
 
             if chars[i] == "+" || chars[i] == "-" {
                 i += 1
             }
-            while i < count && isDigit(chars[i]) {
+            while i < chars.count && Self.isDigit(chars[i]) {
                 hasDigits = true
                 i += 1
             }
-            if i < count && chars[i] == "." {
+            if i < chars.count && chars[i] == "." {
                 i += 1
-                while i < count && isDigit(chars[i]) {
+                while i < chars.count && Self.isDigit(chars[i]) {
                     hasDigits = true
                     i += 1
                 }
@@ -677,12 +695,12 @@ public enum SVGRasterizer {
                 return nil
             }
             // Optional scientific exponent (`e` / `E` followed by optional sign and digits).
-            if i < count && (chars[i] == "e" || chars[i] == "E") {
+            if i < chars.count && (chars[i] == "e" || chars[i] == "E") {
                 let expStart = i
                 i += 1
-                if i < count && (chars[i] == "+" || chars[i] == "-") { i += 1 }
+                if i < chars.count && (chars[i] == "+" || chars[i] == "-") { i += 1 }
                 var expDigits = false
-                while i < count && isDigit(chars[i]) {
+                while i < chars.count && Self.isDigit(chars[i]) {
                     expDigits = true
                     i += 1
                 }
@@ -696,133 +714,109 @@ public enum SVGRasterizer {
         }
 
         /// Reads a single 1-bit SVG elliptical arc flag (`0` or `1`) per SVG 1.1 §8.3.9.
-        func readArcFlag() -> Bool? {
+        mutating func readArcFlag() -> Bool? {
             skipSeparators()
-            guard i < count else { return nil }
+            guard i < chars.count else { return nil }
             if chars[i] == "0" { i += 1; return false }
             if chars[i] == "1" { i += 1; return true }
             return nil
         }
+    }
 
-        var segments: [PathSegment] = []
-        var cur = Point(x: 0, y: 0)
-        var subpathStart = Point(x: 0, y: 0)
-        var lastCubicControl: Point? = nil
-        var lastQuadControl: Point? = nil
-        var activeCmd: UnicodeScalar? = nil
-
-        while segments.count < maxPathSegments {
-            skipSeparators()
-            guard i < count else { break }
-
-            if isCommandLetter(chars[i]) {
-                activeCmd = chars[i]
-                i += 1
-            } else if activeCmd == nil {
-                // Unexpected leading character before any command: bail cleanly.
-                break
+    /// Character-level lexical state machine for W3C SVG 1.1 §8.3.9 path data grammar.
+    ///
+    /// Correctly handles compact SVG syntax without whitespace separators (such as
+    /// Hacker News's `y18.svg` path `m8.33 10.22-3.43-6.22h1.68...`, consecutive decimal
+    /// tokens `.5.5`, scientific notation `1e-3`, and compact arc flag digits `01`).
+    static func parseSVGPathData(_ d: String) -> [PathSegment] {
+        var lexer = PathLexer(d)
+        var path = PathBuilder()
+        var activeCmd: UnicodeScalar?
+        while path.segments.count < maxPathSegments, !lexer.isAtEnd() {
+            if let command = lexer.readCommand() { activeCmd = command }
+            // Without any command yet, the data is wrong: bail cleanly.
+            guard let command = activeCmd, path.append(command, from: &lexer) else { break }
+            switch command {
+            case "M": activeCmd = "L" // SVG 1.1 §8.3.2: subsequent coordinate pairs after M/m are implicit L/l.
+            case "m": activeCmd = "l"
+            case "Z", "z": activeCmd = nil
+            default: break
             }
+        }
+        return path.segments
+    }
 
-            guard let cmd = activeCmd else { break }
-            let isRel = (cmd.value >= 0x61 && cmd.value <= 0x7A)
+    /// Turns path commands into segments with absolute coordinates.
+    private struct PathBuilder {
+        private(set) var segments: [PathSegment] = []
+        private var cur = Point(x: 0, y: 0)
+        private var subpathStart = Point(x: 0, y: 0)
+        private var lastCubicControl: Point?
+        private var lastQuadControl: Point?
 
-            switch cmd {
+        /// Appends one command with the numbers that `lexer` has for it. Returns false if they are missing or wrong.
+        mutating func append(_ command: UnicodeScalar, from lexer: inout PathLexer) -> Bool {
+            let isRel = (command.value >= 0x61 && command.value <= 0x7A)
+            let origin = isRel ? cur : nil
+            var cubicControl: Point?
+            var quadControl: Point?
+
+            switch command {
             case "M", "m":
-                guard let x = readNumber(), let y = readNumber() else { return segments }
-                let pt = isRel ? Point(x: cur.x + x, y: cur.y + y) : Point(x: x, y: y)
+                guard let pt = lexer.readPoint(from: origin) else { return false }
                 segments.append(.moveTo(pt))
                 cur = pt
                 subpathStart = pt
-                lastCubicControl = nil
-                lastQuadControl = nil
-                // SVG 1.1 §8.3.2: subsequent coordinate pairs after M/m are implicit L/l.
-                activeCmd = isRel ? "l" : "L"
 
             case "L", "l":
-                guard let x = readNumber(), let y = readNumber() else { return segments }
-                let pt = isRel ? Point(x: cur.x + x, y: cur.y + y) : Point(x: x, y: y)
+                guard let pt = lexer.readPoint(from: origin) else { return false }
                 segments.append(.lineTo(pt))
                 cur = pt
-                lastCubicControl = nil
-                lastQuadControl = nil
 
             case "H", "h":
-                guard let x = readNumber() else { return segments }
-                let pt = Point(x: isRel ? cur.x + x : x, y: cur.y)
-                segments.append(.lineTo(pt))
-                cur = pt
-                lastCubicControl = nil
-                lastQuadControl = nil
+                guard let x = lexer.readNumber() else { return false }
+                cur = Point(x: isRel ? cur.x + x : x, y: cur.y)
+                segments.append(.lineTo(cur))
 
             case "V", "v":
-                guard let y = readNumber() else { return segments }
-                let pt = Point(x: cur.x, y: isRel ? cur.y + y : y)
-                segments.append(.lineTo(pt))
-                cur = pt
-                lastCubicControl = nil
-                lastQuadControl = nil
+                guard let y = lexer.readNumber() else { return false }
+                cur = Point(x: cur.x, y: isRel ? cur.y + y : y)
+                segments.append(.lineTo(cur))
 
             case "C", "c":
-                guard let x1 = readNumber(), let y1 = readNumber(),
-                      let x2 = readNumber(), let y2 = readNumber(),
-                      let x = readNumber(), let y = readNumber() else { return segments }
-                let c1 = isRel ? Point(x: cur.x + x1, y: cur.y + y1) : Point(x: x1, y: y1)
-                let c2 = isRel ? Point(x: cur.x + x2, y: cur.y + y2) : Point(x: x2, y: y2)
-                let end = isRel ? Point(x: cur.x + x, y: cur.y + y) : Point(x: x, y: y)
+                guard let c1 = lexer.readPoint(from: origin), let c2 = lexer.readPoint(from: origin),
+                      let end = lexer.readPoint(from: origin) else { return false }
                 segments.append(.cubicTo(c1: c1, c2: c2, end: end))
                 cur = end
-                lastCubicControl = c2
-                lastQuadControl = nil
+                cubicControl = c2
 
             case "S", "s":
-                guard let x2 = readNumber(), let y2 = readNumber(),
-                      let x = readNumber(), let y = readNumber() else { return segments }
+                guard let c2 = lexer.readPoint(from: origin), let end = lexer.readPoint(from: origin) else { return false }
                 // SVG 1.1 §8.3.6: reflect previous cubic control point across current point.
-                let c1: Point
-                if let prev = lastCubicControl {
-                    c1 = Point(x: 2 * cur.x - prev.x, y: 2 * cur.y - prev.y)
-                } else {
-                    c1 = cur
-                }
-                let c2 = isRel ? Point(x: cur.x + x2, y: cur.y + y2) : Point(x: x2, y: y2)
-                let end = isRel ? Point(x: cur.x + x, y: cur.y + y) : Point(x: x, y: y)
-                segments.append(.cubicTo(c1: c1, c2: c2, end: end))
+                segments.append(.cubicTo(c1: reflected(lastCubicControl), c2: c2, end: end))
                 cur = end
-                lastCubicControl = c2
-                lastQuadControl = nil
+                cubicControl = c2
 
             case "Q", "q":
-                guard let x1 = readNumber(), let y1 = readNumber(),
-                      let x = readNumber(), let y = readNumber() else { return segments }
-                let ctrl = isRel ? Point(x: cur.x + x1, y: cur.y + y1) : Point(x: x1, y: y1)
-                let end = isRel ? Point(x: cur.x + x, y: cur.y + y) : Point(x: x, y: y)
+                guard let ctrl = lexer.readPoint(from: origin), let end = lexer.readPoint(from: origin) else { return false }
                 segments.append(.quadTo(control: ctrl, end: end))
                 cur = end
-                lastQuadControl = ctrl
-                lastCubicControl = nil
+                quadControl = ctrl
 
             case "T", "t":
-                guard let x = readNumber(), let y = readNumber() else { return segments }
-                let ctrl: Point
-                if let prev = lastQuadControl {
-                    ctrl = Point(x: 2 * cur.x - prev.x, y: 2 * cur.y - prev.y)
-                } else {
-                    ctrl = cur
-                }
-                let end = isRel ? Point(x: cur.x + x, y: cur.y + y) : Point(x: x, y: y)
+                guard let end = lexer.readPoint(from: origin) else { return false }
+                let ctrl = reflected(lastQuadControl)
                 segments.append(.quadTo(control: ctrl, end: end))
                 cur = end
-                lastQuadControl = ctrl
-                lastCubicControl = nil
+                quadControl = ctrl
 
             case "A", "a":
-                guard let rx = readNumber(), let ry = readNumber(),
-                      let xAxisRotation = readNumber(),
-                      let largeArc = readArcFlag(),
-                      let sweep = readArcFlag(),
-                      let x = readNumber(), let y = readNumber() else { return segments }
-                let end = isRel ? Point(x: cur.x + x, y: cur.y + y) : Point(x: x, y: y)
-                let arcSegments = convertEllipticalArcToCubics(
+                guard let rx = lexer.readNumber(), let ry = lexer.readNumber(),
+                      let xAxisRotation = lexer.readNumber(),
+                      let largeArc = lexer.readArcFlag(),
+                      let sweep = lexer.readArcFlag(),
+                      let end = lexer.readPoint(from: origin) else { return false }
+                segments.append(contentsOf: SVGRasterizer.convertEllipticalArcToCubics(
                     from: cur,
                     to: end,
                     rx: rx,
@@ -830,25 +824,25 @@ public enum SVGRasterizer {
                     xAxisRotationDegrees: xAxisRotation,
                     largeArc: largeArc,
                     sweep: sweep
-                )
-                segments.append(contentsOf: arcSegments)
+                ))
                 cur = end
-                lastCubicControl = nil
-                lastQuadControl = nil
 
             case "Z", "z":
                 segments.append(.closePath)
                 cur = subpathStart
-                lastCubicControl = nil
-                lastQuadControl = nil
-                activeCmd = nil
 
             default:
-                return segments
+                return false
             }
+            lastCubicControl = cubicControl
+            lastQuadControl = quadControl
+            return true
         }
 
-        return segments
+        /// The control point of the curve before this one, mirrored at the current point.
+        private func reflected(_ control: Point?) -> Point {
+            control.map { Point(x: 2 * cur.x - $0.x, y: 2 * cur.y - $0.y) } ?? cur
+        }
     }
 
     /// Converts an SVG 1.1 elliptical arc command (`A`/`a`) to cubic Bezier segments
@@ -1333,14 +1327,36 @@ public enum SVGRasterizer {
     /// Pure-Swift scanline polygon & stroke rasterizer producing non-premultiplied RGBA
     /// bytes (`width * height * 4`) with zero platform framework dependencies.
     static func rasterizeSoftwareRGBA(scene: ParsedScene, maxRasterWork: Int = maxRasterWork) -> [UInt8] {
-        let w = scene.pixelWidth
-        let h = scene.pixelHeight
-        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        var canvas = SoftwareCanvas(width: scene.pixelWidth, height: scene.pixelHeight, maxWork: maxRasterWork)
+        guard !scene.shapes.isEmpty else {
+            canvas.drawPlaceholder()
+            return canvas.buf
+        }
+        for shape in scene.shapes {
+            let matrix = scene.viewport.concatenating(shape.transform)
+            if WorkLimit.isOver || !canvas.draw(shape, transform: matrix) { break }
+        }
+        return canvas.buf
+    }
+
+    /// An RGBA image that shapes are drawn on, within a limit of work.
+    private struct SoftwareCanvas {
+        let w: Int
+        let h: Int
+        private(set) var buf: [UInt8]
+        private let maxWork: Int
         // Pixels and edges looked at so far. A small file can ask for hours of drawing (many
         // overlapping shapes over the whole image); what is done when the budget ends is used.
-        var work = 0
+        private var work = 0
 
-        func blendPixel(x: Int, y: Int, color: RGBAColor) {
+        init(width: Int, height: Int, maxWork: Int) {
+            w = width
+            h = height
+            buf = [UInt8](repeating: 0, count: width * height * 4)
+            self.maxWork = maxWork
+        }
+
+        private mutating func blendPixel(x: Int, y: Int, color: RGBAColor) {
             guard x >= 0 && x < w && y >= 0 && y < h else { return }
             let sa = color.a
             if sa <= 0.001 { return }
@@ -1357,7 +1373,8 @@ public enum SVGRasterizer {
             buf[off + 3] = UInt8(clamped((outA * 255.0).rounded(), to: 0...255))
         }
 
-        if scene.shapes.isEmpty {
+        /// Fills the image with a gray box, for a picture without any shapes that can be drawn.
+        mutating func drawPlaceholder() {
             let fill = RGBAColor(r: 238, g: 238, b: 238, a: 1.0)
             let border = RGBAColor(r: 128, g: 128, b: 128, a: 1.0)
             for y in 0..<h {
@@ -1366,135 +1383,126 @@ public enum SVGRasterizer {
                     blendPixel(x: x, y: y, color: isEdge ? border : fill)
                 }
             }
-            return buf
         }
 
-        let viewport = scene.viewport
-
-        for shape in scene.shapes {
-            if WorkLimit.isOver { return buf }
-            let matrix = viewport.concatenating(shape.transform)
-            let subpaths = flattenPathSegments(shape.segments, transform: matrix)
-
-            // Scanline polygon fill (even-odd or nonzero winding rule).
-            if let fillColor = shape.fill {
-                struct Edge {
-                    var yMin: Double
-                    var yMax: Double
-                    var xAtYMin: Double
-                    var invSlope: Double
-                    var direction: Int
-                }
-                var edges: [Edge] = []
-                for sub in subpaths where sub.points.count >= 3 {
-                    let pts = sub.points
-                    for idx in 0..<pts.count {
-                        let p0 = pts[idx]
-                        let p1 = pts[(idx + 1) % pts.count]
-                        if abs(p1.y - p0.y) < 1e-6 { continue }
-                        if p0.y < p1.y {
-                            edges.append(Edge(
-                                yMin: p0.y, yMax: p1.y,
-                                xAtYMin: p0.x,
-                                invSlope: (p1.x - p0.x) / (p1.y - p0.y),
-                                direction: 1
-                            ))
-                        } else {
-                            edges.append(Edge(
-                                yMin: p1.y, yMax: p0.y,
-                                xAtYMin: p1.x,
-                                invSlope: (p0.x - p1.x) / (p0.y - p1.y),
-                                direction: -1
-                            ))
-                        }
-                    }
-                }
-
-                if !edges.isEmpty {
-                    var crossings: [(x: Double, dir: Int)] = []
-                    for py in 0..<h {
-                        work += edges.count + w
-                        if work > maxRasterWork || WorkLimit.isOver { return buf }
-                        let scanY = Double(py) + 0.5
-                        crossings.removeAll(keepingCapacity: true)
-                        for edge in edges where scanY >= edge.yMin && scanY < edge.yMax {
-                            let x = edge.xAtYMin + (scanY - edge.yMin) * edge.invSlope
-                            crossings.append((x, edge.direction))
-                        }
-                        guard !crossings.isEmpty else { continue }
-                        crossings.sort { $0.x < $1.x }
-
-                        if shape.evenOddFill {
-                            var idx = 0
-                            while idx + 1 < crossings.count {
-                                let xStart = clamped(ceil(crossings[idx].x - 0.5), to: 0...w)
-                                let xEnd = clamped(floor(crossings[idx + 1].x - 0.5), to: -1...(w - 1))
-                                if xStart <= xEnd {
-                                    for px in xStart...xEnd {
-                                        blendPixel(x: px, y: py, color: fillColor)
-                                    }
-                                }
-                                idx += 2
-                            }
-                        } else {
-                            var winding = 0
-                            for idx in 0..<(crossings.count - 1) {
-                                winding += crossings[idx].dir
-                                if winding != 0 {
-                                    let xStart = clamped(ceil(crossings[idx].x - 0.5), to: 0...w)
-                                    let xEnd = clamped(floor(crossings[idx + 1].x - 0.5), to: -1...(w - 1))
-                                    if xStart <= xEnd {
-                                        for px in xStart...xEnd {
-                                            blendPixel(x: px, y: py, color: fillColor)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Thick line stroking across polyline edges.
+        /// Draws the inside and the outline of a shape. Returns false when the work limit is reached.
+        mutating func draw(_ shape: DrawableShape, transform matrix: AffineMatrix) -> Bool {
+            let subpaths = SVGRasterizer.flattenPathSegments(shape.segments, transform: matrix)
+            if let fillColor = shape.fill, !fill(subpaths, evenOdd: shape.evenOddFill, color: fillColor) { return false }
             if let strokeColor = shape.stroke, shape.strokeWidth > 0 {
                 let halfWidth = max(0.5, shape.strokeWidth * matrix.approximateScale * 0.5)
-                let radiusCeil = clamped(ceil(halfWidth), to: 1...Int(Int32.max))
-                for sub in subpaths where sub.points.count >= 2 {
-                    let pts = sub.points
-                    let edgeCount = sub.closed ? pts.count : pts.count - 1
-                    for idx in 0..<edgeCount {
-                        let p0 = pts[idx]
-                        let p1 = pts[(idx + 1) % pts.count]
-                        let dx = p1.x - p0.x
-                        let dy = p1.y - p0.y
-                        let len2 = dx * dx + dy * dy
-                        let minX = clamped(floor(min(p0.x, p1.x) - halfWidth), to: 0...w)
-                        let maxX = clamped(ceil(max(p0.x, p1.x) + halfWidth), to: -1...(w - 1))
-                        let minY = clamped(floor(min(p0.y, p1.y) - halfWidth), to: 0...h)
-                        let maxY = clamped(ceil(max(p0.y, p1.y) + halfWidth), to: -1...(h - 1))
-                        if minX > maxX || minY > maxY { continue }
-                        work += (maxX - minX + 1) * (maxY - minY + 1)
-                        if work > maxRasterWork || WorkLimit.isOver { return buf }
-                        let maxDist2 = halfWidth * halfWidth
-                        for py in minY...maxY {
-                            let cy = Double(py) + 0.5
-                            for px in minX...maxX {
-                                let cx = Double(px) + 0.5
-                                let t = len2 > 1e-9 ? max(0.0, min(1.0, ((cx - p0.x) * dx + (cy - p0.y) * dy) / len2)) : 0.0
-                                let projX = p0.x + t * dx
-                                let projY = p0.y + t * dy
-                                let d2 = (cx - projX) * (cx - projX) + (cy - projY) * (cy - projY)
-                                if d2 <= maxDist2 || (radiusCeil <= 1 && d2 <= 0.5) {
-                                    blendPixel(x: px, y: py, color: strokeColor)
-                                }
+                return stroke(subpaths, halfWidth: halfWidth, color: strokeColor)
+            }
+            return true
+        }
+
+        /// One side of a polygon, from top to bottom.
+        private struct Edge {
+            var yMin: Double
+            var yMax: Double
+            var xAtYMin: Double
+            var invSlope: Double
+            var direction: Int
+        }
+
+        private static func edges(of subpaths: [FlattenedSubpath]) -> [Edge] {
+            var edges: [Edge] = []
+            for sub in subpaths where sub.points.count >= 3 {
+                let pts = sub.points
+                for idx in 0..<pts.count {
+                    let p0 = pts[idx]
+                    let p1 = pts[(idx + 1) % pts.count]
+                    if abs(p1.y - p0.y) < 1e-6 { continue }
+                    if p0.y < p1.y {
+                        edges.append(Edge(
+                            yMin: p0.y, yMax: p1.y,
+                            xAtYMin: p0.x,
+                            invSlope: (p1.x - p0.x) / (p1.y - p0.y),
+                            direction: 1
+                        ))
+                    } else {
+                        edges.append(Edge(
+                            yMin: p1.y, yMax: p0.y,
+                            xAtYMin: p1.x,
+                            invSlope: (p0.x - p1.x) / (p0.y - p1.y),
+                            direction: -1
+                        ))
+                    }
+                }
+            }
+            return edges
+        }
+
+        /// Fills polygons line by line, by the even-odd or the nonzero winding rule.
+        private mutating func fill(_ subpaths: [FlattenedSubpath], evenOdd: Bool, color: RGBAColor) -> Bool {
+            let edges = Self.edges(of: subpaths)
+            guard !edges.isEmpty else { return true }
+            var crossings: [(x: Double, dir: Int)] = []
+            for py in 0..<h {
+                work += edges.count + w
+                if work > maxWork || WorkLimit.isOver { return false }
+                let scanY = Double(py) + 0.5
+                crossings.removeAll(keepingCapacity: true)
+                for edge in edges where scanY >= edge.yMin && scanY < edge.yMax {
+                    let x = edge.xAtYMin + (scanY - edge.yMin) * edge.invSlope
+                    crossings.append((x, edge.direction))
+                }
+                guard !crossings.isEmpty else { continue }
+                crossings.sort { $0.x < $1.x }
+
+                var winding = 0
+                for idx in 0..<(crossings.count - 1) {
+                    winding += crossings[idx].dir
+                    guard evenOdd ? idx % 2 == 0 : winding != 0 else { continue }
+                    let xStart = clamped(ceil(crossings[idx].x - 0.5), to: 0...w)
+                    let xEnd = clamped(floor(crossings[idx + 1].x - 0.5), to: -1...(w - 1))
+                    if xStart <= xEnd {
+                        for px in xStart...xEnd {
+                            blendPixel(x: px, y: py, color: color)
+                        }
+                    }
+                }
+            }
+            return true
+        }
+
+        /// Draws thick lines along the sides of polygons.
+        private mutating func stroke(_ subpaths: [FlattenedSubpath], halfWidth: Double, color: RGBAColor) -> Bool {
+            let radiusCeil = clamped(ceil(halfWidth), to: 1...Int(Int32.max))
+            for sub in subpaths where sub.points.count >= 2 {
+                let pts = sub.points
+                let edgeCount = sub.closed ? pts.count : pts.count - 1
+                for idx in 0..<edgeCount {
+                    let p0 = pts[idx]
+                    let p1 = pts[(idx + 1) % pts.count]
+                    let dx = p1.x - p0.x
+                    let dy = p1.y - p0.y
+                    let len2 = dx * dx + dy * dy
+                    let minX = clamped(floor(min(p0.x, p1.x) - halfWidth), to: 0...w)
+                    let maxX = clamped(ceil(max(p0.x, p1.x) + halfWidth), to: -1...(w - 1))
+                    let minY = clamped(floor(min(p0.y, p1.y) - halfWidth), to: 0...h)
+                    let maxY = clamped(ceil(max(p0.y, p1.y) + halfWidth), to: -1...(h - 1))
+                    if minX > maxX || minY > maxY { continue }
+                    work += (maxX - minX + 1) * (maxY - minY + 1)
+                    if work > maxWork || WorkLimit.isOver { return false }
+                    let maxDist2 = halfWidth * halfWidth
+                    for py in minY...maxY {
+                        let cy = Double(py) + 0.5
+                        for px in minX...maxX {
+                            let cx = Double(px) + 0.5
+                            let t = len2 > 1e-9 ? max(0.0, min(1.0, ((cx - p0.x) * dx + (cy - p0.y) * dy) / len2)) : 0.0
+                            let projX = p0.x + t * dx
+                            let projY = p0.y + t * dy
+                            let d2 = (cx - projX) * (cx - projX) + (cy - projY) * (cy - projY)
+                            if d2 <= maxDist2 || (radiusCeil <= 1 && d2 <= 0.5) {
+                                blendPixel(x: px, y: py, color: color)
                             }
                         }
                     }
                 }
             }
+            return true
         }
-
-        return buf
     }
 
     private struct FlattenedSubpath {
@@ -1581,10 +1589,75 @@ public enum SVGRasterizer {
         let pixelCount = w * h
         let transparentIndex: UInt8 = 255
 
-        // 1. Build a 256-entry Global Color Table (index 255 reserved for transparency).
-        //    Exact colors are preserved when the image uses <= 255 distinct RGB colors
-        //    (standard for vector SVG logos like `y18.svg`); otherwise falls back to a
-        //    6x6x6 web-safe RGB cube (216 colors) + 39-step grayscale ramp.
+        let (paletteRGB, indices, hasTransparency) = quantize(rgba, pixelCount: pixelCount, transparentIndex: transparentIndex)
+
+        // 1. Emit GIF89a Header (§17) + Logical Screen Descriptor (§18) + Global Color Table (§19).
+        var out = Data()
+        out.reserveCapacity(1024 + pixelCount)
+        out.append(contentsOf: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) // "GIF89a"
+        out.append(UInt8(w & 0xFF))
+        out.append(UInt8((w >> 8) & 0xFF))
+        out.append(UInt8(h & 0xFF))
+        out.append(UInt8((h >> 8) & 0xFF))
+        out.append(0xF7) // GCT=1, colorRes=7 (8-bit), sort=0, size=7 (256 entries)
+        out.append(hasTransparency ? transparentIndex : 0x00)
+        out.append(0x00) // pixel aspect ratio
+
+        for (r, g, b) in paletteRGB {
+            out.append(r)
+            out.append(g)
+            out.append(b)
+        }
+
+        // 2. Emit Graphic Control Extension (§23) when transparency is present.
+        if hasTransparency {
+            out.append(contentsOf: [
+                0x21, 0xF9, 0x04, // Extension Introducer, GCE Label, Block Size = 4
+                0x01,             // Packed: Transparent Color Flag = 1
+                0x00, 0x00,       // Delay Time = 0
+                transparentIndex, // Transparent Color Index = 255
+                0x00,             // Block Terminator
+            ])
+        }
+
+        // 3. Emit Image Descriptor (§20).
+        out.append(0x2C) // Image Separator
+        out.append(contentsOf: [0x00, 0x00, 0x00, 0x00]) // Left=0, Top=0
+        out.append(UInt8(w & 0xFF))
+        out.append(UInt8((w >> 8) & 0xFF))
+        out.append(UInt8(h & 0xFF))
+        out.append(UInt8((h >> 8) & 0xFF))
+        out.append(0x00) // No LCT, not interlaced
+
+        // 4. Emit Table-Based Image Data (§22 & Appendix F LZW Compression, minCodeSize = 8).
+        let minCodeSize: UInt8 = 8
+        out.append(minCodeSize)
+        let lzwBytes = lzwCompressGIF(indices: indices, minCodeSize: Int(minCodeSize))
+
+        // Partition LZW stream into GIF Data Sub-blocks (§15, <= 255 bytes each).
+        var cursor = 0
+        while cursor < lzwBytes.count {
+            let chunkLen = min(255, lzwBytes.count - cursor)
+            out.append(UInt8(chunkLen))
+            out.append(contentsOf: lzwBytes[cursor..<(cursor + chunkLen)])
+            cursor += chunkLen
+        }
+        out.append(0x00) // Block Terminator
+
+        // 5. Emit GIF Trailer (§27).
+        out.append(0x3B)
+        return out
+    }
+
+    /// Chooses up to 256 colors for an image and the color number of each pixel.
+    ///
+    /// Index 255 is reserved for transparency.
+    /// Exact colors are preserved when the image uses <= 255 distinct RGB colors
+    /// (standard for vector SVG logos like `y18.svg`); otherwise falls back to a
+    /// 6x6x6 web-safe RGB cube (216 colors) + 39-step grayscale ramp.
+    private static func quantize(
+        _ rgba: [UInt8], pixelCount: Int, transparentIndex: UInt8
+    ) -> (palette: [(UInt8, UInt8, UInt8)], indices: [UInt8], hasTransparency: Bool) {
         var paletteRGB: [(UInt8, UInt8, UInt8)] = []
         paletteRGB.reserveCapacity(256)
         var exactLookup: [UInt32: UInt8] = [:]
@@ -1654,63 +1727,7 @@ public enum SVGRasterizer {
                 }
             }
         }
-
-        // 2. Emit GIF89a Header (§17) + Logical Screen Descriptor (§18) + Global Color Table (§19).
-        var out = Data()
-        out.reserveCapacity(1024 + pixelCount)
-        out.append(contentsOf: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) // "GIF89a"
-        out.append(UInt8(w & 0xFF))
-        out.append(UInt8((w >> 8) & 0xFF))
-        out.append(UInt8(h & 0xFF))
-        out.append(UInt8((h >> 8) & 0xFF))
-        out.append(0xF7) // GCT=1, colorRes=7 (8-bit), sort=0, size=7 (256 entries)
-        out.append(hasTransparency ? transparentIndex : 0x00)
-        out.append(0x00) // pixel aspect ratio
-
-        for (r, g, b) in paletteRGB {
-            out.append(r)
-            out.append(g)
-            out.append(b)
-        }
-
-        // 3. Emit Graphic Control Extension (§23) when transparency is present.
-        if hasTransparency {
-            out.append(contentsOf: [
-                0x21, 0xF9, 0x04, // Extension Introducer, GCE Label, Block Size = 4
-                0x01,             // Packed: Transparent Color Flag = 1
-                0x00, 0x00,       // Delay Time = 0
-                transparentIndex, // Transparent Color Index = 255
-                0x00,             // Block Terminator
-            ])
-        }
-
-        // 4. Emit Image Descriptor (§20).
-        out.append(0x2C) // Image Separator
-        out.append(contentsOf: [0x00, 0x00, 0x00, 0x00]) // Left=0, Top=0
-        out.append(UInt8(w & 0xFF))
-        out.append(UInt8((w >> 8) & 0xFF))
-        out.append(UInt8(h & 0xFF))
-        out.append(UInt8((h >> 8) & 0xFF))
-        out.append(0x00) // No LCT, not interlaced
-
-        // 5. Emit Table-Based Image Data (§22 & Appendix F LZW Compression, minCodeSize = 8).
-        let minCodeSize: UInt8 = 8
-        out.append(minCodeSize)
-        let lzwBytes = lzwCompressGIF(indices: indices, minCodeSize: Int(minCodeSize))
-
-        // Partition LZW stream into GIF Data Sub-blocks (§15, <= 255 bytes each).
-        var cursor = 0
-        while cursor < lzwBytes.count {
-            let chunkLen = min(255, lzwBytes.count - cursor)
-            out.append(UInt8(chunkLen))
-            out.append(contentsOf: lzwBytes[cursor..<(cursor + chunkLen)])
-            cursor += chunkLen
-        }
-        out.append(0x00) // Block Terminator
-
-        // 6. Emit GIF Trailer (§27).
-        out.append(0x3B)
-        return out
+        return (paletteRGB, indices, hasTransparency)
     }
 
     /// CompuServe GIF89a Appendix F variable-length-code LSB-first LZW compressor.

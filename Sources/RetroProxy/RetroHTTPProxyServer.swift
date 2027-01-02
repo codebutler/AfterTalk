@@ -383,6 +383,61 @@ public actor RetroHTTPProxyServer {
 
     // MARK: - Core Proxy Pipeline
 
+    /// One request on its way through the proxy.
+    private struct Exchange {
+        let request: HTTPRequest
+        /// The address that the browser asked for.
+        let originalEndpoint: HTTPTargetEndpoint
+        let origin: Origin
+        /// Other requests may have side effects, so they are never sent twice.
+        let isRepeatable: Bool
+        /// Whether it sends a form that a page names with `https://`.
+        let isHTTPSForm: Bool
+
+        var configuration: RetroHTTPProxyConfiguration { origin.configuration }
+        /// The web archive gets no cookies and passwords.
+        var stripsCredentials: Bool { configuration.transformMode == .wayback }
+    }
+
+    /// The last answer to a request, and how it was fetched.
+    private struct Answer {
+        var response: HTTPResponse
+        var endpoint: HTTPTargetEndpoint
+        /// Whether the last fetch left out cookies and passwords; a repeat of it must do the same.
+        var strippedCredentials: Bool
+    }
+
+    /// Fetches from origins with the settings of one request.
+    private struct Origin: Sendable {
+        let access: UpstreamAccess
+        let via: String
+        let configuration: RetroHTTPProxyConfiguration
+        /// The address of a page that came over HTTPS is not told to anyone over HTTP (RFC 9110 §10.1.3). To the browser
+        /// both look like HTTP.
+        let isRefererPrivate: Bool
+        let eventLoopGroup: any EventLoopGroup
+
+        func fetch(
+            _ request: HTTPRequest, from endpoint: HTTPTargetEndpoint, stripCredentials: Bool,
+            acceptEncoding: String = "gzip, deflate"
+        ) async throws -> HTTPResponse {
+            var request = request
+            if isRefererPrivate, endpoint.scheme == "http" { request.headers.removeAll { $0.name.lowercased() == "referer" } }
+            return try await RetroHTTPProxyServer.fetchUpstream(
+                request: request,
+                endpoint: endpoint,
+                access: access,
+                via: via,
+                allowInsecureTLS: configuration.allowInsecureUpstreamTLS,
+                stripCredentials: stripCredentials,
+                acceptEncoding: acceptEncoding,
+                timeoutSeconds: configuration.connectTimeoutSeconds,
+                maxBodyBytes: configuration.maxBodyBytes,
+                eventLoopGroup: eventLoopGroup
+            )
+        }
+    }
+
     /// Executes one proxied HTTP transaction: resolves destination, strips credentials
     /// when rerouting to Wayback, upgrades known/default HTTPS authorities, follows
     /// internal scheme-upgrade redirects, transforms the response, and records telemetry.
@@ -411,290 +466,45 @@ public actor RetroHTTPProxyServer {
         if request.target.hasPrefix("/"), (request.headerValue(named: "Host") ?? "").isEmpty {
             return answerLocally(Self.statusPage(clientHTTPVersion: request.version), to: request, clientAddress: clientAddress)
         }
-        let access = UpstreamAccess(allowLocalDestinations: cfg.allowLocalDestinations, proxyPort: boundPort)
-        let via = viaPseudonym
 
         let originalEndpoint: HTTPTargetEndpoint
         do {
             originalEndpoint = try request.resolvedEndpoint()
         } catch {
-            let resp = HTTPResponse.plainError(
-                statusCode: 400,
-                title: "Bad Request",
-                message: "Could not determine target URL: \(error.localizedDescription)",
-                clientHTTPVersion: request.version
+            return answerLocally(
+                .plainError(
+                    statusCode: 400,
+                    title: "Bad Request",
+                    message: "Could not determine target URL: \(error.localizedDescription)",
+                    clientHTTPVersion: request.version
+                ),
+                to: request, clientAddress: clientAddress
             )
-            logBuffer.append(
-                kind: .httpProxy,
-                clientAddress: clientAddress,
-                summary: "\(request.method) \(request.target)",
-                status: "400 Bad Request",
-                bytesTransferred: UInt64(resp.body.count),
-                isError: true
-            )
-            recordRequest(bytes: UInt64(resp.body.count))
-            return resp
         }
 
-        // Other requests may have side effects, so they are never sent twice.
         let isRepeatable = request.method == "GET" || request.method == "HEAD"
-
-        let isHTTPSForm = !isRepeatable && isHTTPSForm(originalEndpoint)
-
-        // Select initial upstream scheme/destination based on active mode and authority cache.
-        let initialEndpoint: HTTPTargetEndpoint
-        var allowPlainHTTPFallback = false
-        // Whether HTTPS is tried because of a link, not because the user's settings say so.
-        var isLinked = false
-        let tlsPort = httpsPort(for: originalEndpoint.port)
-        let stripCredentials = (cfg.transformMode == .wayback)
-
-        if cfg.transformMode == .wayback,
-           let archiveEP = WaybackURLRewriter.archiveEndpoint(
-               for: originalEndpoint,
-               datePin: cfg.waybackDate,
-               waybackBaseURL: cfg.waybackBaseURL
-           ) {
-            initialEndpoint = archiveEP
-        } else if originalEndpoint.scheme == "http" &&
-                  usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port) {
-            initialEndpoint = originalEndpoint.withScheme("https", port: tlsPort)
-            // No plaintext fallback: the host uses HTTPS, so its cookies and
-            // passwords must not go out in the clear because someone blocks or fakes port 443.
-        } else if originalEndpoint.scheme == "http",
-                  isHTTPSForm || linkedHTTPSAuthorities.contains(
-                      HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port)
-                  ),
-                  // A form that a page sends with `https://` is never sent in the clear, also not after a page of the
-                  // site was fetched that way.
-                  !isPlainHTTP(originalEndpoint, trustsFailedConnections: !isHTTPSForm) {
-            initialEndpoint = originalEndpoint.withScheme("https", port: tlsPort)
-            allowPlainHTTPFallback = true
-            isLinked = true
-        } else if originalEndpoint.scheme == "http" &&
-                  originalEndpoint.port == limits.httpPort &&
-                  cfg.upgradeHTTPToHTTPS &&
-                  !HTTPTargetEndpoint.isLocalOrPrivateHost(originalEndpoint.host),
-                  !isPlainHTTP(originalEndpoint) {
-            // Optimistically try HTTPS on port 443 for public hosts; fall back to plaintext
-            // port 80 if no HTTPS connection can be made. Local/private origins (127.0.0.1, 10.0.2.2, 192.168.x.x,
-            // localhost, *.local) fetch plain HTTP directly without stalling on port 443 while
-            // still running full HTML/CSS/image transformations in `transformResponse`.
-            initialEndpoint = originalEndpoint.withScheme("https", port: limits.httpsPort)
-            allowPlainHTTPFallback = true
-        } else {
-            initialEndpoint = originalEndpoint
-        }
-
-        // Whether the last fetch left out cookies and passwords; a repeat of it must do the same.
-        var strippedCredentials = stripCredentials
-        // The address of a page that came over HTTPS is not told to anyone over HTTP (RFC 9110 §10.1.3). To the browser
-        // both look like HTTP.
-        let isRefererPrivate = request.headerValue(named: "Referer").flatMap(HTTPTargetEndpoint.parse(absoluteURL:)).map {
-            usesHTTPS(host: $0.host, port: $0.port)
-        } ?? false
-        @Sendable func fetch(
-            _ request: HTTPRequest, from endpoint: HTTPTargetEndpoint, stripCredentials: Bool,
-            acceptEncoding: String = "gzip, deflate"
-        ) async throws -> HTTPResponse {
-            var request = request
-            if isRefererPrivate, endpoint.scheme == "http" { request.headers.removeAll { $0.name.lowercased() == "referer" } }
-            return try await Self.fetchUpstream(
-                request: request,
-                endpoint: endpoint,
-                access: access,
-                via: via,
-                allowInsecureTLS: cfg.allowInsecureUpstreamTLS,
-                stripCredentials: stripCredentials,
-                acceptEncoding: acceptEncoding,
-                timeoutSeconds: cfg.connectTimeoutSeconds,
-                maxBodyBytes: cfg.maxBodyBytes,
+        let exchange = Exchange(
+            request: request,
+            originalEndpoint: originalEndpoint,
+            origin: Origin(
+                access: UpstreamAccess(allowLocalDestinations: cfg.allowLocalDestinations, proxyPort: boundPort),
+                via: viaPseudonym,
+                configuration: cfg,
+                isRefererPrivate: request.headerValue(named: "Referer").flatMap(HTTPTargetEndpoint.parse(absoluteURL:)).map {
+                    usesHTTPS(host: $0.host, port: $0.port)
+                } ?? false,
                 eventLoopGroup: eventLoopGroup
-            )
-        }
+            ),
+            isRepeatable: isRepeatable,
+            isHTTPSForm: !isRepeatable && isHTTPSForm(originalEndpoint)
+        )
 
         do {
-            var currentEndpoint = initialEndpoint
-            var upstreamResponse: HTTPResponse
-            do {
-                upstreamResponse = try await fetch(request, from: currentEndpoint, stripCredentials: stripCredentials)
-                if allowPlainHTTPFallback,
-                   (200..<300).contains(upstreamResponse.statusCode)
-                    || Self.setsCookieOverHTTPS(upstreamResponse, from: currentEndpoint) {
-                    // It works over HTTPS, so from now on it must.
-                    rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
-                }
-            } catch {
-                try Task.checkCancellation()
-                // Without a connection or a TLS session nothing was sent, so any request may be tried again. But a form
-                // that a page sends with `https://` must not go out in the clear, and no form of a site that was linked
-                // with `https://` because of a certificate that someone may have faked.
-                if allowPlainHTTPFallback, let failure = Self.httpsSetupFailure(error),
-                   isRepeatable || (failure == .connection && !isHTTPSForm) || (failure == .handshake && !isLinked) {
-                    currentEndpoint = originalEndpoint
-                    // The client asked for plain HTTP, and many old sites answer on port 443
-                    // with a certificate for another name. But a bad certificate may also
-                    // come from an attacker, and so may a closed or reset connection, so send
-                    // nothing that identifies the user.
-                    strippedCredentials = stripCredentials || failure != .connection
-                    do {
-                        upstreamResponse = try await fetch(
-                            request, from: currentEndpoint, stripCredentials: strippedCredentials
-                        )
-                    } catch let plainError {
-                        // The link was to HTTPS, so its error is the one that helps.
-                        throw isLinked ? error : plainError
-                    }
-                    if failure == .connection { rememberPlainHTTP(Self.plainKey(of: originalEndpoint)) }
-                } else {
-                    throw error
-                }
-            }
-
-            // Follow same-URL HTTP->HTTPS upgrade redirects (RFC 9110 §15.4) and Wayback
-            // archive snapshot redirects internally (max 4 hops) so rewriting Location back
-            // to `http://` never traps a Classic browser in an infinite redirect loop.
-            var hops = 0
-            while isRepeatable && hops < 4 &&
-                  [301, 302, 303, 307, 308].contains(upstreamResponse.statusCode),
-                  let rawLocation = upstreamResponse.headerValue(named: "Location"),
-                  let resolvedRedirect = Self.resolveRedirectLocation(rawLocation, relativeTo: currentEndpoint) {
-                let isSameHostHTTPSUpgrade =
-                    currentEndpoint.scheme == "http" &&
-                    resolvedRedirect.scheme == "https" &&
-                    resolvedRedirect.host.lowercased() == currentEndpoint.host.lowercased() &&
-                    resolvedRedirect.pathAndQuery == currentEndpoint.pathAndQuery
-
-                let isWaybackRedirect =
-                    cfg.transformMode == .wayback &&
-                    resolvedRedirect.host.lowercased() == currentEndpoint.host.lowercased() &&
-                    resolvedRedirect.pathAndQuery.hasPrefix("/web/")
-
-                // The archived page itself redirected to another address. The browser has to know that,
-                // or it resolves the relative links of the new page against the old address
-                // (RFC 3986 section 5.1.3).
-                if isWaybackRedirect {
-                    let archived = WaybackURLRewriter.unwrapWaybackURL(resolvedRedirect.pathAndQuery)
-                    if !archived.hasPrefix("/"),
-                       !Self.isSameArchivedPage(archived, as: originalEndpoint.absoluteURLString) {
-                        // Requests have no fragment, so the endpoint lost it (RFC 9110 section 10.2.2).
-                        let fragment = archived.contains("#") ? "" : rawLocation.drop { $0 != "#" }
-                        upstreamResponse.setHeader("Location", value: archived + fragment)
-                        break
-                    }
-                }
-
-                // Asked over HTTPS on our own initiative, the site sends the client back to the HTTP address it
-                // started from. Passing that on would send the browser in circles.
-                let isReturnToHTTP = Self.isReturnToHTTP(
-                    resolvedRedirect, original: originalEndpoint, current: currentEndpoint
-                )
-
-                if isSameHostHTTPSUpgrade || isWaybackRedirect || isReturnToHTTP {
-                    if isReturnToHTTP { rememberPlainHTTP(originalEndpoint.absoluteURLString) }
-                    let plainPort = currentEndpoint.port
-                    currentEndpoint = resolvedRedirect
-                    // Cookies and passwords of a host known to use HTTPS never go out in the clear.
-                    let mustStrip = isReturnToHTTP &&
-                        usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port)
-                    strippedCredentials = stripCredentials || mustStrip
-                    upstreamResponse = try await fetch(
-                        request, from: currentEndpoint, stripCredentials: strippedCredentials
-                    )
-                    if isSameHostHTTPSUpgrade {
-                        // A redirect to another port says nothing about the other pages of the site: a router may move
-                        // only `/admin` to :8443. Each of them is asked for again where the browser asked.
-                        if resolvedRedirect.port == httpsPort(for: plainPort) {
-                            rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: plainPort))
-                        }
-                        if resolvedRedirect.port != 443 {
-                            rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: resolvedRedirect.port))
-                        }
-                    }
-                    hops += 1
-                } else {
-                    if resolvedRedirect.scheme == "https" {
-                        let downgradedPort: UInt16 = resolvedRedirect.port == 443 ? 80 : resolvedRedirect.port
-                        rememberHTTPSLink(to: HTTPSAuthorityKey(host: resolvedRedirect.host, port: downgradedPort))
-                    }
-                    break
-                }
-            }
-
-            // Old browsers don't know these codes: 307 came with HTTP/1.1, and RFC 7538 §4 warns that older clients take
-            // the 308 of 2014 for a 300. For a page, 302 and 301 mean the same.
-            upstreamResponse = upstreamResponse.withRedirectForOldBrowsers(isRepeatable: isRepeatable)
-
-            // 307 and 308 tell the browser to repeat a request such as a form's POST unchanged (RFC 9110 §15.4.8 and
-            // §15.4.9). The proxy leaves that to the browser, but must then let the repeat go to HTTP.
-            if !isRepeatable, [307, 308].contains(upstreamResponse.statusCode),
-               let location = upstreamResponse.headerValue(named: "Location"),
-               let redirect = Self.resolveRedirectLocation(location, relativeTo: currentEndpoint),
-               Self.isReturnToHTTP(redirect, original: originalEndpoint, current: currentEndpoint) {
-                rememberPlainHTTP(originalEndpoint.absoluteURLString)
-            }
-
-            // The browser resumes an interrupted page, but its offset counts bytes of the rewritten page, and a part
-            // cannot be rewritten by itself. Answer with the whole page, as a server without range support does
-            // (RFC 9110 §14.2). Downloads, which are not rewritten, still resume.
-            var isRewrittenPart = false
-            if request.method == "GET", [206, 416].contains(upstreamResponse.statusCode) {
-                isRewrittenPart = upstreamResponse.statusCode == 206 && Self.rewriting(
-                    of: upstreamResponse, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
-                ) != nil
-                let partType = upstreamResponse.headerValue(named: "Content-Type")
-                if !isRewrittenPart, upstreamResponse.statusCode == 416 || !Self.namesMediaType(partType)
-                    || (cfg.transformMode == .retro && cfg.transcodeModernImages
-                        && RetroImageTranscoder.isPlatformTranscodingAvailable
-                        && RetroImageTranscoder.isJPEG(contentType: partType)) {
-                    // Without a type the first bytes tell what the file is, and this part may not have them. An
-                    // error (416) says nothing about the file: the original may just be shorter than the page.
-                    // Only the start of a photo tells whether it is turned. That stands in a segment of up to 64 KB,
-                    // usually the first or second one.
-                    var startRequest = request
-                    startRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
-                    startRequest.headers.append((name: "Range", value: "bytes=0-131071"))
-                    // It has to come uncompressed to be recognized. If it can't be read, the browser gets the
-                    // part it asked for.
-                    if let start = try? await fetch(
-                        startRequest, from: currentEndpoint, stripCredentials: strippedCredentials,
-                        acceptEncoding: "identity"
-                    ), (200..<300).contains(start.statusCode) {
-                        isRewrittenPart = Self.rewriting(
-                            of: start, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
-                        ) != nil
-                        // If it stands even later, the whole photo is always right, a part may not be.
-                        if Self.mayBeTurnedPhoto(start, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg) {
-                            isRewrittenPart = true
-                        }
-                    }
-                }
-            }
-            if isRewrittenPart {
-                var wholePageRequest = request
-                wholePageRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
-                upstreamResponse = try await fetch(
-                    wholePageRequest, from: currentEndpoint, stripCredentials: strippedCredentials
-                )
-            }
-
+            var answer = try await fetchFirst(exchange, over: firstRoute(for: exchange))
+            try await followRedirects(of: &answer, for: exchange)
+            try await fetchWholeIfRewritten(&answer, for: exchange)
             try Task.checkCancellation()
-            let (transformed, discoveredHTTPSAuthorities) = try await Self.transformOffActor(
-                upstreamResponse,
-                originalEndpoint: originalEndpoint,
-                clientHTTPVersion: request.version,
-                isHeadRequest: request.method == "HEAD",
-                configuration: cfg,
-                limit: limits.conversion
-            )
-            for authority in discoveredHTTPSAuthorities { rememberHTTPSLink(to: authority) }
-            // The relative addresses of a page that came over HTTPS mean HTTPS too. That matters for an error page with
-            // a form, such as a refused login, which does not count as proof that the host uses HTTPS.
-            if cfg.transformMode != .wayback, currentEndpoint.scheme == "https", originalEndpoint.scheme == "http",
-               !usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port),
-               transformed.body.range(of: Data("<form".utf8)) != nil {
-                rememberHTTPSLink(to: HTTPSAuthorityKey(formAt: originalEndpoint).withAnyForm)
-            }
+            let transformed = try await transform(answer, for: exchange)
 
             let byteCount = UInt64(transformed.body.count)
             recordRequest(bytes: byteCount)
@@ -708,48 +518,288 @@ public actor RetroHTTPProxyServer {
             )
             return transformed
         } catch {
-            if Task.isCancelled {
-                // The browser closed the connection, so nobody reads an answer.
-                let message = "The browser closed the connection."
-                logBuffer.append(
-                    kind: .httpProxy,
-                    clientAddress: clientAddress,
-                    summary: "\(request.method) \(originalEndpoint.absoluteURLString)",
-                    status: "Canceled by the browser"
-                )
-                return .plainError(statusCode: 502, title: "Bad Gateway", message: message, clientHTTPVersion: request.version)
-            }
-            // Map upstream timeouts to 504 Gateway Timeout (RFC 9110 §15.6.5) and transport,
-            // TLS, or upstream decompression errors to 502 Bad Gateway (RFC 9110 §15.6.3).
-            let statusCode: Int
-            let title: String
-            switch error as? RetroProxyServerError {
-            case .destinationIsProxy:
-                return answerLocally(Self.statusPage(clientHTTPVersion: request.version), to: request, clientAddress: clientAddress)
-            case .destinationNotAllowed:
-                (statusCode, title) = (403, "Forbidden")
-            case .upstreamTimeout:
-                (statusCode, title) = (504, "Gateway Timeout")
-            default:
-                (statusCode, title) = (502, "Bad Gateway")
-            }
-            let errResp = HTTPResponse.plainError(
-                statusCode: statusCode,
-                title: title,
-                message: "Could not fetch \(originalEndpoint.absoluteURLString): \(error.localizedDescription)",
-                clientHTTPVersion: request.version
+            return answerFailure(error, to: request, for: originalEndpoint, clientAddress: clientAddress)
+        }
+    }
+
+    /// Where to send a request first.
+    private struct Route {
+        var endpoint: HTTPTargetEndpoint
+        var allowsPlainHTTPFallback = false
+        /// Whether HTTPS is tried because of a link, not because the user's settings say so.
+        var isLinked = false
+    }
+
+    /// Selects the first scheme and destination based on the active mode and what is known about the host.
+    private func firstRoute(for exchange: Exchange) -> Route {
+        let cfg = exchange.configuration
+        let originalEndpoint = exchange.originalEndpoint
+        if cfg.transformMode == .wayback,
+           let archiveEP = WaybackURLRewriter.archiveEndpoint(
+               for: originalEndpoint,
+               datePin: cfg.waybackDate,
+               waybackBaseURL: cfg.waybackBaseURL
+           ) {
+            return Route(endpoint: archiveEP)
+        }
+        guard originalEndpoint.scheme == "http" else { return Route(endpoint: originalEndpoint) }
+
+        let overHTTPS = originalEndpoint.withScheme("https", port: httpsPort(for: originalEndpoint.port))
+        if usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port) {
+            // No plaintext fallback: the host uses HTTPS, so its cookies and
+            // passwords must not go out in the clear because someone blocks or fakes port 443.
+            return Route(endpoint: overHTTPS)
+        }
+        let isLinked = exchange.isHTTPSForm || linkedHTTPSAuthorities.contains(
+            HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port)
+        )
+        // A form that a page sends with `https://` is never sent in the clear, also not after a page of the
+        // site was fetched that way.
+        if isLinked, !isPlainHTTP(originalEndpoint, trustsFailedConnections: !exchange.isHTTPSForm) {
+            return Route(endpoint: overHTTPS, allowsPlainHTTPFallback: true, isLinked: true)
+        }
+        if originalEndpoint.port == limits.httpPort &&
+            cfg.upgradeHTTPToHTTPS &&
+            !HTTPTargetEndpoint.isLocalOrPrivateHost(originalEndpoint.host),
+           !isPlainHTTP(originalEndpoint) {
+            // Optimistically try HTTPS on port 443 for public hosts; fall back to plaintext
+            // port 80 if no HTTPS connection can be made. Local/private origins (127.0.0.1, 10.0.2.2, 192.168.x.x,
+            // localhost, *.local) fetch plain HTTP directly without stalling on port 443 while
+            // still running full HTML/CSS/image transformations in `transformResponse`.
+            return Route(endpoint: originalEndpoint.withScheme("https", port: limits.httpsPort), allowsPlainHTTPFallback: true)
+        }
+        return Route(endpoint: originalEndpoint)
+    }
+
+    /// Fetches the page from where `route` says, and over plain HTTP if HTTPS does not work and the route allows that.
+    private func fetchFirst(_ exchange: Exchange, over route: Route) async throws -> Answer {
+        let originalEndpoint = exchange.originalEndpoint
+        do {
+            let response = try await exchange.origin.fetch(
+                exchange.request, from: route.endpoint, stripCredentials: exchange.stripsCredentials
             )
-            recordRequest(bytes: UInt64(errResp.body.count))
+            if route.allowsPlainHTTPFallback,
+               (200..<300).contains(response.statusCode) || Self.setsCookieOverHTTPS(response, from: route.endpoint) {
+                // It works over HTTPS, so from now on it must.
+                rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
+            }
+            return Answer(response: response, endpoint: route.endpoint, strippedCredentials: exchange.stripsCredentials)
+        } catch {
+            try Task.checkCancellation()
+            // Without a connection or a TLS session nothing was sent, so any request may be tried again. But a form
+            // that a page sends with `https://` must not go out in the clear, and no form of a site that was linked
+            // with `https://` because of a certificate that someone may have faked.
+            guard route.allowsPlainHTTPFallback, let failure = Self.httpsSetupFailure(error),
+                  exchange.isRepeatable || (failure == .connection && !exchange.isHTTPSForm)
+                    || (failure == .handshake && !route.isLinked) else { throw error }
+            // The client asked for plain HTTP, and many old sites answer on port 443
+            // with a certificate for another name. But a bad certificate may also
+            // come from an attacker, and so may a closed or reset connection, so send
+            // nothing that identifies the user.
+            let strippedCredentials = exchange.stripsCredentials || failure != .connection
+            let response: HTTPResponse
+            do {
+                response = try await exchange.origin.fetch(
+                    exchange.request, from: originalEndpoint, stripCredentials: strippedCredentials
+                )
+            } catch let plainError {
+                // The link was to HTTPS, so its error is the one that helps.
+                throw route.isLinked ? error : plainError
+            }
+            if failure == .connection { rememberPlainHTTP(Self.plainKey(of: originalEndpoint)) }
+            return Answer(response: response, endpoint: originalEndpoint, strippedCredentials: strippedCredentials)
+        }
+    }
+
+    /// Follows same-URL HTTP->HTTPS upgrade redirects (RFC 9110 §15.4) and Wayback
+    /// archive snapshot redirects internally (max 4 hops) so rewriting Location back
+    /// to `http://` never traps a Classic browser in an infinite redirect loop.
+    private func followRedirects(of answer: inout Answer, for exchange: Exchange) async throws {
+        let originalEndpoint = exchange.originalEndpoint
+        var hops = 0
+        while exchange.isRepeatable && hops < 4 &&
+              [301, 302, 303, 307, 308].contains(answer.response.statusCode),
+              let rawLocation = answer.response.headerValue(named: "Location"),
+              let redirect = Self.resolveRedirectLocation(rawLocation, relativeTo: answer.endpoint) {
+            let current = answer.endpoint
+            let isSameHost = redirect.host.lowercased() == current.host.lowercased()
+            let isSameHostHTTPSUpgrade = current.scheme == "http" && redirect.scheme == "https" &&
+                isSameHost && redirect.pathAndQuery == current.pathAndQuery
+            let isWaybackRedirect = exchange.configuration.transformMode == .wayback &&
+                isSameHost && redirect.pathAndQuery.hasPrefix("/web/")
+
+            // The archived page itself redirected to another address. The browser has to know that,
+            // or it resolves the relative links of the new page against the old address
+            // (RFC 3986 section 5.1.3).
+            if isWaybackRedirect {
+                let archived = WaybackURLRewriter.unwrapWaybackURL(redirect.pathAndQuery)
+                if !archived.hasPrefix("/"),
+                   !Self.isSameArchivedPage(archived, as: originalEndpoint.absoluteURLString) {
+                    // Requests have no fragment, so the endpoint lost it (RFC 9110 section 10.2.2).
+                    let fragment = archived.contains("#") ? "" : rawLocation.drop { $0 != "#" }
+                    answer.response.setHeader("Location", value: archived + fragment)
+                    break
+                }
+            }
+
+            // Asked over HTTPS on our own initiative, the site sends the client back to the HTTP address it
+            // started from. Passing that on would send the browser in circles.
+            let isReturnToHTTP = Self.isReturnToHTTP(redirect, original: originalEndpoint, current: current)
+
+            guard isSameHostHTTPSUpgrade || isWaybackRedirect || isReturnToHTTP else {
+                if redirect.scheme == "https" {
+                    let downgradedPort: UInt16 = redirect.port == 443 ? 80 : redirect.port
+                    rememberHTTPSLink(to: HTTPSAuthorityKey(host: redirect.host, port: downgradedPort))
+                }
+                break
+            }
+            if isReturnToHTTP { rememberPlainHTTP(originalEndpoint.absoluteURLString) }
+            answer.endpoint = redirect
+            // Cookies and passwords of a host known to use HTTPS never go out in the clear.
+            let mustStrip = isReturnToHTTP && usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port)
+            answer.strippedCredentials = exchange.stripsCredentials || mustStrip
+            answer.response = try await exchange.origin.fetch(
+                exchange.request, from: redirect, stripCredentials: answer.strippedCredentials
+            )
+            if isSameHostHTTPSUpgrade {
+                // A redirect to another port says nothing about the other pages of the site: a router may move
+                // only `/admin` to :8443. Each of them is asked for again where the browser asked.
+                if redirect.port == httpsPort(for: current.port) {
+                    rememberHTTPSAuthority(HTTPSAuthorityKey(host: redirect.host, port: current.port))
+                }
+                if redirect.port != 443 {
+                    rememberHTTPSAuthority(HTTPSAuthorityKey(host: redirect.host, port: redirect.port))
+                }
+            }
+            hops += 1
+        }
+
+        // Old browsers don't know these codes: 307 came with HTTP/1.1, and RFC 7538 §4 warns that older clients take
+        // the 308 of 2014 for a 300. For a page, 302 and 301 mean the same.
+        answer.response = answer.response.withRedirectForOldBrowsers(isRepeatable: exchange.isRepeatable)
+
+        // 307 and 308 tell the browser to repeat a request such as a form's POST unchanged (RFC 9110 §15.4.8 and
+        // §15.4.9). The proxy leaves that to the browser, but must then let the repeat go to HTTP.
+        if !exchange.isRepeatable, [307, 308].contains(answer.response.statusCode),
+           let location = answer.response.headerValue(named: "Location"),
+           let redirect = Self.resolveRedirectLocation(location, relativeTo: answer.endpoint),
+           Self.isReturnToHTTP(redirect, original: originalEndpoint, current: answer.endpoint) {
+            rememberPlainHTTP(originalEndpoint.absoluteURLString)
+        }
+    }
+
+    /// Fetches the whole page when the answer is a part of one that the proxy rewrites.
+    ///
+    /// The browser resumes an interrupted page, but its offset counts bytes of the rewritten page, and a part
+    /// cannot be rewritten by itself. Answer with the whole page, as a server without range support does
+    /// (RFC 9110 §14.2). Downloads, which are not rewritten, still resume.
+    private func fetchWholeIfRewritten(_ answer: inout Answer, for exchange: Exchange) async throws {
+        guard await isPartOfRewrittenPage(answer, for: exchange) else { return }
+        var wholePageRequest = exchange.request
+        wholePageRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
+        answer.response = try await exchange.origin.fetch(
+            wholePageRequest, from: answer.endpoint, stripCredentials: answer.strippedCredentials
+        )
+    }
+
+    private func isPartOfRewrittenPage(_ answer: Answer, for exchange: Exchange) async -> Bool {
+        let cfg = exchange.configuration
+        let response = answer.response
+        let pathAndQuery = exchange.originalEndpoint.pathAndQuery
+        guard exchange.request.method == "GET", [206, 416].contains(response.statusCode) else { return false }
+        if response.statusCode == 206, Self.rewriting(of: response, pathAndQuery: pathAndQuery, configuration: cfg) != nil {
+            return true
+        }
+        let partType = response.headerValue(named: "Content-Type")
+        guard response.statusCode == 416 || !Self.namesMediaType(partType)
+            || (cfg.transformMode == .retro && cfg.transcodeModernImages
+                && RetroImageTranscoder.isPlatformTranscodingAvailable
+                && RetroImageTranscoder.isJPEG(contentType: partType)) else { return false }
+        // Without a type the first bytes tell what the file is, and this part may not have them. An
+        // error (416) says nothing about the file: the original may just be shorter than the page.
+        // Only the start of a photo tells whether it is turned. That stands in a segment of up to 64 KB,
+        // usually the first or second one.
+        var startRequest = exchange.request
+        startRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
+        startRequest.headers.append((name: "Range", value: "bytes=0-131071"))
+        // It has to come uncompressed to be recognized. If it can't be read, the browser gets the
+        // part it asked for.
+        guard let start = try? await exchange.origin.fetch(
+            startRequest, from: answer.endpoint, stripCredentials: answer.strippedCredentials, acceptEncoding: "identity"
+        ), (200..<300).contains(start.statusCode) else { return false }
+        // If the turn stands even later, the whole photo is always right, a part may not be.
+        return Self.rewriting(of: start, pathAndQuery: pathAndQuery, configuration: cfg) != nil
+            || Self.mayBeTurnedPhoto(start, pathAndQuery: pathAndQuery, configuration: cfg)
+    }
+
+    /// Makes the page readable for an old browser, and remembers which hosts it links to with HTTPS.
+    private func transform(_ answer: Answer, for exchange: Exchange) async throws -> HTTPResponse {
+        let originalEndpoint = exchange.originalEndpoint
+        let (transformed, discoveredHTTPSAuthorities) = try await Self.transformOffActor(
+            answer.response,
+            originalEndpoint: originalEndpoint,
+            clientHTTPVersion: exchange.request.version,
+            isHeadRequest: exchange.request.method == "HEAD",
+            configuration: exchange.configuration,
+            limit: limits.conversion
+        )
+        for authority in discoveredHTTPSAuthorities { rememberHTTPSLink(to: authority) }
+        // The relative addresses of a page that came over HTTPS mean HTTPS too. That matters for an error page with
+        // a form, such as a refused login, which does not count as proof that the host uses HTTPS.
+        if exchange.configuration.transformMode != .wayback,
+           answer.endpoint.scheme == "https", originalEndpoint.scheme == "http",
+           !usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port),
+           transformed.body.range(of: Data("<form".utf8)) != nil {
+            rememberHTTPSLink(to: HTTPSAuthorityKey(formAt: originalEndpoint).withAnyForm)
+        }
+        return transformed
+    }
+
+    /// Records a failed request and returns the error page for it.
+    private func answerFailure(
+        _ error: any Error, to request: HTTPRequest, for originalEndpoint: HTTPTargetEndpoint, clientAddress: String
+    ) -> HTTPResponse {
+        if Task.isCancelled {
+            // The browser closed the connection, so nobody reads an answer.
+            let message = "The browser closed the connection."
             logBuffer.append(
                 kind: .httpProxy,
                 clientAddress: clientAddress,
                 summary: "\(request.method) \(originalEndpoint.absoluteURLString)",
-                status: "\(statusCode) \(title)",
-                bytesTransferred: UInt64(errResp.body.count),
-                isError: true
+                status: "Canceled by the browser"
             )
-            return errResp
+            return .plainError(statusCode: 502, title: "Bad Gateway", message: message, clientHTTPVersion: request.version)
         }
+        // Map upstream timeouts to 504 Gateway Timeout (RFC 9110 §15.6.5) and transport,
+        // TLS, or upstream decompression errors to 502 Bad Gateway (RFC 9110 §15.6.3).
+        let statusCode: Int
+        let title: String
+        switch error as? RetroProxyServerError {
+        case .destinationIsProxy:
+            return answerLocally(Self.statusPage(clientHTTPVersion: request.version), to: request, clientAddress: clientAddress)
+        case .destinationNotAllowed:
+            (statusCode, title) = (403, "Forbidden")
+        case .upstreamTimeout:
+            (statusCode, title) = (504, "Gateway Timeout")
+        default:
+            (statusCode, title) = (502, "Bad Gateway")
+        }
+        let errResp = HTTPResponse.plainError(
+            statusCode: statusCode,
+            title: title,
+            message: "Could not fetch \(originalEndpoint.absoluteURLString): \(error.localizedDescription)",
+            clientHTTPVersion: request.version
+        )
+        recordRequest(bytes: UInt64(errResp.body.count))
+        logBuffer.append(
+            kind: .httpProxy,
+            clientAddress: clientAddress,
+            summary: "\(request.method) \(originalEndpoint.absoluteURLString)",
+            status: "\(statusCode) \(title)",
+            bytesTransferred: UInt64(errResp.body.count),
+            isError: true
+        )
+        return errResp
     }
 
     /// Records and returns a response the proxy makes itself.
