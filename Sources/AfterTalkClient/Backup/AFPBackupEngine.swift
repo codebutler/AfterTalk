@@ -49,6 +49,8 @@ enum AFPBackupDiskIO {
 
 // MARK: - Incremental AFP Pull-Backup Engine
 
+/// Copies the files that have changed on a server volume into a new local snapshot.
+///
 /// Executes one-shot incremental AFP pull-backups into timestamped local snapshots.
 ///
 /// Snapshot directory layout under `config.destinationPath`:

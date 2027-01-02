@@ -12,6 +12,7 @@ import MacIPGateway
 import Shared
 import SwiftImGui
 
+/// Runs the MacIP gateway and keeps its settings.
 @MainActor
 final class MacIPGatewayService {
     static let settings = StoredSettings<MacIPGatewayService>(

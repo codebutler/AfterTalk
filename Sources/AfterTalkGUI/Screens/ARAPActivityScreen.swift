@@ -13,6 +13,7 @@ import CImGui
 import SwiftImGui
 import ARAPServer
 
+/// The Dial-In Activity window: who is connected, and the log.
 @MainActor
 struct ARAPActivityScreen: Screen {
     let appState: AppState

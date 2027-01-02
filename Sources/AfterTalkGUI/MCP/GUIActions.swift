@@ -29,6 +29,7 @@ private protocol QuickLookWindow: AnyObject {
 extension BrowserSession: QuickLookWindow {}
 extension DiskImageSession: QuickLookWindow {}
 
+/// Carries out the actions of the MCP tool `gui_dispatch`.
 @MainActor
 struct GUIActions {
     let app: AppState

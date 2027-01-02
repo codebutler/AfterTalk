@@ -20,6 +20,8 @@ import Utilities
 
 // MARK: - 1. Outbound AFP over TCP/IP (DSI Frame Transport)
 
+/// Connects to file servers over TCP in the browser build.
+///
 /// `DSIFrameTransport` backed by `WASIVNetTCPConnection` so `DSISession` can
 /// connect to AFP over TCP/IP servers on the virtual LAN (`10.0.2.x:548` or `10.0.2.1:548`)
 /// per Apple Filing Protocol 2.2 / 3.x Data Stream Interface (DSI).
@@ -462,6 +464,8 @@ actor WASIVNetDSIServer {
 
 // MARK: - 3. Virtual SLPv1 / SLPv2 Responder (UDP :427)
 
+/// Answers Macs that look for file servers with SLP, in the browser build.
+///
 /// Pure-Swift SLPv1 (RFC 2165 `224.0.1.22:427`) and SLPv2 (RFC 2608 `239.255.255.253:427`)
 /// Service Agent running on `WASIVNetUDPSocket` so Classic Mac OS 8.5–9 Network Browser
 /// and `SLPAFPBrowser` discover AfterTalk's virtual TCP/DSI AFP server (`10.0.2.1:548`).

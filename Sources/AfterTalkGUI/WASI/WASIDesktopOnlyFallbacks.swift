@@ -303,6 +303,7 @@ private struct YoreFSMountSnapshot: Decodable {
     let hasRegisteredCredentials: Bool?
 }
 
+/// Asks the page around the app to mount volumes, which only the page with the virtual LAN can do.
 @MainActor
 final class FSKitMountService {
     static let extensionBundleID = "com.codebutler.aftertalk.fs"

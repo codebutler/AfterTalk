@@ -23,6 +23,8 @@ enum LoginItemState: Equatable {
     }
 }
 
+/// Which window it is, to choose where it opens when all windows share one canvas.
+///
 /// Logical desktop window role used by single-canvas hosts (such as WebAssembly) to choose
 /// non-overlapping initial window placement, while native multi-window hosts return `nil`.
 enum DesktopWindowRole {
@@ -46,6 +48,8 @@ enum PlatformCapabilities {
     static var supportsSoftwareUpdates: Bool { PlatformBridge.supportsSoftwareUpdates }
 }
 
+/// What the app needs from the operating system or the browser.
+///
 /// Shared facade for OS/host integration (clipboard, file pickers/downloads, URL opening,
 /// PNG encoding/decoding, resource loading, appearance, and transport factories).
 @MainActor

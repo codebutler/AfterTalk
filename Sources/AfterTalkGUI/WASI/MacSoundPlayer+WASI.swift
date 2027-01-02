@@ -8,6 +8,7 @@
 import Foundation
 import Utilities
 
+/// Plays sounds with the browser's Web Audio API.
 @MainActor
 final class WASIMacSoundPlaybackBackend: MacSoundPlaybackBackend {
     private var playStartDate: Date?

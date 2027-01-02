@@ -8,6 +8,7 @@ import Foundation
 
 // MARK: - Pure Builder Inputs
 
+/// A network that this computer is on, for the Network Map.
 public struct NetworkMapPortInput: Sendable, Equatable {
     public let id: String
     public let label: String
@@ -42,6 +43,7 @@ public struct NetworkMapPortInput: Sendable, Equatable {
     }
 }
 
+/// A name that was found with AppleTalk, for the Network Map.
 public struct NetworkMapNBPEntityInput: Sendable, Equatable {
     public let id: String
     public let object: String
@@ -103,6 +105,7 @@ public struct NetworkMapNBPEntityInput: Sendable, Equatable {
     }
 }
 
+/// A file server that was found over TCP/IP, for the Network Map.
 public struct NetworkMapTCPServerInput: Sendable, Equatable {
     public let id: String
     public let name: String
@@ -140,6 +143,7 @@ public struct NetworkMapTCPServerInput: Sendable, Equatable {
     }
 }
 
+/// A computer that can be controlled from here, for the Network Map.
 public struct NetworkMapRemoteHostInput: Sendable, Equatable {
     public let id: String
     public let name: String
@@ -204,6 +208,7 @@ public struct NetworkMapRemoteHostInput: Sendable, Equatable {
     }
 }
 
+/// A Mac that uses the MacIP gateway, for the Network Map.
 public struct NetworkMapMacIPLeaseInput: Sendable, Equatable {
     public let ipAddress: String
     public let network: UInt16
@@ -226,6 +231,7 @@ public struct NetworkMapMacIPLeaseInput: Sendable, Equatable {
     }
 }
 
+/// A peer, for the Network Map.
 public struct NetworkMapP2PPeerInput: Sendable, Equatable {
     public let peerID: String
     public let displayName: String
@@ -281,6 +287,7 @@ public struct NetworkMapP2PPeerInput: Sendable, Equatable {
     }
 }
 
+/// Another router, for the Network Map.
 public struct NetworkMapRouterGatewayInput: Sendable, Equatable {
     public let id: String
     public let label: String
@@ -328,6 +335,7 @@ public struct NetworkMapRouterGatewayInput: Sendable, Equatable {
     }
 }
 
+/// A computer that has dialed in, for the Network Map.
 public struct NetworkMapARAPClientInput: Sendable, Equatable {
     public let id: String
     public let label: String
@@ -362,6 +370,8 @@ public struct NetworkMapARAPClientInput: Sendable, Equatable {
     }
 }
 
+/// Packets that two other computers exchange, for the Network Map.
+///
 /// Observed third-party bus or cross-fabric routed AppleTalk unicast flow `(source -> destination)`
 /// fed into ``NetworkMapInput`` to drive direct `Node A -> Node B` packet pulses on the map.
 public struct NetworkMapPeerFlowInput: Sendable, Equatable, Codable {

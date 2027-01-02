@@ -6,6 +6,7 @@
 import SwiftImGui
 import CImGui
 
+/// Progress of a file transfer, with a Cancel button.
 @MainActor
 struct ProgressDialog: Screen {
     let session: BrowserSession

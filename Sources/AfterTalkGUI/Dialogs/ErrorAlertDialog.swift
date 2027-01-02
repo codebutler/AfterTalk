@@ -5,6 +5,7 @@
 
 import SwiftImGui
 
+/// Shows the app's current error.
 @MainActor
 struct ErrorAlertDialog: Screen {
     let state: AppState

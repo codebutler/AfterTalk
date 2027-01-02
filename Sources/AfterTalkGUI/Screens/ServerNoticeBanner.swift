@@ -265,6 +265,7 @@ struct PlatinumBanner: Screen {
 
 // MARK: - AFP Server Notice Banner
 
+/// The latest message of a server, in its file windows.
 @MainActor
 struct ServerNoticeBanner: Screen {
     let session: BrowserSession

@@ -13,6 +13,7 @@ enum RemoteServiceAction: String {
     case start, stop, restart
 }
 
+/// The services of another computer, which take the place of the toolbar, map and Chooser.
 @MainActor
 struct RemoteServicesView: Screen {
     let host: RemoteHostController

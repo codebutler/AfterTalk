@@ -100,6 +100,7 @@ struct EmojiButton: Screen {
     }
 }
 
+/// The grid of emoji with its search field.
 @MainActor
 private struct EmojiPalette: Screen {
     let input: EmojiInput

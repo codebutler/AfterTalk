@@ -11,6 +11,7 @@ import CImGui
 import SwiftImGui
 import AfterTalkClient
 
+/// The list of volumes that the operating system has mounted through AfterTalk.
 @MainActor
 struct MountedVolumesScreen: Screen {
     let appState: AppState

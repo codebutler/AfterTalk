@@ -71,6 +71,8 @@ public struct NetworkMapNodeLayout: Identifiable, Equatable, Sendable, Codable {
     }
 }
 
+/// A dot where a device joins a line on the Network Map.
+///
 /// Crisp 5x5 pixel square junction/tap dot placed at device tap points along a fabric bus spine
 /// and at interior T/cross split junctions along the neutral hub distribution trunk (keeping outer
 /// 90° elbows clean).

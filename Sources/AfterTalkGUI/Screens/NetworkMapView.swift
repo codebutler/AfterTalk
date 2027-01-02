@@ -22,6 +22,7 @@ import AfterTalkClient
 
 // MARK: - Live Interactive Network Map v2 Screen Body
 
+/// The Network Map in the main window.
 @MainActor
 struct NetworkMapView: Screen {
     static let contextMenuPopupID = "##network_map_node_ctx"

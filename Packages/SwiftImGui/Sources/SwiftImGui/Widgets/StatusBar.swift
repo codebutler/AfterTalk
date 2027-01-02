@@ -60,6 +60,8 @@ public struct StatusBar: UIComponent {
     }
 }
 
+/// Draws the gray strip at the top of a window's content.
+///
 /// Draws an authentic Mac OS 9 Platinum CDEF 21 window header / placard background
 /// (`#DDDDDD` fill, `#FFFFFF` top/left highlight, `#AAAAAA` bottom/right shadow,
 /// `#000000` frame when active, flat `#555555` frame when inactive) spanning the

@@ -3,6 +3,8 @@ import CImGui
 
 // MARK: - Style Overrides Attached to Window
 
+/// Styles that are set for one window.
+///
 /// Style pushes attached directly to `Window(...)` via `.styleVar(...)` / `.styleColor(...)`
 /// so they execute inside the window's own `ImGuiContext` in native multi-window mode.
 public enum WindowStyleOverride {
@@ -75,6 +77,8 @@ open class NativeWindowHandle: AnyObject {
     }
 }
 
+/// Opens and draws the app's windows on one operating system.
+///
 /// Platform-specific native OS window backend implemented separately for macOS (AppKit + Metal)
 /// and Linux (SDL3 + OpenGL 3.3, native Wayland & X11), plus headless mocks in unit tests.
 @MainActor

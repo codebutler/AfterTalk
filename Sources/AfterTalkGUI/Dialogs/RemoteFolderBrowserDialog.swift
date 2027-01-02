@@ -19,6 +19,7 @@ import SwiftImGui
 import CImGui
 import AfterTalkDaemon
 
+/// Chooses a folder on the computer that the app manages over the network.
 @MainActor
 struct RemoteFolderBrowserDialog: Screen {
     let appState: AppState

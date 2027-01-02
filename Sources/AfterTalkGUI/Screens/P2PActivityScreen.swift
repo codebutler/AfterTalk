@@ -12,6 +12,7 @@ import SwiftImGui
 import AppleTalkP2P
 import AppleTalkCore
 
+/// The Peers Activity window: peers, relays and the log.
 @MainActor
 struct P2PActivityScreen: Screen {
     let appState: AppState

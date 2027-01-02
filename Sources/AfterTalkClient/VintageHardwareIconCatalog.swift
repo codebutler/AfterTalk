@@ -10,6 +10,7 @@
 // ArgumentParser dependencies so GUI, CLI, MCP, and WASI share one implementation.
 
 public import Foundation
+import Utilities
 
 // MARK: - Selectable Vintage Hardware Icons
 
@@ -167,7 +168,7 @@ public enum VintageHardwareIcon: String, CaseIterable, Codable, Sendable, Hashab
 
     /// Parses a user-supplied token (raw value, display name, or CLI/MCP alias) into a `VintageHardwareIcon`.
     public static func parse(_ raw: String) -> VintageHardwareIcon? {
-        let trimmed = VintageHardwareStringHelpers.asciiTrim(raw)
+        let trimmed = raw.trimmingASCIIWhitespace()
         guard !trimmed.isEmpty else { return nil }
         if let exact = VintageHardwareIcon(rawValue: trimmed) {
             return exact
@@ -247,7 +248,7 @@ public struct VintageHardwareHostIdentity: Sendable, Equatable, Hashable {
             keys.append("tcp:\(tcp)")
         }
         if address == nil, let name { keys.append(name) }
-        if let id = nodeID.map(VintageHardwareStringHelpers.asciiTrim), !id.isEmpty {
+        if let id = nodeID?.trimmingASCIIWhitespace(), !id.isEmpty {
             keys.append("node:\(id)")
         }
         return keys
@@ -279,7 +280,7 @@ public struct VintageHardwareHostIdentity: Sendable, Equatable, Hashable {
     /// Extracts canonical `<network>.<node>` from either `net.node` or `net.node.socket`.
     public static func normalizedAppleTalkAddress(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let trimmed = VintageHardwareStringHelpers.asciiTrim(raw)
+        let trimmed = raw.trimmingASCIIWhitespace()
         guard !trimmed.isEmpty else { return nil }
         let parts = trimmed.split(separator: ".", omittingEmptySubsequences: true)
         guard parts.count >= 2,
@@ -293,7 +294,7 @@ public struct VintageHardwareHostIdentity: Sendable, Equatable, Hashable {
     /// Normalizes a hostname or IP string to lowercase ASCII-trimmed text.
     public static func normalizedHost(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let trimmed = VintageHardwareStringHelpers.asciiTrim(raw).lowercased()
+        let trimmed = raw.trimmingASCIIWhitespace().lowercased()
         guard !trimmed.isEmpty else { return nil }
         return trimmed
     }
@@ -394,6 +395,8 @@ public struct VintageHardwareIconOverrideStore: @unchecked Sendable {
 
 // MARK: - Automatic Vintage Hardware Detection Catalog
 
+/// Finds the picture of a computer or printer from what is known about it.
+///
 /// Shared hardware detection pipeline mapping Bonjour `_device-info._tcp` TXT records,
 /// Apple `Gestalt('mach')` machine IDs, classic model/hostname strings, and AppleTalk
 /// NBP / PostScript PAP `product` strings to `VintageHardwareIcon` silhouettes.
@@ -436,12 +439,12 @@ public enum VintageHardwareIconCatalog {
                 let key = String(decoding: slice[slice.startIndex..<eqIdx], as: UTF8.self)
                 let valStart = slice.index(after: eqIdx)
                 let val = String(decoding: slice[valStart..<slice.endIndex], as: UTF8.self)
-                let lowerKey = VintageHardwareStringHelpers.asciiTrim(key).lowercased()
+                let lowerKey = key.trimmingASCIIWhitespace().lowercased()
                 if !lowerKey.isEmpty, result[lowerKey] == nil {
-                    result[lowerKey] = VintageHardwareStringHelpers.asciiTrim(val)
+                    result[lowerKey] = val.trimmingASCIIWhitespace()
                 }
             } else {
-                let key = VintageHardwareStringHelpers.asciiTrim(String(decoding: slice, as: UTF8.self)).lowercased()
+                let key = String(decoding: slice, as: UTF8.self).trimmingASCIIWhitespace().lowercased()
                 if !key.isEmpty, result[key] == nil {
                     result[key] = ""
                 }
@@ -453,8 +456,8 @@ public enum VintageHardwareIconCatalog {
     /// Extracts the `model` value from a parsed `_device-info._tcp` TXT dictionary
     /// (case-insensitive key match per RFC 6763 §6.4).
     public static func extractBonjourModel(fromTXTDictionary dict: [String: String]) -> String? {
-        for (k, v) in dict where VintageHardwareStringHelpers.asciiTrim(k).lowercased() == "model" {
-            let trimmed = VintageHardwareStringHelpers.asciiTrim(v)
+        for (k, v) in dict where k.trimmingASCIIWhitespace().lowercased() == "model" {
+            let trimmed = v.trimmingASCIIWhitespace()
             if !trimmed.isEmpty { return trimmed }
         }
         return nil
@@ -470,7 +473,7 @@ public enum VintageHardwareIconCatalog {
     ///
     /// Reference: Apple `CoreTypes.bundle` / `UTType` hardware model identifier table.
     public static func hardwareIcon(forBonjourModel rawModel: String) -> VintageHardwareIcon? {
-        let trimmed = VintageHardwareStringHelpers.asciiTrim(rawModel)
+        let trimmed = rawModel.trimmingASCIIWhitespace()
         guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
 
@@ -767,11 +770,11 @@ public enum VintageHardwareIconCatalog {
     ) -> VintageHardwareIcon {
         // Check most authoritative signals first: PAP product -> NBP types -> display name
         var signals: [String] = []
-        if let prod = papProduct, !VintageHardwareStringHelpers.asciiTrim(prod).isEmpty {
+        if let prod = papProduct, !prod.trimmingASCIIWhitespace().isEmpty {
             signals.append(prod)
         }
         signals.append(contentsOf: nbpTypes)
-        if let name = displayName, !VintageHardwareStringHelpers.asciiTrim(name).isEmpty {
+        if let name = displayName, !name.trimmingASCIIWhitespace().isEmpty {
             signals.append(name)
         }
 
@@ -790,7 +793,7 @@ public enum VintageHardwareIconCatalog {
     }
 
     private static func classifyPrinterSignal(_ raw: String) -> VintageHardwareIcon? {
-        let trimmed = VintageHardwareStringHelpers.asciiTrim(raw).lowercased()
+        let trimmed = raw.trimmingASCIIWhitespace().lowercased()
         guard !trimmed.isEmpty else { return nil }
 
         // Dot-matrix ImageWriter II / LQ (strictly matching NBP types "ImageWriter", "ImageWriter II", "LQ", "ImageWriter LQ")
@@ -832,7 +835,7 @@ public enum VintageHardwareIconCatalog {
     /// `"Classic Macintosh"`, `"Netatalk"`, `"Mac OS X"`, `"AfterTalk"`) so stock Classic Macs
     /// fall back cleanly to OS-era icons (`System 6`, `System 7`, `Mac OS 8`, `Mac OS 9`).
     public static func hardwareIcon(forModelOrHostName raw: String) -> VintageHardwareIcon? {
-        let trimmed = VintageHardwareStringHelpers.asciiTrim(raw)
+        let trimmed = raw.trimmingASCIIWhitespace()
         guard !trimmed.isEmpty else { return nil }
 
         let lower = trimmed.lowercased()
@@ -1165,23 +1168,6 @@ public enum VintageHardwareIconCatalog {
 /// Pure-Swift string helpers avoiding Foundation `trimmingCharacters` / `replacingOccurrences`
 /// (which differ or pull extra ICU/Foundation surface on WASI `FoundationEssentials`).
 enum VintageHardwareStringHelpers {
-    static func asciiTrim(_ s: String) -> String {
-        var start = s.startIndex
-        var end = s.endIndex
-        while start < end, isWhitespace(s[start]) {
-            start = s.index(after: start)
-        }
-        while end > start {
-            let prev = s.index(before: end)
-            if isWhitespace(s[prev]) {
-                end = prev
-            } else {
-                break
-            }
-        }
-        return String(s[start..<end])
-    }
-
     static func alphanumericLowercase(_ s: String) -> String {
         var out = ""
         out.reserveCapacity(s.count)
@@ -1195,9 +1181,5 @@ enum VintageHardwareStringHelpers {
             }
         }
         return out
-    }
-
-    private static func isWhitespace(_ ch: Character) -> Bool {
-        ch == " " || ch == "\t" || ch == "\n" || ch == "\r"
     }
 }

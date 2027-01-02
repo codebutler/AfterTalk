@@ -30,6 +30,7 @@ enum AppearanceMode: Int32, CaseIterable {
     }
 }
 
+/// The colors of an Appearance control panel theme.
 struct PlatinumScheme {
     let name: String
     let c0: (UInt8, UInt8, UInt8)
@@ -186,6 +187,7 @@ let platinumSchemes: [PlatinumScheme] = [
 
 // MARK: - Classic Mac OS 9 Finder Labels (FinderFlags bits 1-3, values 0-7)
 
+/// A label color of the Finder.
 struct FinderLabelInfo {
     let index: Int          // Value stored in FinderFlags.labelColor (0...7)
     let name: String

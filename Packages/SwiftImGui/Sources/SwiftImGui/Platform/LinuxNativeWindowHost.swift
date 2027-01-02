@@ -5,6 +5,7 @@ import CSDL3
 
 // MARK: - Linux SDL3 Window Handle
 
+/// A window of the app on Linux.
 @MainActor
 final class LinuxNativeWindowHandle: NativeWindowHandle {
     let sdlWindow: OpaquePointer

@@ -18,6 +18,8 @@ public import Sentry
 
 // MARK: - Crash Report Sanitizer
 
+/// Removes personal data from crash reports.
+///
 /// Strips PII, credentials, network addresses, hostnames, AppleTalk names/zones, peer IDs,
 /// home directory usernames, and CLI arguments from crash reports before transmission.
 ///

@@ -15,6 +15,7 @@ import Shared
 import SwiftImGui
 import Utilities
 
+/// A zone in the pop-up menu of the Zones & NBP tab.
 struct InspectorZoneOption: Identifiable, Equatable {
     var id: String { zone }
     let zone: String
@@ -31,6 +32,7 @@ struct InspectorZoneOption: Identifiable, Equatable {
     }
 }
 
+/// Lists the zones of a network and the names in them.
 @MainActor
 final class AppleTalkInspectorService {
     /// Sentinel value meaning "All Types (=)" in the entity type filter picker.

@@ -16,6 +16,7 @@ import AFPProtocol
 import Shared
 import SwiftImGui
 
+/// The kind of network that the AppleTalk tools use.
 enum AppleTalkToolTransportMode: Int32, CaseIterable {
     case etherTalk = 0
     case ltoUDP = 1
@@ -40,10 +41,12 @@ enum AppleTalkToolTransportMode: Int32, CaseIterable {
     }
 }
 
+/// Why the chosen network can't be used, in words for the user.
 struct AppleTalkToolTransportError: Error {
     let message: String
 }
 
+/// The network that the AppleTalk tools use, with its settings.
 enum AppleTalkToolTransportSpec {
     case etherTalk(interface: String, useXPC: Bool)
     case ltoUDP(group: String, port: UInt16)
@@ -120,6 +123,7 @@ enum AppleTalkToolTransportSpec {
     }
 }
 
+/// Looks up names and addresses for the AppleTalk Tools window, and holds the network that its tabs use.
 @MainActor
 final class AppleTalkResolverService {
     @State var selectedTabIndex: Int32 = 0

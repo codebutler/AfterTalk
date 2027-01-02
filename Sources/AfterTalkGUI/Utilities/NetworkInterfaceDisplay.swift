@@ -12,6 +12,7 @@ import AppleTalkCore
 import SwiftImGui
 import CImGui
 
+/// A network interface in a pop-up menu.
 struct NetworkInterfaceItem: Equatable {
     let bsdName: String
     let displayName: String
@@ -29,6 +30,7 @@ struct NetworkInterfaceItem: Equatable {
     }
 }
 
+/// Names of network interfaces that people know, such as Wi-Fi.
 @MainActor
 enum NetworkInterfaceDisplay {
     private static var cachedSCNames: [String: String]?

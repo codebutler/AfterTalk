@@ -16,6 +16,7 @@ import SwiftImGui
 import AppleTalkCore
 import PPCToolbox
 
+/// The Program Linking window: finds programs on other Macs and sends them Apple events.
 @MainActor
 struct ProgramLinkingScreen: Screen {
     let appState: AppState

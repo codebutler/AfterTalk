@@ -17,6 +17,7 @@ import SwiftImGui
 
 typealias SharedVolumeConfig = AFPSharedVolumeConfig
 
+/// Runs the AppleShare file server and keeps its settings.
 @MainActor
 final class FileSharingService {
     static let settings = StoredSettings<FileSharingService>(

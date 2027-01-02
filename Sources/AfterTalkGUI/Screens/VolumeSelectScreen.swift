@@ -10,6 +10,7 @@ import CImGui
 import AFPProtocol
 import AfterTalkClient
 
+/// Chooses volumes after the login.
 @MainActor
 struct VolumeSelectScreen: Screen {
     let state: AppState

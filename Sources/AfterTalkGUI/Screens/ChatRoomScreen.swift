@@ -8,6 +8,7 @@ import CImGui
 import Foundation
 import SwiftImGui
 
+/// A chat room: what people wrote, who is there, and a field to write in.
 @MainActor
 struct ChatRoomScreen: Screen {
     let window: ChatWindow

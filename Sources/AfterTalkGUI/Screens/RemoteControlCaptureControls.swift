@@ -366,6 +366,8 @@ struct RemoteToolbarMenuButton: Screen {
 
 // MARK: - Unified Single-Row Icon-Only Remote Control Platinum Toolbar
 
+/// The toolbar of a window that shows another Mac's screen.
+///
 /// Single-row Classic Mac OS 9 Platinum icon-only toolbar shared by both
 /// `TimbuktuRemoteScreenView` and `ANARemoteScreenView`:
 ///

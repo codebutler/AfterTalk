@@ -8,6 +8,7 @@ import Foundation
 import RetroProxy
 import SwiftImGui
 
+/// Runs the web proxy and the TLS bridge, and keeps their settings.
 @MainActor
 final class RetroProxyService {
     static let settings = StoredSettings<RetroProxyService>(

@@ -93,11 +93,13 @@ struct WASIFSAccessBridgeError: Error, Sendable {
     }
 }
 
+/// Why a file could not be used, as the page's JavaScript reports it.
 private struct WASIFSErrorPayload: Decodable {
     let code: String?
     let message: String?
 }
 
+/// The folder that the user picked, as the page's JavaScript reports it.
 private struct WASIFSPickResponse: Decodable {
     let cancelled: Bool?
     let handleId: String?
@@ -105,16 +107,20 @@ private struct WASIFSPickResponse: Decodable {
     let readOnly: Bool?
 }
 
+/// The content of a folder, as the page's JavaScript reports it.
 private struct WASIFSListDirResponse: Decodable {
     let entries: [WASIFSEntry]
 }
 
+/// The result of writing to a file, as the page's JavaScript reports it.
 private struct WASIFSWriteResponse: Decodable {
     let newSize: Int64
 }
 
 // MARK: - Singleton WASI <-> JS Request/Response Coordinator
 
+/// Asks the page's JavaScript to read and write the files of a folder that the user picked.
+///
 /// Coordinates asynchronous File System Access API RPC requests between Swift (`ReactorExecutor`)
 /// and `scripts/wasm/demo/fs-access-bridge.mjs` over the two-import (`wasi_fs_is_supported`,
 /// `wasi_fs_request`) / one-export (`wasi_fs_complete`) WASM ABI.
@@ -404,6 +410,8 @@ final class WASIFSAccessBridge: @unchecked Sendable {
 
 // MARK: - Mutable Volume Metadata Box
 
+/// The name and write protection of a shared folder, which can change while it is shared.
+///
 /// Mutable live metadata box shared with `WASIFSAccessVolume` so live renames and read-only
 /// toggles via `AFPServerCore.updateVolume(volumeID:name:isReadOnly:access:)` update volume
 /// attributes and write guards without reallocating the volume actor or discarding CNIDs.
@@ -541,6 +549,8 @@ actor WASIFSAccessForkHandle: ForkHandle {
 
 // MARK: - WASI File System Access AFP Volume
 
+/// A shared volume that is a real folder which the user picked in the browser.
+///
 /// Live `AFPServerVolume` backed by a Chromium File System Access API
 /// `FileSystemDirectoryHandle` (`window.showDirectoryPicker()`), sharing a real local
 /// user folder over EtherTalk Phase 2 / AFP 2.2 in the browser demo.

@@ -1,5 +1,6 @@
 import CImGui
 
+/// Makes names from other computers safe to show in a menu.
 enum MenuLabel {
     /// `text` in a form that Dear ImGui shows as it is, for names that come from other computers.
     ///

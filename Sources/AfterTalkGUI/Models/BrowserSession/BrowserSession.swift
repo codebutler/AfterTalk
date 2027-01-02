@@ -47,6 +47,7 @@ extension [ListRow] {
     }
 }
 
+/// Why a file could not be copied.
 enum BrowserTransferError: LocalizedError {
     case invalidRemoteName(String)
     case pathEscape(String)

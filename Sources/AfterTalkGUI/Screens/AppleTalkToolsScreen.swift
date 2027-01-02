@@ -19,6 +19,7 @@ import AppleTalkCore
 import AppleTalkRouter
 import MacIPGateway
 
+/// The AppleTalk Tools window, with a tab for each tool.
 @MainActor
 struct AppleTalkToolsScreen: Screen {
     let appState: AppState
