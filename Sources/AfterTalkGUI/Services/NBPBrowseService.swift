@@ -178,6 +178,12 @@ final class NBPBrowseService {
         recomputePublished()
     }
 
+    /// Nothing behind the router can be reached anymore.
+    func forgetOtherZones() {
+        zoneSweep = ZoneSweep()
+        recomputePublished()
+    }
+
     func clearResults() {
         entriesByInterface = [:]
         statusByInterface = [:]

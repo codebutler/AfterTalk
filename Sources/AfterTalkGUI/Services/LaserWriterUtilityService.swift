@@ -199,7 +199,7 @@ final class LaserWriterUtilityService {
         var result: [LaserWriterTargetPrinter] = []
         var seenAddresses = Set<String>()
 
-        for server in appState.chooserPrinters.printers {
+        for server in appState.chooserPrinters.printers + appState.discovery.nbp.entriesInOtherZones {
             let kind = ClassicPrinterType.from(nbpType: server.type)
             guard kind == .laserWriter || server.type.caseInsensitiveCompare("LaserWriter") == .orderedSame else {
                 continue

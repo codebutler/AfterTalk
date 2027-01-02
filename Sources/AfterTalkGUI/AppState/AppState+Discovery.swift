@@ -185,6 +185,15 @@ extension AppState {
         chooserPrinters.reconcileSelection()
     }
 
+    /// The router has started or stopped: it takes the AURP tunnels, or leaves them to the search for servers.
+    func tunnelsDidChangeHands() {
+        updatePausedTunnels()
+        guard !routerService.usesTunnels, !isQuitting else { return }
+        discovery.nbp.forgetOtherZones()
+        // A search that began while the router ran doesn't know the tunnels.
+        if discovery.nbp.isBrowsing, !aurpInterfaces.allSatisfy(discovery.nbp.isBrowsing(_:)) { startDiscovery() }
+    }
+
     /// The zones behind other routers and tunnels, and the keys of those that are open on the Network Map.
     /// Nil while it is not shown.
     var zonesToSearchForNetworkMap: (names: [String], open: Set<String>)? {
