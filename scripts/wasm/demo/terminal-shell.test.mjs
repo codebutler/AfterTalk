@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { createWasiShim } from '../gui/wasi-shim.js';
 import { YoreFS, createWasiVfsBackend, normalizePath } from './yorefs.mjs';
-import { BusyBoxShell, WELCOME_BANNER, shellQuote } from './busybox-shell.mjs';
+import { BusyBoxShell, OscMarkerFilter, WELCOME_BANNER, shellQuote } from './busybox-shell.mjs';
 import { createYoreFSAdapter } from './sync-vfs-bridge.mjs';
 import {
   OP,
@@ -683,6 +683,39 @@ test('a file that the server refuses is reported', async () => {
   }
 });
 
+test('a program learns that its text was given up, even when the server is well again', async () => {
+  const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(createWasiShim()) });
+  let refuse = false;
+  const stored = new Map();
+  yorefs.mount('/Volumes/Studio', {
+    list: async () => [],
+    stat: async (p) => (p === '/' ? { type: 'dir', size: 0 } : { type: 'file', size: stored.get(p)?.length ?? 0 }),
+    readFile: async (p) => stored.get(p) ?? new Uint8Array(0),
+    writeFile: async (p, bytes) => {
+      if (refuse) throw new Error('Disk full');
+      stored.set(p, bytes);
+    },
+  }, { volume: 'Studio' });
+  const vfs = createYoreFSAdapter(yorefs);
+  const write = (name, text) => vfs.write(`/Volumes/Studio/${name}`, 0, enc.encode(text));
+  for (const name of ['closed', 'written', 'replaced']) await write(name, 'lost');
+  refuse = true;
+  await assert.rejects(vfs.sync());
+  refuse = false;
+
+  await assert.rejects(vfs.close('/Volumes/Studio/closed'));
+  await vfs.close('/Volumes/Studio/closed');
+  await assert.rejects(write('written', 'more'));
+  await write('written', 'more');
+  await vfs.close('/Volumes/Studio/written');
+  // Another program that starts the file again has lost nothing.
+  await vfs.truncate('/Volumes/Studio/replaced', 0);
+  await write('replaced', 'new');
+  await vfs.close('/Volumes/Studio/replaced');
+  assert.equal(dec.decode(stored.get('/replaced')), 'new');
+  await vfs.dispose();
+});
+
 test('a volume with changes that cannot be saved stays, and never lands on the local disk', async () => {
   const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(createWasiShim()) });
   const stored = [];
@@ -898,6 +931,41 @@ test('what is typed while a program runs is the next command', async () => {
   } finally {
     shell.dispose();
   }
+});
+
+test('a command from elsewhere waits until the shell is done with what it runs', async () => {
+  const { shell, screen } = await startShell();
+  try {
+    shell.handleInput('sleep 1; echo slept\r');
+    await until(() => !shell._atPrompt, 'sleep runs');
+    const results = Promise.all(['echo one', '(exit 3)'].map((line) => shell.executeLine(line)));
+    assert.doesNotMatch(screen.text, /echo one/);
+    const [one, three] = await results;
+    assert.equal(one.stdout, 'one\n');
+    assert.equal(three.exitCode, 3);
+    assert.match(screen.text, /slept[^]*echo one\r?\none/);
+    assert.equal(screen.text.match(/echo one/g).length, 1);
+
+    // Neither the rest of a command nor the input of `read` is the place for it.
+    shell.handleInput('read answer\r');
+    await until(() => shell._atPrompt, 'read waits');
+    const two = shell.executeLine('echo two $answer');
+    shell.handleInput('yes\r');
+    assert.equal((await two).stdout, 'two yes\n');
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('a character in two parts of the error output arrives whole', () => {
+  let shown = '';
+  const filter = new OscMarkerFilter({ onPs1() {}, onPs2() {}, onPass: (b) => { shown += dec.decode(b); } });
+  const other = new OscMarkerFilter({ onPs1() {}, onPs2() {}, onPass: () => {} });
+  const bytes = enc.encode('Übung: not found');
+  filter.feed(bytes.slice(0, 1));
+  other.feed(enc.encode('ls'));
+  filter.feed(bytes.slice(1));
+  assert.equal(shown, 'Übung: not found');
 });
 
 test('a pager reads keys though its text comes from a pipe, and ed and bc read whole lines', async () => {

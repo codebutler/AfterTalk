@@ -16,6 +16,7 @@ private actor ScriptedWorkstation: ANADatagramTransport {
     private var isClosed = false
     private let startStatus: Int16
     private let stopDelay: Duration
+    private let queryDelay: Duration
     /// What it says about the login (`0x12`): privileges, an error, or nothing.
     private let login: Login
     /// Whether the "OK" to an older command arrives just before the answer about the display.
@@ -23,9 +24,11 @@ private actor ScriptedWorkstation: ANADatagramTransport {
 
     enum Login { case known, forgotten, silent }
 
-    init(startStatus: Int16 = 0, stopDelay: Duration = .zero, login: Login = .known, hasLateReply: Bool = false) {
+    init(startStatus: Int16 = 0, stopDelay: Duration = .zero, queryDelay: Duration = .zero, login: Login = .known,
+         hasLateReply: Bool = false) {
         self.startStatus = startStatus
         self.stopDelay = stopDelay
+        self.queryDelay = queryDelay
         self.login = login
         self.hasLateReply = hasLateReply
     }
@@ -60,6 +63,7 @@ private actor ScriptedWorkstation: ANADatagramTransport {
         case ANAOpcodes.screenControl:
             guard let control = try? ANAWireCodec.decodeScreenControl(datagram.payload) else { return }
             if control.subcommandRaw == ANAScreenShareSubcommand.queryDisplay.rawValue {
+                try? await Task.sleep(for: queryDelay)
                 if hasLateReply { acknowledge(datagram) }
                 let screen = ANAScreenShareControl(
                     sessionID: 0, subcommandRaw: 0, isBusy: false,
@@ -328,6 +332,47 @@ struct ANASessionRecoveryTests {
         let ended = Task { for await _ in frames {} }
         try await session.stopObserving()
         await ended.value
+        await session.disconnect()
+    }
+
+    @Test("A screen session stopped while it starts stays stopped", arguments: [false, true])
+    func stopDuringStart(isCancelled: Bool) async throws {
+        let workstation = ScriptedWorkstation(queryDelay: .milliseconds(200))
+        let session = await session(workstation)
+        let start = Task { _ = try await session.startObserving() }
+        try await wait { await !workstation.screenCommands.isEmpty }
+        if isCancelled { start.cancel() } else { try await session.stopObserving() }
+        await #expect(throws: (any Error).self) { try await start.value }
+        #expect(await !session.isObserving)
+        #expect(await !workstation.screenCommands.contains(ANAScreenShareSubcommand.startObserveControl.rawValue))
+        await session.disconnect()
+    }
+
+    @Test("A screenshot survives that another caller starts the screen again")
+    func screenshotDuringRestart() async throws {
+        func picture(_ frame: UInt32) -> ANADatagram {
+            ANADatagram(handlerID: ANAOpcodes.screenData, payload: ANAWireCodec.encodeScreenPacket(.legacyRect(
+                subType: 2, sessionID: 0x32, chunkIndex: 0, isLargeMTU: false, frameSeq: frame, packetIndex: 0,
+                lastPacketIndex: 0, rect: ANAQuickDrawRect(x: 0, y: 0, width: 64, height: 64),
+                rowBytes: 8, endOfFrame: true, depthShift: 0, cursor: .hidden, pixelData: Data(count: 512)
+            )))
+        }
+        let workstation = ScriptedWorkstation()
+        let session = await session(workstation)
+        _ = try await session.startObserving()
+        for frame in 1...3 { await workstation.say(picture(UInt32(frame))) }
+        try await wait { await (session.currentFramebuffer?.generation ?? 0) >= 3 }
+        // The picture only settles after the restart, however long the machine takes for it.
+        async let capture = session.captureScreenshot(
+            timeout: .seconds(20), settleDuration: .seconds(2), keepObserving: true, requestRefresh: true
+        )
+        try await Task.sleep(for: .milliseconds(100))
+        _ = try await session.startObserving(controlMode: .controlShared)
+        try await Task.sleep(for: .milliseconds(100))
+        await workstation.say(picture(1))
+        let screenshot = try await capture
+        #expect(screenshot.isComplete)
+        #expect(screenshot.framesApplied >= 1)
         await session.disconnect()
     }
 

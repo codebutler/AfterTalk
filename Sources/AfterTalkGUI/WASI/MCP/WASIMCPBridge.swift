@@ -83,8 +83,8 @@ final class WASIMCPBridge {
     var nextAFPSessionNum: Int = 1
     var afpSessions: [String: ManagedAFPSession] = [:]
 
-    /// AFP sessions that a tool call is using now, with the calls that wait for their turn.
-    private var busyAFPSessions: [String: [CheckedContinuation<Void, Never>]] = [:]
+    /// AFP and Network Assistant sessions that a tool call is using now, with the calls that wait for their turn.
+    private var busySessions: [String: [CheckedContinuation<Void, Never>]] = [:]
     /// Running calls whose caller has given up, see ``abandonCall(id:)``.
     private var abandonedCalls: Set<Int32> = []
 
@@ -168,7 +168,7 @@ final class WASIMCPBridge {
         return data
     }
 
-    /// The caller has given up on this call. If it still waits for its AFP session it never starts, so
+    /// The caller has given up on this call. If it still waits for its session it never starts, so
     /// that nothing changes on the server after the caller was told that the call failed. A call that has
     /// started runs to its end, because stopping halfway could leave half a file.
     func abandonCall(id: Int32) {
@@ -207,23 +207,14 @@ final class WASIMCPBridge {
         let summary = Self.summarizeArgs(parsedArgs)
 
         do {
-            if caller == .agent, let mcp = boundAppState?.mcpService {
-                guard mcp.isListening else {
-                    throw WASIMCPError.disabled
-                }
-                if let id = Self.afpSessionIDs(parsedArgs).first(where: { afpSessions[$0]?.caller == .page }) {
-                    throw WASIMCPError.sessionNotFound(id)
-                }
-                if mcp.readOnly && Self.isMutatingCall(tool: name, args: parsedArgs) {
-                    throw WASIMCPError.readOnlyMode(name)
-                }
-            }
-
+            try checkAllowed(name, args: parsedArgs, caller: caller)
             let result: WASIMCPCallResult
             if let sessionID = Self.exclusiveSessionID(tool: name, args: parsedArgs) {
-                await acquireAFPSession(sessionID)
-                defer { releaseAFPSession(sessionID) }
+                await waitForSession(sessionID)
+                defer { releaseSession(sessionID) }
                 if let callID, abandonedCalls.contains(callID) { throw CancellationError() }
+                // The user may have turned this off while the call waited.
+                try checkAllowed(name, args: parsedArgs, caller: caller)
                 result = try await dispatch(name: name, args: parsedArgs, caller: caller)
             } else {
                 result = try await dispatch(name: name, args: parsedArgs, caller: caller)
@@ -247,12 +238,28 @@ final class WASIMCPBridge {
         }
     }
 
-    // MARK: - One Call at a Time per AFP Session
+    /// Throws when the settings don't let an agent make this call, or when it names a session of the page.
+    private func checkAllowed(_ tool: String, args: [String: WASIJSONValue], caller: Caller) throws {
+        guard caller == .agent, let mcp = boundAppState?.mcpService else { return }
+        guard mcp.isListening else { throw WASIMCPError.disabled }
+        if let id = Self.afpSessionIDs(args).first(where: { afpSessions[$0]?.caller == .page }) {
+            throw WASIMCPError.sessionNotFound(id)
+        }
+        if mcp.readOnly && Self.isMutatingCall(tool: tool, args: args) { throw WASIMCPError.readOnlyMode(tool) }
+    }
 
-    /// The AFP session that a call needs for itself. An `AFPSession` has one current volume and folder,
-    /// so a second call on it must not switch the volume while the first one is waiting for the server.
-    /// `afp_disconnect` does not wait, so that it can end a call that hangs.
+    // MARK: - One Call at a Time per Session
+
+    /// The session that a call needs for itself. An `AFPSession` has one current volume and folder, so a
+    /// second call on it must not switch the volume while the first one is waiting for the server. An
+    /// `ANASession` shows one screen, so a call must not start it again during another one's picture.
+    /// Disconnecting does not wait, so that it can end a call that hangs.
     private static func exclusiveSessionID(tool: String, args: [String: WASIJSONValue]) -> String? {
+        if ["ana_command", "ana_screenshot", "ana_input"].contains(tool) {
+            let isDisconnect = tool == "ana_command" && args["action"]?.stringValue?.lowercased() == "disconnect"
+            guard !isDisconnect, let id = args["ana_session_id"]?.stringValue, !id.isEmpty else { return nil }
+            return id
+        }
         guard tool.hasPrefix("afp_"), tool != "afp_connect", tool != "afp_disconnect" else { return nil }
         let id = afpSessionIDs(args).first
         return id?.isEmpty == false ? id : nil
@@ -263,22 +270,22 @@ final class WASIMCPBridge {
         [args["target"]?.objectValue?["session_id"]?.stringValue, args["session_id"]?.stringValue].compactMap { $0 }
     }
 
-    private func acquireAFPSession(_ id: String) async {
-        guard busyAFPSessions[id] != nil else {
-            busyAFPSessions[id] = []
+    private func waitForSession(_ id: String) async {
+        guard busySessions[id] != nil else {
+            busySessions[id] = []
             return
         }
-        await withCheckedContinuation { busyAFPSessions[id]?.append($0) }
+        await withCheckedContinuation { busySessions[id]?.append($0) }
     }
 
     /// Hands the session to the call that has waited longest.
-    private func releaseAFPSession(_ id: String) {
-        guard var waiting = busyAFPSessions[id], !waiting.isEmpty else {
-            busyAFPSessions[id] = nil
+    private func releaseSession(_ id: String) {
+        guard var waiting = busySessions[id], !waiting.isEmpty else {
+            busySessions[id] = nil
             return
         }
         let next = waiting.removeFirst()
-        busyAFPSessions[id] = waiting
+        busySessions[id] = waiting
         next.resume()
     }
 

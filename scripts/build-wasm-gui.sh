@@ -138,7 +138,7 @@ else
 fi
 
 # Copy browser WebGL2 host & Classic Mac font/icon assets
-cp scripts/wasm/gui/index.html scripts/wasm/gui/main.js scripts/wasm/gui/webgl-imgui.js scripts/wasm/gui/wasi-shim.js scripts/wasm/gui/keyboard.js scripts/wasm/gui/file-drop.js "$OUT/"
+cp scripts/wasm/gui/index.html scripts/wasm/gui/main.js scripts/wasm/gui/webgl-imgui.js scripts/wasm/gui/wasi-shim.js scripts/wasm/gui/keyboard.js scripts/wasm/gui/file-drop.js scripts/wasm/gui/wasm-memory.js "$OUT/"
 # The folder can be from an earlier build, with fonts and icons that are gone since.
 rm -rf "${OUT:?}/assets/Fonts" "${OUT:?}/assets/Icons"
 mkdir -p "$OUT/assets/Fonts" "$OUT/assets/Icons"

@@ -80,6 +80,8 @@ public actor ANASession {
     internal var screenStreamContinuation: AsyncStream<ANAScreenFrame>.Continuation?
     /// Set while ``stopObserving()`` runs.
     internal var screenStopTask: Task<Void, Never>?
+    /// How often ``stopObserving()`` was called, so that a start that is still under way notices it.
+    internal var screenStopCount = 0
     /// Active outbound Share Screen broadcast session (`0x23 sub=4` -> `0x03` -> `0x05` ARQ).
     internal var activeShareScreenSession: ANAShareScreenSession?
     /// Classic `0x03 sub=2/3` per-batch received packet bitmap (`PROC_501.bin` `FUN_10002448`:

@@ -691,9 +691,14 @@
       "appleshare.png": "settings-appleshare-proxy",
       "backup-activity.png": "activity-backups",
       "chat-emoji.png": "chat-emoji",
+      "chat-file-offer.png": "chat-file-offer",
+      "chat-file-progress.png": "chat-file-progress",
+      "chat-info.png": "chat-info",
+      "chat-lobby-picture.png": "chat-lobby-picture",
       "chat-lobby.png": "chat-lobby",
       "chat-lobby-link.png": "chat-lobby-link",
       "chat-message.png": "chat-message",
+      "chat-picture.png": "chat-picture",
       "chat-room.png": "chat-room",
       "choose-icon.png": "network-map-icon-picker",
       "chooser-chat.png": "chooser-chat",
@@ -761,6 +766,8 @@
       "viewer-pict.png": "viewer-pict",
       "viewer-simpletext.png": "viewer-simpletext",
       "viewer-sound.png": "resource-viewer-snd",
+      "wizard-chat.png": "wizard-chat",
+      "wizard-p2p.png": "wizard-p2p",
       "wizard-remote-host.png": "wizard-remote-host",
       "wizard-welcome.png": "wizard-welcome"
     }

@@ -147,6 +147,32 @@ struct TimbuktuWireAuditTests {
         }
     }
 
+    @Test("A bitmap without any width is done at once")
+    func emptyBitmaps() throws {
+        // `0x15` draws a bitmap of 65,535 rows with no pixels in them, again and again.
+        var payload: [UInt8] = [0x15, 0x00, 0b0011_0011, 0x80, 0x00, 0xFF, 0xFF, 0x15, 0x00, 0x00]
+        for _ in 0..<5_000 { payload += [0x15, 0x80] }
+        let decoder = TimbuktuQDPDecoder(initialWidth: 640, initialHeight: 480, initialDepth: 8)
+        let started = ContinuousClock.now
+        _ = try? decoder.feed(Data([0x3B, 8, 0x78, 0, 10, 0, 1, 0, 0, 0, 16] + TimbuktuQDPEncoder.wrapChunk(payload: payload)))
+        #expect(ContinuousClock.now - started < .seconds(10))
+    }
+
+    @Test("Attachments that do not fit the 32-bit sizes are refused before anything is sent")
+    func oversizedAttachments() async {
+        struct NoNetwork: TimbuktuTransportProvider {
+            let endpointDescription = "none"
+            func sendTransaction(_ payload: Data, timeout: Duration) async throws -> Data { throw TimbuktuError.sessionClosed }
+            func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
+                throw TimbuktuError.sessionClosed
+            }
+        }
+        let large = TimbuktuFileAttachment(filename: "Movie", dataFork: Data(count: 0x8000_0000))
+        await #expect(throws: TimbuktuError.attachmentsTooLarge("Movie")) {
+            try await TimbuktuClient.sendFlashNote(provider: NoNetwork(), note: TimbuktuFlashNote(message: "Hi", attachments: [large]))
+        }
+    }
+
     @Test("A refused screen size leaves the picture as it was")
     func refusedScreenSize() throws {
         let decoder = TimbuktuQDPDecoder(initialWidth: 640, initialHeight: 480, initialDepth: 8)

@@ -39,6 +39,8 @@ extension ANASession {
     /// Negotiate and start an authentic `NetCommander` screen-sharing stream (`0x23 sub=9` → `sub=1`),
     /// returning an `AsyncStream<ANAScreenFrame>` fed by `0x03` tile/rect/CLUT packets with automatic
     /// 32-packet `0x05` selective-repeat ARQ ACK/NACK replies!
+    ///
+    /// Throws `CancellationError` when ``stopObserving()`` is called, or the task is cancelled, before the start is sent.
     public func startObserving(
         controlMode: ANAScreenControlMode = .observe,
         useTileProtocol: Bool? = nil,
@@ -47,6 +49,7 @@ extension ANASession {
     ) async throws -> AsyncStream<ANAScreenFrame> {
         // Both use the same session ID, so a stop that is still under way would end the new session too.
         while let stop = screenStopTask { await stop.value }
+        let stopCount = screenStopCount
         guard !isClosed else { throw ANAClientError.sessionClosed }
         // Classic ANA 3.x / 4.0 agents (`PROC_500.bin` / `PROC_501.bin`) stream legacy
         // scanline rect (`0x03 sub=2/3`) + planar CLUT (`sub=5`) frames, whereas ARD 1.0+
@@ -69,6 +72,9 @@ extension ANASession {
         let width = max(1, info.bounds.width > 0 ? info.bounds.width : 640)
         let height = max(1, info.bounds.height > 0 ? info.bounds.height : 480)
         let fb = try ANAFramebuffer(width: width, height: height)
+        // While this waited for the answers, there was no session yet that a stop could have ended.
+        try Task.checkCancellation()
+        guard screenStopCount == stopCount else { throw CancellationError() }
 
         screenStreamContinuation?.finish()
         let (stream, continuation) = AsyncStream.makeStream(
@@ -134,6 +140,7 @@ extension ANASession {
     ///
     /// ``startObserving(controlMode:useTileProtocol:scaleToThumbnail:sessionID:)`` waits until this is done.
     public func stopObserving() async throws {
+        screenStopCount += 1
         if let stop = screenStopTask { return await stop.value }
         // A task of its own, so that it also finishes if the caller is cancelled.
         let stop = Task {
