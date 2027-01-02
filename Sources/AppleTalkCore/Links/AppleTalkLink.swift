@@ -20,6 +20,9 @@ public protocol AppleTalkLink: Sendable, Hashable {
     /// The kind of cable for people, such as "LocalTalk (LToUDP)".
     static var cableName: String { get }
 
+    /// What people call a server on it, such as "AppleTalk" for one on Ethernet.
+    static var serverKind: String { get }
+
     /// Whether `interface` can only mean a network of this kind.
     static func isNamed(by interface: String) -> Bool
     /// Reads what ``interface`` writes. `nil` when it makes no sense.
@@ -35,6 +38,17 @@ public protocol AppleTalkLink: Sendable, Hashable {
     var interface: String { get }
     /// Which network of this kind, for people. `nil` when there is only one.
     var detail: String? { get }
+
+    /// Name and detail in a list of networks, such as "TashTalk (ttyUSB0)".
+    var title: String { get }
+    /// ``title`` where there is little room.
+    var shortTitle: String { get }
+    /// What tells this network from others, also when this computer's side of it changes.
+    var networkID: String { get }
+    /// The server at `address` on it, such as "AURP 5.1.250 via router.example".
+    func serverLabel(address: String) -> String
+    /// The network for a server whose name stands before it. An Ethernet interface is given the system's name for it.
+    func shortServerLabel(address: String, interfaceName: String) -> String
 
     /// Whether the macOS helper can open it. The Finder's mounts run outside of this program and need that too.
     /// All others are open to every program.
@@ -55,12 +69,18 @@ public protocol AppleTalkLink: Sendable, Hashable {
 extension AppleTalkLink {
     public static var longName: String { name }
     public static var cableName: String { name }
+    public static var serverKind: String { name }
     public static func isChosen(by options: AppleTalkLinkSettings) -> Bool { false }
     public var canUseHelper: Bool { false }
     public var isTunnel: Bool { false }
     public var typeName: String { Self.typeName }
     /// Name and detail for people, such as "AURP router.example:387".
     public var label: String { detail.map { "\(Self.name) \($0)" } ?? Self.name }
+    public var title: String { detail.map { "\(Self.name) (\($0))" } ?? Self.name }
+    public var shortTitle: String { title }
+    public var networkID: String { interface }
+    public func serverLabel(address: String) -> String { "\(Self.serverKind) \(address)" }
+    public func shortServerLabel(address: String, interfaceName: String) -> String { serverLabel(address: address) }
 }
 
 /// What a person or a settings file says about a network, as in the options of `aft`.

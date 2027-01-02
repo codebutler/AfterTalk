@@ -7,6 +7,7 @@
 // Pure Sendable / Codable models with zero UI or CLI dependencies so
 // AfterTalkCLI, AfterTalkGUI, and AfterTalkMCP share a single implementation.
 
+import AppleTalkCore
 public import Foundation
 #if !os(WASI)
 import Crypto
@@ -118,23 +119,11 @@ public struct AFPBackupTransportConfig: Codable, Equatable, Sendable {
 
     /// Compact human-readable endpoint description.
     public var endpointDescription: String {
-        switch transportType.lowercased() {
-        case "tcp":
+        guard let kind = AppleTalkLinks.kind(typeName: transportType) else {
             return port == 548 ? host : "\(host):\(port)"
-        case "ethertalk":
-            if let iface = interface, !iface.isEmpty {
-                return "AT \(host) (\(iface))"
-            }
-            return "AT \(host)"
-        case "ltoudp":
-            return "LToUDP \(host)"
-        case "tashtalk":
-            return "TashTalk \(host)"
-        case "aurp":
-            return "AURP \(host)"
-        default:
-            return host
         }
+        guard kind == EtherTalkLink.self else { return "\(kind.name) \(host)" }
+        return interface.flatMap { $0.isEmpty ? nil : "AT \(host) (\($0))" } ?? "AT \(host)"
     }
 }
 

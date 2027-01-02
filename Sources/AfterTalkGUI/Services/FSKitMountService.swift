@@ -67,11 +67,7 @@ final class FSKitMountService {
     func canMount(_ transport: ServerSelection.Transport) -> Bool {
         guard extensionStatus.isWorking else { return false }
         #if os(macOS)
-        switch transport {
-        case .tcp: return true
-        case .etherTalk(let interface, _): return !PeerAppleTalkNode.isPeerInterface(interface)
-        case .ltoUDP, .tashTalk, .aurp: return false
-        }
+        return transport.network.link?.canUseHelper ?? true
         #else
         return true
         #endif
@@ -619,7 +615,7 @@ final class FSKitMountService {
         errorMessage = ""
         statusMessage = "Mounting \"\(volumeName)\"..."
 
-        if case .etherTalk(let interface, _) = selection.transport, PeerAppleTalkNode.isPeerInterface(interface) {
+        if selection.transport.network.link is PeersLink {
             // Only this program has the link to the peer, and mounts run in another one.
             isMounting = false
             errorMessage = "Finder mounting is not supported for servers of peers; open this volume in AfterTalk instead."
@@ -692,13 +688,7 @@ final class FSKitMountService {
             guard let self else { return }
             do {
                 let transport = try PlatformBridge.makeAFPTransport(for: selection, localNode: 1, useXPC: false)
-                let hostLabel = switch selection.transport {
-                case .tcp(let host, let port): port == 548 ? host : "\(host):\(port)"
-                case .etherTalk(_, let address), .ltoUDP(_, _, let address), .tashTalk(_, let address),
-                     .aurp(_, _, _, let address):
-                    "\(address.network).\(address.node).\(address.socket)"
-                }
-
+                let hostLabel = selection.transport.addressLabel
                 let client = AFPClient(transport: transport)
                 if readOnly { await client.setReadOnly(true) }
                 let effectiveGuest = isGuest || username.isEmpty

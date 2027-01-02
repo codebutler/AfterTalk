@@ -544,8 +544,8 @@ struct TransferSafetyTests {
     @Test("A backup of a saved AppleTalk server uses its network, name and zone")
     func backupOfSavedTunnel() throws {
         let saved = SavedServer(
-            name: "Quadra", transportType: "aurp", host: "5.10.250", port: 3870, interface: "192.0.2.1",
-            aurpLocalPort: 4387, isGuest: true, username: "", lastVolume: "Disk")
+            name: "Quadra", transportType: "aurp", host: "5.10.250", port: 0,
+            interface: "aurp://192.0.2.1:3870?localPort=4387", isGuest: true, username: "", lastVolume: "Disk")
         var job = AFPBackupJobConfig(
             name: "Q", transport: AFPBackupTransportConfig(
                 transportType: "aurp", host: "5.10.250", port: 3870, savedServerKey: saved.key),

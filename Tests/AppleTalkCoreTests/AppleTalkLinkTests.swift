@@ -61,4 +61,21 @@ struct AppleTalkLinkTests {
     func conflict(settings: AppleTalkLinkSettings) {
         #expect(throws: AppleTalkLinkError.self) { try AppleTalkLinks.link(options: settings) }
     }
+
+    @Test("Each network has a long and a short name for lists", arguments: [
+        ("ltoudp", "LocalTalk over UDP", "LToUDP"), ("aurp://r.example?localPort=4387", "AURP (r.example:387)", "AURP (r.example:387)"),
+        ("tashtalk:///dev/ttyUSB0", "TashTalk (ttyUSB0)", "TashTalk"), ("p2p", "Peers", "Peers"), ("p2p:B0B", "Peers", "Peers"),
+        ("udp-eth://127.0.0.1:1", "UDP Ethernet (127.0.0.1:1)", "UDP Ethernet"), ("en0", "en0", "en0"),
+    ])
+    func titles(interface: String, title: String, short: String) throws {
+        let link = try #require(AppleTalkLinks.link(interface: interface))
+        #expect(link.title == title)
+        #expect(link.shortTitle == short)
+    }
+
+    @Test("An AURP tunnel is the same network whatever its port on this computer")
+    func tunnelID() {
+        #expect(AURPLink(peerHost: "R", localPort: 1).networkID == AURPLink(peerHost: "r").networkID)
+        #expect(AURPLink(peerHost: "r", peerPort: 1).networkID != AURPLink(peerHost: "r").networkID)
+    }
 }

@@ -135,6 +135,7 @@ extension StandaloneMCPBackend {
         try await session.connect()
 
         do {
+            try await savedRecord?.requireName(session.serverName)
             let explicitMethod = try uam.map { try Self.parseAFPLoginMethod($0) }
             let login = try Self.afpLogin(credentials, savedServer: savedRecord)
             if login.isGuest {
@@ -230,20 +231,44 @@ extension StandaloneMCPBackend {
 
     /// The network that `spec` names, and a connection to the file server that is not open yet.
     private func makeAFPTransport(
-        _ spec: TransportSpec
+        _ spec: TransportSpec, mode: RuntimeMode? = nil
     ) throws -> (network: Shared.NetworkTransport, transport: any AFPTransport) {
         let (network, address) = try spec.resolveNetworkTransport(
             defaultInterface: configuration.defaultInterface,
             defaultTransportType: configuration.defaultTransportType
         )
         let factory = try makeServiceFactory(
-            mode: configuration.useXPC ? .xpc : .standalone,
+            mode: mode ?? (configuration.useXPC ? .xpc : .standalone),
             receiveInterface: configuration.defaultReceiveInterface
         )
         let transport = try factory.createTransport(
             transport: network, serverAddress: address, localNode: spec.localNode
         )
         return (network, transport)
+    }
+
+    /// Connects without a login, to see that the saved server still has its address.
+    func checkSavedServer(_ savedServer: String?) async throws {
+        guard let savedServer, !savedServer.isEmpty,
+              case let (spec, saved?) = try resolveAFPTargetSpec(savedServer: savedServer, transport: nil),
+              let kind = AppleTalkLinks.kind(typeName: saved.transportType) else { return }
+        let name: String
+        do { name = try await announcedName(of: spec) } catch {
+            // The user may not be allowed to open Ethernet directly, and a program that was built locally may
+            // not use the helper. So try both.
+            guard !configuration.useXPC, kind is EtherTalkLink.Type else { throw error }
+            name = try await announcedName(of: spec, mode: .xpc)
+        }
+        try saved.requireName(name)
+    }
+
+    private func announcedName(of spec: TransportSpec, mode: RuntimeMode? = nil) async throws -> String {
+        let (network, transport) = try makeAFPTransport(spec, mode: mode)
+        let session = AFPSession(config: AFPSessionConfig(transport: network, readOnly: true), transport: transport)
+        try await session.connect()
+        let name = await session.serverName
+        await session.disconnect()
+        return name
     }
 
     public func changeAFPPassword(
@@ -267,7 +292,7 @@ extension StandaloneMCPBackend {
         let oldPassword = try MCPCredentialEnvironment.value(named: oldKey, argument: "old_password_env")
         let newPassword = try MCPCredentialEnvironment.value(named: newKey, argument: "new_password_env")
 
-        let (effectiveSpec, _) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
+        let (effectiveSpec, savedRecord) = try resolveAFPTargetSpec(savedServer: savedServer, transport: transport)
         let (netTransport, afpTransport) = try makeAFPTransport(effectiveSpec)
 
         let session = AFPSession(
@@ -276,6 +301,7 @@ extension StandaloneMCPBackend {
         )
         try await session.connect()
         do {
+            try await savedRecord?.requireName(session.serverName)
             // Login may either succeed normally or return `-5041/-5042/-5045` (restricted password-change state).
             do {
                 try await Self.explainingCleartextRefusal(repeatWith: "uam 'cleartext'") {
@@ -474,15 +500,9 @@ extension StandaloneMCPBackend {
 
     /// Where a saved server is.
     static func transportSpec(of saved: SavedServer) -> TransportSpec {
-        if saved.transportType == "aurp", let peer = saved.interface {
-            // The app keeps the address of the AURP peer where other networks have an interface and a port.
-            return TransportSpec(
-                type: saved.transportType, host: saved.host, aurpPeer: "\(peer):\(saved.port)",
-                aurpLocalPort: saved.aurpLocalPort
-            )
-        }
         return TransportSpec(
-            type: saved.transportType, host: saved.host, port: saved.port, interface: saved.interface)
+            type: saved.transportType, host: saved.host,
+            port: saved.transportType == NetworkTransport.tcpTypeName ? saved.port : nil, interface: saved.interface)
     }
 
     /// Refuses a call that needs the login of a saved server but may not use stored passwords.

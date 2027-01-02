@@ -103,7 +103,7 @@ extension GUIMCPBackend {
         }
 
         // A network that the app's monitor can't show gets a separate one.
-        var monitorTransport: AppleTalkToolTransportSpec?
+        var monitorTransport: AppleTalkToolNetwork?
         if monitor != nil {
             guard let transport = try await packetMonitorTransport(cfg) else {
                 return try await startSeparateService(kind: kind, config: config, serviceID: serviceID)
@@ -167,7 +167,7 @@ extension GUIMCPBackend {
     ///
     /// - Returns: `nil` when only a separate service can capture on it.
     @MainActor
-    func packetMonitorTransport(_ config: [String: Value]) throws -> AppleTalkToolTransportSpec? {
+    func packetMonitorTransport(_ config: [String: Value]) throws -> AppleTalkToolNetwork? {
         guard let appState else { return nil }
         var spec = try TransportSpec.decodeChecked(from: config["transport"].map(DaemonValue.fromMCPValue)) ?? TransportSpec()
         if spec.interface == nil { spec.interface = config["interface"]?.stringValue }
@@ -176,7 +176,7 @@ extension GUIMCPBackend {
         return try spec.resolveNetworkTransport(
             defaultInterface: usual ?? NetworkInterfaces.defaultEthernetInterface()
         ).transport.appleTalkInterface.map {
-            AppleTalkToolTransportSpec(interface: $0, useXPC: appState.shouldUseHelper(forInterface: $0))
+            AppleTalkToolNetwork(interface: $0, useXPC: appState.shouldUseHelper(forInterface: $0))
         }
     }
 

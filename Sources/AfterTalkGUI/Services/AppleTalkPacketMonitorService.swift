@@ -93,22 +93,22 @@ final class AppleTalkPacketMonitorService: Sendable {
 
     private var captureGeneration: UInt64 = 0
 
-    func start(transport: AppleTalkToolTransportSpec, localNode: UInt8 = 1) {
+    func start(transport: AppleTalkToolNetwork, localNode: UInt8 = 1) {
         captureTask?.cancel()
         captureGeneration &+= 1
         let gen = captureGeneration
         isCapturing = true
         errorMessage = ""
-        activeInterface = transport.interfaceSpec
+        activeInterface = transport.link.interface
         let ifaceLabel = transport.displayLabel
 
-        switch transport {
-        case .etherTalk(let iface, let useXPC):
+        switch transport.link {
+        case is EtherTalkLink:
+            let iface = transport.link.interface
             #if os(macOS)
-            let shouldUseXPC = useXPC
+            let shouldUseXPC = transport.useXPC
             captureModeLabel = shouldUseXPC ? "Helper DDP" : "Raw EtherTalk"
             #else
-            _ = useXPC
             captureModeLabel = "Raw EtherTalk"
             #endif
             statusMessage = "Capturing on \(ifaceLabel)..."
@@ -123,22 +123,14 @@ final class AppleTalkPacketMonitorService: Sendable {
                 await self.runFrameCapture(interface: iface, ifaceLabel: ifaceLabel, generation: gen)
             }
 
-        case .peers:
+        case is PeersLink:
             // A socket on the links to peers gets only its own datagrams.
             captureTask = nil
             isCapturing = false
             errorMessage = "Packets on the links to peers can't be captured. Choose another transport."
 
-        case .ltoUDP, .tashTalk:
-            captureModeLabel = if case .tashTalk = transport { "TashTalk" } else { "LToUDP" }
-            statusMessage = "Capturing on \(ifaceLabel)..."
-            captureTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.runDatagramCapture(transport: transport, localNode: localNode, generation: gen)
-            }
-
-        case .aurp:
-            captureModeLabel = "AURP"
+        default:
+            captureModeLabel = type(of: transport.link).name
             statusMessage = "Capturing on \(ifaceLabel)..."
             captureTask = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -253,8 +245,8 @@ final class AppleTalkPacketMonitorService: Sendable {
     }
     #endif
 
-    private func runDatagramCapture(transport: AppleTalkToolTransportSpec, localNode: UInt8, generation gen: UInt64) async {
-        let ifaceSpec = transport.interfaceSpec
+    private func runDatagramCapture(transport: AppleTalkToolNetwork, localNode: UInt8, generation gen: UInt64) async {
+        let ifaceSpec = transport.link.interface
         let ifaceLabel = transport.displayLabel
         let io = transport.makeDatagramIO(socket: 0x23, preferredNode: localNode)
         var isOpen = false

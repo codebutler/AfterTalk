@@ -38,7 +38,7 @@ struct NetworkMapDropTests {
     @Test("Of two computers with the same name, only the one with the address of the volume gets them")
     func sameName() {
         let session = openSession(
-            on: ServerSelection(name: "Mac", transport: .etherTalk(interface: "eth0", address: address))
+            on: ServerSelection(name: "Mac", transport: .appleTalk(EtherTalkLink(interface: "eth0"), address))
         )
         #expect(app.matchingOpenAFPSessions(for: node("Mac")).map(\.id) == [session.id])
         #expect(app.matchingOpenAFPSessions(for: node("Renamed")).map(\.id) == [session.id])

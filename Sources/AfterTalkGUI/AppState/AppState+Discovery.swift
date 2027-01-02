@@ -100,34 +100,13 @@ extension AppState {
         )
     }
 
-    /// Build a `ServerSelection` for a server found on `interface`: Ethernet, LToUDP, TashTalk or an AURP tunnel.
+    /// Build a `ServerSelection` for a server found on `interface`, or else on the default one.
     func serverSelection(
         name: String, interface: String, address: AppleTalkAddress, zone: String? = nil
     ) -> ServerSelection? {
-        let lower = interface.lowercased()
-        let transport: ServerSelection.Transport
-        if TashTalkConstants.isTashTalkInterface(interface), let device = TashTalkConstants.parseSpec(interface) {
-            transport = .tashTalk(device: device, address: address)
-        } else if lower.hasPrefix(LToUDPConstants.interfacePrefix) {
-            let link = LToUDPConstants.parseSpec(interface)
-            transport = .ltoUDP(
-                group: link?.group ?? LToUDPConstants.defaultMulticastGroup,
-                port: link?.port ?? LToUDPConstants.defaultPort,
-                address: address
-            )
-        } else if lower.hasPrefix(AURPConstants.interfacePrefix), let tunnel = AURPConstants.parseSpec(interface) {
-            transport = .aurp(
-                peerHost: tunnel.peerHost,
-                peerPort: tunnel.peerPort,
-                localPort: tunnel.localPort,
-                address: address
-            )
-        } else {
-            let ethernet = interface.isEmpty ? links.defaultInterface : interface
-            guard !ethernet.isEmpty else { return nil }
-            transport = .etherTalk(interface: ethernet, address: address)
-        }
-        return ServerSelection(name: name, transport: transport, zone: zone)
+        let interface = interface.isEmpty ? links.defaultInterface : interface
+        guard !interface.isEmpty, let link = AppleTalkLinks.link(interface: interface) else { return nil }
+        return ServerSelection(name: name, transport: .appleTalk(link, address), zone: zone)
     }
 
     /// Restart discovery after its settings changed, if the user can see the results.
@@ -236,7 +215,7 @@ extension AppState {
             + clientContexts.values.map(\.selection.transport)
             + fskitService.mountedTransports
         var used: [(host: String, localPort: UInt16)] = transports.compactMap {
-            if case .aurp(let host, _, let localPort, _) = $0 { (host.lowercased(), localPort) } else { nil }
+            ($0.network.link as? AURPLink).map { ($0.peerHost.lowercased(), $0.localPort) }
         }
         if let toolsTunnel { used.append((toolsTunnel.host, toolsTunnel.localPort)) }
         discovery.nbp.pause(Set(aurpInterfaces.filter { interface in

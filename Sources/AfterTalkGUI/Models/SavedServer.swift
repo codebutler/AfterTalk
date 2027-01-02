@@ -14,13 +14,11 @@ struct SavedServer: Codable, Identifiable, Equatable {
     var id: String { key }
 
     let name: String              // Display name (server name or host)
-    let transportType: String     // "tcp", "ethertalk", "ltoudp", "aurp"
+    let transportType: String     // NetworkTransport.typeName
     let host: String              // TCP host or AppleTalk address string
     let port: UInt16              // TCP port
-    let interface: String?        // EtherTalk interface name
+    let interface: String?        // AppleTalkLink.interface, for AppleTalk
     let bonjourName: String?      // Bonjour service instance name (for TCP/IP servers)
-    /// UDP port of this computer for an AURP tunnel, if it isn't the usual one.
-    var aurpLocalPort: UInt16?
     /// The AppleTalk zone it was found in, or `nil` when that is not known. Names are only unique in one zone.
     var zone: String?
 
@@ -41,7 +39,6 @@ struct SavedServer: Codable, Identifiable, Equatable {
         port: UInt16,
         interface: String?,
         bonjourName: String? = nil,
-        aurpLocalPort: UInt16? = nil,
         zone: String? = nil,
         isGuest: Bool,
         username: String,
@@ -58,7 +55,6 @@ struct SavedServer: Codable, Identifiable, Equatable {
         self.port = port
         self.interface = interface
         self.bonjourName = bonjourName
-        self.aurpLocalPort = aurpLocalPort
         self.zone = Self.knownZone(zone)
         self.isGuest = isGuest
         self.username = username
@@ -81,34 +77,23 @@ struct SavedServer: Codable, Identifiable, Equatable {
         return zone.caseInsensitiveCompare(other) == .orderedSame
     }
 
-    /// Tells saved servers apart. An AppleTalk server is known by its network, zone and name, since its address
-    /// can be another one after each start.
+    /// Tells saved servers apart, and starts the names that their passwords are stored under.
     var key: String {
-        switch transportType {
-        case "ethertalk", "ltoudp", "tashtalk", "aurp":
-            "\(transportType)://\(interface ?? ""):\(port)/\(zone.map { "\($0.lowercased()):" } ?? "")\(name.lowercased())"
-        default:
-            "\(transportType)://\(host):\(port)"
-        }
+        AfterTalkClient.SavedServer.key(
+            transportType: transportType, host: host, port: port, interface: interface, zone: zone, name: name
+        )
     }
 
-    /// The network it is on, as one text with everything that a connection needs: LToUDP and AURP have ports
-    /// too. `nil` for TCP/IP.
-    var networkInterface: String? {
-        switch transportType {
-        case "tcp":
-            nil
-        case "ltoudp":
-            LToUDPConstants.interfaceString(
-                group: interface.flatMap { $0.isEmpty ? nil : $0 } ?? LToUDPConstants.defaultMulticastGroup,
-                port: port > 0 ? port : LToUDPConstants.defaultPort)
-        case "aurp":
-            AURPConstants.interfaceString(
-                peerHost: interface ?? "", peerPort: port > 0 ? port : AURPConstants.defaultPort,
-                localPort: aurpLocalPort ?? AURPConstants.defaultPort)
-        default:
-            interface
-        }
+    /// The AppleTalk network it is on. `nil` for TCP, and when it isn't known.
+    var link: (any AppleTalkLink)? {
+        AfterTalkClient.SavedServer.link(transportType: transportType, interface: interface)
+    }
+
+    /// Whether `other` is its network. An Ethernet interface that isn't known, here or there, can be any.
+    func isOn(_ other: String) -> Bool {
+        guard let network = AppleTalkLinks.link(interface: other), network.typeName == transportType else { return false }
+        guard let interface, !interface.isEmpty, !other.isEmpty else { return network is EtherTalkLink }
+        return link?.networkID == network.networkID
     }
 
     /// Where an AppleTalk server is now, chosen from the servers that were found with its name. At another address
@@ -130,25 +115,9 @@ struct SavedServer: Codable, Identifiable, Equatable {
 
     /// Human-readable connection description
     var connectionDescription: String {
-        switch transportType {
-        case "tcp":
-            return port == 548 ? host : "\(host):\(port)"
-        case "ethertalk":
-            if let iface = interface, !iface.isEmpty {
-                if PeerAppleTalkNode.isPeerInterface(iface) { return "AppleTalk \(host), Peer Sharing" }
-                return "AppleTalk \(host) on \(iface)"
-            }
-            return "AppleTalk \(host)"
-        case "ltoudp":
-            return "LToUDP \(host)"
-        case "aurp":
-            if let peer = interface, !peer.isEmpty {
-                return "AURP \(host) via \(peer)"
-            }
-            return "AURP \(host)"
-        default:
-            return host
-        }
+        if let link { return link.serverLabel(address: host) }
+        if let kind = AppleTalkLinks.kind(typeName: transportType) { return "\(kind.serverKind) \(host)" }
+        return port == 548 ? host : "\(host):\(port)"
     }
 }
 

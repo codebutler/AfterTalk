@@ -50,7 +50,13 @@ public struct AURPLink: AppleTalkLink {
         AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
     }
     public var detail: String? { "\(peerHost):\(peerPort)" }
+    public var networkID: String {
+        AURPConstants.interfaceString(peerHost: peerHost.lowercased(), peerPort: peerPort)
+    }
     public var isTunnel: Bool { true }
+
+    public func serverLabel(address: String) -> String { "\(Self.name) \(address) via \(peerHost)" }
+    public func shortServerLabel(address: String, interfaceName: String) -> String { "\(Self.name) (\(peerHost))" }
 
     #if !os(WASI)
     public func makeIO(socket: UInt8, isServerNode: Bool, preferredNode: UInt8?) -> any AppleTalkDatagramIO {

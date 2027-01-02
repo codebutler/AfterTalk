@@ -63,6 +63,8 @@ public struct LToUDPLink: AppleTalkLink {
 
     public var interface: String { LToUDPConstants.interfaceString(group: group, port: port) }
     public var detail: String? { "\(group):\(port)" }
+    public var title: String { Self.longName }
+    public var shortTitle: String { Self.name }
 
     #if !os(WASI)
     public func makeIO(socket: UInt8, isServerNode: Bool, preferredNode: UInt8?) -> any AppleTalkDatagramIO {

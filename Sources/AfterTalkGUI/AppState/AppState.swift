@@ -719,16 +719,7 @@ final class AppState {
         return false
         #else
         guard mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper else { return false }
-        if let iface = interface {
-            let lower = iface.lowercased()
-            // Peers, LToUDP, AURP, and TashTalk are direct userspace transports; never route through BPF Helper.
-            if PeerAppleTalkNode.isPeerInterface(iface)
-                || lower.hasPrefix(LToUDPConstants.interfacePrefix)
-                || lower.hasPrefix(AURPConstants.interfacePrefix)
-                || TashTalkConstants.isTashTalkInterface(iface) {
-                return false
-            }
-        }
+        if let interface, AppleTalkLinks.link(interface: interface)?.canUseHelper != true { return false }
         switch links.accessMode {
         case .direct:
             return false
