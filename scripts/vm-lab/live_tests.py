@@ -896,6 +896,7 @@ def copy_both_ways(lab: Lab, quiet: float = 8) -> None:
     mac = lab.mac
 
     def copy(source: Point, target: Point, shot: str) -> None:
+        mac.wait_stable()  # The Mac may still be drawing where the progress window will be, such as the text of a note
         before = mac.region(*COPY_WINDOW)
         mac.act(lambda: mac.drag(source, target), 120)
         mac.wait_stable(quiet, 240)
