@@ -361,7 +361,7 @@ extension BrowserSession {
                 }
             }
         } catch {
-            await removePartialFile(client: dstClient, volumeID: dstVolID, directoryID: dstDirID, name: destName)
+            await dstClient.removePartialFile(volumeID: dstVolID, directoryID: dstDirID, name: destName)
             throw error
         }
 

@@ -514,26 +514,8 @@ public enum AEPPingTarget: Equatable, Sendable {
         }
 
         // Otherwise treat as an NBP name.
-        if let atIndex = trimmed.lastIndex(of: "@") {
-            let left = String(trimmed[..<atIndex])
-            let zonePart = trimmed[trimmed.index(after: atIndex)...].trimmingWhitespace()
-            let parts = left.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            let objectPart = parts.count > 0 ? parts[0].trimmingWhitespace() : ""
-            let typePart = parts.count > 1 ? parts[1].trimmingWhitespace() : ""
-            let object = objectPart.isEmpty ? "=" : objectPart
-            let type = typePart.isEmpty ? "=" : typePart
-            let zone = zonePart.isEmpty ? "*" : zonePart
-            return .nbpName(object: object, type: type, zone: zone)
-        }
-
-        let parts = trimmed.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-        let objectPart = parts.count > 0 ? parts[0].trimmingWhitespace() : ""
-        let typePart = parts.count > 1 ? parts[1].trimmingWhitespace() : ""
-        let zonePart = parts.count > 2 ? parts[2].trimmingWhitespace() : ""
-        let object = objectPart.isEmpty ? "=" : objectPart
-        let type = typePart.isEmpty ? "=" : typePart
-        let zone = zonePart.isEmpty ? "*" : zonePart
-        return .nbpName(object: object, type: type, zone: zone)
+        let name = NBPNameParser.parse(trimmed, defaultType: "=")
+        return .nbpName(object: name.object, type: name.type, zone: name.zone)
     }
 }
 

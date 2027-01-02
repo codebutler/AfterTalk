@@ -135,29 +135,31 @@ public struct NetBoot1StaticReservationEntry: Sendable, Equatable {
         self.ip = ip
     }
 
-    /// Parse comma-, semicolon-, or newline-separated `"MAC=IP"` pairs into ordered normalized entries.
+    /// The pairs of a text with commas, semicolons or line ends between them, for ``reservation(from:)``.
+    public static func pairs(in text: String) -> [String] {
+        text.split(whereSeparator: { $0 == "," || $0 == ";" || $0.isNewline })
+            .map { $0.trimmingWhitespace() }
+            .filter { !$0.isEmpty }
+    }
+
+    /// Reads one `"MAC=IP"` pair. Nil when it is not one.
+    public static func reservation(from pair: String) -> (mac: NetBootMACAddress, ip: NetBootIPv4)? {
+        let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let mac = NetBootMACAddress(string: parts[0].trimmingWhitespace()),
+              let ip = NetBootIPv4(string: parts[1].trimmingWhitespace()) else { return nil }
+        return (mac, ip)
+    }
+
+    /// The valid pairs of a text, in order. When a Mac comes twice, its last address counts.
     public static func parseList(_ raw: String) -> [NetBoot1StaticReservationEntry] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
         var entries: [NetBoot1StaticReservationEntry] = []
-        var indexByMAC: [String: Int] = [:]
-        let tokens = trimmed.split(whereSeparator: { $0 == "," || $0 == ";" || $0 == "\n" || $0 == "\r" })
-        for tokenSub in tokens {
-            let token = String(tokenSub).trimmingCharacters(in: .whitespacesAndNewlines)
-            if token.isEmpty { continue }
-            let parts = token.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2,
-                  let mac = NetBootMACAddress(string: String(parts[0])),
-                  let ip = NetBootIPv4(string: String(parts[1])) else {
-                continue
-            }
-            let macStr = mac.description
-            let ipStr = ip.description
-            if let existing = indexByMAC[macStr] {
-                entries[existing] = NetBoot1StaticReservationEntry(mac: macStr, ip: ipStr)
+        for (mac, ip) in pairs(in: raw).compactMap(reservation(from:)) {
+            let entry = NetBoot1StaticReservationEntry(mac: mac.description, ip: ip.description)
+            if let existing = entries.firstIndex(where: { $0.mac == entry.mac }) {
+                entries[existing] = entry
             } else {
-                indexByMAC[macStr] = entries.count
-                entries.append(NetBoot1StaticReservationEntry(mac: macStr, ip: ipStr))
+                entries.append(entry)
             }
         }
         return entries

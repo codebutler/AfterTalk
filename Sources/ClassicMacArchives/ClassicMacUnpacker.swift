@@ -27,6 +27,8 @@ public import ClassicMacFormats
 public enum ClassicMacUnpackDepthLimitPolicy: String, Equatable, Sendable {
     /// Leave archives beyond `maxDepth` intact as leaf files and record `hitDepthLimit = true`.
     case keepAsLeaf
+    /// Leave archives beyond `maxDepth` as they are and say nothing: the caller only wants the outer ones unpacked.
+    case keepWithoutWarning
     /// Abort unpacking with ``ClassicMacArchiveError/archiveLimitExceeded(_:)``.
     case fail
 }
@@ -66,6 +68,11 @@ public struct ClassicMacUnpackOptions: Equatable, Sendable {
     /// Default safety configuration (`maxDepth: 4`, `maxTotalBytes: 256 MiB`,
     /// `maxSingleFileBytes: 128 MiB`, `maxFileCount: 4,096`, disk images & `.zip` enabled).
     public static let defaultOptions = ClassicMacUnpackOptions()
+
+    /// Unpacks one archive and leaves the archives inside it as they are, like a plain "unzip".
+    public static let outerArchiveOnly = ClassicMacUnpackOptions(
+        maxDepth: 1, maxFileCount: MacZipArchive.defaultMaxEntries, depthLimitPolicy: .keepWithoutWarning
+    )
 
     /// Initialize unpack options with explicit safety limits and layer toggles.
     public init(
@@ -711,6 +718,9 @@ public enum ClassicMacUnpacker {
                 throw ClassicMacArchiveError.archiveLimitExceeded(
                     "Archive nesting depth exceeded maximum of \(budget.options.maxDepth) layers at '\(file.filename)'"
                 )
+            case .keepWithoutWarning:
+                try budget.chargeLeafFile(file)
+                return [.file(file)]
             case .keepAsLeaf:
                 budget.hitDepthLimit = true
                 budget.warnings.append(

@@ -82,18 +82,6 @@ extension WASIMCPBridge {
         ])
     }
 
-    static func looksLikeText(_ data: Data) -> Bool {
-        guard !data.isEmpty else { return true }
-        var controlCount = 0
-        for b in data.prefix(512) {
-            if b == 0 { return false }
-            if b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D {
-                controlCount += 1
-            }
-        }
-        return controlCount * 10 < min(data.count, 512)
-    }
-
     static func decodeHexOrBase64(_ input: String) throws -> Data {
         let compact = input.filter { !$0.isWhitespace }
         guard !compact.isEmpty else {
