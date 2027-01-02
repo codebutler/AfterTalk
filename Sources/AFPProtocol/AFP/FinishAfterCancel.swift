@@ -12,14 +12,14 @@
 public func finishAfterCancel<Result: Sendable>(
     within seconds: UInt64 = 3,
     _ request: @escaping @Sendable () async throws -> Result,
-    late: @escaping @Sendable (Result) async -> Void = { _ in }
+    late: (@Sendable (Result) async -> Void)? = nil
 ) async throws -> Result {
     let (results, continuation) = AsyncStream.makeStream(of: Swift.Result<Result, any Error>.self)
     Task {
         let result: Swift.Result<Result, any Error>
         do { result = .success(try await request()) } catch { result = .failure(error) }
         // `terminated` says that nobody waits any more.
-        if case .terminated = continuation.yield(result), case .success(let value) = result { await late(value) }
+        if case .terminated = continuation.yield(result), case .success(let value) = result { await late?(value) }
         continuation.finish()
     }
     let result = await withTaskCancellationHandler {
