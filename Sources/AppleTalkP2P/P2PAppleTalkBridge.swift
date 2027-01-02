@@ -13,6 +13,7 @@ import Utilities
 public import AfterTalkChat
 public import AppleTalkCore
 public import AppleTalkRouter
+import PAPProtocol
 
 private let bridgeLogger = Logger(label: "com.codebutler.aftertalk.p2p.bridge")
 

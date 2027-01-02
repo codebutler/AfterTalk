@@ -52,7 +52,7 @@ public enum CrashReportSanitizer {
 
     /// Known Classic Mac OS AppleTalk NBP entity types used to recognize `Object:Type@Zone`
     /// tuples unambiguously without false positives on C++ / Swift symbols.
-    private static let knownNBPTypes: Set<String> = [
+    private static let knownNBPTypes: Set<String> = Set([
         "afpserver",
         "workstation",
         "timelord",
@@ -66,7 +66,7 @@ public enum CrashReportSanitizer {
         "netboot",
         "arap",
         "snmppower",
-    ].union(ClassicPrinterType.allKnownNBPTypes.map { $0.lowercased() })
+    ] + ClassicPrinterType.allKnownNBPTypes.map { $0.lowercased() })
 
     /// URL schemes whose entire authority/path may contain hostnames, server names,
     /// AppleTalk addresses, share names, or invite tokens.
