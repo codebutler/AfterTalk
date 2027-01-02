@@ -1,0 +1,29 @@
+name: Temporary UDP probe
+on:
+  push:
+    branches: [claude/mac-udp-tests-179885126624775]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - run: |
+          cat > p.py <<'P'
+          import socket,errno
+          def err(f):
+              try: return "sent %r" % f()
+              except OSError as e: return errno.errorcode.get(e.errno, e.errno)
+          D=[("127.0.0.1",0),("192.0.2.1",0),("8.8.8.8",0),("255.255.255.255",9999),("224.0.0.1",9),("240.0.0.1",9),("0.0.0.0",9),("127.255.255.255",9),("192.168.255.255",9),("10.0.0.0",9),("169.254.1.1",9),("192.0.2.1",9)]
+          for b in ("0.0.0.0","127.0.0.1"):
+              for d in D:
+                  s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind((b,0))
+                  print(b,d,err(lambda:s.sendto(b"x",d)),"then",err(lambda:s.sendto(b"y",("127.0.0.1",9))),"sendmsg",err(lambda:s.sendmsg([b"x"],[],0,d)))
+          s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("127.0.0.1",0))
+          import ctypes,struct
+          c=ctypes.CDLL(None,use_errno=True)
+          six=struct.pack("BBHI16sI",28,30,socket.htons(9),0,b"\0"*15+b"\1",0)
+          print("ipv6 address on ipv4 socket",c.sendto(s.fileno(),b"x",1,0,six,28),errno.errorcode.get(ctypes.get_errno()))
+          P
+          python3 p.py; ifconfig | grep -E "^[a-z]|inet "; netstat -rn -f inet | head -30
