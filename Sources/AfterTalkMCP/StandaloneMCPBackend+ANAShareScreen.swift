@@ -15,231 +15,65 @@ import AppleNetworkAssistant
 
 extension StandaloneMCPBackend {
 
-    /// Enumerate capture sources (`listSources == true`) or project a PNG/PPM image, live host
-    /// display, or specific host window onto a target Classic Mac via authentic ANA Share Screen
-    /// (`0x23 sub=4` + `0x03` + `0x05` ARQ).
+    /// Lists what can be shared (`listSources`), or shows a picture, a screen or a window of this computer on a Mac.
     ///
-    /// Runs for a bounded `durationSeconds` (default `3.0`s, clamped `0.05...60.0`s) and stops cleanly
-    /// via `0x03 sub=0x10` + `0x23 sub=6`, returning negotiated display geometry and transfer stats.
+    /// It ends after `durationSeconds` (0.05 to 60), and returns the size of the Mac's screen and what was sent.
     public func anaShareScreen(_ request: ANAShareScreenRequest) async throws -> Value {
-        // Optional source discovery mode — enumerate displays & windows without connecting.
         if request.listSources {
-            let sources = try await ANAHostScreenCapture.listCaptureSources()
-            let displayValues: [Value] = sources.displays.map { d in
-                .object([
-                    "index": .int(d.index),
-                    "name": .string(d.name),
-                    "native_id": .string(d.nativeID),
-                    "width": .int(d.width),
-                    "height": .int(d.height),
-                    "x": .int(d.x),
-                    "y": .int(d.y),
-                    "is_primary": .bool(d.isPrimary),
-                ])
-            }
-            let windowValues: [Value] = sources.windows.map { w in
-                .object([
-                    "id": .string(w.id),
-                    "window_id": .int(Int(w.windowID)),
-                    "title": .string(w.title),
-                    "app_name": .string(w.appName),
-                    "display_name": .string(w.displayName),
-                    "width": .int(w.width),
-                    "height": .int(w.height),
-                    "x": .int(w.x),
-                    "y": .int(w.y),
-                    "display_index": w.displayIndex.map(Value.int) ?? .null,
-                ])
-            }
-            return .object([
-                "ok": .bool(true),
-                "backend": .string(sources.backend),
-                "permission_granted": .bool(sources.permissionGranted),
-                "displays": .array(displayValues),
-                "windows": .array(windowValues),
-            ])
+            return Self.describe(try await ANAHostScreenCapture.listCaptureSources())
         }
 
-        // Resolve source mode: explicit `source` parameter or inferred from arguments.
-        let trimmedImagePath = request.imagePath?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedImageB64 = request.imageBase64?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedWindowID = request.windowID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedWindowTitle = request.windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedDisplayName = request.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedSource = (request.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-        let effectiveSource: String
-        if !normalizedSource.isEmpty {
-            guard normalizedSource == "display" || normalizedSource == "window" || normalizedSource == "image" else {
-                throw AfterTalkMCPError.invalidArgument(
-                    "Unsupported source '\(request.source ?? "")'. Expected 'display', 'window', or 'image'."
-                )
-            }
-            effectiveSource = normalizedSource
-        } else if (trimmedImagePath != nil && !(trimmedImagePath?.isEmpty ?? true))
-                    || (trimmedImageB64 != nil && !(trimmedImageB64?.isEmpty ?? true)) {
-            effectiveSource = "image"
-        } else if (trimmedWindowID != nil && !(trimmedWindowID?.isEmpty ?? true))
-                    || (trimmedWindowTitle != nil && !(trimmedWindowTitle?.isEmpty ?? true)) {
-            effectiveSource = "window"
-        } else {
-            effectiveSource = "display"
-        }
-
-        let staticImage: ANARGBAImage?
-        let captureTarget: ANAHostCaptureTarget?
-        let sourceKindLabel: String
-        let initialSourceSize: (width: Int, height: Int)?
-
-        switch effectiveSource {
-        case "image":
-            if let rawPath = trimmedImagePath, !rawPath.isEmpty {
-                let loaded = try ANAHostScreenCapture.loadImageFile(at: try resolveLocalPath(rawPath))
-                staticImage = loaded
-                captureTarget = nil
-                sourceKindLabel = "image_file"
-                initialSourceSize = (loaded.width, loaded.height)
-            } else if let b64 = trimmedImageB64, !b64.isEmpty {
-                guard let pngData = Data(base64Encoded: b64) else {
-                    throw AfterTalkMCPError.invalidArgument("image_base64 is not valid base64")
-                }
-                let loaded = try ANAHostScreenCapture.decodePNG(pngData)
-                staticImage = loaded
-                captureTarget = nil
-                sourceKindLabel = "image_base64"
-                initialSourceSize = (loaded.width, loaded.height)
-            } else {
-                throw AfterTalkMCPError.invalidArgument("source='image' requires either image_path or image_base64")
-            }
-
-        case "window":
-            staticImage = nil
-            sourceKindLabel = "window"
-            let resolvedTarget: ANAHostCaptureTarget
-            if let wid = trimmedWindowID, !wid.isEmpty {
-                resolvedTarget = .windowID(wid)
-            } else if let wtitle = trimmedWindowTitle, !wtitle.isEmpty {
-                resolvedTarget = .windowTitle(wtitle)
-            } else {
-                throw AfterTalkMCPError.invalidArgument("source='window' requires window_id or window_title")
-            }
-            captureTarget = resolvedTarget
-            let sources = try await ANAHostScreenCapture.listCaptureSources()
-            if !sources.permissionGranted {
-                throw ANAHostCaptureError.permissionDenied(
-                    "Grant Screen Recording permission in System Settings > Privacy & Security > Screen Recording."
-                )
-            }
-            let info = try ANAHostScreenCapture.resolveTarget(resolvedTarget, in: sources)
-            initialSourceSize = (info.width > 0 && info.height > 0) ? (info.width, info.height) : nil
-
-        default: // "display"
-            staticImage = nil
-            sourceKindLabel = "display"
-            let resolvedTarget: ANAHostCaptureTarget
-            if let dname = trimmedDisplayName, !dname.isEmpty {
-                resolvedTarget = .displayNamed(dname)
-            } else {
-                resolvedTarget = .display(index: max(1, request.displayIndex ?? 1))
-            }
-            captureTarget = resolvedTarget
-            let sources = try await ANAHostScreenCapture.listCaptureSources()
-            if !sources.permissionGranted {
-                throw ANAHostCaptureError.permissionDenied(
-                    "Grant Screen Recording permission in System Settings > Privacy & Security > Screen Recording."
-                )
-            }
-            let info = try ANAHostScreenCapture.resolveTarget(resolvedTarget, in: sources)
-            initialSourceSize = (info.width > 0 && info.height > 0) ? (info.width, info.height) : nil
-        }
-
-        let encodingMode: ANAShareScreenEncodingMode
-        switch (request.mode ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "", "auto": encodingMode = .auto
-        case "tile", "tile16", "tile16bit": encodingMode = .tile16Bit
-        case "8bit", "classic8", "classic8bit": encodingMode = .classic8Bit
-        case "16bit", "classic16", "classic16bit": encodingMode = .classic16Bit
-        case "32bit", "classic32", "classic32bit": encodingMode = .classic32Bit
-        default:
-            throw AfterTalkMCPError.invalidArgument(
-                "Unsupported mode '\(request.mode ?? "")'. Expected auto, tile, 8bit, 16bit, or 32bit."
-            )
-        }
-
-        let effectiveFPS = max(0.5, min(30.0, request.fps ?? (staticImage != nil ? 1.0 : 5.0)))
+        let source = try await sharedScreenSource(request)
+        let encodingMode = try Self.encodingMode(named: request.mode)
+        let effectiveFPS = max(0.5, min(30.0, request.fps ?? (source.isPicture ? 1.0 : 5.0)))
         let clampedDuration = max(0.05, min(60.0, request.durationSeconds))
         let durationLimit = Duration.milliseconds(Int((clampedDuration * 1000.0).rounded()))
+        let options = ANAShareScreenOptions(
+            mode: encodingMode,
+            framesPerSecond: effectiveFPS,
+            scaleToFit: request.scaleToFit,
+            preserveAspectRatio: true,
+            letterbox: true,
+            dither8Bit: true
+        )
 
-        let shouldPersist = request.keepSession || (request.anaSessionID != nil && !(request.anaSessionID?.isEmpty ?? true))
-        let (managed, createdTemporary, isNew) = try await acquireANASession(
+        let shouldPersist = request.keepSession || request.anaSessionID?.isEmpty == false
+        return try await withANASession(
             target: request.target,
             anaSessionID: request.anaSessionID,
             transport: request.transport,
             credentials: request.credentials,
             timeoutSeconds: request.timeoutSeconds,
             keepSession: shouldPersist
-        )
-
-        do {
-            let machineKey = "ana:\(managed.target)"
-            let options = ANAShareScreenOptions(
-                mode: encodingMode,
-                framesPerSecond: effectiveFPS,
-                scaleToFit: request.scaleToFit,
-                preserveAspectRatio: true,
-                letterbox: true,
-                dither8Bit: true
-            )
-
-            let finalStats: ANAShareScreenStats = try await coordinator.withExclusiveAccess(for: machineKey) {
-                let share = try await managed.session.startShareScreen(
-                    options: options,
-                    sourceSize: initialSourceSize
-                )
-                do {
-                    if let staticImage {
-                        _ = try await share.sendFrame(staticImage, forceKeyFrame: true)
-                        let deadline = ContinuousClock.now + durationLimit
-                        while await share.active && ContinuousClock.now < deadline {
-                            let remaining = deadline - ContinuousClock.now
-                            let step = remaining < .milliseconds(500) ? remaining : .milliseconds(500)
-                            if step > .zero {
-                                try? await Task.sleep(for: step)
-                            }
-                            if await share.active && ContinuousClock.now < deadline {
-                                try? await share.sendKeepalive()
-                            }
-                        }
-                    } else if let captureTarget {
-                        let captureConfig = ANAHostCaptureConfiguration(
-                            target: captureTarget,
-                            maxWidth: request.scaleToFit ? share.targetWidth : nil,
-                            maxHeight: request.scaleToFit ? share.targetHeight : nil,
-                            framesPerSecond: effectiveFPS,
-                            showsCursor: true,
-                            queueDepth: 3
-                        )
-                        let captureStream = try await ANAHostScreenCapture.startStream(configuration: captureConfig)
-                        try await share.stream(from: captureStream, duration: durationLimit)
-                    }
-                    await share.stop()
-                    return await share.stats
-                } catch {
-                    await share.stop()
-                    throw error
+        ) { managed in
+            let share = try await managed.session.startShareScreen(options: options, sourceSize: source.size)
+            do {
+                switch source.content {
+                case .picture(let image):
+                    try await Self.show(image, on: share, for: durationLimit)
+                case .live(let target):
+                    let captureStream = try await ANAHostScreenCapture.startStream(configuration: ANAHostCaptureConfiguration(
+                        target: target,
+                        maxWidth: request.scaleToFit ? share.targetWidth : nil,
+                        maxHeight: request.scaleToFit ? share.targetHeight : nil,
+                        framesPerSecond: effectiveFPS,
+                        showsCursor: true,
+                        queueDepth: 3
+                    ))
+                    try await share.stream(from: captureStream, duration: durationLimit)
                 }
+                await share.stop()
+            } catch {
+                await share.stop()
+                throw error
             }
-
-            if createdTemporary {
-                await managed.session.disconnect()
-            }
-
+            let finalStats = await share.stats
             return .object([
                 "ok": .bool(true),
                 "target": .string(managed.target),
                 "transport": .string(managed.transportType),
                 "ana_session_id": shouldPersist ? .string(managed.id) : .null,
-                "source": .string(sourceKindLabel),
+                "source": .string(source.label),
                 "session_id": .int(Int(finalStats.sessionID)),
                 "encoding_mode": .string(finalStats.encodingMode),
                 "target_width": .int(finalStats.targetWidth),
@@ -258,12 +92,161 @@ extension StandaloneMCPBackend {
                 "client_left": .bool(finalStats.clientLeft),
                 "duration_seconds": .double(clampedDuration),
             ])
-        } catch {
-            if isNew {
-                await endANASession(managed)
-            }
-            throw error
         }
+    }
+
+    /// Shows one picture until the time is up or the Mac leaves.
+    private static func show(_ image: ANARGBAImage, on share: ANAShareScreenSession, for duration: Duration) async throws {
+        _ = try await share.sendFrame(image, forceKeyFrame: true)
+        let deadline = ContinuousClock.now + duration
+        while await share.active && ContinuousClock.now < deadline {
+            let step = min(deadline - ContinuousClock.now, .milliseconds(500))
+            if step > .zero {
+                try? await Task.sleep(for: step)
+            }
+            if await share.active && ContinuousClock.now < deadline {
+                try? await share.sendKeepalive()
+            }
+        }
+    }
+
+    /// What the caller wants to share: the `source` they named, or the one that their other arguments belong to.
+    private func sharedScreenSource(_ request: ANAShareScreenRequest) async throws -> SharedScreenSource {
+        func given(_ text: String?) -> String? {
+            let text = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return text.isEmpty ? nil : text
+        }
+        let imagePath = given(request.imagePath)
+        let imageBase64 = given(request.imageBase64)
+        let windowID = given(request.windowID)
+        let windowTitle = given(request.windowTitle)
+
+        let kind: String
+        if let source = given(request.source)?.lowercased() {
+            kind = source
+        } else if imagePath != nil || imageBase64 != nil {
+            kind = "image"
+        } else if windowID != nil || windowTitle != nil {
+            kind = "window"
+        } else {
+            kind = "display"
+        }
+
+        switch kind {
+        case "image":
+            if let imagePath {
+                let image = try ANAHostScreenCapture.loadImageFile(at: try resolveLocalPath(imagePath))
+                return SharedScreenSource(content: .picture(image), label: "image_file", size: (image.width, image.height))
+            }
+            guard let imageBase64 else {
+                throw AfterTalkMCPError.invalidArgument("source='image' requires either image_path or image_base64")
+            }
+            guard let data = Data(base64Encoded: imageBase64) else {
+                throw AfterTalkMCPError.invalidArgument("image_base64 is not valid base64")
+            }
+            let image = try ANAHostScreenCapture.decodePNG(data)
+            return SharedScreenSource(content: .picture(image), label: "image_base64", size: (image.width, image.height))
+
+        case "window":
+            let target: ANAHostCaptureTarget
+            if let windowID {
+                target = .windowID(windowID)
+            } else if let windowTitle {
+                target = .windowTitle(windowTitle)
+            } else {
+                throw AfterTalkMCPError.invalidArgument("source='window' requires window_id or window_title")
+            }
+            return SharedScreenSource(content: .live(target), label: kind, size: try await Self.captureSize(of: target))
+
+        case "display":
+            let target: ANAHostCaptureTarget = given(request.displayName).map { .displayNamed($0) }
+                ?? .display(index: max(1, request.displayIndex ?? 1))
+            return SharedScreenSource(content: .live(target), label: kind, size: try await Self.captureSize(of: target))
+
+        default:
+            throw AfterTalkMCPError.invalidArgument(
+                "Unsupported source '\(request.source ?? "")'. Expected 'display', 'window', or 'image'."
+            )
+        }
+    }
+
+    /// The size of a screen or window, or `nil` when the system doesn't say.
+    private static func captureSize(of target: ANAHostCaptureTarget) async throws -> (width: Int, height: Int)? {
+        let sources = try await ANAHostScreenCapture.listCaptureSources()
+        if !sources.permissionGranted {
+            throw ANAHostCaptureError.permissionDenied(
+                "Grant Screen Recording permission in System Settings > Privacy & Security > Screen Recording."
+            )
+        }
+        let info = try ANAHostScreenCapture.resolveTarget(target, in: sources)
+        return (info.width > 0 && info.height > 0) ? (info.width, info.height) : nil
+    }
+
+    private static func encodingMode(named mode: String?) throws -> ANAShareScreenEncodingMode {
+        switch (mode ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "", "auto": return .auto
+        case "tile", "tile16", "tile16bit": return .tile16Bit
+        case "8bit", "classic8", "classic8bit": return .classic8Bit
+        case "16bit", "classic16", "classic16bit": return .classic16Bit
+        case "32bit", "classic32", "classic32bit": return .classic32Bit
+        default:
+            throw AfterTalkMCPError.invalidArgument(
+                "Unsupported mode '\(mode ?? "")'. Expected auto, tile, 8bit, 16bit, or 32bit."
+            )
+        }
+    }
+
+    private static func describe(_ sources: ANAHostCaptureSources) -> Value {
+        let displayValues: [Value] = sources.displays.map { d in
+            .object([
+                "index": .int(d.index),
+                "name": .string(d.name),
+                "native_id": .string(d.nativeID),
+                "width": .int(d.width),
+                "height": .int(d.height),
+                "x": .int(d.x),
+                "y": .int(d.y),
+                "is_primary": .bool(d.isPrimary),
+            ])
+        }
+        let windowValues: [Value] = sources.windows.map { w in
+            .object([
+                "id": .string(w.id),
+                "window_id": .int(Int(w.windowID)),
+                "title": .string(w.title),
+                "app_name": .string(w.appName),
+                "display_name": .string(w.displayName),
+                "width": .int(w.width),
+                "height": .int(w.height),
+                "x": .int(w.x),
+                "y": .int(w.y),
+                "display_index": w.displayIndex.map(Value.int) ?? .null,
+            ])
+        }
+        return .object([
+            "ok": .bool(true),
+            "backend": .string(sources.backend),
+            "permission_granted": .bool(sources.permissionGranted),
+            "displays": .array(displayValues),
+            "windows": .array(windowValues),
+        ])
+    }
+}
+
+/// What `ana_share_screen` shows on a Mac.
+private struct SharedScreenSource: Sendable {
+    enum Content {
+        case picture(ANARGBAImage)
+        case live(ANAHostCaptureTarget)
+    }
+
+    let content: Content
+    /// How the tool's answer names it.
+    let label: String
+    let size: (width: Int, height: Int)?
+
+    var isPicture: Bool {
+        if case .picture = content { true } else { false }
     }
 }
 #endif

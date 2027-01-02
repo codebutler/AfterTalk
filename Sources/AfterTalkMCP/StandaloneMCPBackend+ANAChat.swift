@@ -31,46 +31,8 @@ extension StandaloneMCPBackend {
         let waitDurationSecs = max(0.0, min(waitSeconds ?? 0.0, 30.0))
 
         switch lowerAction {
-        case "start":
-            let (managed, _, isNew) = try await acquireANASession(
-                target: target,
-                anaSessionID: anaSessionID,
-                transport: transport,
-                credentials: credentials,
-                timeoutSeconds: timeoutSeconds,
-                keepSession: true
-            )
-            do {
-                let chat: ANAChatSession
-                if let existing = anaSessions[managed.id]?.activeChat, await existing.state == .active {
-                    chat = existing
-                } else {
-                    chat = try await managed.session.startTextChat(adminName: effectiveAdmin)
-                    anaSessions[managed.id]?.activeChat = chat
-                }
-                var sentMessages: [ANAChatMessage] = []
-                if let initial = message, !initial.isEmpty {
-                    sentMessages = try await chat.sendMessage(initial)
-                }
-                if waitDurationSecs > 0 {
-                    await waitForRemoteChatActivity(chat: chat, sinceSequence: cursor, maxSeconds: waitDurationSecs)
-                }
-                return await encodeANAChatSnapshot(
-                    action: lowerAction,
-                    managed: managed,
-                    chat: chat,
-                    sinceSequence: cursor,
-                    sent: sentMessages
-                )
-            } catch {
-                if isNew {
-                    await endANASession(managed)
-                }
-                throw error
-            }
-
-        case "send":
-            guard let msgText = message, !msgText.isEmpty else {
+        case "start", "send":
+            if lowerAction == "send", message?.isEmpty != false {
                 throw AfterTalkMCPError.invalidArgument("Action 'send' requires a non-empty 'message'.")
             }
             let (managed, _, isNew) = try await acquireANASession(
@@ -82,18 +44,16 @@ extension StandaloneMCPBackend {
                 keepSession: true
             )
             do {
-                let chat: ANAChatSession
-                if let existing = anaSessions[managed.id]?.activeChat, await existing.state == .active {
-                    chat = existing
-                } else {
-                    chat = try await managed.session.startTextChat(adminName: effectiveAdmin)
-                    anaSessions[managed.id]?.activeChat = chat
+                let chat = try await activeANAChat(of: managed, adminName: effectiveAdmin)
+                let lastSequence = await chat.messages.last?.sequence
+                var sentMessages: [ANAChatMessage] = []
+                if let message, !message.isEmpty {
+                    sentMessages = try await chat.sendMessage(message)
                 }
-                let baselineSeq = await chat.messages.last?.sequence ?? cursor
-                let sentMessages = try await chat.sendMessage(msgText)
                 if waitDurationSecs > 0 {
-                    let afterSentSeq = sentMessages.last?.sequence ?? baselineSeq
-                    await waitForRemoteChatActivity(chat: chat, sinceSequence: afterSentSeq, maxSeconds: waitDurationSecs)
+                    // The answer to a message comes after it. When the chat is only opened, any unread message will do.
+                    let seen = lowerAction == "send" ? sentMessages.last?.sequence ?? lastSequence ?? cursor : cursor
+                    await waitForRemoteChatActivity(chat: chat, sinceSequence: seen, maxSeconds: waitDurationSecs)
                 }
                 return await encodeANAChatSnapshot(
                     action: lowerAction,
@@ -168,6 +128,16 @@ extension StandaloneMCPBackend {
         default:
             throw AfterTalkMCPError.invalidArgument("Unknown ana_chat action '\(action)'. Expected start, send, read, or close.")
         }
+    }
+
+    /// The open chat window on the Mac, or a new one.
+    private func activeANAChat(of managed: ManagedANASession, adminName: String) async throws -> ANAChatSession {
+        if let existing = anaSessions[managed.id]?.activeChat, await existing.state == .active {
+            return existing
+        }
+        let chat = try await managed.session.startTextChat(adminName: adminName)
+        anaSessions[managed.id]?.activeChat = chat
+        return chat
     }
 
     private func waitForRemoteChatActivity(

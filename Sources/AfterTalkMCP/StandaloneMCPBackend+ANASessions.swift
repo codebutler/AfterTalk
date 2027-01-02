@@ -55,85 +55,12 @@ extension StandaloneMCPBackend {
         }
 
         let host = try requireANATarget(target: target, transport: transport)
-        let (username, resolvedPassword, _) = credentials?.resolve() ?? (nil, nil, true)
-        let effectivePassword: String
-        if let pw = resolvedPassword, !pw.isEmpty {
-            effectivePassword = pw
-        } else if let pw = credentials?.passwordWithoutUsername(), !pw.isEmpty {
-            // Classic ANA workstations have a password but no user name.
-            effectivePassword = pw
-        } else {
-            effectivePassword = ANAConstants.defaultClassicPassword
-        }
-        let effectiveUser = username ?? ""
-        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 500)
-
-        let session: ANASession
-        let transportLabel: String
-        let targetLabel: String
-
-        if isANAUDP(target: host, transport: transport) {
-            let (h, port) = parseANAHostPort(host, defaultPort: transport?.port ?? ANAConstants.udpPort)
-            session = try await ANAClient.connectUDP(
-                host: h,
-                port: port,
-                username: effectiveUser,
-                password: effectivePassword,
-                requestTimeout: timeoutDur
-            )
-            transportLabel = "udp"
-            targetLabel = "\(h):\(port)"
-        } else {
-            let givenAddress = try? AddressParser.parseAddress(host)
-            // A name can belong to a Mac in any zone, as in `ana_discover`.
-            let client = try await openClient(
-                transport: transport, replySocket: ANAConstants.ddpSocket,
-                setup: AppleTalkClientSetup(zones: givenAddress == nil ? .all : .own)
-            )
-            do {
-                let endpoint: ANAClientEndpoint
-                if let parsed = givenAddress {
-                    let sock = parsed.socket != 0 ? parsed.socket : ANAConstants.ddpSocket
-                    endpoint = ANAClientEndpoint(
-                        name: host,
-                        nbpType: ANAConstants.primaryNBPType,
-                        zone: "*",
-                        address: AppleTalkAddress(network: parsed.network, node: parsed.node, socket: sock),
-                        interface: client.interface
-                    )
-                } else {
-                    guard let match = try await AppleTalkZoneDiscovery.findHost(
-                        named: host,
-                        types: ANAConstants.knownNBPTypes,
-                        io: client.io,
-                        localAddress: client.address,
-                        replySocket: client.socket,
-                        router: client.router,
-                        zones: client.discovery.zones, ownZone: client.discovery.myZone,
-                        interface: client.interface,
-                        // The rest of a long timeout is for the work itself.
-                        timeout: min(timeoutDur, .seconds(10))
-                    ) else {
-                        throw AfterTalkMCPError.operationFailed("ANA workstation '\(host)' not found via NBP 'MLS 2.0'.")
-                    }
-                    endpoint = ANAClientEndpoint(entity: match)
-                }
-                session = try await ANAClient.connect(
-                    to: endpoint,
-                    over: client.io,
-                    localAddress: client.address,
-                    username: effectiveUser,
-                    password: effectivePassword,
-                    requestTimeout: timeoutDur,
-                    closeIOOnTeardown: true
-                )
-                transportLabel = "ethertalk"
-                targetLabel = endpoint.name
-            } catch {
-                await client.io.close()
-                throw error
-            }
-        }
+        let (session, targetLabel, transportLabel) = try await openANASession(
+            host: host,
+            transport: transport,
+            credentials: credentials,
+            timeoutSeconds: timeoutSeconds
+        )
 
         let sid: String
         if keepSession {
@@ -156,6 +83,136 @@ extension StandaloneMCPBackend {
             return (managed, false, true)
         }
         return (managed, true, true)
+    }
+
+    /// Connects and signs in to a Mac, over UDP or AppleTalk.
+    private func openANASession(
+        host: String,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (session: ANASession, target: String, transport: String) {
+        let (username, resolvedPassword, _) = credentials?.resolve() ?? (nil, nil, true)
+        let effectivePassword: String
+        if let pw = resolvedPassword, !pw.isEmpty {
+            effectivePassword = pw
+        } else if let pw = credentials?.passwordWithoutUsername(), !pw.isEmpty {
+            // Classic ANA workstations have a password but no user name.
+            effectivePassword = pw
+        } else {
+            effectivePassword = ANAConstants.defaultClassicPassword
+        }
+        let effectiveUser = username ?? ""
+        let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 500)
+
+        if isANAUDP(target: host, transport: transport) {
+            let (h, port) = parseANAHostPort(host, defaultPort: transport?.port ?? ANAConstants.udpPort)
+            let session = try await ANAClient.connectUDP(
+                host: h,
+                port: port,
+                username: effectiveUser,
+                password: effectivePassword,
+                requestTimeout: timeoutDur
+            )
+            return (session, "\(h):\(port)", "udp")
+        }
+
+        let givenAddress = try? AddressParser.parseAddress(host)
+        // A name can belong to a Mac in any zone, as in `ana_discover`.
+        let client = try await openClient(
+            transport: transport, replySocket: ANAConstants.ddpSocket,
+            setup: AppleTalkClientSetup(zones: givenAddress == nil ? .all : .own)
+        )
+        do {
+            let endpoint = try await findANAEndpoint(host, address: givenAddress, client: client, timeout: timeoutDur)
+            let session = try await ANAClient.connect(
+                to: endpoint,
+                over: client.io,
+                localAddress: client.address,
+                username: effectiveUser,
+                password: effectivePassword,
+                requestTimeout: timeoutDur,
+                closeIOOnTeardown: true
+            )
+            return (session, endpoint.name, "ethertalk")
+        } catch {
+            await client.io.close()
+            throw error
+        }
+    }
+
+    /// The Network Assistant client at `address`, or the one on the network whose name is `host`.
+    private func findANAEndpoint(
+        _ host: String,
+        address: AppleTalkAddress?,
+        client: AppleTalkClient,
+        timeout: Duration
+    ) async throws -> ANAClientEndpoint {
+        if let address {
+            return ANAClientEndpoint(
+                name: host,
+                nbpType: ANAConstants.primaryNBPType,
+                zone: "*",
+                address: AppleTalkAddress(
+                    network: address.network,
+                    node: address.node,
+                    socket: address.socket != 0 ? address.socket : ANAConstants.ddpSocket
+                ),
+                interface: client.interface
+            )
+        }
+        guard let match = try await AppleTalkZoneDiscovery.findHost(
+            named: host,
+            types: ANAConstants.knownNBPTypes,
+            io: client.io,
+            localAddress: client.address,
+            replySocket: client.socket,
+            router: client.router,
+            zones: client.discovery.zones, ownZone: client.discovery.myZone,
+            interface: client.interface,
+            // The rest of a long timeout is for the work itself.
+            timeout: min(timeout, .seconds(10))
+        ) else {
+            throw AfterTalkMCPError.operationFailed("ANA workstation '\(host)' not found via NBP 'MLS 2.0'.")
+        }
+        return ANAClientEndpoint(entity: match)
+    }
+
+    /// Runs `body` with a session to a Mac, while no other call uses that Mac.
+    ///
+    /// Without `keepSession`, a session that was opened for this call ends with it. One that should stay open ends
+    /// only if `body` fails.
+    func withANASession<Result: Sendable>(
+        target: String?,
+        anaSessionID: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double,
+        keepSession: Bool,
+        _ body: @Sendable (ManagedANASession) async throws -> Result
+    ) async throws -> Result {
+        let (managed, createdTemporary, isNew) = try await acquireANASession(
+            target: target,
+            anaSessionID: anaSessionID,
+            transport: transport,
+            credentials: credentials,
+            timeoutSeconds: timeoutSeconds,
+            keepSession: keepSession
+        )
+        do {
+            let result = try await coordinator.withExclusiveAccess(for: "ana:\(managed.target)") {
+                try await body(managed)
+            }
+            if createdTemporary {
+                await managed.session.disconnect()
+            }
+            return result
+        } catch {
+            if isNew {
+                await endANASession(managed)
+            }
+            throw error
+        }
     }
 
     /// Closes a session that the failing call had just opened. The caller never learned its ID, so
