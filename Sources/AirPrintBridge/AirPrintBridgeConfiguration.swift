@@ -88,10 +88,13 @@ public struct AirPrintBridgedPrinterConfig: Codable, Equatable, Hashable, Sendab
     }
 
     /// Default color capability hint for each classic printer family.
+    ///
+    /// Off for the Color StyleWriter 4100 and 4500: the 4100 may hold its black cartridge, the network doesn't say, and
+    /// a page sent in three colors needs the other one. Whoever shares the printer can turn color on.
     public static func defaultColorSupport(for type: ClassicPrinterType) -> Bool {
         switch type {
-        case .laserWriter, .laserWriter300: return false
-        case .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter4500, .colorStyleWriter6500: return true
+        case .laserWriter, .laserWriter300, .colorStyleWriter4500: return false
+        case .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter6500: return true
         }
     }
 

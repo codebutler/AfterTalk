@@ -245,6 +245,18 @@ struct AirPrintJobRendererTests {
         }
     }
 
+    @Test("A Color StyleWriter 4100 or 4500, which may hold only black ink, is shared in black unless color is turned on")
+    func colorStyleWriter4500Color() {
+        func shared(_ color: Bool?) -> Bool {
+            AirPrintBridgedPrinterConfig(
+                displayName: "Den", appleTalkTarget: "Den:ColorStyleWriter4000", printerType: .colorStyleWriter4500,
+                colorSupported: color
+            ).colorSupported
+        }
+        #expect(!shared(nil))
+        #expect(shared(true))
+    }
+
     /// Letter at 300 dpi loses 150 rows in black and 189 in color, where a DeskJet 600 can't print as far down.
     @Test("A page fits the sheet of a Color StyleWriter 4100 or 4500", arguments: [(false, 3150), (true, 3111)])
     func colorStyleWriter4500SheetHeight(_ color: Bool, _ expected: Int) async throws {
