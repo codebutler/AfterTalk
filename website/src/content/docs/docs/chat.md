@@ -9,6 +9,11 @@ AfterTalk can host a chat room for the vintage Macs on your network. They connec
 
 AfterTalk opens a chat room for you from the start, unless you turn it off in Setup Assistant. It appears on every network AfterTalk uses, including any you connect later, and has the name of your computer.
 
+![Setup Assistant with the switches for the chat room and the Lobby](/AfterTalk/gui/light/wizard-chat.png)
+![Setup Assistant with the switches for the chat room and the Lobby](/AfterTalk/gui/dark/wizard-chat.png)
+
+*Chat in Setup Assistant*
+
 To give it another name, open **Settings → Chat**, click **Stop**, enter a **Room Name** and click **Start**.
 
 ![Chat settings in AfterTalk with the room name](/AfterTalk/gui/light/settings-chat.png)
