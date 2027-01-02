@@ -595,6 +595,53 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("07-toolbar-compact-\(suffix).png", in: outputDir, focusedOnly: true)
             appState.setMainWindowCompact(false, persist: false)
+            await captureTunnels(suffix)
+        }
+
+        /// 9. Three AURP tunnels in one item, and a router on the Ethernet
+        func captureTunnels(_ suffix: String) async {
+            let map = appState.networkMapState
+            let tunnels = NetworkMapSnapshot.tunnelGroupNodeID
+            let zone = "zone:\(tunnels):basement lab"
+            map.openNodes = [:]
+            map.tunnelGroupName = nil
+            appState.seedNetworkMapRouters()
+            appState.setMainWindowViewMode(.map, persist: false)
+            map.requestFit()
+            await waitFrames(350)
+            await snap("09-network-map-tunnels-closed-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            appState.setNetworkMapNode(tunnels, open: true, persist: false)
+            appState.setNetworkMapNode(zone, open: true, persist: false)
+            map.requestFit()
+            await waitFrames(350)
+            await snap("09b-network-map-tunnels-open-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            appState.setNetworkMapOrientation(.leftToRight, persist: false)
+            await waitFrames(350)
+            await snap("09c-network-map-tunnels-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.setNetworkMapOrientation(.topDown, persist: false)
+            map.contextMenuNodeID = tunnels
+            map.pendingOpenContextMenu = true
+            await waitFrames(250)
+            await snap("09d-network-map-tunnels-menu-\(suffix).png", in: outputDir, focusedOnly: false)
+            NativeWindowManager.shared.dismissAllPopups()
+            await waitFrames(150)
+
+            map.showRenameTunnelGroup = true
+            await waitFrames(300)
+            await snap("09e-network-map-tunnels-rename-\(suffix).png", in: outputDir, focusedOnly: false)
+            NativeWindowManager.shared.dismissAllPopups()
+            await waitFrames(150)
+
+            if let node = appState.buildNetworkMapSnapshot().node(withID: tunnels) {
+                appState.openNetworkMapInspector(for: node)
+            }
+            await waitFrames(300)
+            await snap("09f-network-map-tunnels-info-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.closeNetworkMapInspector()
+            appState.routerService.clearDemo()
+            map.openNodes = [:]
         }
 
         await capturePair("light", mode: .light)

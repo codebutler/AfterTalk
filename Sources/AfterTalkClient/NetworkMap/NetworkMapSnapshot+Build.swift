@@ -1021,8 +1021,64 @@ extension NetworkMapSnapshot {
             return a.id < b.id
         }
 
+        let allRouters = activeRouterGateways + dynamicRouterGateways.values.sorted { $0.id < $1.id }
+        let groupsTunnels = allRouters.filter(\.isAURP).count >= Self.groupingThreshold
+
+        /// The port whose network a router is attached to. `nil` for a tunnel, and for a port the map doesn't have.
+        func attachedPortID(of router: NetworkMapRouterGatewayInput) -> String? {
+            guard !router.isAURP else { return nil }
+            let interface = router.interfaceName.lowercased()
+            return portInputByInterface[interface]?.id
+                ?? synthesizedLocalPorts.values.first { $0.interfaceName.lowercased() == interface }?.id
+        }
+        let routerCountByPort = Dictionary(
+            allRouters.compactMap(attachedPortID).map { ($0, 1) }, uniquingKeysWith: +
+        )
+
+        /// Put a device that was found behind a router below `parentID`.
+        func addDevice(_ device: NetworkMapNode, below parentID: String, extraPackets: UInt64) {
+            var device = device
+            device.parentID = parentID
+            nodes.append(device)
+            edges.append(NetworkMapEdge(
+                id: "edge:\(parentID)->\(device.id)",
+                fromNodeID: parentID,
+                toNodeID: device.id,
+                fabric: .router,
+                isTrunk: false,
+                style: .solid,
+                packetCounter: device.packetCounter &+ extraPackets
+            ))
+        }
+
+        /// Add a node for each zone below `parentID`, with its devices below it. Devices without a zone go
+        /// directly below `parentID`.
+        func addZones(_ names: [String], of devices: [NetworkMapNode], below parentID: String) {
+            var devicesByZone = Dictionary(grouping: devices) { $0.zone.lowercased() }
+            for name in names {
+                let members = devicesByZone.removeValue(forKey: name.lowercased()) ?? []
+                let zoneID = "zone:\(parentID):\(name.lowercased())"
+                addDevice(NetworkMapNode(
+                    id: zoneID,
+                    kind: .zone,
+                    fabric: .router,
+                    icon: .zone,
+                    title: name,
+                    subtitle: Self.count(members.count, "device"),
+                    zone: name,
+                    packetCounter: members.reduce(UInt64(0)) { $0 &+ $1.packetCounter }
+                ), below: parentID, extraPackets: 0)
+                for device in members {
+                    addDevice(device, below: zoneID, extraPackets: 0)
+                }
+            }
+            for device in devices where devicesByZone[device.zone.lowercased()] != nil {
+                addDevice(device, below: parentID, extraPackets: 0)
+            }
+        }
+
         // 4. Level 2 Local Ports — strictly active-only & populated (hide inactive/empty ports!)
-        let populatedPortIDs = Set(localDeviceNodes.compactMap(\.parentID))
+        let populatedPortIDs = Set(localDeviceNodes.compactMap(\.parentID)).union(routerCountByPort.keys)
         var activeLocalPorts: [NetworkMapPortInput] = []
         for port in activeConfiguredLocalPorts where populatedPortIDs.contains(port.id) {
             activeLocalPorts.append(port)
@@ -1070,7 +1126,9 @@ extension NetworkMapSnapshot {
                 cleanTitle = port.label
             }
 
-            let countWord = childDevices.count == 1 ? "1 device" : "\(childDevices.count) devices"
+            let countWord = childDevices.isEmpty
+                ? Self.count(routerCountByPort[port.id] ?? 0, "router")
+                : Self.count(childDevices.count, "device")
             let portSub: String
             if let summary = port.networkSummary, !summary.isEmpty {
                 portSub = port.interfaceName.isEmpty ? "\(summary), \(countWord)" : "\(port.interfaceName), \(summary)"
@@ -1232,15 +1290,48 @@ extension NetworkMapSnapshot {
             }
         }
 
-        // 6. Level 2 RTMP Multi-Hop Routers / AURP Tunnels
-        let allRouters = activeRouterGateways + dynamicRouterGateways.values.sorted { $0.id < $1.id }
-        for router in allRouters {
+        // 6. AURP tunnels, and routers found by RTMP
+        if groupsTunnels {
+            activeFabricsSet.insert(.router)
+            let tunnels = allRouters.filter(\.isAURP)
+            let name = input.tunnelGroupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let tunnelDevices = remoteDeviceNodes.filter { device in
+                tunnels.contains { device.parentID == "router:\($0.id)" }
+            }
+            let packets = tunnels.reduce(UInt64(0)) { $0 &+ $1.packetCounter }
+            let zoneNames = Self.zoneNames(of: tunnels, and: tunnelDevices)
+            zonesSet.formUnion(zoneNames)
+            nodes.append(NetworkMapNode(
+                id: Self.tunnelGroupNodeID,
+                kind: .tunnelGroup,
+                fabric: .router,
+                icon: .tunnelGroup,
+                title: name.isEmpty ? Self.defaultTunnelGroupName : name,
+                subtitle: "\(Self.count(zoneNames.count, "zone")), \(Self.count(tunnelDevices.count, "device"))",
+                connectionStateLabel: Self.count(tunnels.count, "tunnel"),
+                parentID: Self.hubNodeID,
+                tunnelNames: tunnels.map(\.label),
+                packetCounter: packets
+            ))
+            edges.append(NetworkMapEdge(
+                id: "edge:\(Self.hubNodeID)->\(Self.tunnelGroupNodeID)",
+                fromNodeID: Self.hubNodeID,
+                toNodeID: Self.tunnelGroupNodeID,
+                fabric: .router,
+                isTrunk: true,
+                style: .dashed,
+                packetCounter: packets
+            ))
+            addZones(zoneNames, of: tunnelDevices, below: Self.tunnelGroupNodeID)
+        }
+
+        for router in allRouters where !(groupsTunnels && router.isAURP) {
             activeFabricsSet.insert(.router)
             let gwNodeID = "router:\(router.id)"
             for rz in router.zones where !rz.isEmpty && rz != "*" {
                 zonesSet.insert(rz)
             }
-            let hopText = router.hopCount == 1 ? "1 hop" : "\(router.hopCount) hops"
+            let hopText = Self.count(router.hopCount, "hop")
             let rangeText: String = {
                 guard let first = router.networkRanges.first else { return "" }
                 return first.start == first.end ? "Net \(first.start)" : "Net \(first.start)–\(first.end)"
@@ -1251,8 +1342,9 @@ extension NetworkMapSnapshot {
             } else {
                 gwSub = rangeText.isEmpty ? "RTMP, \(hopText)" : "\(hopText), \(rangeText)"
             }
+            let parentID = attachedPortID(of: router) ?? Self.hubNodeID
 
-            let gwNode = NetworkMapNode(
+            nodes.append(NetworkMapNode(
                 id: gwNodeID,
                 kind: .routerGateway,
                 fabric: .router,
@@ -1261,45 +1353,37 @@ extension NetworkMapSnapshot {
                 subtitle: gwSub,
                 zone: router.zones.first ?? "*",
                 appleTalkAddress: router.nextHopAddress,
-                interfaceName: router.portID,
+                interfaceName: router.interfaceName,
                 hopCount: router.hopCount,
                 connectionStateLabel: gwSub,
-                parentID: Self.hubNodeID,
+                parentID: parentID,
                 isOnline: true,
                 packetCounter: router.packetCounter,
                 routerPortID: router.portID
-            )
-            nodes.append(gwNode)
+            ))
             // Remote/tunneled AURP router trunk stub is dashed; local non-tunneled RTMP router stays solid!
             edges.append(NetworkMapEdge(
-                id: "edge:\(Self.hubNodeID)->\(gwNodeID)",
-                fromNodeID: Self.hubNodeID,
+                id: "edge:\(parentID)->\(gwNodeID)",
+                fromNodeID: parentID,
                 toNodeID: gwNodeID,
                 fabric: .router,
-                isTrunk: true,
+                isTrunk: parentID == Self.hubNodeID,
                 style: router.isAURP ? .dashed : .solid,
                 packetCounter: router.packetCounter
             ))
 
             let gwDevices = remoteDeviceNodes.filter { $0.parentID == gwNodeID }
-            if !gwDevices.isEmpty {
+            let zoneNames = Self.zoneNames(of: [router], and: gwDevices)
+            if !router.isAURP && zoneNames.count >= Self.groupingThreshold {
+                addZones(zoneNames, of: gwDevices, below: gwNodeID)
+            } else if !gwDevices.isEmpty {
                 for dev in gwDevices {
-                    nodes.append(dev)
-                    edges.append(NetworkMapEdge(
-                        id: "edge:\(gwNodeID)->\(dev.id)",
-                        fromNodeID: gwNodeID,
-                        toNodeID: dev.id,
-                        fabric: .router,
-                        isTrunk: false,
-                        style: .solid,
-                        packetCounter: dev.packetCounter &+ router.packetCounter
-                    ))
+                    addDevice(dev, below: gwNodeID, extraPackets: router.packetCounter)
                 }
-            } else if !router.zones.isEmpty {
-                for rz in Self.distinctZones(router.zones) {
-                    let rzID = "remzone:\(gwNodeID):\(rz.lowercased())"
-                    let rzNode = NetworkMapNode(
-                        id: rzID,
+            } else {
+                for rz in zoneNames {
+                    addDevice(NetworkMapNode(
+                        id: "remzone:\(gwNodeID):\(rz.lowercased())",
                         kind: .remoteDevice,
                         fabric: .router,
                         icon: .macSystem7,
@@ -1307,21 +1391,10 @@ extension NetworkMapSnapshot {
                         subtitle: rangeText.isEmpty ? "\(hopText), Zone" : "\(rangeText), \(hopText)",
                         zone: rz,
                         hopCount: router.hopCount,
-                        parentID: gwNodeID,
                         isOnline: true,
                         packetCounter: router.packetCounter,
                         routerPortID: router.portID
-                    )
-                    nodes.append(rzNode)
-                    edges.append(NetworkMapEdge(
-                        id: "edge:\(gwNodeID)->\(rzID)",
-                        fromNodeID: gwNodeID,
-                        toNodeID: rzID,
-                        fabric: .router,
-                        isTrunk: false,
-                        style: .solid,
-                        packetCounter: router.packetCounter
-                    ))
+                    ), below: gwNodeID, extraPackets: 0)
                 }
             }
         }
@@ -1421,6 +1494,7 @@ extension NetworkMapSnapshot {
         //    rendered node IDs (preferring exact `(network, node)` + interface match, with
         //    network `0` wildcard fallback for non-extended LocalTalk/LToUDP links).
         let resolvedPeerFlows = resolvePeerFlows(input.peerFlows, against: nodes)
+        setOpenState(of: &nodes, chosen: input.openNodes)
 
         return NetworkMapSnapshot(
             hub: hubNode,
@@ -1432,6 +1506,39 @@ extension NetworkMapSnapshot {
             zoneCount: orderedZones.count,
             peerFlows: resolvedPeerFlows
         )
+    }
+
+    /// From this many AURP tunnels on, one node holds them all, and from this many zones on, the devices behind a
+    /// router are grouped by zone.
+    static let groupingThreshold = 3
+
+    private static func count(_ count: Int, _ noun: String) -> String {
+        count == 1 ? "1 \(noun)" : "\(count) \(noun)s"
+    }
+
+    /// The zones behind `routers`, including the ones that only their devices name.
+    private static func zoneNames(
+        of routers: [NetworkMapRouterGatewayInput], and devices: [NetworkMapNode]
+    ) -> [String] {
+        let names = distinctZones((routers.flatMap(\.zones) + devices.map(\.zone)).filter { !$0.isEmpty && $0 != "*" })
+        return names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// Mark the nodes that can be closed: the tunnels' item, zones, and routers on a local network, if anything is
+    /// below them.
+    private static func setOpenState(of nodes: inout [NetworkMapNode], chosen: [String: Bool]) {
+        let parents = Set(nodes.compactMap(\.parentID))
+        for index in nodes.indices where parents.contains(nodes[index].id) {
+            let node = nodes[index]
+            switch node.kind {
+            case .tunnelGroup, .zone:
+                nodes[index].isOpen = chosen[node.id] ?? false
+            case .routerGateway where node.parentID != hubNodeID:
+                nodes[index].isOpen = chosen[node.id] ?? true
+            default:
+                break
+            }
+        }
     }
 
     /// Resolves raw AppleTalk `(srcNet, srcNode) -> (dstNet, dstNode)` flow counters onto

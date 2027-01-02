@@ -29,8 +29,7 @@ extension AppState {
         let iface = target.interfaceName ?? ""
         let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
         let skipLive = isInteractiveMockMode
-            || node.kind == .hub
-            || node.kind.isGateway
+            || !node.kind.isDevice
             || (anaService.isDemoMode && ppcService.isDemoMode)
         networkMapState.remoteHostInspector.inspect(
             target: target,
@@ -49,7 +48,7 @@ extension AppState {
         let target = buildRemoteHostProbeTarget(for: node)
         let iface = target.interfaceName ?? ""
         let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
-        let skipLive = isInteractiveMockMode || node.kind == .hub || node.kind.isGateway
+        let skipLive = isInteractiveMockMode || !node.kind.isDevice
         networkMapState.remoteHostInspector.inspect(
             target: target,
             standaloneNode: isStandalone ? node : nil,

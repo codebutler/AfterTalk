@@ -406,7 +406,7 @@ extension AppState {
         switch node.kind {
         case .p2pPeer:
             openP2PSettingsWindow()
-        case .routerGateway:
+        case .routerGateway, .tunnelGroup:
             openRouterSettingsWindow()
         case .arapGateway, .arapClient:
             openARAPSettingsWindow()
@@ -464,6 +464,12 @@ extension AppState {
             return
         }
         var lines: [String] = ["\(node.title) (\(node.fabric.displayName))"]
+        if node.kind == .tunnelGroup || node.kind == .zone {
+            lines.append("Contents: \(node.subtitle)")
+        }
+        if !node.tunnelNames.isEmpty {
+            lines.append("Tunnels: \(node.tunnelNames.joined(separator: ", "))")
+        }
         if let addr = node.appleTalkAddress, !addr.isEmpty {
             lines.append("AppleTalk: \(addr)")
         }
@@ -509,6 +515,8 @@ extension AppState {
             openP2PActivityWindow()
         case .routerGateway:
             openRouterActivityWindow()
+        case .tunnelGroup, .zone:
+            if let isOpen = node.isOpen { setNetworkMapNode(node.id, open: !isOpen) }
         case .arapGateway, .arapClient:
             openARAPActivityWindow()
         case .localDevice, .remoteDevice:

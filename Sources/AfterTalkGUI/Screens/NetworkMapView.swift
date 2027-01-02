@@ -89,6 +89,7 @@ struct NetworkMapView: Screen {
             trigger: mapState.$showDropANACopyModal,
             targetMachine: mapState.dropANACopyTarget
         )
+        RenameTunnelGroupDialog(state: state)
     }
 
     // MARK: - Keyboard Accessibility (Spatial Arrows, Tab + Service Icons, Toolbar Handoff, Smooth-Scroll)
@@ -196,7 +197,20 @@ struct NetworkMapView: Screen {
             if let node = selectedNode, let cap = mapState.focusedServiceCapability {
                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                 triggerServiceIconAction(capability: cap, on: node)
+            } else if let node = selectedNode, let isOpen = node.isOpen {
+                state.setNetworkMapNode(node.id, open: !isOpen)
             }
+        }
+        // As in the Finder's lists
+        KeyboardShortcut(
+            ImGuiKey(ImGuiKey_RightArrow.rawValue), modifiers: .command, suppressWhenControlFocused: true
+        ) { [self] in
+            if let node = selectedNode, node.isOpen == false { state.setNetworkMapNode(node.id, open: true) }
+        }
+        KeyboardShortcut(
+            ImGuiKey(ImGuiKey_LeftArrow.rawValue), modifiers: .command, suppressWhenControlFocused: true
+        ) { [self] in
+            if let node = selectedNode, node.isOpen == true { state.setNetworkMapNode(node.id, open: false) }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_I.rawValue), modifiers: .command) { [self] in
             if let node = selectedNode {
@@ -382,7 +396,7 @@ struct NetworkMapView: Screen {
                 applyFocusTarget(.node(firstChild.id), layout: layout, viewportSize: viewportSize)
                 return
             }
-            if direction == .up, current.node.kind.isGateway, let parent {
+            if direction == .up, current.node.kind.isGateway, let parent, parent.node.kind == .hub {
                 applyFocusTarget(.node(parent.id), layout: layout, viewportSize: viewportSize)
                 return
             }
@@ -436,7 +450,7 @@ struct NetworkMapView: Screen {
         width: Float,
         height: Float
     ) -> Void {
-        let topoKey = snapshot.nodes.map(\.id).joined(separator: "|")
+        let topoKey = layout.nodes.map(\.id).joined(separator: "|")
         let viewportSize = ImVec2(width, height)
         let resizedSignificantly = abs(viewportSize.x - mapState.lastViewportSize.x) > 8
             || abs(viewportSize.y - mapState.lastViewportSize.y) > 8
@@ -729,7 +743,33 @@ struct NetworkMapView: Screen {
                         state.openNetworkMapInspector(for: node)
                     }
 
+                case .tunnelGroup, .zone:
+                    if let isOpen = node.isOpen {
+                        MenuItem(isOpen ? "Close" : "Open", shortcut: "Space") {
+                            state.setNetworkMapNode(node.id, open: !isOpen)
+                        }
+                    }
+                    if node.kind == .tunnelGroup {
+                        MenuItem("Rename...") {
+                            mapState.showRenameTunnelGroup = true
+                        }
+                        Separator()
+                        MenuItem("Router Settings...") {
+                            state.openSettingsForNetworkMapGateway(node)
+                        }
+                    }
+                    Separator()
+                    MenuItem("Get Info", shortcut: "Cmd+I") {
+                        state.openNetworkMapInspector(for: node)
+                    }
+
                 case .localPort, .routerGateway, .arapGateway:
+                    if let isOpen = node.isOpen {
+                        MenuItem(isOpen ? "Close" : "Open", shortcut: "Space") {
+                            state.setNetworkMapNode(node.id, open: !isOpen)
+                        }
+                        Separator()
+                    }
                     MenuItem("Rescan Network") {
                         state.refreshNetworkMapDiscovery()
                     }
@@ -1088,6 +1128,17 @@ struct NetworkMapView: Screen {
         return nil
     }
 
+    /// Opens or closes the node whose triangle is at `mouse`. The whole left end of the card counts, so that the small
+    /// triangle is easy to hit.
+    @discardableResult
+    private func toggleIfOnTriangle(_ mouse: ImVec2, screenNodes: [RenderedNodeInfo]) -> Bool {
+        guard let entry = screenNodes.last(where: { $0.rect.contains(mouse) }),
+              let isOpen = entry.layout.node.isOpen,
+              mouse.x < entry.rect.minX + Self.triangleZone * mapState.zoom else { return false }
+        state.setNetworkMapNode(entry.layout.id, open: !isOpen)
+        return true
+    }
+
     private func handleViewportHoverAndWheel(
         hovered: Bool,
         viewportRect: ScreenRect,
@@ -1262,6 +1313,7 @@ struct NetworkMapView: Screen {
         }
         if let hit = hitTestNode(at: mouse, screenNodes: screenNodes) {
             mapState.selectedNodeID = hit.id
+            toggleIfOnTriangle(mouse, screenNodes: screenNodes)
         } else {
             mapState.selectedNodeID = nil
         }
@@ -1320,6 +1372,7 @@ struct NetworkMapView: Screen {
             || orientButtons.container.contains(mouse) {
             return
         }
+        if toggleIfOnTriangle(mouse, screenNodes: screenNodes) { return }
         if let hit = hitTestNode(at: mouse, screenNodes: screenNodes) {
             // Double-click any node opens the unified Platinum Get Info inspector modal!
             state.openNetworkMapInspector(for: hit)
@@ -1408,6 +1461,8 @@ struct NetworkMapView: Screen {
             return icons.peer32 != ImTextureID_Invalid ? icons.peer32 : icons.peers32
         case .routerGateway:
             return icons.router32
+        case .tunnelGroup, .zone:
+            return icons.appleTalk32
         case .arapClient:
             return icons.modem32
         case .macSystem6:
@@ -1926,7 +1981,7 @@ struct NetworkMapView: Screen {
         if node.kind == .hub {
             fill = isDark ? IM_COL32(0x2B, 0x32, 0x4D, 0xFF) : IM_COL32(0xE6, 0xE8, 0xF2, 0xFF)
             border = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
-        } else if node.kind.isGateway {
+        } else if node.kind.isGateway || node.kind == .zone {
             // Subtle fabric-matched Platinum surface tint (11% Light / 15% Dark) with a neutral border
             let base = rgb(isDark ? IM_COL32(0x25, 0x27, 0x30, 0xFF) : IM_COL32(0xEC, 0xEC, 0xEF, 0xFF))
             fill = UI.blendedU32(base: base, tint: rgb(fabricColor(node.fabric, dark: isDark)), factor: isDark ? 0.15 : 0.11)
@@ -1942,6 +1997,42 @@ struct NetworkMapView: Screen {
             bottomRightBevel: isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F),
             title: isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
         )
+    }
+
+    /// The width of the left end of a card that holds the triangle.
+    private static let triangleZone: Float = 24
+    private static let triangleSize: Float = 12
+    /// Of the text in Geneva on a card. `AppFonts.geneva` itself has 12.
+    private static let detailTextSize: Float = 11
+
+    private func drawTriangle(
+        dl: UnsafeMutablePointer<ImDrawList>, x: Float, midY: Float, isOpen: Bool, isActiveWindow: Bool
+    ) {
+        let left = Int32(x)
+        let top = Int32((midY - Self.triangleSize * 0.5).rounded())
+        platinum_draw_disclosure_triangle(
+            dl, left, top, left + Int32(Self.triangleSize), top + Int32(Self.triangleSize), isOpen, isActiveWindow, false
+        )
+    }
+
+    /// The name and the number of devices of a zone, on its one-line card.
+    private func drawZoneText(
+        _ node: NetworkMapNode, dl: UnsafeMutablePointer<ImDrawList>, x0: Float, x1: Float, midY: Float, color: ImU32
+    ) {
+        let font = AppFonts.geneva
+        let size = Self.detailTextSize
+        let countWidth = UI.calcTextSize(node.subtitle, font: font).x * size / 12
+        let countX = x1 - 8 - countWidth
+        node.subtitle.withCString {
+            CImGui_DrawListAddTextUnclipped(dl, font, size, countX, midY - size * 0.5, color, $0)
+        }
+        let nameX = x0 + Self.triangleZone
+        let nameFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+        let nameSize: Float = 12
+        let name = TextFit.line(node.title, font: nameFont, maxWidth: max(18, countX - 8 - nameX) / (nameSize / 13))
+        name.withCString {
+            CImGui_DrawListAddTextUnclipped(dl, nameFont, nameSize, nameX, midY - nameSize * 0.5, color, $0)
+        }
     }
 
     private func drawNodeCardWorld(
@@ -2012,6 +2103,16 @@ struct NetworkMapView: Screen {
             }
         }
 
+        if let isOpen = node.isOpen {
+            drawTriangle(
+                dl: dl, x: x0 + 7, midY: y0 + h * 0.5, isOpen: isOpen, isActiveWindow: isActiveWindow
+            )
+        }
+        if node.kind == .zone {
+            drawZoneText(node, dl: dl, x0: x0, x1: x1, midY: y0 + h * 0.5, color: titleCol)
+            return
+        }
+
         // 7x7 pixelated circle Classic Mac LED jewel in exact 1.0x world space (transformed with card!)
         drawPixelCircleLED(
             dl: dl,
@@ -2023,7 +2124,7 @@ struct NetworkMapView: Screen {
         )
 
         // Left pixel-art 32x32 icon in 1.0x world space (transformed coherently with card!)
-        let padX: Float = 8.0
+        let padX: Float = node.isOpen == nil ? 8.0 : Self.triangleZone
         let baseIconDim: Float = isHub ? 30.0 : (isGateway ? 24.0 : 26.0)
         let iconX = x0 + padX
         let iconY = y0 + (h - baseIconDim) * 0.5
@@ -2057,15 +2158,22 @@ struct NetworkMapView: Screen {
             titleY = y0 + (h - totalContentH) * 0.5
             svcIconY = titleY + baseTitleSize + rowGap
         } else {
-            titleY = y0 + (h - baseTitleSize) * 0.5
+            titleY = y0 + (h - baseTitleSize) * 0.5 - (node.kind == .tunnelGroup ? 7 : 0)
             svcIconY = 0
         }
 
-        let worldTextAvailW = max(18.0, Float(layoutNode.rect.width) - 8.0 - baseIconDim - 7.0 - 15.0)
+        let worldTextAvailW = max(18.0, Float(layoutNode.rect.width) - padX - baseIconDim - 7.0 - 15.0)
         let baseScaleRatio = baseTitleSize / 13.0
         let clippedTitle = TextFit.line(node.title, font: titleFont, maxWidth: worldTextAvailW / baseScaleRatio)
         clippedTitle.withCString { cstr in
             CImGui_DrawListAddTextUnclipped(dl, titleFont, baseTitleSize, textX, titleY, titleCol, cstr)
+        }
+
+        if node.kind == .tunnelGroup {
+            let subtitle = TextFit.line(node.subtitle, font: AppFonts.geneva, maxWidth: (x1 - 6 - textX) * 12 / Self.detailTextSize)
+            subtitle.withCString {
+                CImGui_DrawListAddTextUnclipped(dl, AppFonts.geneva, Self.detailTextSize, textX, titleY + baseTitleSize + 3, titleCol, $0)
+            }
         }
 
         if hasSvcs {

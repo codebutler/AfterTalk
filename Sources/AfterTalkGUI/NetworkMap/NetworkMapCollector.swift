@@ -68,7 +68,9 @@ struct NetworkMapCollector {
             zones: zones(),
             hardwareIconOverrides: app.networkMapState.hardwareIconOverrides,
             gameLatencyByNodeKey: app.gameLobbies.latencyByNodeKey,
-            peerFlows: peerFlows()
+            peerFlows: peerFlows(),
+            openNodes: app.networkMapState.openNodes,
+            tunnelGroupName: app.networkMapState.tunnelGroupName
         )
     }
 
@@ -570,17 +572,18 @@ struct NetworkMapCollector {
                 let zones = Array(Set(routes.flatMap(\.zones))).sorted()
                 let minHops = max(1, Int(routes.map(\.hops).min() ?? 1))
                 let portID = routes.first?.portID ?? ""
-                let portPkts = rSnap.ports.first(where: { $0.id == portID }).map { $0.forwardedPackets } ?? 0
+                let port = rSnap.ports.first { $0.id == portID }
                 routerInputs.append(NetworkMapRouterGatewayInput(
                     id: "rtmp-\(hopKey)",
                     label: "Router \(hopKey)",
                     isAURP: false,
                     portID: portID,
+                    interfaceName: port?.interface,
                     nextHopAddress: routes.first?.nextHop.map { "\($0.network).\($0.node)" },
                     hopCount: minHops,
                     networkRanges: ranges,
                     zones: zones,
-                    packetCounter: portPkts
+                    packetCounter: port?.forwardedPackets ?? 0
                 ))
             }
         }

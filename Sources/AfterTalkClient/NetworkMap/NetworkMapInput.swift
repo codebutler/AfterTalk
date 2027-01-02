@@ -293,6 +293,8 @@ public struct NetworkMapRouterGatewayInput: Sendable, Equatable {
     public let label: String
     public let isAURP: Bool
     public let portID: String
+    /// The interface of that port, when it is not the same as `portID`.
+    public let interfaceName: String
     public let nextHopAddress: String?
     public let hopCount: Int
     public let networkRanges: [(start: UInt16, end: UInt16)]
@@ -304,6 +306,7 @@ public struct NetworkMapRouterGatewayInput: Sendable, Equatable {
         label: String,
         isAURP: Bool,
         portID: String,
+        interfaceName: String? = nil,
         nextHopAddress: String? = nil,
         hopCount: Int = 1,
         networkRanges: [(start: UInt16, end: UInt16)] = [],
@@ -314,6 +317,7 @@ public struct NetworkMapRouterGatewayInput: Sendable, Equatable {
         self.label = label
         self.isAURP = isAURP
         self.portID = portID
+        self.interfaceName = interfaceName ?? portID
         self.nextHopAddress = nextHopAddress
         self.hopCount = hopCount
         self.networkRanges = networkRanges
@@ -326,6 +330,7 @@ public struct NetworkMapRouterGatewayInput: Sendable, Equatable {
             && lhs.label == rhs.label
             && lhs.isAURP == rhs.isAURP
             && lhs.portID == rhs.portID
+            && lhs.interfaceName == rhs.interfaceName
             && lhs.nextHopAddress == rhs.nextHopAddress
             && lhs.hopCount == rhs.hopCount
             && lhs.zones == rhs.zones
@@ -428,6 +433,11 @@ public struct NetworkMapInput: Sendable, Equatable {
     public var gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics]
     /// Observed third-party bus & cross-fabric routed `(source -> destination)` AppleTalk flows.
     public var peerFlows: [NetworkMapPeerFlowInput]
+    /// Which nodes the user opened or closed, by node ID. The others are as they are at first: routers open,
+    /// zones and the tunnels' item closed.
+    public var openNodes: [String: Bool]
+    /// The user's name for the item that holds all AURP tunnels.
+    public var tunnelGroupName: String?
 
     public init(
         hubName: String = "AfterTalk",
@@ -446,7 +456,9 @@ public struct NetworkMapInput: Sendable, Equatable {
         zones: [String] = [],
         hardwareIconOverrides: [String: VintageHardwareIcon] = [:],
         gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:],
-        peerFlows: [NetworkMapPeerFlowInput] = []
+        peerFlows: [NetworkMapPeerFlowInput] = [],
+        openNodes: [String: Bool] = [:],
+        tunnelGroupName: String? = nil
     ) {
         self.hubName = hubName
         self.hubAddress = hubAddress
@@ -465,5 +477,7 @@ public struct NetworkMapInput: Sendable, Equatable {
         self.hardwareIconOverrides = hardwareIconOverrides
         self.gameLatencyByNodeKey = gameLatencyByNodeKey
         self.peerFlows = peerFlows
+        self.openNodes = openNodes
+        self.tunnelGroupName = tunnelGroupName
     }
 }
