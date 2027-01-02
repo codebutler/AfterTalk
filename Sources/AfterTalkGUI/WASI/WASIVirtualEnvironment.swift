@@ -283,6 +283,8 @@ actor WASINodeSocketIO: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTal
 /// (`0x809B` DDP, `0x80F3` AARP, `09:00:07:ff:ff:ff` multicast) to and from the browser's
 /// JS L2 learning Ethernet switch while running a real `AFPServerCore` (`"AfterTalk"` /
 /// `"Macintosh HD"`) and live NBP discovery.
+///
+/// The browser module has one thread, so the `nonisolated(unsafe)` values need no lock.
 @MainActor
 final class WASIVirtualEnvironment {
     static let shared = WASIVirtualEnvironment()

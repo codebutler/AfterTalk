@@ -47,6 +47,7 @@ final class FSKitMountService {
     @State var helperErrorMessage: String? = nil
 
     #if os(macOS)
+    // Set once in `init` and read again only in `deinit`, which is not on the main actor.
     private nonisolated(unsafe) var mountObserver: (any NSObjectProtocol)?
     private nonisolated(unsafe) var unmountObserver: (any NSObjectProtocol)?
     private nonisolated(unsafe) var activeObserver: (any NSObjectProtocol)?

@@ -343,14 +343,13 @@ public enum AFPServerProber {
         let browser = NWBrowser(for: descriptor, using: parameters)
         let queue = DispatchQueue(label: "com.codebutler.aftertalk.bonjour.oneshot")
 
-        let lock = NSLock()
-        nonisolated(unsafe) var collected: [String: (name: String, domain: String, endpoint: NWEndpoint)] = [:]
+        let collected = Locked<[String: (name: String, domain: String, endpoint: NWEndpoint)]>([:])
 
         browser.browseResultsChangedHandler = { results, _ in
-            lock.withLock {
+            collected.withLock { found in
                 for result in results {
                     if case .service(let name, _, let domain, _) = result.endpoint {
-                        collected["\(name)|\(domain)"] = (name, domain, result.endpoint)
+                        found["\(name)|\(domain)"] = (name, domain, result.endpoint)
                     }
                 }
             }
@@ -359,7 +358,7 @@ public enum AFPServerProber {
         try? await Task.sleep(for: timeout)
         browser.cancel()
 
-        let snapshot = lock.withLock { Array(collected.values) }
+        let snapshot = collected.withLock { Array($0.values) }
         var resolved: [RawBonjourEntry] = []
         for item in snapshot {
             let hostPort = await resolveBonjourEndpoint(item.endpoint, queue: queue)
@@ -379,12 +378,11 @@ public enum AFPServerProber {
     ) async -> (host: String, port: UInt16)? {
         await withCheckedContinuation { continuation in
             let conn = NWConnection(to: endpoint, using: .tcp)
-            let lock = NSLock()
-            nonisolated(unsafe) var resumed = false
+            let isResumed = Locked(false)
             let finish: @Sendable ((host: String, port: UInt16)?) -> Void = { value in
-                let shouldResume = lock.withLock {
-                    if resumed { return false }
-                    resumed = true
+                let shouldResume = isResumed.withLock { isResumed in
+                    if isResumed { return false }
+                    isResumed = true
                     return true
                 }
                 guard shouldResume else { return }

@@ -415,7 +415,7 @@ final class WASIFSAccessBridge: @unchecked Sendable {
 /// Mutable live metadata box shared with `WASIFSAccessVolume` so live renames and read-only
 /// toggles via `AFPServerCore.updateVolume(volumeID:name:isReadOnly:access:)` update volume
 /// attributes and write guards without reallocating the volume actor or discarding CNIDs.
-private final class WASIFSVolumeMetadataBox: @unchecked Sendable {
+private final class WASIFSVolumeMetadataBox: @unchecked Sendable { // The browser module has one thread.
     var name: String
     var isReadOnly: Bool
 

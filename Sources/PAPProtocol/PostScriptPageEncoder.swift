@@ -106,8 +106,6 @@ public enum PostScriptPageEncoder {
         paper: inout PostScriptPaper,
         to out: inout Data
     ) {
-        let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
-
         // Compute original physical page size in PostScript points (1/72 inch) BEFORE
         // pixel downsampling so 300-DPI AirPrint URF/PWG-Raster US Letter pages
         // (2550x3300 @ 300 DPI = 612x792 pt) stay full-size on the LaserWriter page
@@ -152,86 +150,96 @@ public enum PostScriptPageEncoder {
             page = rawPage
         }
 
+        setup += "\(formatPSDouble(originX)) \(formatPSDouble(originY)) translate\n"
+        setup += "\(formatPSDouble(drawW)) \(formatPSDouble(drawH)) scale\n"
+        out.append(contentsOf: setup.utf8)
         if colorMode {
-            let rowBytes = page.width * 3
-            let preamble = setup + """
-            \(formatPSDouble(originX)) \(formatPSDouble(originY)) translate
-            \(formatPSDouble(drawW)) \(formatPSDouble(drawH)) scale
-            /picstr \(rowBytes) string def
-            \(page.width) \(page.height) 8 [\(page.width) 0 0 -\(page.height) 0 \(page.height)]
-            { currentfile picstr readhexstring pop } false 3 colorimage
-
-            """
-            out.append(contentsOf: preamble.utf8)
-
-            var hexLine: [UInt8] = []
-            hexLine.reserveCapacity(80)
-            for y in 0..<page.height {
-                for x in 0..<page.width {
-                    let px = page.pixel(x: x, y: y)
-                    for b in [px.r, px.g, px.b] {
-                        hexLine.append(hexDigits[Int(b >> 4)])
-                        hexLine.append(hexDigits[Int(b & 0x0F)])
-                        if hexLine.count >= 78 {
-                            hexLine.append(0x0A)
-                            out.append(contentsOf: hexLine)
-                            hexLine.removeAll(keepingCapacity: true)
-                        }
-                    }
-                }
-            }
-            if !hexLine.isEmpty {
-                hexLine.append(0x0A)
-                out.append(contentsOf: hexLine)
-            }
+            appendColorImage(page, to: &out)
         } else {
-            // Monochrome 1-bit Floyd-Steinberg dithered Level 1 `image` (bit 1 = white, bit 0 = black).
-            let dithered = page.dithered(color: false)
-            let rowBytes = (dithered.width + 7) / 8
-            let preamble = setup + """
-            \(formatPSDouble(originX)) \(formatPSDouble(originY)) translate
-            \(formatPSDouble(drawW)) \(formatPSDouble(drawH)) scale
-            /picstr \(rowBytes) string def
-            \(dithered.width) \(dithered.height) 1 [\(dithered.width) 0 0 -\(dithered.height) 0 \(dithered.height)]
-            { currentfile picstr readhexstring pop } image
-
-            """
-            out.append(contentsOf: preamble.utf8)
-
-            var hexLine: [UInt8] = []
-            hexLine.reserveCapacity(80)
-            for y in 0..<dithered.height {
-                for byteCol in 0..<rowBytes {
-                    var packed: UInt8 = 0
-                    for bit in 0..<8 {
-                        let x = byteCol * 8 + bit
-                        let isWhite: Bool
-                        if x < dithered.width {
-                            let px = dithered.pixel(x: x, y: y)
-                            isWhite = (Int(px.r) + Int(px.g) + Int(px.b)) >= 384
-                        } else {
-                            isWhite = true
-                        }
-                        if isWhite {
-                            packed |= (0x80 >> bit)
-                        }
-                    }
-                    hexLine.append(hexDigits[Int(packed >> 4)])
-                    hexLine.append(hexDigits[Int(packed & 0x0F)])
-                    if hexLine.count >= 78 {
-                        hexLine.append(0x0A)
-                        out.append(contentsOf: hexLine)
-                        hexLine.removeAll(keepingCapacity: true)
-                    }
-                }
-            }
-            if !hexLine.isEmpty {
-                hexLine.append(0x0A)
-                out.append(contentsOf: hexLine)
-            }
+            appendMonochromeImage(page, to: &out)
         }
 
         out.append(contentsOf: "grestore\nshowpage\n".utf8)
+    }
+
+    /// Appends the pixels as a Level 2 `colorimage` of 8 bits per color, in hexadecimal.
+    private static func appendColorImage(_ page: RasterPage, to out: inout Data) {
+        let rowBytes = page.width * 3
+        let preamble = """
+        /picstr \(rowBytes) string def
+        \(page.width) \(page.height) 8 [\(page.width) 0 0 -\(page.height) 0 \(page.height)]
+        { currentfile picstr readhexstring pop } false 3 colorimage
+
+        """
+        out.append(contentsOf: preamble.utf8)
+
+        var hex = HexLines()
+        for y in 0..<page.height {
+            for x in 0..<page.width {
+                let px = page.pixel(x: x, y: y)
+                for byte in [px.r, px.g, px.b] { hex.append(byte) }
+            }
+        }
+        hex.finish()
+        out.append(contentsOf: hex.data)
+    }
+
+    /// Appends the pixels as a dithered Level 1 `image` of 1 bit per pixel, in hexadecimal.
+    private static func appendMonochromeImage(_ page: RasterPage, to out: inout Data) {
+        // Monochrome 1-bit Floyd-Steinberg dithered Level 1 `image` (bit 1 = white, bit 0 = black).
+        let dithered = page.dithered(color: false)
+        let rowBytes = (dithered.width + 7) / 8
+        let preamble = """
+        /picstr \(rowBytes) string def
+        \(dithered.width) \(dithered.height) 1 [\(dithered.width) 0 0 -\(dithered.height) 0 \(dithered.height)]
+        { currentfile picstr readhexstring pop } image
+
+        """
+        out.append(contentsOf: preamble.utf8)
+
+        var hex = HexLines()
+        for y in 0..<dithered.height {
+            for byteCol in 0..<rowBytes {
+                var packed: UInt8 = 0
+                for bit in 0..<8 {
+                    let x = byteCol * 8 + bit
+                    let isWhite: Bool
+                    if x < dithered.width {
+                        let px = dithered.pixel(x: x, y: y)
+                        isWhite = (Int(px.r) + Int(px.g) + Int(px.b)) >= 384
+                    } else {
+                        isWhite = true
+                    }
+                    if isWhite {
+                        packed |= (0x80 >> bit)
+                    }
+                }
+                hex.append(packed)
+            }
+        }
+        hex.finish()
+        out.append(contentsOf: hex.data)
+    }
+
+    /// Bytes as hexadecimal text in lines of up to 78 digits.
+    private struct HexLines {
+        private static let digits: [UInt8] = Array("0123456789ABCDEF".utf8)
+        private(set) var data: [UInt8] = []
+        private var column = 0
+
+        mutating func append(_ byte: UInt8) {
+            data.append(Self.digits[Int(byte >> 4)])
+            data.append(Self.digits[Int(byte & 0x0F)])
+            column += 2
+            if column >= 78 { finish() }
+        }
+
+        /// Ends the line, if it has any digits.
+        mutating func finish() {
+            guard column > 0 else { return }
+            data.append(0x0A)
+            column = 0
+        }
     }
 
     private static func formatPSDouble(_ value: Double) -> String {

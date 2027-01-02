@@ -1122,146 +1122,120 @@ private enum CSSURLRewriter {
         normalizeCharsetToUTF8: Bool,
         onDowngradedAuthority: ((HTTPSAuthorityKey) -> Void)?
     ) -> String {
-        let chars = Array(css)
-        let count = chars.count
-        var output = ""
-        output.reserveCapacity(css.count)
-        var i = 0
-        var nextCheck = 0
-
-        while i < count {
-            if i >= nextCheck {
-                if WorkLimit.isOver { return output }
-                nextCheck = i + 4096
-            }
-            // 1. CSS Comment (`/* ... */`, CSS Syntax Level 3 §4.3.2): copy verbatim.
-            if i + 1 < count && chars[i] == "/" && chars[i + 1] == "*" {
-                output.append("/*")
-                i += 2
-                while i < count {
-                    if i + 1 < count && chars[i] == "*" && chars[i + 1] == "/" {
-                        output.append("*/")
-                        i += 2
-                        break
-                    }
-                    output.append(chars[i])
-                    i += 1
-                }
-                continue
-            }
-
-            // 2. `@charset "...";` normalization when re-emitting CSS as UTF-8.
-            if normalizeCharsetToUTF8 && chars[i] == "@" && matchesASCII(chars, at: i, literal: "@charset") {
-                output.append("@charset")
-                i += 8
-                while i < count && chars[i].isWhitespace {
-                    output.append(chars[i])
-                    i += 1
-                }
-                if i < count && (chars[i] == "'" || chars[i] == "\"") {
-                    let (_, nextIdx) = consumeQuotedString(chars, startingAt: i)
-                    output.append("\"utf-8\"")
-                    i = nextIdx
-                    continue
-                }
-                continue
-            }
-
-            // 3. `@import` at-rule followed by a quoted string (CSS Cascading §3).
-            if chars[i] == "@" && matchesASCII(chars, at: i, literal: "@import") {
-                output.append(contentsOf: chars[i..<(i + 7)])
-                i += 7
-                while i < count && chars[i].isWhitespace {
-                    output.append(chars[i])
-                    i += 1
-                }
-                if i < count && (chars[i] == "'" || chars[i] == "\"") {
-                    let quote = chars[i]
-                    let (rawString, nextIdx) = consumeQuotedString(chars, startingAt: i)
-                    let rewritten = HTMLRewriter.rewriteURLValue(
-                        rawString,
-                        unwrapWayback: unwrapWayback,
-                        onDowngradedAuthority: onDowngradedAuthority
-                    )
-                    output.append(quote)
-                    output.append(rewritten)
-                    if nextIdx <= count && nextIdx > i + 1 && chars[nextIdx - 1] == quote {
-                        output.append(quote)
-                    }
-                    i = nextIdx
-                    continue
-                }
-                continue
-            }
-
-            // 4. `url(...)` token (CSS Syntax Level 3 §4.3.6), guarded against matching inside
-            //    a longer identifier such as `data-url(` or `myurl(`.
-            if (chars[i] == "u" || chars[i] == "U") && matchesASCII(chars, at: i, literal: "url(") {
-                let prevIsIdent = i > 0 && isCSSIdentChar(chars[i - 1])
-                if !prevIsIdent {
-                    output.append(contentsOf: chars[i..<(i + 4)])
-                    i += 4
-                    while i < count && chars[i].isWhitespace {
-                        output.append(chars[i])
-                        i += 1
-                    }
-                    if i < count && (chars[i] == "'" || chars[i] == "\"") {
-                        let quote = chars[i]
-                        let (rawString, nextIdx) = consumeQuotedString(chars, startingAt: i)
-                        let rewritten = HTMLRewriter.rewriteURLValue(
-                            rawString,
-                            unwrapWayback: unwrapWayback,
-                            onDowngradedAuthority: onDowngradedAuthority
-                        )
-                        output.append(quote)
-                        output.append(rewritten)
-                        if nextIdx <= count && nextIdx > i + 1 && chars[nextIdx - 1] == quote {
-                            output.append(quote)
-                        }
-                        i = nextIdx
-                    } else {
-                        let start = i
-                        while i < count && chars[i] != ")" {
-                            if chars[i] == "\\" && i + 1 < count {
-                                i += 2
-                            } else {
-                                i += 1
-                            }
-                        }
-                        let rawURL = String(chars[start..<i]).trimmingCharacters(in: .whitespaces)
-                        output.append(
-                            HTMLRewriter.rewriteURLValue(
-                                rawURL,
-                                unwrapWayback: unwrapWayback,
-                                onDowngradedAuthority: onDowngradedAuthority
-                            )
-                        )
-                        if i < count && chars[i] == ")" {
-                            output.append(")")
-                            i += 1
-                        }
-                    }
-                    continue
-                }
-            }
-
-            // 5. Standalone CSS string literal (e.g. `content: "url(https://...)"`): copy verbatim.
-            if chars[i] == "'" || chars[i] == "\"" {
-                let quote = chars[i]
-                let (rawString, nextIdx) = consumeQuotedString(chars, startingAt: i)
-                output.append(quote)
-                output.append(rawString)
-                if nextIdx <= count && nextIdx > i + 1 && chars[nextIdx - 1] == quote {
-                    output.append(quote)
-                }
-                i = nextIdx
-                continue
-            }
-
-            output.append(chars[i])
-            i += 1
+        var pass = Pass(chars: Array(css), normalizesCharset: normalizeCharsetToUTF8) { url in
+            HTMLRewriter.rewriteURLValue(url, unwrapWayback: unwrapWayback, onDowngradedAuthority: onDowngradedAuthority)
         }
-        return output
+        return pass.run()
+    }
+
+    /// One walk through a style sheet, copying it to `output` with the addresses changed.
+    private struct Pass {
+        let chars: [Character]
+        let normalizesCharset: Bool
+        let rewriteURL: (String) -> String
+        private var output = ""
+        private var i = 0
+
+        init(chars: [Character], normalizesCharset: Bool, rewriteURL: @escaping (String) -> String) {
+            self.chars = chars
+            self.normalizesCharset = normalizesCharset
+            self.rewriteURL = rewriteURL
+            output.reserveCapacity(chars.count)
+        }
+
+        mutating func run() -> String {
+            var nextCheck = 0
+            while i < chars.count {
+                if i >= nextCheck {
+                    if WorkLimit.isOver { return output }
+                    nextCheck = i + 4096
+                }
+                if i + 1 < chars.count && chars[i] == "/" && chars[i + 1] == "*" {
+                    copyComment()
+                } else if normalizesCharset && chars[i] == "@" && matchesASCII(chars, at: i, literal: "@charset") {
+                    normalizeCharset()
+                } else if chars[i] == "@" && matchesASCII(chars, at: i, literal: "@import") {
+                    // `@import` at-rule followed by a quoted string (CSS Cascading §3).
+                    copy(7)
+                    copyWhitespace()
+                    if isAtQuote { copyString(rewriting: true) }
+                } else if (chars[i] == "u" || chars[i] == "U") && matchesASCII(chars, at: i, literal: "url("),
+                          !(i > 0 && isCSSIdentChar(chars[i - 1])) {
+                    // Guarded against matching inside a longer identifier such as `data-url(` or `myurl(`.
+                    rewriteURLToken()
+                } else if isAtQuote {
+                    // Standalone CSS string literal (e.g. `content: "url(https://...)"`): copy verbatim.
+                    copyString(rewriting: false)
+                } else {
+                    copy(1)
+                }
+            }
+            return output
+        }
+
+        private var isAtQuote: Bool {
+            i < chars.count && (chars[i] == "'" || chars[i] == "\"")
+        }
+
+        private mutating func copy(_ count: Int) {
+            output.append(contentsOf: chars[i..<(i + count)])
+            i += count
+        }
+
+        private mutating func copyWhitespace() {
+            while i < chars.count && chars[i].isWhitespace { copy(1) }
+        }
+
+        /// CSS Comment (`/* ... */`, CSS Syntax Level 3 §4.3.2): copy verbatim.
+        private mutating func copyComment() {
+            copy(2)
+            while i < chars.count {
+                if i + 1 < chars.count && chars[i] == "*" && chars[i + 1] == "/" {
+                    copy(2)
+                    break
+                }
+                copy(1)
+            }
+        }
+
+        /// `@charset "...";` normalization when re-emitting CSS as UTF-8.
+        private mutating func normalizeCharset() {
+            output.append("@charset")
+            i += 8
+            copyWhitespace()
+            guard isAtQuote else { return }
+            output.append("\"utf-8\"")
+            i = consumeQuotedString(chars, startingAt: i).nextIndex
+        }
+
+        /// Copies a quoted string, as the address in it or unchanged.
+        private mutating func copyString(rewriting: Bool) {
+            let quote = chars[i]
+            let (content, nextIdx) = consumeQuotedString(chars, startingAt: i)
+            output.append(quote)
+            output.append(rewriting ? rewriteURL(content) : content)
+            if nextIdx <= chars.count && nextIdx > i + 1 && chars[nextIdx - 1] == quote {
+                output.append(quote)
+            }
+            i = nextIdx
+        }
+
+        /// `url(...)` token (CSS Syntax Level 3 §4.3.6).
+        private mutating func rewriteURLToken() {
+            copy(4)
+            copyWhitespace()
+            guard !isAtQuote else { return copyString(rewriting: true) }
+            let start = i
+            while i < chars.count && chars[i] != ")" {
+                if chars[i] == "\\" && i + 1 < chars.count {
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+            output.append(rewriteURL(String(chars[start..<i]).trimmingCharacters(in: .whitespaces)))
+            if i < chars.count { copy(1) }
+        }
     }
 
     private static func consumeQuotedString(_ chars: [Character], startingAt startQuote: Int) -> (content: String, nextIndex: Int) {

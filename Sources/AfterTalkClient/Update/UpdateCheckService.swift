@@ -245,6 +245,7 @@ public protocol UpdatePreferencesStore: Sendable {
 }
 
 /// `UserDefaults`-backed ``UpdatePreferencesStore`` shared across macOS and Linux.
+/// Safe to share: `UserDefaults` may be used from any thread, but is not marked `Sendable`.
 public struct UserDefaultsUpdatePreferencesStore: UpdatePreferencesStore, @unchecked Sendable {
     public static let automaticChecksDefaultsKey = "AfterTalkGUI.AutomaticUpdateChecks"
     public static let lastCheckDefaultsKey = "AfterTalkGUI.LastUpdateCheckDate"

@@ -17,25 +17,9 @@ import Glibc
 #endif
 import SwiftImGui
 import RetroProxy
+import Utilities
 
 extension ScreenshotCapture {
-    private final class DefaultsChangeCounter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _count = 0
-
-        func increment() {
-            lock.lock()
-            _count += 1
-            lock.unlock()
-        }
-
-        var count: Int {
-            lock.lock()
-            defer { lock.unlock() }
-            return _count
-        }
-    }
-
     /// Sweeps every Settings pane, Service Activity window, and the Setup Wizard,
     /// failing with a non-zero exit code if idle rendering triggers any `UserDefaults`
     /// mutation or spurious MCP service restart.
@@ -58,20 +42,20 @@ extension ScreenshotCapture {
 
         func verifyIdle(_ label: String, settleMs: Int = 100, observeMs: Int = 250) async {
             await waitFrames(settleMs)
-            let counter = DefaultsChangeCounter()
+            let counter = Locked(0)
             let observer = NotificationCenter.default.addObserver(
                 forName: UserDefaults.didChangeNotification,
                 object: nil,
                 queue: nil
             ) { _ in
-                counter.increment()
+                counter.withLock { $0 += 1 }
             }
             let mcpStartsBefore = appState.mcpService.startInvocationCount
 
             await waitFrames(observeMs)
 
             NotificationCenter.default.removeObserver(observer)
-            let defaultsWrites = counter.count
+            let defaultsWrites = counter.withLock { $0 }
             let mcpStarts = appState.mcpService.startInvocationCount - mcpStartsBefore
 
             if defaultsWrites == 0 && mcpStarts == 0 {
