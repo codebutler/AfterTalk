@@ -75,6 +75,9 @@ const OFLAGS_TRUNC = 8;
 
 const FDFLAGS_APPEND = 1;
 
+const FSTFLAGS_MTIM = 4;
+const FSTFLAGS_MTIM_NOW = 8;
+
 const WHENCE_SET = 0;
 const WHENCE_CUR = 1;
 const WHENCE_END = 2;
@@ -186,6 +189,11 @@ export function joinVfs(base, rel) {
     else parts.push(seg);
   }
   return '/' + parts.join('/');
+}
+
+/** Whether `rel` can only be a folder: POSIX resolves a path that ends in a slash as if "." followed (4.13). */
+function namesFolder(rel) {
+  return rel.endsWith('/');
 }
 
 function parentOf(p) {
@@ -597,6 +605,7 @@ class SyncVfsDir {
     try {
       const st = p === '/dev' ? { type: 'dir', size: 0 } : this.vfs.stat(p);
       if (!st) return { ret: WASI_ERRNO.NOENT, filestat: null };
+      if (st.type !== 'dir' && namesFolder(pathStr)) return { ret: WASI_ERRNO.NOTDIR, filestat: null };
       return { ret: 0, filestat: statToFilestat(p, st) };
     } catch (e) {
       return { ret: errnoOf(e), filestat: null };
@@ -626,6 +635,7 @@ class SyncVfsDir {
     if (st && excl) return { ret: WASI_ERRNO.EXIST, fd_obj: null };
     if (!st) {
       if (!creat) return { ret: WASI_ERRNO.NOENT, fd_obj: null };
+      if (!wantDir && namesFolder(pathStr)) return { ret: WASI_ERRNO.ISDIR, fd_obj: null };
       try {
         if (wantDir) this.vfs.mkdir(p);
         else this.vfs.write(p, 0, new Uint8Array(0));
@@ -636,7 +646,7 @@ class SyncVfsDir {
       if (!st) return { ret: WASI_ERRNO.IO, fd_obj: null };
     }
 
-    if (wantDir && st.type !== 'dir') return { ret: WASI_ERRNO.NOTDIR, fd_obj: null };
+    if ((wantDir || namesFolder(pathStr)) && st.type !== 'dir') return { ret: WASI_ERRNO.NOTDIR, fd_obj: null };
     if (st.type === 'dir') {
       return { ret: 0, fd_obj: new SyncVfsDir(this.vfs, p, null, this.terminal) };
     }
@@ -851,6 +861,23 @@ export function runWasi({
     return true;
   }
 
+  /** Sets the modification date of an item. The file system keeps no date of the last access. */
+  function setModifiedAt(vfs, path, mtim, flags) {
+    let ms;
+    if (flags & FSTFLAGS_MTIM) ms = Math.max(0, Number(BigInt(mtim) / 1_000_000n));
+    else if (flags & FSTFLAGS_MTIM_NOW) ms = Date.now();
+    else return 0;
+    try {
+      vfs.setModifiedAt(path, ms);
+      return 0;
+    } catch (e) {
+      const errno = errnoOf(e);
+      // A mounted volume takes no dates. `cp -p` and `mv` still copied the file, so only `touch` says so.
+      const program = argv.at(argv[0] === 'busybox' ? 1 : 0);
+      return errno === WASI_ERRNO.NOTSUP && program !== 'touch' ? 0 : errno;
+    }
+  }
+
   /** Closes what a descriptor stood for, unless another descriptor still stands for it. */
   function closeEntry(entry) {
     if (fds.includes(entry)) return 0;
@@ -974,8 +1001,11 @@ export function runWasi({
       if (typeof entry.fd_filestat_set_size !== 'function') return WASI_ERRNO.BADF;
       return entry.fd_filestat_set_size(BigInt(size));
     },
-    fd_filestat_set_times(fd) {
-      return fds[fd] ? 0 : WASI_ERRNO.BADF;
+    fd_filestat_set_times(fd, _atim, mtim, flags) {
+      const entry = fds[fd];
+      if (!entry) return WASI_ERRNO.BADF;
+      const hasDate = entry instanceof SyncVfsFile || entry instanceof SyncVfsDir;
+      return hasDate ? setModifiedAt(entry.vfs, entry.path, mtim, flags) : 0;
     },
     fd_allocate(fd, offset, len) {
       const entry = fds[fd];
@@ -1021,6 +1051,7 @@ export function runWasi({
     fd_seek(fd, offset, whence, newOffsetPtr) {
       const entry = fds[fd];
       if (!entry) return WASI_ERRNO.BADF;
+      if (typeof entry.fd_seek !== 'function') return WASI_ERRNO.ISDIR;
       const r = entry.fd_seek(BigInt(offset), whence);
       if (r.ret !== 0) return r.ret;
       memView().setBigUint64(newOffsetPtr, r.offset, true);
@@ -1029,6 +1060,7 @@ export function runWasi({
     fd_tell(fd, offsetPtr) {
       const entry = fds[fd];
       if (!entry) return WASI_ERRNO.BADF;
+      if (typeof entry.fd_tell !== 'function') return WASI_ERRNO.ISDIR;
       const r = entry.fd_tell();
       if (r.ret !== 0) return r.ret;
       memView().setBigUint64(offsetPtr, r.offset, true);
@@ -1187,10 +1219,16 @@ export function runWasi({
       writeFilestat(memView(), bufPtr, r.filestat);
       return 0;
     },
-    path_filestat_set_times(dirFd) {
+    path_filestat_set_times(dirFd, _lookupFlags, pathPtr, pathLen, _atim, mtim, flags) {
       const dir = dirAt(dirFd);
       if (!dir) return WASI_ERRNO.BADF;
-      return dir instanceof SyncVfsDir ? 0 : WASI_ERRNO.NOTDIR;
+      if (!(dir instanceof SyncVfsDir)) return WASI_ERRNO.NOTDIR;
+      const pathStr = readGuestStr(pathPtr, pathLen);
+      const path = joinVfs(dir.path, pathStr);
+      if (path === '/dev/tty' || STD_DEVICES.has(path)) return 0;
+      // `touch` creates the file when this answers that there is none.
+      const found = dir.path_filestat_get(pathStr);
+      return found.ret !== 0 ? found.ret : setModifiedAt(dir.vfs, path, mtim, flags);
     },
     path_open(dirFd, _dirFlags, pathPtr, pathLen, oflags, rightsBase, _rightsInh, fdFlags, openedFdPtr) {
       const dir = dirAt(dirFd);
@@ -1247,6 +1285,9 @@ export function runWasi({
         return WASI_ERRNO.PERM;
       }
       try {
+        if ((namesFolder(oldPath) || namesFolder(newPath)) && from.vfs.stat(src)?.type === 'file') {
+          return WASI_ERRNO.NOTDIR;
+        }
         from.vfs.move(src, dst);
         return 0;
       } catch (e) {

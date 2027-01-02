@@ -716,6 +716,15 @@ export function createWasiShim(options = {}) {
       emitPut(norm, node);
       return true;
     },
+    /** Sets the modification date, in milliseconds since 1970. */
+    setModifiedAt(path, ms) {
+      const norm = normalizePath(path);
+      const node = vfs.get(norm);
+      if (!node) return false;
+      node.mtime = BigInt(Math.trunc(ms)) * 1_000_000n;
+      emitPut(norm, node);
+      return true;
+    },
     listXattr(path) {
       const node = vfs.get(normalizePath(path));
       if (!node) return null;

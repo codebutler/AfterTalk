@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import {
   ClientHandshake,
   adminChannel,
+  adminKeyInHash,
   adminTopicTag,
   challengeMessage,
   handshakeTranscriptHash,
@@ -290,4 +291,14 @@ test('the service buttons ask the daemon by name, and pass on its refusal', asyn
     { restartService: { serviceID: 'files' } },
     { stopService: { serviceID: 'files' } },
   ]);
+});
+
+test('the address of the page can hold an admin key or link, also a damaged one', () => {
+  const key = makeAdminPairingKey(filled(32, 1), secret);
+  const link = `aftertalk://admin/${key}?name=R%26D%20Pi`;
+  assert.equal(adminKeyInHash(''), '');
+  assert.equal(adminKeyInHash(`#key=${key}`), key);
+  assert.equal(adminKeyInHash(`#key=${encodeURIComponent(link)}`), link);
+  assert.equal(parseAdminPairingKey(adminKeyInHash(`#${link}`)).hostNameHint, 'R&D Pi');
+  assert.throws(() => parseAdminPairingKey(adminKeyInHash('#aftertalk://admin/aftadmin1abc%zz')), /Invalid admin key/);
 });

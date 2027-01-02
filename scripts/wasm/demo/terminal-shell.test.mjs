@@ -632,6 +632,84 @@ test('rm -r deletes a folder with hundreds of files, and invisible ones', async 
   }
 });
 
+test('a wrong number for sleep only fails that command', async () => {
+  const { shell, run } = await startShell();
+  try {
+    for (const number of ['1x', '-1']) {
+      const failed = await run(`sleep ${number}`);
+      assert.notEqual(failed.exitCode, 0, number);
+      assert.match(failed.stderr, /sleep/, number);
+    }
+    assert.deepEqual(await run('sleep 0.1 && echo slept'), { exitCode: 0, stdout: 'slept\n', stderr: '' });
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('touch creates a file, and sets dates', async () => {
+  const mcp = createDemoMCPHarness();
+  const { wasi, shell, run } = await startShell({ callMCPTool: mcp.callMCPTool });
+  const done = { exitCode: 0, stdout: '', stderr: '' };
+  const modified = (name) => wasi.stat(`/home/aftertalk/${name}`)?.mtimeMs;
+  const date = Date.UTC(2001, 2, 24, 12, 30);
+  try {
+    assert.deepEqual(await run('touch new; echo $? n*'), { exitCode: 0, stdout: '0 new\n', stderr: '' });
+    assert.deepEqual(await run('touch -c none'), done);
+    assert.equal(modified('none'), undefined);
+
+    for (const name of ['new', 'dated']) {
+      assert.deepEqual(await run(`touch -d '2001-03-24 12:30:00' ${name}`), done);
+      assert.equal(modified(name), date, name);
+    }
+    // BusyBox reports owner and permissions, which this file system doesn't have.
+    assert.doesNotMatch((await run('cp -p dated copy; touch -r dated other')).stderr, /times/);
+    assert.equal(modified('copy'), date);
+    assert.equal(modified('other'), date);
+
+    const before = Date.now();
+    assert.deepEqual(await run('touch dated'), done);
+    assert.ok(modified('dated') >= before);
+
+    // What is written just before must not set the date again when it is stored.
+    await run("exec 3> open; echo text >&3; touch -d '2001-03-24 12:30:00' open; exec 3>&-");
+    assert.equal(modified('open'), date);
+    assert.equal((await run('cat open')).stdout, 'text\n');
+
+    await run('aft afp mount AfterTalk "AfterTalk Shared"; cd "/Volumes/AfterTalk Shared"');
+    assert.deepEqual(await run('touch made'), done);
+    assert.ok(mcp.files.has('/made'));
+    const refused = await run('touch ReadMe.txt');
+    assert.notEqual(refused.exitCode, 0);
+    assert.match(refused.stderr, /ReadMe\.txt/);
+    assert.doesNotMatch((await run('cp -p ~/copy .; mv ~/other .')).stderr, /times/);
+    assert.ok(mcp.files.has('/copy') && mcp.files.has('/other'));
+  } finally {
+    shell.dispose();
+  }
+});
+
+test('a folder where a file belongs gives an ordinary error', async () => {
+  const { wasi, shell, run } = await startShell();
+  try {
+    wasi.writeFile('/home/aftertalk/file', enc.encode('text'));
+    await run('mkdir folder');
+    const tail = await run('tail folder');
+    assert.notEqual(tail.exitCode, 0);
+    assert.doesNotMatch(tail.stderr, /TypeError/);
+
+    for (const command of ['mv file missing/', 'cp file missing/', 'touch missing/', 'echo x > missing/', 'cat file/']) {
+      const failed = await run(command);
+      assert.notEqual(failed.exitCode, 0, command);
+      assert.equal(wasi.stat('/home/aftertalk/missing'), null, command);
+    }
+    assert.equal((await run('cat file')).stdout, 'text');
+    assert.deepEqual(await run('mv folder/ renamed/ && mv file renamed/ && echo renamed/*'),
+      { exitCode: 0, stdout: 'renamed/file\n', stderr: '' });
+  } finally {
+    shell.dispose();
+  }
+});
+
 test('a file is stored once, and every program sees what was written', async () => {
   const mcp = createDemoMCPHarness();
   const { wasi, shell, run } = await startShell({ callMCPTool: mcp.callMCPTool });

@@ -232,6 +232,10 @@ export function createWasiVfsBackend(wasi) {
       wasi.rename(normalizePath(srcSub), normalizePath(dstSub));
       return true;
     },
+    async setModifiedAt(subPath, ms) {
+      const norm = normalizePath(subPath);
+      if (!wasi.setModifiedAt(norm, ms)) throw makeFsError('ENOENT', `No such file or directory: ${norm}`);
+    },
     async getXattr(subPath, name) {
       const norm = normalizePath(subPath);
       if (!wasi.stat(norm)) throw makeFsError('ENOENT', `No such file or directory: ${norm}`);
@@ -1188,6 +1192,19 @@ export class YoreFS {
       throw makeFsError('ENOTSUP', `Extended attributes are not supported on '${norm}'`);
     }
     return backend.getXattr(subPath, name);
+  }
+
+  /** Sets the modification date of an item, in milliseconds since 1970. Mounted AFP volumes can't. */
+  async setModifiedAt(rawPath, ms, cwd = '/') {
+    const norm = normalizePath(rawPath, cwd, this.home);
+    const { mount, backend, subPath } = this.resolveMount(norm);
+    if (mount?.meta?.readOnly || backend.readOnly) {
+      throw makeFsError('EROFS', `Read-only filesystem: ${norm}`);
+    }
+    if (typeof backend.setModifiedAt !== 'function') {
+      throw makeFsError('ENOTSUP', `The date of '${norm}' can't be changed`);
+    }
+    await backend.setModifiedAt(subPath, ms);
   }
 
   async setXattr(rawPath, name, data, cwd = '/') {

@@ -52,7 +52,7 @@ const PAGERS = new Set(['less', 'more']);
 const ASH_BUILTINS = [
   'alias', 'bg', 'break', 'cd', 'command', 'continue', 'echo', 'eval', 'exec',
   'exit', 'export', 'false', 'fg', 'getopts', 'hash', 'jobs', 'kill', 'local',
-  'printf', 'pwd', 'read', 'return', 'set', 'shift', 'sleep', 'test', 'trap',
+  'printf', 'pwd', 'read', 'return', 'set', 'shift', 'test', 'trap',
   'true', 'type', 'ulimit', 'umask', 'unalias', 'unset', 'wait',
 ];
 

@@ -493,7 +493,9 @@ export class FileSystemAccessBridge {
           size = Number(file.size || 0);
           mtime = Number(file.lastModified || record.mtime);
         } catch (err) {
-          throw mapDomError(err);
+          // Deleted since the folder was read. A file that can't be read, such as a locked one, stays in
+          // the list as an empty file.
+          if (mapDomError(err).code === 'NOT_FOUND') continue;
         }
       } else {
         try {

@@ -11,25 +11,15 @@
 // - Shares the single compiled WASM module + assets staged in `../demo/` (with
 //   automatic `./` fallback when served standalone from a single folder).
 
-import { loadOrCreateBrowserIdentity, loadSavedHosts, saveRemoteHost } from './admin-crypto.mjs';
+import { adminKeyInHash, loadOrCreateBrowserIdentity, loadSavedHosts, saveRemoteHost } from './admin-crypto.mjs';
 import { BrowserAdminTransport, configuredNostrRelays } from './admin-webrtc.mjs';
 
 /** How often the page asks for the state of the services. */
 const SERVICE_REFRESH_MS = 10_000;
 
-function extractHashKey() {
-  const rawHash = window.location.hash.replace(/^#/, '');
-  if (!rawHash) return '';
-  if (rawHash.toLowerCase().startsWith('aftertalk://admin/')) {
-    return decodeURIComponent(rawHash);
-  }
-  const params = new URLSearchParams(rawHash);
-  return params.get('key') || '';
-}
-
 /** Takes a key that was used out of the address. It works only once, so a reload must not try it again. */
 function removeHashKey() {
-  if (extractHashKey()) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  if (adminKeyInHash(window.location.hash)) window.history.replaceState(null, '', window.location.pathname + window.location.search);
 }
 
 async function resolveAssetBase() {
@@ -60,7 +50,7 @@ async function startAdminApp() {
   setStatus('Loading browser admin identity (IndexedDB)...');
   const identity = await loadOrCreateBrowserIdentity();
   const assetBase = await resolveAssetBase();
-  const initialAdminKey = extractHashKey();
+  const initialAdminKey = adminKeyInHash(window.location.hash);
   const nostrRelays = configuredNostrRelays(window);
 
   /** The newest connection, also while it is being made. Only this one may change the page. */
