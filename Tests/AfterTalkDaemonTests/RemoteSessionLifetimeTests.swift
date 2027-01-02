@@ -354,5 +354,49 @@ struct ServiceSettingAgreementTests {
         #expect(!parsed.tlsRules.isEmpty)
         #expect(Set(parsed.tlsRules.map(\.localHost)) == ["127.0.0.1"])
     }
+
+    @Test("The relays are used only while someone may manage this computer", .timeLimit(.minutes(2)))
+    func relaysOnlyWhenNeeded() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aft-relays-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let configURL = dir.appendingPathComponent("daemon.json")
+        let identity = try NodeIdentity()
+        let config = DaemonConfig(hostName: "New Pi")
+        try DaemonConfigStore.save(config, to: configURL)
+        let dispatcher = RemoteAdminDispatcher(
+            supervisor: DaemonSupervisor(config: config), daemonIdentity: identity, config: config,
+            configURL: configURL
+        )
+        // Nothing answers on this port.
+        let listener = P2PAdminListener(
+            dispatcher: dispatcher, daemonIdentity: identity, relayURLs: ["ws://127.0.0.1:1"],
+            checkInterval: .milliseconds(20)
+        )
+        func becomes(_ expected: Bool) async throws {
+            while await listener.isListening != expected { try await Task.sleep(for: .milliseconds(10)) }
+        }
+
+        await listener.start()
+        #expect(await !listener.isListening)
+
+        // As `aft daemon invite` does in another process.
+        let (_, invite, _) = try AdminPairingAuthority.generateInvite(daemonIdentity: identity, hostName: "New Pi")
+        _ = try await DaemonConfigStore.update(at: configURL) {
+            $0.remoteManagement.enabled = true
+            $0.remoteManagement.pendingInvites = [invite]
+        }
+        try await becomes(true)
+
+        _ = try await DaemonConfigStore.update(at: configURL) { $0.remoteManagement.allowP2P = false }
+        try await becomes(false)
+        _ = try await DaemonConfigStore.update(at: configURL) { $0.remoteManagement.allowP2P = true }
+        try await becomes(true)
+
+        _ = try await DaemonConfigStore.update(at: configURL) { $0.remoteManagement.pendingInvites = [] }
+        try await becomes(false)
+        await listener.stop()
+    }
 }
 #endif

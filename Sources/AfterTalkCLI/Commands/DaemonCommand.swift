@@ -206,7 +206,7 @@ struct DaemonCommand: AsyncParsableCommand {
             let results = await supervisor.startConfiguredServices()
             await statusFile.write()
 
-            announceStart(
+            await announceStart(
                 hostName: daemonConfig.hostName, configURL: configURL, pid: pid,
                 daemonIdentity: daemonIdentity, listeners: listeners, results: results
             )
@@ -276,7 +276,8 @@ struct DaemonCommand: AsyncParsableCommand {
         private struct AdminListeners {
             var local: LocalAdminControlServer?
             var adminPort: UInt16?
-            var p2p: P2PAdminSignalingServer?
+            var p2p: P2PAdminListener?
+            var mayUseRelays = false
             var lan: LANWebSocketServer?
             var lanInfo: LANFallbackServerInfo?
 
@@ -314,21 +315,20 @@ struct DaemonCommand: AsyncParsableCommand {
                 listeners.local = srv
             }
 
-            // Start P2P WebRTC + Nostr admin signaling when remote management over P2P is enabled
-            // or explicit `--relays` / `AFTERTALK_NOSTR_RELAYS` are provided.
+            // `allow_p2p` in `daemon.json` may change while the daemon runs, so the listener follows it. Relays that
+            // `--relays` or `AFTERTALK_NOSTR_RELAYS` names are used in any case.
             let explicitRelays = (relays?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 || (ProcessInfo.processInfo.environment["AFTERTALK_NOSTR_RELAYS"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            if explicitRelays || (daemonConfig.remoteManagement.enabled && daemonConfig.remoteManagement.allowP2P) {
-                let relayList = P2PAdminSignalingConfig.resolveRelays(explicit: relays)
-                let p2pSrv = P2PAdminSignalingServer(
-                    dispatcher: dispatcher,
-                    daemonIdentity: daemonIdentity,
-                    relayURLs: relayList,
-                    onOpenTunnelChannel: openTunnel
-                )
-                await p2pSrv.start()
-                listeners.p2p = p2pSrv
-            }
+            let p2pListener = P2PAdminListener(
+                dispatcher: dispatcher,
+                daemonIdentity: daemonIdentity,
+                relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays),
+                ignoresAllowP2P: explicitRelays,
+                onOpenTunnelChannel: openTunnel
+            )
+            await p2pListener.start()
+            listeners.p2p = p2pListener
+            listeners.mayUseRelays = explicitRelays || daemonConfig.remoteManagement.allowP2P
 
             let lanConfig = try lanListenerConfig(daemonConfig.remoteManagement)
             if lanConfig.enabled {
@@ -413,9 +413,11 @@ struct DaemonCommand: AsyncParsableCommand {
             daemonIdentity: NodeIdentity,
             listeners: AdminListeners,
             results: [DaemonServiceStartResult]
-        ) {
+        ) async {
             writeStderr("AfterTalk daemon '\(hostName)' started (PID \(pid), config: \(configURL.path))\n")
-            if listeners.p2p != nil {
+            if listeners.mayUseRelays, let p2p = listeners.p2p, await !p2p.isListening {
+                writeStderr("  [P2P]  Admin peer: \(daemonIdentity.peerCode) (not connected: nobody may manage this computer yet, see `aft daemon invite`)\n")
+            } else if listeners.mayUseRelays {
                 let relayList = P2PAdminSignalingConfig.resolveRelays(explicit: relays)
                 writeStderr("  [P2P]  Admin peer: \(daemonIdentity.peerCode) (relays: \(relayList.joined(separator: ", ")))\n")
             }
@@ -660,9 +662,9 @@ struct DaemonCommand: AsyncParsableCommand {
                 print("  Key: \(created.adminKey)")
                 print("  URI: \(created.adminURI)")
             }
-            if !wasEnabled {
+            if !wasEnabled, daemonCfg.remoteManagement.lanFallback.enabled {
                 writeStderr(
-                    "Remote Management was off and is now on. If the daemon is running, restart it before you use this key.\n"
+                    "Remote Management was off and is now on. If the daemon is running, restart it to also accept direct connections.\n"
                 )
             }
         }

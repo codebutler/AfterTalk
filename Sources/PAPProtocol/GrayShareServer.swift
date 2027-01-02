@@ -759,7 +759,10 @@ public struct GrayShareSessionHandler: Sendable {
             let clientKey = "\(sourceAddress.network).\(sourceAddress.node)"
             // Classic Mac `EqualString(..., caseSens: false, diacSens: false)` (`0x05be`).
             if !loginThrottle.isLockedOut(clientKey),
-               candidate.caseInsensitiveCompare(expectedPassword) == .orderedSame {
+               constantTimeEqual(
+                   candidate.precomposedStringWithCanonicalMapping.lowercased().utf8,
+                   expectedPassword.precomposedStringWithCanonicalMapping.lowercased().utf8
+               ) {
                 isAuthenticated = true
                 return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.noError)
             } else {
