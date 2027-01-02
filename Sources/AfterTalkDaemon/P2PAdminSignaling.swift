@@ -179,21 +179,26 @@ struct AdminOfferLog {
 public actor P2PAdminListener {
     private let dispatcher: RemoteAdminDispatcher
     private let makeServer: @Sendable () -> P2PAdminSignalingServer
+    private let ignoresAllowP2P: Bool
     private let checkInterval: Duration
     private var server: P2PAdminSignalingServer?
     private var checks: Task<Void, Never>?
     private var isStopped = false
 
-    /// - Parameter checkInterval: `aft daemon invite` and `aft daemon keys revoke` run in another process
-    ///   and only change `daemon.json`, so this is how long they take to have an effect.
+    /// - Parameters:
+    ///   - ignoresAllowP2P: The owner named `relayURLs` for this run, which goes before `allow_p2p` in `daemon.json`.
+    ///   - checkInterval: `aft daemon invite` and `aft daemon keys revoke` run in another process
+    ///     and only change `daemon.json`, so this is how long they take to have an effect.
     public init(
         dispatcher: RemoteAdminDispatcher,
         daemonIdentity: NodeIdentity,
         relayURLs: [String],
+        ignoresAllowP2P: Bool = false,
         checkInterval: Duration = .seconds(2),
         onOpenTunnelChannel: LocalAdminControlServer.TunnelOpenHandler? = nil
     ) {
         self.dispatcher = dispatcher
+        self.ignoresAllowP2P = ignoresAllowP2P
         self.checkInterval = checkInterval
         makeServer = {
             P2PAdminSignalingServer(
@@ -230,7 +235,7 @@ public actor P2PAdminListener {
     }
 
     private func update() async {
-        let isNeeded = await dispatcher.canAnyoneConnect()
+        let isNeeded = await dispatcher.needsRelays(ignoringAllowP2P: ignoresAllowP2P)
         guard !isStopped, isNeeded != (server != nil) else { return }
         if isNeeded {
             let new = makeServer()

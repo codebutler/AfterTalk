@@ -389,6 +389,11 @@ struct ServiceSettingAgreementTests {
         }
         try await becomes(true)
 
+        _ = try await DaemonConfigStore.update(at: configURL) { $0.remoteManagement.allowP2P = false }
+        try await becomes(false)
+        _ = try await DaemonConfigStore.update(at: configURL) { $0.remoteManagement.allowP2P = true }
+        try await becomes(true)
+
         _ = try await DaemonConfigStore.update(at: configURL) { $0.remoteManagement.pendingInvites = [] }
         try await becomes(false)
         await listener.stop()
