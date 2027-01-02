@@ -112,7 +112,7 @@ ReadWritePaths=/etc/aftertalk /var/lib/aftertalk /run/aftertalk
 WantedBy=multi-user.target
 EOF
 
-# Before the start: the first key turns on remote management, which a running daemon does not notice.
+# Before the start: the first key turns on remote management, and a running daemon would not open its port for direct connections.
 INVITE="$(runuser -u aftertalk -- "$AFT_PATH" daemon invite --config /etc/aftertalk/daemon.json \
   --role admin --label "Initial Admin")"
 

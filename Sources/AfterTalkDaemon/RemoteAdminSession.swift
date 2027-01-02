@@ -405,6 +405,16 @@ public actor RemoteAdminDispatcher {
         )
     }
 
+    /// Whether Remote Management is on, may use the relays, and a computer has the right to manage this one
+    /// or an open invite to it.
+    /// - Parameter ignoringAllowP2P: The owner named relays on the command line, which goes before `allow_p2p`.
+    func needsRelays(ignoringAllowP2P: Bool) async -> Bool {
+        await syncRemoteManagementFromDisk()
+        let settings = configSnapshot.remoteManagement
+        return settings.enabled && (settings.allowP2P || ignoringAllowP2P)
+            && (!settings.authorizedAdmins.isEmpty || settings.pendingInvites.contains { !$0.isExpired() })
+    }
+
     /// Ends every session whose key was revoked or given another role, and all of them once Remote
     /// Management is switched off.
     private func endUnauthorizedSessions() {
@@ -480,6 +490,7 @@ public actor RemoteAdminDispatcher {
         configRevision = revision
         configSnapshot.services = onDisk.services
         configSnapshot.remoteManagement.enabled = onDisk.remoteManagement.enabled
+        configSnapshot.remoteManagement.allowP2P = onDisk.remoteManagement.allowP2P
         configSnapshot.remoteManagement.pendingInvites = onDisk.remoteManagement.pendingInvites
         configSnapshot.remoteManagement.authorizedAdmins = onDisk.remoteManagement.authorizedAdmins
         configSnapshot.remoteManagement.allowedBrowseRoots = onDisk.remoteManagement.allowedBrowseRoots

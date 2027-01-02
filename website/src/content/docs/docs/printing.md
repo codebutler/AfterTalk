@@ -63,6 +63,8 @@ The printer then appears in AfterTalk, which can send it text and pictures. The 
 
 An EPSON Stylus COLOR 880 can be shared from Mac OS 9 in the same way, if the Mac uses version 6.40E of EPSON’s driver. Its pages are always US Letter.
 
+So can a Canon BJC-4550, from a Mac with Canon’s driver. In the Chooser, click **BJC-4550**, select its port, click **Share…** and then **Setup**. The printer appears in AfterTalk as **BJC-4550 Server**, unless you gave it another name.
+
 ## Share vintage printers over AirPrint
 
 AfterTalk can make AppleTalk printers available to iPhones, iPads, Macs, Linux and Windows computers on your network, with no drivers to install. It works with LaserWriter, ImageWriter, DeskWriter, EPSON Stylus and Color StyleWriter 6500 printers.

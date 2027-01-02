@@ -94,7 +94,7 @@ public struct AirPrintBridgedPrinterConfig: Codable, Equatable, Hashable, Sendab
     public static func defaultColorSupport(for type: ClassicPrinterType) -> Bool {
         switch type {
         case .laserWriter, .laserWriter300, .colorStyleWriter4500: return false
-        case .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter6500: return true
+        case .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter6500: return true
         }
     }
 

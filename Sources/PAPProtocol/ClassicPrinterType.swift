@@ -137,6 +137,8 @@ public enum ClassicPrinterTransport: String, Sendable, Equatable {
     /// AppleTalk Data Stream Protocol (DDP type 7; *Inside AppleTalk* Ch. 12) carrying
     /// Apple `Printer Share` v1.1.3 12-opcode GrayShare RPC (`0x00..0x17`).
     case adspGrayShare
+    /// `BJ Backgrounder` on a Mac that shares a Canon printer, over ADSP (§4.6 of the printer notes).
+    case canonADSP
     /// SC 880 sharing, direct ATP transactions (§4.7 of the printer notes).
     case epsonATP
 }
@@ -166,6 +168,9 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     case epsonStylus = "epson"
     /// SC 880 6.40E shared by EPSON Printer Server on Mac OS 9 (§4.7).
     case epsonShared = "sc880"
+    /// Canon BJC-4550 shared by a Mac with Canon's own driver (`"BJC-4550.Backgrounder"` NBP type, §4.6 of the printer
+    /// notes). AfterTalk prints to it, but doesn't pretend to be one (``canBeHosted``).
+    case canonShared = "bjc4550"
     /// Apple Color StyleWriter 6500, a renamed HP DeskJet with its own LocalTalk port (`"ColorStyleWriter6000"` NBP
     /// type), which takes PCL 3 over PAP. AfterTalk prints to it, but doesn't pretend to be one (``canBeHosted``).
     case colorStyleWriter6500 = "csw6500"
@@ -183,7 +188,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     public var canBeHosted: Bool {
         switch self {
         case .laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter: true
-        case .epsonStylus, .epsonShared, .colorStyleWriter4500, .colorStyleWriter6500, .laserWriter300: false
+        case .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter4500, .colorStyleWriter6500, .laserWriter300: false
         }
     }
 
@@ -213,6 +218,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .deskWriter: return "DeskWriter"
         case .styleWriter: return "ColorStyleWriter2400"
         case .epsonShared: return "EPSON Stylus COLOR 880"
+        case .canonShared: return "BJC-4550.Backgrounder"
         case .epsonStylus: return "EPSONLQ2"
         case .colorStyleWriter4500: return "ColorStyleWriter4000"
         case .colorStyleWriter6500: return "ColorStyleWriter6000"
@@ -257,6 +263,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         "StyleWriterII",
         "EPSONLQ2",
         "EPSON Stylus COLOR 880",
+        "BJC-4550.Backgrounder",
         "ColorStyleWriter4000",
         "ColorStyleWriter6000",
         "LWSelect300",
@@ -266,6 +273,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     public var transport: ClassicPrinterTransport {
         switch self {
         case .epsonShared: return .epsonATP
+        case .canonShared: return .canonADSP
         case .styleWriter, .laserWriter300: return .adspGrayShare
         case .laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter4500, .colorStyleWriter6500:
             return .pap
@@ -281,6 +289,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .deskWriter: return "DeskWriter"
         case .styleWriter: return "Color StyleWriter"
         case .epsonShared: return "Shared EPSON SC 880"
+        case .canonShared: return "Shared Canon BJC-4550"
         case .epsonStylus: return "EPSON Stylus"
         case .colorStyleWriter4500: return "Color StyleWriter 4100/4500"
         case .colorStyleWriter6500: return "Color StyleWriter 6500"
@@ -297,6 +306,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .deskWriter: return "AfterTalk DeskWriter"
         case .styleWriter: return "AfterTalk StyleWriter"
         case .epsonShared: return "AfterTalk Shared EPSON SC 880"
+        case .canonShared: return "AfterTalk Shared BJC-4550"
         case .epsonStylus: return "AfterTalk EPSON Stylus"
         case .colorStyleWriter4500: return "AfterTalk StyleWriter 4500"
         case .colorStyleWriter6500: return "AfterTalk StyleWriter 6500"
@@ -316,6 +326,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .deskWriter: return 248 // 0xF8
         case .styleWriter: return 247 // 0xF7 (ADSP Connection Listener for GrayShare)
         case .epsonShared: return 243 // Unused (send only)
+        case .canonShared: return 241 // 0xF1, unused (``canBeHosted``)
         case .epsonStylus: return 246 // 0xF6, unused (``canBeHosted``)
         case .colorStyleWriter6500: return 245 // 0xF5, unused (``canBeHosted``)
         case .laserWriter300: return 244 // 0xF4, unused (``canBeHosted``)
@@ -344,7 +355,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .imageWriterII: return "status: idle"
         case .imageWriterLQ: return "status: idle"
         case .deskWriter: return "status:idle\r"
-        case .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter4500, .laserWriter300: return "status: idle"
+        case .styleWriter, .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter4500, .laserWriter300: return "status: idle"
         case .colorStyleWriter6500: return "status:idle;"
         }
     }
@@ -361,7 +372,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .imageWriterII: return "status: busy"
         case .imageWriterLQ: return "status: busy"
         case .deskWriter: return "status:busy\r"
-        case .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter4500, .laserWriter300: return "status: busy"
+        case .styleWriter, .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter4500, .laserWriter300: return "status: busy"
         case .colorStyleWriter6500: return "status:busy;"
         }
     }
@@ -381,7 +392,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
             return Data(defaultIdleStatus.utf8)
         case .laserWriter:
             return Data("status: idle".utf8)
-        case .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter4500, .laserWriter300:
+        case .styleWriter, .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter4500, .laserWriter300:
             return Data("status: idle".utf8)
         }
     }
@@ -401,7 +412,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
             return Data(defaultBusyStatus.utf8)
         case .laserWriter:
             return Data("status: busy; source: AppleTalk".utf8)
-        case .styleWriter, .epsonStylus, .epsonShared, .colorStyleWriter4500, .laserWriter300:
+        case .styleWriter, .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter4500, .laserWriter300:
             return Data("status: busy".utf8)
         }
     }
@@ -413,7 +424,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         case .imageWriterII: return "iw2"
         case .imageWriterLQ: return "iwlq"
         case .deskWriter, .colorStyleWriter4500, .colorStyleWriter6500: return "pcl"
-        case .styleWriter, .epsonShared, .laserWriter300: return "swraw"
+        case .styleWriter, .epsonShared, .canonShared, .laserWriter300: return "swraw"
         case .epsonStylus: return "escp2"
         }
     }
@@ -462,6 +473,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
     ///   `colorstylewriter2500`, `colorstylewriter1500`, `colorstylewriterpro`, `grayshare`,
     ///   `sw`, `sw1200`, `csw2400`, `cswpro`
     /// - `sc880` (EPSON Printer Server)
+    /// - `bjc4550` (Canon BJ Backgrounder)
     /// - `epson`, `epsonstylus`, `epsonlq2`, `escp2`
     /// - `csw4500`, `csw4100`, `colorstylewriter4100`, `colorstylewriter4500`, `colorstylewriter4000`
     /// - `csw6500`, `colorstylewriter6500`, `colorstylewriter6000`
@@ -488,6 +500,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
              "grayshare", "printershare", "sw", "sw1200", "csw2400", "cswpro":
             return .styleWriter
         case "sc880": return .epsonShared
+        case "bjc4550", "bjc-4550": return .canonShared
         case "epson", "epsonstylus", "epsonlq2", "escp2":
             return .epsonStylus
         case "csw4500", "csw4100", "colorstylewriter4100", "colorstylewriter4500", "colorstylewriter4000":
@@ -523,6 +536,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
              "color stylewriter", "color stylewriter pro", "stylewriter", "grayshare":
             return .styleWriter
         case "epson stylus color 880": return .epsonShared
+        case "bjc-4550.backgrounder": return .canonShared
         case "epsonlq2":
             return .epsonStylus
         case "colorstylewriter4000":
