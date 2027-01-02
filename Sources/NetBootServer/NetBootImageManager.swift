@@ -520,165 +520,31 @@ public actor NetBootImageManager {
         relativePrefix: String,
         allocateIndex: (UInt16?) -> UInt16
     ) -> NetBootImageSet? {
-        let fm = FileManager.default
         let plistURL = directory.appendingPathComponent("NBImageInfo.plist")
 
         var plistDict: [String: Any]? = nil
-        if fm.fileExists(atPath: plistURL.path),
+        if FileManager.default.fileExists(atPath: plistURL.path),
            let data = try? Data(contentsOf: plistURL),
            let parsed = try? unsafe PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
             plistDict = parsed
         }
 
-        // Resolve booter file (`BootFile` from NBImageInfo.plist, or standard Classic Mac `Mac OS ROM`).
-        let candidateBooters: [String] = {
-            var list: [String] = []
-            if let bootFile = plistDict?["BootFile"] as? String, !bootFile.isEmpty {
-                list.append(bootFile)
-                list.append("ppc/\(bootFile)")
-                list.append("i386/\(bootFile)")
-            }
-            list.append(contentsOf: [
-                "Mac OS ROM",
-                "ppc/Mac OS ROM",
-                "ppc/booter",
-                "booter",
-                "i386/booter",
-            ])
-            return list
-        }()
-
-        var foundBooterRel: String?
-        var booterSize: UInt64 = 0
-        for rel in candidateBooters {
-            let full = directory.appendingPathComponent(rel)
-            var isDir: ObjCBool = false
-            if unsafe fm.fileExists(atPath: full.path, isDirectory: &isDir), !isDir.boolValue {
-                foundBooterRel = rel
-                booterSize = fileSize(at: full)
-                break
-            }
-        }
-        guard let booterRel = foundBooterRel else {
-            return nil
-        }
-
-        // Resolve shared system disk image & optional private image from `NBImageInfo.plist`.
-        // Verified against official Apple `MacOS92Default.nbi/NBImageInfo.plist` (`NetBoot9.dmg`,
-        // SHA-256 `61dc1823...`): Classic Mac OS 9 bundles specify `SharedImage` ("NetBoot HD.img"),
-        // `PrivateImage` ("Applications HD.img"), and `Type = "Classic"` with NO `RootPath` key!
-        // `RootPath` is Mac OS X only. Check `SharedImage` first, then `RootPath`, before any fallback.
-        var foundSystemRel: String?
-        var systemSize: UInt64 = 0
-        var foundPrivateRel: String?
-
-        if let sharedImage = plistDict?["SharedImage"] as? String, !sharedImage.isEmpty {
-            let full = directory.appendingPathComponent(sharedImage)
-            if fm.fileExists(atPath: full.path) {
-                foundSystemRel = sharedImage
-                systemSize = fileSize(at: full)
-            }
-        }
-        if foundSystemRel == nil,
-           let rootPath = plistDict?["RootPath"] as? String, !rootPath.isEmpty {
-            let full = directory.appendingPathComponent(rootPath)
-            if fm.fileExists(atPath: full.path) {
-                foundSystemRel = rootPath
-                systemSize = fileSize(at: full)
-            }
-        }
-        if let privateImage = plistDict?["PrivateImage"] as? String, !privateImage.isEmpty {
-            let full = directory.appendingPathComponent(privateImage)
-            if fm.fileExists(atPath: full.path) {
-                foundPrivateRel = privateImage
-            }
-        }
-
-        let files = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
-        let imageExtensions = Set(["img", "dmg", "dsk", "sparseimage"])
-
-        var shadowTemplateRel: String?
-        var preferredBootCandidate: (rel: String, size: UInt64)?
-        var genericBootCandidate: (rel: String, size: UInt64)?
-
-        for fileURL in files.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
-            let isDir = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            guard !isDir else { continue }
-            let ext = fileURL.pathExtension.lowercased()
-            guard imageExtensions.contains(ext) else { continue }
-            let fileName = fileURL.lastPathComponent
-            let lowerName = fileName.lowercased()
-
-            // Skip files already explicitly assigned by NBImageInfo.plist.
-            if fileName == foundSystemRel || fileName == foundPrivateRel {
-                continue
-            }
-
-            // Treat files explicitly named shadow/scratch as per-client shadow templates.
-            if lowerName.contains("shadow") || lowerName.contains("scratch") {
-                if shadowTemplateRel == nil {
-                    shadowTemplateRel = fileName
-                }
-            } else if lowerName.contains("applications") || lowerName.contains("private") {
-                // Never let alphabetical fallback pick "Applications HD.img" over "NetBoot HD.img"!
-                if foundPrivateRel == nil {
-                    foundPrivateRel = fileName
-                }
-            } else if foundSystemRel == nil {
-                let sz = fileSize(at: fileURL)
-                if preferredBootCandidate == nil && (lowerName.contains("netboot") || lowerName.contains("system")) {
-                    preferredBootCandidate = (fileName, sz)
-                } else if genericBootCandidate == nil {
-                    genericBootCandidate = (fileName, sz)
-                }
-            }
-        }
-
-        if foundSystemRel == nil {
-            if let preferred = preferredBootCandidate {
-                foundSystemRel = preferred.rel
-                systemSize = preferred.size
-            } else if let generic = genericBootCandidate {
-                foundSystemRel = generic.rel
-                systemSize = generic.size
-            }
-        }
-
-        guard let systemRel = foundSystemRel else {
+        guard let booterRel = findBooter(in: directory, plist: plistDict),
+              let disks = findDiskImages(in: directory, plist: plistDict) else {
             return nil
         }
 
         // Extract Apple NBImageInfo.plist metadata fields with sensible Classic Mac OS 9 defaults.
-        // Official Classic Mac OS 9 `.nbi` bundles set `Type = "Classic"` (and omit `Kind` or set `Kind = 0`).
         let defaultDisplayName = directory.deletingPathExtension().lastPathComponent
         let name = (plistDict?["Name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? defaultDisplayName
         let plistIndex = (plistDict?["Index"] as? NSNumber).map { UInt16(clamping: $0.intValue) }
         let index = allocateIndex(plistIndex)
-        let imageType = (plistDict?["Type"] as? String)?.lowercased()
-        let kind: BSDPImageKind
-        if let kindNum = plistDict?["Kind"] as? NSNumber,
-           let parsedKind = BSDPImageKind(rawValue: kindNum.uint8Value) {
-            kind = parsedKind
-        } else if imageType == "classic" {
-            kind = .macOS9
-        } else {
-            kind = .macOS9
-        }
+        // Official Classic Mac OS 9 `.nbi` bundles set `Type = "Classic"` and omit `Kind` or set it to 0.
+        let kind = (plistDict?["Kind"] as? NSNumber).flatMap { BSDPImageKind(rawValue: $0.uint8Value) } ?? .macOS9
         let isInstall = (plistDict?["IsInstall"] as? Bool) ?? false
         let isDefault = (plistDict?["IsDefault"] as? Bool) ?? false
         let isEnabled = (plistDict?["IsEnabled"] as? Bool) ?? true
-        // Mac OS X images for both kinds of Mac list both, with a booter for each in `ppc` and `i386`.
-        let listed = (plistDict?["Architectures"] as? [String] ?? []).filter { !$0.isEmpty }
-        let architectures = listed.isEmpty ? ["ppc"] : listed
-        var booters: [String: String] = [:]
-        for architecture in architectures {
-            let names = [plistDict?["BootFile"] as? String, "booter"].compactMap { $0 }.filter { !$0.isEmpty }
-            booters[architecture.lowercased()] = names.map { "\(architecture)/\($0)" }.first { rel in
-                var isFolder: ObjCBool = false
-                return unsafe fm.fileExists(atPath: directory.appendingPathComponent(rel).path, isDirectory: &isFolder)
-                    && !isFolder.boolValue
-            }
-        }
+        let (architectures, booters) = findBootersByArchitecture(in: directory, plist: plistDict)
 
         func prefixed(_ rel: String) -> String {
             relativePrefix.isEmpty ? rel : "\(relativePrefix)/\(rel)"
@@ -689,16 +555,110 @@ public actor NetBootImageManager {
             name: name,
             folderName: relativePrefix.isEmpty ? directory.lastPathComponent : relativePrefix,
             booterRelativePath: prefixed(booterRel),
-            systemImageRelativePath: prefixed(systemRel),
-            privateImageRelativePath: foundPrivateRel.map(prefixed),
-            shadowTemplateRelativePath: shadowTemplateRel.map(prefixed),
+            systemImageRelativePath: prefixed(disks.system),
+            privateImageRelativePath: disks.privateImage.map(prefixed),
+            shadowTemplateRelativePath: disks.shadowTemplate.map(prefixed),
             architectures: architectures,
             bootersByArchitecture: booters.mapValues(prefixed),
             isDefault: isDefault,
             isEnabled: isEnabled,
-            booterSizeBytes: booterSize,
-            systemImageSizeBytes: systemSize
+            booterSizeBytes: fileSize(at: directory.appendingPathComponent(booterRel)),
+            systemImageSizeBytes: fileSize(at: directory.appendingPathComponent(disks.system))
         )
+    }
+
+    /// The booter file: `BootFile` from NBImageInfo.plist, or the `Mac OS ROM` of Classic Mac OS.
+    private func findBooter(in directory: URL, plist: [String: Any]?) -> String? {
+        var candidates: [String] = []
+        if let bootFile = plist?["BootFile"] as? String, !bootFile.isEmpty {
+            candidates += [bootFile, "ppc/\(bootFile)", "i386/\(bootFile)"]
+        }
+        candidates += ["Mac OS ROM", "ppc/Mac OS ROM", "ppc/booter", "booter", "i386/booter"]
+        return candidates.first { isFile(directory.appendingPathComponent($0)) }
+    }
+
+    /// The booter for each kind of Mac. Mac OS X images for both kinds list both, with a booter for
+    /// each in `ppc` and `i386`.
+    private func findBootersByArchitecture(
+        in directory: URL,
+        plist: [String: Any]?
+    ) -> (architectures: [String], booters: [String: String]) {
+        let listed = (plist?["Architectures"] as? [String] ?? []).filter { !$0.isEmpty }
+        let architectures = listed.isEmpty ? ["ppc"] : listed
+        let names = [plist?["BootFile"] as? String, "booter"].compactMap { $0 }.filter { !$0.isEmpty }
+        var booters: [String: String] = [:]
+        for architecture in architectures {
+            booters[architecture.lowercased()] = names.map { "\(architecture)/\($0)" }
+                .first { isFile(directory.appendingPathComponent($0)) }
+        }
+        return (architectures, booters)
+    }
+
+    /// The disk images of one NetBoot folder, by file name.
+    private struct DiskImages {
+        var system: String
+        var privateImage: String?
+        var shadowTemplate: String?
+    }
+
+    /// Finds the shared system disk, and the private disk and shadow template if there are any.
+    ///
+    /// Verified against Apple's `MacOS92Default.nbi/NBImageInfo.plist` (`NetBoot9.dmg`,
+    /// SHA-256 `61dc1823...`): Mac OS 9 bundles name a `SharedImage` ("NetBoot HD.img"), a
+    /// `PrivateImage` ("Applications HD.img") and `Type = "Classic"`, but no `RootPath`, which only
+    /// Mac OS X has. So `SharedImage` comes first, then `RootPath`, then a guess from the file names.
+    private func findDiskImages(in directory: URL, plist: [String: Any]?) -> DiskImages? {
+        func named(_ key: String) -> String? {
+            guard let name = plist?[key] as? String, !name.isEmpty,
+                  FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) else {
+                return nil
+            }
+            return name
+        }
+        let system = named("SharedImage") ?? named("RootPath")
+        var privateImage = named("PrivateImage")
+        var shadowTemplate: String?
+        var likelySystem: String?
+        var otherDisk: String?
+
+        for fileName in diskImageNames(in: directory) where fileName != system && fileName != privateImage {
+            let lowerName = fileName.lowercased()
+            if lowerName.contains("shadow") || lowerName.contains("scratch") {
+                shadowTemplate = shadowTemplate ?? fileName
+            } else if lowerName.contains("applications") || lowerName.contains("private") {
+                // Never take "Applications HD.img" for the system disk because it sorts first.
+                privateImage = privateImage ?? fileName
+            } else if likelySystem == nil && (lowerName.contains("netboot") || lowerName.contains("system")) {
+                likelySystem = fileName
+            } else {
+                otherDisk = otherDisk ?? fileName
+            }
+        }
+        guard let system = system ?? likelySystem ?? otherDisk else { return nil }
+        return DiskImages(system: system, privateImage: privateImage, shadowTemplate: shadowTemplate)
+    }
+
+    /// Names of the disk image files directly in `directory`, sorted as the Finder does.
+    private func diskImageNames(in directory: URL) -> [String] {
+        let imageExtensions: Set = ["img", "dmg", "dsk", "sparseimage"]
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        return files
+            .filter { file in
+                let isFolder = (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                return !isFolder && imageExtensions.contains(file.pathExtension.lowercased())
+            }
+            .map(\.lastPathComponent)
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// Whether there is a file, not a folder, at `url`.
+    private func isFile(_ url: URL) -> Bool {
+        var isFolder: ObjCBool = false
+        return unsafe FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) && !isFolder.boolValue
     }
 
     private func fileSize(at url: URL) -> UInt64 {
@@ -1122,25 +1082,8 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
             clientsURL = nil
         }
 
-        var allowedMACs = Set<NetBootMACAddress>()
-        for raw in allowedClientMACs {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            guard let mac = NetBootMACAddress(string: trimmed) else {
-                throw NetBootConfigError.invalidClientMAC(trimmed)
-            }
-            allowedMACs.insert(mac)
-        }
-
-        let resolvedServerIP: NetBootIPv4
-        if let rawIP = serverIP?.trimmingCharacters(in: .whitespacesAndNewlines), !rawIP.isEmpty {
-            guard let parsed = NetBootIPv4(string: rawIP) else {
-                throw NetBootConfigError.invalidIPv4(field: "server_ip", value: rawIP)
-            }
-            resolvedServerIP = parsed
-        } else {
-            resolvedServerIP = NetBootServerCoordinator.detectDefaultServerIP()
-        }
+        let allowedMACs = try parseClientMACs(allowedClientMACs)
+        let resolvedServerIP = try parseServerIP(serverIP)
 
         let nb1 = try Self.buildNetBoot1Config(
             isEnabled: enableNetBoot1,
@@ -1222,6 +1165,31 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
             apple2: apple2Config,
             hasExplicitTopLevelAFPPassword: !trimmedUser.isEmpty && afpPassword != nil
         )
+    }
+
+    /// The listed hardware addresses. Blank entries are left out, a wrong one is an error.
+    private static func parseClientMACs(_ texts: [String]) throws -> Set<NetBootMACAddress> {
+        var allowedMACs = Set<NetBootMACAddress>()
+        for raw in texts {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            guard let mac = NetBootMACAddress(string: trimmed) else {
+                throw NetBootConfigError.invalidClientMAC(trimmed)
+            }
+            allowedMACs.insert(mac)
+        }
+        return allowedMACs
+    }
+
+    /// The given address, or the best one of this computer when it is blank.
+    private static func parseServerIP(_ text: String?) throws -> NetBootIPv4 {
+        guard let rawIP = text?.trimmingCharacters(in: .whitespacesAndNewlines), !rawIP.isEmpty else {
+            return NetBootServerCoordinator.detectDefaultServerIP()
+        }
+        guard let parsed = NetBootIPv4(string: rawIP) else {
+            throw NetBootConfigError.invalidIPv4(field: "server_ip", value: rawIP)
+        }
+        return parsed
     }
 
     /// Build a validated ``NetBoot1Config`` from string range/reservation inputs.
@@ -1554,276 +1522,316 @@ public actor NetBootServerCoordinator {
         guard lifecycleGeneration == gen else { throw CancellationError() }
         self.discoveredImages = images
 
-        var startedAFP: AFPServerCore?
-        var startedAFPTask: Task<Void, Never>?
-        var startedTFTP: TFTPServer?
-        var startedBSDP: BSDPServer?
-        var startedA2: A2BootServers?
-        var startedA2AFP: AFPServerCore?
-        var startedA2AFPTask: Task<Void, Never>?
-
+        var started = StartedServers()
         do {
-            let effectiveUser = configuration.effectiveAFPUsername
-            let effectivePass = configuration.effectiveAFPPassword
-
             if configuration.enablePowerPCNetBoot {
-                let clientsDir = imageManager.clientsDirectory
-                try FileManager.default.createDirectory(at: clientsDir, withIntermediateDirectories: true)
-
-                var effectiveAFPPort = configuration.afpPort
-                // Each client logs in with its own account and opens only its own folder, as a
-                // volume of its own that is added when the client is first seen.
-                let clientAccounts = NetBootClientAccounts()
-                if configuration.startAFPServer {
-                    let roVol = LocalFilesystemVolume(
-                        name: configuration.sharedVolumeName,
-                        volumeID: 1,
-                        rootPath: configuration.imagesDirectory,
-                        readOnly: true,
-                        synthesizeDiskImageFinderInfo: true,
-                        // The clients folder sits in the images folder by default: its shadow
-                        // images hold what each client saved.
-                        privatePaths: [clientsDir.path]
-                    )
-
-                    let uams = ["Cleartxt Passwrd", "Randnum Exchange", "2-Way Randnum exchange"]
-
-                    var afpConfig = AFPServerConfig(
-                        serverName: configuration.serverName,
-                        enableAppleTalk: false,
-                        enableTCP: true,
-                        tcpHost: configuration.bindHost,
-                        tcpPort: configuration.afpPort,
-                        advertisedTCPAddresses: [configuration.serverIP.description],
-                        enableBonjour: false,
-                        enableSLP: false,
-                        supportedVersions: ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0"],
-                        supportedUAMs: uams,
-                        allowGuest: false,
-                        users: [],
-                        userStore: clientAccounts
-                    )
-                    afpConfig.dynamicAccessResolver = { volumeID, _, username, isGuest in
-                        clientAccounts.access(volumeID: volumeID, username: username, isGuest: isGuest)
-                    }
-                    // TCP normally leaves out unencrypted passwords, but the Mac OS 9 boot client has no
-                    // alternative: `Mac OS ROM` (0x1064DB) hardcodes "Cleartxt Passwrd" and `.LANDisk`
-                    // (`afp_login` @ 0x10002840) sends it to TCP port 548
-                    // (docs/reverse-engineering/07-netboot-slp.md). This server holds only the boot images.
-                    afpConfig.transportUAMPolicy = AFPTransportUAMPolicy(tcpUAMs: uams)
-                    afpConfig.volumeAccess[1] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: true)
-
-                    let core = try await AFPServerCore(config: afpConfig, volumes: [roVol])
-                    let startupBox = AFPStartupErrorBox()
-                    let runTask = Task {
-                        do {
-                            try await core.start()
-                        } catch {
-                            startupBox.record(error)
-                            await core.stop()
-                        }
-                    }
-                    guard await core.waitUntilListening() else {
-                        await runTask.value
-                        throw startupBox.error ?? CancellationError()
-                    }
-                    let actualAFPPort = await core.boundTCPPort ?? configuration.afpPort
-                    effectiveAFPPort = actualAFPPort
-                    self.boundAFPPort = actualAFPPort
-                    startedAFP = core
-                    startedAFPTask = runTask
-                }
-
-                let tftpConfig = TFTPServerConfiguration(
-                    host: configuration.bindHost,
-                    port: configuration.tftpPort,
-                    rootDirectory: configuration.imagesDirectory,
-                    // Shadow images hold the clients' private data and are only shared over AFP.
-                    excludedDirectories: [clientsDir]
-                )
-                let tftp = TFTPServer(configuration: tftpConfig, onEvent: onTFTPEvent)
-                _ = try await tftp.start()
-                startedTFTP = tftp
-
-                let enabledAdvertised = images.filter(\.isEnabled).map(\.advertisedImage)
-                let bsdpConfig = BSDPServerConfiguration(
-                    host: configuration.bindHost,
-                    port: configuration.bsdpPort,
-                    serverIP: configuration.serverIP,
-                    afpPort: effectiveAFPPort,
-                    serverName: configuration.serverName,
-                    sharedVolumeName: configuration.sharedVolumeName,
-                    shadowVolumeName: configuration.shadowVolumeName,
-                    images: enabledAdvertised,
-                    netBoot1: configuration.netBoot1
-                )
-
-                let mgr = self.imageManager
-                let sharedVolName = configuration.sharedVolumeName
-                let shadowVolName = configuration.shadowVolumeName
-                let afpUser = effectiveUser
-                let afpPass = effectivePass
-                let afpCore = startedAFP
-                let allowedMACs = configuration.allowedClientMACs
-
-                let bsdp = BSDPServer(
-                    configuration: bsdpConfig,
-                    shadowProvisioner: { [weak self] mac, advImage in
-                        guard allowedMACs.isEmpty || allowedMACs.contains(mac) else {
-                            netbootLogger.notice("NetBoot client \(mac) is not in the list of computers that may start up")
-                            return nil
-                        }
-                        // Look the image up now: `reloadImages()` may have added or changed it.
-                        let imageSet = await self?.discoveredImages.first { $0.id == advImage.id }
-                        do {
-                            let alloc = try await mgr.provisionShadowImage(forClientMAC: mac, image: imageSet)
-                            if let afpCore {
-                                let volumeName = await Self.publishClientVolume(
-                                    core: afpCore,
-                                    accounts: clientAccounts,
-                                    mac: mac,
-                                    allocation: alloc,
-                                    volumePrefix: shadowVolName
-                                )
-                                return NetBootShadowReplyInfo(
-                                    sharedVolumeName: sharedVolName,
-                                    shadowVolumeName: volumeName,
-                                    shadowFileRelativePath: alloc.fileURL.lastPathComponent,
-                                    machineName: alloc.machineName,
-                                    afpUsername: alloc.afpUsername,
-                                    afpPassword: alloc.afpPassword
-                                )
-                            }
-                            // The shadow images are on another AFP server, with the configured login.
-                            return NetBootShadowReplyInfo(
-                                sharedVolumeName: sharedVolName,
-                                shadowVolumeName: shadowVolName,
-                                shadowFileRelativePath: alloc.relativePath,
-                                machineName: alloc.machineName,
-                                afpUsername: afpUser,
-                                afpPassword: afpPass
-                            )
-                        } catch {
-                            netbootLogger.error("No NetBoot shadow image for \(mac): \(error.localizedDescription)")
-                            return nil
-                        }
-                    },
-                    onEvent: onBSDPEvent
-                )
-                _ = try await bsdp.start()
-                startedBSDP = bsdp
+                try await startPowerPC(images: images, into: &started)
             }
-
             if configuration.apple2.isEnabled {
-                var a2Cfg = configuration.apple2
-                if a2Cfg.bootDirectory == nil {
-                    a2Cfg.bootDirectory = configuration.imagesDirectory
-                }
-                let networks = networks ?? .all()
-                let a2Server = A2BootServers(on: networks, configuration: a2Cfg, onEvent: onA2BootEvent)
-                startedA2 = a2Server
-                try await a2Server.start()
-
-                if a2Cfg.enableAppleTalkAFP {
-                    let (volumeRoot, isReadOnly) = Self.resolveApple2AFPVolumeDirectory(a2Cfg, fallback: configuration.imagesDirectory)
-                    let a2VolName = String((a2Cfg.afpVolumeName.isEmpty ? A2BootConstants.defaultAFPVolumeName : a2Cfg.afpVolumeName).prefix(27))
-                    let a2Vol = LocalFilesystemVolume(
-                        name: a2VolName,
-                        volumeID: 1,
-                        rootPath: volumeRoot,
-                        readOnly: isReadOnly,
-                        // The disks of NetBoot Macs hold what their users saved.
-                        privatePaths: [imageManager.clientsDirectory.path]
-                    )
-                    let a2Credentials = configuration.resolvedApple2AFPCredentials
-                    if !a2Cfg.afpAllowGuest && a2Credentials == nil {
-                        throw NetBootConfigError.apple2AFPCredentialsRequired
-                    }
-
-                    // Unlike PowerPC BSDP NetBoot, Apple II NetBoot never registers the built-in
-                    // `netboot`/`netboot` fallback account. When `afpAllowGuest` is enabled with no
-                    // custom credentials, advertise strictly `"No User Authent"` (Inside AppleTalk
-                    // 2nd Ed. Ch. 13 p. 13-112).
-                    var users: [AFPServerUser] = []
-                    var uams: [String] = []
-                    if a2Cfg.afpAllowGuest {
-                        uams.append("No User Authent")
-                    }
-                    if let creds = a2Credentials {
-                        users.append(AFPServerUser(username: creds.username, password: creds.password))
-                        // Apple's File Server Log On V1.5 (in `ProDOS16 Image`) sends a "Cleartxt Passwrd"
-                        // password with its bytes in reverse order, so it can only log in with Randnum
-                        // Exchange, which it chooses when offered.
-                        uams += ["Randnum Exchange", "Cleartxt Passwrd"]
-                    }
-
-                    var a2AFPConfig = AFPServerConfig(
-                        serverName: a2Cfg.serverName,
-                        enableAppleTalk: true,
-                        enableTCP: false,
-                        enableBonjour: false,
-                        enableSLP: false,
-                        supportedVersions: ["AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"],
-                        supportedUAMs: uams,
-                        allowGuest: a2Cfg.afpAllowGuest,
-                        users: users
-                    )
-                    // Inside AppleTalk Ch. 13 pp. 13-98–13-99: mark volume with `HasConfigInfo` (0x01)
-                    // so Apple IIgs GS/OS & Workstation Card clients recognize it as the startup config volume.
-                    a2AFPConfig.volumeAccess[1] = Self.apple2VolumeAccess(a2Cfg)
-
-                    let a2Core = try await AFPServerCore(
-                        config: a2AFPConfig,
-                        volumes: [a2Vol],
-                        networks: networks
-                    )
-                    let startupBox = AFPStartupErrorBox()
-                    let a2RunTask = Task {
-                        do {
-                            try await a2Core.start()
-                        } catch {
-                            startupBox.record(error)
-                            await a2Core.stop()
-                        }
-                    }
-                    guard await a2Core.waitUntilListening() else {
-                        await a2RunTask.value
-                        throw startupBox.error ?? CancellationError()
-                    }
-                    startedA2AFP = a2Core
-                    startedA2AFPTask = a2RunTask
-                }
+                try await startApple2(into: &started)
             }
-
             guard lifecycleGeneration == gen else {
                 throw CancellationError()
             }
 
-            self.afpServer = startedAFP
-            self.afpTask = startedAFPTask
-            self.tftpServer = startedTFTP
-            self.bsdpServer = startedBSDP
-            self.apple2Server = startedA2
-            self.apple2AFPServer = startedA2AFP
-            self.apple2AFPTask = startedA2AFPTask
-            self.isRunning = true
+            afpServer = started.afp
+            afpTask = started.afpTask
+            tftpServer = started.tftp
+            bsdpServer = started.bsdp
+            apple2Server = started.apple2
+            apple2AFPServer = started.apple2AFP
+            apple2AFPTask = started.apple2AFPTask
+            isRunning = true
 
             return await snapshot()
         } catch {
-            if let a2Core = startedA2AFP {
-                await a2Core.stop()
-            }
-            startedA2AFPTask?.cancel()
-            await startedA2?.stop()
-            await startedBSDP?.stop()
-            await startedTFTP?.stop()
-            if let core = startedAFP {
-                await core.stop()
-            }
-            startedAFPTask?.cancel()
-            self.boundAFPPort = nil
+            await started.stop()
+            boundAFPPort = nil
             throw error
         }
+    }
+
+    /// What one call of ``start()`` has started so far.
+    private struct StartedServers {
+        var afp: AFPServerCore?
+        var afpTask: Task<Void, Never>?
+        var tftp: TFTPServer?
+        var bsdp: BSDPServer?
+        var apple2: A2BootServers?
+        var apple2AFP: AFPServerCore?
+        var apple2AFPTask: Task<Void, Never>?
+
+        /// Stops everything again, the last one started first.
+        func stop() async {
+            await apple2AFP?.stop()
+            apple2AFPTask?.cancel()
+            await apple2?.stop()
+            await bsdp?.stop()
+            await tftp?.stop()
+            await afp?.stop()
+            afpTask?.cancel()
+        }
+    }
+
+    // MARK: - Starting the PowerPC servers
+
+    /// Starts the file server, TFTP and BSDP for PowerPC Macs, in this order.
+    private func startPowerPC(images: [NetBootImageSet], into started: inout StartedServers) async throws {
+        let clientsDirectory = imageManager.clientsDirectory
+        try FileManager.default.createDirectory(at: clientsDirectory, withIntermediateDirectories: true)
+
+        // Each client logs in with its own account and opens only its own folder, as a
+        // volume of its own that is added when the client is first seen.
+        let accounts = NetBootClientAccounts()
+        var afpPort = configuration.afpPort
+        if configuration.startAFPServer {
+            let core = try await makeImageFileServer(clientsDirectory: clientsDirectory, accounts: accounts)
+            let task = try await Self.run(core)
+            afpPort = await core.boundTCPPort ?? configuration.afpPort
+            boundAFPPort = afpPort
+            started.afp = core
+            started.afpTask = task
+        }
+
+        let tftp = TFTPServer(
+            configuration: TFTPServerConfiguration(
+                host: configuration.bindHost,
+                port: configuration.tftpPort,
+                rootDirectory: configuration.imagesDirectory,
+                // Shadow images hold the clients' private data and are only shared over AFP.
+                excludedDirectories: [clientsDirectory]
+            ),
+            onEvent: onTFTPEvent
+        )
+        _ = try await tftp.start()
+        started.tftp = tftp
+
+        let bsdp = makeBSDPServer(images: images, afpPort: afpPort, core: started.afp, accounts: accounts)
+        _ = try await bsdp.start()
+        started.bsdp = bsdp
+    }
+
+    /// The file server with the boot images, read-only, for the clients in `accounts`.
+    private func makeImageFileServer(
+        clientsDirectory: URL,
+        accounts: NetBootClientAccounts
+    ) async throws -> AFPServerCore {
+        let roVol = LocalFilesystemVolume(
+            name: configuration.sharedVolumeName,
+            volumeID: 1,
+            rootPath: configuration.imagesDirectory,
+            readOnly: true,
+            synthesizeDiskImageFinderInfo: true,
+            // The clients folder sits in the images folder by default: its shadow
+            // images hold what each client saved.
+            privatePaths: [clientsDirectory.path]
+        )
+
+        let uams = ["Cleartxt Passwrd", "Randnum Exchange", "2-Way Randnum exchange"]
+
+        var afpConfig = AFPServerConfig(
+            serverName: configuration.serverName,
+            enableAppleTalk: false,
+            enableTCP: true,
+            tcpHost: configuration.bindHost,
+            tcpPort: configuration.afpPort,
+            advertisedTCPAddresses: [configuration.serverIP.description],
+            enableBonjour: false,
+            enableSLP: false,
+            supportedVersions: ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0"],
+            supportedUAMs: uams,
+            allowGuest: false,
+            users: [],
+            userStore: accounts
+        )
+        afpConfig.dynamicAccessResolver = { volumeID, _, username, isGuest in
+            accounts.access(volumeID: volumeID, username: username, isGuest: isGuest)
+        }
+        // TCP normally leaves out unencrypted passwords, but the Mac OS 9 boot client has no
+        // alternative: `Mac OS ROM` (0x1064DB) hardcodes "Cleartxt Passwrd" and `.LANDisk`
+        // (`afp_login` @ 0x10002840) sends it to TCP port 548
+        // (docs/reverse-engineering/07-netboot-slp.md). This server holds only the boot images.
+        afpConfig.transportUAMPolicy = AFPTransportUAMPolicy(tcpUAMs: uams)
+        afpConfig.volumeAccess[1] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: true)
+
+        return try await AFPServerCore(config: afpConfig, volumes: [roVol])
+    }
+
+    /// Runs `core` and returns its task once it listens.
+    private static func run(_ core: AFPServerCore) async throws -> Task<Void, Never> {
+        let startupError = AFPStartupErrorBox()
+        let task = Task {
+            do {
+                try await core.start()
+            } catch {
+                startupError.record(error)
+                await core.stop()
+            }
+        }
+        guard await core.waitUntilListening() else {
+            await task.value
+            throw startupError.error ?? CancellationError()
+        }
+        return task
+    }
+
+    /// The server that tells a Mac which images there are and where its files are.
+    private func makeBSDPServer(
+        images: [NetBootImageSet],
+        afpPort: UInt16,
+        core: AFPServerCore?,
+        accounts: NetBootClientAccounts
+    ) -> BSDPServer {
+        let allowedMACs = configuration.allowedClientMACs
+        let provisioner = ShadowProvisioner(
+            configuration: configuration,
+            imageManager: imageManager,
+            core: core,
+            accounts: accounts
+        )
+        return BSDPServer(
+            configuration: BSDPServerConfiguration(
+                host: configuration.bindHost,
+                port: configuration.bsdpPort,
+                serverIP: configuration.serverIP,
+                afpPort: afpPort,
+                serverName: configuration.serverName,
+                sharedVolumeName: configuration.sharedVolumeName,
+                shadowVolumeName: configuration.shadowVolumeName,
+                images: images.filter(\.isEnabled).map(\.advertisedImage),
+                netBoot1: configuration.netBoot1
+            ),
+            shadowProvisioner: { [weak self] mac, advertised in
+                guard allowedMACs.isEmpty || allowedMACs.contains(mac) else {
+                    netbootLogger.notice("NetBoot client \(mac) is not in the list of computers that may start up")
+                    return nil
+                }
+                // Look the image up now: `reloadImages()` may have added or changed it.
+                let image = await self?.discoveredImages.first { $0.id == advertised.id }
+                return await provisioner.reply(to: mac, image: image)
+            },
+            onEvent: onBSDPEvent
+        )
+    }
+
+    /// Prepares the shadow image of a client, where the Mac writes while it runs from the network.
+    private struct ShadowProvisioner: Sendable {
+        let configuration: NetBootServerConfiguration
+        let imageManager: NetBootImageManager
+        /// The file server with the shadow images, `nil` when it is another computer.
+        let core: AFPServerCore?
+        let accounts: NetBootClientAccounts
+
+        func reply(to mac: NetBootMACAddress, image: NetBootImageSet?) async -> NetBootShadowReplyInfo? {
+            do {
+                let allocation = try await imageManager.provisionShadowImage(forClientMAC: mac, image: image)
+                guard let core else {
+                    // The shadow images are on another AFP server, with the configured login.
+                    return NetBootShadowReplyInfo(
+                        sharedVolumeName: configuration.sharedVolumeName,
+                        shadowVolumeName: configuration.shadowVolumeName,
+                        shadowFileRelativePath: allocation.relativePath,
+                        machineName: allocation.machineName,
+                        afpUsername: configuration.effectiveAFPUsername,
+                        afpPassword: configuration.effectiveAFPPassword
+                    )
+                }
+                let volumeName = await NetBootServerCoordinator.publishClientVolume(
+                    core: core,
+                    accounts: accounts,
+                    mac: mac,
+                    allocation: allocation,
+                    volumePrefix: configuration.shadowVolumeName
+                )
+                return NetBootShadowReplyInfo(
+                    sharedVolumeName: configuration.sharedVolumeName,
+                    shadowVolumeName: volumeName,
+                    shadowFileRelativePath: allocation.fileURL.lastPathComponent,
+                    machineName: allocation.machineName,
+                    afpUsername: allocation.afpUsername,
+                    afpPassword: allocation.afpPassword
+                )
+            } catch {
+                netbootLogger.error("No NetBoot shadow image for \(mac): \(error.localizedDescription)")
+                return nil
+            }
+        }
+    }
+
+    // MARK: - Starting the Apple II servers
+
+    /// Starts the boot server for Apple II computers and, if it is on, the file server they start from.
+    private func startApple2(into started: inout StartedServers) async throws {
+        var a2Cfg = configuration.apple2
+        if a2Cfg.bootDirectory == nil {
+            a2Cfg.bootDirectory = configuration.imagesDirectory
+        }
+        let networks = networks ?? .all()
+        let bootServers = A2BootServers(on: networks, configuration: a2Cfg, onEvent: onA2BootEvent)
+        started.apple2 = bootServers
+        try await bootServers.start()
+
+        if a2Cfg.enableAppleTalkAFP {
+            let core = try await makeApple2FileServer(a2Cfg, networks: networks)
+            let task = try await Self.run(core)
+            started.apple2AFP = core
+            started.apple2AFPTask = task
+        }
+    }
+
+    /// The AppleTalk file server with the Apple II startup volume.
+    private func makeApple2FileServer(
+        _ a2Cfg: A2BootConfiguration,
+        networks: AppleTalkNetworks
+    ) async throws -> AFPServerCore {
+        let (volumeRoot, isReadOnly) = Self.resolveApple2AFPVolumeDirectory(a2Cfg, fallback: configuration.imagesDirectory)
+        let a2VolName = String((a2Cfg.afpVolumeName.isEmpty ? A2BootConstants.defaultAFPVolumeName : a2Cfg.afpVolumeName).prefix(27))
+        let a2Vol = LocalFilesystemVolume(
+            name: a2VolName,
+            volumeID: 1,
+            rootPath: volumeRoot,
+            readOnly: isReadOnly,
+            // The disks of NetBoot Macs hold what their users saved.
+            privatePaths: [imageManager.clientsDirectory.path]
+        )
+        let a2Credentials = configuration.resolvedApple2AFPCredentials
+        if !a2Cfg.afpAllowGuest && a2Credentials == nil {
+            throw NetBootConfigError.apple2AFPCredentialsRequired
+        }
+
+        // Unlike PowerPC BSDP NetBoot, Apple II NetBoot never registers the built-in
+        // `netboot`/`netboot` fallback account. When `afpAllowGuest` is enabled with no
+        // custom credentials, advertise strictly `"No User Authent"` (Inside AppleTalk
+        // 2nd Ed. Ch. 13 p. 13-112).
+        var users: [AFPServerUser] = []
+        var uams: [String] = []
+        if a2Cfg.afpAllowGuest {
+            uams.append("No User Authent")
+        }
+        if let creds = a2Credentials {
+            users.append(AFPServerUser(username: creds.username, password: creds.password))
+            // Apple's File Server Log On V1.5 (in `ProDOS16 Image`) sends a "Cleartxt Passwrd"
+            // password with its bytes in reverse order, so it can only log in with Randnum
+            // Exchange, which it chooses when offered.
+            uams += ["Randnum Exchange", "Cleartxt Passwrd"]
+        }
+
+        var a2AFPConfig = AFPServerConfig(
+            serverName: a2Cfg.serverName,
+            enableAppleTalk: true,
+            enableTCP: false,
+            enableBonjour: false,
+            enableSLP: false,
+            supportedVersions: ["AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"],
+            supportedUAMs: uams,
+            allowGuest: a2Cfg.afpAllowGuest,
+            users: users
+        )
+        // Inside AppleTalk Ch. 13 pp. 13-98–13-99: mark volume with `HasConfigInfo` (0x01)
+        // so Apple IIgs GS/OS & Workstation Card clients recognize it as the startup config volume.
+        a2AFPConfig.volumeAccess[1] = Self.apple2VolumeAccess(a2Cfg)
+
+        return try await AFPServerCore(config: a2AFPConfig, volumes: [a2Vol], networks: networks)
     }
 
     /// AFP volume of one client: `<prefix>-<mac>`, 27 bytes at most (*Inside AppleTalk* Ch. 13;
