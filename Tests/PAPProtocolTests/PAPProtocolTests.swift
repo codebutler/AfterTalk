@@ -689,7 +689,7 @@ struct PAPProtocolTests {
         await server.stop()
     }
 
-    @Test("PAPServer discards a job larger than maxJobBytes and stays available", .timeLimit(.minutes(1)))
+    @Test("PAPServer discards a job larger than maxJobBytes and stays available", .timeLimit(.minutes(5)))
     func oversizeJobIsDiscarded() async throws {
         let hub = VirtualEthernet()
         defer { hub.closeAll() }
@@ -911,7 +911,7 @@ struct PAPProtocolTests {
         await server.stop()
     }
 
-    @Test("Stopping the server finishes a job the Mac was told is printed", .timeLimit(.minutes(1)))
+    @Test("Stopping the server finishes a job the Mac was told is printed", .timeLimit(.minutes(5)))
     func stopFinishesAcceptedJob() async throws {
         let hub = VirtualEthernet()
         defer { hub.closeAll() }

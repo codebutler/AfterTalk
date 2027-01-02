@@ -21,7 +21,11 @@ extension ANASession {
     /// viewers using `0x23 sub = 9` (`542` B; `ARD Agent` `Handler_0x23 @ 0x00012550`).
     public func queryScreenInfo() async throws -> ANAScreenShareControl {
         let payload = ANAWireCodec.encodeScreenControl(.queryDisplay())
-        let body = try await sendRPC(handlerID: ANAOpcodes.screenControl, payload: payload)
+        // Starting and stopping use the same opcode and are answered with a 2-byte status. An "OK" that arrives late is
+        // not the answer to this question, but an error can be.
+        let body = try await sendRPC(handlerID: ANAOpcodes.screenControl, payload: payload) { reply in
+            reply.count >= ANAConstants.screenControlPacketSize || reply.contains { $0 != 0 }
+        }
         if body.count < ANAConstants.screenControlPacketSize, let status = statusFromBody(body), status != .ok {
             throw ANAClientError.remoteError(status, "Screen query rejected")
         }
