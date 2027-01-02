@@ -14,6 +14,7 @@ import AFPProtocol
 import AFPSession
 import Utilities
 import AfterTalkClient
+import PAPProtocol
 public import AfterTalkDaemon
 import TimeServer
 import Shared

@@ -149,6 +149,7 @@ var packageTargets: [Target] = [
             "AppleTalkRouter",
             "AFPServer",
             "ClassicMacFormats",
+            "PAPProtocol",
             "Utilities",
             .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
@@ -860,6 +861,7 @@ var packageTargets: [Target] = [
 ]
 
 var crashReportingDependencies: [Target.Dependency] = [
+    "PAPProtocol",
     "Utilities",
     .product(name: "Logging", package: "swift-log"),
 ]

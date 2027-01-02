@@ -69,30 +69,31 @@ public struct PAPServerConfiguration: Sendable, Equatable {
     ) {
         self.maxJobBytes = max(1, maxJobBytes)
         self.printerType = printerType
-        self.printerName = printerName ?? printerType.defaultPrinterName
+        let virtual = printerType.virtual ?? .unknown
+        self.printerName = printerName ?? virtual.name
         self.nbpType = nbpType ?? printerType.nbpType
-        self.additionalNBPTypes = additionalNBPTypes ?? printerType.aliasNBPTypes
+        self.additionalNBPTypes = additionalNBPTypes ?? virtual.otherNBPTypes
         self.zone = zone
         self.flowQuantum = PAPFlowQuantum.clamp(flowQuantum)
         self.maxConcurrentJobs = max(1, maxConcurrentJobs)
-        self.idleStatus = idleStatus ?? printerType.defaultIdleStatus
-        self.busyStatus = busyStatus ?? printerType.defaultBusyStatus
+        self.idleStatus = idleStatus ?? virtual.idleStatus
+        self.busyStatus = busyStatus ?? virtual.busyStatus
         if let explicitIdleBytes = idleStatusBytes {
             self.idleStatusBytes = explicitIdleBytes
-        } else if let explicitIdleText = idleStatus, printerType.hasTextStatus {
+        } else if let explicitIdleText = idleStatus, !printerType.usesBinaryPAPStatus {
             self.idleStatusBytes = Data(AppleTalkNameCodec.encode(explicitIdleText, maxBytes: PAPConstants.maxStatusStringLength))
         } else {
-            self.idleStatusBytes = printerType.defaultIdleStatusBytes
+            self.idleStatusBytes = virtual.idleStatusBytes
         }
         if let explicitBusyBytes = busyStatusBytes {
             self.busyStatusBytes = explicitBusyBytes
-        } else if let explicitBusyText = busyStatus, printerType.hasTextStatus {
+        } else if let explicitBusyText = busyStatus, !printerType.usesBinaryPAPStatus {
             self.busyStatusBytes = Data(AppleTalkNameCodec.encode(explicitBusyText, maxBytes: PAPConstants.maxStatusStringLength))
         } else {
-            self.busyStatusBytes = printerType.defaultBusyStatusBytes
+            self.busyStatusBytes = virtual.busyStatusBytes
         }
         self.imageWriterLQDeviceIDResponse = imageWriterLQDeviceIDResponse
-        self.slsSocket = slsSocket ?? printerType.defaultSLSSocket
+        self.slsSocket = slsSocket ?? virtual.socket
         self.timing = timing
         self.printerProfile = printerProfile
     }
@@ -814,7 +815,7 @@ public actor PAPServer {
         var answeredInteractiveQuery = false
         var sentReplyEOF = false
         // Per Inside AppleTalk Ch. 14 p. 14-12, PostScript DSC 2.0/3.0 queries apply only to LaserWriter.
-        let handleDSCQueries = configuration.printerType.supportsPostScriptDSCQueries
+        let handleDSCQueries = configuration.printerType.virtual?.queries == .postScript
 
         do {
             // Outer multi-document loop: Mac OS 9.2.2 LaserWriter 8 (`PrintingLib` over Open
@@ -942,7 +943,7 @@ public actor PAPServer {
         // Both job-start (`FUN_00001dac`) and job-end (`FUN_00001ce6`) flush pending output
         // first and transmit `ESC ?` as a standalone 2-byte PAPWrite, so matching an exact
         // 2-byte `[0x1B, 0x3F]` chunk avoids false positives inside 24-pin raster payloads.
-        if configuration.printerType.supportsImageWriterLQDeviceQuery, data == Self.imageWriterLQQueryBytes {
+        if configuration.printerType.virtual?.queries == .imageWriterLQ, data == Self.imageWriterLQQueryBytes {
             let reply = Data(configuration.imageWriterLQDeviceIDResponse.utf8)
             try await connection.writeAll(reply, eof: eof)
             return .alone
@@ -951,7 +952,7 @@ public actor PAPServer {
         // Per `DW 3.1 (AppleTalk)` `CODE 8157` (`FUN_00000590`, `FUN_000008a2`, `FUN_00000c10`),
         // the DeskWriter driver posts an async PAPRead (`PDEF 100` `FUN_00001140`) and sends
         // `ESC * r 0 K` / `ESC * r + 2 K` / `ESC * r + 3 K` queries expecting `ESC \ <id> k <len> K <payload> \r`.
-        guard configuration.printerType.supportsDeskWriterDeviceQuery, !data.isEmpty else { return nil }
+        guard configuration.printerType.virtual?.queries == .deskWriter, !data.isEmpty else { return nil }
         let replies = Self.deskWriterQueryReplies(for: data)
         guard !replies.isEmpty else { return nil }
         for reply in replies {
@@ -986,7 +987,7 @@ public actor PAPServer {
 
     /// Describe a completely received job and hand it to `onJobReceived`.
     private func deliverJob(jobID: UUID, data: Data, sourceAddress: AppleTalkAddress, countsPages: Bool) async {
-        let isPostScript = configuration.printerType.supportsPostScriptDSCQueries
+        let isPostScript = configuration.printerType.virtual?.queries == .postScript
         let metadata = isPostScript ? PostScriptMetadata.parse(data) : PostScriptMetadata()
         if countsPages && isPostScript {
             virtualLaserWriter.recordPrintedPages(metadata.pages ?? 1)

@@ -10,6 +10,7 @@
 // backtracking or mangling legitimate OS/app versions.
 
 import Foundation
+import PAPProtocol
 import Utilities
 #if os(macOS) && canImport(SentryWithoutUIKit)
 public import SentryWithoutUIKit
@@ -53,13 +54,6 @@ public enum CrashReportSanitizer {
     /// tuples unambiguously without false positives on C++ / Swift symbols.
     private static let knownNBPTypes: Set<String> = [
         "afpserver",
-        "laserwriter",
-        "imagewriter",
-        "deskwriter",
-        "stylewriter",
-        "epsonlq2", "epson stylus color 880",
-        "colorstylewriter4000", "colorstylewriter6000",
-        "lwselect300",
         "workstation",
         "timelord",
         "ppctoolbox",
@@ -72,7 +66,7 @@ public enum CrashReportSanitizer {
         "netboot",
         "arap",
         "snmppower",
-    ]
+    ].union(ClassicPrinterType.allKnownNBPTypes.map { $0.lowercased() })
 
     /// URL schemes whose entire authority/path may contain hostnames, server names,
     /// AppleTalk addresses, share names, or invite tokens.

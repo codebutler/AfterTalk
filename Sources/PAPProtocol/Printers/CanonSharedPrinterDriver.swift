@@ -11,20 +11,38 @@
 import AppleTalkCore
 import Foundation
 
+extension ClassicPrinterType {
+    /// Canon BJC-4550 that a Mac shares with Canon's own driver.
+    public static let canonShared = ClassicPrinterType(
+        token: "bjc4550",
+        displayName: "Shared Canon BJC-4550",
+        nbpType: "BJC-4550.Backgrounder",
+        kind: .inkjet, transport: "canonADSP",
+        jobFormat: .printFile(.canonShared)
+    )
+}
+
+extension StyleWriterPrintFile.Model {
+    /// The pages of `BJC-4550(Server)` 1.00B. The pictures are as Apple's, in another file (``CanonSpool``).
+    public static let canonShared = Self(
+        name: "Canon BJC-4550",
+        pageWidth: CanonSpool.dots.width / 5, pageHeight: CanonSpool.dots.height / 5,
+        paper: [-8, -9, 784, 603], paperDots: [-40, -45, 3920, 3015],
+        mark: .init(offset: 24, bytes: [0xB3, 0x02]), // wDev
+        printRecord: { _ in CanonSpool.printRecord() }
+    )
+}
+
 /// Prints to Canon BJC printers that a Mac shares from Canon's own driver.
 ///
 /// The printer has no network port. `BJ Backgrounder` on the Mac takes a ``CanonSpool`` over ADSP, and the Mac prints
 /// it with Canon's driver, so this one never makes the printer's own data.
 struct CanonSharedPrinterDriver: PrinterDriver {
-    init() {}
-
-    func supports(nbpType: String) -> Bool {
-        ClassicPrinterType.from(nbpType: nbpType) == .canonShared
-    }
+    let printers = [ClassicPrinterType.canonShared]
 
     /// Makes the same kind of job as for a StyleWriter. ``send(_:to:over:status:progress:)`` turns it into Canon's.
     func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
-        try await StyleWriterPrinterDriver().makeJob(from: file, for: .canonShared, color: color)
+        try await StyleWriterPrinterDriver.makePrintFile(from: file, for: printer, color: color)
     }
 
     /// Opens a connection and closes it. The Mac says nothing about the printer, only how long its queue is once a

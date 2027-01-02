@@ -1,8 +1,8 @@
 // PrinterDriver.swift
 // PAPProtocol
 //
-// What AfterTalk can print to. Each protocol that printers take jobs over has a driver, registered in
-// ``PrinterDrivers``. The Chooser, `aft print`, the MCP tools and the AirPrint Bridge ask there.
+// What AfterTalk can print to. Each protocol that printers take jobs over has a driver, listed in
+// ``PrinterDrivers`` with its printers. The Chooser, `aft print`, the MCP tools and the AirPrint Bridge ask there.
 //
 // Specification references:
 // - Inside AppleTalk, Second Edition (1990), Chapter 7: a printer's NBP type tells what it speaks (p. 7-4).
@@ -45,10 +45,14 @@ public struct PrinterStatus: Equatable, Sendable {
     }
 }
 
-/// Prints to all printers of one kind. To add one, write the type and list it in ``PrinterDrivers/registered``.
+/// Prints to printers that take jobs over the same protocol. To add one, write the type and list it in
+/// ``PrinterDrivers/all``.
 public protocol PrinterDriver: Sendable {
-    /// Whether this driver can print to printers that are registered with this NBP type
-    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 7 p. 7-4).
+    /// The printers that it can print to.
+    var printers: [ClassicPrinterType] { get }
+
+    /// Whether it can print to printers that are registered with this NBP type (*Inside AppleTalk, 2nd Ed.*, Ch. 7
+    /// p. 7-4). Says yes for `printers`, unless a driver has its own answer.
     func supports(nbpType: String) -> Bool
 
     /// Converts a file to what ``send(_:to:over:status:progress:)`` takes.
@@ -73,15 +77,30 @@ public protocol PrinterDriver: Sendable {
     ) async throws
 }
 
+extension PrinterDriver {
+    public func supports(nbpType: String) -> Bool {
+        ClassicPrinterType.from(nbpType: nbpType).map(printers.contains) ?? false
+    }
+}
+
 /// The drivers that AfterTalk has.
 public enum PrinterDrivers {
-    /// The list to add a new driver to. Its printers then show in the Chooser and can be printed to everywhere.
+    /// The one list of printers. A printer that is added here shows in the Chooser and can be printed to everywhere.
     ///
-    /// Tests can give a task a list of their own.
-    @TaskLocal public static var registered: [any PrinterDriver] = [
-        PAPPrinterDriver(), RasterPAPPrinterDriver(), StyleWriterPrinterDriver(), EpsonSharedPrinterDriver(),
+    /// Menus and help texts list the printers in this order.
+    public static let all: [any PrinterDriver] = [
+        PAPPrinterDriver(),
+        RasterPAPPrinterDriver(.imageWriterII, .imageWriterLQ, .deskWriter),
+        StyleWriterPrinterDriver(.styleWriter),
+        RasterPAPPrinterDriver(.epsonStylus),
+        EpsonSharedPrinterDriver(),
         CanonSharedPrinterDriver(),
+        RasterPAPPrinterDriver(.colorStyleWriter4500, .colorStyleWriter6500),
+        StyleWriterPrinterDriver(.laserWriter300),
     ]
+
+    /// The drivers in use: ``all``, unless a test gives its task a list of its own.
+    @TaskLocal public static var registered = all
 
     /// The driver for printers of this NBP type, or `nil` if AfterTalk can't print to them.
     public static func driver(forNBPType nbpType: String) -> (any PrinterDriver)? {
@@ -116,11 +135,9 @@ public enum PrinterDrivers {
 /// Prints over PAP (*Inside AppleTalk, 2nd Ed.*, Ch. 10) to LaserWriters, and to printers that AfterTalk doesn't
 /// know.
 public struct PAPPrinterDriver: PrinterDriver {
-    public init() {}
+    public let printers = [ClassicPrinterType.laserWriter]
 
-    public func supports(nbpType: String) -> Bool {
-        ClassicPrinterType.from(nbpType: nbpType) == .laserWriter
-    }
+    public init() {}
 
     public func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
         try await PrintOutputBackend.prepareJobAsync(from: file, for: printer, colorMode: color)
@@ -143,7 +160,7 @@ public struct PAPPrinterDriver: PrinterDriver {
     }
 }
 
-/// Prints over PAP to ImageWriters, DeskWriters and EPSON Stylus printers, which don't know PostScript.
+/// Prints over PAP to printers that don't know PostScript (``RasterPrinterFormat``).
 ///
 /// A PAP printer should answer the end of a job with an end of its own (Ch. 10), but some never do. An EPSON
 /// Stylus Color 800 with a LocalTalk card left netatalk's `pap` waiting for ever, and then stayed busy until its
@@ -156,13 +173,11 @@ public struct RasterPAPPrinterDriver: PrinterDriver {
     /// How long a printer that has the whole job may take to say that the job has ended.
     public static let endOfJobWait = Duration.seconds(10)
 
+    public let printers: [ClassicPrinterType]
     private let base = PAPPrinterDriver()
 
-    public init() {}
-
-    public func supports(nbpType: String) -> Bool {
-        guard let type = ClassicPrinterType.from(nbpType: nbpType) else { return false }
-        return type.transport == .pap && type != .laserWriter
+    public init(_ printers: ClassicPrinterType...) {
+        self.printers = printers
     }
 
     public func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {

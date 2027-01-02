@@ -312,13 +312,6 @@ extension PrintSharingService {
                         initialDetail = "DeskWriter PCL3 job produced no printable pages."
                         conversionError = initialDetail
                     }
-                case .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter4500, .colorStyleWriter6500, .laserWriter300:
-                    // AfterTalk never pretends to be one (``ClassicPrinterType/canBeHosted``), so no job arrives.
-                    payloadKind = "error"
-                    payloadData = Data()
-                    initialFormat = "Error"
-                    initialDetail = "\(job.printerType.displayName) jobs can't be converted to PDF."
-                    conversionError = initialDetail
                 case .styleWriter:
                     let decoded = StyleWriterDecoder().decode(job.data)
                     if !decoded.pages.isEmpty {
@@ -333,6 +326,13 @@ extension PrintSharingService {
                         initialDetail = "StyleWriter job could not be converted to PDF."
                         conversionError = initialDetail
                     }
+                default:
+                    // AfterTalk never pretends to be one (``ClassicPrinterType/virtual``), so no job arrives.
+                    payloadKind = "error"
+                    payloadData = Data()
+                    initialFormat = "Error"
+                    initialDetail = "\(job.printerType.displayName) jobs can't be converted to PDF."
+                    conversionError = initialDetail
                 }
 
                 let record = ReceivedPrintJobRecord(

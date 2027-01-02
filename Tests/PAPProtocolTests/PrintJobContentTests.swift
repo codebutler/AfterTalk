@@ -99,8 +99,8 @@ struct PrintJobContentTests {
             if printer.printerType == .laserWriter {
                 #expect(printer.idleStatusBytes == Data("status: ready".utf8))
             } else {
-                #expect(printer.idleStatusBytes == printer.printerType.defaultIdleStatusBytes)
-                #expect(printer.busyStatusBytes == printer.printerType.defaultBusyStatusBytes)
+                #expect(printer.idleStatusBytes == printer.printerType.virtual?.idleStatusBytes)
+                #expect(printer.busyStatusBytes == printer.printerType.virtual?.busyStatusBytes)
             }
         }
     }

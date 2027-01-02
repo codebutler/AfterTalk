@@ -6,6 +6,7 @@
 // per-interface browse status, and Chooser service category.
 
 import Foundation
+import PAPProtocol
 
 /// Live state of an individual interface worker inside `NBPBrowseService`.
 enum InterfaceBrowseState: Equatable {
@@ -112,22 +113,10 @@ struct AppleTalkDeviceNode: Identifiable, Equatable {
         switch raw {
         case "AFPServer": return "File Server"
         case "Workstation": return "Workstation"
-        case "LaserWriter": return "LaserWriter"
-        case "ImageWriter": return "ImageWriter II"
-        case "LQ": return "ImageWriter LQ"
-        case "DeskWriter": return "HP DeskWriter"
-        case "EPSON Stylus COLOR 880": return "Shared EPSON SC 880"
-        case "BJC-4550.Backgrounder": return "Shared Canon BJC-4550"
-        case "EPSONLQ2": return "EPSON Stylus"
-        case "ColorStyleWriter4000": return "Color StyleWriter 4100/4500"
-        case "ColorStyleWriter6000": return "Color StyleWriter 6500"
-        case "LWSelect300": return "LaserWriter 300"
-        case "Color StyleWriter", "Color StyleWriter Pro", "StyleWriter", "GrayShare":
-            return "Color StyleWriter"
         case "PPCToolBox": return "Program Linking"
         case "TimeLord": return "Time Server"
         case "Timbuktu", "Timbuktu Host", "Timbuktu Host Windows": return "Timbuktu"
-        default: return raw
+        default: return ClassicPrinterType.from(nbpType: raw)?.chooserName(forNBPType: raw) ?? raw
         }
     }
 }

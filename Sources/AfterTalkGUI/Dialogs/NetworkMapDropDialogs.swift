@@ -14,6 +14,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AfterTalkClient
+import PAPProtocol
 import ClassicMacArchives
 
 /// The dialogs that follow a drop on the Network Map.
@@ -59,7 +60,7 @@ struct NetworkMapDropDialogs: Screen {
 
                 let contentW: Float = 380
                 let printerIcon: ImTextureID = {
-                    if NetworkMapSnapshot.isImageWriterNBPType(pending.printer.type),
+                    if ClassicPrinterType.from(nbpType: pending.printer.type)?.kind == .dotMatrix,
                        SystemIconTextures.shared.imageWriter32 != ImTextureID_Invalid {
                         return SystemIconTextures.shared.imageWriter32
                     }

@@ -30,67 +30,61 @@ import Utilities
 /// ```
 /// Coordinates are points (1/72 inch) from the top left of the printable area.
 public struct StyleWriterPrintFile: Sendable, Equatable {
-    /// The printers that take such a file. They differ in the page and the resolution.
-    public enum Model: Sendable {
-        case styleWriter
-        /// Intermediate PICTs for SC 880 6.40E. PREC 44 gives the printable
-        /// rectangle and PREC 50 the sheet in dots (printer notes §4.7).
-        case epsonShared
-        /// Canon BJC-4550, with the same pictures in another file (``CanonSpool``, printer notes §4.6).
-        case canonShared
-        /// Personal LaserWriter LS and 300, and LaserWriter Select 300. Black only.
-        case laserWriter300
-
-        /// The printers' model for a type that Macs share, `nil` for the others.
-        public init?(_ printer: ClassicPrinterType) {
-            switch printer {
-            case .styleWriter: self = .styleWriter
-            case .epsonShared: self = .epsonShared
-            case .canonShared: self = .canonShared
-            case .laserWriter300: self = .laserWriter300
-            default: return nil
-            }
+    /// The pages of one kind of printer. Each printer has its own next to its ``ClassicPrinterType``.
+    public struct Model: Sendable, Equatable {
+        /// Bytes at a fixed place in the print record that only this printer's records have.
+        struct Mark: Sendable {
+            let offset: Int
+            let bytes: [UInt8]
         }
 
-        /// The width of the printable area of a US Letter page, in points (`rPage`).
-        var pageWidth: Int {
-            switch self {
-            case .styleWriter, .laserWriter300: StyleWriterPrintFile.pageWidth
-            case .epsonShared: 594 // 2,970 dots at 360 dpi (§4.7)
-            case .canonShared: CanonSpool.dots.width / 5
-            }
+        /// Tells it from the other models.
+        let name: String
+        /// The printable area of a US Letter page, in points (`rPage`).
+        public let pageWidth: Int, pageHeight: Int
+        /// The sheet, seen from the printable area, in points (`rPaper`): top, left, bottom, right.
+        let paper: [Int]
+        /// The same in the printer's dots (`printX`). Apple's drivers round it down for `rPaper`.
+        let paperDots: [Int]
+        /// The printer's dots per inch.
+        let dpi: Int
+        /// Highest resolution of color images, `nil` for a printer without color.
+        let colorDPI: Int?
+        /// Images are cut into pieces at multiples of this many pixels, which are a whole number of points, so that
+        /// the pieces meet without a seam: 2 points at 360 dpi.
+        fileprivate let pixelStep: Int
+        /// Rows of an image in one piece, a multiple of ``pixelStep``.
+        fileprivate let bandHeight: Int
+        /// `nil` for the StyleWriters. They have several, and get the files that nobody else knows.
+        fileprivate let mark: Mark?
+        private let driverName: String, driverNBPType: String
+        private let printRecord: @Sendable (Self) -> Data
+
+        init(
+            name: String, pageWidth: Int, pageHeight: Int, paper: [Int], paperDots: [Int],
+            dpi: Int = 360, colorDPI: Int? = 180, pixelStep: Int = 10, bandHeight: Int = 40, mark: Mark? = nil,
+            driverName: String = "StyleWriter II", driverNBPType: String = "StyleWriterII",
+            printRecord: @escaping @Sendable (Self) -> Data
+        ) {
+            self.name = name
+            self.pageWidth = pageWidth
+            self.pageHeight = pageHeight
+            self.paper = paper
+            self.paperDots = paperDots
+            self.dpi = dpi
+            self.colorDPI = colorDPI
+            self.pixelStep = pixelStep
+            self.bandHeight = bandHeight
+            self.mark = mark
+            self.driverName = driverName
+            self.driverNBPType = driverNBPType
+            self.printRecord = printRecord
         }
 
-        /// The height of the printable area of a US Letter page, in points (`rPage`).
-        public var pageHeight: Int {
-            switch self {
-            case .styleWriter: 752
-            case .epsonShared: 743
-            case .canonShared: CanonSpool.dots.height / 5
-            case .laserWriter300: 762
-            }
-        }
+        public static func == (a: Self, b: Self) -> Bool { a.name == b.name }
 
-        /// The sheet, seen from the printable area (`rPaper`).
-        var paper: (top: Int, left: Int, bottom: Int, right: Int) {
-            switch self {
-            case .epsonShared: (-9, -9, 783, 603)
-            case .canonShared: (-8, -9, 784, 603)
-            case .styleWriter: (-19, -17, 772, 594)
-            case .laserWriter300: (-14, -17, 777, 594)
-            }
-        }
-
-        /// The sheet in the printer's dots, seen from the printable area (`printX`). Apple's drivers round it down
-        /// for `rPaper`.
-        fileprivate var paperDots: [Int] {
-            switch self {
-            case .epsonShared: [-45, -45, 3915, 3015]
-            case .canonShared: [-40, -45, 3920, 3015]
-            case .styleWriter: [-99, -89, 3860, 2970]
-            case .laserWriter300: [-61, -74, 3237, 2475]
-            }
-        }
+        /// The print record for one copy of all pages on US Letter paper, upright, at the driver's normal quality.
+        var record: Data { printRecord(self) }
 
         /// The parts of a US Letter sheet that the printer can't reach, in points.
         public var sheetMargins: (top: Double, left: Double, bottom: Double, right: Double) {
@@ -98,34 +92,14 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
             return (top, left, 792 - top - Double(pageHeight), 612 - left - Double(pageWidth))
         }
 
-        /// The printer's dots per inch.
-        var dpi: Int {
-            switch self {
-            case .styleWriter, .epsonShared, .canonShared: 360
-            case .laserWriter300: 300
-            }
-        }
-
         /// Highest resolution of pages that are sent as images: of dots in black, or of pixels in color.
-        public func imageDPI(color: Bool) -> Int { color && self != .laserWriter300 ? 180 : dpi }
+        public func imageDPI(color: Bool) -> Int { color ? colorDPI ?? dpi : dpi }
 
         /// Resolutions of color images.
         fileprivate var colorResolutions: [Int] { [72, 144, imageDPI(color: true)] }
 
-        /// Images are cut into pieces at multiples of this many pixels, which are a whole number of points, so that
-        /// the pieces meet without a seam: 2 points at 360 dpi, or 6 points at 300.
-        fileprivate var pixelStep: Int {
-            switch self {
-            case .styleWriter, .epsonShared, .canonShared: 10
-            case .laserWriter300: 25
-            }
-        }
-
-        /// Rows of an image in one piece, a multiple of ``pixelStep``.
-        fileprivate var bandHeight: Int { self != .laserWriter300 ? 40 : 50 }
-
         /// Apple's driver for these printers. The StyleWriters have several, see ``Driver/adapt(_:)``.
-        fileprivate var driver: Driver { self != .laserWriter300 ? .styleWriterII : .laserWriter300 }
+        var driver: Driver { Driver(name: driverName, nbpType: driverNBPType, record: record) }
     }
 
     /// The width of the printable area of a US Letter page, in points (`rPage`).
@@ -161,7 +135,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         header.append(be32: UInt32(out.count))
         header.append(be32: 0)
         header.append(be16: UInt16(pages.count))
-        header.append(Self.printRecord(for: model))
+        header.append(model.record)
         out.replaceSubrange(0..<Self.headerSize, with: header)
         return out
     }
@@ -214,26 +188,28 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         return found.count == count ? found.reversed() : nil
     }
 
-    /// The print record for one copy of all pages on US Letter paper, upright, at the driver's normal quality.
+    /// The print record of Apple's drivers, for one copy of all pages on US Letter paper, upright, at the driver's
+    /// normal quality.
     ///
     /// The recorded record, without the address of the application's idle procedure, which means nothing here.
-    static func printRecord(for model: Model = .styleWriter) -> Data {
-        if model == .epsonShared { return EpsonSpool.printRecord() }
-        if model == .canonShared { return CanonSpool.printRecord() }
-        let (top, left, bottom, right) = model.paper
-        let isLaser = model == .laserWriter300
+    ///
+    /// - Parameters:
+    ///   - device: The printer's number, `wDev`.
+    ///   - bands: The fourth and fifth word of `prXInfo`, the driver's own band sizes.
+    static func applePrintRecord(for model: Model, device: UInt16, bands: [UInt16]) -> Data {
         /// Points in the printer's dots.
         func dots(_ points: Int) -> Int { points * model.dpi / 72 }
         var record = Data()
         record.append(be16: 0x000C) // iPrVersion: driver version 12
-        for value in [0, 72, 72, 0, 0, model.pageHeight, pageWidth] { record.append(be16: UInt16(value)) } // prInfo
-        for value in [top, left, bottom, right] { record.append(be16: UInt16(bitPattern: Int16(value))) } // rPaper
+        for value in [0, 72, 72, 0, 0, model.pageHeight, model.pageWidth] { record.append(be16: UInt16(value)) } // prInfo
+        for value in model.paper { record.append(be16: UInt16(bitPattern: Int16(value))) } // rPaper
         // prStl: wDev, page height and width in 1/120 inch (11 x 8.5), cut-sheet feed
-        for value: UInt16 in [isLaser ? Self.laserWriterDevice : 0x6402, 1320, 1020, 0x0100] { record.append(be16: value) }
+        for value: UInt16 in [device, 1320, 1020, 0x0100] { record.append(be16: value) }
         // prInfoPT: the printable area in dots
-        for value in [0, model.dpi, model.dpi, 0, 0, dots(model.pageHeight), dots(pageWidth)] { record.append(be16: UInt16(value)) }
-        // prXInfo: the driver's own band sizes
-        for value: UInt16 in [1, 0x0100, 100] + (isLaser ? [0, 0x0101] : [1, 0]) + [1, 0, 0] { record.append(be16: value) }
+        for value in [0, model.dpi, model.dpi, 0, 0, dots(model.pageHeight), dots(model.pageWidth)] {
+            record.append(be16: UInt16(value))
+        }
+        for value: UInt16 in [1, 0x0100, 100] + bands + [1, 0, 0] { record.append(be16: value) } // prXInfo
         // prJob: first and last page, copies, bJDocLoop 0 and fFromUsr, no idle procedure, no file
         for value: UInt16 in [1, 9999, 1, 0x0001, 0, 0, 0, 0, 0, 0] { record.append(be16: value) }
         // printX: the driver's private part. After some flags, it has the paper in dots.
@@ -243,17 +219,12 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         return record
     }
 
-    /// `wDev` in the record of a `LaserWriter 300`. The StyleWriters have others.
-    private static let laserWriterDevice: UInt16 = 0x2A02
-
+    /// The printer that a print record is for.
     private static func model(ofRecord record: Data) -> Model {
-        // SC 880 driver signature at the end of PREC 44 (§4.7).
-        if record.suffix(4) == Data("6Mz ".utf8) { return .epsonShared }
-        switch Array(record.dropFirst(24).prefix(2)) {
-        case [UInt8(laserWriterDevice >> 8), UInt8(laserWriterDevice & 0xFF)]: return .laserWriter300
-        case [0xB3, 0x02]: return .canonShared
-        default: return .styleWriter
-        }
+        ClassicPrinterType.allCases.lazy.compactMap(\.printFile).first { model in
+            guard let mark = model.mark else { return false }
+            return record.dropFirst(mark.offset).prefix(mark.bytes.count).elementsEqual(mark.bytes)
+        } ?? .styleWriter
     }
 
     /// The record of a data fork as it goes into the resource fork: two flags are off there, as recorded.
@@ -275,11 +246,6 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         var nbpType: String
         /// `PREC 0`, its print record for a new document.
         var record: Data
-
-        static let styleWriterII = Driver(name: "StyleWriter II", nbpType: "StyleWriterII", record: printRecord())
-        static let laserWriter300 = Driver(
-            name: "LaserWriter 300", nbpType: "LWSelect300", record: printRecord(for: .laserWriter300)
-        )
 
         init(name: String, nbpType: String, record: Data) {
             self.name = name
@@ -305,7 +271,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
             case "Color StyleWriter 2500": "auro"
             case "Color StyleWriter Pro": "CRKt"
             case "StyleWriter 1200": "dblo"
-            case Self.laserWriter300.name: "LWL2"
+            case "LaserWriter 300": "LWL2"
             default: "IJR2"
             }
         }
@@ -317,11 +283,11 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
             let own = [UInt8](record)
             let target = StyleWriterPrintFile.model(ofRecord: record)
             var bytes = [UInt8](other)
-            if target != StyleWriterPrintFile.model(ofRecord: other) || target == .laserWriter300 {
-                bytes = [UInt8](printRecord(for: target))
+            if target != StyleWriterPrintFile.model(ofRecord: other) || target != .styleWriter {
+                bytes = [UInt8](target.record)
                 bytes.replaceSubrange(62..<68, with: [UInt8](other)[62..<68])
             }
-            if target == .laserWriter300 { return Data(bytes) }
+            if target != .styleWriter { return Data(bytes) }
             bytes.replaceSubrange(0..<2, with: own[0..<2]) // iPrVersion: 12, or 15 for the 1500 and 2500
             bytes.replaceSubrange(24..<26, with: own[24..<26]) // wDev: 0x64, or the printer's model
             bytes.replaceSubrange(46..<62, with: own[46..<62]) // prXInfo
@@ -436,7 +402,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     ///
     /// Throws if the file has ``maxPages`` pages already.
     public mutating func appendImage(_ image: RasterPage, isSheet: Bool, color: Bool) throws {
-        let color = color && model != .laserWriter300
+        let color = color && model.colorDPI != nil
         let scaled = canvas(for: image, isSheet: isSheet, color: color)
         let canvas = color ? scaled : scaled.dithered(color: false)
         var picture = pictureStart()
@@ -636,7 +602,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     ///
     /// The recorded one also has `ics#` 131, the icon of the application that printed. AfterTalk's jobs have none.
     public static func resourceFork(title: String, user: String, pages: Int, for model: Model = .styleWriter) -> Data {
-        resourceFork(title: title, user: user, pages: pages, driver: model.driver, record: printRecord(for: model))
+        resourceFork(title: title, user: user, pages: pages, driver: model.driver, record: model.record)
     }
 
     /// - Parameters:

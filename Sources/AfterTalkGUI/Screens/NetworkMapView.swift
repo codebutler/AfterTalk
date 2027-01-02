@@ -19,6 +19,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AfterTalkClient
+import PAPProtocol
 
 // MARK: - Live Interactive Network Map v2 Screen Body
 
@@ -1520,11 +1521,11 @@ struct NetworkMapView: Screen {
         case .ana, .timbuktu: return icons.remoteControl16
         case .pap:
             if let node {
-                if node.rawServiceNames.contains(where: { NetworkMapSnapshot.isImageWriterNBPType($0) }),
+                if node.rawServiceNames.contains(where: { ClassicPrinterType.from(nbpType: $0)?.kind == .dotMatrix }),
                    icons.imageWriter16 != ImTextureID_Invalid {
                     return icons.imageWriter16
                 }
-                if node.rawServiceNames.contains(where: { VintageHardwareIconCatalog.isStyleWriterOrDeskWriterNBPType($0) }),
+                if node.rawServiceNames.contains(where: { VintageHardwareIconCatalog.printerIcon(forNBPType: $0) == .styleWriter }),
                    icons.styleWriter16 != ImTextureID_Invalid {
                     return icons.styleWriter16
                 }
