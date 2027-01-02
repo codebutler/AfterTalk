@@ -109,8 +109,9 @@ final class ChooserPrinters {
         }
     }
 
-    func chooseAndPrintFile() {
-        guard !isPrinting, let printer = selected else { return }
+    /// Asks for a file and prints it to `printer`, or to the selected one.
+    func chooseAndPrintFile(to printer: DiscoveredServer? = nil) {
+        guard !isPrinting, let printer = printer ?? selected else { return }
         PlatformBridge.chooseOpenURLsAsync(
             title: "Print to \(printer.displayName)",
             prompt: "Print",

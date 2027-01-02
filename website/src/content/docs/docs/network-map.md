@@ -46,6 +46,19 @@ A light in the corner of each device blinks green when it sends and amber when i
 
 *Traffic on the Network Map*
 
+## Networks behind a router
+
+When another AppleTalk router is on your network, the map shows it there, with the Macs behind it below. To hide them, click the triangle on the router’s card. If the router leads to three or more zones, the map lists the zones first, and you open one to see what’s in it.
+
+If you’ve set up three or more [AURP tunnels](/AfterTalk/docs/routing/#aurp-tunnels), for GlobalTalk for example, they share one card called **AURP Tunnels**. It tells you how many zones and devices there are. Click its triangle to list the zones, then open a zone to see its Macs and printers. While the map is open, AfterTalk looks into one zone after the other, so a large network takes a minute or two to fill in.
+
+![The Network Map with the AURP Tunnels card open, showing its zones, and the Macs of one of them](/AfterTalk/gui/light/network-map-tunnels.png)
+![The Network Map with the AURP Tunnels card open, showing its zones, and the Macs of one of them](/AfterTalk/gui/dark/network-map-tunnels.png)
+
+*Zones behind three AURP tunnels*
+
+To give the card a name of your own, right-click it and choose **Rename...**. AfterTalk remembers the name and which cards you left open. While a card is closed, traffic to the Macs inside it shows on the card.
+
 ## Change a device’s icon
 
 AfterTalk picks an icon that matches the model when it can tell, and one that fits the system version when it can’t. To choose your own, double-click the device and click its icon in **Get Info**.
@@ -70,6 +83,6 @@ The buttons in the bottom-left corner arrange the map from top to bottom or from
 
 - Drag an empty area to move the map, or double-click it to fit everything in the window.
 - Zoom with a pinch on a trackpad, or hold **⌘** (**Ctrl** on Linux) and scroll. The keys **+** and **-** work too, and **0** fits the map to the window.
-- Use the keyboard: the arrow keys move between devices, **Tab** also steps through their small icons, and **Return** opens the selected one. **Shift-F10** opens its menu and **Escape** clears the selection.
+- Use the keyboard: the arrow keys move between devices, **Tab** also steps through their small icons, and **Return** opens the selected one. **Space** opens or closes a card with a triangle, as **⌘→** and **⌘←** do. **Shift-F10** opens its menu and **Escape** clears the selection.
 
 The toolbar above the map is the same in every view. See [Customization](/AfterTalk/docs/customization/#toolbar) to choose its buttons.

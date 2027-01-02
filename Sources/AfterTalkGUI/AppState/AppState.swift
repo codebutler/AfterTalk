@@ -349,7 +349,7 @@ final class AppState {
 
         discovery.onUpdate = { [weak self] in self?.discoveryDidUpdate() }
         discovery.nbp.countsRoomPeople = { [weak self] in self?.showsChooserChatRooms ?? false }
-        discovery.nbp.countsRoomPeople = { [weak self] in self?.showsChooserChatRooms ?? false }
+        discovery.nbp.zonesForMap = { [weak self] in self?.zonesToSearchForNetworkMap }
         links.onInterfacesChanged = { [weak self] in self?.interfacesDidChange() }
         fskitService.onMountedTransportsChanged = { [weak self] in self?.updatePausedTunnels() }
 
@@ -528,6 +528,42 @@ final class AppState {
         }
         if changed {
             networkMapState.requestFit()
+        }
+    }
+
+    /// Opens or closes a zone, a router or the tunnels' item on the Network Map, for this and the next start.
+    func setNetworkMapNode(_ nodeID: String, open: Bool, persist: Bool = true) {
+        let map = networkMapState
+        let before = buildNetworkMapSnapshot()
+        guard let node = before.node(withID: nodeID), node.isOpen == !open else { return }
+        let oldRect = map.builds.layout(map.orientation).nodes.first { $0.id == nodeID }?.rect
+        map.openNodes[nodeID] = open
+        if persist && !isInteractiveMockMode { UserDefaults.standard.set(map.openNodes, forKey: NetworkMapViewState.openNodesKey) }
+
+        let snapshot = buildNetworkMapSnapshot()
+        let layout = map.builds.layout(map.orientation)
+        if let oldRect, let newRect = layout.nodes.first(where: { $0.id == nodeID })?.rect {
+            map.settle(afterTogglingNodeAt: oldRect, to: newRect, bounds: layout.bounds)
+        }
+        if let selected = map.selectedNodeID, snapshot.isHidden(selected) {
+            map.selectedNodeID = nodeID
+            map.focusedServiceCapability = nil
+        }
+    }
+
+    /// Opens every closed item that hides a node of the Network Map.
+    func revealNetworkMapNode(_ nodeID: String) {
+        for ancestor in buildNetworkMapSnapshot().ancestors(of: nodeID).reversed() {
+            setNetworkMapNode(ancestor, open: true)
+        }
+    }
+
+    /// Names the item that holds all AURP tunnels. An empty name brings back "AURP Tunnels".
+    func renameNetworkMapTunnelGroup(_ name: String, persist: Bool = true) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        networkMapState.tunnelGroupName = name.isEmpty ? nil : name
+        if persist && !isInteractiveMockMode {
+            UserDefaults.standard.set(networkMapState.tunnelGroupName, forKey: NetworkMapViewState.tunnelGroupNameKey)
         }
     }
 

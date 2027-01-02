@@ -56,6 +56,7 @@ struct GUIActions {
         case "set_main_view", "main_window.set_view": try setMainView()
         case "network_map.set_orientation": try setMapOrientation()
         case "network_map.select_node": try selectMapNode()
+        case "network_map.set_open": try setMapNodeOpen()
         case "network_map.open_inspector": try openMapInspector()
         case "network_map.close_inspector": done { app.closeNetworkMapInspector() }
         case "network_map.refresh_inspector": done { app.refreshRemoteHostInspector() }
@@ -455,8 +456,20 @@ struct GUIActions {
             return reply(["node_id": .null])
         }
         let node = try mapNode(name)
+        app.revealNetworkMapNode(node.id)
         app.networkMapState.selectedNodeID = node.id
         return reply(["node_id": .string(node.id)])
+    }
+
+    /// Opens or closes a zone, a router or the tunnels' item. Without "open", it changes to the other state.
+    private func setMapNodeOpen() throws -> Value {
+        let node = try mapNode(mapNodeName ?? app.networkMapState.selectedNodeID)
+        guard let isOpen = node.isOpen else {
+            throw AfterTalkMCPError.invalidArgument("'\(node.title)' can't be opened or closed.")
+        }
+        let open = param("open")?.boolValue ?? !isOpen
+        app.setNetworkMapNode(node.id, open: open)
+        return reply(["node_id": .string(node.id), "open": .bool(open)])
     }
 
     private func openMapInspector() throws -> Value {

@@ -8,6 +8,7 @@ import SwiftImGui
 import AfterTalkClient
 import AFPProtocol
 import AppleTalkCore
+import AppleTalkRouter
 import ClassicMacArchives
 import PAPProtocol
 import Shared
@@ -64,7 +65,7 @@ extension AppState {
         links.browsedEthernetInterfaces
             + (links.enableLToUDP && mountLabels.supportsLToUDP ? [LToUDPConstants.interfaceString()] : [])
             + (links.tashTalkInterface.map { [$0] } ?? [])
-            + (routerService.isRunning ? [] : aurpInterfaces)
+            + (routerService.usesTunnels ? [] : aurpInterfaces)
     }
 
     /// What the Chooser searches for AppleTalk servers: ``browseInterfaces``, and the links to peers while
@@ -184,6 +185,27 @@ extension AppState {
         chooserPrinters.reconcileSelection()
     }
 
+    /// The router has started or stopped: it takes the AURP tunnels, or leaves them to the search for servers.
+    func tunnelsDidChangeHands() {
+        updatePausedTunnels()
+        guard !routerService.usesTunnels, !isQuitting else { return }
+        discovery.nbp.forgetOtherZones()
+        // A search that began while the router ran doesn't know the tunnels.
+        if discovery.nbp.isBrowsing, !aurpInterfaces.allSatisfy(discovery.nbp.isBrowsing(_:)) { startDiscovery() }
+    }
+
+    /// The zones behind other routers and tunnels, and the keys of those that are open on the Network Map.
+    /// Nil while it is not shown.
+    var zonesToSearchForNetworkMap: (names: [String], open: Set<String>)? {
+        guard isNetworkMapVisible, routerService.isRunning else { return nil }
+        var seen = Set<String>()
+        let names = routerService.snapshot.routes.filter { $0.hops > 0 }.flatMap(\.zones)
+            .filter { !$0.isEmpty && $0 != "*" && seen.insert(NetworkMapSnapshot.zoneKey($0)).inserted }
+        // "zone:<node above>:<zone>"
+        let open = networkMapState.openNodes.filter { $0.value && $0.key.hasPrefix("zone:") }.keys
+        return (names, Set(names.map(NetworkMapSnapshot.zoneKey).filter { name in open.contains { $0.hasSuffix(":\(name)") } }))
+    }
+
     /// Leaves the AURP tunnel that AppleTalk Tools is set to, while its window is open, to the tools.
     func followToolsTunnel() {
         var tunnel: AURPTunnelID?
@@ -203,8 +225,13 @@ extension AppState {
     /// Leaves an AURP tunnel to the connection that uses it, and searches it again afterwards.
     ///
     /// All other networks can be searched during a login. A tunnel has one session with its peer
-    /// (RFC 1504, section 3.3), so the packets of a second one would never arrive.
+    /// (RFC 1504, section 3.3), so the packets of a second one would never arrive. For the same reason
+    /// all tunnels are left to the router while it starts and runs.
     func updatePausedTunnels() {
+        if routerService.usesTunnels {
+            discovery.nbp.pause(Set(aurpInterfaces))
+            return
+        }
         let transports = [pendingLogin?.transport].compactMap { $0 }
             + clientContexts.values.map(\.selection.transport)
             + fskitService.mountedTransports

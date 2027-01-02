@@ -267,7 +267,7 @@ public enum NetworkMapDropResolver {
         case .hub:
             // Center AfterTalk hub always accepts disk images & archives (and shares files when File Sharing is on).
             return true
-        case .localPort, .routerGateway, .arapGateway:
+        case .localPort, .routerGateway, .arapGateway, .tunnelGroup, .zone:
             // Pure transport/router/dial-in gateways are never drop targets.
             return false
         case .p2pPeer:
@@ -318,7 +318,7 @@ public enum NetworkMapDropResolver {
             // only when File Sharing is running; otherwise return nil so non-actionable drops don't mislead.
             return nil
 
-        case .localPort, .routerGateway, .arapGateway:
+        case .localPort, .routerGateway, .arapGateway, .tunnelGroup, .zone:
             return nil
 
         case .p2pPeer, .localDevice, .remoteDevice, .arapClient:
