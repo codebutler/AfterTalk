@@ -435,7 +435,7 @@ struct RetroProxyAccessControlTests {
         let plainPort = UInt16(plain.localAddress!.port!)
         let proxy = RetroHTTPProxyServer(configuration: RetroHTTPProxyConfiguration(
             bindHost: "127.0.0.1", port: 0, allowInsecureUpstreamTLS: true, allowLocalDestinations: true
-        ), limits: .init(httpPort: plainPort, httpsPort: securePort))
+        ))
         let port = try await proxy.start()
         let answer = try await get("http://2130706433:\(plainPort)/", through: port)
         #expect(answer.hasSuffix("\r\n\r\nin"), "\(answer)")

@@ -437,7 +437,7 @@ public struct HTTPResponse: Sendable, Equatable {
 
         // Strip framing headers (recomputed below), hop-by-hop headers (RFC 9110 §7.6.1),
         // and HTTPS-enforcement headers (HSTS RFC 6797, CSP, Alt-Svc, COOP/COEP/CORP).
-        let strippedHeaders: Set<String> = [
+        var strippedHeaders: Set<String> = [
             "transfer-encoding",
             "content-encoding",
             "content-length",
@@ -454,6 +454,10 @@ public struct HTTPResponse: Sendable, Equatable {
             "cross-origin-embedder-policy",
             "cross-origin-resource-policy",
         ]
+        // Else the body has been unpacked.
+        if headerValue(named: "Content-Encoding").map(HTTPDecompressor.passesOn) == true {
+            strippedHeaders.remove("content-encoding")
+        }
 
         let originalContentLength = headerValue(named: "Content-Length")?.trimmingCharacters(in: .whitespaces)
 

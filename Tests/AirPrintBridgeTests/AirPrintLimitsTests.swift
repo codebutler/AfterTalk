@@ -467,11 +467,11 @@ struct AirPrintLimitsTests {
 
     @Test("A page of any offered size prints on one sheet", arguments: [
         ClassicPrinterType.imageWriterII, .imageWriterLQ, .deskWriter,
-    ], [(name: "Letter", height: 11.0, paper: 2), ("Legal", 14.0, 3), ("A4", 842.0 / 72, 26)])
+    ], [(name: "Letter", height: 11.0, paper: 2), ("Legal", 14.0, 3), ("A4", 11.69, 26)])
     func wholeSheet(printer: ClassicPrinterType, sheet: (name: String, height: Double, paper: Int)) async throws {
         try await onOwnThreads {
-            let width = sheet.name == "A4" ? 595 : 612
-            var page = RasterPage(width: width, height: Int(sheet.height * 72), dpiX: 72, dpiY: 72)
+            let isA4 = sheet.name == "A4"
+            var page = RasterPage(width: isA4 ? 595 : 612, height: isA4 ? 842 : Int(sheet.height * 72), dpiX: 72, dpiY: 72)
             for y in 0..<page.height { page.setPixel(x: 100, y: y, color: .black) }
             let job = try AirPrintJobRenderer.render(
                 documentData: AppleURFCodec.encode([page, page]), declaredMimeType: "image/urf", title: "T",
@@ -483,7 +483,7 @@ struct AirPrintLimitsTests {
                 let rows = String(decoding: job.wireData, as: Unicode.ASCII.self).components(separatedBy: "\u{1B}*b").count / 2
                 // pcl3 leaves 0.1 inches above and 0.57 below.
                 #expect(Double(rows) / 150 <= sheet.height - 0.66)
-                #expect(Double(rows) / 150 > sheet.height - 0.8)
+                #expect(Double(rows) / 150 > sheet.height - 0.9) // Legal is made smaller to fit in the width.
             } else {
                 let length = String(Int((sheet.height * 144).rounded()))
                 #expect(job.wireData.range(of: Data("\u{1B}H\(length.count < 4 ? "0" : "")\(length)".utf8)) != nil)
