@@ -742,7 +742,7 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(inversion: .prefixedNo, help: "Take part in the chat Lobby that peers share: pass on what its people say, and let Macs with GlobalTalk Chat in (default: --lobby)")
         var lobby: Bool = true
 
-        @Flag(name: .long, help: "Enter the Lobby under the name of this computer: shows what people say, and sends each line you type ('/me waves' tells what you do, '/msg Anna Hello' writes to the person at the computer Anna alone, '/send Anna ~/Read Me' offers a file to a trusted peer, '/save Anna' saves one from there in Downloads, or in the folder that follows, '/stop Anna' declines or stops it, '/trust Anna' makes that computer a trusted peer once the person there agrees, '/block Anna' and '/unblock Anna' hide and show what comes from there. Put a name with spaces in quotes)")
+        @Flag(name: .long, help: "Enter the Lobby under the name of this computer: shows what people say, and sends each line you type ('/me waves' tells what you do, '/msg Anna Hello' writes to the person at the computer Anna alone, '/send Anna ~/Read Me' offers a file to a trusted peer, '/save Anna' saves one from there in Downloads, or in the folder that follows, '/stop Anna' declines or stops it (with the name of the file, if there are several), '/trust Anna' makes that computer a trusted peer once the person there agrees, '/block Anna' and '/unblock Anna' hide and show what comes from there. Put a name with spaces in quotes)")
         var joinLobby: Bool = false
 
         @Flag(inversion: .prefixedNo, help: "Accept messages to you alone from people in the Lobby who are no peers of yours (default: --lobby-messages-from-anyone)")
@@ -1182,7 +1182,7 @@ struct P2PCommand: AsyncParsableCommand {
         private static func fileLine(_ file: LobbyFile, _ message: LobbyMessageToOne) -> String {
             let computer = message.node.contains(" ") ? "\"\(message.node)\"" : message.node
             let state = switch message.transfer?.step {
-            case .offered where !message.isOwn: "type \"/save \(computer)\" to get it, or \"/stop \(computer)\" to decline"
+            case .offered where !message.isOwn: "type \"/save \(computer)\" to get it, or \"/stop \(computer) \(message.text)\" to decline"
             case .offered, nil: "offered"
             case .accepted: "on its way"
             case .arrived: message.isOwn ? "delivered" : "saved as \(message.transfer?.path ?? "")"
@@ -1191,6 +1191,7 @@ struct P2PCommand: AsyncParsableCommand {
                 case .declined: "declined"
                 case .gone: "the file is not there any more, or has changed"
                 case .notSaved: "could not be saved"
+                case .withdrawn: message.isOwn ? "taken back" : "taken back by the sender"
                 case .stopped, nil: "stopped"
                 }
             }
@@ -1220,7 +1221,7 @@ struct P2PCommand: AsyncParsableCommand {
                     fromNodeNamed: words.computer, in: words.text.isEmpty ? PeerFiles.downloads : Self.url(words.text)
                 )
             case "stop":
-                _ = try await manager.stopLobbyFile(ofNodeNamed: words.computer)
+                _ = try await manager.stopLobbyFile(named: words.text.isEmpty ? nil : words.text, ofNodeNamed: words.computer)
             case "block", "unblock":
                 let isBlocked = words.name == "block"
                 let name = try await manager.setLobbyBlocked(isBlocked, nodeNamed: words.computer)
@@ -1257,7 +1258,7 @@ struct LobbyCommand {
         if rest.first == "\"", let end = rest.dropFirst().firstIndex(of: "\"") {
             computer = String(rest[rest.index(after: rest.startIndex)..<end])
             text = String(rest[rest.index(after: end)...].drop(while: \.isWhitespace))
-        } else if ["msg", "send", "save"].contains(name) {
+        } else if ["msg", "send", "save", "stop"].contains(name) {
             let words = rest.split(maxSplits: 1, whereSeparator: \.isWhitespace)
             computer = words.first.map(String.init) ?? ""
             text = words.count == 2 ? String(words[1].drop(while: \.isWhitespace)) : ""

@@ -135,7 +135,7 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   full. So any piece can be repeated, and a file can be larger than the memory of all three.
 - The Mac saves the file where its user said, and then sends step 3. If not all of it comes, the Mac deletes what it has. It
   never opens a file by itself.
-- A file ends when one of the two leaves the room. Neither the room nor another Mac keeps any of it.
+- A file ends when one of the two leaves the room or is silent for 90 seconds. The room says so with step 2 in their name. Neither the room nor another Mac keeps any of it.
 
 ## 8. Signals that are not kept
 

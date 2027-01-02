@@ -700,7 +700,7 @@ About a file that one of the two users offered the other (§11.9). `_0` of each 
 - `get`: the recipient asks for `count` bytes (1 to 49,152) from `at` on. All of them must be in the file.
 - `piece`: the answer, with `at` and the bytes as `_1` in Base64.
 - `arrived`: the recipient has checked and saved all of it.
-- `ended`: nothing more comes, from either side. `_1` says why: `declined`, `stopped`, `gone` (the sender's file is not there any more or has changed), `notSaved` (the recipient could not write it).
+- `ended`: nothing more comes, from either side. `_1` says why: `declined` and `stopped` (by the recipient, who can still change their mind), `withdrawn` (by the sender), `gone` (the sender's file is not there any more or has changed), `notSaved` (the recipient could not write it).
 
 ### 5.2 Startup, Sync & Teardown Semantics
 
@@ -1209,6 +1209,6 @@ Two Trusted Peers can send each other files in their messages. The offer is a me
 - An offer waits like any message, up to 7 days. Nothing of the file is sent before its user accepted it. An offer from a node that is no Trusted Peer is dropped, and so is one with sizes or a digest that make no sense.
 - The file itself never goes through the Lobby. It goes over the direct link of the two nodes, as `file` messages (§5.1), encrypted like everything there. The bytes are numbered from the start of the data fork, and the resource fork follows without a gap.
 - The recipient pulls. It keeps at most 8 pieces of 48 KiB asked for, and writes them in their order. A piece that it didn't ask for is ignored. So neither side has to hold much of the file in memory.
-- The sender answers `get` only for its own offer to the node at the other end of the link, and only while its file has the size and date that it had.
-- What has arrived is in a file with the ending `.part`, in the folder where it will stay. When the link breaks or a program ends, the recipient goes on from the end of that file at the next connection.
+- The sender answers `get` only for its own offer to the node at the other end of the link, and only while its file has the size, date and digest that it had. It checks that before the first piece of each connection, so nobody gets another file that took its place.
+- What has arrived is in a file with the ending `.part`, in the folder where it will stay. When the link breaks or a program ends, the recipient goes on from the end of that file at the next connection, once each side has sent its `lobbyID`. Both then also repeat how files ended (`arrived` or `ended`), which the other may have missed.
 - At the end the recipient compares the digest. Only then the file gets its name, both forks, type, creator and dates. The name can't leave the folder, start with a dot or replace another file. macOS gets the mark of a download, so it checks a program before it is opened the first time. AfterTalk never opens a file by itself.

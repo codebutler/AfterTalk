@@ -25,7 +25,7 @@ struct ChatFile: Equatable {
     }
 
     /// The recipient can take it, also after it went wrong.
-    var canSave: Bool { !isOwn && (transfer.step == .offered || transfer.step == .ended && transfer.reason != .gone) }
+    var canSave: Bool { !isOwn && (transfer.step == .offered || transfer.step == .ended && transfer.reason != .gone && transfer.reason != .withdrawn) }
     var canStop: Bool { transfer.step == .offered || transfer.step == .accepted }
     /// Where it is on this computer.
     var savedFile: URL? { !isOwn && transfer.step == .arrived ? transfer.path.map { URL(fileURLWithPath: $0) } : nil }
@@ -41,6 +41,7 @@ struct ChatFile: Equatable {
             case .declined: "declined"
             case .gone: isOwn ? "moved or changed, so it was not sent" : "not available any more"
             case .notSaved: "could not be saved"
+            case .withdrawn: isOwn ? "taken back" : "taken back by the sender"
             case .stopped, nil: "stopped"
             }
         }

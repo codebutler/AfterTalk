@@ -121,7 +121,7 @@ struct PeerFileTests {
 
         let takenBack = try await offer()
         await nodes[0].files.stop(takenBack)
-        #expect(await eventually { await transfer(nodes[1], takenBack)?.reason == .stopped })
+        #expect(await eventually { await transfer(nodes[1], takenBack)?.reason == .withdrawn })
         try await nodes[1].files.accept(takenBack, into: target)
         #expect(await eventually { await transfer(nodes[1], takenBack)?.step == .ended })
 
@@ -184,6 +184,9 @@ struct PeerFileTests {
         #expect(await transfer(nodes[1], id)?.step == .accepted)
         let sent = Sent(), first = UUID(), piece = PeerFiles.pieceSize
         await files.connect(first, to: anna) { message in sent.messages.withLock { $0.append(message) } }
+        // Anna drops what comes before she knows who asks.
+        #expect(sent.messages.withLock { $0.isEmpty })
+        await files.resume(first)
         #expect(sent.messages.withLock { $0.first } == .get(id, at: 0, count: piece))
         #expect(sent.messages.withLock { $0.count } == 7)
         await files.receive(.piece(id, at: 0, content.prefix(piece)), from: first)
@@ -199,6 +202,7 @@ struct PeerFileTests {
         sent.messages.withLock { $0 = [] }
         let second = UUID()
         await files.connect(second, to: anna) { message in sent.messages.withLock { $0.append(message) } }
+        await files.resume(second)
         #expect(sent.messages.withLock { $0.first } == .get(id, at: Int64(piece), count: piece))
         for offset in stride(from: piece, to: content.count, by: piece) {
             await files.receive(.piece(id, at: Int64(offset), content.dropFirst(offset).prefix(piece)), from: second)
@@ -230,10 +234,60 @@ struct PeerFileTests {
         }
         #expect(sent.messages.withLock { $0 }.isEmpty)
         await files.receive(.get(id, at: 90, count: 10), from: ben)
-        #expect(sent.messages.withLock { $0 } == [.piece(id, at: 90, try Data(contentsOf: file).suffix(10))])
+        await files.receive(.get(id, at: 0, count: 10), from: ben)
+        let content = try Data(contentsOf: file)
+        #expect(await eventually { sent.messages.withLock { $0.count } == 2 })
+        #expect(sent.messages.withLock { $0 } == [.piece(id, at: 90, content.suffix(10)), .piece(id, at: 0, content.prefix(10))])
         // A piece for a file that goes out.
         await files.receive(.piece(id, at: 0, Data([1])), from: ben)
         #expect(try Data(contentsOf: file).count == 100)
+
+        // Another file in its place, as long and as old, stays here.
+        await files.disconnect(ben)
+        try Data(count: 100).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 800_000_000)], ofItemAtPath: file.path)
+        sent.messages.withLock { $0 = [] }
+        await files.connect(ben, to: ids[1].lobbyKeys.author) { message in sent.messages.withLock { $0.append(message) } }
+        await files.receive(.get(id, at: 0, count: 100), from: ben)
+        #expect(await eventually { await transfer(nodes[0], id)?.step == .ended })
+        #expect(await eventually { sent.messages.withLock { $0 } == [.ended(id, .gone)] })
+    }
+
+    @Test("A peer that was away hears how a file ended, and a stopped one can be saved after all")
+    func endedWhileAway() async throws {
+        let (nodes, ids) = try await pair(), folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try makeFile("a.bin", size: 100, in: folder)
+        let id = try await nodes[0].sendLobbyFile(file, toNodeNamed: "Ben").id
+        let other = try await nodes[0].sendLobbyFile(file, toNodeNamed: "Ben").id
+        #expect(await eventually { await transfer(nodes[1], other)?.step == .offered })
+        for node in nodes { await node.stop() }
+
+        await nodes[1].files.stop(id)
+        await nodes[0].files.stop(other)
+        let (anna, ben) = (nodes[0].files, nodes[1].files), (toBen, toAnna) = (UUID(), UUID())
+        await anna.connect(toBen, to: ids[1].lobbyKeys.author) { await ben.receive($0, from: toAnna) }
+        await ben.connect(toAnna, to: ids[0].lobbyKeys.author) { await anna.receive($0, from: toBen) }
+        await anna.resume(toBen)
+        await ben.resume(toAnna)
+        #expect(await transfer(nodes[0], id)?.reason == .declined)
+        #expect(await transfer(nodes[1], other)?.reason == .withdrawn)
+
+        try await ben.accept(id, into: folder.appendingPathComponent("In"))
+        #expect(await eventually { await transfer(nodes[0], id)?.step == .arrived })
+        #expect(await transfer(nodes[1], id)?.step == .arrived)
+    }
+
+    @Test("Without a name, a file that waits for an answer is declined before one's own offer is taken back")
+    func stopPrefersOffersFromThere() async throws {
+        let (nodes, _) = try await pair(), folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let own = try await nodes[1].sendLobbyFile(makeFile("own", size: 1, in: folder), toNodeNamed: "Anna").id
+        let offer = try await nodes[0].sendLobbyFile(makeFile("theirs", size: 1, in: folder), toNodeNamed: "Ben").id
+        #expect(await eventually { await transfer(nodes[1], offer)?.step == .offered })
+        #expect(try await nodes[1].stopLobbyFile(ofNodeNamed: "Anna").id == offer)
+        #expect(try await nodes[1].stopLobbyFile(ofNodeNamed: "Anna").id == own)
+        for node in nodes { await node.stop() }
     }
 
     @Test("Names from another computer stay in the folder", arguments: [

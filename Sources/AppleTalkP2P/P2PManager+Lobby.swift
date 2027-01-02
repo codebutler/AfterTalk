@@ -206,19 +206,19 @@ extension P2PManager {
         let offers = try await lobbyFiles(named: file, ofNodeNamed: name).filter { !$0.isOwn }
         guard let offer = offers.first(where: { $0.transfer?.step == .offered })
             // One that went wrong can be tried again.
-            ?? offers.last(where: { $0.transfer?.step == .ended }) else { throw PeerFileError.noSuchFile }
+            ?? offers.last(where: { $0.transfer?.step == .ended && $0.transfer?.reason != .withdrawn }) else { throw PeerFileError.noSuchFile }
         try await files.accept(offer.id, into: folder)
         return offer
     }
 
-    /// Declines a file, stops it on its way, or takes back what was offered here: the oldest one between the user and a
-    /// computer, or the one with this name.
+    /// Declines a file, stops it on its way, or takes back what was offered here: of those between the user and a
+    /// computer, or those with this name, the one that waits for the user's answer, else the oldest.
     /// - Returns: Its message.
     public func stopLobbyFile(named file: String? = nil, ofNodeNamed name: String) async throws -> LobbyMessageToOne {
-        guard let offer = try await lobbyFiles(named: file, ofNodeNamed: name).first(where: {
-            $0.transfer?.step == .offered || $0.transfer?.step == .accepted
-        }) else { throw PeerFileError.noSuchFile }
-        await files.stop(offer.id)
+        let files = try await lobbyFiles(named: file, ofNodeNamed: name)
+        guard let offer = files.first(where: { !$0.isOwn && $0.transfer?.step == .offered })
+            ?? files.first(where: { $0.transfer?.step == .offered || $0.transfer?.step == .accepted }) else { throw PeerFileError.noSuchFile }
+        await self.files.stop(offer.id)
         return offer
     }
 
@@ -381,6 +381,10 @@ extension P2PManager {
             let keys = identity.lobbyKeys
             let signature = try keys.sign(Self.lobbyOwnership(by: identity.peerID, for: key))
             try await upstream.sendControl(P2PControlMessage.lobbyID(keys: keys.publicKeys, signature: signature).encoded())
+            if activeSessions[key]?.lobbyLink == link {
+                activeSessions[key]?.hasSentLobbyID = true
+                await files.resume(link)
+            }
         } catch {
             logger.info("Could not tell a peer the Lobby ID: \(error.localizedDescription)")
         }
@@ -408,6 +412,8 @@ extension P2PManager {
         await files.connect(link, to: author) { message in
             try await upstream.sendControl(P2PControlMessage.file(message).encoded())
         }
+        // Before that, the peer would drop what it is asked for.
+        if activeSessions[peerID]?.hasSentLobbyID == true { await files.resume(link) }
         if activeSessions[peerID]?.lobbyLink != link { await files.disconnect(link) }
     }
 }

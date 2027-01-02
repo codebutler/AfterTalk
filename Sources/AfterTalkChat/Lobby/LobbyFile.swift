@@ -84,8 +84,10 @@ public struct LobbyTransfer: Sendable, Hashable, Codable {
     public enum Reason: String, Sendable, Codable {
         /// By the recipient, before it began.
         case declined
-        /// By the one or the other.
+        /// By the recipient, on its way. The offer still stands.
         case stopped
+        /// By the sender.
+        case withdrawn
         /// The sender's file is not there any more, or it is another one now.
         case gone
         /// The recipient could not write it.

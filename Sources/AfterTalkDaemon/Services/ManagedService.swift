@@ -46,6 +46,9 @@ protocol ManagedService: AnyObject, Sendable {
     /// they must be in a folder that it may use.
     static var fileParameters: [String] { get }
 
+    /// The folder that an action uses when none was named, by its parameter. It must be one that the client may use too.
+    static func defaultFolders(for action: String) -> [String: String]
+
     /// Runs an action that needs no running service, also when ``perform(_:)`` of a running one does
     /// not know it. Nil if there is no such action.
     static func performWithoutService(_ action: ServiceAction) async throws -> DaemonValue?
@@ -71,6 +74,7 @@ extension ManagedService {
     static var otherNames: [String] { [] }
     static func macPorts(in config: [String: DaemonValue]) -> [UInt16] { [] }
     static var fileParameters: [String] { [] }
+    static func defaultFolders(for action: String) -> [String: String] { [:] }
     static func performWithoutService(_ action: ServiceAction) async throws -> DaemonValue? { nil }
 
     var restartSettings: [String: DaemonValue] { [:] }

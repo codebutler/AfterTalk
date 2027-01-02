@@ -29,6 +29,8 @@ typedef struct Offer {
     Boolean isMine, isAccepted;
     FileStep step;               // Still to be told, or 0
     Str31 name;
+    Str31 part;                  // Of the file with what has come so far, until it is complete
+    Boolean replaces;            // The user said so
     OSType type, creator;
     short volume;
     long folder;
@@ -217,11 +219,15 @@ static void Dispose(Offer *offer) {
     ShowProgress(connection, person);
 }
 
+// The file on the disk that the forks belong to.
+static StringPtr FileName(Offer *offer) { return offer->isMine ? offer->name : offer->part; }
+
 // Throws away what has come of a file, which is no use to anybody.
 static void DropPart(Offer *offer) {
-    if (offer->isMine || offer->data == 0) return;
+    if (offer->isMine || offer->part[0] == 0) return;
     CloseForks(offer);
-    HDelete(offer->volume, offer->folder, offer->name);
+    HDelete(offer->volume, offer->folder, offer->part);
+    offer->part[0] = 0;
 }
 
 static void AppendName(StringPtr text, const Offer *offer) {
@@ -353,8 +359,8 @@ void FileWasPosted(Connection *connection, unsigned long number, unsigned long e
 }
 
 static Boolean OpenForks(Offer *offer, SignedByte permission) {
-    if (HOpen(offer->volume, offer->folder, offer->name, permission, &offer->data) != noErr) offer->data = 0;
-    if (HOpenRF(offer->volume, offer->folder, offer->name, permission, &offer->resources) != noErr) offer->resources = 0;
+    if (HOpen(offer->volume, offer->folder, FileName(offer), permission, &offer->data) != noErr) offer->data = 0;
+    if (HOpenRF(offer->volume, offer->folder, FileName(offer), permission, &offer->resources) != noErr) offer->resources = 0;
     if (offer->data != 0 && offer->resources != 0) return true;
     CloseForks(offer);
     return false;
@@ -395,10 +401,29 @@ static Offer *WaitingOffer(const Connection *connection, long person, unsigned l
 
 Boolean HasWaitingFile(const Connection *connection, long person) { return WaitingOffer(connection, person, 0) != NULL; }
 
+// Makes an empty file beside the one that it will become. What the user wants to replace stays until all has come.
+static Boolean MakePart(Offer *offer) {
+    short i;
+    for (i = 1; i <= 20; i++) {
+        Str31 number;
+        OSErr error;
+        CopyString(offer->part, offer->name, 22);
+        NumToString(i, number);
+        AppendString(offer->part, "\p.part", 31);
+        AppendString(offer->part, number, 31);
+        error = HCreate(offer->volume, offer->folder, offer->part, 'ATch', 'part');
+        if (error == noErr) return true;
+        if (error != dupFNErr) break;
+    }
+    offer->part[0] = 0;
+    return false;
+}
+
 void SaveFile(Connection *connection, long person, unsigned long event) {
     Offer *offer = WaitingOffer(connection, person, event);
     SFReply reply;
     Point corner;
+    FInfo info;
     if (offer == NULL) {
         SysBeep(5);
         return;
@@ -416,8 +441,9 @@ void SaveFile(Connection *connection, long person, unsigned long event) {
     offer->volume = reply.vRefNum;
     offer->folder = 0;
     // The dialog has asked whether to replace it.
-    HDelete(offer->volume, 0, offer->name);
-    if (HCreate(offer->volume, 0, offer->name, 'ATch', 'part') != noErr || !OpenForks(offer, fsRdWrPerm)) {
+    offer->replaces = HGetFInfo(offer->volume, 0, offer->name, &info) == noErr;
+    if (!MakePart(offer) || !OpenForks(offer, fsRdWrPerm)) {
+        DropPart(offer);
         Tell("\pThe file can't be saved here.", "\p Choose another disk or folder.");
         return;
     }
@@ -425,13 +451,13 @@ void SaveFile(Connection *connection, long person, unsigned long event) {
     offer->step = kFileAccepted;
 }
 
-// Gives the file what belongs to it besides its forks.
+// Gives the file what belongs to it besides its forks, and its name.
 static OSErr Finish(Offer *offer) {
     HParamBlockRec block;
     OSErr error;
     CloseForks(offer);
     Clear(&block, sizeof block);
-    block.fileParam.ioNamePtr = offer->name;
+    block.fileParam.ioNamePtr = offer->part;
     block.fileParam.ioVRefNum = offer->volume;
     block.fileParam.ioDirID = offer->folder;
     error = PBHGetFInfoSync(&block);
@@ -443,6 +469,12 @@ static OSErr Finish(Offer *offer) {
     block.fileParam.ioFlMdDat = GetLong(offer->header + 95);
     block.fileParam.ioDirID = offer->folder;  // The call put the number of the file there
     error = PBHSetFInfoSync(&block);
+    if (error == noErr && offer->replaces) {
+        error = HDelete(offer->volume, offer->folder, offer->name);
+        if (error == fnfErr) error = noErr;
+    }
+    if (error == noErr) error = HRename(offer->volume, offer->folder, offer->part, offer->name);
+    if (error == noErr) offer->part[0] = 0;
     FlushVol(NULL, offer->volume);
     return error;
 }
@@ -521,8 +553,9 @@ FileNews NoteFile(Connection *connection, const ChatEvent *event) {
     switch (event->step) {
     case kFileAccepted: if (offer->isMine && !wasAccepted && offer->step == 0) StartSending(offer); break;
     case kFileEnded:
-        // Our own word comes back while the request that said it may still run.
-        if (isMine) break;
+        // Our own word comes back while the request that said it may still run. If we have not said it, the room did,
+        // because it had not heard from this Mac for too long.
+        if (isMine && offer->step == kFileEnded) break;
         DropPart(offer);
         Dispose(offer);
         break;

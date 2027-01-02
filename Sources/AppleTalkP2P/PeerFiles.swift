@@ -71,6 +71,8 @@ public actor PeerFiles {
 
     private struct Link {
         let node: Data
+        /// Whether the peer knows who this computer is, and so answers requests.
+        var isReady = false
         let send: @Sendable (PeerFileMessage) async throws -> Void
     }
 
@@ -78,6 +80,8 @@ public actor PeerFiles {
     private var links: [UUID: Link] = [:]
     private var incoming: [LobbyStamp: Incoming] = [:]
     private var outgoing: [LobbyStamp: Outgoing] = [:]
+    /// Pieces that were asked for while the file is opened and compared with the offer.
+    private var opening: [LobbyStamp: (link: UUID, requests: [(offset: Int64, count: Int)])] = [:]
 
     init(mail: LobbyMail) { self.mail = mail }
 
@@ -112,27 +116,43 @@ public actor PeerFiles {
             return
         }
         await mail.setTransfer(LobbyTransfer(.accepted, path: path), of: id)
-        if let link = links.first(where: { $0.value.node == message.correspondent.node })?.key { await begin(id, on: link) }
+        if let link = links.first(where: { $0.value.node == message.correspondent.node && $0.value.isReady })?.key {
+            await begin(id, on: link)
+        }
     }
 
     /// Declines a file, stops one that is on its way, or takes back what was offered.
     public func stop(_ id: LobbyStamp) async {
         guard let message = await mail.message(id), message.file != nil, let transfer = message.transfer,
               transfer.step == .offered || transfer.step == .accepted else { return }
-        let reason: LobbyTransfer.Reason = !message.isOwn && transfer.step == .offered ? .declined : .stopped
+        let reason: LobbyTransfer.Reason = message.isOwn ? .withdrawn : transfer.step == .offered ? .declined : .stopped
         await end(message, because: reason)
         await tell(message.correspondent.node, .ended(id, reason))
     }
 
     // MARK: - Links
 
-    /// A trusted peer whose Lobby ID is known is connected. What the user has accepted goes on.
+    /// A trusted peer whose Lobby ID is known is connected, and can ask for files.
     func connect(_ link: UUID, to node: Data, send: @escaping @Sendable (PeerFileMessage) async throws -> Void) async {
         guard links[link] == nil else { return }
         links[link] = Link(node: node, send: send)
-        for message in await mail.messages
-            where !message.isOwn && message.transfer?.step == .accepted && message.correspondent.node == node {
-            await begin(message.id, on: link)
+    }
+
+    /// The peer knows the Lobby ID of this computer too. It hears how files ended while it was away, and what the user
+    /// has accepted goes on.
+    func resume(_ link: UUID) async {
+        guard let peer = links[link], !peer.isReady else { return }
+        links[link]?.isReady = true
+        for message in await mail.messages where message.file != nil && message.correspondent.node == peer.node {
+            guard links[link] != nil else { return }
+            switch (message.transfer?.step, message.transfer?.reason) {
+            case (.accepted, _) where !message.isOwn: await begin(message.id, on: link)
+            case (.arrived, _) where !message.isOwn: try? await peer.send(.arrived(message.id))
+            // Said again at each connection: it changes nothing on a side that knows it.
+            case (.ended, let reason?) where message.isOwn == (reason == .withdrawn) || reason == .gone:
+                try? await peer.send(.ended(message.id, reason))
+            default: break
+            }
         }
     }
 
@@ -143,6 +163,7 @@ public actor PeerFiles {
             try? file.handle.close()
             await mail.setProgress(nil, of: id)
         }
+        opening = opening.filter { $0.value.link != link }
         for (id, file) in outgoing where file.link == link {
             outgoing[id] = nil
             try? file.handle.close()
@@ -177,7 +198,10 @@ public actor PeerFiles {
             closeOutgoing(id)
             await mail.setTransfer(LobbyTransfer(.arrived, path: offer.transfer?.path), of: id)
         case .ended(_, let reason):
-            if isOpen { await end(offer, because: reason) }
+            guard isOpen else { return }
+            // Each side can only speak for itself.
+            let isSenders = reason == .withdrawn
+            await end(offer, because: reason == .gone || isSenders != offer.isOwn ? reason : offer.isOwn ? .stopped : .withdrawn)
         }
     }
 
@@ -191,28 +215,42 @@ public actor PeerFiles {
         await mail.setTransfer(LobbyTransfer(.ended, because: reason, path: message.isOwn ? message.transfer?.path : nil), of: id)
     }
 
-    private func closeOutgoing(_ id: LobbyStamp) { try? outgoing.removeValue(forKey: id)?.handle.close() }
+    private func closeOutgoing(_ id: LobbyStamp) {
+        opening[id] = nil
+        try? outgoing.removeValue(forKey: id)?.handle.close()
+    }
 
     // MARK: - Sending
 
     private func send(_ offer: LobbyMessageToOne, at offset: Int64, count: Int, to link: UUID) async {
         guard let peer = links[link], let file = offer.file, let transfer = offer.transfer else { return }
         let id = offer.id
-        guard transfer.step == .accepted || transfer.step == .offered || transfer.reason != .stopped else {
-            try? await peer.send(.ended(id, .stopped))
+        guard transfer.step == .accepted || transfer.step == .offered || transfer.reason != .withdrawn else {
+            try? await peer.send(.ended(id, .withdrawn))
             return
         }
         guard (1...Self.pieceSize).contains(count), offset >= 0, offset <= file.total - Int64(count) else { return }
+        if opening[id]?.link == link {
+            if opening[id]?.requests.count ?? 0 < Self.window { opening[id]?.requests.append((offset, count)) }
+            return
+        }
+        guard outgoing[id]?.link == link else {
+            closeOutgoing(id)
+            opening[id] = (link, [(offset, count)])
+            // The other side can also take it after it had declined it.
+            let accepted = transfer.step == .accepted ? transfer : LobbyTransfer(.accepted, path: transfer.path)
+            if transfer.step != .accepted { await mail.setTransfer(accepted, of: id) }
+            // A large file takes a while to read, and the link has other messages too.
+            Task { await open(offer, accepted, for: link) }
+            return
+        }
+        await sendPiece(of: offer, file, at: offset, count: count)
+    }
+
+    private func sendPiece(of offer: LobbyMessageToOne, _ file: LobbyFile, at offset: Int64, count: Int) async {
+        let id = offer.id
+        guard let source = outgoing[id], let peer = links[source.link] else { return }
         do {
-            if outgoing[id]?.link != link {
-                guard let path = transfer.path else { throw PeerFileError.noSuchFile }
-                let (handle, resourceFork) = try await Self.onQueue { try Self.open(URL(fileURLWithPath: path), as: file) }
-                closeOutgoing(id)
-                outgoing[id] = Outgoing(handle: handle, resourceFork: resourceFork, link: link)
-                // The other side can also take it after it had declined it.
-                if transfer.step != .accepted { await mail.setTransfer(LobbyTransfer(.accepted, path: path), of: id) }
-            }
-            guard let source = outgoing[id] else { return }
             let data = try await Self.onQueue {
                 var data = Data()
                 if offset < file.size {
@@ -231,10 +269,36 @@ public actor PeerFiles {
         } catch is PeerTransportError {
             // The other side asks again once it is back.
         } catch {
-            logger.info("Can't send a file any more: \(error)")
-            await end(offer, because: .gone)
-            try? await peer.send(.ended(id, .gone))
+            guard outgoing[id] != nil else { return }
+            await giveUp(offer, error)
         }
+    }
+
+    /// Opens a file that a peer wants, and sends the pieces that it has asked for meanwhile.
+    private func open(_ offer: LobbyMessageToOne, _ transfer: LobbyTransfer, for link: UUID) async {
+        let id = offer.id
+        do {
+            guard let path = transfer.path, let file = offer.file else { throw PeerFileError.noSuchFile }
+            let (handle, resourceFork) = try await Self.onQueue { try Self.open(URL(fileURLWithPath: path), as: file) }
+            // It can have ended, or the link, and another link can want it now.
+            guard opening[id]?.link == link else { return try handle.close() }
+            outgoing[id] = Outgoing(handle: handle, resourceFork: resourceFork, link: link)
+            // In their order, and those that come meanwhile too: the recipient takes no others.
+            while let request = opening[id]?.requests.first, opening[id]?.link == link {
+                opening[id]?.requests.removeFirst()
+                await sendPiece(of: offer, file, at: request.offset, count: request.count)
+            }
+            if opening[id]?.link == link { opening[id] = nil }
+        } catch {
+            guard opening[id]?.link == link else { return }
+            await giveUp(offer, error)
+        }
+    }
+
+    private func giveUp(_ offer: LobbyMessageToOne, _ error: any Error) async {
+        logger.info("Can't send a file any more: \(error)")
+        await end(offer, because: .gone)
+        await tell(offer.correspondent.node, .ended(offer.id, .gone))
     }
 
     // MARK: - Receiving
@@ -364,7 +428,7 @@ public actor PeerFiles {
         return Data(hash.finalize())
     }
 
-    /// The file that was offered, if it still looks the same. A change that doesn't show is found by the recipient.
+    /// The file that was offered, if it is still the same. Nobody has allowed another one to be sent.
     private static func open(_ url: URL, as file: LobbyFile) throws -> (FileHandle, Data) {
         let url = url.resolvingSymlinksInPath()
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -373,7 +437,10 @@ public actor PeerFiles {
               abs((attributes[.modificationDate] as? Date ?? .distantPast).timeIntervalSince(file.modified ?? .distantPast)) < 1
         else { throw PeerFileError.noSuchFile }
         let handle = try FileHandle(forReadingFrom: url)
-        guard try handle.seekToEnd() == UInt64(file.size) else { throw PeerFileError.noSuchFile }
+        guard try handle.seekToEnd() == UInt64(file.size), try digest(of: handle, size: file.size, and: resourceFork) == file.digest else {
+            try? handle.close()
+            throw PeerFileError.noSuchFile
+        }
         return (handle, resourceFork)
     }
 

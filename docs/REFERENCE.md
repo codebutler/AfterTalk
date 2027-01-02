@@ -342,7 +342,7 @@ aft p2p run --trust aft1...                      # send a trust request on start
 aft p2p run --auto-approve-peer aft1... --bridge-lan   # trust requests are granted to these peers only (repeatable); `--auto-approve` alone approves everyone and works only with loopback --relay test relays
 aft p2p run --join-lobby                         # chat in the Lobby with everyone linked through peers ("/trust Studio" makes Studio one once the person there agrees,
                                                  # "/msg Studio Hello" writes to its user alone, "/block Studio" hides what comes from there;
-                                                 # files with a trusted peer: "/send Studio ~/Read Me", "/save Studio [folder]", "/stop Studio")
+                                                 # files with a trusted peer: "/send Studio ~/Read Me", "/save Studio [folder]", "/stop Studio [file]")
 aft p2p run --join-lobby --no-lobby-messages-from-anyone   # only peers may write to you alone
 aft p2p run --no-lobby                           # don't pass on what people say in the Lobby, or let Macs in
 

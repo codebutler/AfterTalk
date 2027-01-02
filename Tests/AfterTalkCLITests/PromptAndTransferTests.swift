@@ -24,6 +24,7 @@ struct LobbyCommandTests {
         }
         #expect(LobbyCommand("/send Anna ~/My Files/Read Me").text == "~/My Files/Read Me")
         #expect(LobbyCommand("/save Anna").computer == "Anna")
+        #expect(LobbyCommand("/stop Anna Read Me").text == "Read Me")
         #expect(LobbyCommand(" /block Ben's Mac ").computer == "Ben's Mac")
         #expect(LobbyCommand("/mgs Anna Hello").name == "mgs", "Refused, not sent")
         for line in ["Hello /msg", "/etc/hosts is a file", "/", "// no"] { #expect(LobbyCommand(line).name.isEmpty, "\(line)") }

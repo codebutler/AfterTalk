@@ -29,6 +29,7 @@ struct RoomDesk {
         /// the room started again reaches nobody with it. Above the numbers of ``ChatUser``.
         let person: UInt32
         var session: UInt32
+        var nickname = ""
         /// The Mac's number of its last message, and the event it became.
         var lastNumber: UInt32 = 0
         var lastEvent: UInt32 = 0
@@ -161,11 +162,9 @@ extension ChatServer {
                     to: question
                 )
             case .leave(let id):
-                let client = try visit(id, from: node)
-                for (event, transfer) in desk.transfers where transfer.from == client || transfer.to == client {
-                    note(.ended, of: event, by: client)
-                }
+                _ = try visit(id, from: node)
                 if let poll = takeRoomPoll(id) { abandon(poll.question) }
+                endTransfersOfThoseWhoLeft(and: id)
                 room.logOut(id, date: clock())
                 await answer(Data(), to: question)
             case .typing(let id, let to, let isTyping):
@@ -250,6 +249,7 @@ extension ChatServer {
             var visit = desk.visits[client]
                 ?? RoomDesk.Visit(person: desk.newPerson(), session: session.id, lastUsed: now())
             visit.session = session.id
+            visit.nickname = room.user(session.user)?.nickname ?? ""
             visit.lastUsed = now()
             desk.visits[client] = visit
             await dismiss(ended)
@@ -277,13 +277,23 @@ extension ChatServer {
         return answer
     }
 
+    /// Who has left the room, or was silent for too long, can't send or take the rest. The other Mac hears it.
+    private func endTransfersOfThoseWhoLeft(and leaving: UInt32? = nil) {
+        let sessions = Set(room.sessions.map(\.id)).filter { $0 != leaving }
+        for (event, transfer) in desk.transfers {
+            if let gone = [transfer.from, transfer.to].first(where: { !sessions.contains(desk.visits[$0]?.session ?? 0) }) {
+                note(.ended, of: event, by: gone)
+            }
+        }
+    }
+
     /// Tells both Macs what one of them did with a file.
     private func note(_ step: RoomFileStep, of offer: UInt32, by client: RoomDesk.Client) {
         guard let transfer = desk.transfers[offer], let visit = desk.visits[client] else { return }
         let other = transfer.from == client ? transfer.to : transfer.from
         desk.add(RoomDesk.Letter(event: RoomEvent(
             number: room.takeNumber(), time: macTime(clock()), kind: .fileStep, isMine: false, from: visit.person,
-            to: desk.visits[other]?.person ?? 0, nickname: room.session(visit.session, from: client.node).flatMap { room.user($0.user)?.nickname } ?? "",
+            to: desk.visits[other]?.person ?? 0, nickname: visit.nickname,
             text: transfer.name, about: ChatQuote(line: offer, nickname: "", text: ""), step: step
         ), from: client, to: other))
         if step == .arrived { chatLogger.debug("A file has arrived") }
@@ -468,6 +478,7 @@ extension ChatServer {
 
     /// Answers the Macs that wait for news, if there is any, or if their session is over.
     func publishToRoom() async {
+        endTransfersOfThoseWhoLeft()
         desk.update(people(for: nil))
         let sessions = Set(room.sessions.map(\.id))
         for (session, poll) in desk.polls {

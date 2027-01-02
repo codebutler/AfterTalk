@@ -126,6 +126,22 @@ struct RoomFileTests {
         #expect(try await ada.news(after: last)[18] == RoomEvent.Kind.fileStep.rawValue)
     }
 
+    @Test func aSilentMacEndsItsFiles() async throws {
+        let room = try await ChatServerFixture()
+        let ada = try await Mac("Ada", node: 10, in: room), ben = try await Mac("Ben", node: 11, in: room)
+        let event = try await ada.offer(1, to: ben.me, size: 100).data.readUInt32(at: 0)
+        #expect(try await ben.step(event, .accepted) == 0)
+        room.advance(.seconds(60))
+        #expect(try await ben.get(event, 0).result == 0)
+        room.advance(.seconds(31))
+        #expect(await room.sleeps.finish(.seconds(5)))
+        #expect(try await eventually { try await ben.get(event, 0).result == gone })
+        let news = try await ben.news(after: event + 1)
+        // After the line that says that the connection is lost.
+        #expect(news[9] == 2 && news.dropLast(5).last == RoomFileStep.ended.rawValue)
+        await room.server.stop()
+    }
+
     @Test func aFileTooLargeForAMacIsRefused() async throws {
         let room = try await ChatServerFixture()
         let ada = try await Mac("Ada", node: 10, in: room), ben = try await Mac("Ben", node: 11, in: room)

@@ -85,9 +85,15 @@ public enum MetadataPreserver {
         return url.deletingLastPathComponent().appendingPathComponent("._" + url.lastPathComponent)
     }
 
+    /// A link in its place is not followed: it could lead out of the folders that somebody may read.
+    private static func readSidecar(of path: String) -> AppleDouble.ParsedData? {
+        let url = appleDoubleURL(for: path)
+        guard !url.isSymbolicLinkItself, let data = try? Data(contentsOf: url) else { return nil }
+        return AppleDouble.parse(data)
+    }
+
     public static func getFinderInfo(at path: String) -> FinderInfo? {
-        guard let data = try? Data(contentsOf: appleDoubleURL(for: path)),
-              let parsed = AppleDouble.parse(data),
+        guard let parsed = readSidecar(of: path),
               let fi = parsed.finderInfo,
               fi.count >= 32 else {
             return nil
@@ -130,8 +136,7 @@ public enum MetadataPreserver {
     }
 
     public static func readResourceFork(at path: String) -> Data? {
-        guard let data = try? Data(contentsOf: appleDoubleURL(for: path)),
-              let parsed = AppleDouble.parse(data),
+        guard let parsed = readSidecar(of: path),
               let rsrc = parsed.resourceFork,
               !rsrc.isEmpty else {
             return nil

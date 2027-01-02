@@ -32,6 +32,8 @@ extension P2PManager {
         var isAnnounced = false
         /// The link in the ``P2PManager/lobby``. Only trusted peers have one.
         var lobbyLink: UUID?
+        /// Whether the peer was told the Lobby ID of this computer.
+        var hasSentLobbyID = false
 
         /// Whether the router treats the peer as a guest.
         var isBridgedAsGuest: Bool { isPublicGuest }
