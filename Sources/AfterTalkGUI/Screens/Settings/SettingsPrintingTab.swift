@@ -1,7 +1,7 @@
 // SettingsPrintingTab.swift
 // AfterTalkGUI
 //
-// Settings > Printing, with a tab for each list of printers, and one for all settings.
+// Settings > Printing, in two tabs: the virtual printers and AirPrint. Each has its settings above its list.
 
 import Foundation
 import AirPrintBridge
@@ -67,24 +67,17 @@ extension SettingsScreen {
     @UIBuilder func renderPrintingBody(width: Float) -> Void {
         let tabInnerWidth = max(320, width - 24)
 
-        let tabs = PlatformCapabilities.supportsAirPrintBridge
-            ? ["Virtual Printers", "AirPrint", "Settings"] : ["Virtual Printers", "Settings"]
-        let tab = tabs[max(0, min(Int(printing.selectedSettingsTab), tabs.count - 1))]
-
         PlatinumTabView(
             "##settings_printing_tabs",
-            tabs: tabs,
+            tabs: PlatformCapabilities.supportsAirPrintBridge ? ["Virtual Printers", "AirPrint"] : ["Virtual Printers"],
             selection: printing.$selectedSettingsTab,
             width: width,
             height: -2
         ) { [self] in
-            switch tab {
-            case "Virtual Printers":
-                renderVirtualPrintersTab(width: tabInnerWidth)
-            case "AirPrint":
+            if printing.selectedSettingsTab == 1, PlatformCapabilities.supportsAirPrintBridge {
                 renderAirPrintTab(width: tabInnerWidth)
-            default:
-                renderPrintingSettingsTab(width: tabInnerWidth)
+            } else {
+                renderVirtualPrintersTab(width: tabInnerWidth)
             }
         }
     }
@@ -103,6 +96,8 @@ extension SettingsScreen {
     // MARK: - Virtual Printers
 
     @UIBuilder private func renderVirtualPrintersTab(width: Float) -> Void {
+        renderVirtualPrinterSettings(width: width)
+        Spacing()
         BottomDockedLayout("##virtual_printers_tab", spacing: 8, minContentHeight: 160) { [self] tableHeight in
             ListTable("##virtual_printers_table", columns: 4, size: ImVec2(width, tableHeight)) { [self] in
                 renderPrinterColumns()
@@ -139,6 +134,8 @@ extension SettingsScreen {
     // MARK: - AirPrint
 
     @UIBuilder private func renderAirPrintTab(width: Float) -> Void {
+        renderAirPrintSettings(width: width)
+        Spacing()
         BottomDockedLayout("##airprint_tab", spacing: 8, minContentHeight: 160) { [self] tableHeight in
             ListTable("##airprint_printers_table", columns: 4, size: ImVec2(width, tableHeight)) { [self] in
                 renderPrinterColumns()
@@ -337,28 +334,13 @@ extension SettingsScreen {
         }
     }
 
-    // MARK: - Tab 1: Settings
+    // MARK: - Settings
 
-    @UIBuilder private func renderPrintingSettingsTab(width: Float) -> Void {
+    @UIBuilder private func renderVirtualPrinterSettings(width: Float) -> Void {
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Destination:", "Output Folder:", "CUPS Printer:", "Paper:", "Listen:", "Zone:"],
-            startX: 0,
-            gap: 10
+            labels: ["Destination:", "Output Folder:", "CUPS Printer:", "Paper:", "LPR:"], startX: 0, gap: 10
         )
         let fieldWidth = max(140, width - 20 - labelColX)
-
-        renderPrintOutputSettings(width: width, labelColX: labelColX, fieldWidth: fieldWidth)
-        Spacing()
-        renderLPRSettings(width: width)
-        if PlatformCapabilities.supportsAirPrintBridge {
-            Spacing()
-            renderAirPrintSettings(width: width, labelColX: labelColX, fieldWidth: fieldWidth)
-        }
-
-        renderPaneError(virtualPrintersProblem.isEmpty ? airPrintProblem : virtualPrintersProblem)
-    }
-
-    @UIBuilder private func renderPrintOutputSettings(width: Float, labelColX: Float, fieldWidth: Float) -> Void {
         let destKind = PrintDestinationKind(rawValue: printing.destinationKind) ?? .savePDF
         let destBinding = Binding<Int32>(
             get: { printing.destinationKind },
@@ -372,7 +354,7 @@ extension SettingsScreen {
             }
         )
 
-        PlatinumGroupBox("Output Destination", width: width) { [self] in
+        PlatinumGroupBox("Settings", width: width) { [self] in
             BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
                 Text("Destination:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
@@ -450,13 +432,7 @@ extension SettingsScreen {
                 Text("Paper:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
                 Checkbox("Use classic green-bar paper for ImageWriters", value: greenBarBinding)
-            }
-        }
-    }
 
-    @UIBuilder private func renderLPRSettings(width: Float) -> Void {
-        PlatinumGroupBox("LPR", width: width) { [self] in
-            BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
                 let lprBinding = Binding<Bool>(
                     get: { printing.enableLPR },
                     set: { printing.enableLPR = $0; printing.persistConfig() }
@@ -465,7 +441,9 @@ extension SettingsScreen {
                     get: { printing.lprPort },
                     set: { printing.lprPort = String($0.filter(\.isNumber).prefix(5)); printing.persistConfig() }
                 )
-                Checkbox("Accept print jobs over LPR (TCP/IP)", value: lprBinding)
+                Text("LPR:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                Checkbox("Accept print jobs over TCP/IP", value: lprBinding)
                 SameLine(spacing: 14)
                 BeginDisabled(!printing.enableLPR) {
                     Text("Port:").alignTextToFramePadding()
@@ -485,8 +463,10 @@ extension SettingsScreen {
         }
     }
 
-    @UIBuilder private func renderAirPrintSettings(width: Float, labelColX: Float, fieldWidth: Float) -> Void {
-        PlatinumGroupBox("AirPrint", width: width) { [self] in
+    @UIBuilder private func renderAirPrintSettings(width: Float) -> Void {
+        let labelColX = PlatinumForm.labelColumnX(labels: ["Listen:", "Zone:"], startX: 0, gap: 10)
+        let fieldWidth = max(140, width - 20 - labelColX)
+        PlatinumGroupBox("Settings", width: width) { [self] in
             BeginDisabled(printing.isAirPrintRunning || printing.isAirPrintStarting) { [self] in
                 let hostBinding = Binding<String>(
                     get: { printing.airPrintBindHost },
