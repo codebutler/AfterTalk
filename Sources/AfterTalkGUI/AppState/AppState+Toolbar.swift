@@ -106,7 +106,7 @@ extension AppState {
 
         case .macIP:
             let m = macIPGatewayService
-            let canToggle = m.isRunning || m.isStarting || (m.parsedSubnet != nil && m.parsedDNS != nil)
+            let canToggle = m.isRunning || m.isStarting || m.canStart
             return ToolbarServiceRuntimeState(
                 isRunning: m.isRunning,
                 isStarting: m.isStarting,

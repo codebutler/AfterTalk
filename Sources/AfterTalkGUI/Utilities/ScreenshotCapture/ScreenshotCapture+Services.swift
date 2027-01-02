@@ -731,7 +731,7 @@ extension ScreenshotCapture {
 
         appState.macIPGatewayService.clearDemo()
         appState.macIPGatewayService.subnetCIDR = "192.168.199.0/24"
-        appState.macIPGatewayService.dnsServer = "1.1.1.1"
+        appState.macIPGatewayService.dnsServer = ""
         await waitFrames(300)
         await snap("macip-settings-off.png", in: outputDir, focusedOnly: true)
 

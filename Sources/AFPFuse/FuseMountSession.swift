@@ -267,6 +267,14 @@ public final class FuseMountSession: @unchecked Sendable {
         return results
     }
 
+    /// The address shown as the source of a mount, such as `aft://server/Macintosh%20HD`. It is read as a URL
+    /// again, in which the "#" and "?" of a volume's name have a meaning of their own.
+    public static func sourceName(host: String, volume: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove("/")
+        return "aft://\(host)/\(volume.addingPercentEncoding(withAllowedCharacters: allowed) ?? volume)"
+    }
+
     /// Lists currently mounted `fuse.aftertalk` volumes on Linux by reading `/proc/mounts`.
     public static func listActiveMounts() -> [FuseMountedVolumeInfo] {
         #if os(Linux)

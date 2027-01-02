@@ -346,11 +346,10 @@ struct QuickLookDialog: Screen {
                     handler: { [controller] in
                         let stem = (controller.fileName as NSString).deletingPathExtension
                         let defaultName = "\(stem.isEmpty ? "picture" : stem).png"
-                        PlatformBridge.chooseSaveURLAsync(title: "Export Image as PNG", defaultName: defaultName) { url in
-                            if let url {
-                                controller.exportImagePNG(to: url)
-                            }
-                        }
+                        PlatformBridge.exportPNG(
+                            title: "Export Image as PNG", defaultName: defaultName,
+                            rgba: img.rgba, width: img.width, height: img.height
+                        )
                     }
                 ))
             }
@@ -440,11 +439,13 @@ struct QuickLookDialog: Screen {
                     let stem = (controller.fileName as NSString).deletingPathExtension
                     let base = stem.isEmpty ? "card" : stem
                     let defaultName = "\(base)_card_\(hc.cardIndex + 1).png"
-                    PlatformBridge.chooseSaveURLAsync(title: "Export HyperCard Card as PNG", defaultName: defaultName) { url in
-                        if let url {
-                            controller.exportHyperCardCardPNG(to: url)
-                        }
-                    }
+                    let card = hc.stack.renderCardRGBA(
+                        cardIndex: hc.cardIndex, includePartOverlays: controller.hyperCardShowPartOverlays
+                    )
+                    PlatformBridge.exportPNG(
+                        title: "Export HyperCard Card as PNG", defaultName: defaultName,
+                        rgba: card.rgba, width: card.width, height: card.height
+                    )
                 }
             ))
             if !hc.scripts.isEmpty {

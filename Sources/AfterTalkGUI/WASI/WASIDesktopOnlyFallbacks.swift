@@ -165,7 +165,7 @@ final class MCPBridgeService {
 extension MCPBridgeService {
     var activityPresentation: MCPActivityPresentation {
         let subtitle: String
-        let readOnlyPrefix = readOnly ? "Read-Only, " : ""
+        let readOnlyPrefix = readOnly ? "Read-only, " : ""
         if !isListening {
             subtitle = "Start WebMCP here or in Settings > MCP to accept browser AI agent tool calls."
         } else if webMCPBrowserSupported {
@@ -208,7 +208,7 @@ extension SettingsScreen {
             subtitle = "Turn on WebMCP to expose AfterTalk's live AppleTalk & AFP tools via navigator.modelContext."
             control = .stopped(canStart: true) { [self] in mcp.start(appState: appState) }
         } else if mcp.webMCPBrowserSupported {
-            subtitle = "Browser navigator.modelContext connected, Live Classic Mac LAN tools active."
+            subtitle = "Browser navigator.modelContext connected, live vintage Mac LAN tools active."
             control = .running { mcp.stop() }
         } else {
             subtitle = "Awaiting browser navigator.modelContext support, Tools ready via window.aftertalkMCP."
@@ -242,7 +242,7 @@ extension SettingsScreen {
                     mcp.updateStatusLine()
                 }
             )
-            Checkbox("Read-Only Mode (disable AFP writes, deletes, and ANA remote input)", value: readOnlyBinding)
+            Checkbox("Read-only mode (disable AFP writes, deletes, and ANA remote input)", value: readOnlyBinding)
             Spacing()
             Caption("Exposes AfterTalk's live EtherTalk Phase 2, AFP 2.2, Apple Network Assistant, and AppleScript tools to browser AI agents with zero local server required.")
         }

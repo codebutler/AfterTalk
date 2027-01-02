@@ -108,7 +108,7 @@ In the [Web Demo](/AfterTalk/demo/), choose **Desktop** to put the disk on the d
 
 *Browsing a vintage Mac’s shared volume in AfterTalk*
 
-Drag files between your desktop and the window to copy them. You can also drag between two AfterTalk windows to copy from one Mac to another, or [onto the Network Map](/AfterTalk/docs/network-map/#drag-and-drop-onto-map-nodes). If you close a window while it’s copying, AfterTalk asks first, because that stops the copy.
+Drag files between your desktop and the window to copy them. To pick files instead, right-click an empty area of the window and choose **Upload Files…**, or on Linux **Upload Folder…** for whole folders. You can also drag between two AfterTalk windows to copy from one Mac to another, or [onto the Network Map](/AfterTalk/docs/network-map/#drag-and-drop-onto-map-nodes). If you close a window while it’s copying, AfterTalk asks first, because that stops the copy.
 
 **To keep a classic application working** when you store it on a modern disk or send it to someone, right-click it and choose **Export as MacBinary (.bin)…** or **Export as Mac .zip…**. A plain copy can lose the resource fork, and the application won’t open without it.
 

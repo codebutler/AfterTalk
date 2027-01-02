@@ -112,9 +112,12 @@ final class FileSharingService {
     /// Shared folders that were not there when the server started. They work once they are, for example
     /// when their disk is connected.
     var missingFolders: [String] = []
+    /// Shared volumes left out because they cannot be opened, for example a disk image that was moved.
+    var unopenedVolumes: [String] = []
     /// What the user should know about the running server, or "".
     var warning: String {
         var warnings = missingFolders.isEmpty ? [] : ["Not found: \(missingFolders.joined(separator: ", "))."]
+        if !unopenedVolumes.isEmpty { warnings.append("Cannot be opened: \(unopenedVolumes.joined(separator: ", ")).") }
         if !networkWarning.isEmpty { warnings.append(networkWarning) }
         return warnings.joined(separator: " ")
     }

@@ -11,6 +11,8 @@ Wire protocol:
   `net/dgram.c` backend (`[6B dst MAC][6B src MAC][2B len/type][payload]`).
 - `b"AFTL2REG"` (8 bytes) registers a dynamic client (e.g. `aft`, `aft router`,
   or a passive `aft talk sniff` listener) before it transmits any Ethernet frame.
+- `b"AFTL2PRM"` (8 bytes) registers a permanent peer, like `--peer`. `aft-vm-lab up` sends it from the
+  port of a VM that joins a running hub.
 - `b"AFTL2BYE"` (8 bytes) cleanly deregisters a dynamic client on close.
 - Optional `--pcap <file.pcap>` writes standard libpcap LinkType 1 (`DLT_EN10MB`)
   records for every Ethernet frame crossing the hub.
@@ -32,6 +34,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 REGISTRATION_MAGIC = b"AFTL2REG"
+PERMANENT_REGISTRATION_MAGIC = b"AFTL2PRM"
 DEREGISTRATION_MAGIC = b"AFTL2BYE"
 MIN_ETHERNET_FRAME_LEN = 14
 MAX_UDP_DATAGRAM_LEN = 4096
@@ -195,6 +198,10 @@ class L2Hub:
         if data == REGISTRATION_MAGIC:
             if sender not in self._static_peers:
                 self._dynamic_peers[sender] = now
+            return 0
+        if data == PERMANENT_REGISTRATION_MAGIC:
+            self._dynamic_peers.pop(sender, None)
+            self.add_static_peer(sender)
             return 0
         if data == DEREGISTRATION_MAGIC:
             self._dynamic_peers.pop(sender, None)

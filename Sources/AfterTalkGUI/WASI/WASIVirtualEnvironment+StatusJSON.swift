@@ -217,7 +217,6 @@ extension WASIVirtualEnvironment {
     private struct TimbuktuSnapshot: Encodable {
         let isDiscovering: Bool
         let hosts: [String]
-        let lastError: String
     }
 
     private struct BrowserSessionDetailSnapshot: Encodable {
@@ -501,8 +500,7 @@ extension WASIVirtualEnvironment {
         let timbuktuSnap: TimbuktuSnapshot? = (appState?.timbuktuService).map { tb2 in
             TimbuktuSnapshot(
                 isDiscovering: tb2.isDiscovering,
-                hosts: tb2.hosts.map(\.endpoint.name),
-                lastError: tb2.lastError
+                hosts: tb2.hosts.map(\.endpoint.name)
             )
         }
 

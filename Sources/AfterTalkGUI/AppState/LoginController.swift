@@ -66,6 +66,15 @@ final class ChangePasswordForm {
     }
 }
 
+/// Another AppleTalk server has the address of a saved one.
+private struct SavedServerReplaced: LocalizedError {
+    let savedName: String
+    let name: String
+    var errorDescription: String? {
+        "\u{201C}\(name)\u{201D} now has the address of \u{201C}\(savedName)\u{201D}. Choose the server from the list in the Chooser."
+    }
+}
+
 @MainActor
 final class LoginController {
     /// The server the login window is open for.
@@ -91,6 +100,8 @@ final class LoginController {
     private var connectTask: Task<Void, Never>?
     private var changePasswordTask: Task<Void, Never>?
     private var connectGeneration: UInt64 = 0
+    /// The name of the saved AppleTalk server whose password the login window was filled in with.
+    private var filledInServerName: String?
     /// Client kept open when the login returns -5041, -5042 or -5045, which allow only a password change.
     private var restrictedClient: AFPClient?
 
@@ -107,7 +118,9 @@ final class LoginController {
         stopProbeAndPasswordChange()
         cancelConnecting()
         server = selection
-        fillForm(from: host?.savedLogin(for: selection))
+        let saved = host?.savedLogin(for: selection)
+        fillForm(from: saved)
+        if saved?.password?.isEmpty == false, selection.transport.address != nil { filledInServerName = selection.name }
         SetWindowFocus.now(AfterTalkWindowID.login)
         probeCapabilities(of: selection)
     }
@@ -155,10 +168,11 @@ final class LoginController {
             SetWindowFocus.now(AfterTalkWindowID.login)
             return
         }
-        connect(to: selection)
+        connect(to: selection, onlyIfNamed: selection.transport.address == nil ? nil : selection.name)
     }
 
     private func fillForm(from saved: SavedLogin?) {
+        filledInServerName = nil
         mode = saved?.isGuest == true ? 0 : 1
         username = saved?.username ?? ""
         password = saved?.password ?? ""
@@ -227,8 +241,13 @@ final class LoginController {
     // MARK: - Connecting
 
     /// Connect and log in with what is in the form.
-    func connect(to selection: ServerSelection) {
+    ///
+    /// - Parameter savedName: The name of a saved AppleTalk server. Another Mac can have its address by now, and
+    ///   must not get the password.
+    func connect(to selection: ServerSelection, onlyIfNamed savedName: String? = nil) {
         guard let host else { return }
+        // A second tunnel to one remote router does not work while the first is open.
+        let probe: Task<Void, Never>? = if case .aurp = selection.transport { probeTask } else { nil }
         probeTask?.cancel()
         probeTask = nil
         connectTask?.cancel()
@@ -242,17 +261,26 @@ final class LoginController {
         let password = password
         let volumePassword = volumePassword
         let savePassword = savePassword
+        let savedName = savedName ?? filledInServerName
 
         connectGeneration &+= 1
         let generation = connectGeneration
         connectTask = Task { @MainActor [weak self] in
+            await probe?.value
             guard let self else { return }
             var createdClient: AFPClient?
             do {
+                try self.checkCurrent(generation)
                 let client = try AFPClient(transport: host.makeAFPTransport(for: selection))
                 createdClient = client
                 try await client.connect()
                 try self.checkCurrent(generation)
+                if let savedName {
+                    let name = await client.serverName
+                    guard name.caseInsensitiveCompare(savedName) == .orderedSame else {
+                        throw SavedServerReplaced(savedName: savedName, name: name)
+                    }
+                }
                 if isGuest {
                     try await client.loginGuest()
                 } else {

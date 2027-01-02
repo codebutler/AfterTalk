@@ -79,6 +79,14 @@ struct SetupWizardDefaultsTests {
         #expect(resolved.existsOnDisk)
     }
 
+    @Test("The home folder, or one above it, is never suggested for sharing", arguments: ["$HOME", "$HOME/", "/home", "/", "$HOME/a/.."])
+    func homeIsNoPublicFolder(value: String) {
+        let resolved = SetupWizardDefaults.resolveDefaultSharedFolder(
+            homeDirectory: "/home/bob", platform: .linux, environment: ["XDG_PUBLICSHARE_DIR": value], directoryExists: { _ in true }
+        )
+        #expect(resolved.path == "/home/bob/Public")
+    }
+
     @Test func missingPublicDirectoryReportsCreateNote() {
         let resolved = SetupWizardDefaults.resolveDefaultSharedFolder(
             homeDirectory: "/Users/carol",

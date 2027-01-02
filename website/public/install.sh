@@ -342,8 +342,10 @@ install_arch() {
   info "Detected ${OS_PRETTY_NAME:-Arch Linux} (${ARCH})."
 
   pacman_flags="--needed"
+  noconfirm=""
   if [ ! -t 0 ]; then
     pacman_flags="--needed --noconfirm"
+    noconfirm=" --noconfirm"
   fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -372,10 +374,10 @@ install_arch() {
       info "EOF"
     fi
     if [ "$CLI_ONLY" -eq 1 ]; then
-      info "  $(format_root_cmd pacman -Sy)"
+      info "  $(format_root_cmd pacman -Syu${noconfirm})"
       info "  $(format_root_cmd pacman -S "${pacman_flags}" aftertalk-cli)  # falls back to 'aftertalk' if 'aftertalk-cli' is not in [aftertalk]"
     else
-      info "  $(format_root_cmd pacman -Sy "${pacman_flags}" aftertalk)"
+      info "  $(format_root_cmd pacman -Syu "${pacman_flags}" aftertalk)"
     fi
     return 0
   fi
@@ -424,9 +426,11 @@ Server = ${ARCH_REPO_URL}
 EOF
   fi
 
+  # -Syu, never -Sy alone: Arch does not support new packages on a system that is not up to date.
+  info "Updating the system, as Arch requires before it installs new packages..."
   if [ "$CLI_ONLY" -eq 1 ]; then
-    info "Syncing Pacman repositories..."
-    run_root pacman -Sy
+    # shellcheck disable=SC2086 # no argument at all when it is empty
+    run_root pacman -Syu $noconfirm
     if pacman -Si aftertalk-cli >/dev/null 2>&1; then
       pkg="aftertalk-cli"
     else
@@ -444,9 +448,9 @@ EOF
     pkg="aftertalk"
     info "Installing ${pkg}..."
     if [ ! -t 0 ]; then
-      run_root pacman -Sy --needed --noconfirm "$pkg"
+      run_root pacman -Syu --needed --noconfirm "$pkg"
     else
-      run_root pacman -Sy --needed "$pkg"
+      run_root pacman -Syu --needed "$pkg"
     fi
   fi
 

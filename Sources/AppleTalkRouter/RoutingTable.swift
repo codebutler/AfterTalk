@@ -49,10 +49,22 @@ public struct RouteEntry: Equatable, Sendable {
 public struct RoutingTableDelta: Equatable, Sendable {
     public var added: [AppleTalkNetworkRange] = []
     public var removed: [AppleTalkNetworkRange] = []
+    /// True when an already-present route was modified in place — any field, not just distance:
+    /// source port (an equal-cost takeover that moves a network from an exterior port to a local
+    /// one), next-hop, or state as well. Add and remove are tracked separately. Lets a caller tell
+    /// "this RTMP Data changed nothing" — a replayed broadcast — from one that did, so it can skip
+    /// the O(table) indirect-route reconciliation only on the true no-change case. A change that
+    /// alters which routes are exportable to AURP peers (e.g. a port change) must set this, or those
+    /// peers miss the update.
+    public var changed: Bool = false
 
-    public init(added: [AppleTalkNetworkRange] = [], removed: [AppleTalkNetworkRange] = []) {
+    /// Whether this delta records any routing change at all.
+    public var isEmpty: Bool { added.isEmpty && removed.isEmpty && !changed }
+
+    public init(added: [AppleTalkNetworkRange] = [], removed: [AppleTalkNetworkRange] = [], changed: Bool = false) {
         self.added = added
         self.removed = removed
+        self.changed = changed
     }
 }
 
@@ -172,7 +184,9 @@ public struct RoutingTable: Sendable {
             if existing.portID != portID && existing.nextIR != nil && !existing.state.isBad {
                 return delta
             }
-            if existing.portID == portID || existing.state.isBad || existing.distance >= clampedDist {
+            // Nor one of another peer, unless the new way is shorter. Else the last peer to come would get the
+            // answers meant for the first.
+            if existing.portID == portID || existing.state.isBad || existing.distance > clampedDist {
                 entries[idx] = RouteEntry(
                     networkRange: range,
                     distance: clampedDist,
@@ -227,6 +241,12 @@ public struct RoutingTable: Sendable {
 
             if let idx = index(forExactRange: range) {
                 var existing = entries[idx]
+                // The route as it stood before this tuple. `delta.changed` is set when the rewritten
+                // entry differs from it in ANY field — not distance alone — because an equal-cost
+                // takeover that only moves the route's source port (exterior -> local) still changes
+                // which routes are exportable to AURP peers. A replayed tuple rewrites the same values,
+                // so the compare reports no change and the reconciliation is skipped.
+                let oldEntry = existing
                 // Never overwrite a directly connected route with a remote advertisement
                 if existing.distance == 0 {
                     continue
@@ -240,6 +260,7 @@ public struct RoutingTable: Sendable {
                         state: .good,
                         isExtended: tuple.isExtended
                     )
+                    if entries[idx] != oldEntry { delta.changed = true }
                 } else if d < RTMPConstants.maxDistance && UInt16(existing.distance) >= UInt16(d) + 1 {
                     entries[idx] = RouteEntry(
                         networkRange: range,
@@ -249,16 +270,19 @@ public struct RoutingTable: Sendable {
                         state: .good,
                         isExtended: tuple.isExtended
                     )
+                    if entries[idx] != oldEntry { delta.changed = true }
                 } else if existing.nextIR == senderAddr && existing.portID == portID {
                     if d == RTMPConstants.badDistance {
                         existing.state = .bad0
                         entries[idx] = existing
+                        if entries[idx] != oldEntry { delta.changed = true }
                     } else {
                         let newDist = UInt16(d) + 1
                         if newDist <= UInt16(RTMPConstants.maxDistance) {
                             existing.distance = UInt8(newDist)
                             existing.state = .good
                             entries[idx] = existing
+                            if entries[idx] != oldEntry { delta.changed = true }
                         } else {
                             entries.remove(at: idx)
                             delta.removed.append(range)

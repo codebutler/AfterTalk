@@ -5,13 +5,13 @@ description: Run AfterTalk on a Raspberry Pi, a server or a spare Mac without a 
 
 If you want file sharing, printing or any other AfterTalk service to be available all the time, run it on a computer that’s always on, such as a Raspberry Pi, a Linux server or an old Mac mini. That computer needs no screen: AfterTalk runs there as a background program, `aft daemon`, and you manage it from another computer.
 
-You don’t need to forward ports or set up a VPN to reach it. Connections are encrypted and work like [Internet Peering](/AfterTalk/docs/peers/).
+You don’t need to forward ports or set up a VPN to reach it. Connections are encrypted and work like [Peer Sharing](/AfterTalk/docs/peers/).
 
 ## Set up the daemon
 
 ### On a Raspberry Pi
 
-With a copy of the [AfterTalk repository](https://github.com/codebutler/AfterTalk) on your Pi, the install script sets everything up, starts AfterTalk with the system and prints your first pairing key:
+With a copy of the [AfterTalk repository](https://github.com/codebutler/AfterTalk) on your Pi, the install script sets everything up, starts AfterTalk with the system and prints your first admin key:
 
 ```bash
 sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interface eth0
@@ -90,7 +90,7 @@ Create a key on the computer that runs the daemon:
 aft daemon invite --role admin --label "MacBook Pro"
 ```
 
-Each key pairs one computer or browser and stops working once it’s been used. Paste it into the [admin page](#manage-it-from-your-browser) or pass it to one of the commands below.
+Each key connects one computer or browser and stops working once it’s been used. Paste it into the [admin page](#manage-it-from-your-browser) or pass it to one of the commands below.
 
 There are two kinds of key. An `admin` key gives full control. A `read_only` key only lets someone look: they see the state of the services and can download files from the folders in `allowed_browse_roots`, but can’t connect to other computers through the daemon or watch its network traffic.
 
@@ -160,7 +160,7 @@ You then see the daemon’s services and any errors. **Start**, **Stop** and **R
 
 *Managing a daemon in the browser*
 
-The browser remembers the pairing, so you only need the key once. If the connection is lost, click **Reconnect**.
+The browser remembers the connection, so you only need the key once. If the connection is lost, click **Reconnect**.
 
 ## Allow remote control of the desktop app
 
@@ -194,8 +194,8 @@ The AfterTalk app can be managed remotely, but it can’t manage another compute
 
 *A remote host’s services*
 
-![The Switch Host dialog with this Mac and the paired remote computers](/AfterTalk/gui/light/host-switcher.png)
-![The Switch Host dialog with this Mac and the paired remote computers](/AfterTalk/gui/dark/host-switcher.png)
+![The Switch Host dialog with this Mac and the saved remote hosts](/AfterTalk/gui/light/host-switcher.png)
+![The Switch Host dialog with this Mac and the saved remote hosts](/AfterTalk/gui/dark/host-switcher.png)
 
 *Switch Host*
 
@@ -212,7 +212,7 @@ Claude, Codex, Cursor, VS Code and other apps that support MCP can work with a r
 # The first time, with a new key
 AFTERTALK_ADMIN_KEY=aftadmin1... aft mcp --pair -
 
-# After that, with the daemon’s Peer ID
+# After that, with the daemon’s peer code
 aft mcp --remote aft1...
 ```
 

@@ -583,11 +583,18 @@ public struct RasterJobLimits: Sendable, Equatable {
     /// Maximum number of pixels rendered from one job, over all of its pages.
     /// `Int64`, because `Int` is 32 bits wide in the browser build.
     public var maxTotalPixels: Int64
+    /// Maximum number of pixels in any single page, applied even to the first page (which the
+    /// job-wide total otherwise always accepts). A page is `width * height * 4` bytes of RGBA, so a
+    /// header that declares a very large page turns a few input bytes into hundreds of MB of buffer.
+    /// The default, a 22" × 34" sheet at 300 dpi (6,600 × 10,200 ≈ 67 M px ≈ 269 MB), is larger than
+    /// any real print page yet bounds one page's allocation. `Int64` for the 32-bit WASI build.
+    public var maxPixelsPerPage: Int64
 
     /// Create raster job limits.
-    public init(maxPages: Int, maxTotalPixels: Int64) {
+    public init(maxPages: Int, maxTotalPixels: Int64, maxPixelsPerPage: Int64 = 6_600 * 10_200) {
         self.maxPages = max(1, maxPages)
         self.maxTotalPixels = max(1, maxTotalPixels)
+        self.maxPixelsPerPage = max(1, maxPixelsPerPage)
     }
 
     /// Limits for page-by-page decoding, where only one page is in memory at a time:
@@ -622,7 +629,14 @@ public struct RasterJobBudget: Sendable {
     /// Reserve one `width` × `height` page. Returns `false` when a limit is reached. The first
     /// page is always accepted, so one oversized page still prints.
     public mutating func reservePage(width: Int, height: Int) -> Bool {
-        let pixels = pixelCount + Int64(width) * Int64(height)
+        // A single page is bounded even when it is the first one: the job-wide total accepts the
+        // first page at any size, so without this one oversized page would allocate unbounded.
+        let pagePixels = Int64(width) * Int64(height)
+        guard pagePixels <= limits.maxPixelsPerPage else {
+            isExhausted = true
+            return false
+        }
+        let pixels = pixelCount + pagePixels
         guard pageCount == 0 || (pageCount < limits.maxPages && pixels <= limits.maxTotalPixels) else {
             isExhausted = true
             return false

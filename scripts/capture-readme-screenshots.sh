@@ -129,9 +129,9 @@ maybe_start_qemu() {
 
   local net_args=()
   if [[ "$(uname -s)" == "Darwin" ]]; then
-    net_args=(-netdev vmnet-shared,id=net0 -device dp83932,netdev=net0)
+    net_args=(-netdev vmnet-shared,id=net0 -net nic,model=dp83932,netdev=net0)
   else
-    net_args=(-netdev tap,id=net0,ifname="${QEMU_TAP:-tap0}",script=no,downscript=no -device dp83932,netdev=net0)
+    net_args=(-netdev tap,id=net0,ifname="${QEMU_TAP:-tap0}",script=no,downscript=no -net nic,model=dp83932,netdev=net0)
   fi
 
   echo "==> Booting Quadra 800 under qemu-system-m68k..."

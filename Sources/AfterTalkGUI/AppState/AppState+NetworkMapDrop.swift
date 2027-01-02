@@ -613,7 +613,6 @@ extension AppState {
 
         if let firstURL = externalURLs.first {
             anaService.setCopySource(firstURL)
-            anaService.copyItemsErrorText = ""
             networkMapState.dropANACopyTarget = machine
             networkMapState.showDropANACopyModal = true
             return
@@ -624,7 +623,6 @@ extension AppState {
                 item: firstItem, from: payload.source, errorTitle: "Could Not Prepare Item"
             ) { [self] staged in
                 anaService.setCopySource(staged.url, isStaged: true)
-                anaService.copyItemsErrorText = ""
                 networkMapState.dropANACopyTarget = machine
                 networkMapState.showDropANACopyModal = true
             }

@@ -10,6 +10,7 @@ import AfterTalkClient
 import AFPProtocol
 import AFPSession
 import AppleTalkCore
+import RetroProxy
 import Shared
 
 extension TalkCommand {
@@ -221,12 +222,9 @@ extension TalkCommand {
             return !NetworkInterfaces.isAppleTalkTarget(target)
         }
 
-        private static func splitHostPort(_ raw: String, defaultPort: UInt16) -> (String, UInt16) {
-            if let colon = raw.lastIndex(of: ":"), !raw.contains("]"),
-               let p = UInt16(raw[raw.index(after: colon)...]), p > 0 {
-                return (String(raw[..<colon]), p)
-            }
-            return (raw, defaultPort)
+        static func splitHostPort(_ raw: String, defaultPort: UInt16) -> (String, UInt16) {
+            let (host, port) = HTTPTargetEndpoint.parseHostPort(raw)
+            return (host, port.flatMap { $0 > 0 ? $0 : nil } ?? defaultPort)
         }
     }
 }

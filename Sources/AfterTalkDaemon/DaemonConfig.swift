@@ -139,7 +139,7 @@ public enum AdminRole: String, CaseIterable, Codable, Hashable, Sendable {
     public var displayName: String {
         switch self {
         case .admin: return "Admin"
-        case .readOnly: return "Read-Only"
+        case .readOnly: return "Read-only"
         }
     }
 }
@@ -394,6 +394,8 @@ public enum DaemonSecretRedactor {
             switch value {
             case .string(let text) where isSecretField(key) && !text.isEmpty:
                 out[key] = .string(placeholder)
+            case .string(let text) where key.lowercased() == "turn_server":
+                out[key] = .string(redactTURNPassword(text))
             case .int, .double, .bytes:
                 out[key] = isSecretField(key) ? .string(placeholder) : value
             default:
@@ -414,6 +416,7 @@ public enum DaemonSecretRedactor {
     /// Replaces the password part of a URL's user information (RFC 3986 section 3.2.1), and the
     /// passwords in its query (`afp://host/volume?volpass=...`, ``RemoteAFPProxyConfig/parse(_:)``).
     private static func redactURLPassword(_ text: String) -> String {
+        if text.drop(while: \.isWhitespace).lowercased().hasPrefix("turn") { return redactTURNPassword(text) }
         guard text.contains("://"), text.contains("@") || text.contains("?") else { return text }
         guard var components = URLComponents(string: text) else { return placeholder }
         func isSecret(_ item: URLQueryItem) -> Bool {
@@ -427,6 +430,16 @@ public enum DaemonSecretRedactor {
             components.queryItems = items.map { isSecret($0) ? URLQueryItem(name: $0.name, value: "redacted") : $0 }
         }
         return components.string ?? placeholder
+    }
+
+    /// Replaces the password in `turn:user:password@host:port`, the form that `TURNServerConfig.parseAddress(_:)`
+    /// reads. It has no slashes, so it is not a URL with user information, and the `turn:` may be missing.
+    private static func redactTURNPassword(_ text: String) -> String {
+        guard let at = text.lastIndex(of: "@") else { return text }
+        let scheme = text.range(of: "turn:", options: [.caseInsensitive, .anchored])
+            ?? text.range(of: "turns:", options: [.caseInsensitive, .anchored])
+        guard let colon = text[(scheme?.upperBound ?? text.startIndex)..<at].firstIndex(of: ":") else { return text }
+        return text[...colon] + "redacted" + text[at...]
     }
 }
 
