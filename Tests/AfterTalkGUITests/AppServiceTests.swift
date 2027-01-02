@@ -2,6 +2,8 @@
 // AfterTalkGUITests
 
 import AfterTalkClient
+import AfterTalkMCP
+import MCP
 import SwiftImGui
 import Testing
 @testable import AfterTalkGUI
@@ -162,6 +164,35 @@ struct AppServiceTests {
             #expect(Set(app.networkMenuServices.map(\.settingsPane)) == Set(app.settingsServices.map(\.settingsPane)))
             try #require(items.first { $0.title == "Retro Proxy Settings..." }).action()
             #expect(app.showSettings && app.selectedSettingsPane == .proxy)
+        }
+    }
+
+    @Test("AI assistants find each service by its kind, and by other names of it")
+    func assistants() async throws {
+        try await keepingSettings {
+            let app = AppState()
+            let backend = GUIMCPBackend(appState: app, configuration: MCPConfiguration(allowedLocalRoots: []))
+            func ids(_ kind: String?) async -> [String] {
+                await backend.listServices(kind: kind).objectValue?["gui_services"]?.arrayValue?
+                    .compactMap { $0.objectValue?["service_id"]?.stringValue } ?? []
+            }
+            #expect(Set(await ids(nil)) == [
+                "gui:file_sharing", "gui:backup", "gui:print_sharing", "gui:airprint_bridge", "gui:router", "gui:macip",
+                "gui:time_server", "gui:chat", "gui:netboot", "gui:retro_proxy", "gui:arap", "gui:packet_monitor",
+            ])
+            for (kind, id) in [
+                ("afp_server", "gui:file_sharing"), ("File_Sharing", "gui:file_sharing"), ("lpr", "gui:print_sharing"),
+                ("print", "gui:print_sharing"), ("airprint", "gui:airprint_bridge"), ("arap", "gui:arap"),
+            ] {
+                #expect(await ids(kind) == [id], "\(kind)")
+            }
+            #expect(await ids("p2p") == [])
+            let state = try #require(GUIStateTree(app: app).value.objectValue?["services"]?.objectValue)
+            #expect(Set(state.keys) == [
+                "file_sharing", "backups", "print_sharing", "airprint_bridge", "router", "macip", "time_server", "chat",
+                "netboot", "retro_proxy", "arap", "p2p",
+            ])
+            await backend.shutdown()
         }
     }
 }

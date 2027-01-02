@@ -3,14 +3,15 @@
 
 /// The AirPrint bridge, which shares vintage printers with modern devices. ``PrintSharingService`` runs
 /// it beside the virtual printers, but it is turned on and off by itself.
-final class AirPrintAppService: AppService {
-    private let printing: PrintSharingService
+final class AirPrintAppService: AppService, Sendable {
+    let printing: PrintSharingService
 
     init(printing: PrintSharingService) { self.printing = printing }
 
     var isRunning: Bool { printing.isAirPrintRunning }
     var isStarting: Bool { printing.isAirPrintStarting }
-    var hasError: Bool { !printing.airPrintErrorMessage.isEmpty }
+    var errorMessage: String { printing.airPrintErrorMessage }
+    var hasError: Bool { !errorMessage.isEmpty }
     var nameInQuitAlert: String? { "AirPrint Bridge" }
 
     func startAtLaunch(in app: AppState) {
