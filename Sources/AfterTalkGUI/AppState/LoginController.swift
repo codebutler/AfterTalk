@@ -7,6 +7,9 @@
 import Foundation
 import SwiftImGui
 import AFPProtocol
+import AfterTalkClient
+import AppleTalkCore
+import Shared
 
 /// Name and passwords saved for a server.
 struct SavedLogin {
@@ -63,15 +66,6 @@ final class ChangePasswordForm {
         promptNote = ""
         isWorking = false
         isOpen = false
-    }
-}
-
-/// Another AppleTalk server has the address of a saved one.
-private struct SavedServerReplaced: LocalizedError {
-    let savedName: String
-    let name: String
-    var errorDescription: String? {
-        "\u{201C}\(name)\u{201D} now has the address of \u{201C}\(savedName)\u{201D}. Choose the server from the list in the Chooser."
     }
 }
 
@@ -248,7 +242,7 @@ final class LoginController {
     func connect(to selection: ServerSelection, onlyIfNamed savedName: String? = nil) {
         guard let host else { return }
         // A second tunnel to one remote router does not work while the first is open.
-        let probe: Task<Void, Never>? = if case .aurp = selection.transport { probeTask } else { nil }
+        let probe: Task<Void, Never>? = selection.transport.network.link?.isTunnel == true ? probeTask : nil
         probeTask?.cancel()
         probeTask = nil
         connectTask?.cancel()

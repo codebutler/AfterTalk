@@ -1096,35 +1096,17 @@ final class WASIVirtualEnvironment {
     /// (either AfterTalk's own `AFPServerCore` via intranode DDP or a live Classic Mac emulator
     /// across the browser's JS L2 learning switch).
     func makeTransport(for selection: ServerSelection) -> (any AFPTransport)? {
-        switch selection.transport {
-        case .etherTalk(_, let address):
-            return WASINodeAFPTransport(node: Self.node, serverSLS: address)
-        case .ltoUDP(_, _, let address), .tashTalk(_, let address):
-            return WASINodeAFPTransport(node: Self.node, serverSLS: address)
-        case .aurp(let peerHost, let peerPort, let localPort, let address):
-            if WASINetworkAddressGuard.rejectionMessage(for: peerHost) != nil {
-                return DSISession(frameTransport: WASIVNetDSIFrameTransport(host: peerHost, port: peerPort))
+        switch selection.transport.network {
+        case .appleTalk(let link):
+            guard let address = selection.transport.address else { return nil }
+            guard let tunnel = link as? AURPLink else {
+                return WASINodeAFPTransport(node: Self.node, serverSLS: address)
+            }
+            if WASINetworkAddressGuard.rejectionMessage(for: tunnel.peerHost) != nil {
+                return DSISession(frameTransport: WASIVNetDSIFrameTransport(host: tunnel.peerHost, port: tunnel.peerPort))
             }
             return AppleTalkTransport(
-                interface: AURPConstants.interfaceString(
-                    peerHost: peerHost,
-                    peerPort: peerPort,
-                    localPort: localPort
-                ),
-                serverSLS: address,
-                localNode: 0,
-                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
-                    AURPTunnelService(
-                        peerHost: peerHost,
-                        peerPort: peerPort,
-                        localPort: localPort,
-                        link: WASIAURPUDPWireLink(
-                            peerHost: peerHost,
-                            peerPort: peerPort,
-                            localPort: localPort
-                        )
-                    )
-                }
+                interface: tunnel.interface, serverSLS: address, localNode: 0, ioFactory: { @Sendable in tunnel.makeBrowserIO() }
             )
         case .tcp(let host, let port):
             let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)

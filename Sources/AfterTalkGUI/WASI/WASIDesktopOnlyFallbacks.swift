@@ -379,17 +379,7 @@ final class FSKitMountService {
     ) {
         _ = keepPasswordInKeychain
         let volumePassword = volumePassword ?? ""
-        let targetSpec: String = {
-            switch selection.transport {
-            case .etherTalk(_, let addr),
-                 .ltoUDP(_, _, let addr),
-                 .tashTalk(_, let addr),
-                 .aurp(_, _, _, let addr):
-                return "\(addr.network).\(addr.node).\(addr.socket)"
-            case .tcp(let host, let port):
-                return port == 548 ? host : "\(host):\(port)"
-            }
-        }()
+        let targetSpec = selection.transport.addressLabel
 
         let reqID = nextReqID
         nextReqID &+= 1

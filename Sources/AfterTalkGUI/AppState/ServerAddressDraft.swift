@@ -80,25 +80,23 @@ final class ServerAddressDraft {
 
         case .appleTalk:
             guard !interface.isEmpty, interface != "(none)" else { return nil }
-            return appleTalkSelection(appleTalk) { .etherTalk(interface: interface, address: $0) }
+            return appleTalkSelection(appleTalk) { .appleTalk(EtherTalkLink(interface: interface), $0) }
 
         case .ltoUDP:
             let group = Self.trimmed(ltoUDPGroup)
             guard !group.isEmpty,
                   let portNumber = Self.port(ltoUDPPort, default: LToUDPConstants.defaultPort) else { return nil }
-            return appleTalkSelection(ltoUDPTarget) { .ltoUDP(group: group, port: portNumber, address: $0) }
+            return appleTalkSelection(ltoUDPTarget) { .appleTalk(LToUDPLink(group: group, port: portNumber), $0) }
 
         case .aurp:
-            guard let peer = AURPConstants.parseSpec(aurpPeer) else { return nil }
-            return appleTalkSelection(aurpTarget) {
-                .aurp(peerHost: peer.peerHost, peerPort: peer.peerPort, localPort: peer.localPort, address: $0)
-            }
+            guard let tunnel = AURPLink(interface: aurpPeer) else { return nil }
+            return appleTalkSelection(aurpTarget) { .appleTalk(tunnel, $0) }
 
         case .tashTalk:
             let rawDevice = Self.trimmed(tashTalkDevice)
             guard !rawDevice.isEmpty else { return nil }
             let device = TashTalkConstants.parseSpec(rawDevice) ?? rawDevice
-            return appleTalkSelection(tashTalkTarget) { .tashTalk(device: device, address: $0) }
+            return appleTalkSelection(tashTalkTarget) { .appleTalk(TashTalkLink(device: device), $0) }
         }
     }
 

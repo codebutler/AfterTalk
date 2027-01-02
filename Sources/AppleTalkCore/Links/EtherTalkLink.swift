@@ -7,6 +7,7 @@
 public struct EtherTalkLink: AppleTalkLink {
     public static let typeName = "ethertalk"
     public static let name = "EtherTalk"
+    public static let serverKind = "AppleTalk"
 
     public let interface: String
 
@@ -26,7 +27,18 @@ public struct EtherTalkLink: AppleTalkLink {
     public var isOverUDP: Bool { Self.isNamed(by: interface) }
 
     public var detail: String? { interface }
+    public var title: String {
+        guard let prefix = [UDPEthernetSpec.interfacePrefix, UDPEthernetSpec.aliasPrefix]
+            .first(where: interface.lowercased().hasPrefix) else { return interface }
+        return "UDP Ethernet (\(interface.dropFirst(prefix.count)))"
+    }
+    public var shortTitle: String { isOverUDP ? "UDP Ethernet" : interface }
     public var canUseHelper: Bool { true }
+
+    public func serverLabel(address: String) -> String { "\(Self.serverKind) \(address) on \(interface)" }
+    public func shortServerLabel(address: String, interfaceName: String) -> String {
+        "\(Self.serverKind) (\(interfaceName))"
+    }
 
     #if !os(WASI)
     public func makeIO(socket: UInt8, isServerNode: Bool, preferredNode: UInt8?) -> any AppleTalkDatagramIO {

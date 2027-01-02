@@ -19,8 +19,7 @@ struct NetworkInterfaceItem: Equatable {
 
     var label: String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
-        let lower = bsdName.lowercased()
-        if lower.hasPrefix("ltoudp://") || lower.hasPrefix("aurp://") || lower.hasPrefix("tashtalk://") || lower.hasPrefix("udp://") || lower.hasPrefix("udp-eth://") {
+        if AppleTalkLinks.kind(ofInterface: bsdName) != nil {
             return displayName.isEmpty ? bsdName : displayName
         }
         if displayName.isEmpty || displayName == bsdName {
@@ -48,8 +47,7 @@ enum NetworkInterfaceDisplay {
             if bsd.isEmpty || bsd == "(none)" {
                 return NetworkInterfaceItem(bsdName: "", displayName: "No Interface")
             }
-            let lower = bsd.lowercased()
-            if lower.hasPrefix("ltoudp://") || lower.hasPrefix("aurp://") || lower.hasPrefix("tashtalk://") || lower.hasPrefix("udp://") || lower.hasPrefix("udp-eth://") {
+            if AppleTalkLinks.kind(ofInterface: bsd) != nil {
                 return NetworkInterfaceItem(bsdName: bsd, displayName: label(for: bsd))
             }
             if let name = scMap[bsd], !name.isEmpty {
@@ -61,26 +59,8 @@ enum NetworkInterfaceDisplay {
 
     static func label(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
-        if PeerAppleTalkNode.isPeerInterface(bsdName) { return "Peers" }
-        if bsdName.lowercased().hasPrefix("udp://") {
-            let endpoint = String(bsdName.dropFirst("udp://".count))
-            return "UDP Ethernet (\(endpoint))"
-        }
-        if bsdName.lowercased().hasPrefix("udp-eth://") {
-            let endpoint = String(bsdName.dropFirst("udp-eth://".count))
-            return "UDP Ethernet (\(endpoint))"
-        }
-        if bsdName.lowercased().hasPrefix("ltoudp://") {
-            return "LocalTalk over UDP"
-        }
-        if bsdName.lowercased().hasPrefix("aurp://") {
-            let host = bsdName.dropFirst("aurp://".count).prefix { $0 != "?" } // without `?localPort=`
-            return "AURP (\(host))"
-        }
-        if bsdName.lowercased().hasPrefix("tashtalk://") {
-            let raw = String(bsdName.dropFirst("tashtalk://".count))
-            let short = raw.split(separator: "/").last.map(String.init) ?? raw
-            return "TashTalk (\(short))"
+        if AppleTalkLinks.kind(ofInterface: bsdName) != nil {
+            return AppleTalkLinks.link(interface: bsdName)?.title ?? bsdName
         }
         let scMap = systemConfigurationNames()
         let display = scMap[bsdName].flatMap { $0.isEmpty ? nil : $0 } ?? heuristicName(for: bsdName)
@@ -89,19 +69,8 @@ enum NetworkInterfaceDisplay {
 
     static func shortLabel(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
-        if PeerAppleTalkNode.isPeerInterface(bsdName) { return "Peers" }
-        if bsdName.lowercased().hasPrefix("udp://") || bsdName.lowercased().hasPrefix("udp-eth://") {
-            return "UDP Ethernet"
-        }
-        if bsdName.lowercased().hasPrefix("ltoudp://") {
-            return "LToUDP"
-        }
-        if bsdName.lowercased().hasPrefix("aurp://") {
-            let host = bsdName.dropFirst("aurp://".count).prefix { $0 != "?" } // without `?localPort=`
-            return "AURP (\(host))"
-        }
-        if bsdName.lowercased().hasPrefix("tashtalk://") {
-            return "TashTalk"
+        if AppleTalkLinks.kind(ofInterface: bsdName) != nil {
+            return AppleTalkLinks.link(interface: bsdName)?.shortTitle ?? bsdName
         }
         let scMap = systemConfigurationNames()
         if let name = scMap[bsdName], !name.isEmpty {

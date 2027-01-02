@@ -137,6 +137,8 @@ extension StandaloneMCPBackend {
             "mounted": .bool(true),
         ])
         #else
+        // The extension logs in by itself and doesn't know the saved name.
+        try await checkSavedServer(savedServer)
         let (request, login) = try finderMount(
             savedServer: savedServer, transport: transport, credentials: credentials, volume: volume, readOnly: readOnly
         )

@@ -121,7 +121,7 @@ struct BrowserOnServerTests {
             let address = AppleTalkAddress(network: 1, node: 2, socket: 128)
             for (name, isSame) in [("Quadra", false), ("Test", true)] {
                 login.begin(
-                    for: ServerSelection(name: name, transport: .etherTalk(interface: "eth0", address: address)),
+                    for: ServerSelection(name: name, transport: .appleTalk(EtherTalkLink(interface: "eth0"), address)),
                     with: SavedLogin(isGuest: false, username: "alice", password: "pw")
                 )
                 try await waitUntil { !login.isConnecting }

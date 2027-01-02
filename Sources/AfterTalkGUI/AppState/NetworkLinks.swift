@@ -124,16 +124,34 @@ final class NetworkLinks {
 
     /// Fails when `transport` needs a network that is off, for example for a server saved earlier.
     func checkIsOn(_ transport: ServerSelection.Transport) throws {
-        let interface: String
-        switch transport {
-        case .etherTalk(let name, _): interface = name
-        case .ltoUDP: interface = LToUDPConstants.interfaceString()
-        case .tcp, .tashTalk, .aurp: return
-        }
-        guard !isOn(interface) else { return }
+        guard let interface = transport.network.appleTalkInterface, !isOn(interface) else { return }
         throw StartProblem(
             "\(NetworkInterfaceDisplay.label(for: interface)) is off. Turn it on in Settings > Network to use this server."
         )
+    }
+
+    /// The network of a saved kind and interface. Without an interface, the one chosen here.
+    /// - Throws: What is missing or can't be read, in words for the user.
+    func link(typeName: String, interface: String?) throws -> any AppleTalkLink {
+        var settings = AppleTalkLinkSettings(interface: interface, transport: typeName)
+        if settings.interface == nil {
+            switch settings.transport {
+            case EtherTalkLink.typeName:
+                guard !defaultInterface.isEmpty, defaultInterface != "(none)" else {
+                    throw StartProblem("No Ethernet interface is available for this AppleTalk server.")
+                }
+                settings.interface = defaultInterface
+            case TashTalkLink.typeName:
+                guard let device = AppleTalkLinkSettings.given(tashTalkDevice) else {
+                    throw StartProblem("Configure a TashTalk USB serial device in Settings > Network.")
+                }
+                settings.serialDevice = device
+            default: break
+            }
+        }
+        do { return try AppleTalkLinks.link(options: settings) } catch let error as AppleTalkLinkError {
+            throw StartProblem(error.message)
+        }
     }
 
     /// The browser's built-in network is the only way to its emulated Macs, so it is always on.

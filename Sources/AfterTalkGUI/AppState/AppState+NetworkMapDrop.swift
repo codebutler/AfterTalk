@@ -16,6 +16,7 @@ import ClassicMacArchives
 import PAPProtocol
 import TimbuktuProtocol
 import ClassicMacFormats
+import Shared
 import Utilities
 
 // MARK: - Pending Drop Dialog Models
@@ -104,7 +105,7 @@ struct NetworkMapPendingAFPDrop {
 extension NetworkMapNode {
     /// Whether `transport` leads to this node. `nil` if the node has no address of that kind.
     func hasAddress(of transport: ServerSelection.Transport) -> Bool? {
-        if case .tcp(let host, _) = transport {
+        if case .tcp(let host, _) = transport.network {
             guard let tcpHost, !tcpHost.isEmpty else { return nil }
             return tcpHost.caseInsensitiveCompare(host) == .orderedSame
         }
@@ -112,7 +113,7 @@ extension NetworkMapNode {
         guard address.network == network, address.node == node else { return false }
         // Two networks can use the same numbers.
         guard let interfaceName, !interfaceName.isEmpty else { return true }
-        return AppleTalkToolTransportSpec(interface: interfaceName, useXPC: false).networkTransport == transport.network
+        return AppleTalkLinks.link(interface: interfaceName).map(NetworkTransport.appleTalk) == transport.network
     }
 }
 

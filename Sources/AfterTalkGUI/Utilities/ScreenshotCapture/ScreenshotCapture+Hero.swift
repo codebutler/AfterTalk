@@ -224,9 +224,9 @@ extension ScreenshotCapture {
         guard let server = discovered else { PlatformBridge.exitProcess(1) }
         let selection = ServerSelection(
             name: server.object,
-            transport: .etherTalk(
-                interface: server.interface,
-                address: AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
+            transport: .appleTalk(
+                EtherTalkLink(interface: server.interface),
+                AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
             )
         )
         appState.login.mode = 1

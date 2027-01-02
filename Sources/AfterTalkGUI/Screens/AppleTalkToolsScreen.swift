@@ -1219,14 +1219,14 @@ struct AppleTalkToolsScreen: Screen {
 
     // MARK: - Transport & Action Helpers
 
-    private func resolvedTransport(ifaceName: String) -> Result<AppleTalkToolTransportSpec, AppleTalkToolTransportError> {
+    private func resolvedTransport(ifaceName: String) -> Result<AppleTalkToolNetwork, AppleTalkToolTransportError> {
         let result = resolver.buildTransportSpec(
             interface: ifaceName,
             availableInterfaces: appState.links.interfaces,
             useXPC: appState.shouldUseHelper(forInterface: ifaceName)
         )
-        if case .success(.aurp(let peerHost, _, _)) = result,
-           let reason = PlatformBridge.validateTCPUDPAddress(peerHost) {
+        if case .success(let network) = result, let tunnel = network.link as? AURPLink,
+           let reason = PlatformBridge.validateTCPUDPAddress(tunnel.peerHost) {
             return .failure(AppleTalkToolTransportError(message: reason))
         }
         return result
@@ -1257,17 +1257,11 @@ struct AppleTalkToolsScreen: Screen {
     private func startInspectorScan(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
             case .success(let transport):
-            let spec = transport.interfaceSpec
-            let useXPC: Bool
-            if case .etherTalk(_, let xpc) = transport {
-                useXPC = xpc
-            } else {
-                useXPC = false
-            }
+            let spec = transport.link.interface
             inspector.startScan(
                 interface: spec,
                 availableInterfaces: [spec],
-                useXPC: useXPC
+                useXPC: transport.useXPC
             )
             case .failure(let error):
             inspector.errorMessage = error.message
@@ -1283,12 +1277,8 @@ struct AppleTalkToolsScreen: Screen {
         } else {
             switch resolvedTransport(ifaceName: fallbackInterface) {
                 case .success(let transport):
-                targetIface = transport.interfaceSpec
-                if case .etherTalk(_, let xpc) = transport {
-                    useXPC = xpc
-                } else {
-                    useXPC = false
-                }
+                targetIface = transport.link.interface
+                useXPC = transport.useXPC
                 case .failure(let error):
                 inspector.pingError = error.message
                 return
