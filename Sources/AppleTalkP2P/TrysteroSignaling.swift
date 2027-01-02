@@ -17,6 +17,7 @@ import NIOPosix
 import NIOHTTP1
 import NIOWebSocket
 import NIOSSL
+import Utilities
 
 private let sigLogger = Logger(label: "com.codebutler.aftertalk.p2p.signaling")
 
@@ -170,21 +171,22 @@ public actor InMemorySignalingHub {
 ///
 /// Cancelling the task that waits for the next element ends an `AsyncStream` for good, so a node that
 /// is stopped and started again cannot go on with the old one.
-private final class SignalingEventStream: @unchecked Sendable {
-    private let lock = NSLock()
+private final class SignalingEventStream: Sendable {
+    private typealias Stream = (stream: AsyncStream<SignalingEvent>, continuation: AsyncStream<SignalingEvent>.Continuation)
+
     private let policy: AsyncStream<SignalingEvent>.Continuation.BufferingPolicy
-    private var current: (stream: AsyncStream<SignalingEvent>, continuation: AsyncStream<SignalingEvent>.Continuation)
+    private let current: Locked<Stream>
 
     init(policy: AsyncStream<SignalingEvent>.Continuation.BufferingPolicy = .unbounded) {
         self.policy = policy
-        current = AsyncStream.makeStream(of: SignalingEvent.self, bufferingPolicy: policy)
+        current = Locked(AsyncStream.makeStream(of: SignalingEvent.self, bufferingPolicy: policy))
     }
 
-    var events: AsyncStream<SignalingEvent> { lock.withLock { current.stream } }
-    var continuation: AsyncStream<SignalingEvent>.Continuation { lock.withLock { current.continuation } }
+    var events: AsyncStream<SignalingEvent> { current.withLock { $0.stream } }
+    var continuation: AsyncStream<SignalingEvent>.Continuation { current.withLock { $0.continuation } }
 
     func renew() {
-        let old = lock.withLock {
+        let old = current.withLock { current in
             defer { current = AsyncStream.makeStream(of: SignalingEvent.self, bufferingPolicy: policy) }
             return current.continuation
         }
@@ -193,20 +195,19 @@ private final class SignalingEventStream: @unchecked Sendable {
 }
 
 /// Signaling between nodes in one process, for tests.
-public final class InMemorySignalingClient: SignalingTransport, @unchecked Sendable {
+public final class InMemorySignalingClient: SignalingTransport, Sendable {
     private let hub: InMemorySignalingHub
     private let id = UUID()
     private let eventStream = SignalingEventStream()
     public var events: AsyncStream<SignalingEvent> { eventStream.events }
-    private let lock = NSLock()
-    private var started = false
+    private let started = Locked(false)
 
     public init(hub: InMemorySignalingHub) {
         self.hub = hub
     }
 
     public func start() async {
-        let shouldReg = lock.withLock { () -> Bool in
+        let shouldReg = started.withLock { started in
             if started { return false }
             started = true
             return true
@@ -217,7 +218,7 @@ public final class InMemorySignalingClient: SignalingTransport, @unchecked Senda
     }
 
     public func stop() async {
-        guard lock.withLock({ defer { started = false }; return started }) else { return }
+        guard started.withLock({ started in defer { started = false }; return started }) else { return }
         await hub.unregister(id: id)
         eventStream.renew()
     }
@@ -239,11 +240,11 @@ public final class InMemorySignalingClient: SignalingTransport, @unchecked Senda
     }
 
     public func connectedRelayCount() async -> Int {
-        lock.withLock { started ? 1 : 0 }
+        started.withLock { $0 ? 1 : 0 }
     }
 
     public func relayStatuses() async -> [SignalingRelayStatus] {
-        let isUp = lock.withLock { started }
+        let isUp = started.withLock { $0 }
         return [
             SignalingRelayStatus(
                 url: "in-memory://local",
@@ -399,6 +400,8 @@ public enum NostrEventBuilder {
 // MARK: - NostrRelayPool (Real Cross-Platform SwiftNIO WebSocket + TLS Client)
 
 /// Puts the text messages of a relay's WebSocket together from its frames (RFC 6455).
+///
+/// `@unchecked`: SwiftNIO calls a handler only on its connection's event loop, which keeps its variables safe.
 final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = WebSocketFrame
     typealias OutboundOut = WebSocketFrame
@@ -545,7 +548,7 @@ final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unc
     }
 }
 
-private final class NostrHTTPUpgradeHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+private final class NostrHTTPUpgradeHandler: ChannelInboundHandler, RemovableChannelHandler, Sendable {
     typealias InboundIn = HTTPClientResponsePart
     typealias OutboundOut = HTTPClientRequestPart
 
