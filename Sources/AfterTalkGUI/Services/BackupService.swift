@@ -529,9 +529,6 @@ final class BackupService {
     private func currentAddress(
         of job: AFPBackupJobConfig, on transport: ServerSelection.Transport, useXPC: Bool
     ) async throws -> AppleTalkAddress? {
-        #if os(WASI)
-        return nil
-        #else
         guard let name = job.transport.serverName, let interface = transport.network.appleTalkInterface else { return nil }
         let zone = job.transport.serverZone
         let network = AppleTalkToolTransportSpec(interface: interface, useXPC: useXPC)
@@ -555,7 +552,6 @@ final class BackupService {
             try Task.checkCancellation()
             return nil
         }
-        #endif
     }
 
     private func openAFPSession(
