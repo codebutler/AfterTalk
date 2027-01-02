@@ -953,7 +953,7 @@ export function createYoreFSAdapter(yorefs) {
   function storeSoon(p, buffer) {
     clearTimeout(buffer.timer);
     // A failure stays in the buffer: the next close or sync tries again and reports it.
-    buffer.timer = setTimeout(() => { store(p).catch(() => {}); }, WRITE_IDLE_MS);
+    buffer.timer = setTimeout(() => { store(p, { isPartial: true }).catch(() => {}); }, WRITE_IDLE_MS);
     buffer.timer.unref?.();
   }
 
@@ -1039,7 +1039,7 @@ export function createYoreFSAdapter(yorefs) {
   }
 
   /** Stores the buffer of `p` and lets go of it. Keeps it when the file system refuses. */
-  async function store(p) {
+  async function store(p, { isPartial = false } = {}) {
     for (;;) {
       await opening.get(p)?.catch(() => {});
       const buffer = buffers.get(p);
@@ -1056,7 +1056,7 @@ export function createYoreFSAdapter(yorefs) {
       // Without its volume, the path would be one on another disk.
       if (yorefs.resolveMount(p).mount !== buffer.mount) throw new VfsError('EIO', p);
       const { version } = buffer;
-      buffer.storing = yorefs.writeFile(p, buffer.bytes.slice(0, buffer.size));
+      buffer.storing = yorefs.writeFile(p, buffer.bytes.slice(0, buffer.size), '/', { isPartial });
       try {
         await buffer.storing;
         buffer.storedVersion = version;

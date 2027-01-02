@@ -409,7 +409,7 @@ test('a new version that does not fit leaves the saved one alone', async () => {
 test('a complete saved file stays when its next version comes soon and does not fit', async () => {
   const home = '/home/aftertalk/Shared';
   const replace = {
-    'all at once': (wasi) => wasi.writeFile(`${home}/Novel`, new Uint8Array(1100).fill(2)),
+    'all at once': (wasi) => wasi.writeFile(`${home}/Novel`, new Uint8Array(1100)),
     'from the start, in pieces': (wasi) => {
       const program = openGuestFile(wasi, `${home}/Novel`);
       program.resize(0);
@@ -417,7 +417,7 @@ test('a complete saved file stays when its next version comes soon and does not 
       program.write(500, 2);
     },
     'by a renamed copy': (wasi) => {
-      wasi.writeFile(`${home}/Novel.new`, new Uint8Array(1100).fill(2));
+      wasi.writeFile(`${home}/Novel.new`, new Uint8Array(1100));
       wasi.rename(`${home}/Novel.new`, `${home}/Novel`);
     },
   };
@@ -437,9 +437,9 @@ test('a complete saved file stays when its next version comes soon and does not 
 test('a file that the Terminal still stores piece by piece gives way to one that fits', async () => {
   const home = '/home/aftertalk/Shared';
   const { store, wasi, unsaved, names } = await storeWithLittleRoom(1000);
-  wasi.writeFile(`${home}/Copy`, new Uint8Array(900).fill(1));
+  wasi.writeFile(`${home}/Copy`, new Uint8Array(900), { isPartial: true });
   await store.flush();
-  wasi.writeFile(`${home}/Copy`, new Uint8Array(1100).fill(1));
+  wasi.writeFile(`${home}/Copy`, new Uint8Array(1100));
   wasi.writeFile(`${home}/Note`, new Uint8Array(200));
   assert.equal(await store.flush(), false);
   assert.deepEqual(await names(), ['Note']);

@@ -69,9 +69,9 @@ export function createWasiShim(options = {}) {
     }
     return map.size > 0 ? map : undefined;
   };
-  /** `from` is the old path of a renamed entry. `isReplaced` tells that the old content is gone, not only continued. */
-  const emitPut = (path, node, { from, isReplaced = false } = {}) => {
-    if (onMutate) onMutate({ op: 'put', path, node, from, isReplaced });
+  /** `from` is the old path of a renamed entry. `isComplete` tells that nobody still writes the content. */
+  const emitPut = (path, node, { from, isComplete = false } = {}) => {
+    if (onMutate) onMutate({ op: 'put', path, node, from, isComplete });
   };
   const emitDelete = (path) => {
     if (onMutate) onMutate({ op: 'delete', path });
@@ -139,11 +139,6 @@ export function createWasiShim(options = {}) {
       out.push({ name: rest, node });
     }
     return out;
-  }
-
-  function startsWith(bytes, start) {
-    for (let i = 0; i < start.length; i++) if (bytes[i] !== start[i]) return false;
-    return true;
   }
 
   /** Why `src` can't take the place of what is at `dst`, by the rules of POSIX `rename()`, or `null`. */
@@ -664,7 +659,8 @@ export function createWasiShim(options = {}) {
     setMutationObserver(fn) {
       onMutate = typeof fn === 'function' ? fn : null;
     },
-    writeFile(path, bytes) {
+    /** `isPartial` tells that a program still writes the file, and that the rest will follow. */
+    writeFile(path, bytes, { isPartial = false } = {}) {
       const norm = normalizePath(path);
       const existing = vfs.get(norm);
       if (existing && existing.type === 'dir') {
@@ -674,15 +670,13 @@ export function createWasiShim(options = {}) {
       }
       ensureDir(parentDir(norm));
       if (existing && existing.type === 'file') {
-        const old = existing.data ?? [];
         existing.data = new Uint8Array(bytes);
         existing.mtime = nowNs();
-        // The Terminal stores a file that a program still writes in this way too, each time with more at its end.
-        emitPut(norm, existing, { isReplaced: !startsWith(existing.data, old) });
+        emitPut(norm, existing, { isComplete: !isPartial });
       } else {
         const node = { type: 'file', data: new Uint8Array(bytes), mtime: nowNs() };
         vfs.set(norm, node);
-        emitPut(norm, node);
+        emitPut(norm, node, { isComplete: !isPartial });
       }
     },
     getXattr(path, name) {

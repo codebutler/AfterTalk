@@ -499,10 +499,13 @@ private struct BrowserDesktopScene: Scene {
             if let firstPos = drops.first?.dropPos {
                 var stagedURLs: [URL] = []
                 let dropBatchDir = "/tmp/aftdrop-\(UUID().uuidString)"
-                for (index, drop) in drops.enumerated() {
+                var counts: [String: Int] = [:]
+                for drop in drops {
                     let safeName = drop.name.isEmpty ? "DroppedFile" : drop.name
-                    // A folder for each, because files from different folders can have the same name.
-                    let folder = "\(dropBatchDir)/\(index)"
+                    // Files from different folders can have the same name, so the second one goes into another folder.
+                    // A file and its AppleDouble companion (`._name`) stay side by side, which is how they are found.
+                    let folder = "\(dropBatchDir)/\(counts[safeName, default: 0])"
+                    counts[safeName, default: 0] += 1
                     try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
                     let url = URL(fileURLWithPath: "\(folder)/\(safeName)")
                     if (try? drop.data.write(to: url)) != nil {
