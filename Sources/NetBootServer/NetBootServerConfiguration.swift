@@ -3,11 +3,11 @@
 //
 // The settings of the NetBoot server and what it reports about itself.
 
-public import Foundation
 #if !os(WASI)
 import AFPServer
 import AFPSession
 import AppleTalkCore
+public import Foundation
 public import Utilities
 
 // MARK: - Unified NetBoot Server Coordinator (TFTP + BSDP + AFPServer)
