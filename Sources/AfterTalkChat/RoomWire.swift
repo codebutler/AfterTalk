@@ -46,7 +46,7 @@ enum RoomRequest: Equatable {
     case join(nonce: UInt32, nickname: String, machine: String)
     /// `typing` is the ``RoomTyping/mark`` that the Mac got last.
     case poll(session: UInt32, run: UInt32, after: UInt32, people: UInt32, wait: UInt8, isIdle: Bool, typing: UInt32)
-    case post(session: UInt32, number: UInt32, to: UInt32, about: UInt32, kind: PostKind, text: String, styles: ChatStyles, picture: UInt32)
+    case post(session: UInt32, number: UInt32, to: UInt32, about: UInt32, kind: PostKind, text: String, styles: ChatStyles, picture: UInt32, file: RoomFile?)
     case people(session: UInt32, from: Int)
     case leave(session: UInt32)
     case typing(session: UInt32, to: UInt32, isTyping: Bool)
@@ -55,8 +55,14 @@ enum RoomRequest: Equatable {
     /// A piece of a picture that the Mac is about to post, under a number of its own choice.
     case putPicture(session: UInt32, number: UInt32, size: ChatPicture.Size, depth: ChatPicture.Depth, offset: Int, data: Data)
 
+    /// What one of the two Macs does with a file that was offered.
+    case file(session: UInt32, event: UInt32, step: RoomFileStep)
+    case putFile(session: UInt32, event: UInt32, offset: Int, data: Data)
+    case getFile(session: UInt32, event: UInt32, offset: Int)
+
     /// A reaction is an emoji for the line in `about`, or takes it back. A picture has no text. It was sent before.
-    enum PostKind: UInt8 { case message, action, reaction, picture }
+    /// The text of a file is its name.
+    enum PostKind: UInt8 { case message, action, reaction, picture, file }
 
     /// Whether the user bytes are those of this protocol: operation (1), version (1), zero (2).
     /// GlobalTalk Chat has a constant there that starts with 0x47.
@@ -77,11 +83,11 @@ enum RoomRequest: Equatable {
         case 4:
             let (session, number, to) = (try reader.long(), try reader.long(), try reader.long())
             let about = try reader.long()
-            guard let kind = PostKind(rawValue: try reader.byte() & 3) else { throw .request }
+            guard let kind = PostKind(rawValue: try reader.byte()) else { throw .request }
             let text = try reader.text(), styles = try reader.styles(of: text)
             self = .post(
                 session: session, number: number, to: to, about: about, kind: kind, text: text, styles: styles,
-                picture: kind == .picture ? try reader.long() : 0
+                picture: kind == .picture ? try reader.long() : 0, file: kind == .file ? try reader.file() : nil
             )
         case 5:
             let session = try reader.long()
@@ -97,6 +103,14 @@ enum RoomRequest: Equatable {
             let size = ChatPicture.Size(width: Int(try reader.short()), height: Int(try reader.short()))
             let depth = try reader.depth(), offset = try reader.offset()
             self = .putPicture(session: session, number: number, size: size, depth: depth, offset: offset, data: reader.rest)
+        case 10:
+            let (session, event) = (try reader.long(), try reader.long())
+            guard let step = RoomFileStep(rawValue: try reader.byte()) else { throw .request }
+            self = .file(session: session, event: event, step: step)
+        case 11:
+            let (session, event, offset) = (try reader.long(), try reader.long(), try reader.offset())
+            self = .putFile(session: session, event: event, offset: offset, data: reader.rest)
+        case 12: self = .getFile(session: try reader.long(), event: try reader.long(), offset: try reader.offset())
         default: throw .request
         }
     }
@@ -123,6 +137,11 @@ enum RoomRequest: Equatable {
             guard let depth = ChatPicture.Depth(rawValue: try byte()) else { throw .request }
             return depth
         }
+        mutating func file() throws(RoomProtocol.Result) -> RoomFile {
+            let file = RoomFile(size: try long(), type: try long(), creator: try long())
+            guard file.size <= RoomFile.maxSize else { throw .request }
+            return file
+        }
         private mutating func characters(_ bytes: Int) throws(RoomProtocol.Result) -> String {
             guard let text = String(bytes: try take(bytes), encoding: .utf8) else { throw .request }
             return text
@@ -148,9 +167,10 @@ enum RoomRequest: Equatable {
 /// Something that happened in a room, as sent: number (4), time (4), kind (1), flags (1), from (4), to (4),
 /// nickname (length byte first), text (length word first), styles (``RoomAnswer/styled(_:_:)``), what it is about: the
 /// other event's number (4, or 0) and, for a reply or a reaction, who wrote that and how it begins (length byte first).
-/// A picture then has its width (2) and height (2) on the Mac's screen.
+/// A picture then has its width (2) and height (2) on the Mac's screen, a file what ``RoomFile/encoded`` has, and news of
+/// a file its ``RoomFileStep`` (1).
 struct RoomEvent: Equatable {
-    enum Kind: UInt8 { case message = 1, action, came, left, lost, note, reaction, reactionBack, picture }
+    enum Kind: UInt8 { case message = 1, action, came, left, lost, note, reaction, reactionBack, picture, file, fileStep }
 
     var number: UInt32
     /// Seconds since 1904 by local time, like a Mac's own clock.
@@ -167,6 +187,9 @@ struct RoomEvent: Equatable {
     var styles = ChatStyles.plain
     var about: ChatQuote?
     var picture: ChatPicture.Size?
+    var file: RoomFile?
+    /// What happened to the file in `about`.
+    var step: RoomFileStep?
 
     var encoded: Data {
         var data = Data()
@@ -185,6 +208,8 @@ struct RoomEvent: Equatable {
             data.appendUInt16BE(UInt16(size?.width ?? 0))
             data.appendUInt16BE(UInt16(size?.height ?? 0))
         }
+        if let file { data.append(file.encoded) }
+        if let step { data.append(step.rawValue) }
         return data
     }
 }

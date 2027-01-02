@@ -291,6 +291,9 @@ final class AppState {
         chatRoomService.peerID = { [weak self] in self?.lobbyPeerID($0) }
         chatRoomService.ownIDs = { [weak self] in self?.ownChatIDs ?? .init() }
         chatRoomService.sendTyping = { [weak self] in await self?.sendLobbyTyping($0, to: $1) }
+        chatRoomService.sendFile = { [weak self] in try await self?.sendLobbyFile($0, to: $1, as: $2) }
+        chatRoomService.acceptFile = { [weak self] in try await self?.acceptLobbyFile($0) }
+        chatRoomService.stopFile = { [weak self] in await self?.stopLobbyFile($0) }
         chatRoomService.isInFront = { [weak self] window in
             guard PlatformBridge.isAppActive, case .chatRoom(let front) = self?._focusedWindow else { return false }
             return front === window

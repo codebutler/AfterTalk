@@ -1,8 +1,8 @@
 // Connection.c
 // One chat room, reached over AppleTalk with the protocol in docs/CLASSIC_CHAT_PROTOCOL.md.
 //
-// A connection has six requests, each with its own memory: one that waits for news, one that sends what the person
-// wrote, one for the list of people, one that says that the person is writing, one for pictures, and one to join and
+// A connection has seven requests, each with its own memory: one that waits for news, one that sends what the person
+// wrote, one for the list of people, one that says that the person is writing, one for pictures, one for files, and one to join and
 // leave. They run in the background, and `RunConnections` looks at them from the event loop.
 //
 // References:
@@ -14,6 +14,7 @@
 enum {
     kVersion = 1,
     kJoin = 2, kPoll = 3, kPost = 4, kPeople = 5, kLeave = 6, kTyping = 7, kGetPicture = 8, kPutPicture = 9,
+    kTellFile = 10, kPutFile = 11, kGetFile = 12,
 
     kOK = 0, kWrongVersion, kNoSession, kBadName, kTooFast, kFull, kNoText, kNoPerson, kBadRequest, kNoLine, kNoPicture,
 
@@ -43,7 +44,8 @@ typedef struct {
     long to, number;
     unsigned long about;
     PostKind kind;
-    unsigned long picture;      // Its number, if it is one
+    unsigned long picture;      // Its number, if it is one. Or that of a file
+    unsigned long file[3];      // Size, type and creator of a file
     short length;
     unsigned char text[kMaxText];
     unsigned char styles[kStylesSize];
@@ -102,6 +104,11 @@ struct Connection {
     long gettingOffset, nextPicture;
     Upload upload;
     unsigned long uploads;
+
+    Request file;
+    FileWork fileWork;          // What it says or asks
+    long nextFile;
+
     long nextNumber;
     short queued;
     Outgoing queue[kQueue];
@@ -264,6 +271,7 @@ static void Dispose(Connection *connection) {
     if (connection->typing.reply != NULL) DisposePtr(connection->typing.reply);
     if (connection->door.reply != NULL) DisposePtr(connection->door.reply);
     if (connection->picture.reply != NULL) DisposePtr(connection->picture.reply);
+    if (connection->file.reply != NULL) DisposePtr(connection->file.reply);
     if (connection->upload.dots != NULL) DisposeHandle(connection->upload.dots);
     if (connection->people != NULL) DisposeHandle(connection->people);
     if (connection->loading != NULL) DisposeHandle(connection->loading);
@@ -287,7 +295,8 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     connection->people = NewHandle(0);
     connection->loading = NewHandle(0);
     if (!Prepare(&connection->poll, kPackets) || !Prepare(&connection->list, kPackets)
-        || !Prepare(&connection->picture, kPackets) || !Prepare(&connection->typing, 1) || !Prepare(&connection->post, 1) || !Prepare(&connection->door, 1)
+        || !Prepare(&connection->picture, kPackets) || !Prepare(&connection->file, kPackets)
+        || !Prepare(&connection->typing, 1) || !Prepare(&connection->post, 1) || !Prepare(&connection->door, 1)
         || connection->people == NULL || connection->loading == NULL) {
         Dispose(connection);
         return NULL;
@@ -300,12 +309,14 @@ static Boolean HasUnsent(const Connection *connection) { return connection->queu
 static void Leave(Connection *connection) {
     connection->state = kLeaving;
     if (HasUnsent(connection)) gLostMessage = true;
+    ForgetFiles(connection, false);
     if (connection->isLookingUp && connection->lookup.ioResult == kCallRunning) ATLookupKill(&connection->lookup);
     Kill(&connection->poll);
     Kill(&connection->post);
     Kill(&connection->list);
     Kill(&connection->typing);
     Kill(&connection->picture);
+    Kill(&connection->file);
     Kill(&connection->door);
 }
 
@@ -329,7 +340,7 @@ static void RunLeaving(Connection *connection) {
     }
     // All of them, because each look also notes the end.
     if (!IsIdle(&connection->poll) | !IsIdle(&connection->post) | !IsIdle(&connection->list)
-        | !IsIdle(&connection->typing) | !IsIdle(&connection->picture) | !IsIdle(&connection->door)) return;
+        | !IsIdle(&connection->typing) | !IsIdle(&connection->picture) | !IsIdle(&connection->file) | !IsIdle(&connection->door)) return;
     if (connection->state == kLeaving && connection->session != 0) {
         connection->state = kGone;
         Begin(&connection->door);
@@ -471,7 +482,7 @@ static void Joined(Connection *connection, Reader *answer) {
             event.kind = kEventNote;
             event.text = note;
             event.length = length;
-            ShowEvent(connection, &event);
+            ShowEvent(connection, &event, kFileIsUnknown);
         }
     } else if (connection->hasToldTrouble) {
         ShowNote(connection, 0, "\pConnected again.");
@@ -525,8 +536,9 @@ static void RunJoining(Connection *connection) {
     Kill(&connection->post);
     Kill(&connection->typing);
     Kill(&connection->picture);
+    Kill(&connection->file);
     if (!IsIdle(&connection->poll) | !IsIdle(&connection->list) | !IsIdle(&connection->post)
-        | !IsIdle(&connection->typing) | !IsIdle(&connection->picture)) return;
+        | !IsIdle(&connection->typing) | !IsIdle(&connection->picture) | !IsIdle(&connection->file)) return;
     connection->peopleLoading = 0;
     Begin(&connection->door);
     Put(&connection->door, connection->nonce, 4);
@@ -580,11 +592,15 @@ static void ReadNews(Connection *connection, Reader *answer) {
         GetName(answer, event.quote, 63);
         event.width = event.kind == kEventPicture ? Get(answer, 2) : 0;
         event.height = event.kind == kEventPicture ? Get(answer, 2) : 0;
+        event.fileSize = event.kind == kEventFile ? Get(answer, 4) : 0;
+        event.fileType = event.kind == kEventFile ? Get(answer, 4) : 0;
+        if (event.kind == kEventFile) Get(answer, 4);  // Its creator, which the file brings along
+        event.step = event.kind == kEventFileStep ? Get(answer, 1) : 0;
         if (answer->isBad) return;
         // Never twice, whatever the room sends.
         if (event.number <= connection->lastEvent) continue;
         connection->lastEvent = event.number;
-        ShowEvent(connection, &event);
+        ShowEvent(connection, &event, event.kind >= kEventFile ? NoteFile(connection, &event) : kFileIsUnknown);
     }
     ReadWriters(connection, answer);
 }
@@ -641,7 +657,7 @@ static void RunQueue(Connection *connection) {
         case kOK: break;
         case kNoText: break;
         case kNoPerson:
-            ShowNote(connection, connection->queue[0].to, "\pThis person has left, so your message was not sent.");
+            ShowNote(connection, connection->queue[0].to, "\pThis person has left, so it was not sent.");
             break;
         case kNoPicture: ShowNote(connection, connection->queue[0].to, "\pThe picture was lost on its way. Send it again."); break;
         case kNoLine: ShowNote(connection, connection->queue[0].to, "\pThis message can't have that reaction."); break;
@@ -652,6 +668,10 @@ static void RunQueue(Connection *connection) {
                 return;
             }
             ShowNote(connection, 0, "\pThe room did not take your message.");
+        }
+        if (connection->queue[0].kind == kPostFile) {
+            unsigned long event = result == kOK ? Get(&answer, 4) : 0;
+            FileWasPosted(connection, connection->queue[0].picture, answer.isBad ? 0 : event);
         }
         connection->queued--;
         for (i = 0; i < connection->queued; i++) connection->queue[i] = connection->queue[i + 1];
@@ -672,6 +692,7 @@ static void RunQueue(Connection *connection) {
         BlockMove((Ptr)next->styles, (Ptr)request->end, 1 + 3 * next->styles[0]);
         request->end += 1 + 3 * next->styles[0];
         if (next->kind == kPostPicture) Put(request, next->picture, 4);
+        if (next->kind == kPostFile) for (i = 0; i < 3; i++) Put(request, next->file[i], 4);
         connection->nextSend = Ticks() + kTicksPerSecond / 2;
         if (Start(connection, request, kPost, true) != noErr) {
             connection->nextSend = Ticks() + kTicksPerSecond;
@@ -775,6 +796,36 @@ static void RunPictures(Connection *connection) {
     }
 }
 
+// MARK: - Files
+
+static void RunFiles(Connection *connection) {
+    Request *request = &connection->file;
+    FileWork *work = &connection->fileWork;
+    short result, operation;
+    Reader answer;
+    if (Ended(request, &result, &answer)) {
+        if (result == kNoSession) SessionEnded(connection);
+        else if (result < 0) Failed(connection);
+        FileAnswered(connection, work, result < 0 || result == kNoSession ? kAnswerLost : result == kOK ? kAnswerIsThere : kAnswerRefused,
+                     answer.at, answer.end - answer.at);
+    }
+    if (request->isRunning || connection->state != kJoined || Ticks() < connection->nextFile) return;
+    Begin(request);
+    Put(request, connection->session, 4);
+    if (!WantedFile(connection, work, request->end + 8)) return;
+    Put(request, work->event, 4);
+    if (work->step != 0) {
+        operation = kTellFile;
+        Put(request, work->step, 1);
+    } else {
+        operation = work->isMine ? kPutFile : kGetFile;
+        Put(request, work->offset, 4);
+        request->end += work->length;
+    }
+    // A step goes exactly once: a second time, the room would not know the file any more.
+    if (Start(connection, request, operation, operation == kTellFile) != noErr) connection->nextFile = Ticks() + kTicksPerSecond;
+}
+
 static void RunJoined(Connection *connection) {
     short result;
     Reader answer;
@@ -867,6 +918,18 @@ Boolean SendText(Connection *connection, long to, unsigned long about, PostKind 
     return true;
 }
 
+Boolean PostFile(Connection *connection, long to, unsigned long number, const unsigned char *name, short length,
+                 long size, OSType type, OSType creator) {
+    Outgoing *last;
+    if (!SendText(connection, to, 0, kPostFile, name, length, NULL)) return false;
+    last = &connection->queue[connection->queued - 1];
+    last->picture = number;
+    last->file[0] = size;
+    last->file[1] = type;
+    last->file[2] = creator;
+    return true;
+}
+
 void RunConnections(void) {
     Connection *connection = gFirst, *next;
     for (; connection != NULL; connection = next) {
@@ -879,6 +942,7 @@ void RunConnections(void) {
         case kDraining: break;
         }
         RunPictures(connection);
+        RunFiles(connection);
         RunQueue(connection);
         if (connection->state == kDraining) RunDraining(connection);
     }

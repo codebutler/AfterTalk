@@ -486,7 +486,10 @@ extension P2PManager {
 
     func teardownSession(_ session: PeerSession) async {
         peerOriginTable.remove(peerID: session.peerID)
-        if let link = session.lobbyLink { await lobby.disconnect(link) }
+        if let link = session.lobbyLink {
+            await lobby.disconnect(link)
+            await files.disconnect(link)
+        }
         await datagramService.detachPeer(peerID: session.peerID)
         if let port = session.routerPort {
             await detachPeerRouterPort(port)

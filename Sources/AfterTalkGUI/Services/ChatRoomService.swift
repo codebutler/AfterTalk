@@ -42,6 +42,8 @@ final class ChatRoomService {
     @State var windows: [ChatWindow] = []
     /// The open Get Info windows.
     @State var infos: [ChatInfo] = []
+    /// A window for each file that is offered or on its way.
+    @State var transfers: [ChatTransfer] = []
 
     /// The Lobby of this computer, or why nobody can be in it now.
     enum LobbyAccess {
@@ -62,6 +64,15 @@ final class ChatRoomService {
 
     /// Tells a linked peer that the user is writing to it, or not any more.
     var sendTyping: (Bool, Data) async -> Void = { _, _ in }
+    /// Offers a file to a linked peer, under the nickname of a window.
+    var sendFile: (URL, ChatCorrespondent, String) async throws -> Void = { _, _, _ in throw LobbyService.Problem.isOff }
+    /// Takes a file that was offered, and saves it in the Downloads folder.
+    var acceptFile: (LobbyStamp) async throws -> Void = { _ in throw LobbyService.Problem.isOff }
+    /// Declines a file, or stops it on its way.
+    var stopFile: (LobbyStamp) async -> Void = { _ in }
+    /// How many bytes are there of the files that are on their way, and how many there were when they began to move.
+    var fileProgress: [LobbyStamp: Int64] = [:]
+    var fileStarts: [LobbyStamp: (time: ContinuousClock.Instant, bytes: Int64)] = [:]
     /// Whether the user is in a window now.
     var isInFront: (ChatWindow) -> Bool = { _ in false }
 
@@ -485,6 +496,7 @@ final class ChatRoomService {
     /// Leaves the rooms whose windows were closed.
     func removeClosedWindows() {
         if infos.contains(where: { !$0.isOpen }) { infos.removeAll { !$0.isOpen } }
+        removeClosedTransfers()
         guard windows.contains(where: { !$0.isOpen }) else { return }
         for window in windows where !window.isOpen {
             window.runner.stop()
@@ -499,6 +511,7 @@ final class ChatRoomService {
     func leaveAllRooms() {
         for window in windows { window.isOpen = false }
         infos = []
+        transfers = []
         removeClosedWindows()
     }
 
@@ -652,9 +665,10 @@ final class ChatRoomService {
     }
 
     func clearDemo() {
-        blocks = []
+        (blocks, messages, fileProgress, fileStarts) = ([], [], [:], [:])
         windows = []
         infos = []
+        transfers = []
         showStopped()
         roomName = ChatServerConfiguration.defaultRoomName()
     }
@@ -778,6 +792,10 @@ final class ChatWindow: Identifiable {
         }
     }
     var textures: [UInt32: ImTextureID] = [:]
+    /// The files of the lines that have one.
+    @State var files: [UInt32: ChatFile] = [:] {
+        didSet { if files.mapValues(\.state) != oldValue.mapValues(\.state) { makeTranscript() } }
+    }
     /// What the user is about to send.
     var draftPicture: ChatPicture?
     var draftTexture: ImTextureID?
@@ -869,7 +887,7 @@ final class ChatWindow: Identifiable {
 
     private func makeTranscript() {
         shownNote = lastLine
-        transcript = ChatTranscript(lines, hasPicture: { pictures[$0] != nil }, note: lastLine, nickname: nickname, computer: computerName)
+        transcript = ChatTranscript(lines, hasPicture: { pictures[$0] != nil }, fileState: { files[$0]?.state }, note: lastLine, nickname: nickname, computer: computerName)
     }
 
     /// The new lines that call the user by name. Without what was said before they came.

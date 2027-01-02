@@ -34,6 +34,7 @@ enum {
 typedef struct {
     unsigned long number;        // 0 for all others
     Str31 name;                  // Who wrote it, perhaps cut
+    unsigned long file;          // The event of a file that can be saved, or 0
 } KnownLine;
 
 typedef struct Chat {
@@ -55,6 +56,8 @@ typedef struct Chat {
     ControlHandle bar;
     ListHandle people;           // Only in a room's window
 } Chat;
+
+static const ConstStringPtr kSaveWord = "\pSave";
 
 static Chat *gFirst;
 static short gOpened;            // To stagger the windows
@@ -324,6 +327,7 @@ static void CutOldLines(Chat *chat) {
 static void BeginLine(Chat *chat, ChatLine *line) {
     chat->newestLine = (chat->newestLine + 1) % kKnownLines;
     chat->lines[chat->newestLine].number = 0;
+    chat->lines[chat->newestLine].file = 0;
     GetPort(&line->port);
     SetPort(chat->window);
     line->chat = chat;
@@ -402,14 +406,47 @@ static void AddTime(ChatLine *line, unsigned long time) {
     AddText(&line->glyphs, text, RomanToText(roman + 1, roman[0], text, sizeof text), kGrayLook);
 }
 
-void ShowEvent(Connection *connection, const ChatEvent *event) {
+static void AddFileName(ChatLine *line, const ChatEvent *event) {
+    AddText(&line->glyphs, "\p\342\200\234" + 1, 3, kGrayLook);
+    AddText(&line->glyphs, event->text, event->length, kGrayLook);
+    AddText(&line->glyphs, "\p\342\200\235" + 1, 3, kGrayLook);
+}
+
+// The words to click have the look of a web address, which no message can have.
+static void AddOffer(ChatLine *line, const ChatEvent *event, Boolean canSave) {
+    Str31 size;
+    AddGray(line, (event->flags & kEventIsMine) != 0 ? "\p offers the file " : "\p wants to send you the file ");
+    AddFileName(line, event);
+    GetSizeText(event->fileSize, size);
+    AddGray(line, "\p, ");
+    AddGray(line, size);
+    AddGray(line, "\p.");
+    if (!canSave) return;
+    AddGray(line, "\p  ");
+    AddString(line, kSaveWord, kLinkLook);
+    AddGray(line, "\p  ");
+    AddString(line, "\pDecline", kLinkLook);
+}
+
+static void AddFileStep(ChatLine *line, const ChatEvent *event, FileNews news) {
+    switch (event->step) {
+    case kFileAccepted: AddGray(line, "\p accepted the file "); break;
+    case kFileArrived: AddGray(line, "\p has received the file "); break;
+    default: AddGray(line, news == kFileWasAccepted ? "\p stopped the file " : "\p declined or took back the file ");
+    }
+    AddFileName(line, event);
+    AddGray(line, "\p.");
+}
+
+void ShowEvent(Connection *connection, const ChatEvent *event, FileNews news) {
     long person = event->to == 0 ? 0 : event->flags & kEventIsMine ? event->to : event->from;
     Chat *chat = FindChat(connection, person), *other;
     short windows = 0;
     ChatLine line;
     Str255 words;
     Boolean isPicture = event->kind == kEventPicture;
-    Boolean isTalk = event->kind == kEventMessage || event->kind == kEventAction || isPicture;
+    Boolean isTalk = event->kind == kEventMessage || event->kind == kEventAction || isPicture
+        || event->kind == kEventFile;
     Boolean isShown = isPicture && event->width > 0 && event->width <= kMaxPictureWidth && event->height > 0
         && event->height <= kMaxPictureHeight;
     short lines = 0, i;
@@ -429,12 +466,14 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
     if (chat == NULL) chat = FindChat(connection, 0);
     if (chat == NULL) return;
     if (event->kind >= kEventCame && event->kind <= kEventLost && !gSettings.showsPresence) return;
-    if (event->kind < kEventMessage || event->kind > kEventPicture) return;  // From a later version of the protocol
+    if (event->kind < kEventMessage || event->kind > kEventFileStep) return;  // From a later version of the protocol
     if (chat->person != person && !isTalk && (event->flags & kEventIsMine) != 0) return;
 
     BeginLine(chat, &line);
     // In the room's window, a message to one person can't be answered.
-    if (isTalk && person == chat->person) {
+    if (event->kind == kEventFile) {
+        if (news == kFileIsKnown && (event->flags & kEventIsMine) == 0) chat->lines[chat->newestLine].file = event->number;
+    } else if (isTalk && person == chat->person) {
         chat->lines[chat->newestLine].number = event->number;
         CopyString(chat->lines[chat->newestLine].name, event->name, 31);
     }
@@ -470,6 +509,14 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
         AddGray(&line, "\p to ");
         AddGray(&line, event->quote);
         break;
+    case kEventFile:
+        AddString(&line, event->name, bold);
+        AddOffer(&line, event, news == kFileIsKnown && (event->flags & kEventIsMine) == 0);
+        break;
+    case kEventFileStep:
+        AddGray(&line, event->name);
+        AddFileStep(&line, event, news);
+        break;
     case kEventNote:
         AddText(&line.glyphs, event->text, event->length, kGrayLook);
         break;
@@ -498,7 +545,7 @@ void ShowEvent(Connection *connection, const ChatEvent *event) {
         if ((event->flags & kEventMentionsMe) && !gInBackground && gSettings.playsSound && chat->window != FrontWindow()) {
             SysBeep(5);
         }
-        Speak(event);
+        if (event->kind != kEventFile) Speak(event);
     }
 }
 
@@ -529,6 +576,12 @@ static void UpdateTitle(Chat *chat) {
     }
     // The room's window has a list for it.
     if (chat->person != 0 && IsTyping(chat->connection, chat->person, true)) AppendString(title, "\p (typing)", 255);
+    GetProgress(chat->connection, chat->person, name);
+    if (chat->person != 0 && name[0] != 0) {
+        AppendString(title, "\p (", 255);
+        AppendString(title, name, 255);
+        AppendString(title, "\p)", 255);
+    }
     SetWTitle(chat->window, title);
 }
 
@@ -536,6 +589,11 @@ void ShowTyping(Connection *connection, long person) {
     Chat *chat = FindChat(connection, 0);
     if (chat != NULL) UpdatePerson(chat->people, person);
     chat = FindChat(connection, person);
+    if (chat != NULL) UpdateTitle(chat);
+}
+
+void ShowProgress(Connection *connection, long person) {
+    Chat *chat = FindChat(connection, person);
     if (chat != NULL) UpdateTitle(chat);
 }
 
@@ -685,7 +743,13 @@ static Boolean IsLink(short offset, TEHandle transcript) {
     return style.tsColor.red == 0 && style.tsColor.green == 0 && style.tsColor.blue == 0xCCCC;
 }
 
-// The web address at a place in the transcript, if there is one. Between two addresses is always something else.
+// Whether it is a web address, and not one of the words after a file.
+static Boolean IsAddress(ConstStringPtr link) {
+    short start, end;
+    return FindLink(link + 1, link[0], 0, &start, &end) && start == 0;
+}
+
+// The web address or the word to click at a place in the transcript, if there is one. Between two addresses is always something else.
 static Boolean GetLinkAt(Chat *chat, short offset, StringPtr link) {
     TEHandle text = chat->transcript;
     short first = offset, end = offset;
@@ -699,16 +763,26 @@ static Boolean GetLinkAt(Chat *chat, short offset, StringPtr link) {
 
 // MARK: - Replies and reactions
 
-// The line at a place in the transcript, or NULL if nobody can answer it.
-static const KnownLine *LineAt(const Chat *chat, short offset) {
+// What is known of the line at a place in the transcript, or NULL if it is too old.
+static const KnownLine *AnyLineAt(const Chat *chat, short offset) {
     TEPtr field = *chat->transcript;
     short after = 0, place;
-    const KnownLine *line;
     for (; offset < field->teLength; offset++) if (IsNewLine(field, offset)) after++;
     if (after >= kKnownLines) return NULL;
     place = chat->newestLine - after;
-    line = &chat->lines[place < 0 ? place + kKnownLines : place];
-    return line->number == 0 ? NULL : line;
+    return &chat->lines[place < 0 ? place + kKnownLines : place];
+}
+
+// Or NULL if nobody can answer it.
+static const KnownLine *LineAt(const Chat *chat, short offset) {
+    const KnownLine *line = AnyLineAt(chat, offset);
+    return line == NULL || line->number == 0 ? NULL : line;
+}
+
+// The event of a file whose words are there, or 0.
+static unsigned long FileAt(const Chat *chat, short offset) {
+    const KnownLine *line = AnyLineAt(chat, offset);
+    return line == NULL ? 0 : line->file;
 }
 
 // The one where the person clicked, or else the newest message.
@@ -738,10 +812,11 @@ void ForgetLines(Connection *connection) {
     short i;
     for (chat = gFirst; chat != NULL; chat = chat->next) {
         if (chat->connection != connection) continue;
-        for (i = 0; i < kKnownLines; i++) chat->lines[i].number = 0;
+        for (i = 0; i < kKnownLines; i++) chat->lines[i].number = chat->lines[i].file = 0;
         SetAnswered(chat, NULL);
     }
     ForgetPictures(connection);
+    ForgetFiles(connection, true);
 }
 
 void Answer(WindowPtr window) {
@@ -857,6 +932,41 @@ void ChoosePicture(WindowPtr window) {
     if (SendPictureFile(chat->connection, chat->person, chat->answered.number)) SetAnswered(chat, NULL);
 }
 
+// Files go from one person to another only.
+static Boolean IsDirect(const Chat *chat) { return chat != NULL && chat->person != 0; }
+
+Boolean CanSendFile(WindowPtr window) { return IsDirect(ChatOf(window)); }
+Boolean CanSaveFile(WindowPtr window) {
+    Chat *chat = ChatOf(window);
+    return IsDirect(chat) && HasWaitingFile(chat->connection, chat->person);
+}
+Boolean CanStopFile(WindowPtr window) {
+    Chat *chat = ChatOf(window);
+    return IsDirect(chat) && HasFile(chat->connection, chat->person);
+}
+
+void DoFileItem(WindowPtr window, short item) {
+    Chat *chat = ChatOf(window);
+    if (!IsDirect(chat)) return;
+    if (item == kFileItem) ChooseFile(chat->connection, chat->person);
+    else if (item == kSaveItem) SaveFile(chat->connection, chat->person, 0);
+    else StopFile(chat->connection, chat->person, 0);
+}
+
+Boolean DropFile(WindowPtr window, short volume, long folder, ConstStringPtr name) {
+    Chat *chat = ChatOf(window);
+    return IsDirect(chat) && OfferFile(chat->connection, chat->person, volume, folder, name);
+}
+
+// A click on one of the words after a file, or on a web address.
+static void Follow(Chat *chat, short offset, ConstStringPtr link) {
+    unsigned long file = FileAt(chat, offset);
+    if (IsAddress(link)) OpenLink(link + 1, link[0]);
+    else if (file == 0) SysBeep(5);  // The room has started again, or much has been said since
+    else if (EqualString(link, kSaveWord, true, true)) SaveFile(chat->connection, 0, file);
+    else StopFile(chat->connection, 0, file);
+}
+
 static void Paste(Chat *chat) {
     Handle words = NewHandle(0);
     long offset;
@@ -918,7 +1028,7 @@ static void ClickForMenu(Chat *chat, Point where, const Layout *layout) {
             SetItemMark(menu, CountMItems(menu), kReactMenu);
             Offer(menu, choices, kNoChoice, "\p-", false);
         }
-        if (!chat->writes && GetLinkAt(chat, TEGetOffset(where, text), link)) {
+        if (!chat->writes && GetLinkAt(chat, TEGetOffset(where, text), link) && IsAddress(link)) {
             Offer(menu, choices, kOpenLink, "\pOpen Link", true);
             Offer(menu, choices, kCopyLink, "\pCopy Link", true);
             Offer(menu, choices, kNoChoice, "\p-", false);
@@ -989,7 +1099,8 @@ void ClickInChatWindow(WindowPtr window, const EventRecord *event) {
         // A click that selected nothing
         if (!extends && (*chat->transcript)->selStart == (*chat->transcript)->selEnd) {
             Str255 link;
-            if (GetLinkAt(chat, TEGetOffset(where, chat->transcript), link)) OpenLink(link + 1, link[0]);
+            short offset = TEGetOffset(where, chat->transcript);
+            if (GetLinkAt(chat, offset, link)) Follow(chat, offset, link);
         }
     } else if (PtInRect(where, &layout.input)) {
         if (!chat->writes) FocusText(chat, true);

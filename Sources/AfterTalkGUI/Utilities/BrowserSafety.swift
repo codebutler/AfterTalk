@@ -129,21 +129,7 @@ enum RemoteNaming {
     }
 }
 
-/// Names for files created on this computer.
-enum LocalNaming {
-    /// `name`, or "stem 2.ext", "stem 3.ext", ... when `exists` reports that the name is taken.
-    static func uniqueName(for name: String, exists: (String) -> Bool) -> String {
-        guard exists(name) else { return name }
-        let ext = (name as NSString).pathExtension
-        let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
-        var n = 2
-        while true {
-            let candidate = ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
-            if !exists(candidate) { return candidate }
-            n += 1
-        }
-    }
-
+extension LocalNaming {
     /// The path of a new item in the archive folder `folder`, numbered when another item already has it.
     /// Items selected in different folders can share a name, and Macs compare names without case.
     static func uniquePath(for name: String, in folder: [String], taken: inout Set<String>) -> [String] {
@@ -151,27 +137,6 @@ enum LocalNaming {
         let free = uniqueName(for: name) { taken.contains(key($0)) }
         taken.insert(key(free))
         return folder + [free]
-    }
-
-    /// `uniqueName(for:exists:)` against the contents of `directory`, broken links included.
-    ///
-    /// Pass `withMetadata` when the caller then stores Mac metadata with the file. Off macOS that
-    /// writes an AppleDouble companion (`._<name>`, RFC 1740 Appendix B), so a name whose companion
-    /// exists is taken too. A plain copy must not ask for this: a companion copied just before its
-    /// main file would push that file to another name.
-    static func uniqueName(for name: String, in directory: URL, withMetadata: Bool = false) -> String {
-        func exists(_ url: URL) -> Bool {
-            (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
-                || FileManager.default.fileExists(atPath: url.path)
-        }
-        return uniqueName(for: name) { candidate in
-            let url = directory.appendingPathComponent(candidate)
-            #if os(macOS)
-            return exists(url)
-            #else
-            return exists(url) || (withMetadata && exists(DiskImageSession.appleDoubleURL(for: url)))
-            #endif
-        }
     }
 
     /// Copies `files` into `directory`, each under a free name.

@@ -852,6 +852,7 @@ struct AfterTalkMCPTests {
             ("p2p_configure", [:], "p2pConfigure"),
             ("p2p_peer", ["action": .string("block"), "peer_id": .string("p")], "p2pPeerAction"),
             ("p2p_lobby_send", ["text": .string("Hello")], "p2pLobby"),
+            ("p2p_lobby_file", ["action": .string("save"), "computer": .string("Anna")], "p2pLobby"),
             ("p2p_lobby_block", ["computer": .string("Anna")], "p2pLobby"),
             ("p2p_lobby_request_trust", ["computer": .string("Anna")], "p2pLobby"),
             ("gui_get_state", [:], "guiGetState"),

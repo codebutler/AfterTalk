@@ -85,6 +85,9 @@ static void UpdateMenus(void) {
     SetEnabled(chat, kDirectItem, CanOpenDirect(front));
     SetEnabled(chat, kEmojiItem, IsChatWindow(front));
     SetEnabled(chat, kPictureItem, IsChatWindow(front));
+    SetEnabled(chat, kFileItem, CanSendFile(front));
+    SetEnabled(chat, kSaveItem, CanSaveFile(front));
+    SetEnabled(chat, kStopItem, CanStopFile(front));
     SetEnabled(chat, kReplyItem, CanAnswer(front));
     SetEnabled(chat, kReactItem, CanAnswer(front));
     for (item = kPlainItem; item <= kColorItem; item++) {
@@ -153,6 +156,7 @@ static void Choose(long choice) {
         else if (item == kEmojiItem) ToggleChatPalette(front);
         else if (item == kPictureItem) ChoosePicture(front);
         else if (item == kReplyItem) Answer(front);
+        else if (item >= kFileItem && item <= kStopItem) DoFileItem(front, item);
         else if (item == kPresenceItem) gSettings.showsPresence = !gSettings.showsPresence;
         else if (item == kSoundItem) gSettings.playsSound = !gSettings.playsSound;
         else if (item == kSpeakItem) {
@@ -381,7 +385,7 @@ int main(void) {
         Boolean got;
         NoteInput();
         if (gHasWaitNextEvent) {
-            got = WaitNextEvent(everyEvent, &event, kSleep, NULL);
+            got = WaitNextEvent(everyEvent, &event, AreFilesMoving() ? 1 : kSleep, NULL);
         } else {
             SystemTask();
             got = GetNextEvent(everyEvent, &event);

@@ -10,6 +10,7 @@ import FoundationEssentials
 import Foundation
 #endif
 import AppleTalkCore
+import Logging
 import Utilities
 
 /// What a ``ChatServer`` remembers about the Macs with AfterTalk Chat.
@@ -28,6 +29,7 @@ struct RoomDesk {
         /// the room started again reaches nobody with it. Above the numbers of ``ChatUser``.
         let person: UInt32
         var session: UInt32
+        var nickname = ""
         /// The Mac's number of its last message, and the event it became.
         var lastNumber: UInt32 = 0
         var lastEvent: UInt32 = 0
@@ -78,6 +80,8 @@ struct RoomDesk {
     var polls: [UInt32: Poll] = [:]
     /// Oldest first. Kept as long as a Mac could still ask for them, but not without limit.
     private(set) var letters: [Letter] = []
+    /// Files that were offered, by the event of the offer.
+    var transfers: [UInt32: RoomTransfer] = [:]
     /// Goes up when someone comes, leaves or changes their name.
     private(set) var peopleVersion: UInt32 = 1
     private var people: [RoomPerson] = []
@@ -124,6 +128,7 @@ struct RoomDesk {
         for client in gone.keys where !kept.contains(client) {
             visits[client] = nil
         }
+        transfers = transfers.filter { visits[$0.value.from] != nil && visits[$0.value.to] != nil }
         letters.removeAll { letter in visits[letter.to] == nil && visits[letter.from] == nil }
     }
 }
@@ -145,9 +150,9 @@ extension ChatServer {
                 let client = try visit(id, from: node)
                 room.setIdle(isIdle, in: id, now: now())
                 await poll(id, client, after: after, people: people, typing: typing, wait: wait, question)
-            case .post(let id, let number, let to, let about, let kind, let text, let styles, let picture):
+            case .post(let id, let number, let to, let about, let kind, let text, let styles, let picture, let file):
                 let client = try visit(id, from: node)
-                try await post(text, styles, to: to, about: about, kind: kind, picture: picture, number: number, client: client, session: id, question)
+                try await post(text, styles, to: to, about: about, kind: kind, picture: picture, file: file, number: number, client: client, session: id, question)
             case .people(let id, let from):
                 _ = try visit(id, from: node)
                 let people = people(for: id)
@@ -159,6 +164,7 @@ extension ChatServer {
             case .leave(let id):
                 _ = try visit(id, from: node)
                 if let poll = takeRoomPoll(id) { abandon(poll.question) }
+                endTransfersOfThoseWhoLeft(and: id)
                 room.logOut(id, date: clock())
                 await answer(Data(), to: question)
             case .typing(let id, let to, let isTyping):
@@ -174,6 +180,27 @@ extension ChatServer {
             case .putPicture(let id, let number, let size, let depth, let offset, let data):
                 let client = try visit(id, from: node)
                 try await answer(take(data, at: offset, of: RoomDesk.Upload(number: number, size: size, depth: depth), from: client), to: question)
+            case .file(let id, let event, let step):
+                let client = try visit(id, from: node)
+                guard let transfer = desk.transfer(event, for: client) else { throw .line }
+                // Only the one who gets it can say so. The same again changes nothing.
+                guard step == .ended || transfer.to == client, step != .arrived || transfer.isAccepted else { throw .request }
+                if step != .accepted || !transfer.isAccepted { note(step, of: event, by: client) }
+                await answer(Data(), to: question)
+                await publishToRoom()
+            case .putFile(let id, let event, let offset, let data):
+                let client = try visit(id, from: node)
+                guard let transfer = desk.transfer(event, for: client) else { throw .line }
+                guard transfer.from == client, transfer.isAccepted else { throw .request }
+                desk.transfers[event]?.put(data, at: offset)
+                var wanted = Data()
+                wanted.appendUInt32BE(UInt32(desk.transfers[event]?.wanted ?? 0))
+                await answer(wanted, to: question)
+            case .getFile(let id, let event, let offset):
+                let client = try visit(id, from: node)
+                guard let transfer = desk.transfer(event, for: client) else { throw .line }
+                guard transfer.to == client, transfer.isAccepted else { throw .request }
+                await answer(desk.transfers[event]?.get(from: offset, limit: question.replySize) ?? Data(), to: question)
             }
         } catch {
             await reply(Data(), userBytes: error.userBytes, to: question)
@@ -222,6 +249,7 @@ extension ChatServer {
             var visit = desk.visits[client]
                 ?? RoomDesk.Visit(person: desk.newPerson(), session: session.id, lastUsed: now())
             visit.session = session.id
+            visit.nickname = room.user(session.user)?.nickname ?? ""
             visit.lastUsed = now()
             desk.visits[client] = visit
             await dismiss(ended)
@@ -249,6 +277,29 @@ extension ChatServer {
         return answer
     }
 
+    /// Who has left the room, or was silent for too long, can't send or take the rest. The other Mac hears it.
+    private func endTransfersOfThoseWhoLeft(and leaving: UInt32? = nil) {
+        let sessions = Set(room.sessions.map(\.id)).filter { $0 != leaving }
+        for (event, transfer) in desk.transfers {
+            if let gone = [transfer.from, transfer.to].first(where: { !sessions.contains(desk.visits[$0]?.session ?? 0) }) {
+                note(.ended, of: event, by: gone)
+            }
+        }
+    }
+
+    /// Tells both Macs what one of them did with a file.
+    private func note(_ step: RoomFileStep, of offer: UInt32, by client: RoomDesk.Client) {
+        guard let transfer = desk.transfers[offer], let visit = desk.visits[client] else { return }
+        let other = transfer.from == client ? transfer.to : transfer.from
+        desk.add(RoomDesk.Letter(event: RoomEvent(
+            number: room.takeNumber(), time: macTime(clock()), kind: .fileStep, isMine: false, from: visit.person,
+            to: desk.visits[other]?.person ?? 0, nickname: visit.nickname,
+            text: transfer.name, about: ChatQuote(line: offer, nickname: "", text: ""), step: step
+        ), from: client, to: other))
+        if step == .arrived { chatLogger.debug("A file has arrived") }
+        if step == .accepted { desk.transfers[offer]?.accept() } else { desk.transfers[offer] = nil }
+    }
+
     /// The picture that a Mac has sent under this number, if all of it is there.
     private func sentPicture(_ number: UInt32, by client: RoomDesk.Client) throws(ChatRoom.Problem) -> ChatPicture {
         guard let upload = desk.visits[client]?.upload, upload.number == number, upload.bytes.count == upload.total,
@@ -257,7 +308,7 @@ extension ChatServer {
     }
 
     private func post(
-        _ text: String, _ styles: ChatStyles, to: UInt32, about: UInt32, kind: RoomRequest.PostKind, picture: UInt32, number: UInt32,
+        _ text: String, _ styles: ChatStyles, to: UInt32, about: UInt32, kind: RoomRequest.PostKind, picture: UInt32, file: RoomFile?, number: UInt32,
         client: RoomDesk.Client, session: UInt32, _ question: Question
     ) async throws(RoomProtocol.Result) {
         guard var visit = desk.visits[client] else { throw .session }
@@ -268,6 +319,7 @@ extension ChatServer {
                 } else if to == 0, kind == .picture {
                     try room.post(sentPicture(picture, by: client), about: about, in: session, now: now(), date: clock())
                 } else if to == 0 {
+                    guard kind != .file else { throw ChatRoom.Problem.line }
                     try room.post(
                         text, styles: styles, isAction: kind == .action, about: about, in: session, now: now(), date: clock()
                     )
@@ -293,13 +345,21 @@ extension ChatServer {
                         message.text = ChatPicture.text(for: picture.size)
                         (eventKind, size) = (.picture, picture.size)
                     } else {
+                        if kind == .file {
+                            guard desk.transfers.values.count(where: { $0.from == client }) < RoomTransfer.maxOpen else { throw ChatRoom.Problem.full }
+                            eventKind = .file
+                        }
                         message = try room.whisper(text, styles: styles, in: session, now: now(), date: clock())
                     }
                     desk.add(RoomDesk.Letter(event: RoomEvent(
                         number: message.number, time: macTime(clock()), kind: eventKind,
                         isMine: false, from: visit.person, to: to, nickname: me.nickname, text: message.text,
-                        styles: message.styles, about: quote, picture: size
+                        styles: message.styles, about: quote, picture: size, file: file
                     ), from: client, to: addressee))
+                    if let file {
+                        chatLogger.debug("A file was offered")
+                        desk.transfers[message.number] = RoomTransfer(from: client, to: addressee, name: message.text, size: file.size)
+                    }
                 }
             } catch {
                 throw RoomProtocol.Result(error)
@@ -418,6 +478,7 @@ extension ChatServer {
 
     /// Answers the Macs that wait for news, if there is any, or if their session is over.
     func publishToRoom() async {
+        endTransfersOfThoseWhoLeft()
         desk.update(people(for: nil))
         let sessions = Set(room.sessions.map(\.id))
         for (session, poll) in desk.polls {

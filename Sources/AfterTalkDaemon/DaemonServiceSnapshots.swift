@@ -701,15 +701,21 @@ public enum DaemonServiceSnapshots {
         case .unreact: "reaction_taken_back"
         }
         let about = message.about.map { ["about": encodeQuote(0, $0.name, $0.text)] } ?? [:]
+        let file = message.file.map { file -> [String: DaemonValue] in
+            var fields: [String: DaemonValue] = ["size": .int(Int(file.total)), "state": .string(message.transfer?.step.rawValue ?? "")]
+            fields["reason"] = message.transfer?.reason.map { .string($0.rawValue) }
+            fields["path"] = message.transfer?.path.map { .string($0) }
+            return ["file": .object(fields)]
+        } ?? [:]
         return .object([
             "date": .string(message.date.ISO8601Format()),
-            "kind": .string(kind),
+            "kind": .string(message.file == nil ? kind : "file"),
             "direction": .string(message.isOwn ? "sent" : "received"),
             "nickname": .string(message.name),
             "computer": .string(message.node),
             "computer_id": .string(message.correspondent.node.p2pHexString),
             "text": .string(message.text),
-        ].merging(encodeStyles(message.styles, of: message.text)) { $1 }.merging(about) { $1 })
+        ].merging(encodeStyles(message.styles, of: message.text)) { $1 }.merging(about) { $1 }.merging(file) { $1 })
     }
 
     /// The chat room that trusted peers share. Names come from anyone in it.

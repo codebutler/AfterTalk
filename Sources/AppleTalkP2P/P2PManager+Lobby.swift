@@ -172,6 +172,65 @@ extension P2PManager {
     public func sendLobbyMessage(
         _ text: String, styles: ChatStyles = .plain, toNodeNamed name: String
     ) async throws -> LobbyMessageToOne {
+        let (node, person, sender) = try await correspondent(named: name)
+        let parsed = ChatText.parse(text, styles)
+        return try await lobbyMail.send(
+            parsed.text, styles: parsed.styles, to: person, at: node.id, named: node.name, as: sender,
+            kind: parsed.isAction ? .do : .say
+        )
+    }
+
+    /// Offers a file to the person who uses AfterTalk at a trusted peer. See ``PeerFiles``.
+    @discardableResult
+    public func sendLobbyFile(_ file: URL, toNodeNamed name: String) async throws -> LobbyMessageToOne {
+        let (node, person, sender) = try await correspondent(named: name)
+        return try await sendLobbyFile(file, to: person, at: node.id, named: node.name, as: sender)
+    }
+
+    /// Offers a file to someone whom the user has a conversation with.
+    @discardableResult
+    public func sendLobbyFile(
+        _ file: URL, to person: LobbyPerson, at node: Data, named nodeName: String, as sender: LobbyPerson
+    ) async throws -> LobbyMessageToOne {
+        // Before a large file is read.
+        guard isLobbyPeer(node) else { throw LobbyService.Problem.notTrusted }
+        await lobbyMail.setPeers(lobbyPeers)
+        return try await files.offer(file, to: person, at: node, named: nodeName, as: sender)
+    }
+
+    /// Saves the file that has waited longest of those that a computer offered, or the one with this name.
+    /// - Returns: Its message.
+    public func saveLobbyFile(
+        named file: String? = nil, fromNodeNamed name: String, in folder: URL = PeerFiles.downloads
+    ) async throws -> LobbyMessageToOne {
+        let offers = try await lobbyFiles(named: file, ofNodeNamed: name).filter { !$0.isOwn }
+        guard let offer = offers.first(where: { $0.transfer?.step == .offered })
+            // One that went wrong can be tried again.
+            ?? offers.last(where: { $0.transfer?.step == .ended && $0.transfer?.reason != .withdrawn }) else { throw PeerFileError.noSuchFile }
+        try await files.accept(offer.id, into: folder)
+        return offer
+    }
+
+    /// Declines a file, stops it on its way, or takes back what was offered here: of those between the user and a
+    /// computer, or those with this name, the one that waits for the user's answer, else the oldest.
+    /// - Returns: Its message.
+    public func stopLobbyFile(named file: String? = nil, ofNodeNamed name: String) async throws -> LobbyMessageToOne {
+        let files = try await lobbyFiles(named: file, ofNodeNamed: name)
+        guard let offer = files.first(where: { !$0.isOwn && $0.transfer?.step == .offered })
+            ?? files.first(where: { $0.transfer?.step == .offered || $0.transfer?.step == .accepted }) else { throw PeerFileError.noSuchFile }
+        await self.files.stop(offer.id)
+        return offer
+    }
+
+    private func lobbyFiles(named file: String?, ofNodeNamed name: String) async throws -> [LobbyMessageToOne] {
+        let node = try await lobbyNode(named: name).id
+        return await lobbyMail.messages.filter {
+            $0.file != nil && $0.correspondent.node == node && (file == nil || $0.text == file)
+        }
+    }
+
+    /// The person who uses AfterTalk at a computer, and the one here.
+    private func correspondent(named name: String) async throws -> (node: LobbyNode, person: LobbyPerson, sender: LobbyPerson) {
         let node = try await lobbyNode(named: name)
         // Only Macs may be there now, and the one who uses AfterTalk come back.
         var known = await lobbyMail.correspondents.first { $0.id == node.id }?.people ?? []
@@ -181,12 +240,7 @@ extension P2PManager {
         guard let person = (node.people + known).first(where: { $0.computer == nil }) else {
             throw LobbyAddressError.nobody(node.name)
         }
-        let parsed = ChatText.parse(text, styles)
-        let sender = ChatServerConfiguration.nickname(forComputer: await lobby.nodeName)
-        return try await lobbyMail.send(
-            parsed.text, styles: parsed.styles, to: person, at: node.id, named: node.name, as: LobbyPerson(name: sender),
-            kind: parsed.isAction ? .do : .say
-        )
+        return (node, person, LobbyPerson(name: ChatServerConfiguration.nickname(forComputer: await lobby.nodeName)))
     }
 
     /// Hides what the people at a computer say, or shows it again.
@@ -307,7 +361,7 @@ extension P2PManager {
     func joinLobby(peerID key: String) async {
         guard let session = activeSessions[key], !session.isPublicGuest, session.lobbyLink == nil else { return }
         let upstream = session.linkFanout.upstream
-        let (lobby, link) = (lobby, UUID())
+        let (lobby, files, link) = (lobby, files, UUID())
         // Before the first `await`, so that whoever ends the session finds the link.
         activeSessions[key]?.lobbyLink = link
         let early = session.linkFanout.setLobbyHandler { [weak self] message in
@@ -315,6 +369,7 @@ extension P2PManager {
             case .lobby(let message): await lobby.receive(message, from: link)
             case .lobbyID(let keys, let signature): await self?.takeLobbyID(keys, signature, from: key)
             case .lobbyTyping(let isTyping): await self?.takeTyping(isTyping, from: key)
+            case .file(let message): await files.receive(message, from: link)
             default: break
             }
         }
@@ -326,6 +381,10 @@ extension P2PManager {
             let keys = identity.lobbyKeys
             let signature = try keys.sign(Self.lobbyOwnership(by: identity.peerID, for: key))
             try await upstream.sendControl(P2PControlMessage.lobbyID(keys: keys.publicKeys, signature: signature).encoded())
+            if activeSessions[key]?.lobbyLink == link {
+                activeSessions[key]?.hasSentLobbyID = true
+                await files.resume(link)
+            }
         } catch {
             logger.info("Could not tell a peer the Lobby ID: \(error.localizedDescription)")
         }
@@ -346,7 +405,16 @@ extension P2PManager {
             signature, for: Self.lobbyOwnership(by: peerID, for: identity.peerID), publicKeys: keys
         ) else { return }
         if trustStore.setLobbyID(author, of: peerID) { notifCont.yield(.snapshotChanged) }
-        if isLobbyPeer(author) { await lobbyMail.addPeer(author, publicKeys: keys) }
+        guard isLobbyPeer(author) else { return }
+        await lobbyMail.addPeer(author, publicKeys: keys)
+        guard let session = activeSessions[peerID], let link = session.lobbyLink else { return }
+        let upstream = session.linkFanout.upstream
+        await files.connect(link, to: author) { message in
+            try await upstream.sendControl(P2PControlMessage.file(message).encoded())
+        }
+        // Before that, the peer would drop what it is asked for.
+        if activeSessions[peerID]?.hasSentLobbyID == true { await files.resume(link) }
+        if activeSessions[peerID]?.lobbyLink != link { await files.disconnect(link) }
     }
 }
 

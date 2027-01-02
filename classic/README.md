@@ -36,6 +36,7 @@ One program for every system. It looks at the start what the Mac has, and leaves
 | AppleScript commands | AppleScript, from System 7 on |
 | Messages read aloud, with a voice for each person | Speech Manager |
 | Text dragged in and out | Drag Manager |
+| Files to one person, with both forks, as MacBinary II | System 6. Dropping one needs the Drag Manager |
 | Web addresses that open with a click | Internet Config, part of Mac OS 8 |
 | Number of new messages in the Control Strip | Control Strip |
 

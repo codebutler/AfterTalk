@@ -1095,6 +1095,7 @@ func wasi_gui_init(
                 appState.showChatActivity = false
                 for window in appState.chatRoomService.windows { window.isOpen = false }
                 for info in appState.chatRoomService.infos { info.isOpen = false }
+                for transfer in appState.chatRoomService.transfers { transfer.isOpen = false }
                 appState.showNetBootActivity = false
                 appState.showARAPActivity = false
                 appState.showMCPActivity = false
@@ -1610,6 +1611,11 @@ private func closeOneOfSeveralWindows(_ idSuffix: String, appState: AppState) ->
     } else if idSuffix.hasPrefix("###chat_info_") {
         if let info = appState.chatRoomService.infos.first(where: { $0.windowID == idSuffix }) {
             info.isOpen = false
+            return true
+        }
+    } else if idSuffix.hasPrefix("###chat_transfer_") {
+        if let transfer = appState.chatRoomService.transfers.first(where: { $0.windowID == idSuffix }) {
+            transfer.close()
             return true
         }
     } else if idSuffix.hasPrefix("###ana_chat_") {

@@ -12,6 +12,7 @@
 // - Drag.c          text dragged in and out
 // - Glyphs.c        text in UTF-8, and the fonts for it
 // - Pictures.c      pictures in messages
+// - Files.c         files for one person
 // - Palette.c       emoji to choose from
 // - Links.c         web addresses in messages
 // - Script.c        commands for AppleScript
@@ -42,7 +43,7 @@ enum {
     kAboutItem = 1,
     kRoomsItem = 1, kCloseItem = 3, kQuitItem = 5,
     kUndoItem = 1, kCutItem = 3, kCopyItem, kPasteItem, kClearItem, kSelectAllItem,
-    kDirectItem = 1, kEmojiItem, kPictureItem, kReplyItem, kReactItem, kPresenceItem = 7, kSoundItem, kSpeakItem,
+    kDirectItem = 1, kEmojiItem, kPictureItem, kReplyItem, kReactItem, kFileItem, kSaveItem, kStopItem, kPresenceItem = 10, kSoundItem, kSpeakItem,
     kPlainItem = 1, kBoldItem = 3, kItalicItem, kUnderlineItem, kColorItem = 7,
     kDefaultColorItem = 1, kFirstColorItem = 3,
     kAboutAlert = 128, kMessageAlert,
@@ -227,7 +228,7 @@ enum { kPersonIsMe = 1, kPersonTakesDirect = 2, kPersonIsIdle = 4 };
 
 enum {
     kEventMessage = 1, kEventAction, kEventCame, kEventLeft, kEventLost, kEventNote, kEventReaction, kEventReactionBack,
-    kEventPicture,
+    kEventPicture, kEventFile, kEventFileStep,
     kEventIsMine = 1, kEventMentionsMe = 2,
 };
 
@@ -242,6 +243,9 @@ typedef struct {
     unsigned long about;         // The event that a reply or a reaction is about, or 0 if it is not in the room any more
     Str63 quote;                 // Who wrote that and how it begins. Empty for all other events
     short width, height;         // Of a picture on this screen, or 0
+    long fileSize;               // Of a file, with everything that is sent for it
+    OSType fileType;
+    short step;                  // What happened to the file in `about`, a `FileStep`
 } ChatEvent;
 
 typedef struct Connection Connection;
@@ -250,7 +254,7 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address);
 // Leaves the room. The connection goes away by itself once the drivers are done with its memory.
 void LeaveRoom(Connection *connection);
 // A reaction is an emoji, and the same one again takes it back.
-typedef enum { kPostMessage, kPostAction, kPostReaction, kPostPicture } PostKind;
+typedef enum { kPostMessage, kPostAction, kPostReaction, kPostPicture, kPostFile } PostKind;
 // Sends to one person, or to the room if `to` is 0, with `styles` or NULL. `about` is the event that it answers or reacts
 // to, or 0. Returns false if too much waits to be sent already.
 Boolean SendText(Connection *connection, long to, unsigned long about, PostKind kind, const unsigned char *text,
@@ -258,6 +262,9 @@ Boolean SendText(Connection *connection, long to, unsigned long about, PostKind 
 // Sends a picture of 1 or 8 bits, whose rows are whole words, and disposes of `dots` afterwards. Returns false if another
 // one is still on its way.
 Boolean SendDots(Connection *connection, long to, unsigned long about, Handle dots, short width, short height, short depth);
+// Offers a file. `FileWasPosted` gets the same `number`.
+Boolean PostFile(Connection *connection, long to, unsigned long number, const unsigned char *name, short length,
+                 long size, OSType type, OSType creator);
 // The person is writing to somebody, or to the room if `to` is 0, or has stopped. To be called at each change.
 void SayTyping(Connection *connection, long to, Boolean isTyping);
 // Whether somebody is writing something now that will be seen here, only here if `isDirect`.
@@ -320,6 +327,48 @@ Boolean SendScrapPicture(Connection *connection, long to, unsigned long about);
 // Asks for a file and sends the picture in it. Returns false if the person chose none or it is none.
 Boolean SendPictureFile(Connection *connection, long to, unsigned long about);
 
+// MARK: - Files.c
+
+enum { kFilePiece = 512 };       // Bytes of a file in one request
+
+typedef enum { kFileAccepted = 1, kFileEnded, kFileArrived } FileStep;  // As the room has them
+
+// Asks for a file and offers it to a person.
+Boolean ChooseFile(Connection *connection, long to);
+Boolean OfferFile(Connection *connection, long to, short volume, long folder, ConstStringPtr name);
+// Whether somebody offers a file and waits for an answer.
+Boolean HasWaitingFile(const Connection *connection, long person);
+// Asks where to save the file of an event, or the oldest one of a person if that is 0.
+void SaveFile(Connection *connection, long person, unsigned long event);
+// Whether there is any file that can be declined, taken back or stopped.
+Boolean HasFile(const Connection *connection, long person);
+void StopFile(Connection *connection, long person, unsigned long event);
+// How far a file is, or an empty string.
+void GetProgress(const Connection *connection, long person, Str255 text);
+void GetSizeText(long size, Str31 text);
+// Whether the event loop should come around often.
+Boolean AreFilesMoving(void);
+
+// For Connection.c. The room has the offer, or didn't take it if `event` is 0.
+void FileWasPosted(Connection *connection, unsigned long number, unsigned long event);
+typedef enum { kFileIsUnknown, kFileIsKnown, kFileWasAccepted } FileNews;
+FileNews NoteFile(Connection *connection, const ChatEvent *event);
+// The connection is closed, or the room has started again and knows nothing of them.
+void ForgetFiles(Connection *connection, Boolean tells);
+
+// One thing to tell the room or to ask it: a step if there is one, or else the next piece.
+typedef struct {
+    unsigned long event;
+    FileStep step;
+    Boolean isMine;              // We send the file
+    long offset;
+    short length;                // Of the piece in `bytes`
+} FileWork;
+
+Boolean WantedFile(Connection *connection, FileWork *work, unsigned char *bytes);
+typedef enum { kAnswerIsThere, kAnswerLost, kAnswerRefused } FileAnswer;
+void FileAnswered(Connection *connection, const FileWork *work, FileAnswer answer, const unsigned char *bytes, long length);
+
 // MARK: - PeopleList.c
 
 enum { kPersonHeight = 17 };  // Of a row: an icon and a dot
@@ -339,10 +388,12 @@ void UpdatePerson(ListHandle list, long person);
 void GetInputFrame(WindowPtr window, Rect *frame);
 // Returns false if the words are too long. They are in UTF-8 or in MacRoman.
 Boolean DropInChatWindow(WindowPtr window, Handle words, Boolean isText, Point where);
+Boolean DropFile(WindowPtr window, short volume, long folder, ConstStringPtr name);
 
 // MARK: - ChatWindow.c, called by Connection.c
 
-void ShowEvent(Connection *connection, const ChatEvent *event);
+// `news` is only for events of files.
+void ShowEvent(Connection *connection, const ChatEvent *event, FileNews news);
 // A gray line from the program itself, not from the room: in the window of a person, or of the room if `person`
 // is 0 or has no window.
 void ShowNote(Connection *connection, long person, ConstStringPtr text);
@@ -351,6 +402,8 @@ void ForgetLines(Connection *connection);
 void ShowPeople(Connection *connection);
 // Somebody began or stopped writing.
 void ShowTyping(Connection *connection, long person);
+// A file for or from a person is further than before.
+void ShowProgress(Connection *connection, long person);
 
 // MARK: - ChatWindow.c and RoomList.c, called by Main.c
 
@@ -378,6 +431,11 @@ void StyleChatWindow(WindowPtr window, Look remove, Look add);
 Boolean CanOpenDirect(WindowPtr window);
 void OpenDirectWindow(WindowPtr window);
 void ChoosePicture(WindowPtr window);
+// What a file can be sent to is the window of one person.
+Boolean CanSendFile(WindowPtr window);
+Boolean CanSaveFile(WindowPtr window);
+Boolean CanStopFile(WindowPtr window);
+void DoFileItem(WindowPtr window, short item);
 // About the message where the person clicked in the transcript, or else the newest one.
 Boolean CanAnswer(WindowPtr window);
 void Answer(WindowPtr window);

@@ -689,6 +689,19 @@ The user of the sender starts (`true`) or stops (`false`) writing a Lobby messag
 }
 ```
 
+#### `file`
+
+About a file that one of the two users offered the other (§11.9). `_0` of each is the stamp of the message with the offer.
+
+```json
+{"file": {"_0": {"get": {"_0": {"time": 1798750000000, "run": {"author": "...", "number": 7}, "number": 3}, "at": 0, "count": 49152}}}}
+```
+
+- `get`: the recipient asks for `count` bytes (1 to 49,152) from `at` on. All of them must be in the file.
+- `piece`: the answer, with `at` and the bytes as `_1` in Base64.
+- `arrived`: the recipient has checked and saved all of it.
+- `ended`: nothing more comes, from either side. `_1` says why: `declined` and `stopped` (by the recipient, who can still change their mind), `withdrawn` (by the sender), `gone` (the sender's file is not there any more or has changed), `notSaved` (the recipient could not write it).
+
 ### 5.2 Startup, Sync & Teardown Semantics
 
 1. **Startup (`P2PRouterPort.open`):**
@@ -1181,3 +1194,21 @@ A message to one person is a sealed line too (§11.7), with the type `2`. Its pa
 - Names are not unique. Where the user writes to a node by name (`/msg`, MCP), Trusted Peers that are away count too, so that a stranger who took the name of one doesn't get the message. If several nodes fit, the user has to give the Lobby ID.
 - A user can refuse messages from people who are no trusted peers. Who got a message from the user may still answer.
 - A user can block a node by its Lobby ID, whether it says that somebody is there or not. Its lines, messages and link requests are then not shown, and Macs behind the user's node don't see them either. What it sent to the user alone during the block also stays hidden after it ends. It is not told, and the node still passes its lines on to others. A new identity has a new Lobby ID, so a block doesn't hold someone who starts over.
+
+### 11.9 Files
+
+Two Trusted Peers can send each other files in their messages. The offer is a message to one person (§11.8) with the field `file`, and its `text` is the file's name:
+
+```json
+{"kind": "say", "node": "Studio", "from": {"name": "Studio"}, "to": {"name": "Attic"}, "text": "Read Me",
+ "file": {"name": "Read Me", "size": 5120, "resourceSize": 300, "type": 1413830740, "creator": 1953790068, "flags": 8192,
+          "created": 820454400, "modified": 820454400, "digest": "..."}}
+```
+
+- `size` and `resourceSize` are the bytes of the data fork (at most 1 TiB) and the resource fork (at most 16 MiB). `type`, `creator` and `flags` are the Finder's. Of the flags only "has bundle", "is stationery", "has custom icon" and "is alias" count (`0xAC00`), so nobody can send an invisible file. The dates are optional, in seconds since 2001. `digest` is the SHA-256 of the data fork followed by the resource fork.
+- An offer waits like any message, up to 7 days. Nothing of the file is sent before its user accepted it. An offer from a node that is no Trusted Peer is dropped, and so is one with sizes or a digest that make no sense.
+- The file itself never goes through the Lobby. It goes over the direct link of the two nodes, as `file` messages (§5.1), encrypted like everything there. The bytes are numbered from the start of the data fork, and the resource fork follows without a gap.
+- The recipient pulls. It keeps at most 8 pieces of 48 KiB asked for, and writes them in their order. A piece that it didn't ask for is ignored. So neither side has to hold much of the file in memory.
+- The sender answers `get` only for its own offer to the node at the other end of the link, and only while its file has the size, date and digest that it had. It checks that before the first piece of each connection, so nobody gets another file that took its place.
+- What has arrived is in a file with the ending `.part`, in the folder where it will stay. When the link breaks or a program ends, the recipient goes on from the end of that file at the next connection, once each side has sent its `lobbyID`. Both then also repeat how files ended (`arrived` or `ended`), which the other may have missed.
+- At the end the recipient compares the digest. Only then the file gets its name, both forks, type, creator and dates. The name can't leave the folder, start with a dot or replace another file. macOS gets the mark of a download, so it checks a program before it is opened the first time. AfterTalk never opens a file by itself.

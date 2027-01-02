@@ -21,7 +21,8 @@ struct ChatTranscript: Equatable {
     ///   - nickname: The one of the user.
     ///   - computer: The name of this computer in the Lobby.
     ///   - hasPicture: Whether the picture of a line is still there.
-    init(_ lines: [ChatLine], hasPicture: (UInt32) -> Bool = { _ in false }, note: String = "", nickname: String = "", computer: String? = nil, timeZone: TimeZone = .current) {
+    ///   - fileState: How far the file of a line is, if it has one. The text is its name then.
+    init(_ lines: [ChatLine], hasPicture: (UInt32) -> Bool = { _ in false }, fileState: (UInt32) -> String? = { _ in nil }, note: String = "", nickname: String = "", computer: String? = nil, timeZone: TimeZone = .current) {
         var runs: [MacStyledTextRun] = []
         let calendar = { var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone; return calendar }()
         let reactions = ChatReaction.all(in: lines)
@@ -34,7 +35,13 @@ struct ChatTranscript: Equatable {
             case .message:
                 runs.append(Self.run("\(line.nickname): ", face: .bold))
                 quote(line)
-                runs += words(of: line, face: [])
+                if let state = fileState(line.id) {
+                    // Not a message, where `:tada:` would turn into a picture.
+                    runs.append(Self.run("File \"\(line.text)\""))
+                    runs.append(Self.run("  (\(state))", color: Self.gray))
+                } else {
+                    runs += words(of: line, face: [])
+                }
             case .action:
                 runs.append(Self.run("\(line.nickname) ", face: .italic))
                 quote(line)

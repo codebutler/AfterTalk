@@ -16,6 +16,7 @@ add_application(AfterTalkChat
     chat/Glyphs.c
     chat/Links.c
     chat/Palette.c
+    chat/Files.c
     chat/Pictures.c
     chat/PeopleList.c
     chat/RoomList.c

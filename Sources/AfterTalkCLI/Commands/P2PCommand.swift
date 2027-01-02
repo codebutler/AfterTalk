@@ -742,7 +742,7 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(inversion: .prefixedNo, help: "Take part in the chat Lobby that peers share: pass on what its people say, and let Macs with GlobalTalk Chat in (default: --lobby)")
         var lobby: Bool = true
 
-        @Flag(name: .long, help: "Enter the Lobby under the name of this computer: shows what people say, and sends each line you type ('/me waves' tells what you do, '/msg Anna Hello' writes to the person at the computer Anna alone, '/trust Anna' makes that computer a trusted peer once the person there agrees, '/block Anna' and '/unblock Anna' hide and show what comes from there. Put a name with spaces in quotes)")
+        @Flag(name: .long, help: "Enter the Lobby under the name of this computer: shows what people say, and sends each line you type ('/me waves' tells what you do, '/msg Anna Hello' writes to the person at the computer Anna alone, '/send Anna ~/Read Me' offers a file to a trusted peer, '/save Anna' saves one from there in Downloads, or in the folder that follows, '/stop Anna' declines or stops it (with the name of the file, if there are several), '/trust Anna' makes that computer a trusted peer once the person there agrees, '/block Anna' and '/unblock Anna' hide and show what comes from there. Put a name with spaces in quotes)")
         var joinLobby: Bool = false
 
         @Flag(inversion: .prefixedNo, help: "Accept messages to you alone from people in the Lobby who are no peers of yours (default: --lobby-messages-from-anyone)")
@@ -1114,7 +1114,7 @@ struct P2PCommand: AsyncParsableCommand {
                     emitJSON([
                         "event": "lobby_message", "name": message.name, "node": message.node, "text": message.text,
                         "kind": message.kind.rawValue, "about": message.about?.text ?? "", "isOwn": message.isOwn,
-                        "isPeer": isPeer,
+                        "isPeer": isPeer, "file": message.transfer.map { ["state": $0.step.rawValue, "path": $0.path ?? ""] } ?? [:],
                     ])
                 } else {
                     let time = message.date.formatted(date: .omitted, time: .shortened)
@@ -1122,7 +1122,8 @@ struct P2PCommand: AsyncParsableCommand {
                     let writer = message.isOwn ? "You" : person
                     printAtOnce(
                         "[\(time)] (\(message.isOwn ? "only to \(person)\(isPeer ? "" : ", not a peer")" : "only to you")) "
-                            + message.kind.summary(of: message.text, by: writer, about: message.about)
+                            + (message.file.map { "\(writer): \(Self.fileLine($0, message))" }
+                                ?? message.kind.summary(of: message.text, by: writer, about: message.about))
                     )
                 }
             }
@@ -1136,7 +1137,18 @@ struct P2PCommand: AsyncParsableCommand {
             for message in await manager.lobbyMail.messages.suffix(20) { await showMessage(message) }
             return [
                 Task {
-                    for await case .message(let message) in mail { await showMessage(message) }
+                    var steps: [LobbyStamp: LobbyTransfer.Step] = [:]
+                    for await update in mail {
+                        switch update {
+                        case .message(let message): await showMessage(message)
+                        case .file(let id):
+                            // It also comes for each piece.
+                            guard let message = await manager.lobbyMail.message(id), let step = message.transfer?.step,
+                                  steps.updateValue(step, forKey: id) != step else { continue }
+                            await showMessage(message)
+                        case .typing, .blocked: break
+                        }
+                    }
                 },
                 Task {
                     for await update in updates {
@@ -1164,6 +1176,28 @@ struct P2PCommand: AsyncParsableCommand {
             ]
         }
 
+        private static func url(_ path: String) -> URL { URL(fileURLWithPath: NSString(string: path).expandingTildeInPath) }
+
+        /// A file in the messages, and what can be done with it.
+        private static func fileLine(_ file: LobbyFile, _ message: LobbyMessageToOne) -> String {
+            let computer = message.node.contains(" ") ? "\"\(message.node)\"" : message.node
+            let state = switch message.transfer?.step {
+            case .offered where !message.isOwn: "type \"/save \(computer)\" to get it, or \"/stop \(computer) \(message.text)\" to decline"
+            case .offered, nil: "offered"
+            case .accepted: "on its way"
+            case .arrived: message.isOwn ? "delivered" : "saved as \(message.transfer?.path ?? "")"
+            case .ended:
+                switch message.transfer?.reason {
+                case .declined: "declined"
+                case .gone: "the file is not there any more, or has changed"
+                case .notSaved: "could not be saved"
+                case .withdrawn: message.isOwn ? "taken back" : "taken back by the sender"
+                case .stopped, nil: "stopped"
+                }
+            }
+            return "File \"\(message.text)\", \(SizeFormatter.formatLong(file.total)), \(state)"
+        }
+
         /// Sends what was typed in the Lobby, or carries out a command that begins with a slash.
         private static func lobbyCommand(
             _ line: String, _ manager: P2PManager, _ room: LobbyRoom,
@@ -1179,6 +1213,15 @@ struct P2PCommand: AsyncParsableCommand {
                 )
             case "msg":
                 try await manager.sendLobbyMessage(words.text, toNodeNamed: words.computer)
+            case "send":
+                guard !words.text.isEmpty else { throw ValidationError("Use /send with a computer and a file, such as /send Studio ~/Read Me") }
+                try await manager.sendLobbyFile(Self.url(words.text), toNodeNamed: words.computer)
+            case "save":
+                _ = try await manager.saveLobbyFile(
+                    fromNodeNamed: words.computer, in: words.text.isEmpty ? PeerFiles.downloads : Self.url(words.text)
+                )
+            case "stop":
+                _ = try await manager.stopLobbyFile(named: words.text.isEmpty ? nil : words.text, ofNodeNamed: words.computer)
             case "block", "unblock":
                 let isBlocked = words.name == "block"
                 let name = try await manager.setLobbyBlocked(isBlocked, nodeNamed: words.computer)
@@ -1190,7 +1233,7 @@ struct P2PCommand: AsyncParsableCommand {
                 try await room.post(line.trimmingCharacters(in: .whitespaces))
             default:
                 // A mistyped "/msg" must not go to everybody.
-                throw ValidationError("There is no command \"/\(words.name)\" in the Lobby. Use /me, /msg, /trust, /block or /unblock.")
+                throw ValidationError("There is no command \"/\(words.name)\" in the Lobby. Use /me, /msg, /send, /save, /stop, /trust, /block or /unblock.")
             }
         }
     }
@@ -1215,7 +1258,7 @@ struct LobbyCommand {
         if rest.first == "\"", let end = rest.dropFirst().firstIndex(of: "\"") {
             computer = String(rest[rest.index(after: rest.startIndex)..<end])
             text = String(rest[rest.index(after: end)...].drop(while: \.isWhitespace))
-        } else if name == "msg" {
+        } else if ["msg", "send", "save", "stop"].contains(name) {
             let words = rest.split(maxSplits: 1, whereSeparator: \.isWhitespace)
             computer = words.first.map(String.init) ?? ""
             text = words.count == 2 ? String(words[1].drop(while: \.isWhitespace)) : ""

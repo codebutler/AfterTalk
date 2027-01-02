@@ -258,7 +258,10 @@ actor DaemonPeers {
 /// AppleTalk with trusted peers over the internet.
 final class P2PService: ManagedService {
     static let kind = DaemonServiceKind.p2p
-    static let fileParameters = ["picture"]
+    static let fileParameters = ["picture", "file", "folder"]
+    static func defaultFolders(for action: String) -> [String: String] {
+        action == "save_file" ? ["folder": PeerFiles.downloads.path] : [:]
+    }
 
     let id: String
     let manager: P2PManager

@@ -60,13 +60,16 @@ resource 'MENU' (130) {
 };
 
 resource 'MENU' (131) {
-    131, textMenuProc, 0x7FFFFFDF, enabled, "Chat",
+    131, textMenuProc, 0x7FFFFEFF, enabled, "Chat",
     {
         "Send Direct Message", noIcon, "D", noMark, plain;
         "Emoji", noIcon, "E", noMark, plain;
         "Send Picture\0xC9", noIcon, noKey, noMark, plain;
         "Reply", noIcon, "Y", noMark, plain;
         "React", noIcon, noKey, noMark, plain;
+        "Send File\0xC9", noIcon, "F", noMark, plain;
+        "Save File\0xC9", noIcon, "S", noMark, plain;
+        "Stop File", noIcon, noKey, noMark, plain;
         "-", noIcon, noKey, noMark, plain;
         "Show Who Comes and Leaves", noIcon, noKey, noMark, plain;
         "Play Sound in Background", noIcon, noKey, noMark, plain;

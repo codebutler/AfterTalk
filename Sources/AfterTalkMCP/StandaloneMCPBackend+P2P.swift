@@ -210,9 +210,11 @@ extension StandaloneMCPBackend {
 
     public func p2pLobby(action: String, params: [String: Value]) async throws -> Value {
         var params = params
-        for name in ["picture"] {
+        if action == "save_file", params["folder"]?.stringValue == nil { params["folder"] = .string(PeerFiles.downloads.path) }
+        for name in ["picture", "folder"] {
             if let path = params[name]?.stringValue { params[name] = .string(try resolveLocalPath(path)) }
         }
+        if let path = params["file"]?.stringValue { params["file"] = .string(try resolveLocalMacFile(path)) }
         return try await Self.performInLobby(action, params, of: try ensureP2PManager())
     }
 

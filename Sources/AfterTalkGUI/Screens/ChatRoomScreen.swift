@@ -22,6 +22,11 @@ struct ChatRoomScreen: Screen {
     ]
     private static let pictureButtonSize = ImVec2(28, 22)
     private static let pictureDialog = "Send Picture"
+    #if os(macOS)
+    private static let showLabel = "Show in Finder"
+    #else
+    private static let showLabel = "Show in Folder"
+    #endif
 
     private var service: ChatRoomService { appState.chatRoomService }
 
@@ -89,6 +94,20 @@ struct ChatRoomScreen: Screen {
         }
     }
 
+    /// What can be done with the file of a line.
+    @UIBuilder private func fileItems(_ file: ChatFile) -> Void {
+        if file.canSave, let person = window.correspondent {
+            MenuItem("Save") { [self] in service.save(file, from: person) }
+        }
+        if file.canStop {
+            MenuItem(!file.isOwn && file.transfer.step == .offered ? "Decline" : "Stop") { [self] in service.stop(file) }
+        }
+        if let saved = file.savedFile {
+            MenuItem(Self.showLabel) { PlatformBridge.revealInFileManager(saved) }
+        }
+        Separator()
+    }
+
     @UIBuilder private func transcript(size: ImVec2) -> Void {
         ListWell("##chat_lines", size: size) { [self] in
             let _ = window.updateTranscript(isAtEnd: UI.isScrolledToEnd)
@@ -100,6 +119,7 @@ struct ChatRoomScreen: Screen {
             .pictures(window.transcript.pictures) { [self] in window.texture(of: $0) }
             .menu { [self] in
                 let quote = window.quote(atParagraph: window.transcriptState.menuParagraph)
+                if let file = quote.flatMap({ window.files[$0.line] }) { fileItems(file) }
                 MenuItem("Reply", enabled: quote != nil) { [self] in
                     window.answered = quote
                     window.notice = ""
@@ -180,7 +200,8 @@ struct ChatRoomScreen: Screen {
     }
 
     @UIBuilder private func field(width: Float) -> Void {
-        let pictureWidth = window.isOwn ? Self.pictureButtonSize.x + 8 : 0
+        let sendsFiles = service.canSendFiles(in: window)
+        let pictureWidth = window.isOwn || sendsFiles ? Self.pictureButtonSize.x + 8 : 0
         SetNextItemWidth(width - Self.buttonWidth - EmojiButton.size.x - StyleButtons.width - 28 - pictureWidth)
         if window.focusesField, window.phase == .joined {
             SetKeyboardFocusHere()
@@ -213,6 +234,14 @@ struct ChatRoomScreen: Screen {
                 "##chat_picture", icon: SystemIconTextures.shared.document16, iconSize: 16, enabled: window.canSendPictures,
                 size: Self.pictureButtonSize, tooltip: "Send Picture...",
                 action: { [self] in service.choosePicture(for: window) }
+            )
+        }
+        if sendsFiles {
+            SameLine(spacing: 8)
+            PlatinumBevelButton(
+                "##chat_file", icon: SystemIconTextures.shared.document16, iconSize: 16, enabled: window.phase == .joined,
+                size: Self.pictureButtonSize, tooltip: "Send File...",
+                action: { [self] in service.chooseFile(for: window) }
             )
         }
         // Text goes in the field by itself.

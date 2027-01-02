@@ -84,6 +84,28 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("chat-message.png", in: folder, focusedOnly: true)
 
+            let isPeer = chat.peerID
+            chat.openDemoFiles()
+            await waitFrames(350)
+            if let window = chat.windows.first { SetWindowFocus.now(window.windowID) }
+            await waitFrames(150)
+            await snap("chat-files.png", in: folder, focusedOnly: true)
+            for transfer in chat.transfers {
+                SetWindowFocus.now(transfer.windowID)
+                await waitFrames(150)
+                if transfer.file.canSave {
+                    await snap("chat-file-offer.png", in: folder, focusedOnly: true)
+                } else {
+                    await snap("chat-file-progress.png", in: folder, focusedOnly: true)
+                    transfer.close()
+                    await waitFrames(350)
+                    await snap("chat-file-stop.png", in: folder)
+                    NativeWindowManager.shared.dismissAllModals()
+                }
+            }
+            chat.transfers = []
+            chat.peerID = isPeer
+
             chat.windows = []
             await waitFrames(150)
 

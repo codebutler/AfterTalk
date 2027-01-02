@@ -221,6 +221,15 @@ struct ServiceReloadTests {
             }
             #expect(error?.localizedDescription.contains("outside") == true, "\(path): \(String(describing: error))")
         }
+        // Downloads, where files go without a folder, is not in the list.
+        for params in [[:], ["folder": .int(1)]] as [[String: DaemonValue]] {
+            let error = await #expect(throws: DaemonError.self) {
+                _ = try await supervisor.serviceAction(
+                    serviceID: "p2p", action: "save_file", params: params.merging(["computer": "Anna"]) { $1 }, secrets: .remoteClient
+                )
+            }
+            #expect(error?.localizedDescription.contains("outside") == true, "\(String(describing: error))")
+        }
         await supervisor.shutdown()
     }
 

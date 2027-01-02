@@ -77,6 +77,8 @@ You can write in bold, italics, underlined or in color with the **Style** menu o
 
 To reply or react, click a message and choose **Reply** or **React** from the **Chat** menu, or hold down Control while you click it. The title of the window shows who you’re replying to, and Esc cancels the reply.
 
+You can send a file to one person. Double-click their name to open a private conversation, then drop the file on the text field, or choose **Send File…** from the **Chat** menu. They click **Save** in the conversation to choose where it goes, or **Decline**. Both of you need AfterTalk Chat and have to stay in the room until the file has arrived. The title of the window shows how far it is.
+
 Pictures from others show up in the conversation, in black and white on a Mac without color. To send one, choose **Send Picture…** from the **Chat** menu and pick a PICT file, or copy a picture in another program and paste it. It goes out right away.
 
 When someone writes while you’re busy in another program, the AfterTalk Chat icon blinks in the menu bar. Newer Macs can do more:
@@ -167,6 +169,26 @@ Double-click someone in the list, or right-click them and choose **Message…**.
 
 While you write to one of your peers, they can see that you’re typing, as long as your computers are connected directly. Nobody sees when you type in the Lobby itself.
 
+#### Send a file
+
+You can send files to your trusted peers. Drop one on the conversation, or click the button with the document next to the text field. A small window asks the other person whether to **Save** or **Decline** it. Nothing is sent until they click **Save**.
+
+![A window in AfterTalk that asks whether to save a file from a trusted peer](/AfterTalk/gui/light/chat-file-offer.png)
+![A window in AfterTalk that asks whether to save a file from a trusted peer](/AfterTalk/gui/dark/chat-file-offer.png)
+
+*Basement offers a file*
+
+Each file has its own window, which shows you how far it is. If you close it before the file has arrived, AfterTalk asks whether to stop the transfer.
+
+![A window in AfterTalk that shows how much of a file has arrived](/AfterTalk/gui/light/chat-file-progress.png)
+![A window in AfterTalk that shows how much of a file has arrived](/AfterTalk/gui/dark/chat-file-progress.png)
+
+*Another one is on its way*
+
+Files you save go to your Downloads folder. Vintage Mac files arrive complete, with their icon and resource fork. If the connection drops or one of you quits AfterTalk, the transfer picks up where it left off the next time you’re both connected. An offer is good for seven days, and you can stop a transfer at any time.
+
+AfterTalk never opens a file for you. On a Mac, macOS checks a program you received before you open it for the first time, just like one from the web. To send a folder, make an archive of it first.
+
 People you have written with stay in the list for seven days, marked “away” when they aren’t in the Lobby. Double-click them to read the conversation again or write more.
 
 If their computer isn’t one of your trusted peers, a banner at the top of the conversation says so.
@@ -192,11 +214,13 @@ aft p2p run --join-lobby
 
 Others see the name of your computer; add `--name Attic` to use another one. Type `/trust Studio` to make the computer Studio a trusted peer. The person there has to agree first.
 
-To write to one person, type their computer’s name after `/msg`. `/block` and `/unblock` hide and show what comes from a computer. Put names with spaces in quotes:
+To write to one person, type their computer’s name after `/msg`. To send a file to a trusted peer, use `/send`. When somebody offers you one, `/save` puts it in your Downloads folder, or in another one that you name, and `/stop` declines it. `/block` and `/unblock` hide and show what comes from a computer. Put names with spaces in quotes:
 
 ```text
 /msg Studio Are you there?
 /msg "Ben's Mac" Hello
+/send Studio ~/Documents/Read Me
+/save Studio
 /block Noisy
 ```
 
