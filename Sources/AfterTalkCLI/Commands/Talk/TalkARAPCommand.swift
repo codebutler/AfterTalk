@@ -335,27 +335,33 @@ struct DialInCLIOptions: ParsableArguments {
         }
     }
 
-    /// The router port that connects callers to the network `transport` names. `nil` for TCP.
+    /// The router port that connects callers to the network `transport` names. `nil` for TCP and for peers.
     ///
     /// A non-seed port: it takes its network range and zones from a router on that network, and never
     /// announces any (*Inside AppleTalk, 2nd Ed.*, Ch. 5, "Seed and nonseed routers").
     static func bridgePortConfig(for transport: NetworkTransport) -> RouterPortConfig? {
-        switch transport {
-        case .tcp:
-            return nil
-        case .etherTalk(let interface):
-            let kind: RouterPortKind = UDPEthernetSpec.isUDPEthernetInterface(interface) ? .udpEthernet : .etherTalk
-            return RouterPortConfig(id: interface, kind: kind, interface: interface, seedMode: .nonSeed)
-        case .ltoUDP(let group, let port):
-            return RouterPortConfig(id: "ltoudp", kind: .ltoUDP, interface: "\(group):\(port)", seedMode: .nonSeed)
-        case .tashTalk(let device):
+        switch transport.link {
+        case let link as EtherTalkLink:
             return RouterPortConfig(
-                id: "tashtalk:\(TashTalkConstants.shortDeviceName(for: device))", kind: .tashTalk,
-                interface: device, seedMode: .nonSeed
+                id: link.interface, kind: link.isOverUDP ? .udpEthernet : .etherTalk, interface: link.interface,
+                seedMode: .nonSeed
             )
-        case .aurp(let host, let port, let localPort):
-            let peer = "\(host):\(port)"
-            return RouterPortConfig(id: "aurp:\(peer)", kind: .aurp, interface: peer, seedMode: .nonSeed, localPort: localPort)
+        case let link as LToUDPLink:
+            return RouterPortConfig(
+                id: "ltoudp", kind: .ltoUDP, interface: "\(link.group):\(link.port)", seedMode: .nonSeed
+            )
+        case let link as TashTalkLink:
+            return RouterPortConfig(
+                id: "tashtalk:\(TashTalkConstants.shortDeviceName(for: link.device))", kind: .tashTalk,
+                interface: link.device, seedMode: .nonSeed
+            )
+        case let link as AURPLink:
+            let peer = "\(link.peerHost):\(link.peerPort)"
+            return RouterPortConfig(
+                id: "aurp:\(peer)", kind: .aurp, interface: peer, seedMode: .nonSeed, localPort: link.localPort
+            )
+        default:
+            return nil
         }
     }
 

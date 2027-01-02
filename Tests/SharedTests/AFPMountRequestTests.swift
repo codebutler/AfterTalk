@@ -4,6 +4,7 @@
 // The address that the Finder extension gets, as `AFPFileSystem.loadResource` reads it.
 
 import Foundation
+import AppleTalkCore
 @testable import Shared
 import Testing
 
@@ -18,7 +19,7 @@ struct AFPMountRequestTests {
         #expect(tcp.url.absoluteString == "aft://Anna%20B@10.0.0.7/My%20Disk?readonly=1")
         #expect(tcp.keychainKey == "10.0.0.7:548")
         let etherTalk = try AFPMountRequest(
-            network: .etherTalk(interface: "en0"), address: "65280.12.250", volumeName: "Disk", username: nil,
+            network: .appleTalk(EtherTalkLink(interface: "en0")), address: "65280.12.250", volumeName: "Disk", username: nil,
             readOnly: false
         )
         #expect(etherTalk.url.absoluteString == "aft+at://en0/65280.12.250/Disk")
@@ -74,7 +75,7 @@ struct AFPMountRequestTests {
     func missingAddress() {
         #expect(throws: AFPMountRequest.Failure.missingAddress) {
             try AFPMountRequest(
-                network: .etherTalk(interface: "en0"), address: nil, volumeName: "D", username: nil, readOnly: false
+                network: .appleTalk(EtherTalkLink(interface: "en0")), address: nil, volumeName: "D", username: nil, readOnly: false
             )
         }
     }

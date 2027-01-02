@@ -273,7 +273,7 @@ struct ServerLifecycleTests {
         let transport = AppleTalkTransport(serverSLS: try #require(gammaAddress), socket: socket)
         let probe = LossProbe()
         await transport.onSessionLoss { probe.record($0) }
-        let session = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "node")), transport: transport)
+        let session = AFPSession(config: AFPSessionConfig(transport: .appleTalk(EtherTalkLink(interface: "node"))), transport: transport)
         try await session.connect()
         try await session.loginGuest()
         station.station.close()

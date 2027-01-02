@@ -147,7 +147,7 @@ extension PlatformBridge {
     ) throws -> any AFPTransport {
         let network = selection.transport.network
         // Only EtherTalk takes the node number from Settings. The other networks find a free one.
-        let node: UInt8? = if case .etherTalk = network { localNode } else { nil }
+        let node: UInt8? = network.link is EtherTalkLink ? localNode : nil
         return try makeServiceFactory(mode: RuntimeMode(useXPC: useXPC)).createTransport(
             transport: network,
             serverAddress: selection.transport.address,

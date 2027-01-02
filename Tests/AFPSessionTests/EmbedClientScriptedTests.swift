@@ -8,6 +8,7 @@
 
 import Foundation
 import Testing
+import AppleTalkCore
 @testable import AFPProtocol
 import AFPSession
 import Shared
@@ -58,7 +59,7 @@ private func be32At(_ bytes: [UInt8], _ at: Int) -> Int32 {
 private func run(_ op: EmbedOp, on transport: ScriptedAFPTransport, _ fill: (inout RecordWriter) -> Void) async -> (Int32, [UInt8]) {
     var writer = RecordWriter()
     fill(&writer)
-    let session = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "test")), transport: transport)
+    let session = AFPSession(config: AFPSessionConfig(transport: .appleTalk(EtherTalkLink(interface: "test"))), transport: transport)
     do {
         return (0, try await EmbedClientOps.perform(op, RecordReader(writer.buffer), on: session))
     } catch {

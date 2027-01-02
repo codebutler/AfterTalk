@@ -86,10 +86,10 @@ struct RealHardwareQuirkGuardMCPTests {
 
         let txSpec = TransportSpec(type: "tashtalk")
         let resolved = try txSpec.resolveNetworkTransport()
-        #expect(resolved.transport == .tashTalk(device: "auto"))
+        #expect(resolved.transport == .appleTalk(TashTalkLink(device: "auto")))
         // The address form of a device is accepted here and in daemon.json.
         let device = try TransportSpec(type: "tashtalk", serialDevice: "tashtalk:///dev/ttyUSB0").resolveNetworkTransport()
-        #expect(device.transport == .tashTalk(device: "/dev/ttyUSB0"))
+        #expect(device.transport == .appleTalk(TashTalkLink(device: "/dev/ttyUSB0")))
     }
 
     @Test("StandaloneMCPBackend afp_server start/list_volumes/update_volume exposes quirk guard metadata")

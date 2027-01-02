@@ -73,6 +73,7 @@ var packageTargets: [Target] = [
     .target(
         name: "Shared",
         dependencies: [
+            "AppleTalkCore",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
         ]

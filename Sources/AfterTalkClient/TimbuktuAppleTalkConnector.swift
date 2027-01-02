@@ -94,7 +94,7 @@ public struct TimbuktuAppleTalkConnector: Sendable {
     public func connect(to address: AppleTalkAddress) async throws -> Connection {
         // A node of its own, where this program may open the interface itself: ATP and ADSP then get
         // separate sockets on one address.
-        if case .etherTalk(let interface) = transport, mode == .standalone {
+        if let interface = (transport.link as? EtherTalkLink)?.interface, mode == .standalone {
             let device = try await PlatformFactory.createRawEthernetDeviceAsync(
                 interface: interface, promiscuous: true, enableSNAPFilter: true
             )

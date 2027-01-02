@@ -138,7 +138,7 @@ extension WASIMCPBridge {
             let useRegisteredLogin = (explicitMode != "guest") && (username?.isEmpty == false)
             let transport = WASIVirtualEnvironment.shared.makeAFPTransport(to: resolved.address)
             let config = AFPSessionConfig(
-                transport: .etherTalk(interface: "wasm0"),
+                transport: .appleTalk(EtherTalkLink(interface: "wasm0")),
                 username: useRegisteredLogin ? username : nil,
                 password: useRegisteredLogin ? password : nil,
                 initialVolume: requestedVolume,

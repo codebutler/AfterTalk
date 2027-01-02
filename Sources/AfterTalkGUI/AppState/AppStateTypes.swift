@@ -106,11 +106,11 @@ struct ServerSelection {
         /// The network that leads to the server.
         var network: NetworkTransport {
             switch self {
-            case .etherTalk(let interface, _): .etherTalk(interface: interface)
-            case .ltoUDP(let group, let port, _): .ltoUDP(group: group, port: port)
-            case .tashTalk(let device, _): .tashTalk(device: device)
+            case .etherTalk(let interface, _): .appleTalk(PeersLink(interface: interface) ?? EtherTalkLink(interface: interface))
+            case .ltoUDP(let group, let port, _): .appleTalk(LToUDPLink(group: group, port: port))
+            case .tashTalk(let device, _): .appleTalk(TashTalkLink(device: device))
             case .aurp(let peerHost, let peerPort, let localPort, _):
-                .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                .appleTalk(AURPLink(peerHost: peerHost, peerPort: peerPort, localPort: localPort))
             case .tcp(let host, let port): .tcp(host: host, port: port)
             }
         }

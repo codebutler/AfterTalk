@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 import AFPProtocol
+import AppleTalkCore
 @testable import AFPServer
 import AfterTalkEmbedKit
 import Shared
@@ -69,7 +70,7 @@ actor DirectTransport: AFPTransport {
 struct DirectoryScannerTests {
     private func openSession(_ volume: any AFPServerVolume, readOnly: Bool = true) async throws -> AFPSession {
         let session = AFPSession(
-            config: AFPSessionConfig(transport: .etherTalk(interface: "test"), readOnly: readOnly),
+            config: AFPSessionConfig(transport: .appleTalk(EtherTalkLink(interface: "test")), readOnly: readOnly),
             transport: DirectTransport(volume: volume)
         )
         try await session.connect()
@@ -294,7 +295,7 @@ struct AppleDoubleHelperTests {
         }
         let volume = LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: root, readOnly: false)
         let session = AFPSession(
-            config: AFPSessionConfig(transport: .etherTalk(interface: "test")), transport: DirectTransport(volume: volume)
+            config: AFPSessionConfig(transport: .appleTalk(EtherTalkLink(interface: "test"))), transport: DirectTransport(volume: volume)
         )
         try await session.connect()
         try await session.loginGuest()

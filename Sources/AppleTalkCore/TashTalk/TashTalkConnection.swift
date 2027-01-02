@@ -1,4 +1,4 @@
-// TashTalkLink.swift
+// TashTalkConnection.swift
 // AppleTalkCore
 //
 // Lets several nodes of this program use one TashTalk adapter: the Chooser, the servers and the router.
@@ -12,11 +12,11 @@ import Utilities
 
 /// One node's connection to a TashTalk adapter.
 ///
-/// A serial port can be open only once. All links to the same device therefore share an adapter, and behave
-/// as if each had an adapter of its own on the same LocalTalk cable: every link gets the frames that the
+/// A serial port can be open only once. All connections to the same device therefore share an adapter, and behave
+/// as if each had an adapter of its own on the same LocalTalk cable: every connection gets the frames that the
 /// others send, and finds a node ID taken that another one has (*Inside AppleTalk, 2nd Ed.*, Ch. 1,
 /// "Dynamic node ID assignment").
-public actor TashTalkLink {
+public actor TashTalkConnection {
     private let name: String
     private let configuration: SerialPortConfiguration
     private let hotplugPolicy: TashTalkHotplugPolicy
@@ -137,7 +137,7 @@ public actor TashTalkLink {
     }
 }
 
-/// A TashTalk adapter with all ``TashTalkLink``s to it.
+/// A TashTalk adapter with all ``TashTalkConnection``s to it.
 private actor SharedTashTalkAdapter {
     private struct Member {
         let frames: AsyncStream<LLAPFrame>.Continuation

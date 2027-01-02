@@ -211,7 +211,7 @@ struct TwoStationLoopbackTests {
             serverSLS: AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket),
             ioFactory: { clientIO }
         )
-        let session = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "lan")), transport: transport)
+        let session = AFPSession(config: AFPSessionConfig(transport: .appleTalk(EtherTalkLink(interface: "lan"))), transport: transport)
         try await session.connect()
         #expect(await session.serverName == "Test Server")
         try await session.loginGuest()
