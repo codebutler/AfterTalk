@@ -124,108 +124,27 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
 
         logger.info("Loading AFT resource: \(Self.sanitizedURLDescription(url))")
 
+        let (transport, volumeName, serverKey) = try Self.parseServer(url)
         // Use URLComponents so percent-encoded usernames/passwords are properly decoded
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let username = components?.user ?? url.user?.removingPercentEncoding ?? ""
-        var password = components?.password ?? url.password?.removingPercentEncoding ?? ""
-        let isGuest = username.isEmpty || username.lowercased() == "guest"
-
-        // Detect read-only mount request from either mount(8) task options (-o rdonly / -r)
-        // or URL query (?readonly=1 / ?ro=1).
-        let taskRequestsReadOnly = options.taskOptions.contains { opt in
-            let lower = opt.lowercased()
-            if lower == "rdonly" || lower == "ro" || lower == "-r" || lower == "readonly" {
-                return true
-            }
-            return lower.split(separator: ",").contains { $0 == "rdonly" || $0 == "ro" || $0 == "readonly" }
-        }
-        let queryRequestsReadOnly = (components?.queryItems ?? []).contains { item in
-            let name = item.name.lowercased()
-            guard name == "readonly" || name == "ro" || name == "rdonly" else { return false }
-            guard let val = item.value?.lowercased(), !val.isEmpty else { return true }
-            return val == "1" || val == "true" || val == "yes"
-        }
-        let isReadOnly = taskRequestsReadOnly || queryRequestsReadOnly
-
-        let transport: any AFPTransport
-        let connectionInfo: AFPConnectionInfo
-        let volumeName: String
-        let keychainServerKey: String
-
-        if url.scheme == "aft+at" {
-            // AppleTalk URL: aft+at://user:pass@interface/net.node.socket/volumeName
-            guard let interface = url.host, !interface.isEmpty else {
-                throw AFPFSError.invalidURL("Missing interface name")
-            }
-
-            let pathComponents = url.pathComponents.filter { $0 != "/" }
-            guard !pathComponents.isEmpty else {
-                throw AFPFSError.invalidURL("Missing AppleTalk address")
-            }
-
-            let addressString = pathComponents[0]
-            guard let serverAddress = try? AddressParser.parseAddress(addressString) else {
-                throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString)")
-            }
-
-            volumeName = pathComponents.dropFirst().joined(separator: "/")
-            keychainServerKey = serverAddress.description
-            if !isGuest && password.isEmpty {
-                password = FSKeychainLookup.lookupPassword(serverKey: keychainServerKey, username: username) ?? ""
-            }
-
-            logger.info("Connecting via AppleTalk: interface=\(interface) server=\(keychainServerKey) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
-
-            transport = AppleTalkTransport(
-                interface: interface,
-                serverSLS: serverAddress,
-                localNode: 1,
-                ioFactory: { XPCDDPDatagramIO() }
-            )
-            connectionInfo = AFPConnectionInfo(
-                interface: interface,
-                serverNet: serverAddress.network,
-                serverNode: serverAddress.node,
-                serverSocket: serverAddress.socket,
-                username: username,
-                password: password,
-                volumeName: volumeName,
-                isGuest: isGuest
-            )
-        } else {
-            guard let host = AFPMountRequest.tcpHost(of: url) else {
-                throw AFPFSError.invalidURL("Missing host")
-            }
-
-            let rawPort = url.port ?? 548
-            guard let port = UInt16(exactly: rawPort), port > 0 else {
-                throw AFPFSError.invalidURL("Invalid TCP port: \(rawPort)")
-            }
-            volumeName = url.pathComponents.dropFirst().joined(separator: "/")
-            keychainServerKey = "\(host):\(port)"
-            if !isGuest && password.isEmpty {
-                password = FSKeychainLookup.lookupPassword(serverKey: keychainServerKey, username: username) ?? ""
-            }
-
-            logger.info("Connecting via TCP: \(host):\(port) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
-
-            let frameTransport = XPCDSIFrameTransport(host: host, port: port)
-            transport = DSITransport(frameTransport: frameTransport)
-            connectionInfo = AFPConnectionInfo(
-                host: host,
-                port: port,
-                username: username,
-                password: password,
-                volumeName: volumeName,
-                isGuest: isGuest
-            )
+        var connectionInfo = AFPConnectionInfo(
+            transport: transport,
+            username: username,
+            password: components?.password ?? url.password?.removingPercentEncoding ?? "",
+            volumeName: volumeName,
+            isGuest: username.isEmpty || username.lowercased() == "guest",
+            isReadOnly: Self.isReadOnlyMount(options: options, queryItems: components?.queryItems ?? [])
+        )
+        if !connectionInfo.isGuest && connectionInfo.password.isEmpty {
+            connectionInfo.password = FSKeychainLookup.lookupPassword(serverKey: serverKey, username: username) ?? ""
         }
 
-        let client = AFPClient(transport: transport)
-        if isReadOnly {
+        logger.info("Connecting to \(serverKey) volume='\(volumeName)' user=\(connectionInfo.isGuest ? "guest" : username)")
+        let client = AFPClient(transport: Self.makeTransport(transport))
+        if connectionInfo.isReadOnly {
             await client.setReadOnly(true)
         }
-
         do {
             try await client.connect()
         } catch {
@@ -233,88 +152,130 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             throw AFPFSError.invalidURL("Connection failed - is AfterTalk helper running? Error: \(error.localizedDescription)")
         }
 
-        var targetVolume: String
-        let volumePassword: String?
         let afpVolumeID: UInt16
-        let volumeParams: AFPVolumeInfo?
         do {
-            if isGuest {
-                try await client.loginGuest()
-            } else {
-                try await client.login(
-                    username: username, password: password,
-                    allowCleartext: AFPTemporaryMountLogin.allowsCleartextPassword(
-                        for: url, serverKey: keychainServerKey, username: username
-                    )
+            try await Self.logIn(
+                client, connectionInfo,
+                allowCleartext: AFPTemporaryMountLogin.allowsCleartextPassword(
+                    for: url, serverKey: serverKey, username: username
                 )
-            }
-
-            let availableVolumes = try await client.getVolumes()
-
-            targetVolume = volumeName
-            if targetVolume.isEmpty && !availableVolumes.isEmpty {
-                targetVolume = availableVolumes[0].name
-            }
-
-            guard let matchedVolume = availableVolumes.first(where: { $0.name == targetVolume }) else {
-                throw AFPFSError.volumeNotFound(targetVolume)
-            }
-
-            volumePassword = matchedVolume.hasPassword
-                ? FSKeychainLookup.lookupVolumePassword(serverKey: keychainServerKey, volumeName: targetVolume)
-                : nil
-
-            afpVolumeID = try await client.openVolume(name: targetVolume, password: volumePassword)
-            volumeParams = try? await client.getVolumeParams(afpVolumeID)
+            )
+            afpVolumeID = try await Self.openVolume(client, &connectionInfo, serverKey: serverKey)
         } catch {
             // Otherwise the session lives on in the extension, and a classic Mac allows only a few.
             await client.disconnect()
             throw error
         }
 
-        let volumeID = FSVolume.Identifier(uuid: UUID())
-        let volumeFSName = FSFileName(string: targetVolume)
-
-        let finalConnectionInfo: AFPConnectionInfo
-        switch connectionInfo.transport {
-        case .tcp(let host, let port):
-            finalConnectionInfo = AFPConnectionInfo(
-                host: host,
-                port: port,
-                username: username,
-                password: password,
-                volumeName: targetVolume,
-                volumePassword: volumePassword,
-                isGuest: isGuest,
-                isReadOnly: isReadOnly
-            )
-        case .appleTalk(let interface, let serverNet, let serverNode, let serverSocket):
-            finalConnectionInfo = AFPConnectionInfo(
-                interface: interface,
-                serverNet: serverNet,
-                serverNode: serverNode,
-                serverSocket: serverSocket,
-                username: username,
-                password: password,
-                volumeName: targetVolume,
-                volumePassword: volumePassword,
-                isGuest: isGuest,
-                isReadOnly: isReadOnly
-            )
-        }
-
+        let volumeParams = try? await client.getVolumeParams(afpVolumeID)
         let volume = AFPVolume(
-            volumeID: volumeID,
-            volumeName: volumeFSName,
+            volumeID: FSVolume.Identifier(uuid: UUID()),
+            volumeName: FSFileName(string: connectionInfo.volumeName),
             client: client,
             afpVolumeID: afpVolumeID,
-            connectionInfo: finalConnectionInfo,
+            connectionInfo: connectionInfo,
             initialTotalBytes: volumeParams.flatMap { $0.totalBytes > 0 ? $0.totalBytes : nil },
             initialFreeBytes: volumeParams.flatMap { $0.totalBytes > 0 ? $0.freeBytes : nil }
         )
 
-        logger.info("Successfully loaded volume '\(targetVolume)' (readOnly=\(isReadOnly), hasVolPassword=\(volumePassword != nil))")
+        logger.info("Successfully loaded volume '\(connectionInfo.volumeName)' (readOnly=\(connectionInfo.isReadOnly), hasVolPassword=\(connectionInfo.volumePassword != nil))")
         return volume
+    }
+
+    /// The server and volume that a mount URL names, and the name that the server's passwords have in the Keychain.
+    private static func parseServer(
+        _ url: URL
+    ) throws -> (transport: AFPConnectionInfo.Transport, volumeName: String, serverKey: String) {
+        guard url.scheme == "aft+at" else {
+            guard let host = AFPMountRequest.tcpHost(of: url) else {
+                throw AFPFSError.invalidURL("Missing host")
+            }
+            let rawPort = url.port ?? 548
+            guard let port = UInt16(exactly: rawPort), port > 0 else {
+                throw AFPFSError.invalidURL("Invalid TCP port: \(rawPort)")
+            }
+            let volumeName = url.pathComponents.dropFirst().joined(separator: "/")
+            return (.tcp(host: host, port: port), volumeName, "\(host):\(port)")
+        }
+
+        // AppleTalk URL: aft+at://user:pass@interface/net.node.socket/volumeName
+        guard let interface = url.host, !interface.isEmpty else {
+            throw AFPFSError.invalidURL("Missing interface name")
+        }
+        let pathComponents = url.pathComponents.filter { $0 != "/" }
+        guard let addressString = pathComponents.first else {
+            throw AFPFSError.invalidURL("Missing AppleTalk address")
+        }
+        guard let address = try? AddressParser.parseAddress(addressString) else {
+            throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString)")
+        }
+        let transport = AFPConnectionInfo.Transport.appleTalk(
+            interface: interface,
+            serverNet: address.network,
+            serverNode: address.node,
+            serverSocket: address.socket
+        )
+        return (transport, pathComponents.dropFirst().joined(separator: "/"), address.description)
+    }
+
+    private static func makeTransport(_ transport: AFPConnectionInfo.Transport) -> any AFPTransport {
+        switch transport {
+        case .tcp(let host, let port):
+            return DSITransport(frameTransport: XPCDSIFrameTransport(host: host, port: port))
+        case .appleTalk(let interface, let network, let node, let socket):
+            return AppleTalkTransport(
+                interface: interface,
+                serverSLS: AppleTalkAddress(network: network, node: node, socket: socket),
+                localNode: 1,
+                ioFactory: { XPCDDPDatagramIO() }
+            )
+        }
+    }
+
+    /// Whether the mount should be read-only, from either mount(8) task options (-o rdonly / -r)
+    /// or the URL's query (?readonly=1 / ?ro=1).
+    private static func isReadOnlyMount(options: FSTaskOptions, queryItems: [URLQueryItem]) -> Bool {
+        let isInOptions = options.taskOptions.contains { option in
+            let option = option.lowercased()
+            return option == "-r"
+                || option.split(separator: ",").contains { $0 == "rdonly" || $0 == "ro" || $0 == "readonly" }
+        }
+        return isInOptions || queryItems.contains { item in
+            guard ["readonly", "ro", "rdonly"].contains(item.name.lowercased()) else { return false }
+            guard let value = item.value?.lowercased(), !value.isEmpty else { return true }
+            return value == "1" || value == "true" || value == "yes"
+        }
+    }
+
+    private static func logIn(
+        _ client: AFPClient, _ info: AFPConnectionInfo, allowCleartext: Bool
+    ) async throws {
+        if info.isGuest {
+            try await client.loginGuest()
+        } else {
+            try await client.login(
+                username: info.username, password: info.password, allowCleartext: allowCleartext
+            )
+        }
+    }
+
+    /// Opens the volume that `info` names, or the first one, and notes its name and password in `info`.
+    private static func openVolume(
+        _ client: AFPClient, _ info: inout AFPConnectionInfo, serverKey: String
+    ) async throws -> UInt16 {
+        let volumes = try await client.getVolumes()
+        if info.volumeName.isEmpty, let first = volumes.first {
+            info.volumeName = first.name
+        }
+        guard let volume = volumes.first(where: { $0.name == info.volumeName }) else {
+            throw AFPFSError.volumeNotFound(info.volumeName)
+        }
+        if volume.hasPassword {
+            info.volumePassword = FSKeychainLookup.lookupVolumePassword(
+                serverKey: serverKey, volumeName: info.volumeName
+            )
+        }
+        return try await client.openVolume(name: info.volumeName, password: info.volumePassword)
     }
 
     func unloadResource(resource: FSResource, options: FSTaskOptions, replyHandler reply: @escaping ((any Error)?) -> Void) {

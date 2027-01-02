@@ -136,52 +136,22 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                     return
                 }
 
-                let etherIO = LocalAppleTalkService()
-                try await etherIO.open(interface: interface, promiscuous: true)
+                let io = LocalAppleTalkService()
+                try await io.open(interface: interface, promiscuous: true)
                 guard self.lock.withLock({ self.generation == gen }) else {
-                    await etherIO.close()
+                    await io.close()
                     reply(nil, DDPHandlerError.unbound)
                     return
                 }
-                // Phase 2 startup: acquire provisional address, probe for A-ROUTER, and
-                // re-acquire inside THIS-NET-RANGE while avoiding (network, node) pairs already
-                // reserved by concurrent XPC helper bindings on the same interface.
                 let registry = self.addressRegistry
-                var reservedRouted: (address: AppleTalkAddress, discovery: AppleTalkZoneDiscoveryResult)?
+                let routed: (address: AppleTalkAddress, discovery: AppleTalkZoneDiscoveryResult)
                 do {
-                    for _ in 0..<5 {
-                        let candidate = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                            interface: interface,
-                            io: etherIO,
-                            replySocket: socket,
-                            fetchZoneList: false,
-                            probeTimeout: .milliseconds(250),
-                            isAddressAvailable: { net, node in
-                                registry.isAvailable(interface: interface, network: net, node: node)
-                            }
-                        )
-                        if registry.tryReserve(
-                            interface: interface,
-                            network: candidate.address.network,
-                            node: candidate.address.node
-                        ) {
-                            reservedRouted = candidate
-                            break
-                        }
-                    }
-                    guard reservedRouted != nil else {
-                        throw AppleTalkIOError.addressAcquisitionFailed
-                    }
+                    routed = try await Self.reserveAddress(interface: interface, io: io, socket: socket, registry: registry)
                 } catch {
-                    await etherIO.close()
+                    await io.close()
                     throw error
                 }
-                guard let routed = reservedRouted else {
-                    await etherIO.close()
-                    throw AppleTalkIOError.addressAcquisitionFailed
-                }
                 let localAddress = routed.address
-                let io: any AppleTalkDatagramIO = etherIO
 
                 let installed: Bool = self.lock.withLock {
                     guard self.generation == gen else { return false }
@@ -216,6 +186,34 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                 reply(nil, error)
             }
         }
+    }
+
+    /// Phase 2 startup: acquires a provisional address, probes for A-ROUTER, and re-acquires inside
+    /// THIS-NET-RANGE while avoiding (network, node) pairs already reserved by concurrent XPC helper
+    /// bindings on the same interface.
+    private static func reserveAddress(
+        interface: String, io: LocalAppleTalkService, socket: UInt8, registry: HelperAddressRegistry
+    ) async throws -> (address: AppleTalkAddress, discovery: AppleTalkZoneDiscoveryResult) {
+        for _ in 0..<5 {
+            let candidate = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                interface: interface,
+                io: io,
+                replySocket: socket,
+                fetchZoneList: false,
+                probeTimeout: .milliseconds(250),
+                isAddressAvailable: { net, node in
+                    registry.isAvailable(interface: interface, network: net, node: node)
+                }
+            )
+            if registry.tryReserve(
+                interface: interface,
+                network: candidate.address.network,
+                node: candidate.address.node
+            ) {
+                return candidate
+            }
+        }
+        throw AppleTalkIOError.addressAcquisitionFailed
     }
 
     func sendPacket(dest: XPCDDPAddress, ddpType: UInt8, data: Data, reply: @escaping @Sendable ((any Error)?) -> Void) {

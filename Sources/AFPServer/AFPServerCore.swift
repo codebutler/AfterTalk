@@ -768,7 +768,6 @@ public actor AFPServerCore {
     }
 
     private func run() async throws {
-
         logger.info("AFP Server '\(config.serverName)' starting...")
 
         // Before anyone can connect: a client must not see an ID that loading would replace.
@@ -782,145 +781,143 @@ public actor AFPServerCore {
         }
 
         // Start TCP/DSI listener first so ephemeral port 0 resolves before building FPGetSrvrInfo
-        var resolvedTCPPort: UInt16?
-        #if !os(WASI)
-        if let dsiTransport {
-            try await dsiTransport.startListening()
-            resolvedTCPPort = await dsiTransport.boundPort
-        }
-        #endif
+        let tcpPort = try await startTCPListener()
+        if stopping || stopped { return await endInterruptedStart() }
+        prepareSharedState(tcpPort: tcpPort)
 
-        if stopping || stopped {
-            #if !os(WASI)
-            await dsiTransport?.stopListening()
-            #endif
-            isRunning = false
-            return
-        }
-
-        // Built for each request, because it has this computer's addresses, and these can change while the server runs.
-        let dsiInfo: @Sendable () -> Data = { [weak self, resolvedTCPPort] in
-            self?.buildServerInfo(
-                forTCP: true,
-                tcpPort: resolvedTCPPort,
-                origin: .localLAN,
-                transportKind: .tcp
-            ) ?? Data()
-        }
-        shared.setServerInfo(on: .tcp) { _ in dsiInfo() }
-        shared.setDisconnectSessionHandler { [weak self] oldSessionID in
-            await self?.disconnectSession(id: oldSessionID, grace: .zero, replyTimeout: .seconds(2))
-        }
-
-        if let aspTransport {
-            await prepare(aspTransport, tcpPort: resolvedTCPPort)
-            if stopping || stopped {
-                #if !os(WASI)
-                await dsiTransport?.stopListening()
-                #endif
-                isRunning = false
-                return
-            }
-            do {
+        do {
+            if let aspTransport {
+                await prepare(aspTransport, tcpPort: tcpPort)
+                if stopping || stopped { return await endInterruptedStart() }
                 try await aspTransport.startListening()
-            } catch {
-                #if !os(WASI)
-                await dsiTransport?.stopListening()
-                #endif
-                throw error
             }
+            try await startNetworkService()
+        } catch {
+            await stopTCPListener()
+            throw error
         }
-
-        if let networks {
-            acceptsListeners = true
-            let service = AppleTalkNetworkService(on: networks) { [weak self] network in
-                guard let self else { throw CancellationError() }
-                return try await self.serve(on: network)
-            } stop: { [weak self] in
-                await self?.removeListener($0.id)
-            }
-            networkService = service
-            do {
-                try await service.start()
-            } catch where !stopping && !stopped {
-                acceptsListeners = false
-                networkService = nil
-                #if !os(WASI)
-                await dsiTransport?.stopListening()
-                #endif
-                throw error
-            } catch {}
-        }
-
         if stopping || stopped {
             await aspTransport?.stopListening()
-            #if !os(WASI)
-            await dsiTransport?.stopListening()
-            #endif
-            isRunning = false
-            return
+            return await endInterruptedStart()
         }
 
         #if !os(WASI)
-        if let dsiTransport {
-            await dsiTransport.setServerInfo(dsiInfo)
-        }
-        #endif
-
-        #if os(macOS)
-        if config.enableTCP && config.enableBonjour, !stopping, !stopped, let port = resolvedTCPPort, port > 0 {
-            let adv = DSIBonjourAdvertiser()
-            adv.start(
-                name: config.serverName,
-                port: port,
-                timeMachineVolumes: currentTimeMachineTargets(),
-                macAddress: advertisedMACAddress
-            )
-            self.bonjourAdvertiser = adv
-        }
-        #elseif os(Linux)
-        if config.enableTCP && config.enableBonjour, !stopping, !stopped, let port = resolvedTCPPort, port > 0 {
-            let adv = LinuxAvahiAdvertiser()
-            adv.start(
-                name: config.serverName,
-                port: port,
-                timeMachineVolumes: currentTimeMachineTargets(),
-                macAddress: advertisedMACAddress
-            )
-            self.avahiAdvertiser = adv
-        }
-        #endif
-
-        #if !os(WASI)
-        // Start SLPv1 (RFC 2165, 224.0.1.22:427) + SLPv2 (RFC 2608, 239.255.255.253:427) Service Agent
-        // alongside Bonjour so Mac OS 8.5–9 Network Browser & Mac OS X 10.0–10.1 discover this DSI server.
-        // Uses `startGracefully()` so an unprivileged or busy UDP port 427 never aborts TCP/DSI serving.
-        if config.enableTCP && config.enableSLP, !stopping, !stopped, let port = resolvedTCPPort, port > 0 {
-            // Without fixed addresses, the agent uses those that this computer has when it is asked.
-            let agent = SLPServiceAgent(port: config.slpPort, localAddresses: config.advertisedTCPAddresses)
-            let name = config.serverName
-            // Registers `service:afpovertcp://` plus legacy `afp://` alias for Mac OS 8.5–9 / Netatalk UAs.
-            await agent.registerOnEveryAddress { .afpOverTCP(name: name, host: $0, port: port) }
-            if stopping || stopped {
-                // Shutdown began while awaiting registration; do not start the Service Agent.
-            } else if await agent.startGracefully() {
-                if stopping || stopped {
-                    // Shutdown raced with `startGracefully()`; stop immediately so the socket is not leaked.
-                    await agent.stop()
-                } else {
-                    self.slpAgent = agent
-                }
-            }
+        await dsiTransport?.setServerInfo { [shared] in shared.serverInfo(on: .tcp, isP2P: false) ?? Data() }
+        if let tcpPort, tcpPort > 0 {
+            startBonjour(port: tcpPort)
+            await startSLPAgent(port: tcpPort)
         }
         #endif
 
         transportsStarted = true
         acceptsListeners = true
         resumeReadyWaiters()
-
         logger.info("AFP Server '\(config.serverName)' ready - listening for connections")
+        await acceptSessionsUntilStopped()
+    }
 
-        // Process incoming sessions concurrently from every active transport
+    /// Listens for TCP connections, if the server has TCP, and returns the port that it got.
+    private func startTCPListener() async throws -> UInt16? {
+        #if !os(WASI)
+        guard let dsiTransport else { return nil }
+        try await dsiTransport.startListening()
+        return await dsiTransport.boundPort
+        #else
+        return nil
+        #endif
+    }
+
+    private func stopTCPListener() async {
+        #if !os(WASI)
+        await dsiTransport?.stopListening()
+        #endif
+    }
+
+    /// Ends ``run()`` after `stop()` was called while the server was still starting.
+    private func endInterruptedStart() async {
+        await stopTCPListener()
+        isRunning = false
+    }
+
+    /// Gives the sessions what they need from the server: its status reply for TCP, and a way to end an old session.
+    private func prepareSharedState(tcpPort: UInt16?) {
+        // Built for each request, because it has this computer's addresses, and these can change while the server runs.
+        shared.setServerInfo(on: .tcp) { [weak self] _ in
+            self?.buildServerInfo(
+                forTCP: true,
+                tcpPort: tcpPort,
+                origin: .localLAN,
+                transportKind: .tcp
+            ) ?? Data()
+        }
+        shared.setDisconnectSessionHandler { [weak self] oldSessionID in
+            await self?.disconnectSession(id: oldSessionID, grace: .zero, replyTimeout: .seconds(2))
+        }
+    }
+
+    /// Serves every network in `networks`, and those that appear later.
+    private func startNetworkService() async throws {
+        guard let networks else { return }
+        acceptsListeners = true
+        let service = AppleTalkNetworkService(on: networks) { [weak self] network in
+            guard let self else { throw CancellationError() }
+            return try await self.serve(on: network)
+        } stop: { [weak self] in
+            await self?.removeListener($0.id)
+        }
+        networkService = service
+        do {
+            try await service.start()
+        } catch where !stopping && !stopped {
+            acceptsListeners = false
+            networkService = nil
+            throw error
+        } catch {}
+    }
+
+    #if !os(WASI)
+    /// Announces the server with Bonjour, or through Avahi on Linux.
+    private func startBonjour(port: UInt16) {
+        guard config.enableTCP && config.enableBonjour, !stopping, !stopped else { return }
+        #if os(macOS)
+        let advertiser = DSIBonjourAdvertiser()
+        bonjourAdvertiser = advertiser
+        #elseif os(Linux)
+        let advertiser = LinuxAvahiAdvertiser()
+        avahiAdvertiser = advertiser
+        #endif
+        advertiser.start(
+            name: config.serverName,
+            port: port,
+            timeMachineVolumes: currentTimeMachineTargets(),
+            macAddress: advertisedMACAddress
+        )
+    }
+
+    /// Start SLPv1 (RFC 2165, 224.0.1.22:427) + SLPv2 (RFC 2608, 239.255.255.253:427) Service Agent
+    /// alongside Bonjour so Mac OS 8.5–9 Network Browser & Mac OS X 10.0–10.1 discover this DSI server.
+    ///
+    /// Uses `startGracefully()` so an unprivileged or busy UDP port 427 never aborts TCP/DSI serving.
+    private func startSLPAgent(port: UInt16) async {
+        guard config.enableTCP && config.enableSLP, !stopping, !stopped else { return }
+        // Without fixed addresses, the agent uses those that this computer has when it is asked.
+        let agent = SLPServiceAgent(port: config.slpPort, localAddresses: config.advertisedTCPAddresses)
+        let name = config.serverName
+        // Registers `service:afpovertcp://` plus legacy `afp://` alias for Mac OS 8.5–9 / Netatalk UAs.
+        await agent.registerOnEveryAddress { .afpOverTCP(name: name, host: $0, port: port) }
+        // Don't start the agent when the server was stopped while it registered.
+        guard !stopping, !stopped, await agent.startGracefully() else { return }
+        if stopping || stopped {
+            // Shutdown raced with `startGracefully()`; stop immediately so the socket is not leaked.
+            await agent.stop()
+        } else {
+            slpAgent = agent
+        }
+    }
+    #endif
+
+    /// Serves the sessions of every listener, and returns when the server has stopped.
+    private func acceptSessionsUntilStopped() async {
         var streams: [(sessions: AsyncStream<any AFPServerSession>, listener: ASPServer?)] = []
         if let aspTransport {
             streams.append((aspTransport.incomingSessions, aspTransport))
@@ -1114,49 +1111,9 @@ public actor AFPServerCore {
         graceCut = false
 
         if isRunning {
-            let hasMessage = !(message ?? "").isEmpty
             if let message, !message.isEmpty { shared.serverMessage = message }
-
             if grace > .zero {
-                inGraceCountdown = true
-                let initialMinutes = AFPAttention.shutdownMinutes(for: grace)
-                let deadline = ContinuousClock.now + grace
-
-                if initialMinutes == 0 {
-                    // Sub-30s grace (rounds to 0m): block new logins immediately and send 0m warning
-                    shared.isGoingDown = true
-                    let code = AFPAttention.shutdown(minutes: 0, withMessage: hasMessage)
-                    let attentions = Task { await self.sendAttentionToAll(code) }
-                    await waitForGraceStep(grace)
-                    _ = attentions
-                } else {
-                    var currentMinutes = initialMinutes
-                    while !shutdownCancelled && !graceCut && !stopped {
-                        // ASIP 6.2.0 @ 10137064: block new logins once <= 5 minutes remain
-                        if currentMinutes <= AFPAttention.loginBlockThresholdMinutes {
-                            shared.isGoingDown = true
-                        }
-                        let code = AFPAttention.shutdown(minutes: currentMinutes, withMessage: hasMessage)
-                        let attentions = Task { await self.sendAttentionToAll(code) }
-
-                        guard let nextMinutes = AFPAttention.nextShutdownStep(from: currentMinutes) else {
-                            // Final 0m step reached: brief drain pause (ASIP 3 * 15 ticks) before closing
-                            _ = attentions
-                            if !graceCut && !shutdownCancelled {
-                                await waitForGraceStep(.milliseconds(50))
-                            }
-                            break
-                        }
-
-                        let targetInstant = deadline - .seconds(Int64(nextMinutes) * 60)
-                        let sleepDuration = max(.zero, targetInstant - ContinuousClock.now)
-                        await waitForGraceStep(sleepDuration)
-                        _ = attentions
-                        currentMinutes = nextMinutes
-                    }
-                }
-                inGraceCountdown = false
-
+                await countDown(grace, withMessage: !(message ?? "").isEmpty)
                 // If cancelShutdown() aborted this countdown, leave the server running cleanly.
                 if shutdownCancelled {
                     shutdownCancelled = false
@@ -1171,7 +1128,60 @@ public actor AFPServerCore {
             // them). CloseSess follows those replies instead.
         }
         shared.isGoingDown = true
+        await stopAnnouncing()
+        await closeEverything(replyTimeout: replyTimeout)
 
+        isRunning = false
+        stopped = true
+        resumeReadyWaiters()
+        for waiter in stopWaiters + endWaiters { waiter.resume() }
+        stopWaiters.removeAll()
+        endWaiters.removeAll()
+        logger.info("AFPServer stopped")
+    }
+
+    /// Warns the users until the grace period is over, cut short or cancelled.
+    private func countDown(_ grace: Duration, withMessage hasMessage: Bool) async {
+        inGraceCountdown = true
+        defer { inGraceCountdown = false }
+        let deadline = ContinuousClock.now + grace
+        var minutes = AFPAttention.shutdownMinutes(for: grace)
+
+        if minutes == 0 {
+            // Sub-30s grace (rounds to 0m): block new logins immediately and send 0m warning
+            shared.isGoingDown = true
+            announceShutdown(in: 0, withMessage: hasMessage)
+            await waitForGraceStep(grace)
+            return
+        }
+        while !shutdownCancelled && !graceCut && !stopped {
+            // ASIP 6.2.0 @ 10137064: block new logins once <= 5 minutes remain
+            if minutes <= AFPAttention.loginBlockThresholdMinutes {
+                shared.isGoingDown = true
+            }
+            announceShutdown(in: minutes, withMessage: hasMessage)
+
+            guard let nextMinutes = AFPAttention.nextShutdownStep(from: minutes) else {
+                // Final 0m step reached: brief drain pause (ASIP 3 * 15 ticks) before closing
+                if !graceCut && !shutdownCancelled {
+                    await waitForGraceStep(.milliseconds(50))
+                }
+                return
+            }
+            let nextStep = deadline - .seconds(Int64(nextMinutes) * 60)
+            await waitForGraceStep(max(.zero, nextStep - ContinuousClock.now))
+            minutes = nextMinutes
+        }
+    }
+
+    /// Tells every client how long the server still runs, without waiting for their answers.
+    private func announceShutdown(in minutes: UInt16, withMessage hasMessage: Bool) {
+        let code = AFPAttention.shutdown(minutes: minutes, withMessage: hasMessage)
+        Task { await self.sendAttentionToAll(code) }
+    }
+
+    /// Takes the server out of Bonjour and SLP.
+    private func stopAnnouncing() async {
         #if os(macOS)
         bonjourAdvertiser?.stop()
         bonjourAdvertiser = nil
@@ -1188,7 +1198,10 @@ public actor AFPServerCore {
             await agent.stop()
         }
         #endif
+    }
 
+    /// Ends the sessions, closes the listeners, and saves the volumes' state.
+    private func closeEverything(replyTimeout: Duration) async {
         for listener in aspListeners { await listener.stopAcceptingSessions() }
         #if !os(WASI)
         await dsiTransport?.stopAcceptingSessions()
@@ -1213,14 +1226,6 @@ public actor AFPServerCore {
         }
         #endif
         await closeStateStores()
-
-        isRunning = false
-        stopped = true
-        resumeReadyWaiters()
-        for waiter in stopWaiters + endWaiters { waiter.resume() }
-        stopWaiters.removeAll()
-        endWaiters.removeAll()
-        logger.info("AFPServer stopped")
     }
 
     /// Has every volume save its state, for at most ten seconds each way out: a volume stuck in a
@@ -1396,68 +1401,24 @@ public actor AFPServerCore {
         origin: AFPSessionOrigin = .localLAN,
         transportKind: AFPTransportKind? = nil
     ) -> Data {
-        var data = Data()
-
-        let headerSize = 10
         // The TCP address belongs to this computer's own network. A peer cannot reach it, or reaches
         // another computer that has the same private address on the peer's network.
         let includeTCPMeta = config.enableTCP && !origin.isVerifiedP2PPeer
-        let effectiveTransport = transportKind ?? (forTCP ? .tcp : .etherTalk)
+        let versions = statusVersions(forTCP: forTCP, includeTCPMeta: includeTCPMeta)
+        // Netatalk #3280; verified P2P peers always see "No User Authent" even when local LAN
+        // allowGuest == false.
+        let uams = config.advertisedUAMs(for: origin, transport: transportKind ?? (forTCP ? .tcp : .etherTalk))
 
-        // Server name (Pascal string in configured Mac script encoding, max 31 bytes)
-        let serverNameBytes = config.macEncoding.encodeTruncated(config.serverName, maxBytes: 31)
-        let serverNamePascal = Data([UInt8(serverNameBytes.count)]) + serverNameBytes
-
-        // Machine type (Pascal string)
-        let machineTypeBytes = config.macEncoding.encodeTruncated(config.machineType, maxBytes: 31)
-        let machineTypePascal = Data([UInt8(machineTypeBytes.count)]) + machineTypeBytes
-
-        // AFP versions: per-transport gating.
-        // - DSI/TCP (forTCP == true): when default supportedVersions are in effect, prepend
-        //   AFP3.2 / AFP3.1 / AFPX03 / AFP2.2; if caller passed a custom version list (e.g.
-        //   AFP 3.x-only or AFP 2.2-only for NetBoot/tests), respect it verbatim.
-        // - ASP/AppleTalk (forTCP == false): strictly strip any AFP 3.x strings (Apple AFP spec
-        //   forbids AFP 3.x over ASP), and include "AFP2.2" when TCP is enabled.
-        var versions: [String]
-        if forTCP {
-            if config.supportedVersions == AFPServerConfig.Defaults.supportedVersions {
-                versions = ["AFP3.2", "AFP3.1", "AFPX03", "AFP2.2"] + config.supportedVersions
-            } else {
-                versions = config.supportedVersions
-            }
-        } else {
-            versions = config.supportedVersions.filter {
-                !(AFPServerProtocolVersion(wireString: $0)?.isAFP3 ?? false)
-            }
-            if versions.isEmpty {
-                versions = AFPServerConfig.Defaults.supportedVersions
-            }
-            if includeTCPMeta && !versions.contains("AFP2.2") {
-                versions.insert("AFP2.2", at: 0)
-            }
-        }
-
-        var versionsData = Data([UInt8(versions.count)])
-        for ver in versions {
-            let verBytes = MacRomanCodec.encode(ver) ?? Data()
-            versionsData.append(UInt8(min(verBytes.count, 31)))
-            versionsData.append(verBytes.prefix(31))
-        }
-
-        // Per-transport & per-origin UAM list (Netatalk #3280; verified P2P peers always see
-        // "No User Authent" even when local LAN allowGuest == false).
-        let uams = config.advertisedUAMs(for: origin, transport: effectiveTransport)
-        var uamData = Data([UInt8(uams.count)])
-        for uam in uams {
-            let uamBytes = MacRomanCodec.encode(uam) ?? Data()
-            uamData.append(UInt8(min(uamBytes.count, 31)))
-            uamData.append(uamBytes.prefix(31))
-        }
+        let serverName = Self.pascalString(config.macEncoding.encodeTruncated(config.serverName, maxBytes: 31))
+        let machineType = Self.pascalString(config.macEncoding.encodeTruncated(config.machineType, maxBytes: 31))
+        let versionList = Self.pascalStrings(versions)
+        let uamList = Self.pascalStrings(uams)
 
         // AFP 3.0+ UTF-8 server name is advertised exclusively on DSI/TCP when AFP 3.x versions are listed.
         let includeUTF8ServerName = includeTCPMeta && forTCP
             && versions.contains(where: { AFPServerProtocolVersion(wireString: $0)?.isAFP3 == true })
-        let nameEnd = headerSize + serverNamePascal.count
+        let headerSize = 10
+        let nameEnd = headerSize + serverName.count
         let padBytes = (includeTCPMeta && nameEnd % 2 != 0) ? 1 : 0
         // Positional optional offset slots after serverName + evenPad (AFP 2.2 = 2 slots, AFP 3.0+ UTF8ServerName = 4 slots):
         //   slot 0: signatureOffset
@@ -1466,126 +1427,137 @@ public actor AFPServerCore {
         //   slot 3: utf8ServerNameOffset
         let optionalOffsetsSize: Int = includeUTF8ServerName ? 8 : (includeTCPMeta ? 4 : 0)
 
-        var wireFlags = advertisedFlags
-        if !includeTCPMeta {
-            wireFlags &= ~(AFPServerFlags.supportsServerSignature | AFPServerFlags.supportsTCP)
-        }
-        if includeUTF8ServerName {
-            wireFlags |= AFPServerFlags.supportsUTF8ServerName
-        } else {
-            wireFlags &= ~AFPServerFlags.supportsUTF8ServerName
-        }
-
         let machineTypeOffset = UInt16(nameEnd + padBytes + optionalOffsetsSize)
-        let versionsOffset = machineTypeOffset + UInt16(machineTypePascal.count)
-        let uamOffset = versionsOffset + UInt16(versionsData.count)
+        let versionsOffset = machineTypeOffset + UInt16(machineType.count)
+        let uamOffset = versionsOffset + UInt16(versionList.count)
         // Always include the 256-byte ICN# volume icon immediately after the UAM list
         // (matching ASIP 6.2.0 SetupGetStatus @ 1006ff9c) and guarantee offset >= 0x2a so
         // AppleShare 3.7.4/3.8.8 FSMT 1801's `lea (-0x2a, A2), A1` bug never underflows or
         // dereferences NULL (0xFFFFFFD6).
-        let uamEnd = Int(uamOffset) + uamData.count
+        let uamEnd = Int(uamOffset) + uamList.count
         let iconPadBytes = max(0, Self.minimumSafeVolumeIconOffset - uamEnd)
         let volumeIconOffset = UInt16(uamEnd + iconPadBytes)
 
-        let signatureOffset: UInt16 = includeTCPMeta ? (volumeIconOffset + UInt16(Self.defaultVolumeIcon.count)) : 0
-        let networkAddressesOffset: UInt16 = includeTCPMeta ? (signatureOffset + 16) : 0
-
-        // Build network addresses block when TCP is enabled
-        var netAddrBlock = Data()
-        if includeTCPMeta {
-            let port = tcpPort ?? config.tcpPort
-            var ipStrings = config.advertisedTCPAddresses
-            #if !os(WASI)
-            if ipStrings.isEmpty {
-                ipStrings = DSINetworkAddressHelper.localIPv4Addresses()
-            }
-            #endif
-            let octetsList = ipStrings.compactMap { IPv4Text.octets($0.trimmingWhitespace()) }
-
-            // AppleShare 3.7.4 ASP single-packet GetStatus framing guard (*Inside AppleTalk* Ch. 9 p. 9-4,
-            // Ch. 11 p. 11-28, `docs/reverse-engineering/06-afp-appleshare.md` §5.5):
-            // Keep ASP FPGetSrvrInfo <= kATPMaxPayloadSize (578 bytes) so single-packet ATP GetStatus
-            // replies never fragment or truncate on AppleShare 3.7.4 while preserving the 256B ICN#.
-            let entryBytes = port == 548 ? 6 : 8
-            let maxEntries: Int
-            if !forTCP {
-                let remaining = max(1, kATPMaxPayloadSize - Int(networkAddressesOffset))
-                maxEntries = min(8, max(0, (remaining - 1) / entryBytes))
-            } else {
-                maxEntries = 8
-            }
-
-            let capped = Array(octetsList.prefix(maxEntries))
-            netAddrBlock.append(UInt8(capped.count))
-            for octets in capped {
-                if port == 548 {
-                    // AFP 2.2 Tag 0x01: 4-byte IPv4 address (default port 548)
-                    netAddrBlock.append(0x06) // length = 2 + 4
-                    netAddrBlock.append(0x01) // tag = IPv4
-                    netAddrBlock.append(contentsOf: octets)
-                } else {
-                    // AFP 2.2 Tag 0x02: 4-byte IPv4 address + 2-byte port
-                    netAddrBlock.append(0x08) // length = 2 + 6
-                    netAddrBlock.append(0x02) // tag = IPv4 + port
-                    netAddrBlock.append(contentsOf: octets)
-                    netAddrBlock.append(contentsOf: port.bigEndianBytes)
-                }
-            }
-        }
-
-        // AFP 3.0+ UTF-8 server name block: UInt16 BE byte length + UTF-8 bytes (no encoding hint).
-        var utf8ServerNameBlock = Data()
-        let utf8ServerNameOffset: UInt16
-        if includeUTF8ServerName {
-            let utf8Bytes = Array(config.serverName.utf8.prefix(Int(UInt16.max)))
-            utf8ServerNameBlock.append(contentsOf: UInt16(utf8Bytes.count).bigEndianBytes)
-            utf8ServerNameBlock.append(contentsOf: utf8Bytes)
-            utf8ServerNameOffset = networkAddressesOffset + UInt16(netAddrBlock.count)
-        } else {
-            utf8ServerNameOffset = 0
-        }
-
         // Fixed header (10 bytes)
+        var data = Data()
         data.append(contentsOf: machineTypeOffset.bigEndianBytes)
         data.append(contentsOf: versionsOffset.bigEndianBytes)
         data.append(contentsOf: uamOffset.bigEndianBytes)
         data.append(contentsOf: volumeIconOffset.bigEndianBytes)
-        data.append(contentsOf: wireFlags.bigEndianBytes)
-
-        // Server name
-        data.append(serverNamePascal)
-        if padBytes > 0 {
-            data.append(0x00)
-        }
-
-        // Optional offsets (AFP 2.2 / AFP 3.0+)
-        if includeTCPMeta {
-            data.append(contentsOf: signatureOffset.bigEndianBytes)
-            data.append(contentsOf: networkAddressesOffset.bigEndianBytes)
-            if includeUTF8ServerName {
-                data.append(contentsOf: UInt16(0).bigEndianBytes) // directoryNamesOffset (unused)
-                data.append(contentsOf: utf8ServerNameOffset.bigEndianBytes)
-            }
-        }
+        data.append(contentsOf: statusFlags(tcp: includeTCPMeta, utf8ServerName: includeUTF8ServerName).bigEndianBytes)
+        data.append(serverName)
 
         // Variable sections (exact ASIP 6.2.0 order: machineType -> versions -> uams -> icon -> sig -> netAddrs -> utf8Name)
-        data.append(machineTypePascal)
-        data.append(versionsData)
-        data.append(uamData)
-        if iconPadBytes > 0 {
-            data.append(Data(count: iconPadBytes))
-        }
-        data.append(Self.defaultVolumeIcon)
+        let sections = machineType + versionList + uamList + Data(count: iconPadBytes) + Self.defaultVolumeIcon
+        guard includeTCPMeta else { return data + sections }
 
-        if includeTCPMeta {
-            data.append(serverSignature)
-            data.append(netAddrBlock)
-            if includeUTF8ServerName {
-                data.append(utf8ServerNameBlock)
-            }
+        let signatureOffset = volumeIconOffset + UInt16(Self.defaultVolumeIcon.count)
+        let networkAddressesOffset = signatureOffset + 16
+        let addresses = networkAddressBlock(
+            forTCP: forTCP, port: tcpPort ?? config.tcpPort, offset: Int(networkAddressesOffset)
+        )
+        data.append(Data(count: padBytes))
+        data.append(contentsOf: signatureOffset.bigEndianBytes)
+        data.append(contentsOf: networkAddressesOffset.bigEndianBytes)
+        if includeUTF8ServerName {
+            data.append(contentsOf: UInt16(0).bigEndianBytes) // directoryNamesOffset (unused)
+            data.append(contentsOf: (networkAddressesOffset + UInt16(addresses.count)).bigEndianBytes)
         }
-
+        data.append(sections)
+        data.append(serverSignature)
+        data.append(addresses)
+        if includeUTF8ServerName {
+            // UInt16 BE byte length + UTF-8 bytes (no encoding hint).
+            let utf8Name = Array(config.serverName.utf8.prefix(Int(UInt16.max)))
+            data.append(contentsOf: UInt16(utf8Name.count).bigEndianBytes)
+            data.append(contentsOf: utf8Name)
+        }
         return data
+    }
+
+    /// The AFP versions in a status reply, which depend on the transport.
+    ///
+    /// - DSI/TCP: with the default `supportedVersions`, AFP3.2 / AFP3.1 / AFPX03 / AFP2.2 come first. A
+    ///   custom list (such as AFP 3.x-only, or AFP 2.2-only for NetBoot) is used as it is.
+    /// - ASP/AppleTalk: no AFP 3.x (the Apple AFP spec forbids it over ASP), and "AFP2.2" when TCP is enabled.
+    private nonisolated func statusVersions(forTCP: Bool, includeTCPMeta: Bool) -> [String] {
+        if forTCP {
+            guard config.supportedVersions == AFPServerConfig.Defaults.supportedVersions else {
+                return config.supportedVersions
+            }
+            return ["AFP3.2", "AFP3.1", "AFPX03", "AFP2.2"] + config.supportedVersions
+        }
+        var versions = config.supportedVersions.filter {
+            !(AFPServerProtocolVersion(wireString: $0)?.isAFP3 ?? false)
+        }
+        if versions.isEmpty {
+            versions = AFPServerConfig.Defaults.supportedVersions
+        }
+        if includeTCPMeta && !versions.contains("AFP2.2") {
+            versions.insert("AFP2.2", at: 0)
+        }
+        return versions
+    }
+
+    /// The server's flags, without those for parts that the reply leaves out.
+    private nonisolated func statusFlags(tcp: Bool, utf8ServerName: Bool) -> UInt16 {
+        var flags = advertisedFlags
+        if !tcp {
+            flags &= ~(AFPServerFlags.supportsServerSignature | AFPServerFlags.supportsTCP)
+        }
+        if utf8ServerName {
+            flags |= AFPServerFlags.supportsUTF8ServerName
+        } else {
+            flags &= ~AFPServerFlags.supportsUTF8ServerName
+        }
+        return flags
+    }
+
+    /// The server's TCP addresses: a count, then one entry for each (AFP 2.2).
+    ///
+    /// - Parameter offset: Where the block starts in the reply.
+    private nonisolated func networkAddressBlock(forTCP: Bool, port: UInt16, offset: Int) -> Data {
+        var ipStrings = config.advertisedTCPAddresses
+        #if !os(WASI)
+        if ipStrings.isEmpty {
+            ipStrings = DSINetworkAddressHelper.localIPv4Addresses()
+        }
+        #endif
+        let addresses = ipStrings.compactMap { IPv4Text.octets($0.trimmingWhitespace()) }
+
+        // AppleShare 3.7.4 ASP single-packet GetStatus framing guard (*Inside AppleTalk* Ch. 9 p. 9-4,
+        // Ch. 11 p. 11-28, `docs/reverse-engineering/06-afp-appleshare.md` §5.5):
+        // Keep ASP FPGetSrvrInfo <= kATPMaxPayloadSize (578 bytes) so single-packet ATP GetStatus
+        // replies never fragment or truncate on AppleShare 3.7.4 while preserving the 256B ICN#.
+        let usesDefaultPort = port == 548
+        var maxEntries = 8
+        if !forTCP {
+            let remaining = max(1, kATPMaxPayloadSize - offset)
+            maxEntries = min(maxEntries, max(0, (remaining - 1) / (usesDefaultPort ? 6 : 8)))
+        }
+
+        let listed = addresses.prefix(maxEntries)
+        var block = Data([UInt8(listed.count)])
+        for octets in listed {
+            // Length of the entry, then tag 0x01: IPv4 address, or tag 0x02: IPv4 address and port.
+            block.append(contentsOf: usesDefaultPort ? [0x06, 0x01] : [0x08, 0x02])
+            block.append(contentsOf: octets)
+            if !usesDefaultPort { block.append(contentsOf: port.bigEndianBytes) }
+        }
+        return block
+    }
+
+    private static func pascalString(_ bytes: Data) -> Data {
+        Data([UInt8(bytes.count)]) + bytes
+    }
+
+    /// A count, then each string with its length, cut to 31 bytes.
+    private static func pascalStrings(_ strings: [String]) -> Data {
+        var list = Data([UInt8(strings.count)])
+        for string in strings {
+            list.append(pascalString((MacRomanCodec.encode(string) ?? Data()).prefix(31)))
+        }
+        return list
     }
 
     private static func makeServerSignature(name: String) -> Data {

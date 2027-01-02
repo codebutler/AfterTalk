@@ -158,151 +158,132 @@ final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Sendable {
         }
 
         switch packet.header.command {
-        case .getStatus:
-            let reqID = packet.header.requestID
-            let ch = self.channel
-            let srv = self.server
-            accepted()
-            work.yield { [weak self] in
-                let info = (try? await srv.handleGetStatus()) ?? Data()
-                var reply = DSIPacketBuilder.replyHeader(
-                    command: .getStatus,
-                    requestID: reqID,
-                    errorCode: 0,
-                    payloadLength: UInt32(info.count)
-                )
-                reply.append(info)
-                DSIServer.writeToChannel(ch, data: reply) { [weak self] in self?.answered() }
-            }
-
-        case .openSession:
-            guard session == nil else {
-                // Already open on this TCP connection
-                let errReply = DSIPacketBuilder.replyHeader(
-                    command: .openSession,
-                    requestID: packet.header.requestID,
-                    errorCode: UInt32(bitPattern: AFPResultCode.miscErr.rawValue),
-                    payloadLength: 0
-                )
-                accepted()
-                DSIServer.writeToChannel(channel, data: errReply) { [weak self] in self?.answered() }
-                return
-            }
-            sessionSetupPending = true
-            let reqID = packet.header.requestID
-            let ch = self.channel
-            let srv = self.server
-            Task { [weak self] in
-                let opened = await srv.openSession(for: ch, requestID: reqID)
-                ch.eventLoop.execute { [weak self] in
-                    guard let self else {
-                        if let opened {
-                            Task {
-                                await srv.removeSession(opened.sessionID)
-                                await opened.handleDisconnect()
-                            }
-                        }
-                        return
-                    }
-                    if self.isChannelInactive || !ch.isActive {
-                        self.sessionSetupPending = false
-                        self.deferredPackets.removeAll()
-                        if let opened {
-                            Task {
-                                await srv.removeSession(opened.sessionID)
-                                await opened.handleDisconnect()
-                            }
-                        }
-                        return
-                    }
-                    self.session = opened
-                    self.sessionSetupPending = false
-                    let pending = self.deferredPackets
-                    self.deferredPackets.removeAll()
-                    for pkt in pending {
-                        self.handlePacket(pkt)
-                    }
-                }
-            }
-
-        case .tickle:
+        case .getStatus: sendStatus(requestID: packet.header.requestID)
+        case .openSession: openSession(requestID: packet.header.requestID)
+        case .closeSession: closeSession(requestID: packet.header.requestID)
+        case .command: runCommand(packet)
+        case .write: runWrite(packet)
+        case .tickle, .attention:
             if let activeSession = session {
                 noteActivity(of: activeSession)
             }
+        }
+    }
 
-        case .closeSession:
-            let reply = DSIPacketBuilder.replyHeader(
-                command: .closeSession,
-                requestID: packet.header.requestID,
+    private func sendStatus(requestID: UInt16) {
+        accepted()
+        work.yield { [weak self, channel, server] in
+            let info = (try? await server.handleGetStatus()) ?? Data()
+            var reply = DSIPacketBuilder.replyHeader(
+                command: .getStatus,
+                requestID: requestID,
                 errorCode: 0,
-                payloadLength: 0
+                payloadLength: UInt32(info.count)
             )
-            DSIServer.writeToChannel(channel, data: reply)
-            let activeSession = session
-            session = nil
-            if let activeSession {
-                work.yield { [server] in
-                    await server.removeSession(activeSession.sessionID)
-                    await activeSession.terminate(reason: .clientClosed, sendCloseSession: false)
+            reply.append(info)
+            DSIServer.writeToChannel(channel, data: reply) { [weak self] in self?.answered() }
+        }
+    }
+
+    private func sendError(_ code: AFPResultCode, to command: DSICommand, requestID: UInt16) {
+        let reply = DSIPacketBuilder.replyHeader(
+            command: command,
+            requestID: requestID,
+            errorCode: UInt32(bitPattern: code.rawValue),
+            payloadLength: 0
+        )
+        accepted()
+        DSIServer.writeToChannel(channel, data: reply) { [weak self] in self?.answered() }
+    }
+
+    /// Opens the connection's one session. Packets that arrive meanwhile wait until it is open.
+    private func openSession(requestID: UInt16) {
+        guard session == nil else { return sendError(.miscErr, to: .openSession, requestID: requestID) }
+        sessionSetupPending = true
+        Task { [weak self, channel, server] in
+            let opened = await server.openSession(for: channel, requestID: requestID)
+            channel.eventLoop.execute { [weak self] in
+                if let self, self.finishOpening(opened) { return }
+                // The client has gone.
+                guard let opened else { return }
+                Task {
+                    await server.removeSession(opened.sessionID)
+                    await opened.handleDisconnect()
                 }
-            } else {
-                channel.close(promise: nil)
             }
+        }
+    }
 
-        case .command:
-            guard let activeSession = session else {
-                channel.close(promise: nil)
-                return
-            }
-            let reqID = packet.header.requestID
-            let payload = packet.payload
-            accepted()
-            work.yield { [weak self] in
-                await activeSession.enqueueCommand(
-                    dsiCommand: .command,
-                    requestID: reqID,
-                    afpPayload: payload,
-                    writeData: nil,
-                    answered: { [weak self] in self?.answered() }
-                )
-            }
+    /// Takes over the new session and handles the packets that waited for it.
+    /// - Returns: False if the connection has closed in the meantime.
+    private func finishOpening(_ opened: DSIServerSessionImpl?) -> Bool {
+        sessionSetupPending = false
+        let waiting = deferredPackets
+        deferredPackets.removeAll()
+        guard !isChannelInactive, channel.isActive else { return false }
+        session = opened
+        for packet in waiting {
+            handlePacket(packet)
+        }
+        return true
+    }
 
-        case .write:
-            guard let activeSession = session else {
-                channel.close(promise: nil)
-                return
-            }
-            let reqID = packet.header.requestID
-            let dataOffset = Int(packet.header.errorCode)
-            guard dataOffset >= 1, dataOffset <= packet.payload.count else {
-                let errReply = DSIPacketBuilder.replyHeader(
-                    command: .write,
-                    requestID: reqID,
-                    errorCode: UInt32(bitPattern: AFPResultCode.paramErr.rawValue),
-                    payloadLength: 0
-                )
-                accepted()
-                DSIServer.writeToChannel(channel, data: errReply) { [weak self] in self?.answered() }
-                return
-            }
-            let base = packet.payload.startIndex
-            let afpPayload = Data(packet.payload[base..<(base + dataOffset)])
-            let writeBody = Data(packet.payload[(base + dataOffset)..<packet.payload.endIndex])
-            accepted()
-            work.yield { [weak self] in
-                await activeSession.enqueueCommand(
-                    dsiCommand: .write,
-                    requestID: reqID,
-                    afpPayload: afpPayload,
-                    writeData: writeBody,
-                    answered: { [weak self] in self?.answered() }
-                )
-            }
+    private func closeSession(requestID: UInt16) {
+        let reply = DSIPacketBuilder.replyHeader(
+            command: .closeSession,
+            requestID: requestID,
+            errorCode: 0,
+            payloadLength: 0
+        )
+        DSIServer.writeToChannel(channel, data: reply)
+        guard let activeSession = session else {
+            channel.close(promise: nil)
+            return
+        }
+        session = nil
+        work.yield { [server] in
+            await server.removeSession(activeSession.sessionID)
+            await activeSession.terminate(reason: .clientClosed, sendCloseSession: false)
+        }
+    }
 
-        case .attention:
-            if let activeSession = session {
-                noteActivity(of: activeSession)
-            }
+    private func runCommand(_ packet: DSIFramer.Packet) {
+        enqueue(.command, requestID: packet.header.requestID, payload: packet.payload, writeData: nil)
+    }
+
+    /// A write has its command block first and then the data. The header says where the data starts.
+    private func runWrite(_ packet: DSIFramer.Packet) {
+        guard session != nil else {
+            channel.close(promise: nil)
+            return
+        }
+        let requestID = packet.header.requestID
+        let dataOffset = Int(packet.header.errorCode)
+        guard dataOffset >= 1, dataOffset <= packet.payload.count else {
+            return sendError(.paramErr, to: .write, requestID: requestID)
+        }
+        enqueue(
+            .write, requestID: requestID,
+            payload: Data(packet.payload.prefix(dataOffset)),
+            writeData: Data(packet.payload.dropFirst(dataOffset))
+        )
+    }
+
+    /// Hands an AFP command to the session. Without a session the connection is closed.
+    private func enqueue(_ command: DSICommand, requestID: UInt16, payload: Data, writeData: Data?) {
+        guard let activeSession = session else {
+            channel.close(promise: nil)
+            return
+        }
+        accepted()
+        work.yield { [weak self] in
+            await activeSession.enqueueCommand(
+                dsiCommand: command,
+                requestID: requestID,
+                afpPayload: payload,
+                writeData: writeData,
+                answered: { [weak self] in self?.answered() }
+            )
         }
     }
 }

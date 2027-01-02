@@ -478,6 +478,60 @@ private actor WriteAbandonment {
     var isOver: Bool { deadline.map { $0 <= .now } ?? false }
 }
 
+/// Actor-isolated write transfer progress shared between WriteContinue responder and retry loop.
+/// Per Inside AppleTalk, 2nd Ed., Ch. 9 ("Exactly-Once Transactions", pp. 9-12–9-15) and
+/// Ch. 11 ("SPWrite", pp. 11-16–11-18), each server WriteContinue is an XO ATP transaction:
+/// if a Classic Mac NIC drops one TResp packet from an 8-packet burst, the server retransmits
+/// the SAME WriteContinue TID with an updated ATP bitmap (e.g. 0x80 for missing seq 7).
+/// Caching sent chunks by TID lets us retransmit strictly the requested missing packets
+/// without advancing `offset` (preventing both infinite hangs and silent corruption).
+private actor WriteTransfer {
+    var offset = 0
+    var progressCount = 0
+    var duplicateResendCount = 0
+    var sentChunksByTID: [UInt16: Data] = [:]
+
+    /// Returns `(chunk, isRetransmission)` for an inbound `WriteContinue` request.
+    func resolveChunk(
+        for request: WriteContinueRequest,
+        writeData: Data
+    ) -> (chunk: Data, isRetransmission: Bool)? {
+        if let cached = sentChunksByTID[request.transactionID] {
+            duplicateResendCount += 1
+            // Count a bounded number of legitimate XO packet-loss retransmissions as progress
+            // so Task 2 lets ATP recovery finish without allowing an infinite hang.
+            if duplicateResendCount <= 8 {
+                progressCount += 1
+            }
+            return (cached, true)
+        }
+
+        // WriteContinueReply data rides in ATP response packets of at most 578 bytes
+        // each (Inside AppleTalk 11-34), bounded by the request's bitmap.
+        let packetsAllowed = max(1, (~request.bitmap).trailingZeroBitCount)
+        let replyLimit = min(request.bufferSize, packetsAllowed * ATPPacketBuilder.maxUserData)
+        guard let chunkResult = ASPWriteChunkCalculator.calculateChunk(
+            dataSize: writeData.count,
+            currentOffset: offset,
+            requestedBufferSize: replyLimit
+        ) else {
+            return nil
+        }
+
+        // Slice relative to `writeData.startIndex` so sliced `Data` buffers never trap.
+        let chunkStart = writeData.startIndex + chunkResult.range.lowerBound
+        let chunk = writeData.subdata(in: chunkStart..<(chunkStart + chunkResult.chunkSize))
+        offset += chunkResult.chunkSize
+        sentChunksByTID[request.transactionID] = chunk
+        progressCount += 1
+        duplicateResendCount = 0
+        return (chunk, false)
+    }
+
+    func currentOffset() -> Int { offset }
+    func currentProgressCount() -> Int { progressCount }
+}
+
 private extension ASPClient {
     /// Runs ``handleWriteFlow(userBytes:requestPayload:writeData:serverSSS:writeContinueStream:retryPolicy:abandonment:)``
     /// to its end even if the caller is cancelled.
@@ -530,60 +584,7 @@ private extension ASPClient {
         retryPolicy: ATPRetryPolicy,
         abandonment: WriteAbandonment
     ) async throws -> ASPWriteResponse {
-        // Actor-isolated write transfer progress shared between WriteContinue responder and retry loop.
-        // Per Inside AppleTalk, 2nd Ed., Ch. 9 ("Exactly-Once Transactions", pp. 9-12–9-15) and
-        // Ch. 11 ("SPWrite", pp. 11-16–11-18), each server WriteContinue is an XO ATP transaction:
-        // if a Classic Mac NIC drops one TResp packet from an 8-packet burst, the server retransmits
-        // the SAME WriteContinue TID with an updated ATP bitmap (e.g. 0x80 for missing seq 7).
-        // Caching sent chunks by TID lets us retransmit strictly the requested missing packets
-        // without advancing `offset` (preventing both infinite hangs and silent corruption).
-        actor WriteState {
-            var offset = 0
-            var progressCount = 0
-            var duplicateResendCount = 0
-            var sentChunksByTID: [UInt16: Data] = [:]
-
-            /// Returns `(chunk, isRetransmission)` for an inbound `WriteContinue` request.
-            func resolveChunk(
-                for request: WriteContinueRequest,
-                writeData: Data
-            ) -> (chunk: Data, isRetransmission: Bool)? {
-                if let cached = sentChunksByTID[request.transactionID] {
-                    duplicateResendCount += 1
-                    // Count a bounded number of legitimate XO packet-loss retransmissions as progress
-                    // so Task 2 lets ATP recovery finish without allowing an infinite hang.
-                    if duplicateResendCount <= 8 {
-                        progressCount += 1
-                    }
-                    return (cached, true)
-                }
-
-                // WriteContinueReply data rides in ATP response packets of at most 578 bytes
-                // each (Inside AppleTalk 11-34), bounded by the request's bitmap.
-                let packetsAllowed = max(1, (~request.bitmap).trailingZeroBitCount)
-                let replyLimit = min(request.bufferSize, packetsAllowed * ATPPacketBuilder.maxUserData)
-                guard let chunkResult = ASPWriteChunkCalculator.calculateChunk(
-                    dataSize: writeData.count,
-                    currentOffset: offset,
-                    requestedBufferSize: replyLimit
-                ) else {
-                    return nil
-                }
-
-                // Slice relative to `writeData.startIndex` so sliced `Data` buffers never trap.
-                let chunkStart = writeData.startIndex + chunkResult.range.lowerBound
-                let chunk = writeData.subdata(in: chunkStart..<(chunkStart + chunkResult.chunkSize))
-                offset += chunkResult.chunkSize
-                sentChunksByTID[request.transactionID] = chunk
-                progressCount += 1
-                duplicateResendCount = 0
-                return (chunk, false)
-            }
-
-            func currentOffset() -> Int { offset }
-            func currentProgressCount() -> Int { progressCount }
-        }
-        let state = WriteState()
+        let state = WriteTransfer()
         let initialBitmap = ATPPacketBuilder.bitmapAll
 
         // Allocate one XO transaction ID and register before transmitting (Inside AppleTalk Ch. 9 p. 9-22).

@@ -1497,38 +1497,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 info.finderInfo = stored
             }
 
-            // Optional Fix-a-Fork automatic HFS Type/Creator restoration: when enabled on this
-            // volume and the file has no existing Type/Creator (bytes 0..<8 all zero), sniff its
-            // magic bytes / extension via FileTypeDetector and populate fdType/fdCreator without
-            // ever overwriting persisted FinderInfo.
-            if autoRestoreTypeCreator {
-                let hasTypeCreator = info.finderInfo.count >= 8
-                    && info.finderInfo.prefix(8).contains(where: { $0 != 0 })
-                if !hasTypeCreator {
-                    let restored: (type: Utilities.FourCharCode, creator: Utilities.FourCharCode)?
-                    if let cached = fixAForkCache[key],
-                       cached.modDate == info.modificationDate,
-                       cached.size == info.dataForkLength {
-                        restored = cached.restored
-                    } else {
-                        let detected = FileTypeDetector.detect(path: resolvedURL.path).map { tc in
-                            (type: Utilities.FourCharCode(tc.type), creator: Utilities.FourCharCode(tc.creator))
-                        }
-                        fixAForkCache[key] = (
-                            modDate: info.modificationDate,
-                            size: info.dataForkLength,
-                            restored: detected
-                        )
-                        restored = detected
-                    }
-                    if let restored {
-                        var fixedFinderInfo = FinderInfo(data: info.finderInfo, isDirectory: false)
-                        fixedFinderInfo.fileType = restored.type
-                        fixedFinderInfo.creator = restored.creator
-                        info.finderInfo = fixedFinderInfo.data
-                    }
-                }
-            }
+            if autoRestoreTypeCreator { restoreTypeCreator(&info, key: key, path: resolvedURL.path) }
 
             // Load cached 6-byte ProDOS Info or derive from FinderInfo per Inside AppleTalk p. 13-19.
             if let cachedProDOS = proDOSInfoCache[key] {
@@ -1537,21 +1506,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 info.proDOSInfo = AFPProDOSInfo.derived(fromFinderInfo: info.finderInfo, fileName: info.name).wireData
             }
 
-            // Classic Mac OS 9 `.LANDisk` (`LANDisk_922.pef` `.OpenImageFile @ 0x10001f08`,
-            // `.afp_get_filetype @ 0x1000318c`) calls `FPGetForkParms(0x0020)` and aborts boot
-            // unless BOTH the shared `.img` and per-client shadow `.img` report HFS File Type `'dimg'`
-            // (`0x64696D67`). Synthesize `'dimg'`/`'ddsk'` when disk images lack on-disk FinderInfo.
-            if synthesizeDiskImageFinderInfo {
-                let ext = url.pathExtension.lowercased()
-                let isDiskImageExt = (ext == "img" || ext == "dmg" || ext == "dsk" || ext == "smi")
-                let hasFileType = info.finderInfo.count >= 4 && info.finderInfo.prefix(4).contains(where: { $0 != 0 })
-                if isDiskImageExt && !hasFileType {
-                    var diskFinderInfo = FinderInfo(data: info.finderInfo, isDirectory: false)
-                    diskFinderInfo.fileType = FourCharCode("dimg")
-                    diskFinderInfo.creator = FourCharCode("ddsk")
-                    info.finderInfo = diskFinderInfo.data
-                }
-            }
+            if synthesizeDiskImageFinderInfo { Self.addDiskImageType(&info, pathExtension: url.pathExtension) }
 
             // Check for resource fork
             if let fork = try? resourceForkLocation(relativePath) {
@@ -1572,6 +1527,42 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         return info
+    }
+
+    /// Fix-a-Fork: gives a file without an HFS type and creator (bytes 0..<8 of its FinderInfo all
+    /// zero) those that its first bytes or its extension suggest. They are only shown, never saved.
+    private func restoreTypeCreator(_ info: inout ServerFileInfo, key: [UInt8], path: String) {
+        guard !info.finderInfo.prefix(8).contains(where: { $0 != 0 }) || info.finderInfo.count < 8 else { return }
+        let restored: (type: Utilities.FourCharCode, creator: Utilities.FourCharCode)?
+        if let cached = fixAForkCache[key],
+           cached.modDate == info.modificationDate,
+           cached.size == info.dataForkLength {
+            restored = cached.restored
+        } else {
+            restored = FileTypeDetector.detect(path: path).map {
+                (type: Utilities.FourCharCode($0.type), creator: Utilities.FourCharCode($0.creator))
+            }
+            fixAForkCache[key] = (modDate: info.modificationDate, size: info.dataForkLength, restored: restored)
+        }
+        guard let restored else { return }
+        var finderInfo = FinderInfo(data: info.finderInfo, isDirectory: false)
+        finderInfo.fileType = restored.type
+        finderInfo.creator = restored.creator
+        info.finderInfo = finderInfo.data
+    }
+
+    /// Gives a disk image without an HFS type the type `'dimg'` and the creator `'ddsk'`.
+    ///
+    /// Classic Mac OS 9 `.LANDisk` (`LANDisk_922.pef` `.OpenImageFile @ 0x10001f08`,
+    /// `.afp_get_filetype @ 0x1000318c`) calls `FPGetForkParms(0x0020)` and aborts boot
+    /// unless BOTH the shared `.img` and per-client shadow `.img` report HFS File Type `'dimg'`.
+    private static func addDiskImageType(_ info: inout ServerFileInfo, pathExtension: String) {
+        let hasFileType = info.finderInfo.count >= 4 && info.finderInfo.prefix(4).contains(where: { $0 != 0 })
+        guard !hasFileType, ["img", "dmg", "dsk", "smi"].contains(pathExtension.lowercased()) else { return }
+        var finderInfo = FinderInfo(data: info.finderInfo, isDirectory: false)
+        finderInfo.fileType = FourCharCode("dimg")
+        finderInfo.creator = FourCharCode("ddsk")
+        info.finderInfo = finderInfo.data
     }
 
     /// When the file was created, on Linux, where Foundation gives the time of the last change

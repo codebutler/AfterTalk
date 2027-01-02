@@ -541,80 +541,31 @@ public final class FuseMountSession: @unchecked Sendable {
             _ = Glibc.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         }
 
-        let bufSize = FuseProtocolConstants.minReadBufferSize
-        var capturedCont: AsyncStream<Data>.Continuation!
-        let requestStream = AsyncStream<Data> { cont in
-            capturedCont = cont
+        let (requests, frames) = AsyncStream.makeStream(of: Data.self)
+        let source = ReadSource(DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue))
+        let finish: @Sendable () -> Void = {
+            frames.finish()
+            source.source.cancel()
         }
-        let streamCont = capturedCont!
-
-        final class ReadSourceBox: @unchecked Sendable {
-            let source: any DispatchSourceRead
-            init(_ source: any DispatchSourceRead) { self.source = source }
-        }
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
-        let sourceBox = ReadSourceBox(source)
-        source.setEventHandler { [weak self] in
-            guard let self else {
-                streamCont.finish()
-                sourceBox.source.cancel()
-                return
-            }
-            var readBuffer = [UInt8](repeating: 0, count: bufSize)
-            while !self.isStopRequested() {
-                let bytesRead = readBuffer.withUnsafeMutableBytes { raw -> Int in
-                    Glibc.read(fd, raw.baseAddress, bufSize)
-                }
-                if bytesRead > 0 {
-                    streamCont.yield(Data(readBuffer[0..<bytesRead]))
-                } else if bytesRead == 0 {
-                    streamCont.finish()
-                    sourceBox.source.cancel()
-                    return
-                } else {
-                    let err = errno
-                    if err == EINTR { continue }
-                    if err == EAGAIN || err == EWOULDBLOCK {
-                        // All currently pending kernel requests drained; await next epoll wakeup.
-                        return
-                    }
-                    if err == ENOENT {
-                        // Request was interrupted by the kernel before we read it; keep draining.
-                        continue
-                    }
-                    if err == ENODEV {
-                        self.logger.info("FUSE device detached (volume unmounted)")
-                    } else {
-                        self.logger.warning("FUSE read error: errno=\(err)")
-                    }
-                    streamCont.finish()
-                    sourceBox.source.cancel()
-                    return
-                }
-            }
-            streamCont.finish()
-            sourceBox.source.cancel()
+        source.source.setEventHandler { [weak self] in
+            guard let self, self.readPendingFrames(from: fd, into: frames) else { return finish() }
         }
         // Close `/dev/fuse` strictly after GCD unregisters it from epoll. Replies are written on
         // the same queue, so none can go to another file that gets this number later.
-        source.setCancelHandler { [weak self] in
+        source.source.setCancelHandler { [weak self] in
             self?.stateLock.withLock { self?.fuseFD = -1 }
             Glibc.close(fd)
         }
 
         let alreadyStopped: Bool = stateLock.withLock {
             if stopRequested { return true }
-            readSource = source
-            frameContinuation = streamCont
+            readSource = source.source
+            frameContinuation = frames
             return false
         }
         // Resumed in either case: a source that never ran doesn't call its cancel handler.
-        source.resume()
-        if alreadyStopped {
-            streamCont.finish()
-            source.cancel()
-            return
-        }
+        source.source.resume()
+        if alreadyStopped { return finish() }
 
         // Once the volume is unmounted from outside (`fusermount3 -u`, a file manager's Eject),
         // epoll reports only `EPOLLERR` for `/dev/fuse` (Linux `fuse_dev_poll`). Dispatch read
@@ -623,18 +574,17 @@ public final class FuseMountSession: @unchecked Sendable {
         detachTimer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200))
         detachTimer.setEventHandler { [weak self] in
             // A cancelled source may have closed the descriptor already.
-            guard !sourceBox.source.isCancelled else { return }
+            guard !source.source.isCancelled else { return }
             var state = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             guard Glibc.poll(&state, 1, 0) > 0, state.revents & Int16(POLLERR) != 0 else { return }
             self?.logger.info("FUSE device detached (volume unmounted)")
-            streamCont.finish()
-            sourceBox.source.cancel()
+            finish()
         }
         detachTimer.resume()
         defer { detachTimer.cancel() }
 
         await withTaskCancellationHandler {
-            for await requestFrame in requestStream {
+            for await requestFrame in requests {
                 if Task.isCancelled || isStopRequested() {
                     break
                 }
@@ -648,6 +598,42 @@ public final class FuseMountSession: @unchecked Sendable {
         } onCancel: { [weak self] in
             self?.endRequestLoop()
         }
+    }
+
+    /// Lets the source's own handlers use the source.
+    private final class ReadSource: @unchecked Sendable { // Dispatch sources can be used from any thread.
+        let source: any DispatchSourceRead
+        init(_ source: any DispatchSourceRead) { self.source = source }
+    }
+
+    /// Reads all requests that the kernel has waiting. (On `ioQueue`.)
+    /// - Returns: False if there will be no more.
+    private func readPendingFrames(from fd: Int32, into frames: AsyncStream<Data>.Continuation) -> Bool {
+        let size = FuseProtocolConstants.minReadBufferSize
+        var buffer = [UInt8](repeating: 0, count: size)
+        while !isStopRequested() {
+            let bytesRead = buffer.withUnsafeMutableBytes { Glibc.read(fd, $0.baseAddress, size) }
+            if bytesRead > 0 {
+                frames.yield(Data(buffer[0..<bytesRead]))
+                continue
+            }
+            if bytesRead == 0 { return false }
+            switch errno {
+            case EINTR, ENOENT:
+                // ENOENT: the kernel took the request back before we read it.
+                continue
+            case EAGAIN:
+                // All currently pending kernel requests drained; await next epoll wakeup.
+                return true
+            case ENODEV:
+                logger.info("FUSE device detached (volume unmounted)")
+                return false
+            case let error:
+                logger.warning("FUSE read error: errno=\(error)")
+                return false
+            }
+        }
+        return false
     }
 
     /// Writes a FUSE reply frame to `/dev/fuse` on the dedicated serial `ioQueue` off Swift's cooperative pool.

@@ -150,104 +150,116 @@ extension AFPSessionHandler {
             logger.error("CatSearch: catalog traversal failed: \(error)")
             return failure(error, default: .miscErr)
         }
-        let catalog = snapshot.items, catalogStamp = snapshot.stamp
 
-        // Resolve start index from CatPosition (0 for fresh search; validate cursor for continuation).
-        let startIndex: Int
-        if request.isFreshSearch {
-            startIndex = 0
-        } else {
-            guard let cursor = Self.decodeCatPosition(request.catPosition),
-                  cursor.volumeID == entry.volumeID,
-                  cursor.catalogStamp == catalogStamp,
-                  let nextIdx = Int(exactly: cursor.nextIndex),
-                  nextIdx <= catalog.count else {
-                // AFP 2.1 pp. 23, 28: on kFPCatalogChanged (-5037), NO matches and NO CatPosition are returned.
-                logger.debug("CatSearch: catalog changed or invalid CatPosition; returning kFPCatalogChanged (-5037)")
-                return r(.catalogChanged)
-            }
-            startIndex = nextIdx
+        guard let startIndex = Self.startIndex(of: request, in: snapshot, volumeID: entry.volumeID) else {
+            // AFP 2.1 pp. 23, 28: on kFPCatalogChanged (-5037), NO matches and NO CatPosition are returned.
+            logger.debug("CatSearch: catalog changed or invalid CatPosition; returning kFPCatalogChanged (-5037)")
+            return r(.catalogChanged)
         }
-
-        // Reply payload size budget:
-        // - Classic FPCatSearch over ASP/ATP is capped at kATPMaxTransactionPayload (4,624B);
-        //   over DSI/TCP capped at min(maxReplyQuantum, 65_536).
-        // - FPCatSearchExt (AFP 3.0+ TCP/DSI) uses the DSI reply quantum (at least 131_072B).
-        let maxReplyBytes: Int
-        if isExtended {
-            maxReplyBytes = max(session.maxReplyQuantum, 131_072)
-        } else if session.supportsAFP3 {
-            maxReplyBytes = min(session.maxReplyQuantum, 65_536)
-        } else {
-            maxReplyBytes = min(session.maxReplyQuantum, kATPMaxTransactionPayload)
-        }
-
-        let readOnly = isReadOnly(entry)
         let headerBytes = 24 // CatPosition (16) + FileRsltBitmap (2) + DirRsltBitmap (2) + ActualCount (4)
-        var recordsData = Data()
-        var actualCount: UInt32 = 0
-        var idx = startIndex
-        var paused = false
-
-        while idx < catalog.count {
-            // A search without matches looks at everything; other sessions need this thread too.
-            if idx % 1_000 == 999 { await Task.yield() }
-            let item = catalog[idx]
-            if matchesCatSearchCriteria(item: item, request: request) {
-                guard let record = buildCatSearchResultRecord(
-                    item: item,
-                    fileBitmap: request.fileResultBitmap,
-                    dirBitmap: request.dirResultBitmap,
-                    isExtended: isExtended,
-                    isReadOnlyVolume: readOnly
-                ) else {
-                    idx += 1
-                    continue
-                }
-
-                // Stop BEFORE consuming this entry if adding it would overflow the reply quantum.
-                if headerBytes + recordsData.count + record.count > maxReplyBytes {
-                    if actualCount > 0 {
-                        paused = true
-                        break
-                    }
-                    // Single record exceeds transport quantum (unlikely); return MiscErr.
-                    return r(.miscErr)
-                }
-
-                recordsData.append(record)
-                actualCount += 1
-                idx += 1
-
-                if actualCount >= request.requestedMatches {
-                    paused = true
-                    break
-                }
-            } else {
-                idx += 1
-            }
+        guard let found = await collectMatches(
+            request, in: snapshot.items, from: startIndex,
+            limit: maxCatSearchReplyBytes(isExtended: isExtended) - headerBytes,
+            isReadOnlyVolume: isReadOnly(entry)
+        ) else {
+            // Single record exceeds transport quantum (unlikely); return MiscErr.
+            return r(.miscErr)
         }
 
-        let updatedCatPosition = Self.encodeCatPosition(
+        var reply = Data(capacity: headerBytes + found.records.count)
+        reply.append(Self.encodeCatPosition(
             volumeID: entry.volumeID,
-            nextIndex: UInt32(idx),
-            catalogStamp: catalogStamp
-        )
-
-        var reply = Data(capacity: headerBytes + recordsData.count)
-        reply.append(updatedCatPosition)
+            nextIndex: UInt32(found.nextIndex),
+            catalogStamp: snapshot.stamp
+        ))
         reply.append(contentsOf: request.fileResultBitmap.bigEndianBytes)
         reply.append(contentsOf: request.dirResultBitmap.bigEndianBytes)
-        reply.append(contentsOf: actualCount.bigEndianBytes)
-        reply.append(recordsData)
+        reply.append(contentsOf: found.count.bigEndianBytes)
+        reply.append(found.records)
 
         // AFP 2.1 p. 24 & Netatalk catsearch.c:
         // - Return kFPNoErr (0) when pausing before the end of the tree (ReqMatches or quantum reached).
         // - Return kFPEOFError (-5009) when reaching the end of the volume tree (carrying any final matches).
-        if paused {
+        if found.isPaused {
             return .success(reply)
         }
         return AFPServerResponse(errorCode: AFPResultCode.eofErr.rawValue, payload: reply)
+    }
+
+    /// Where a search goes on: 0 for a new one, or what its CatPosition says.
+    /// - Returns: Nil if the CatPosition is not one of this volume in its present state.
+    private static func startIndex(
+        of request: AFPCatSearchRequest, in snapshot: AFPCatalogSnapshot, volumeID: UInt16
+    ) -> Int? {
+        if request.isFreshSearch { return 0 }
+        guard let cursor = decodeCatPosition(request.catPosition),
+              cursor.volumeID == volumeID,
+              cursor.catalogStamp == snapshot.stamp,
+              let nextIndex = Int(exactly: cursor.nextIndex),
+              nextIndex <= snapshot.items.count else { return nil }
+        return nextIndex
+    }
+
+    /// The largest reply to a search:
+    /// - Classic FPCatSearch over ASP/ATP is capped at kATPMaxTransactionPayload (4,624B);
+    ///   over DSI/TCP capped at min(maxReplyQuantum, 65_536).
+    /// - FPCatSearchExt (AFP 3.0+ TCP/DSI) uses the DSI reply quantum (at least 131_072B).
+    private func maxCatSearchReplyBytes(isExtended: Bool) -> Int {
+        if isExtended { return max(session.maxReplyQuantum, 131_072) }
+        return min(session.maxReplyQuantum, session.supportsAFP3 ? 65_536 : kATPMaxTransactionPayload)
+    }
+
+    /// The matches that one reply holds.
+    private struct CatSearchMatches {
+        var records = Data()
+        var count: UInt32 = 0
+        /// The first item that the next call has to look at.
+        var nextIndex: Int
+        /// Whether the search stopped before the end of the catalog.
+        var isPaused = false
+    }
+
+    /// Looks for matches from `start` on, until there are as many as the client wants or the reply is full.
+    /// - Returns: Nil if not even one record fits in `limit` bytes.
+    private func collectMatches(
+        _ request: AFPCatSearchRequest,
+        in catalog: [ServerFileInfo],
+        from start: Int,
+        limit: Int,
+        isReadOnlyVolume: Bool
+    ) async -> CatSearchMatches? {
+        var found = CatSearchMatches(nextIndex: start)
+        while found.nextIndex < catalog.count {
+            // A search without matches looks at everything; other sessions need this thread too.
+            if found.nextIndex % 1_000 == 999 { await Task.yield() }
+            let item = catalog[found.nextIndex]
+            guard matchesCatSearchCriteria(item: item, request: request),
+                  let record = buildCatSearchResultRecord(
+                      item: item,
+                      fileBitmap: request.fileResultBitmap,
+                      dirBitmap: request.dirResultBitmap,
+                      isExtended: request.isExtended,
+                      isReadOnlyVolume: isReadOnlyVolume
+                  ) else {
+                found.nextIndex += 1
+                continue
+            }
+
+            // Stop BEFORE consuming this entry if adding it would overflow the reply quantum.
+            guard found.records.count + record.count <= limit else {
+                guard found.count > 0 else { return nil }
+                found.isPaused = true
+                break
+            }
+            found.records.append(record)
+            found.count += 1
+            found.nextIndex += 1
+            if found.count >= request.requestedMatches {
+                found.isPaused = true
+                break
+            }
+        }
+        return found
     }
 
     // MARK: - Search Criteria Evaluation
@@ -265,6 +277,11 @@ extension AFPSessionHandler {
             guard request.searchesFiles else { return false }
         }
 
+        return matchesDetails(item, request) && matchesNames(item, request) && matchesLengths(item, request)
+    }
+
+    /// The attributes, parent folder, dates and Finder information (bits 0 to 5).
+    private func matchesDetails(_ item: ServerFileInfo, _ request: AFPCatSearchRequest) -> Bool {
         let low = UInt16(request.requestBitmap & 0xFFFF)
         let spec1 = request.spec1
         let spec2 = request.spec2
@@ -321,6 +338,14 @@ extension AFPSessionHandler {
             }
         }
 
+        return true
+    }
+
+    /// The name in the Mac's script, and the UTF-8 name of AFP 3.0 (bits 6 and 13).
+    private func matchesNames(_ item: ServerFileInfo, _ request: AFPCatSearchRequest) -> Bool {
+        let low = UInt16(request.requestBitmap & 0xFFFF)
+        let spec1 = request.spec1
+
         // Bit 6 (0x0040): Classic Mac Long Name — script-aware case-insensitive full equality
         // (bit 31 == 0) or folded substring match (bit 31 == 1) (*AFP 2.1* pp. 23–24).
         if low & AFPCatSearchBitmap.longName != 0 {
@@ -337,6 +362,30 @@ extension AFPSessionHandler {
                 if foldedItem != foldedTarget { return false }
             }
         }
+
+        // Bit 13 (0x2000): AFP 3.0+ UTF-8 Name — canonical NFC case-insensitive full or partial match.
+        if request.isExtended && (low & AFPCatSearchBitmap.utf8Name != 0) {
+            let normalizedItem = Self.normalizeUTF8ForSearch(item.name)
+            let normalizedTarget = Self.normalizeUTF8ForSearch(spec1.utf8Name)
+            if request.isPartialNameMatch {
+                if !normalizedTarget.isEmpty && !normalizedItem.contains(normalizedTarget) {
+                    return false
+                }
+            } else {
+                if normalizedItem != normalizedTarget {
+                    return false
+                }
+            }
+        }
+
+        return true
+    }
+
+    /// The number of items in a folder, or the lengths of a file's forks (bits 9 to 11 and 14).
+    private func matchesLengths(_ item: ServerFileInfo, _ request: AFPCatSearchRequest) -> Bool {
+        let low = UInt16(request.requestBitmap & 0xFFFF)
+        let spec1 = request.spec1
+        let spec2 = request.spec2
 
         // Bit 9 (0x0200): Offspring Count (dirs only) or 32-bit Data Fork Length (files only).
         if low & AFPCatSearchBitmap.dataForkLenOrOffspringCount != 0 {
@@ -365,21 +414,6 @@ extension AFPSessionHandler {
             let len = UInt64(max(0, item.dataForkLength))
             if len < spec1.extDataForkLen || len > spec2.extDataForkLen {
                 return false
-            }
-        }
-
-        // Bit 13 (0x2000): AFP 3.0+ UTF-8 Name — canonical NFC case-insensitive full or partial match.
-        if request.isExtended && (low & AFPCatSearchBitmap.utf8Name != 0) {
-            let normalizedItem = Self.normalizeUTF8ForSearch(item.name)
-            let normalizedTarget = Self.normalizeUTF8ForSearch(spec1.utf8Name)
-            if request.isPartialNameMatch {
-                if !normalizedTarget.isEmpty && !normalizedItem.contains(normalizedTarget) {
-                    return false
-                }
-            } else {
-                if normalizedItem != normalizedTarget {
-                    return false
-                }
             }
         }
 

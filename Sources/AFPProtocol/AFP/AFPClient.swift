@@ -1280,152 +1280,95 @@ public actor AFPClient {
         path: String = "",
         startIndex: UInt16 = 1
     ) async throws -> [AFPFileInfo] {
-        let fileBitmap = preferredFileBitmap
-        let dirBitmap = preferredDirectoryBitmap
-        let pathType = preferredPathnameType
-        let reqCount: UInt16 = 100
+        // Only FPEnumerateExt2 has a 32-bit index. There, only `limit` stops a server that never ends the list.
+        let hasWideIndex = negotiatedVersion >= .afp31
+        let maxIndex = hasWideIndex ? Int(Int32.max) : Int(UInt16.max)
+        let maxItems = hasWideIndex ? Int.max : Int(UInt16.max)
         var allItems: [AFPFileInfo] = []
         // Counts the names too: they can have 64 KB each in AFP 3.
         var limit = AFPTreeLimit()
+        var index = Int(startIndex)
 
+        while allItems.count < maxItems, index <= maxIndex {
+            let command = try enumerateCommand(volumeID: volumeID, directoryID: directoryID, path: path, startIndex: index)
+            var items: [AFPFileInfo]
+            do {
+                items = try parseEnumeration(try await transport.sendAFPCommand(command))
+            } catch AFPError.afpError(let code, _) where code == AFPResultCode.objectNotFound.rawValue {
+                // Only objectNotFound (-5018) signals end-of-enumeration; propagate all real errors
+                logger.debug("enumerate: objectNotFound at index \(index), done")
+                break
+            }
+            if items.isEmpty { break }
+
+            // Set the parent directory ID for each item if server omitted it
+            for i in items.indices where items[i].parentDirectoryID == 0 {
+                items[i].parentDirectoryID = directoryID
+            }
+            try limit.count(listed: items)
+            allItems.append(contentsOf: items)
+            index += items.count
+        }
+        return allItems
+    }
+
+    /// The request for the next part of a folder's contents, in the newest form that the server knows.
+    private func enumerateCommand(
+        volumeID: UInt16, directoryID: UInt32, path: String, startIndex: Int
+    ) throws -> Data {
+        let reqCount: UInt16 = 100
         if negotiatedVersion >= .afp31 {
-            // AFP 3.1+: FPEnumerateExt2 with 32-bit StartIndex and 2-byte StructSize entries.
-            // The index is 32 bits wide, so only `limit` stops a server that never ends the list.
-            var currentIndex = Int32(startIndex)
-            while true {
-                let cmd = try AFPCommandBuilder.enumerateExt2(
-                    volumeID: volumeID,
-                    directoryID: directoryID,
-                    fileBitmap: fileBitmap,
-                    directoryBitmap: dirBitmap,
-                    reqCount: reqCount,
-                    startIndex: currentIndex,
-                    maxReplySize: 65_536,
-                    path: path,
-                    pathType: pathType
-                )
-                do {
-                    let response = try await transport.sendAFPCommand(cmd)
-                    var items = try parseEnumerateExtResponse(response)
-                    if items.isEmpty { break }
-                    for i in items.indices where items[i].parentDirectoryID == 0 {
-                        items[i].parentDirectoryID = directoryID
-                    }
-                    try limit.count(listed: items)
-                    allItems.append(contentsOf: items)
-                    let (nextIndex, overflow) = currentIndex.addingReportingOverflow(Int32(items.count))
-                    if overflow { break }
-                    currentIndex = nextIndex
-                } catch let error as AFPError {
-                    if case .afpError(let code, _) = error,
-                       code == AFPResultCode.objectNotFound.rawValue {
-                        break
-                    }
-                    throw error
-                }
-            }
-            return allItems
-        }
-
-        if negotiatedVersion >= .afp30 {
-            // AFP 3.0: FPEnumerateExt with 16-bit StartIndex and 2-byte StructSize entries.
-            var currentIndex = startIndex
-            while allItems.count < Int(UInt16.max) {
-                let cmd = try AFPCommandBuilder.enumerateExt(
-                    volumeID: volumeID,
-                    directoryID: directoryID,
-                    fileBitmap: fileBitmap,
-                    directoryBitmap: dirBitmap,
-                    reqCount: reqCount,
-                    startIndex: currentIndex,
-                    maxReplySize: AFPConstants.enumerateMaxReplySize,
-                    path: path,
-                    pathType: pathType
-                )
-                do {
-                    let response = try await transport.sendAFPCommand(cmd)
-                    var items = try parseEnumerateExtResponse(response)
-                    if items.isEmpty { break }
-                    for i in items.indices where items[i].parentDirectoryID == 0 {
-                        items[i].parentDirectoryID = directoryID
-                    }
-                    try limit.count(listed: items)
-                    allItems.append(contentsOf: items)
-                    guard let count16 = UInt16(exactly: items.count) else { break }
-                    let (nextIndex, overflow) = currentIndex.addingReportingOverflow(count16)
-                    if overflow { break }
-                    currentIndex = nextIndex
-                } catch let error as AFPError {
-                    if case .afpError(let code, _) = error,
-                       code == AFPResultCode.objectNotFound.rawValue {
-                        break
-                    }
-                    throw error
-                }
-            }
-            return allItems
-        }
-
-        // AFP 1.1–2.2: Classic FPEnumerate with 1-byte entry length.
-        var currentIndex = startIndex
-
-        // Over AppleTalk/ASP, cap MaxReplySize to the ASP reply quantum (4624 B = 8 × 578 B,
-        // Inside AppleTalk, 2nd Ed., Ch. 11 p. 11-11 & Ch. 13 pp. 13-73–13-74) for strict
-        // AFP 2.0/2.1 ASP servers (e.g., Apple A/UX 3.1.1 / AppleShare 3.x afpd).
-        let maxReplySize: UInt16 = transportKind == .appleTalk
-            ? AFPConstants.aspEnumerateMaxReplySize
-            : AFPConstants.enumerateMaxReplySize
-        while allItems.count < Int(UInt16.max) {
-            let cmd = try AFPCommandBuilder.enumerate(
+            return try AFPCommandBuilder.enumerateExt2(
                 volumeID: volumeID,
                 directoryID: directoryID,
-                fileBitmap: fileBitmap,
-                directoryBitmap: dirBitmap,
+                fileBitmap: preferredFileBitmap,
+                directoryBitmap: preferredDirectoryBitmap,
                 reqCount: reqCount,
-                startIndex: currentIndex,
-                maxReplySize: maxReplySize,
+                startIndex: Int32(startIndex),
+                maxReplySize: 65_536,
                 path: path,
-                pathType: pathType
+                pathType: preferredPathnameType
             )
-
-            do {
-                let response = try await transport.sendAFPCommand(cmd)
-                var items = try parseEnumerateResponse(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
-
-                // No more items - we're done
-                if items.isEmpty {
-                    break
-                }
-
-                // Set the parent directory ID for each item if server omitted it
-                for i in items.indices where items[i].parentDirectoryID == 0 {
-                    items[i].parentDirectoryID = directoryID
-                }
-
-                try limit.count(listed: items)
-                allItems.append(contentsOf: items)
-
-                // Guard against UInt16 wrap-around in huge directories
-                guard let count16 = UInt16(exactly: items.count) else {
-                    break
-                }
-                let (nextIndex, overflow) = currentIndex.addingReportingOverflow(count16)
-                if overflow {
-                    break
-                }
-                currentIndex = nextIndex
-            } catch let error as AFPError {
-                // Only objectNotFound (-5018) signals end-of-enumeration; propagate all real errors
-                if case .afpError(let code, _) = error,
-                   code == AFPResultCode.objectNotFound.rawValue {
-                    logger.debug("enumerate: objectNotFound at index \(currentIndex), done")
-                    break
-                }
-                throw error
-            }
         }
+        if negotiatedVersion >= .afp30 {
+            return try AFPCommandBuilder.enumerateExt(
+                volumeID: volumeID,
+                directoryID: directoryID,
+                fileBitmap: preferredFileBitmap,
+                directoryBitmap: preferredDirectoryBitmap,
+                reqCount: reqCount,
+                startIndex: UInt16(startIndex),
+                maxReplySize: AFPConstants.enumerateMaxReplySize,
+                path: path,
+                pathType: preferredPathnameType
+            )
+        }
+        return try AFPCommandBuilder.enumerate(
+            volumeID: volumeID,
+            directoryID: directoryID,
+            fileBitmap: preferredFileBitmap,
+            directoryBitmap: preferredDirectoryBitmap,
+            reqCount: reqCount,
+            startIndex: UInt16(startIndex),
+            // Over AppleTalk/ASP, cap MaxReplySize to the ASP reply quantum (4624 B = 8 × 578 B,
+            // Inside AppleTalk, 2nd Ed., Ch. 11 p. 11-11 & Ch. 13 pp. 13-73–13-74) for strict
+            // AFP 2.0/2.1 ASP servers (e.g., Apple A/UX 3.1.1 / AppleShare 3.x afpd).
+            maxReplySize: transportKind == .appleTalk
+                ? AFPConstants.aspEnumerateMaxReplySize
+                : AFPConstants.enumerateMaxReplySize,
+            path: path,
+            pathType: preferredPathnameType
+        )
+    }
 
-        return allItems
+    /// The entries in the reply to ``enumerateCommand(volumeID:directoryID:path:startIndex:)``.
+    private func parseEnumeration(_ response: Data) throws -> [AFPFileInfo] {
+        if negotiatedVersion >= .afp30 {
+            return try parseEnumerateExtResponse(response)
+        }
+        return try parseEnumerateResponse(
+            response, fileBitmap: preferredFileBitmap, dirBitmap: preferredDirectoryBitmap
+        )
     }
 
     /// Get file or directory parameters
@@ -2429,36 +2372,10 @@ public actor AFPClient {
             info.nodeID = try UInt32(parsingBigEndian: &input)
         }
 
-        // Bit 9: Data Fork Length (file, UInt32) or Offspring Count (dir, UInt16)
         if isDirectory {
-            if bitmap.contains(.offspringCount) {
-                info.offspringCount = try UInt16(parsingBigEndian: &input)
-            }
-            if bitmap.contains(.ownerID) {
-                _ = try UInt32(parsingBigEndian: &input)
-            }
-            if bitmap.contains(.groupID) {
-                _ = try UInt32(parsingBigEndian: &input)
-            }
-            if bitmap.contains(.accessRights) {
-                _ = try UInt32(parsingBigEndian: &input)
-            }
+            try parseDirectoryParameters(&input, bitmap: bitmap, into: &info)
         } else {
-            if bitmap.contains(.dataForkLength) {
-                info.dataForkLength = Int64(try UInt32(parsingBigEndian: &input))
-            }
-            // Bit 10: Resource Fork Length (file only, UInt32)
-            if bitmap.contains(.resourceForkLength) {
-                info.resourceForkLength = Int64(try UInt32(parsingBigEndian: &input))
-            }
-            // Bit 11 (AFP 3.0+): Extended 64-bit Data Fork Length
-            if bitmap.contains(.extDataForkLength) {
-                info.dataForkLength = Int64(clamping: try UInt64(parsingBigEndian: &input))
-            }
-            // Bit 12 (AFP 3.0+): Launch Limit (UInt16)
-            if bitmap.contains(.launchLimit) {
-                _ = try UInt16(parsingBigEndian: &input)
-            }
+            try parseFileParameters(&input, bitmap: bitmap, into: &info)
         }
 
         // Bit 13 (0x2000): On AFP 3.0+, 6-byte UTF8Name slot (2B BE offset + 4B zero pad);
@@ -2492,24 +2409,52 @@ public actor AFPClient {
             )
         }
 
-        // Read variable-length name data using the offset (relative to fixedParamsStart).
-        // Prefer AFP 3.0+ UTF8Name when present (preserves full >31-char & Unicode names),
-        // normalizing NFD wire bytes to NFC.
+        // Offsets of names are relative to fixedParamsStart. Prefer AFP 3.0+ UTF8Name when present
+        // (preserves full >31-char & Unicode names), normalizing NFD wire bytes to NFC.
         if utf8NameOffset > 0 {
             var nameSpan = try input.seeking(toAbsoluteOffset: fixedParamsStart + Int(utf8NameOffset))
             _ = try UInt32(parsingBigEndian: &nameSpan) // 4-byte TextEncodingHint
             let nameLen = Int(try UInt16(parsingBigEndian: &nameSpan))
             let rawUTF8 = try Data(parsing: &nameSpan, byteCount: nameLen)
             info.name = UnicodeCanonicalNormalizer.toNFC(String(decoding: rawUTF8, as: UTF8.self))
-        } else if longNameOffset > 0 {
-            var nameSpan = try input.seeking(toAbsoluteOffset: fixedParamsStart + Int(longNameOffset))
-            info.name = try String(parsingMacRomanPascal: &nameSpan)
-        } else if shortNameOffset > 0 {
-            var nameSpan = try input.seeking(toAbsoluteOffset: fixedParamsStart + Int(shortNameOffset))
+        } else if let offset = [longNameOffset, shortNameOffset].first(where: { $0 > 0 }) {
+            var nameSpan = try input.seeking(toAbsoluteOffset: fixedParamsStart + Int(offset))
             info.name = try String(parsingMacRomanPascal: &nameSpan)
         }
 
         return info
+    }
+
+    /// Bits 9 to 12 of a folder's bitmap: how many items it has, its owner and group, and who may do what.
+    private func parseDirectoryParameters(
+        _ input: inout ParserSpan, bitmap: FileBitmap, into info: inout AFPFileInfo
+    ) throws {
+        if bitmap.contains(.offspringCount) {
+            info.offspringCount = try UInt16(parsingBigEndian: &input)
+        }
+        for unused: FileBitmap in [.ownerID, .groupID, .accessRights] where bitmap.contains(unused) {
+            _ = try UInt32(parsingBigEndian: &input)
+        }
+    }
+
+    /// Bits 9 to 12 of a file's bitmap: the lengths of its forks.
+    private func parseFileParameters(
+        _ input: inout ParserSpan, bitmap: FileBitmap, into info: inout AFPFileInfo
+    ) throws {
+        if bitmap.contains(.dataForkLength) {
+            info.dataForkLength = Int64(try UInt32(parsingBigEndian: &input))
+        }
+        if bitmap.contains(.resourceForkLength) {
+            info.resourceForkLength = Int64(try UInt32(parsingBigEndian: &input))
+        }
+        // Bit 11 (AFP 3.0+): Extended 64-bit Data Fork Length
+        if bitmap.contains(.extDataForkLength) {
+            info.dataForkLength = Int64(clamping: try UInt64(parsingBigEndian: &input))
+        }
+        // Bit 12 (AFP 3.0+): Launch Limit (UInt16)
+        if bitmap.contains(.launchLimit) {
+            _ = try UInt16(parsingBigEndian: &input)
+        }
     }
 }
 

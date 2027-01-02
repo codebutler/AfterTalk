@@ -310,34 +310,23 @@ public struct AFPCatSearchSpec: Sendable, Equatable {
             body.append(contentsOf: extRsrcForkLen.bigEndianBytes)
         }
 
-        // Append variable-length LongName (Pascal string) and patch offset relative to byte 0 of `body`.
-        if let pos = longNameOffsetPos {
-            let relOffset = UInt16(body.count)
-            body[pos] = UInt8((relOffset >> 8) & 0xFF)
-            body[pos + 1] = UInt8(relOffset & 0xFF)
-            if isSpec2 {
-                // AFP 2.1 p. 23: Specification2 must always have a nil name field.
-                body.append(0x00)
-            } else {
-                let nameSlice = longNameBytes.prefix(255)
-                body.append(UInt8(nameSlice.count))
-                body.append(contentsOf: nameSlice)
-            }
+        // The names follow, at offsets relative to byte 0 of `body`. AFP 2.1 p. 23: Specification2 must
+        // always have a nil name field.
+        func setOffset(at position: Int) {
+            body.replaceSubrange(position..<(position + 2), with: UInt16(body.count).bigEndianBytes)
         }
-
-        // Append variable-length UTF8Name (4B TextEncodingHint + 2B length + UTF-8 bytes).
-        if let pos = utf8NameOffsetPos {
-            let relOffset = UInt16(body.count)
-            body[pos] = UInt8((relOffset >> 8) & 0xFF)
-            body[pos + 1] = UInt8(relOffset & 0xFF)
+        if let longNameOffsetPos {
+            setOffset(at: longNameOffsetPos)
+            let name = isSpec2 ? [] : longNameBytes.prefix(255)
+            body.append(UInt8(name.count))
+            body.append(contentsOf: name)
+        }
+        if let utf8NameOffsetPos {
+            setOffset(at: utf8NameOffsetPos)
+            let name = isSpec2 ? [] : Array(utf8Name.utf8.prefix(Int(UInt16.max)))
             body.append(contentsOf: utf8EncodingHint.bigEndianBytes)
-            if isSpec2 {
-                body.append(contentsOf: UInt16(0).bigEndianBytes)
-            } else {
-                let utf8Bytes = Array(utf8Name.utf8.prefix(Int(UInt16.max)))
-                body.append(contentsOf: UInt16(utf8Bytes.count).bigEndianBytes)
-                body.append(contentsOf: utf8Bytes)
-            }
+            body.append(contentsOf: UInt16(name.count).bigEndianBytes)
+            body.append(contentsOf: name)
         }
 
         // Pad Spec Struct to even length for clean 16-bit alignment on the wire.
@@ -370,143 +359,136 @@ public struct AFPCatSearchSpec: Sendable, Equatable {
         let dirsOnly = !searchingFiles && searchingDirs
         let filesOnly = searchingFiles && !searchingDirs
         var spec = AFPCatSearchSpec()
-        var cursor = 0
-
-        func readUInt16() throws -> UInt16 {
-            guard cursor + 2 <= bytes.count else {
-                throw AFPCatSearchCodecError.paramErr("truncated UInt16 in CatSearch spec")
-            }
-            let val = (UInt16(bytes[cursor]) << 8) | UInt16(bytes[cursor + 1])
-            cursor += 2
-            return val
-        }
-
-        func readUInt32() throws -> UInt32 {
-            guard cursor + 4 <= bytes.count else {
-                throw AFPCatSearchCodecError.paramErr("truncated UInt32 in CatSearch spec")
-            }
-            let val = (UInt32(bytes[cursor]) << 24)
-                | (UInt32(bytes[cursor + 1]) << 16)
-                | (UInt32(bytes[cursor + 2]) << 8)
-                | UInt32(bytes[cursor + 3])
-            cursor += 4
-            return val
-        }
-
-        func readUInt64() throws -> UInt64 {
-            let hi = UInt64(try readUInt32())
-            let lo = UInt64(try readUInt32())
-            return (hi << 32) | lo
-        }
+        var reader = CatSearchReader(bytes)
 
         if low & AFPCatSearchBitmap.attributes != 0 {
-            spec.attributes = try readUInt16()
+            spec.attributes = try reader.u16()
         }
         if low & AFPCatSearchBitmap.parentDirID != 0 {
-            spec.parentDirID = try readUInt32()
+            spec.parentDirID = try reader.u32()
         }
         if low & AFPCatSearchBitmap.creationDate != 0 {
-            spec.creationDate = Int32(bitPattern: try readUInt32())
+            spec.creationDate = Int32(bitPattern: try reader.u32())
         }
         if low & AFPCatSearchBitmap.modificationDate != 0 {
-            spec.modificationDate = Int32(bitPattern: try readUInt32())
+            spec.modificationDate = Int32(bitPattern: try reader.u32())
         }
         if low & AFPCatSearchBitmap.backupDate != 0 {
-            spec.backupDate = Int32(bitPattern: try readUInt32())
+            spec.backupDate = Int32(bitPattern: try reader.u32())
         }
         if low & AFPCatSearchBitmap.finderInfo != 0 {
-            guard cursor + 32 <= bytes.count else {
-                throw AFPCatSearchCodecError.paramErr("truncated FinderInfo in CatSearch spec")
-            }
-            spec.finderInfo = Data(bytes[cursor..<(cursor + 32)])
-            cursor += 32
+            spec.finderInfo = Data(try reader.take(32))
         }
 
         var longNameOffset: UInt16?
         if low & AFPCatSearchBitmap.longName != 0 {
-            longNameOffset = try readUInt16()
+            longNameOffset = try reader.u16()
         }
 
         if low & AFPCatSearchBitmap.dataForkLenOrOffspringCount != 0 {
             if dirsOnly {
-                spec.offspringCount = try readUInt16()
+                spec.offspringCount = try reader.u16()
             } else if filesOnly {
-                spec.dataForkLen = try readUInt32()
+                spec.dataForkLen = try reader.u32()
             }
         }
 
         if filesOnly && (low & AFPCatSearchBitmap.rsrcForkLen != 0) {
-            spec.rsrcForkLen = try readUInt32()
+            spec.rsrcForkLen = try reader.u32()
         }
 
         if isExtended && filesOnly && (low & AFPCatSearchBitmap.extDataForkLen != 0) {
-            spec.extDataForkLen = try readUInt64()
+            spec.extDataForkLen = try reader.u64()
         }
 
         var utf8NameOffset: UInt16?
         var utf8SlotStart = 0
         if isExtended && (low & AFPCatSearchBitmap.utf8Name != 0) {
-            utf8SlotStart = cursor
-            let offset = try readUInt16()
+            utf8SlotStart = reader.position
+            let offset = try reader.u16()
             utf8NameOffset = offset
-            let hasExtRsrc = filesOnly && (low & AFPCatSearchBitmap.extRsrcForkLen != 0)
-            if hasExtRsrc {
-                // Distinguish standard 6-byte UTF8Name slot (2B offset + 4B pad, total +14 before var data)
-                // from compact 2-byte slot (+10 before var data) when ExtRsrcForkLen (8B) follows.
-                let isCompactSlot = (offset != 0 && Int(offset) >= utf8SlotStart + 10 && Int(offset) < utf8SlotStart + 14)
-                    || (utf8SlotStart + 14 > bytes.count)
-                if !isCompactSlot {
-                    guard cursor + 4 <= bytes.count else {
-                        throw AFPCatSearchCodecError.paramErr("truncated UTF8Name pad in CatSearchExt spec")
-                    }
-                    cursor += 4
-                }
-            } else if cursor + 4 <= bytes.count && (offset == 0 || Int(offset) >= utf8SlotStart + 6) {
-                cursor += 4
-            }
+            try skipUTF8NamePad(
+                &reader, slotStart: utf8SlotStart, nameOffset: Int(offset),
+                isBeforeExtRsrcForkLen: filesOnly && (low & AFPCatSearchBitmap.extRsrcForkLen != 0)
+            )
         }
 
         if isExtended && filesOnly && (low & AFPCatSearchBitmap.extRsrcForkLen != 0) {
-            spec.extRsrcForkLen = try readUInt64()
+            spec.extRsrcForkLen = try reader.u64()
         }
 
         // Only Spec1 carries the target name strings (AFP 2.1 p. 23: Spec2 has nil name).
         if !isSpec2 {
-            if let rel = longNameOffset {
-                let off = Int(rel)
-                guard off < bytes.count else {
-                    throw AFPCatSearchCodecError.paramErr("LongName offset out of bounds")
-                }
-                let nameLen = Int(bytes[off])
-                guard off + 1 + nameLen <= bytes.count else {
-                    throw AFPCatSearchCodecError.paramErr("LongName length out of bounds")
-                }
-                spec.longNameBytes = Array(bytes[(off + 1)..<(off + 1 + nameLen)])
+            if let longNameOffset {
+                spec.longNameBytes = try reader.pascalString(at: longNameOffset)
             }
-
-            if let rel = utf8NameOffset {
-                let off = Int(rel)
-                guard off >= utf8SlotStart + 2, off + 6 <= bytes.count else {
+            if let utf8NameOffset {
+                guard Int(utf8NameOffset) >= utf8SlotStart + 2 else {
                     throw AFPCatSearchCodecError.paramErr("UTF8Name offset out of bounds")
                 }
-                let hint = (UInt32(bytes[off]) << 24)
-                    | (UInt32(bytes[off + 1]) << 16)
-                    | (UInt32(bytes[off + 2]) << 8)
-                    | UInt32(bytes[off + 3])
-                let nameLen = (Int(bytes[off + 4]) << 8) | Int(bytes[off + 5])
-                guard off + 6 + nameLen <= bytes.count else {
-                    throw AFPCatSearchCodecError.paramErr("UTF8Name length out of bounds")
-                }
-                let rawUTF8 = Array(bytes[(off + 6)..<(off + 6 + nameLen)])
-                guard let decoded = String(bytes: rawUTF8, encoding: .utf8) else {
+                let name = try reader.utf8Name(at: utf8NameOffset)
+                guard let decoded = String(bytes: name.bytes, encoding: .utf8) else {
                     throw AFPCatSearchCodecError.paramErr("invalid UTF-8 bytes in CatSearchExt spec")
                 }
-                spec.utf8EncodingHint = hint
+                spec.utf8EncodingHint = name.hint
                 spec.utf8Name = decoded
             }
         }
 
         return spec
+    }
+
+    /// Skips the 4 zero bytes after a UTF8Name offset, if the client sent them.
+    ///
+    /// A compact slot has only the 2-byte offset. Where the name starts tells the two apart: after the
+    /// slot and ExtRsrcForkLen (8 bytes, files only) it is at least 14 bytes from a standard slot's
+    /// start, and at least 10 from a compact one's.
+    private static func skipUTF8NamePad(
+        _ reader: inout CatSearchReader, slotStart: Int, nameOffset: Int, isBeforeExtRsrcForkLen: Bool
+    ) throws {
+        if isBeforeExtRsrcForkLen {
+            let isCompact = (nameOffset != 0 && nameOffset >= slotStart + 10 && nameOffset < slotStart + 14)
+                || slotStart + 14 > reader.bytes.count
+            if !isCompact { try reader.skip(4) }
+        } else if reader.remaining >= 4 && (nameOffset == 0 || nameOffset >= slotStart + 6) {
+            try reader.skip(4)
+        }
+    }
+}
+
+/// Reads the big-endian fields of a search request or reply, and the names that their offsets point to.
+private struct CatSearchReader {
+    let bytes: [UInt8]
+    private(set) var position = 0
+
+    init(_ bytes: [UInt8]) { self.bytes = bytes }
+
+    var remaining: Int { bytes.count - position }
+
+    mutating func take(_ count: Int) throws -> [UInt8] {
+        guard count <= remaining else {
+            throw AFPCatSearchCodecError.paramErr("CatSearch fields end after \(bytes.count) bytes")
+        }
+        defer { position += count }
+        return Array(bytes[position..<(position + count)])
+    }
+
+    mutating func skip(_ count: Int) throws { _ = try take(count) }
+    mutating func u8() throws -> UInt8 { try take(1)[0] }
+    mutating func u16() throws -> UInt16 { try take(2).reduce(0) { $0 << 8 | UInt16($1) } }
+    mutating func u32() throws -> UInt32 { try take(4).reduce(0) { $0 << 8 | UInt32($1) } }
+    mutating func u64() throws -> UInt64 { try take(8).reduce(0) { $0 << 8 | UInt64($1) } }
+
+    /// The bytes of the Pascal string at `offset`.
+    func pascalString(at offset: UInt16) throws -> [UInt8] {
+        var name = CatSearchReader(Array(bytes.dropFirst(Int(offset))))
+        return try name.take(Int(name.u8()))
+    }
+
+    /// The UTF8Name at `offset`: an encoding hint, a length and the bytes.
+    func utf8Name(at offset: UInt16) throws -> (hint: UInt32, bytes: [UInt8]) {
+        var name = CatSearchReader(Array(bytes.dropFirst(Int(offset))))
+        return (try name.u32(), try name.take(Int(name.u16())))
     }
 }
 
@@ -675,7 +657,8 @@ public struct AFPCatSearchRequest: Sendable, Equatable {
             throw AFPCatSearchCodecError.paramErr("CatSearch request shorter than 38 bytes")
         }
 
-        let opcode = bytes[0]
+        var reader = CatSearchReader(bytes)
+        let opcode = try reader.u8()
         let isExtended: Bool
         switch opcode {
         case AFPCatSearchBitmap.catSearchOpcode:
@@ -685,111 +668,51 @@ public struct AFPCatSearchRequest: Sendable, Equatable {
         default:
             throw AFPCatSearchCodecError.paramErr("unexpected opcode \(opcode) for CatSearch")
         }
-
-        func u16(at i: Int) -> UInt16 {
-            (UInt16(bytes[i]) << 8) | UInt16(bytes[i + 1])
-        }
-        func u32(at i: Int) -> UInt32 {
-            (UInt32(bytes[i]) << 24)
-                | (UInt32(bytes[i + 1]) << 16)
-                | (UInt32(bytes[i + 2]) << 8)
-                | UInt32(bytes[i + 3])
-        }
-
-        let volumeID = u16(at: 2)
-        let reqMatches = u32(at: 4)
-        let reserved = u32(at: 8)
-        let catPosition = Data(bytes[12..<28])
-        let fileBitmap = u16(at: 28)
-        let dirBitmap = u16(at: 30)
-        let reqBitmap = u32(at: 32)
+        try reader.skip(1)
+        let volumeID = try reader.u16()
+        let reqMatches = try reader.u32()
+        let reserved = try reader.u32()
+        let catPosition = Data(try reader.take(16))
+        let fileBitmap = try reader.u16()
+        let dirBitmap = try reader.u16()
+        let reqBitmap = try reader.u32()
 
         // AFP 2.1 p. 23: Reserved must be 0 and ReqMatches must be > 0.
         guard reserved == 0, reqMatches > 0 else {
             throw AFPCatSearchCodecError.paramErr("invalid Reserved or ReqMatches")
         }
-
-        // AFP 2.1 p. 24: at least one of FileRsltBitmap / DirRsltBitmap must be non-zero.
-        let searchingFiles = fileBitmap != 0
-        let searchingDirs = dirBitmap != 0
-        guard searchingFiles || searchingDirs else {
-            throw AFPCatSearchCodecError.bitmapErr("both FileRsltBitmap and DirRsltBitmap are zero")
-        }
-
-        // Validate result bitmaps against protocol-allowed masks.
         let allowedFileResult = validFileResultMask ?? (isExtended ? 0xEFFF : AFPCatSearchBitmap.classicResultMask)
         let allowedDirResult = validDirResultMask ?? (isExtended ? 0xBFFF : AFPCatSearchBitmap.classicResultMask)
+        // AFP 2.1 p. 24: at least one of FileRsltBitmap / DirRsltBitmap must be non-zero.
+        guard fileBitmap != 0 || dirBitmap != 0 else {
+            throw AFPCatSearchCodecError.bitmapErr("both FileRsltBitmap and DirRsltBitmap are zero")
+        }
         if (fileBitmap & ~allowedFileResult) != 0 || (dirBitmap & ~allowedDirResult) != 0 {
             throw AFPCatSearchCodecError.bitmapErr("unsupported bits in result bitmap")
         }
-
-        // Validate RequestBitmap: bits 16..30 must be 0 (bit 31 = partial name; AFP 2.1 p. 24).
-        if (reqBitmap & 0x7FFF_0000) != 0 {
-            throw AFPCatSearchCodecError.bitmapErr("unsupported high bits in RequestBitmap")
-        }
-        let lowReq = UInt16(reqBitmap & 0xFFFF)
-        let allowedReq = AFPCatSearchBitmap.validRequestMask(
-            searchingFiles: searchingFiles,
-            searchingDirs: searchingDirs,
-            isExtended: isExtended
-        )
-        if (lowReq & ~allowedReq) != 0 {
-            throw AFPCatSearchCodecError.bitmapErr("unsupported bits 0x\(String(lowReq, radix: 16)) in RequestBitmap")
-        }
-
-        // Parse Specification1 container header (2 bytes: 1B len + 1B pad in FPCatSearch; 2B BE len in FPCatSearchExt).
-        var offset = 36
-        let spec1Len: Int
-        if isExtended {
-            spec1Len = Int(u16(at: offset))
-        } else {
-            spec1Len = Int(bytes[offset])
-        }
-        offset += 2
-        guard offset + spec1Len <= bytes.count else {
-            throw AFPCatSearchCodecError.paramErr("Specification1 exceeds request payload")
-        }
-        let spec1Bytes = Array(bytes[offset..<(offset + spec1Len)])
-        offset += spec1Len
-
-        let spec1 = try AFPCatSearchSpec.decodeBody(
-            spec1Bytes,
-            requestBitmap: reqBitmap,
-            searchingFiles: searchingFiles,
-            searchingDirs: searchingDirs,
-            isExtended: isExtended,
-            isSpec2: false
+        try checkRequestBitmap(
+            reqBitmap, searchingFiles: fileBitmap != 0, searchingDirs: dirBitmap != 0, isExtended: isExtended
         )
 
-        // Parse Specification2 container (required when any ranged/masked criteria bit is set;
-        // diagram on AFP 2.1 p. 26 notes "Spec 2 (if any)" when only name-only criteria are used).
-        let needsSpec2 = (lowReq & ~(AFPCatSearchBitmap.longName | AFPCatSearchBitmap.utf8Name)) != 0
-        let spec2: AFPCatSearchSpec
-        if offset + 2 <= bytes.count {
-            let spec2Len: Int
-            if isExtended {
-                spec2Len = Int(u16(at: offset))
-            } else {
-                spec2Len = Int(bytes[offset])
-            }
-            offset += 2
-            guard offset + spec2Len <= bytes.count else {
-                throw AFPCatSearchCodecError.paramErr("Specification2 exceeds request payload")
-            }
-            let spec2Bytes = Array(bytes[offset..<(offset + spec2Len)])
-            spec2 = try AFPCatSearchSpec.decodeBody(
-                spec2Bytes,
+        /// The body of the next specification. Its length has 1 byte and a pad byte in FPCatSearch, and 2
+        /// bytes in FPCatSearchExt.
+        func nextSpec(isSpec2: Bool) throws -> AFPCatSearchSpec {
+            let length = isExtended ? Int(try reader.u16()) : Int(try reader.take(2)[0])
+            return try AFPCatSearchSpec.decodeBody(
+                reader.take(length),
                 requestBitmap: reqBitmap,
-                searchingFiles: searchingFiles,
-                searchingDirs: searchingDirs,
+                searchingFiles: fileBitmap != 0,
+                searchingDirs: dirBitmap != 0,
                 isExtended: isExtended,
-                isSpec2: true
+                isSpec2: isSpec2
             )
-        } else if !needsSpec2 {
-            spec2 = AFPCatSearchSpec()
-        } else {
-            throw AFPCatSearchCodecError.paramErr("missing Specification2 for ranged/masked criteria")
         }
+        let spec1 = try nextSpec(isSpec2: false)
+        // Specification2 is required when any ranged/masked criteria bit is set;
+        // diagram on AFP 2.1 p. 26 notes "Spec 2 (if any)" when only name-only criteria are used.
+        let nameBits = AFPCatSearchBitmap.longName | AFPCatSearchBitmap.utf8Name
+        let needsSpec2 = (UInt16(reqBitmap & 0xFFFF) & ~nameBits) != 0
+        let spec2 = needsSpec2 || reader.remaining >= 2 ? try nextSpec(isSpec2: true) : AFPCatSearchSpec()
 
         return AFPCatSearchRequest(
             isExtended: isExtended,
@@ -803,6 +726,25 @@ public struct AFPCatSearchRequest: Sendable, Equatable {
             spec1: spec1,
             spec2: spec2
         )
+    }
+
+    /// Bits 16..30 must be 0 (bit 31 = partial name; AFP 2.1 p. 24), and bits 0..15 must be criteria that
+    /// fit what is searched.
+    private static func checkRequestBitmap(
+        _ bitmap: UInt32, searchingFiles: Bool, searchingDirs: Bool, isExtended: Bool
+    ) throws {
+        if (bitmap & 0x7FFF_0000) != 0 {
+            throw AFPCatSearchCodecError.bitmapErr("unsupported high bits in RequestBitmap")
+        }
+        let criteria = UInt16(bitmap & 0xFFFF)
+        let allowed = AFPCatSearchBitmap.validRequestMask(
+            searchingFiles: searchingFiles,
+            searchingDirs: searchingDirs,
+            isExtended: isExtended
+        )
+        if (criteria & ~allowed) != 0 {
+            throw AFPCatSearchCodecError.bitmapErr("unsupported bits 0x\(String(criteria, radix: 16)) in RequestBitmap")
+        }
     }
 }
 
@@ -961,113 +903,56 @@ public struct AFPCatSearchReply: Sendable, Equatable {
         isExtended: Bool
     ) throws -> AFPCatSearchMatchEntry {
         var entry = AFPCatSearchMatchEntry(isDirectory: isDirectory)
-        var cursor = 0
+        var reader = CatSearchReader(bytes)
 
-        func readU16() throws -> UInt16 {
-            guard cursor + 2 <= bytes.count else {
-                throw AFPCatSearchCodecError.paramErr("truncated reply UInt16")
-            }
-            let v = (UInt16(bytes[cursor]) << 8) | UInt16(bytes[cursor + 1])
-            cursor += 2
-            return v
-        }
-        func readU32() throws -> UInt32 {
-            guard cursor + 4 <= bytes.count else {
-                throw AFPCatSearchCodecError.paramErr("truncated reply UInt32")
-            }
-            let v = (UInt32(bytes[cursor]) << 24)
-                | (UInt32(bytes[cursor + 1]) << 16)
-                | (UInt32(bytes[cursor + 2]) << 8)
-                | UInt32(bytes[cursor + 3])
-            cursor += 4
-            return v
-        }
-        func readU64() throws -> UInt64 {
-            (UInt64(try readU32()) << 32) | UInt64(try readU32())
-        }
-
-        if bitmap & 0x0001 != 0 { entry.attributes = try readU16() }
-        if bitmap & 0x0002 != 0 { entry.parentDirID = try readU32() }
-        if bitmap & 0x0004 != 0 { entry.creationDate = Int32(bitPattern: try readU32()) }
-        if bitmap & 0x0008 != 0 { entry.modificationDate = Int32(bitPattern: try readU32()) }
-        if bitmap & 0x0010 != 0 { entry.backupDate = Int32(bitPattern: try readU32()) }
-        if bitmap & 0x0020 != 0 {
-            guard cursor + 32 <= bytes.count else {
-                throw AFPCatSearchCodecError.paramErr("truncated reply FinderInfo")
-            }
-            entry.finderInfo = Data(bytes[cursor..<(cursor + 32)])
-            cursor += 32
-        }
+        if bitmap & 0x0001 != 0 { entry.attributes = try reader.u16() }
+        if bitmap & 0x0002 != 0 { entry.parentDirID = try reader.u32() }
+        if bitmap & 0x0004 != 0 { entry.creationDate = Int32(bitPattern: try reader.u32()) }
+        if bitmap & 0x0008 != 0 { entry.modificationDate = Int32(bitPattern: try reader.u32()) }
+        if bitmap & 0x0010 != 0 { entry.backupDate = Int32(bitPattern: try reader.u32()) }
+        if bitmap & 0x0020 != 0 { entry.finderInfo = Data(try reader.take(32)) }
 
         var longNameOffset: UInt16?
         var shortNameOffset: UInt16?
         var utf8NameOffset: UInt16?
-        if bitmap & 0x0040 != 0 { longNameOffset = try readU16() }
-        if bitmap & 0x0080 != 0 { shortNameOffset = try readU16() }
-        if bitmap & 0x0100 != 0 { entry.nodeID = try readU32() }
+        if bitmap & 0x0040 != 0 { longNameOffset = try reader.u16() }
+        if bitmap & 0x0080 != 0 { shortNameOffset = try reader.u16() }
+        if bitmap & 0x0100 != 0 { entry.nodeID = try reader.u32() }
 
         if isDirectory {
-            if bitmap & 0x0200 != 0 { entry.offspringCount = try readU16() }
-            if bitmap & 0x0400 != 0 { _ = try readU32() } // OwnerID
-            if bitmap & 0x0800 != 0 { _ = try readU32() } // GroupID
-            if bitmap & 0x1000 != 0 { _ = try readU32() } // AccessRights
+            if bitmap & 0x0200 != 0 { entry.offspringCount = try reader.u16() }
+            if bitmap & 0x0400 != 0 { _ = try reader.u32() } // OwnerID
+            if bitmap & 0x0800 != 0 { _ = try reader.u32() } // GroupID
+            if bitmap & 0x1000 != 0 { _ = try reader.u32() } // AccessRights
         } else {
-            if bitmap & 0x0200 != 0 { entry.dataForkLen = try readU32() }
-            if bitmap & 0x0400 != 0 { entry.rsrcForkLen = try readU32() }
-            if isExtended && (bitmap & 0x0800 != 0) { entry.extDataForkLen = try readU64() }
-            if isExtended && (bitmap & 0x1000 != 0) { _ = try readU16() } // LaunchLimit
+            if bitmap & 0x0200 != 0 { entry.dataForkLen = try reader.u32() }
+            if bitmap & 0x0400 != 0 { entry.rsrcForkLen = try reader.u32() }
+            if isExtended && (bitmap & 0x0800 != 0) { entry.extDataForkLen = try reader.u64() }
+            if isExtended && (bitmap & 0x1000 != 0) { _ = try reader.u16() } // LaunchLimit
         }
 
         if bitmap & 0x2000 != 0 {
             if isExtended {
-                utf8NameOffset = try readU16()
-                guard cursor + 4 <= bytes.count else {
-                    throw AFPCatSearchCodecError.paramErr("truncated reply UTF8Name pad")
-                }
-                cursor += 4
+                utf8NameOffset = try reader.u16()
+                try reader.skip(4)
             } else {
-                guard cursor + 6 <= bytes.count else {
-                    throw AFPCatSearchCodecError.paramErr("truncated reply ProDOSInfo")
-                }
-                cursor += 6
+                try reader.skip(6) // ProDOSInfo
             }
         }
 
         if isExtended && !isDirectory && (bitmap & 0x4000 != 0) {
-            entry.extRsrcForkLen = try readU64()
+            entry.extRsrcForkLen = try reader.u64()
         }
-        if isExtended && (bitmap & 0x8000 != 0) {
-            guard cursor + 16 <= bytes.count else {
-                throw AFPCatSearchCodecError.paramErr("truncated reply UnixPrivs")
-            }
-            cursor += 16
-        }
+        if isExtended && (bitmap & 0x8000 != 0) { try reader.skip(16) } // UnixPrivs
 
-        if let off = longNameOffset {
-            let idx = Int(off)
-            guard idx < bytes.count else { throw AFPCatSearchCodecError.paramErr("reply LongName offset out of bounds") }
-            let len = Int(bytes[idx])
-            guard idx + 1 + len <= bytes.count else { throw AFPCatSearchCodecError.paramErr("reply LongName len out of bounds") }
-            let raw = Array(bytes[(idx + 1)..<(idx + 1 + len)])
-            entry.longName = MacRomanCodec.decode(raw) ?? String(decoding: raw, as: UTF8.self)
+        func macName(at offset: UInt16) throws -> String {
+            let raw = try reader.pascalString(at: offset)
+            return MacRomanCodec.decode(raw) ?? String(decoding: raw, as: UTF8.self)
         }
-
-        if let off = shortNameOffset {
-            let idx = Int(off)
-            guard idx < bytes.count else { throw AFPCatSearchCodecError.paramErr("reply ShortName offset out of bounds") }
-            let len = Int(bytes[idx])
-            guard idx + 1 + len <= bytes.count else { throw AFPCatSearchCodecError.paramErr("reply ShortName len out of bounds") }
-            let raw = Array(bytes[(idx + 1)..<(idx + 1 + len)])
-            entry.shortName = MacRomanCodec.decode(raw) ?? String(decoding: raw, as: UTF8.self)
-        }
-
-        if let off = utf8NameOffset {
-            let idx = Int(off)
-            guard idx + 6 <= bytes.count else { throw AFPCatSearchCodecError.paramErr("reply UTF8Name offset out of bounds") }
-            let len = (Int(bytes[idx + 4]) << 8) | Int(bytes[idx + 5])
-            guard idx + 6 + len <= bytes.count else { throw AFPCatSearchCodecError.paramErr("reply UTF8Name len out of bounds") }
-            let raw = Array(bytes[(idx + 6)..<(idx + 6 + len)])
-            entry.utf8Name = String(decoding: raw, as: UTF8.self)
+        if let longNameOffset { entry.longName = try macName(at: longNameOffset) }
+        if let shortNameOffset { entry.shortName = try macName(at: shortNameOffset) }
+        if let utf8NameOffset {
+            entry.utf8Name = String(decoding: try reader.utf8Name(at: utf8NameOffset).bytes, as: UTF8.self)
         }
 
         return entry

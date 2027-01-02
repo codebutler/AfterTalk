@@ -178,156 +178,125 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
         }
 
         // Split off optional #fragment (RFC 3986 §3.5) and ?query (RFC 3986 §3.4) before authority/path.
-        let afterScheme = String(trimmed[schemeRange.upperBound...])
-        let withoutFragment: String
-        if let hashIdx = afterScheme.firstIndex(of: "#") {
-            withoutFragment = String(afterScheme[..<hashIdx])
-        } else {
-            withoutFragment = afterScheme
-        }
-
-        let authorityAndPath: String
-        let rawQuery: String?
-        if let qIdx = withoutFragment.firstIndex(of: "?") {
-            authorityAndPath = String(withoutFragment[..<qIdx])
-            rawQuery = String(withoutFragment[withoutFragment.index(after: qIdx)...])
-        } else {
-            authorityAndPath = withoutFragment
-            rawQuery = nil
-        }
+        let withoutFragment = trimmed[schemeRange.upperBound...].prefix { $0 != "#" }
+        let (authorityAndPath, query) = split(withoutFragment, atFirst: "?")
 
         // Split authority from path at the first '/' (RFC 3986 §3.2).
-        guard let slashIdx = authorityAndPath.firstIndex(of: "/") else {
-            throw RemoteAFPProxyConfigError.missingVolumeName
-        }
-        let authority = String(authorityAndPath[..<slashIdx])
-        let rawPath = String(authorityAndPath[authorityAndPath.index(after: slashIdx)...])
+        let (authority, path) = split(authorityAndPath, atFirst: "/")
+        guard let path else { throw RemoteAFPProxyConfigError.missingVolumeName }
+        let remoteVolume = try parseVolumeName(path)
 
-        // Trim any trailing slash on the volume name segment (e.g. afp://host/Share/).
-        var volumeSegment = rawPath
-        while volumeSegment.hasSuffix("/") {
-            volumeSegment.removeLast()
-        }
-        guard !volumeSegment.isEmpty else {
-            throw RemoteAFPProxyConfigError.missingVolumeName
-        }
-        let remoteVolume = try percentDecode(volumeSegment)
-        guard !remoteVolume.trimmingWhitespace().isEmpty else {
-            throw RemoteAFPProxyConfigError.missingVolumeName
-        }
-
-        // Parse optional userinfo@ prefix (last '@' separates userinfo from hostport so '@' in passwords works).
-        let userInfoPart: String?
-        let hostPortPart: String
-        if let atIdx = authority.lastIndex(of: "@") {
-            userInfoPart = String(authority[..<atIdx])
-            hostPortPart = String(authority[authority.index(after: atIdx)...])
-        } else {
-            userInfoPart = nil
-            hostPortPart = authority
-        }
-
+        // The last '@' separates userinfo from hostport so '@' in passwords works.
         var username = ""
-        var password: String? = nil
-        if let userInfoPart, !userInfoPart.isEmpty {
-            if let colonIdx = userInfoPart.firstIndex(of: ":") {
-                username = try percentDecode(String(userInfoPart[..<colonIdx]))
-                password = try percentDecode(String(userInfoPart[userInfoPart.index(after: colonIdx)...]))
-            } else {
-                username = try percentDecode(userInfoPart)
-            }
+        var password: String?
+        var hostAndPort = authority
+        if let at = authority.lastIndex(of: "@") {
+            hostAndPort = authority[authority.index(after: at)...]
+            let (user, pass) = split(authority[..<at], atFirst: ":")
+            username = try percentDecode(String(user))
+            password = try pass.map { try percentDecode(String($0)) }
         }
+        let (host, port) = try parseHostAndPort(hostAndPort)
 
-        // Parse host[:port], honoring RFC 3986 §3.2.2 bracketed IPv6 literals ([::1]:548).
-        let host: String
-        var port: UInt16 = Self.defaultPort
-        if hostPortPart.hasPrefix("[") {
-            guard let closeBracket = hostPortPart.firstIndex(of: "]") else {
-                throw RemoteAFPProxyConfigError.missingHost
-            }
-            host = String(hostPortPart[hostPortPart.index(after: hostPortPart.startIndex)..<closeBracket])
-            let remainder = hostPortPart[hostPortPart.index(after: closeBracket)...]
-            if !remainder.isEmpty {
-                guard remainder.hasPrefix(":") else {
-                    throw RemoteAFPProxyConfigError.invalidPort(String(remainder))
-                }
-                let portStr = String(remainder.dropFirst())
-                guard let parsedPort = UInt16(portStr), parsedPort > 0 else {
-                    throw RemoteAFPProxyConfigError.invalidPort(portStr)
-                }
-                port = parsedPort
-            }
-        } else if let colonIdx = hostPortPart.lastIndex(of: ":") {
-            host = try percentDecode(String(hostPortPart[..<colonIdx]))
-            let portStr = String(hostPortPart[hostPortPart.index(after: colonIdx)...])
-            guard let parsedPort = UInt16(portStr), parsedPort > 0 else {
-                throw RemoteAFPProxyConfigError.invalidPort(portStr)
-            }
-            port = parsedPort
-        } else {
-            host = try percentDecode(hostPortPart)
-        }
-
-        guard !host.trimmingWhitespace().isEmpty else {
-            throw RemoteAFPProxyConfigError.missingHost
-        }
-
-        // Parse query parameters: name|display_name, ro|read_only|readonly, guest, volpass.
-        var displayName = remoteVolume
-        var isReadOnly = false
-        var explicitGuest: Bool? = nil
-        var volumePassword: String? = nil
-
-        if let rawQuery, !rawQuery.isEmpty {
-            for pair in rawQuery.split(separator: "&", omittingEmptySubsequences: true) {
-                let key: String
-                let value: String
-                if let eqIdx = pair.firstIndex(of: "=") {
-                    key = try percentDecode(String(pair[..<eqIdx])).lowercased()
-                    value = try percentDecode(String(pair[pair.index(after: eqIdx)...]), plusAsSpace: true)
-                } else {
-                    key = try percentDecode(String(pair)).lowercased()
-                    value = "1"
-                }
-
-                switch key {
-                case "name", "display_name", "displayname":
-                    let trimmedName = value.trimmingWhitespace()
-                    if !trimmedName.isEmpty {
-                        displayName = trimmedName
-                    }
-                case "ro", "read_only", "readonly":
-                    guard let flag = parseBoolFlag(value) else {
-                        throw RemoteAFPProxyConfigError.invalidQueryValue(key: key, value: value)
-                    }
-                    isReadOnly = flag
-                case "guest":
-                    guard let flag = parseBoolFlag(value) else {
-                        throw RemoteAFPProxyConfigError.invalidQueryValue(key: key, value: value)
-                    }
-                    explicitGuest = flag
-                case "volpass", "volume_password":
-                    if !value.isEmpty {
-                        volumePassword = value
-                    }
-                default:
-                    // Ignore unknown query keys for forward compatibility.
-                    break
-                }
-            }
-        }
-
-        return RemoteAFPProxyConfig(
+        var config = RemoteAFPProxyConfig(
             host: host,
             port: port,
             remoteVolume: remoteVolume,
-            displayName: displayName,
-            isGuest: explicitGuest ?? username.isEmpty,
+            displayName: remoteVolume,
+            isGuest: username.isEmpty,
             username: username,
             password: password,
-            volumePassword: volumePassword,
-            isReadOnly: isReadOnly
+            volumePassword: nil,
+            isReadOnly: false
         )
+        if let query { try config.apply(query: query) }
+        return config
+    }
+
+    /// The text before and after the first `separator`. The second part is nil without one.
+    private static func split(
+        _ text: Substring, atFirst separator: Character
+    ) -> (head: Substring, tail: Substring?) {
+        guard let index = text.firstIndex(of: separator) else { return (text, nil) }
+        return (text[..<index], text[text.index(after: index)...])
+    }
+
+    private static func parseVolumeName(_ path: Substring) throws -> String {
+        // Trim any trailing slash on the volume name segment (e.g. afp://host/Share/).
+        var segment = path
+        while segment.hasSuffix("/") {
+            segment.removeLast()
+        }
+        let name = try percentDecode(String(segment))
+        guard !name.trimmingWhitespace().isEmpty else {
+            throw RemoteAFPProxyConfigError.missingVolumeName
+        }
+        return name
+    }
+
+    /// Parse host[:port], honoring RFC 3986 §3.2.2 bracketed IPv6 literals ([::1]:548).
+    private static func parseHostAndPort(_ text: Substring) throws -> (host: String, port: UInt16) {
+        let host: String
+        var portText: Substring?
+        if text.hasPrefix("[") {
+            guard let end = text.firstIndex(of: "]") else {
+                throw RemoteAFPProxyConfigError.missingHost
+            }
+            host = String(text[..<end].dropFirst())
+            let rest = text[text.index(after: end)...]
+            guard rest.isEmpty || rest.hasPrefix(":") else {
+                throw RemoteAFPProxyConfigError.invalidPort(String(rest))
+            }
+            portText = rest.isEmpty ? nil : rest.dropFirst()
+        } else if let colon = text.lastIndex(of: ":") {
+            host = try percentDecode(String(text[..<colon]))
+            portText = text[text.index(after: colon)...]
+        } else {
+            host = try percentDecode(String(text))
+        }
+
+        var port = defaultPort
+        if let portText {
+            guard let number = UInt16(portText), number > 0 else {
+                throw RemoteAFPProxyConfigError.invalidPort(String(portText))
+            }
+            port = number
+        }
+        guard !host.trimmingWhitespace().isEmpty else {
+            throw RemoteAFPProxyConfigError.missingHost
+        }
+        return (host, port)
+    }
+
+    /// Applies the query parameters: name|display_name, ro|read_only|readonly, guest, volpass.
+    ///
+    /// Unknown ones are ignored for forward compatibility.
+    private mutating func apply(query: Substring) throws {
+        for pair in query.split(separator: "&", omittingEmptySubsequences: true) {
+            let (rawKey, rawValue) = Self.split(pair, atFirst: "=")
+            let key = try Self.percentDecode(String(rawKey)).lowercased()
+            let value = try rawValue.map { try Self.percentDecode(String($0), plusAsSpace: true) } ?? "1"
+
+            func flag() throws -> Bool {
+                guard let flag = Self.parseBoolFlag(value) else {
+                    throw RemoteAFPProxyConfigError.invalidQueryValue(key: key, value: value)
+                }
+                return flag
+            }
+            switch key {
+            case "name", "display_name", "displayname":
+                let name = value.trimmingWhitespace()
+                if !name.isEmpty { displayName = name }
+            case "ro", "read_only", "readonly":
+                isReadOnly = try flag()
+            case "guest":
+                isGuest = try flag()
+            case "volpass", "volume_password":
+                if !value.isEmpty { volumePassword = value }
+            default:
+                break
+            }
+        }
     }
 
     private static func parseBoolFlag(_ value: String) -> Bool? {
