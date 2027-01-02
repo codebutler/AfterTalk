@@ -30,6 +30,7 @@ export const ERRNO = {
   ENOSYS: 38,
   ENOTEMPTY: 39,
   EMSGSIZE: 90,
+  ENOTSUP: 95,
 };
 
 export const ERRNO_NAME = Object.fromEntries(
@@ -97,6 +98,7 @@ export const OP = {
   SYNC: 31,
   CLOSE: 32,
   FORK_CAPTURED: 33,
+  SET_MODIFIED: 34,
 };
 
 export const POLL_READABLE = 1;
@@ -469,6 +471,12 @@ export class SyncVfsClient {
     this._round(OP.MOVE, { path: src, argLen: dstBytes.length, data: dstBytes }, src);
   }
 
+  /** Sets the modification date of `path`, in milliseconds since 1970. */
+  setModifiedAt(path, ms) {
+    const data = enc.encode(String(ms));
+    this._round(OP.SET_MODIFIED, { path, argLen: data.length, data }, path);
+  }
+
   /** `stream` is the number of one of the servicer's `streams`. Without these, there is only the standard input. */
   readStdin(size, stream = 0) {
     const want = Math.min(size, this.capacity);
@@ -764,6 +772,11 @@ export function createServicer(sab, vfs, opts = {}) {
           }
           const dst = dec.decode(v.data.slice(v.ctrl[I_REQ_LEN], v.ctrl[I_REQ_LEN] + req.argLen));
           await vfs.move(req.path, dst);
+          break;
+        }
+        case OP.SET_MODIFIED: {
+          const ms = dec.decode(v.data.slice(v.ctrl[I_REQ_LEN], v.ctrl[I_REQ_LEN] + req.argLen));
+          await vfs.setModifiedAt(req.path, Number(ms));
           break;
         }
         case OP.SPAWN: {
@@ -1289,6 +1302,20 @@ export function createYoreFSAdapter(yorefs) {
     });
   }
 
+  /** Sets a modification date, after storing what was written, since that sets the date too. */
+  async function setModifiedAt(rawPath, ms) {
+    const p = normalizePath(rawPath, '/', yorefs.home);
+    if (p === DEV_DIR || p.startsWith(DEV_DIR + '/')) return;
+    return track(async () => {
+      try {
+        await store(p);
+        await yorefs.setModifiedAt(p, ms);
+      } catch (err) {
+        throw normalizeError(err, p);
+      }
+    });
+  }
+
   /**
    * Stores everything that was written. Fails with the first error, after trying all files. A program that still
    * has one of the failed files open learns of it at its next write or close.
@@ -1317,5 +1344,5 @@ export function createYoreFSAdapter(yorefs) {
     stopWatchingUnmounts();
   }
 
-  return { stat, list, read, write, truncate, close, mkdir, remove, move, sync, flush, dispose };
+  return { stat, list, read, write, truncate, close, mkdir, remove, move, setModifiedAt, sync, flush, dispose };
 }

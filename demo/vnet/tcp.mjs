@@ -96,7 +96,6 @@ export class VirtualTCPConnection {
     this.sendMss = Math.min(this.mss, DEFAULT_PEER_MSS);
     this.inActiveClose = false;
     this.delayedSendFin = false;
-    this.delayedState = null;
 
     // 32-bit unsigned sequence numbers
     this.iss = ((Math.floor(Math.random() * 0x7fffffff) + 1000) >>> 0);
@@ -287,7 +286,7 @@ export class VirtualTCPConnection {
       // Send deferred FIN once queued data is fully acknowledged
       if (this.delayedSendFin && this.sendBuffer.length === 0 && this.unacked.length === 0) {
         this.delayedSendFin = false;
-        this._sendFin(this.delayedState);
+        this._sendFin();
       }
     }
 
@@ -375,32 +374,25 @@ export class VirtualTCPConnection {
     if (this.inActiveClose || this.state === TCP_STATE_CLOSED) return;
     this.inActiveClose = true;
 
-    let nextState;
-    if (this.state === TCP_STATE_ESTABLISHED || this.state === TCP_STATE_SYN_RECEIVED) {
-      nextState = TCP_STATE_FIN_WAIT_1;
-    } else if (this.state === TCP_STATE_CLOSE_WAIT) {
-      nextState = TCP_STATE_LAST_ACK;
-    } else if (this.state === TCP_STATE_SYN_SENT) {
+    if (this.state !== TCP_STATE_ESTABLISHED && this.state !== TCP_STATE_SYN_RECEIVED
+      && this.state !== TCP_STATE_CLOSE_WAIT) {
       this._clearRetransmit();
-      this._finish(false);
-      return;
-    } else {
       this._finish(false);
       return;
     }
 
     if (this.sendBuffer.length > 0 || this.unacked.length > 0) {
       this.delayedSendFin = true;
-      this.delayedState = nextState;
       this._pump();
     } else {
-      this._sendFin(nextState);
+      this._sendFin();
     }
   }
 
   /** Sends FIN, and repeats it once before giving up on a peer that never acknowledges it. */
-  _sendFin(nextState) {
-    this.state = nextState;
+  _sendFin() {
+    // Decided only now, since the peer may have closed its side while the FIN waited (RFC 793 §3.5).
+    this.state = this.state === TCP_STATE_CLOSE_WAIT ? TCP_STATE_LAST_ACK : TCP_STATE_FIN_WAIT_1;
     const finSeq = this.sndNxt;
     this.sndNxt = seqAdd(this.sndNxt, 1);
     const send = () => this._sendSegment({ fin: true, ack: true, seq: finSeq, ackn: this.rcvNxt });
