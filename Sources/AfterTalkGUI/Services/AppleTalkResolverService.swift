@@ -260,7 +260,7 @@ final class AppleTalkResolverService {
     func resolve(transport: AppleTalkToolTransportSpec, localNode: UInt8) {
         let query = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
-            errorMessage = "Enter a server name or AppleTalk address (for example, 65280.128.250)."
+            refuse("Enter a server name or AppleTalk address (for example, 65280.128.250).")
             return
         }
 
@@ -354,6 +354,13 @@ final class AppleTalkResolverService {
         resolveTask?.cancel()
         resolveTask = nil
         isResolving = false
+    }
+
+    /// Shows why a lookup could not start, in place of the last result.
+    func refuse(_ message: String) {
+        resolvedAddress = ""
+        resolvedMAC = ""
+        errorMessage = message
     }
 
     func clearOutput() {

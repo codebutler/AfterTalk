@@ -318,6 +318,14 @@ public struct AURPPeerSession: Sendable {
         return out
     }
 
+    /// Talk to the peer under another identifier, because its name leads to another address now.
+    public mutating func movePeer(to identifier: AURPDomainIdentifier, now: ContinuousClock.Instant) -> Output {
+        var out = Output()
+        peerDI = identifier
+        if configuration.initiates, phase != .open { beginOpening(now: now, output: &out) }
+        return out
+    }
+
     /// Queue routing events for the peer as `RI-Upd` packets no larger than the packet limit.
     /// Does nothing while the peer has no open connection: it gets the full table when it asks.
     public mutating func push(_ events: [AURPEventTuple], now: ContinuousClock.Instant) -> Output {

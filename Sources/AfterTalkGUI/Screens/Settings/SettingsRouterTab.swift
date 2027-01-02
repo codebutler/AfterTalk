@@ -298,7 +298,7 @@ extension SettingsScreen {
                 remove: .init(enabled: canEdit && hasSelection) { [self] in router.removeSelectedAURPTunnel() }
             )
 
-            renderPaneError(router.errorMessage)
+            renderPaneError(router.tunnelMessage)
             Spacing()
             ClassicSoftwareLinks(
                 prefix: "Connect to remote",
@@ -479,7 +479,7 @@ extension SettingsScreen {
             case .p2p:
                 Text("Peer:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
-                Text("Managed automatically by Trusted Peers.").alignTextToFramePadding()
+                Text("Managed automatically by Peer Sharing.").alignTextToFramePadding()
 
             case .arap:
                 Text("Dial-In:").alignTextToFramePadding()

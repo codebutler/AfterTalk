@@ -46,8 +46,9 @@ public enum AURPConstants {
     /// Maximum valid received AppleTalk hop distance (`0...14`; distances `>= 15` are unreachable
     /// per RFC 1504 & `AIR 3.0.1` `CODE:1` `RTMPOSTNETFUNC` `0x6004..0x60ba` / `RTMPOSTUPDATEFUNC` `0x6270`).
     public static let maxValidHopCount: UInt8 = 14
-    /// Default virtual local AppleTalk network for an AURP endpoint peer.
-    public static let defaultLocalNetwork: UInt16 = 0xFE01
+    /// The numbers from which an AURP endpoint peer takes its virtual local network. They end before the startup
+    /// range (*Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-8), and are higher than those that people usually assign.
+    static let localNetworks: ClosedRange<UInt16> = 0x8000...0xFEFF
     /// Default local AppleTalk node ID.
     public static let defaultLocalNode: UInt8 = 1
     /// Virtual local router node ID used to answer ZIP/RTMP/NBP locally.

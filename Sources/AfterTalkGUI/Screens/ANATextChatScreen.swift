@@ -98,7 +98,9 @@ struct ANATextChatView: Screen {
                     SetNextItemWidth(inputWidth)
                     InputTextWithHint(
                         "##ana_chat_input_\(window.id.uuidString)",
-                        hint: window.isActive ? "Type a message and press Return..." : "Chat session ended",
+                        hint: window.isActive
+                            ? "Type a message and press Return..."
+                            : window.isOpening ? "" : "Chat session ended",
                         text: window.$inputDraft
                     )
                     .onSubmit { [self] in

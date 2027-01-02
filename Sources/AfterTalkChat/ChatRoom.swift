@@ -20,6 +20,8 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
         case action
         /// Someone came or went. There is no text.
         case presence(ChatPresence)
+        /// Someone chose an emoji for the line in ``ChatLine/about``, or took it back. The text is the emoji.
+        case reaction(isOn: Bool)
     }
 
     /// Starts at 1 and goes up from line to line. A number is left out for each message to one person
@@ -31,12 +33,14 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
     public internal(set) var nickname: String
     public let text: String
     public let styles: ChatStyles
+    /// What a reply answers, or a reaction is about.
+    public let about: ChatQuote?
     /// Whether the room got the line from elsewhere (``ChatRoom/relay(_:)``), and not from someone in it.
     public let isRelayed: Bool
 
     public init(
         id: UInt32, date: Date, event: Event, user: UInt32, nickname: String, text: String = "", styles: ChatStyles = .plain,
-        isRelayed: Bool = false
+        about: ChatQuote? = nil, isRelayed: Bool = false
     ) {
         self.id = id
         self.date = date
@@ -45,6 +49,7 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
         self.nickname = nickname
         self.text = text
         self.styles = styles
+        self.about = about
         self.isRelayed = isRelayed
     }
 
@@ -54,13 +59,18 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
     /// The line as people read it, without its time.
     public var summary: String {
         switch event {
-        case .message: "\(nickname): \(text)"
-        case .action: "* \(nickname) \(text)"
+        case .message: "\(nickname): \(fullText)"
+        case .action: "* \(nickname) \(fullText)"
+        case .reaction(true): "\(nickname) reacted \(text) to \(about?.summary ?? "")"
+        case .reaction(false): "\(nickname) took back \(text) from \(about?.summary ?? "")"
         case .presence(.online): "\(nickname) joined"
         case .presence(.offline): "\(nickname) left"
         case .presence(.timedOut): "\(nickname) left (connection lost)"
         }
     }
+
+    /// The text with what it answers in front, for programs that can't show that apart.
+    public var fullText: String { about.map { "(to \($0.summary)) \(text)" } ?? text }
 }
 
 /// Someone who is or was in the room.
@@ -124,14 +134,22 @@ public struct ChatRelayedLine: Sendable, Equatable {
     public let author: Author
     public let text: String
     public let styles: ChatStyles
-    public let isAction: Bool
+    public let kind: ChatPostKind
+    /// Its place in the Lobby, by which others refer to it.
+    public let stamp: LobbyStamp?
+    public let about: LobbyQuote?
     public let date: Date
 
-    public init(author: Author, text: String, styles: ChatStyles = .plain, isAction: Bool, date: Date) {
+    public init(
+        author: Author, text: String, styles: ChatStyles = .plain, kind: ChatPostKind = .say, stamp: LobbyStamp? = nil,
+        about: LobbyQuote? = nil, date: Date
+    ) {
         self.author = author
         self.text = text
         self.styles = styles
-        self.isAction = isAction
+        self.kind = kind
+        self.stamp = stamp
+        self.about = about
         self.date = date
     }
 }
@@ -209,6 +227,8 @@ public struct ChatRoom: Sendable {
         case session
         /// Empty or too long.
         case text(ChatServerError)
+        /// The line that a reply or a reaction is about is gone, or can't have one.
+        case line
         case tooFast
         case full
     }
@@ -235,6 +255,8 @@ public struct ChatRoom: Sendable {
     private var nextUser: UInt32 = 1
     /// Oldest first.
     public private(set) var lines: [ChatLine] = []
+    /// The places in the Lobby of the lines that are there too.
+    private var stamps: [UInt32: LobbyStamp] = [:]
 
     /// The name that signs the note of a shared room. See ``note(before:)``.
     private let noteAuthor: UInt32?
@@ -418,16 +440,43 @@ public struct ChatRoom: Sendable {
     /// Adds a message to the history. Control characters are taken out: they would let someone fake
     /// other lines, and a line break is one.
     public mutating func post(
-        _ text: String, styles: ChatStyles = .plain, isAction: Bool = false, in session: UInt32,
+        _ text: String, styles: ChatStyles = .plain, isAction: Bool = false, about: UInt32 = 0, in session: UInt32,
         now: ContinuousClock.Instant = .now, date: Date
     ) throws(Problem) {
         guard let session = sessionsByID[session] else { throw .session }
         let line: String
         do { line = try Self.message(text) } catch { throw .text(error) }
+        // One that is gone since is no reason to refuse what someone wrote.
+        let quote = about == 0 ? nil : quote(about)
         try spend(session.node, now: now)
         setIdle(false, in: session.id, now: now)
         usersByID[session.user]?.lastActive = date
-        add(isAction ? .action : .message, user: session.user, text: line, styles: styles.moved(from: text, to: line), date: date)
+        add(isAction ? .action : .message, user: session.user, text: line, styles: styles.moved(from: text, to: line), about: quote, date: date)
+    }
+
+    /// What is quoted of a line that someone wrote, or `nil` if there is none with this number.
+    public func quote(_ id: UInt32) -> ChatQuote? {
+        guard let line = lines(after: id &- 1).first, line.id == id else { return nil }
+        switch line.event {
+        case .message, .action: return ChatQuote(line: id, nickname: line.nickname, text: line.text)
+        case .presence, .reaction: return nil
+        }
+    }
+
+    /// Chooses an emoji for a line, or takes it back if this person had chosen it.
+    public mutating func react(
+        _ emoji: String, to id: UInt32, in session: UInt32, now: ContinuousClock.Instant = .now, date: Date
+    ) throws(Problem) {
+        guard let session = sessionsByID[session] else { throw .session }
+        guard let emoji = ChatReaction.emoji(emoji) else { throw .text(.notAnEmoji) }
+        guard let quote = quote(id) else { throw .line }
+        let reactions = ChatReaction.all(in: lines)[id] ?? []
+        let isOn = !reactions.contains { $0.emoji == emoji && $0.users.contains(session.user) }
+        guard reactions.count < ChatReaction.most || reactions.contains(where: { $0.emoji == emoji }) else { throw .line }
+        try spend(session.node, now: now)
+        setIdle(false, in: session.id, now: now)
+        usersByID[session.user]?.lastActive = date
+        add(.reaction(isOn: isOn), user: session.user, text: emoji, about: quote, date: date)
     }
 
     /// A message as it is sent. One that is too long is refused, not cut, so that nobody thinks that all of it
@@ -500,12 +549,25 @@ public struct ChatRoom: Sendable {
         case .member(let nickname): try? number(ofMember: memberName(nickname), date: line.date)
         }
         guard let author, let known = usersByID[author] else { return }
+        // The names here can differ from those that the writer saw.
+        let about = line.about.map { about in
+            stamps.first { $0.value == about.to }.flatMap { quote($0.key) } ?? ChatQuote(line: 0, nickname: about.name, text: about.text)
+        }
+        if line.kind.isReaction, (about?.line ?? 0) == 0 || ChatReaction.emoji(text) == nil { return }
         usersByID[author]?.lastActive = max(known.lastActive, line.date)
+        if let stamp = line.stamp { stamps[nextLine] = stamp }
         add(
-            line.isAction ? .action : .message, user: author, text: text, styles: line.styles.moved(from: line.text, to: text),
+            line.kind.event, user: author, text: text, styles: line.styles.moved(from: line.text, to: text), about: about,
             date: line.date, isRelayed: true
         )
     }
+
+    /// Notes where a line of this room is in the Lobby.
+    mutating func setStamp(_ stamp: LobbyStamp, of line: UInt32) {
+        if lines(after: line &- 1).first?.id == line { stamps[line] = stamp }
+    }
+
+    func stamp(of line: UInt32) -> LobbyStamp? { stamps[line] }
 
     private mutating func number(of guest: ChatGuest, date: Date) throws(Problem) -> UInt32 {
         let nickname = Self.clean(guest.nickname, limit: GlobalTalkChat.maxNicknameLength)
@@ -643,18 +705,18 @@ public struct ChatRoom: Sendable {
 
     private mutating func add(
         _ event: ChatLine.Event, user: UInt32, nickname: String? = nil, text: String = "", styles: ChatStyles = .plain,
-        date: Date, isRelayed: Bool = false
+        about: ChatQuote? = nil, date: Date, isRelayed: Bool = false
     ) {
         lines.append(ChatLine(
             id: nextLine, date: date, event: event, user: user, nickname: nickname ?? usersByID[user]?.nickname ?? "", text: text,
-            styles: styles, isRelayed: isRelayed
+            styles: styles, about: about, isRelayed: isRelayed
         ))
         nextLine += 1
         guard lines.count > limits.lines else { return }
         // Who came and went makes room before what people wrote, unless there is little of it.
         var oldest = 0
         if lines.count(where: \.isPresence) > limits.lines / 4 { oldest = lines.firstIndex(where: \.isPresence) ?? 0 }
-        lines.remove(at: oldest)
+        stamps[lines.remove(at: oldest).id] = nil
     }
 
     /// Forgets the user who has been gone for longest if there are too many. Returns the sessions that ended,

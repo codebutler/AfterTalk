@@ -76,7 +76,7 @@ public struct ChatRun: Sendable, Hashable {
 public struct ChatStyles: Sendable, Hashable {
     /// More stretches are not sent, counted with the plain ones between them: with the longest message, they still fit
     /// in the one request of a Mac (docs/CLASSIC_CHAT_PROTOCOL.md section 2).
-    static let maxRuns = 20
+    static let maxRuns = 19
     /// More Unicode scalars than a message can have.
     private static let maxLength = 4 * GlobalTalkChat.maxTextLength
 

@@ -15,6 +15,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -80,19 +81,47 @@ def parse_published_at(raw: Optional[str]) -> dt.datetime:
     return parsed.astimezone(dt.timezone.utc).replace(microsecond=0)
 
 
+MAX_NOTES_LINES = 20
+
+# One line of GitHub's generated notes: "* feat(gui): add a thing by @someone in https://github.com/…/pull/1".
+GENERATED_NOTE = re.compile(
+    r"[*-] (?P<type>[a-z]+)(?:\([^)]*\))?!?: (?P<title>.+) by @\S+ in https://\S+"
+)
+
+
+def concise_generated_notes(text: str) -> list[str]:
+    """What is new for a user in GitHub's generated notes: first the features, then the fixes.
+
+    The other kinds of change, such as tests and documents, are left out.
+    """
+    titles: Dict[str, list[str]] = {"feat": [], "fix": [], "perf": []}
+    for line in text.splitlines():
+        match = GENERATED_NOTE.fullmatch(line.strip())
+        if match and match["type"] in titles:
+            title = match["title"]
+            titles[match["type"]].append(f"• {title[0].upper()}{title[1:]}")
+    lines = titles["feat"] + titles["fix"] + titles["perf"]
+    if len(lines) > MAX_NOTES_LINES:
+        more = len(lines) - (MAX_NOTES_LINES - 1)
+        lines = lines[: MAX_NOTES_LINES - 1] + [f"• And {more} more changes"]
+    return lines
+
+
 def extract_concise_notes(notes_path: Optional[Path], version: str) -> str:
     """Turn release notes text into clean bullet lines suitable for dialogs and CLI."""
     if not notes_path or not notes_path.is_file():
         return f"AfterTalk {version} release."
-    lines = []
+    lines = concise_generated_notes(notes_path.read_text(encoding="utf-8"))
+    if lines:
+        return "\n".join(lines)
     for raw in notes_path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or line.startswith("```"):
+        if not line or line.startswith(("#", "```", "**Full Changelog**")):
             continue
         if line.startswith("- ") or line.startswith("* "):
             line = "• " + line[2:].strip()
         lines.append(line)
-        if len(lines) >= 20:
+        if len(lines) >= MAX_NOTES_LINES:
             break
     return "\n".join(lines) if lines else f"AfterTalk {version} release."
 

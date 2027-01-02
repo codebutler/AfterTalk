@@ -437,6 +437,22 @@ function parseUdp(data) {
   };
 }
 
+/** The maximum segment size among the options of a TCP header (RFC 793 §3.1), if there is one. */
+function parseMss(options) {
+  let i = 0;
+  while (i < options.byteLength && options[i] !== 0) { // 0 ends the list.
+    if (options[i] === 1) { // Padding has no length.
+      i++;
+      continue;
+    }
+    const length = options[i + 1];
+    if (!(length >= 2) || i + length > options.byteLength) return undefined;
+    if (options[i] === 2 && length === 4) return (options[i + 2] << 8) | options[i + 3];
+    i += length;
+  }
+  return undefined;
+}
+
 function parseTcp(data) {
   if (data.byteLength < TCP_HEADER_SIZE) return null;
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -462,6 +478,7 @@ function parseTcp(data) {
       urg: (flags & 0x20) !== 0,
       ece: (flags & 0x40) !== 0,
       cwr: (flags & 0x80) !== 0,
+      options: { mss: parseMss(data.subarray(TCP_HEADER_SIZE, headerBytes)) },
     },
     data: data.subarray(headerBytes),
   };

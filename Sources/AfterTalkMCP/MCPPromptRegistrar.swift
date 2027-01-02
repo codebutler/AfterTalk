@@ -126,7 +126,7 @@ public enum MCPPromptRegistrar {
         await server.addPrompt(Prompt(
             name: "bridge_local_macs_with_peer",
             title: "Bridge Local Macs with a P2P Peer",
-            description: "Configure AfterTalk P2P Trusted Peers, share ACLs, and AppleTalk Router bridging.",
+            description: "Configure AfterTalk Peer Sharing, share ACLs, and AppleTalk Router bridging.",
             arguments: [
                 Prompt.Argument(name: "peer", description: "Peer code (aft1...), invite URI, or fingerprint prefix"),
             ]
@@ -139,7 +139,7 @@ public enum MCPPromptRegistrar {
                 2. Establish or approve trust via `p2p_peer`, reviewing `apple_share`, `printing`, and `bridge_local_macs` permissions plus per-share ACLs (`share_overrides`).
                 3. Check `service_list(kind: "router")` and verify local EtherTalk/LToUDP/TashTalk ports are bridged cleanly.
                 """)],
-                description: "P2P Trusted Peers & Router bridging workflow"
+                description: "Peer Sharing & Router bridging workflow"
             )
         }
 

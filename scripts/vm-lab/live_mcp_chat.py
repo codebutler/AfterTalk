@@ -99,7 +99,10 @@ class MCP:
         wait_until(f"aft mcp to log '{needle}'", lambda: needle.encode() in self.log_path.read_bytes()[since:], timeout)
 
     def stop(self) -> None:
-        self.process.stdin.close()
+        try:
+            self.process.stdin.close()
+        except BrokenPipeError:
+            pass  # It died before it read the last request.
         try:
             self.process.wait(timeout=10)
         except subprocess.TimeoutExpired:

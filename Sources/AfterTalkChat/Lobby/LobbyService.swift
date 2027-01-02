@@ -314,7 +314,7 @@ public actor LobbyService {
 
     /// What was said, in the order in which it came here.
     public var lines: [LobbyLine] {
-        mesh?.records.compactMap { blocked.contains($0.stamp.run.author) ? nil : LobbyLine($0, own: keys.author) } ?? []
+        mesh?.records.compactMap { LobbyLine($0, own: keys.author)?.without(blocked) } ?? []
     }
 
     /// Who wrote at the other nodes in the last week, newest first. A node need not say that anybody is there
@@ -365,7 +365,7 @@ public actor LobbyService {
     /// - Returns: The line's place in the order.
     @discardableResult
     public func post(
-        _ written: String, styles: ChatStyles = .plain, as person: LobbyPerson, isAction: Bool = false
+        _ written: String, styles: ChatStyles = .plain, as person: LobbyPerson, kind: ChatPostKind = .say, about: LobbyQuote? = nil
     ) throws -> LobbyStamp {
         guard mesh != nil else { throw Problem.isOff }
         guard let text = LobbyText.visible(written) else { throw Problem.noText }
@@ -373,8 +373,8 @@ public actor LobbyService {
         guard LobbyText.fits(text, limit: GlobalTalkChat.maxTextLength) else { throw Problem.tooLong }
         guard let person = LobbyText.clean(person) else { throw Problem.noName }
         let content = LobbyTextContent(
-            kind: isAction ? "do" : "say", node: nodeName, person: person, text: text,
-            styles: styles.moved(from: written, to: text).ifAny
+            kind: kind.rawValue, node: nodeName, person: person, text: text,
+            styles: styles.moved(from: written, to: text).ifAny, about: about?.cleaned
         )
         guard let record = try mesh?.post(JSONEncoder().encode(content), now: Date()) else { throw Problem.isOff }
         if let line = LobbyLine(record, own: keys.author) { tell(.line(line)) }
@@ -410,7 +410,7 @@ public actor LobbyService {
         for record in news.lines {
             if let line = LobbyLine(record, own: keys.author) {
                 noteWriter(line)
-                if !blocked.contains(record.stamp.run.author) { tell(.line(line)) }
+                if let line = line.without(blocked) { tell(.line(line)) }
             } else if let sealed = opened(record) {
                 tell(.sealed(sealed))
             }

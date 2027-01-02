@@ -8,17 +8,26 @@
 //   - Node `worker_threads` (for `node --test` unit tests)
 //
 // Worker -> Main messages:
-//   { t: 'go', longBlock } — SAB futex request awaiting main-thread service, and its data if too long for the SAB
+//   { t: 'go', longBlock, descriptors } — SAB futex request awaiting main-thread service, its data if too long
+//                          for the SAB, and for a program to start what the shell's descriptors stand for
 //   { t: 'out', b }      — stdout Uint8Array chunk
 //   { t: 'err', b }      — stderr Uint8Array chunk
-//   { t: 'exit', code }  — process exited with exit code
+//   { t: 'exit', code } — process exited with exit code
 //   { t: 'copied', src, dst, isFolder } — `cp` has started to copy `src` to `dst`
 //
 // Main -> Worker start message:
 //   { mode: 'sh'|'busybox', module, sab, argv, env, cwd, forkBlock,
-//     blockingStdout, tty, stdinIsTty, hasTerminal, applets }
+//     blockingStdout, tty, stdinIsTty, hasTerminal, applets, descriptors }
+//
+// `descriptors` is `{ fds: [[fd, index]], entries }`. Descriptors with the same index are copies of each other
+// and share one position in a file, which is the only number in `position`. That is shared memory, because programs
+// that run at the same time, as the stages of a pipeline do, move on in the file together. An entry is one of:
+//   { stream, isTty }      — number `stream` of the streams that the main thread keeps for this shell
+//   { path, position, append } — an open file
+//   { bytes, position }    — the text of a here-document
+//   { terminal: true }     — `/dev/tty`
 
-import { SyncVfsClient, NET_ERR } from './sync-vfs-bridge.mjs';
+import { SyncVfsClient, NET_ERR, AT_END, movedOn, sharedPosition } from './sync-vfs-bridge.mjs';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -258,8 +267,10 @@ function waitMs(ms) {
 export class BytesStdin {
   constructor(bytes) {
     this.data = bytes ?? new Uint8Array(0);
-    this.pos = 0;
+    this.position = new BigInt64Array(1);
   }
+  get pos() { return Number(this.position[0]); }
+  set pos(pos) { this.position[0] = BigInt(pos); }
   fd_fdstat_get() {
     return { ret: 0, filetype: FILETYPE_UNKNOWN, flags: 0, rightsBase: RIGHTS_FD_READ, rightsInh: 0n };
   }
@@ -315,8 +326,9 @@ export class BlockingStdout {
 }
 
 class SinkStdout {
-  constructor(onWrite, tty = true) {
+  constructor(onWrite, tty = true, stream = 1) {
     this.onWrite = onWrite;
+    this.stream = stream;
     this.filetype = tty ? FILETYPE_CHARACTER_DEVICE : FILETYPE_UNKNOWN;
   }
   fd_fdstat_get() {
@@ -331,6 +343,32 @@ class SinkStdout {
     this.onWrite(data.slice());
     return { ret: 0, nwritten: data.byteLength };
   }
+  fd_close() { return 0; }
+}
+
+/** One of the streams that the main thread keeps for a forked shell: a pipe, the terminal or a `$(...)`. */
+class HostStream {
+  constructor(client, stream, tty) {
+    this.client = client;
+    this.stream = stream;
+    this.filetype = tty ? FILETYPE_CHARACTER_DEVICE : FILETYPE_UNKNOWN;
+  }
+  fd_fdstat_get() {
+    return {
+      ret: 0,
+      filetype: this.filetype,
+      flags: 0,
+      rightsBase: RIGHTS_FD_READ | RIGHTS_FD_WRITE | RIGHTS_POLL_FD_READWRITE,
+      rightsInh: 0n,
+    };
+  }
+  fd_filestat_get() {
+    return { ret: 0, filestat: { ino: 0n, filetype: this.filetype, size: 0n } };
+  }
+  fd_seek() { return { ret: WASI_ERRNO.SPIPE, offset: 0n }; }
+  fd_tell() { return { ret: WASI_ERRNO.SPIPE, offset: 0n }; }
+  fd_read(size) { return { ret: 0, data: this.client.readStdin(size, this.stream) }; }
+  fd_write(data) { return { ret: 0, nwritten: this.client.writeStdout(data, this.stream) }; }
   fd_close() { return 0; }
 }
 
@@ -363,12 +401,15 @@ class SyncVfsFile {
     this.vfs = vfs;
     this.path = path;
     this.append = append;
-    this.pos = append ? BigInt(vfs.stat(path)?.size ?? 0) : 0n;
+    this.position = new BigInt64Array(1);
+    if (append) this.pos = BigInt(vfs.stat(path)?.size ?? 0);
     /** Whether the file system took the first piece of data that the shell wrote. See `fd_write`. */
     this.accepted = false;
     /** Whether there are changes that `store()` must store. */
     this.wrote = wrote;
   }
+  get pos() { return Atomics.load(this.position, 0); }
+  set pos(pos) { Atomics.store(this.position, 0, pos); }
   _size() {
     return BigInt(this.vfs.stat(this.path)?.size ?? 0);
   }
@@ -406,8 +447,13 @@ class SyncVfsFile {
     try {
       const maxChunk = Math.max(4096, (this.vfs.capacity || 1048576) - 4096);
       const want = Math.min(size, maxChunk);
-      const data = this.vfs.read(this.path, Number(this.pos), want);
-      this.pos += BigInt(data.length);
+      let from;
+      let data;
+      // When another program has read the same bytes meanwhile, they are its own.
+      do {
+        from = this.pos;
+        data = this.vfs.read(this.path, Number(from), want);
+      } while (!movedOn(this.position, from, data.length));
       return { ret: 0, data };
     } catch (e) {
       return { ret: errnoOf(e), data: new Uint8Array(0) };
@@ -424,17 +470,18 @@ class SyncVfsFile {
   }
   fd_write(data) {
     try {
-      if (this.append) this.pos = this._size();
       const maxChunk = Math.max(4096, (this.vfs.capacity || 1048576) - 4096);
       let written = 0;
       while (written < data.length) {
         const chunk = data.subarray(written, Math.min(data.length, written + maxChunk));
         this.wrote = true;
-        const n = this.vfs.write(this.path, Number(this.pos), chunk);
-        this.pos += BigInt(n);
+        // Another program may write here at the same time, so this takes its place in the file first.
+        const at = this.append ? AT_END : Number(Atomics.add(this.position, 0, BigInt(chunk.length)));
+        const n = this.vfs.write(this.path, at, chunk);
         written += n;
         if (n === 0) break;
       }
+      if (this.append) this.pos = this._size();
       return { ret: 0, nwritten: written };
     } catch (e) {
       return { ret: errnoOf(e), nwritten: 0 };
@@ -536,8 +583,9 @@ class SyncVfsDir {
   getEntries() {
     if (this.path === '/dev') {
       const base = this.vfs.stat('/dev')?.type === 'dir' ? this.vfs.list('/dev') : [];
-      const filtered = base.filter((e) => e.name !== 'tty');
-      return [...filtered, { name: 'tty', type: 'tty' }];
+      const devices = ['stderr', 'stdin', 'stdout', 'tty'];
+      const filtered = base.filter((e) => !devices.includes(e.name));
+      return [...filtered, ...devices.map((name) => ({ name, type: 'tty' }))];
     }
     return this.vfs.list(this.path);
   }
@@ -637,6 +685,53 @@ class SyncVfsDir {
   fd_close() { return 0; }
 }
 
+/** The names in `/dev` that stand for a descriptor of the program that opens them. */
+const STD_DEVICES = new Map([['/dev/stdin', 0], ['/dev/stdout', 1], ['/dev/stderr', 2]]);
+
+/** The highest descriptor that a user can name in a redirection (`2>&1`) and its programs get. */
+const LAST_USER_FD = 9;
+
+/** What the descriptors of the shell stand for, as `descriptors` above, and the object behind each entry. */
+function describeDescriptors(fds) {
+  const table = { fds: [], entries: [] };
+  const objects = [];
+  for (let fd = 0; fd <= LAST_USER_FD; fd++) {
+    const object = fds[fd];
+    let index = objects.indexOf(object);
+    if (index < 0) {
+      let entry;
+      if (object instanceof HostStream) entry = { stream: object.stream };
+      else if (object instanceof BlockingStdin) entry = { stream: 0 };
+      else if (object instanceof SinkStdout) entry = { stream: object.stream };
+      else if (object instanceof SyncVfsFile) entry = { path: object.path, position: object.position, append: object.append };
+      else if (object instanceof BytesStdin) entry = { bytes: object.data, position: object.position };
+      else if (object instanceof TerminalFd) entry = { terminal: true };
+      else continue;
+      if (entry.position) entry.position = object.position = sharedPosition(entry.position);
+      index = objects.push(object) - 1;
+      table.entries.push(entry);
+    }
+    table.fds.push([fd, index]);
+  }
+  return { table, objects };
+}
+
+/** The objects for `descriptors` in a forked shell. */
+function openDescriptors({ entries }, client, terminal) {
+  return entries.map((entry) => {
+    if (entry.stream !== undefined) return new HostStream(client, entry.stream, entry.isTty);
+    if (entry.terminal) return new TerminalFd(terminal);
+    if (entry.bytes) {
+      const text = new BytesStdin(entry.bytes);
+      text.position = entry.position;
+      return text;
+    }
+    const file = new SyncVfsFile(client, entry.path, entry.append);
+    file.position = entry.position;
+    return file;
+  });
+}
+
 /**
  * Finds out what `cp` copies to what from the files that it opens: BusyBox opens the source and then
  * the copy, and reads a folder right after it has made the copy of it (`copy_file()`, libbb/copy_file.c).
@@ -698,17 +793,22 @@ export function runWasi({
     : [
         stdinFd ?? new BytesStdin(stdin),
         stdoutFd ?? new SinkStdout(onStdout ?? (() => {}), stdoutIsTty),
-        new SinkStdout(onStderr ?? (() => {}), stdoutIsTty),
+        new SinkStdout(onStderr ?? (() => {}), stdoutIsTty, 2),
         new SyncVfsDir(syncVfs, '/', '/', terminal),
         new SyncVfsDir(syncVfs, normCwd, normCwd, terminal),
       ];
+
+  // The C library opens every path from these two. `exec 3>file` puts a file in the place of the first.
+  const preopens = argv[0] === 'sh' ? [, , , fds[3], fds[4]] : [];
+  const dirAt = (fd) => preopens[fd] ?? fds[fd];
+  const firstFreeFd = Math.max(3, preopens.length);
 
   let memory = null;
   const memU8 = () => new Uint8Array(memory.buffer);
   const memView = () => new DataView(memory.buffer);
 
   function allocFd(obj) {
-    for (let i = 3; i < fds.length; i++) {
+    for (let i = firstFreeFd; i < fds.length; i++) {
       if (!fds[i]) {
         fds[i] = obj;
         return i;
@@ -832,7 +932,7 @@ export function runWasi({
       throw new WasiExit(code);
     },
     fd_prestat_get(fd, prestatPtr) {
-      const entry = fds[fd];
+      const entry = dirAt(fd);
       if (!entry || !(entry instanceof SyncVfsDir) || entry.prestatName == null) {
         return WASI_ERRNO.BADF;
       }
@@ -843,7 +943,7 @@ export function runWasi({
       return 0;
     },
     fd_prestat_dir_name(fd, pathPtr, pathLen) {
-      const entry = fds[fd];
+      const entry = dirAt(fd);
       if (!entry || !(entry instanceof SyncVfsDir) || entry.prestatName == null) {
         return WASI_ERRNO.BADF;
       }
@@ -853,7 +953,7 @@ export function runWasi({
       return 0;
     },
     fd_fdstat_get(fd, bufPtr) {
-      const entry = fds[fd];
+      const entry = fds[fd] ?? preopens[fd];
       if (!entry) return WASI_ERRNO.BADF;
       const r = entry.fd_fdstat_get();
       if (r.ret !== 0) return r.ret;
@@ -1076,25 +1176,33 @@ export function runWasi({
       return 0;
     },
     path_filestat_get(dirFd, _flags, pathPtr, pathLen, bufPtr) {
-      const dir = fds[dirFd];
+      const dir = dirAt(dirFd);
       if (!dir) return WASI_ERRNO.BADF;
       if (!(dir instanceof SyncVfsDir)) return WASI_ERRNO.NOTDIR;
       const pathStr = readGuestStr(pathPtr, pathLen);
-      const r = dir.path_filestat_get(pathStr);
+      const device = STD_DEVICES.get(joinVfs(dir.path, pathStr));
+      if (device !== undefined && !fds[device]) return WASI_ERRNO.NOENT;
+      const r = device !== undefined ? fds[device].fd_filestat_get() : dir.path_filestat_get(pathStr);
       if (r.ret !== 0) return r.ret;
       writeFilestat(memView(), bufPtr, r.filestat);
       return 0;
     },
     path_filestat_set_times(dirFd) {
-      const dir = fds[dirFd];
+      const dir = dirAt(dirFd);
       if (!dir) return WASI_ERRNO.BADF;
       return dir instanceof SyncVfsDir ? 0 : WASI_ERRNO.NOTDIR;
     },
     path_open(dirFd, _dirFlags, pathPtr, pathLen, oflags, rightsBase, _rightsInh, fdFlags, openedFdPtr) {
-      const dir = fds[dirFd];
+      const dir = dirAt(dirFd);
       if (!dir) return WASI_ERRNO.BADF;
       if (!(dir instanceof SyncVfsDir)) return WASI_ERRNO.NOTDIR;
       const pathStr = readGuestStr(pathPtr, pathLen);
+      const device = STD_DEVICES.get(joinVfs(dir.path, pathStr));
+      if (device !== undefined) {
+        if (!fds[device]) return WASI_ERRNO.NOENT;
+        memView().setUint32(openedFdPtr, allocFd(fds[device]), true);
+        return 0;
+      }
       const r = dir.path_open(pathStr, oflags, BigInt(rightsBase), fdFlags);
       if (r.ret !== 0) return r.ret;
       if (onCopy) copyTracker.opened(joinVfs(dir.path, pathStr), r.fd_obj, oflags);
@@ -1103,7 +1211,7 @@ export function runWasi({
       return 0;
     },
     path_create_directory(dirFd, pathPtr, pathLen) {
-      const dir = fds[dirFd];
+      const dir = dirAt(dirFd);
       if (!dir) return WASI_ERRNO.BADF;
       if (!(dir instanceof SyncVfsDir)) return WASI_ERRNO.NOTDIR;
       const pathStr = readGuestStr(pathPtr, pathLen);
@@ -1112,20 +1220,20 @@ export function runWasi({
       return ret;
     },
     path_unlink_file(dirFd, pathPtr, pathLen) {
-      const dir = fds[dirFd];
+      const dir = dirAt(dirFd);
       if (!dir) return WASI_ERRNO.BADF;
       if (!(dir instanceof SyncVfsDir)) return WASI_ERRNO.NOTDIR;
       return dir.path_unlink_file(readGuestStr(pathPtr, pathLen));
     },
     path_remove_directory(dirFd, pathPtr, pathLen) {
-      const dir = fds[dirFd];
+      const dir = dirAt(dirFd);
       if (!dir) return WASI_ERRNO.BADF;
       if (!(dir instanceof SyncVfsDir)) return WASI_ERRNO.NOTDIR;
       return dir.path_remove_directory(readGuestStr(pathPtr, pathLen));
     },
     path_rename(oldFd, oldPtr, oldLen, newFd, newPtr, newLen) {
-      const from = fds[oldFd];
-      const to = fds[newFd];
+      const from = dirAt(oldFd);
+      const to = dirAt(newFd);
       if (!from || !to) return WASI_ERRNO.BADF;
       if (!(from instanceof SyncVfsDir) || !(to instanceof SyncVfsDir)) return WASI_ERRNO.NOTDIR;
       if (!from.vfs.move) return WASI_ERRNO.NOTSUP;
@@ -1146,7 +1254,7 @@ export function runWasi({
       }
     },
     path_readlink(dirFd, pathPtr, pathLen) {
-      const dir = fds[dirFd];
+      const dir = dirAt(dirFd);
       if (!dir) return WASI_ERRNO.BADF;
       if (!(dir instanceof SyncVfsDir)) return WASI_ERRNO.NOTDIR;
       const p = joinVfs(dir.path, readGuestStr(pathPtr, pathLen));
@@ -1319,9 +1427,12 @@ function handleStartMessage(data, postMsg) {
     stdinIsTty,
     hasTerminal,
     applets,
+    descriptors,
   } = data;
 
-  const client = new SyncVfsClient(sab, { onGo: (longBlock) => postMsg({ t: 'go', longBlock }) });
+  const client = new SyncVfsClient(sab, {
+    onGo: (longBlock, table) => postMsg({ t: 'go', longBlock, descriptors: table }),
+  });
   const terminal = hasTerminal
     ? {
         read: (size) => client.readTty(size),
@@ -1332,40 +1443,51 @@ function handleStartMessage(data, postMsg) {
 
   if (mode === 'sh') {
     const stdinFd = new BlockingStdin((size) => client.readStdin(size), stdinIsTty !== false);
-    const stdoutFd = blockingStdout
-      ? new BlockingStdout((b) => client.writeStdout(b), tty !== false)
-      : undefined;
+    /** What `descriptors` stands for here. */
+    const inherited = descriptors ? openDescriptors(descriptors, client, terminal) : [];
 
     let wasmMemory = null;
     let wasiObj = null;
     /** Output of the last `$(...)`, when it was too long for the shell's buffer. */
     let captured = null;
 
+    /** Starts programs with the shell's own descriptors (POSIX 2.12). */
+    const withDescriptors = (start) => {
+      const { table, objects } = describeDescriptors(wasiObj.fds);
+      const files = objects.filter((object) => object instanceof SyncVfsFile);
+      const before = files.map((file) => file.pos);
+      const result = start(table);
+      files.forEach((file, i) => {
+        if (file.pos !== before[i]) file.wrote = true; // Perhaps. Storing a file without changes does nothing.
+      });
+      return result;
+    };
+
     const shYoreImports = {
       spawn(argbufPtr, len, argc) {
         if (!wasmMemory) return 127;
         const copy = new Uint8Array(wasmMemory.buffer, argbufPtr, len).slice();
-        return client.spawn(copy, argc);
+        return withDescriptors((table) => client.spawn(copy, argc, table));
       },
       spawn_pipeline(bufPtr, len, nstages) {
         if (!wasmMemory) return 127;
         const copy = new Uint8Array(wasmMemory.buffer, bufPtr, len).slice();
-        return client.spawnPipeline(copy, nstages);
+        return withDescriptors((table) => client.spawnPipeline(copy, nstages, table));
       },
       spawn_redirect(bufPtr, len, argc, nredirs) {
         if (!wasmMemory) return 127;
         const copy = new Uint8Array(wasmMemory.buffer, bufPtr, len).slice();
-        return client.spawnRedirect(copy, argc, nredirs);
+        return withDescriptors((table) => client.spawnRedirect(copy, argc, nredirs, table));
       },
       fork_run(blockPtr, len, bg) {
         if (!wasmMemory) return -1;
         const block = new Uint8Array(wasmMemory.buffer, blockPtr, len).slice();
-        return client.forkRun(block, bg);
+        return withDescriptors((table) => client.forkRun(block, bg, table));
       },
       fork_capture(blockPtr, len, outbufPtr, outbufSize, statusPtr) {
         if (!wasmMemory) return -1;
         const block = new Uint8Array(wasmMemory.buffer, blockPtr, len).slice();
-        const result = client.forkCapture(block);
+        const result = withDescriptors((table) => client.forkCapture(block, table));
         if (result.error) return -1;
         new DataView(wasmMemory.buffer).setInt32(statusPtr, result.status, true);
         // What doesn't fit is asked for again with `fork_captured`.
@@ -1383,18 +1505,21 @@ function handleStartMessage(data, postMsg) {
       fork_pipeline(bufPtr, len, bg) {
         if (!wasmMemory) return -1;
         const copy = new Uint8Array(wasmMemory.buffer, bufPtr, len).slice();
-        return client.forkPipeline(copy, bg);
+        return withDescriptors((table) => client.forkPipeline(copy, bg, table));
       },
       poll_signal(consume) {
         return client.pollSignal(consume);
       },
       poll_stdin_ms(ms) {
-        return client.pollStdinMs(ms);
+        const stdin = wasiObj?.fds[0];
+        // A file or a here-document never keeps a reader waiting.
+        if (stdin instanceof SyncVfsFile || stdin instanceof BytesStdin) return 1;
+        return client.pollStdinMs(ms, stdin instanceof HostStream ? stdin.stream : 0);
       },
       here_fd(textPtr, len) {
         if (!wasmMemory || !wasiObj) return -1;
         const bytes = new Uint8Array(wasmMemory.buffer, textPtr, len).slice();
-        let fd = 3;
+        let fd = LAST_USER_FD + 1;
         while (wasiObj.fds[fd] !== undefined && wasiObj.fds[fd] !== null) fd++;
         wasiObj.fds[fd] = new BytesStdin(bytes);
         return fd;
@@ -1417,12 +1542,16 @@ function handleStartMessage(data, postMsg) {
         cwd,
         syncVfs: client,
         stdinFd,
-        stdoutFd,
         stdoutIsTty: tty !== false,
         terminal,
         extraImports: { yore: shYoreImports },
         onInstance: (inst) => { wasmMemory = inst.exports.memory; },
-        onWasi: (w) => { wasiObj = w; },
+        onWasi: (w) => {
+          wasiObj = w;
+          if (!descriptors) return;
+          w.fds.fill(null, 0, 3);
+          for (const [fd, index] of descriptors.fds) w.fds[fd] = inherited[index];
+        },
         onStdout: (b) => postMsg({ t: 'out', b }),
         onStderr: (b) => postMsg({ t: 'err', b }),
       });
@@ -1440,6 +1569,10 @@ function handleStartMessage(data, postMsg) {
   function runBusyBoxProcess(procArgv, procEnv, procCwd, inheritedFds = undefined, depth = 0) {
     let wasiRuntime = null;
     const stdinFd = new BlockingStdin((size) => client.readStdin(size), stdinIsTty !== false);
+    // Into a pipe: the program waits while the pipe is full.
+    const stdoutFd = blockingStdout
+      ? new BlockingStdout((b) => client.writeStdout(b), tty !== false)
+      : undefined;
 
     return runWasi({
       module,
@@ -1448,6 +1581,7 @@ function handleStartMessage(data, postMsg) {
       cwd: procCwd,
       syncVfs: client,
       stdinFd,
+      stdoutFd,
       inheritedFds,
       terminal,
       stdoutIsTty: tty !== false,

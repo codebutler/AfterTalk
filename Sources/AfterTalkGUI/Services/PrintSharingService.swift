@@ -285,10 +285,16 @@ final class PrintSharingService {
                     || (known.displayName.caseInsensitiveCompare(item.object) == .orderedSame && known.printerType == kind)
             }
             // The one known on this network comes first. Without one, the printer has moved here from a network where
-            // it no longer answers.
+            // it no longer answers. Two zones of one network can have printers with the same name, too
+            // (*Inside AppleTalk, 2nd Ed.*, Ch. 7). Without a router the zone is "*".
             let onNetwork = namesakes.filter { updated[$0].interface == item.interface }
-            if let existingIdx = onNetwork.first(where: { updated[$0].zone == item.zone }) ?? onNetwork.first
-                ?? namesakes.first(where: { !elsewhere.contains(updated[$0].interface) }) {
+            let isZoneKnown = !item.zone.isEmpty && item.zone != "*"
+            if let existingIdx = onNetwork.first(where: { updated[$0].zone == item.zone })
+                ?? onNetwork.first(where: { updated[$0].address == addr })
+                ?? onNetwork.first(where: { !isZoneKnown || updated[$0].zone.isEmpty || updated[$0].zone == "*" })
+                ?? namesakes.first(where: {
+                    updated[$0].interface != item.interface && !elsewhere.contains(updated[$0].interface)
+                }) {
                 let known = updated[existingIdx]
                 if known.address != addr || known.zone != item.zone || known.interface != item.interface {
                     updated[existingIdx].interface = item.interface

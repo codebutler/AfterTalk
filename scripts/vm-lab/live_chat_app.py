@@ -226,6 +226,13 @@ def leave_alone(macs: Dict[str, Mac], room: Server) -> bool:
     if people_list(macs["Grace"], "idle") == before:
         log("PROBLEM Grace: nobody is idle")
         return False
+    for mac in macs.values():
+        if isinstance(mac, SnowMac):
+            # Without colors too one must see who is online, idle and away, also in the selected row.
+            mac.screenshot("idle")
+            mac.click(600, 135)  # Alan, who stays idle
+            time.sleep(4)
+            mac.screenshot("idle-selected")
     return True
 
 
@@ -311,6 +318,41 @@ def use_styles(macs: Dict[str, Mac], away: List[str], room: Server) -> bool:
                 log(f"PROBLEM {other}: no red word from {name}")
                 ok = False
         new_page(room)
+    return ok
+
+
+def use_answers(macs: Dict[str, Mac], away: List[str], room: Server) -> bool:
+    """A reply to the newest message with the key for it, and a reaction from the submenu."""
+    ok = True
+    new_page(room)
+    for name, mac in macs.items():
+        room.type("Lunch?")
+        time.sleep(4)
+        try:
+            mac.key("super+y" if isinstance(mac, SnowMac) else "alt+y")
+            mac.type("Su")
+            mac.screenshot("reply-typed")
+            say(mac, "re", room, f"{shown(name)}: (to {HOST}: “Lunch?”) Sure")
+            if name in away:
+                since = room.size()
+                room.type("Pizza?")
+                time.sleep(4)
+                mac.move(172, 10)
+                mac._x(["xdotool", "mousedown", "1"])
+                time.sleep(1.5)
+                mac._glide((172, 10), (192, 75))
+                time.sleep(1)
+                mac._glide((192, 75), (400, 75))
+                mac._glide((400, 75), (400, 123))
+                mac.screenshot("react-menu")
+                mac._x(["xdotool", "mouseup", "1"])
+                room.wait_for(f"{shown(name)} reacted 🎉 to {HOST}: “Pizza?”", 20, since)
+        except Exception as error:
+            log(f"PROBLEM {name}: {error}")
+            ok = False
+    time.sleep(4)
+    for mac in macs.values():
+        mac.screenshot("answers")
     return ok
 
 
@@ -487,7 +529,7 @@ def main() -> int:
                 # without sound stops for ever at the first word.
                 speaker = macs["Alan"]
                 if speaker.sound:
-                    speaker.choose_menu((172, 10), (192, 98), "speak")
+                    speaker.choose_menu((172, 10), (192, 130), "speak")
                     time.sleep(5)
                     before = speaker.sound.stat().st_size if speaker.sound.exists() else 0
                     for text in ("This is a test", "And one more [[volm 0]] test"):
@@ -519,6 +561,8 @@ def main() -> int:
                 if not use_emoji({name: macs[name] for name in joined}, room):
                     ok = False
                 if not use_styles({name: macs[name] for name in joined}, away, room):
+                    ok = False
+                if not use_answers({name: macs[name] for name in joined}, away, room):
                     ok = False
                 # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
                 text = "Look at http://example.com/ (and not at http://)."

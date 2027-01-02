@@ -142,7 +142,7 @@ struct RouterActivityScreen: Screen {
                         TableNextRow()
 
                         TableNextColumn()
-                        StatusDot(port.isActive ? .active : .inactive)
+                        StatusDot(port.problem != nil ? .caution : port.isActive ? .active : .inactive)
                         SameLine(spacing: 5)
                         Text(port.id).tooltip(port.id)
 
@@ -175,7 +175,8 @@ struct RouterActivityScreen: Screen {
                         Text(netText)
 
                         TableNextColumn()
-                        let zonesDisplay = port.zones.isEmpty ? "—" : port.zones.joined(separator: ", ")
+                        let zonesDisplay = port.problem
+                            ?? (port.zones.isEmpty ? "—" : port.zones.joined(separator: ", "))
                         Text(zonesDisplay).tooltip(zonesDisplay)
 
                         TableNextColumn()

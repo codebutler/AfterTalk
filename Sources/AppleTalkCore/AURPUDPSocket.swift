@@ -19,18 +19,29 @@ private let aurpSocketLogger = Logger(label: "com.codebutler.aftertalk.aurp.udp"
 final class AURPUDPEndpoint: @unchecked Sendable {
     private let lock = NSLock()
     /// The configured peer, or `nil` for a passive link that takes the first one to introduce itself.
-    let configuredPeer: sockaddr_in?
+    var configuredPeer: sockaddr_in? { lock.withLock { configured } }
+    private var configured: sockaddr_in?
     private var learnedPeer: sockaddr_in?
     let onPacket: @Sendable (Data) -> Void
 
     init(peer: sockaddr_in?, onPacket: @escaping @Sendable (Data) -> Void) {
-        self.configuredPeer = peer
+        self.configured = peer
         self.onPacket = onPacket
     }
 
     /// Where to send; `nil` while no peer is configured and none has introduced itself.
     var currentPeer: sockaddr_in? {
-        configuredPeer ?? lock.withLock { learnedPeer }
+        lock.withLock { configured ?? learnedPeer }
+    }
+
+    /// Takes a new address of the configured peer.
+    /// - Returns: `false` if it has that one already.
+    func movePeer(to address: in_addr) -> Bool {
+        lock.withLock {
+            guard let old = configured, old.sin_addr.s_addr != address.s_addr else { return false }
+            configured?.sin_addr = address
+            return true
+        }
     }
 
     /// Forgets a peer that introduced itself, so that another one can. A configured peer stays.
@@ -51,9 +62,8 @@ final class AURPUDPEndpoint: @unchecked Sendable {
     /// arbitrary datagram. Only a valid `Open-Req` (AIR 3.0.1 `CODE:3` `0x4ed0`) introduces a
     /// peer; from then on only its address and port are accepted until ``releaseLearnedPeer()``.
     func learn(_ sender: sockaddr_in, from data: Data) -> Bool {
-        guard configuredPeer == nil else { return false }
-        return lock.withLock {
-            guard learnedPeer == nil,
+        lock.withLock {
+            guard configured == nil, learnedPeer == nil,
                   let packet = AURPPacket.decode(data), AURPPeerSession.isValidOpenRequest(packet) else {
                 return false
             }
@@ -85,7 +95,8 @@ final class AURPUDPSocket: @unchecked Sendable {
     // MARK: - Attaching links
 
     /// Adds `endpoint` to the socket for `localPort`, which is opened if this process has none.
-    static func attach(_ endpoint: AURPUDPEndpoint, localPort: UInt16) async throws -> AURPUDPSocket {
+    /// - Parameter needsPort: Fail if `localPort` can't be had, rather than take another port.
+    static func attach(_ endpoint: AURPUDPEndpoint, localPort: UInt16, needsPort: Bool = false) async throws -> AURPUDPSocket {
         while true {
             enum Step {
                 case attached(AURPUDPSocket)
@@ -95,7 +106,7 @@ final class AURPUDPSocket: @unchecked Sendable {
                 if localPort != 0, let existing = unsafe registry[localPort] {
                     return existing.add(endpoint) ? .attached(existing) : .wait(for: existing)
                 }
-                let (descriptor, isRequestedPort) = try openDescriptor(localPort: localPort)
+                let (descriptor, isRequestedPort) = try openDescriptor(localPort: localPort, needsPort: needsPort)
                 let registeredPort = isRequestedPort && localPort != 0 ? localPort : nil
                 let socket = AURPUDPSocket(descriptor: descriptor, registeredPort: registeredPort, endpoint: endpoint)
                 if let registeredPort { unsafe registry[registeredPort] = socket }
@@ -252,7 +263,8 @@ final class AURPUDPSocket: @unchecked Sendable {
     ///
     /// If port 387 needs more rights, or another program has it, the socket gets an ephemeral
     /// port instead: this side can then still reach a peer, which answers to the port it hears from.
-    private static func openDescriptor(localPort: UInt16) throws -> (descriptor: Int32, isRequestedPort: Bool) {
+    /// With `needsPort`, where the peer has to come here, that is an error.
+    private static func openDescriptor(localPort: UInt16, needsPort: Bool) throws -> (descriptor: Int32, isRequestedPort: Bool) {
         #if canImport(Darwin)
         let descriptor = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         #elseif canImport(Glibc)
@@ -266,6 +278,9 @@ final class AURPUDPSocket: @unchecked Sendable {
             var isRequestedPort = true
             if !bind(descriptor, port: localPort) {
                 let error = errno
+                if needsPort, [EACCES, EPERM, EADDRINUSE].contains(error) {
+                    throw AURPError.listenPortUnavailable(port: localPort, errno: error)
+                }
                 guard localPort == AURPConstants.defaultPort, [EACCES, EPERM, EADDRINUSE].contains(error) else {
                     throw AURPError.socketFailed(operation: "bind(\(localPort))", errno: error)
                 }

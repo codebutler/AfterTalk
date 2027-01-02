@@ -196,15 +196,22 @@ extension StandaloneMCPBackend {
             let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
             let fi = MetadataPreserver.getFinderInfo(at: expanded)
             let rsrc = MetadataPreserver.readResourceFork(at: expanded)
-            return .object([
+            var dict: [String: Value] = [
                 "kind": .string("local"),
                 "path": .string(expanded),
                 "is_directory": .bool(isDir),
-                "data_fork_bytes": .int(Int(size)),
+                // The size of a folder here is that of its list of names.
+                "data_fork_bytes": .int(isDir ? 0 : Int(size)),
                 "resource_fork_bytes": .int(rsrc?.count ?? 0),
                 "file_type": fi.map { .string($0.fileType.stringValue) } ?? .null,
                 "creator": fi.map { .string($0.creator.stringValue) } ?? .null,
-            ])
+            ]
+            if isDir, includeRecursiveSize {
+                let size = try await Self.localTreeSize(at: expanded, without: configuration.privateLocalPaths)
+                dict["recursive_total_bytes"] = .int(Int(clamping: size.bytes))
+                if size.isPartial { dict["recursive_total_is_partial"] = .bool(true) }
+            }
+            return .object(dict)
 
         case .diskImage(let source, let innerPath):
             let image = try await openDiskImage(target: source)
@@ -810,9 +817,15 @@ extension StandaloneMCPBackend {
                 let entry: StuffItEntry?
                 if let p = innerPath, !p.isEmpty, p != "/" {
                     let names = MCPPathNormalizer.normalizeComponents(p)
-                    entry = sit.entries.first { e in
-                        guard !e.isDirectory else { return false }
-                        return e.pathComponents == names || [e.name] == names
+                    let files = sit.entries.filter { !$0.isDirectory }
+                    // A name alone finds a file in any folder, but only when it can't mean another one.
+                    let namesakes = files.filter { [$0.name] == names }
+                    entry = files.first { $0.pathComponents == names } ?? namesakes.first
+                    if namesakes.count > 1, entry?.pathComponents != names {
+                        let paths = namesakes.prefix(10).map { $0.pathComponents.joined(separator: "/") }
+                        throw AfterTalkMCPError.invalidArgument(
+                            "The archive has \(namesakes.count) files named '\(p)'. Give the whole path: \(paths.joined(separator: ", "))."
+                        )
                     }
                 } else {
                     entry = sit.entries.first { !$0.isDirectory }
@@ -1007,6 +1020,50 @@ extension StandaloneMCPBackend {
             }
         }
         return total
+    }
+
+    /// The bytes of all files below a folder of this computer, without following symbolic links.
+    /// The size is partial when something in the folder can't be read, or is one of `privatePaths`.
+    private static func localTreeSize(at path: String, without privatePaths: [String]) async throws -> (bytes: Int64, isPartial: Bool) {
+        // On macOS this size includes the resource fork. Elsewhere that is in a file of its own.
+        #if canImport(Darwin)
+        let sizeKey = URLResourceKey.totalFileSizeKey
+        #else
+        let sizeKey = URLResourceKey.fileSizeKey
+        #endif
+        let keys: [URLResourceKey] = [.isRegularFileKey, sizeKey]
+        var isPartial = false
+        guard let files = FileManager.default.enumerator(
+            at: URL(fileURLWithPath: path), includingPropertiesForKeys: keys,
+            errorHandler: { _, _ in
+                isPartial = true
+                return true
+            }
+        ) else {
+            throw AfterTalkMCPError.operationFailed("The folder can't be read.")
+        }
+        var total: Int64 = 0
+        while let file = files.nextObject() as? URL {
+            try Task.checkCancellation()
+            // macOS lists the files of /var as /private/var. The private paths were resolved in this same way.
+            let resolved = privatePaths.isEmpty ? file.path : file.resolvingSymlinksInPath().path
+            guard !privatePaths.contains(where: { HostPath.isPath(resolved, in: $0) }) else {
+                isPartial = true
+                files.skipDescendants()
+                continue
+            }
+            guard let values = try? file.resourceValues(forKeys: Set(keys)) else {
+                isPartial = true
+                continue
+            }
+            guard values.isRegularFile == true else { continue }
+            #if canImport(Darwin)
+            total = total.saturatingAdd(Int64(values.totalFileSize ?? 0))
+            #else
+            total = total.saturatingAdd(Int64(values.fileSize ?? 0))
+            #endif
+        }
+        return (total, isPartial)
     }
 
     private func afpTreeSize(client: AFPClient, volumeID: UInt16, directoryID: UInt32) async throws -> Int64 {

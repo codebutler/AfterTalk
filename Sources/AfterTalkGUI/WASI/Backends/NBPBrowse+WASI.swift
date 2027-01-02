@@ -58,19 +58,18 @@ extension NBPBrowseService {
             }
             do {
                 _ = try await WASIWebSerialBridge.openTashTalkBridge()
-                guard !Task.isCancelled && generation == gen else {
-                    WASIWebSerialBridge.closeTashTalkBridge()
-                    return
-                }
+                guard !Task.isCancelled else { return }
                 setStatus(interface: interface, state: .browsing, generation: gen)
-                // TashTalk LLAP frames are bridged directly onto `l2-switch.mjs` and discovered
-                // via the `wasm0` worker; keep the hardware bridge open until cancelled/disabled.
-                while !Task.isCancelled && generation == gen && WASIWebSerialBridge.tashtalkPortOpen {
-                    try? await Task.sleep(for: .milliseconds(500))
+                // TashTalk LLAP frames are bridged directly onto `l2-switch.mjs` and discovered via the `wasm0`
+                // worker. The adapter is not this search's: it stays open until the user turns it off.
+                while WASIWebSerialBridge.tashtalkPortOpen {
+                    try await Task.sleep(for: .milliseconds(500))
                 }
-                WASIWebSerialBridge.closeTashTalkBridge()
+                setStatus(
+                    interface: interface, state: .failed("The TashTalk adapter was disconnected."), generation: gen
+                )
             } catch is CancellationError {
-                WASIWebSerialBridge.closeTashTalkBridge()
+                // The search ended, or the user turned the adapter off.
             } catch {
                 if generation == gen {
                     setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
@@ -99,8 +98,7 @@ extension NBPBrowseService {
                     return
                 }
                 setStatus(interface: interface, state: .browsing, generation: gen)
-                let localAddr = await tunnel.acquiredLocalAddress()
-                    ?? AppleTalkAddress(network: AURPConstants.defaultLocalNetwork, node: AURPConstants.defaultLocalNode, socket: 0x26)
+                guard let localAddr = await tunnel.acquiredLocalAddress() else { throw AURPError.notOpen }
                 let replySock: UInt8 = 0x26
                 while !Task.isCancelled && generation == gen {
                     let zones = await tunnel.learnedZones()

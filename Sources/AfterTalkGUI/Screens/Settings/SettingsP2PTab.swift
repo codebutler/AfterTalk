@@ -29,19 +29,19 @@ extension SettingsScreen {
             title = "Peer Sharing is on."
             let vis = snap.visibility.displayLabel
             subtitle = p2p.statusFeedback.isEmpty
-                ? "ID \(snap.fingerprint), \(vis), \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online, \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+                ? "Fingerprint \(snap.fingerprint), \(vis), \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online, \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
                 : p2p.statusFeedback
             control = .running { [self] in p2p.stop() }
         } else if p2p.isStarting {
             title = "Starting Peer Sharing..."
             subtitle = p2p.statusFeedback.isEmpty
-                ? "ID \(snap.fingerprint), Connecting to signaling relays..."
+                ? "Fingerprint \(snap.fingerprint), Connecting to signaling relays..."
                 : p2p.statusFeedback
             control = .starting { [self] in p2p.stop() }
         } else {
             title = "Peer Sharing is off."
             subtitle = p2p.statusFeedback.isEmpty
-                ? "ID \(snap.fingerprint), Connect with Trusted Peers over the Internet."
+                ? "Fingerprint \(snap.fingerprint), Connect with trusted peers over the internet."
                 : p2p.statusFeedback
             control = .stopped(canStart: true) { [self] in p2p.start() }
         }
@@ -113,7 +113,7 @@ extension SettingsScreen {
     @UIBuilder private func renderP2PSettingsTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
         let boxInnerWidth = max(240, innerWidth - 20)
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Zone:", "Visibility:", "Peer ID:", "TURN Relay:"],
+            labels: ["Zone:", "Visibility:", "Fingerprint:", "TURN Relay:"],
             startX: 0,
             gap: 10
         )
@@ -165,7 +165,7 @@ extension SettingsScreen {
             let copyW: Float = 148
             let idBtnW: Float = 92
             let rightClusterW = copyW + idBtnW * 2 + 16
-            Text("Peer ID:").alignTextToFramePadding()
+            Text("Fingerprint:").alignTextToFramePadding()
             SameLine(offsetFromStartX: labelColX)
             Text(snap.fingerprint.isEmpty ? "—" : snap.fingerprint).alignTextToFramePadding()
             SameLine(spacing: 0)
@@ -484,7 +484,7 @@ extension SettingsScreen {
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                     TableNextColumn()
-                    Text(card.isPublicOpen ? "Public" : "Approval")
+                    Text(card.isPublicOpen ? "Public" : "Trust request")
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                     TableNextColumn()
@@ -610,7 +610,7 @@ extension SettingsScreen {
                     width: modalW
                 )
             } else {
-                TextDisabled("Peer is no longer in your Trusted list.")
+                TextDisabled("This computer is no longer a trusted peer.")
                 DialogButtonBar(
                     trailing: [
                         DialogButton("Done", minWidth: 80, isDefault: true) { [self] in
@@ -749,7 +749,7 @@ extension SettingsScreen {
                     )
                 }
             } else {
-                TextDisabled("Request is no longer pending.")
+                TextDisabled("This trust request is no longer pending.")
                 DialogButtonBar(
                     trailing: [
                         DialogButton("Done", minWidth: 80, isDefault: true) { [self] in
@@ -777,7 +777,7 @@ extension SettingsScreen {
                 let modalW: Float = 444
                 let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
                 let valueFont = AppFonts.genevaList ?? AppFonts.geneva
-                let modeStr = card.isPublicOpen ? "Public Access" : "Requires Approval"
+                let modeStr = card.isPublicOpen ? "Public Access" : "Needs a trust request"
                 let zoneStr = card.zoneName.isEmpty ? "—" : card.zoneName
 
                 // 1. Classic Mac OS 9 Get Info header: 32x32 icon + Charcoal title + Geneva subtitle
@@ -884,7 +884,7 @@ extension SettingsScreen {
 
                 // 3. Crisp recessed Fingerprint well inside group box
                 let full = P2PService.formattedFullPublicKey(card.peerID)
-                PlatinumGroupBox("Public Key Fingerprint — \(card.fingerprint)", width: modalW) {
+                PlatinumGroupBox("Peer ID, Fingerprint \(card.fingerprint)", width: modalW) {
                     ListWell(
                         "##p2p_dir_fp_well",
                         size: ImVec2(modalW - 20, 44),
@@ -957,7 +957,7 @@ extension SettingsScreen {
         OpenPopupTrigger("Create Invite Link###p2p_create_invite_modal", trigger: p2p.$showCreateInviteModal)
         PopupModal("Create Invite Link###p2p_create_invite_modal") { [self] in
             let modalW: Float = 420
-            Caption("Single-use link (expires in 7 days). A friend who pastes this link is automatically approved once with the permissions below.", wrapped: true)
+            Caption("Single-use link (expires in 7 days). The friend who pastes it becomes a trusted peer, with the permissions below.", wrapped: true)
 
             Spacing()
             PlatinumGroupBox("Preset Permissions", width: modalW) { [self] in
@@ -996,7 +996,7 @@ extension SettingsScreen {
             }
 
             Spacing()
-            Text("One-Time Invite Link:")
+            Text("Invite Link:")
             let readOnlyInvite = Binding<String>(
                 get: { p2p.generatedInviteURI },
                 set: { _ in }
@@ -1035,7 +1035,7 @@ extension SettingsScreen {
         OpenPopupTrigger("Add Peer###p2p_add_peer_modal", trigger: p2p.$showAddPeerModal)
         PopupModal("Add Peer###p2p_add_peer_modal") { [self] in
             let modalW: Float = 420
-            Text("Paste a friend's Peer Code or One-Time Invite Link:")
+            Text("Paste a friend's peer code or invite link:")
             Spacing()
             InputTextMultiline(
                 "##p2p_add_code",
@@ -1116,7 +1116,7 @@ extension SettingsScreen {
 
     @UIBuilder private func renderP2PFingerprintBox(peerID: String, shortFingerprint: String, width: Float) -> Void {
         let full = P2PService.formattedFullPublicKey(peerID)
-        PlatinumGroupBox("Public Key Fingerprint — \(shortFingerprint)", width: width) {
+        PlatinumGroupBox("Peer ID, Fingerprint \(shortFingerprint)", width: width) {
             GenevaScope {
                 Text(full.line1)
                 Text(full.line2)

@@ -427,9 +427,9 @@ isInitiator(localPeerID, remotePeerID) := localPeerID.lowercased() > remotePeerI
 - **Polite peer (`isInitiator == false`, lexicographically lower `peerID`):** Closes its superseded pending `PeerConnection`, removes any stale session, accepts the initiator's SDP offer, gathers ICE, and publishes `"answer"` with the initiator's `sessionNonce`.
 - **Late offers:** Relays do not keep the order of events, so the polite peer's superseded offer can arrive after its answer. The offerer ignores an offer whose `timestamp` is not later than that of the answer it has accepted from the same peer.
 
-### 3.6 Manual Pairing Codes (Web Demo)
+### 3.6 Pairing Codes for Tests (Web Demo)
 
-Two browsers can also connect without a relay: one shows an offer code, the other answers with an answer code, and people copy both by hand. A code is `aftertalk-offer:` or `aftertalk-answer:` and the unpadded Base64url (RFC 4648 §5) of
+The web demo's own tests connect two browsers without a relay: one makes an offer code, the other answers with an answer code. Only the page's test interface (`window.afterTalkDemo.p2p`) makes and takes these codes. The app refuses them, because it has no place to show the answer. A code is `aftertalk-offer:` or `aftertalk-answer:` and the unpadded Base64url (RFC 4648 §5) of
 
 ```json
 { "version": 4, "peerId": "<64-hex sender ID>", "message": "<Base64 of a signed message, label aftertalk.pairing-code.v2>" }
@@ -507,11 +507,11 @@ In the browser `/demo/`, `BrowserP2PBridge` connects the in-browser `L2EthernetS
     2. **Host-only standalone peers** (Internet Nostr Public Guests and Trusted Peers with `allowRouterBridge == false`) attach strictly to `P2PAppleTalkService` via `PeerChannelLinkFanout` and are bridged solely to `WASIVirtualEnvironment.node` (`standaloneP2PVirtualMAC = 02:AF:7C:...`), keeping local `wasm0` Classic Mac VMs 100% isolated from unbridged guests while preserving direct Chooser/AFP/WebMCP access to AfterTalk's own services.
 - **Standalone JS Mode (Fallback / Unit Tests without WASI Router):**
   - When `routedLinkMode` is `false` (standalone JS harnesses/tests), `BrowserP2PBridge` performs EtherTalk Phase 2 ↔ raw DDP adaptation and proxy AARP directly against `L2EthernetSwitch` (`"ddp"` DataChannel) and sends a minimal `"ctrl"` `hello` JSON message.
-- **Optional Same-Browser Multi-Tab Shortcut & Manual Copy/Paste SDP:**
+- **Optional Same-Browser Multi-Tab Shortcut & Pairing Codes for Tests:**
   - Same-origin tabs also discover each other offline via `BroadcastChannel("aftertalk-demo-p2p-v<version>:<roomName>")` (`hello` / `hello-ack` / `ddp` / `ctrl` / `bye` in `routedLinkMode`, or `eth` in standalone JS mode; 3-second heartbeat, 12-second stale pruning). The channel name contains the protocol version (§3.0), so tabs on different versions are not linked.
-  - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or one `"aftertalk-l2"` channel with Ethernet frames in standalone JS mode) for testing without a relay (§3.6).
+  - Pairing codes (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or one `"aftertalk-l2"` channel with Ethernet frames in standalone JS mode) for testing without a relay (§3.6).
 - **WASI C-ABI Bridge (`WASIVNetBridge.swift` ↔ `aftertalk-host.mjs`):**
-  - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_accept_signal`, `aftertalk_p2p_send_ddp`, `aftertalk_p2p_send_ctrl`.
+  - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_send_ddp`, `aftertalk_p2p_send_ctrl`.
   - JS → WASI exports: `aftertalk_p2p_set_identity_json`, `aftertalk_p2p_on_state_json` (peers, verified directory cards, per-relay statuses), `aftertalk_p2p_on_inbox_json` (unsealed & signature-verified inbox message delivery into WASI `P2PManager`), `aftertalk_p2p_on_ddp_rx`, `aftertalk_p2p_on_ctrl_rx`.
 
 ### 4.4 Encryption of the Channels (`SessionSecrets`, `RecordSealer`, `RecordOpener`)
@@ -1126,10 +1126,12 @@ The body of a record is JSON:
 
 | Record | Body |
 | --- | --- |
-| line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna's Mac"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna's Mac waves". |
+| line | `{"kind": "say", "node": "Anna's Mac", "person": {"name": "Anna's Mac"}, "text": "Hello"}`. The kind `do` is for what someone does, as in "Anna's Mac waves". `react` and `unreact` are for a reaction and for taking one back; the text is then one emoji. |
 | presence | `{"node": "Anna's Mac", "people": [{"name": "Anna's Mac"}, {"name": "Ben", "computer": "Macintosh SE/30"}], "idle": [1]}` |
 
-A line can have `styles`, for example `[6, 0, 4, 17]`: six characters (Unicode scalars) plain, then four in bold red. They are pairs of a length and a look, which is the same number as for classic Macs ([CLASSIC_CHAT_PROTOCOL.md](CLASSIC_CHAT_PROTOCOL.md) section 2). What follows the last pair is plain, pairs after the 20th don't count, and a list that makes no sense counts as plain. The text itself has no marks in it.
+A line can have `styles`, for example `[6, 0, 4, 17]`: six characters (Unicode scalars) plain, then four in bold red. They are pairs of a length and a look, which is the same number as for classic Macs ([CLASSIC_CHAT_PROTOCOL.md](CLASSIC_CHAT_PROTOCOL.md) section 2). What follows the last pair is plain, pairs after the 19th don't count, and a list that makes no sense counts as plain. The text itself has no marks in it.
+
+A reply and a reaction say in `about` what they belong to: `{"to": <stamp>, "name": "Ben", "text": "Lunch?"}`. `to` is the stamp of that line (§11.2): `{"time": 1735387200000, "run": {"author": "<Base64>", "number": 7}, "number": 12}`. `name` and the first 80 characters of `text` are for nodes that don't have the line any more. Nodes that do have it show their own copy, so a wrong quote can't put words in someone's mouth there. A reaction to a line that a node doesn't have is not shown, and neither is one without `about` or with a text that is no emoji.
 
 `computer` names the computer behind the node from which someone takes part, and is left out for the one that runs AfterTalk. AfterTalk gives its user the name of the node, and shows the two as one entry. Only the first 32 people of a node count. Names are only what a node says about itself and its people; the Lobby ID is what can't be faked. `idle` has the places in `people`, counted from 0, of those who have not touched their mouse or keyboard for five minutes. It is left out when there are none.
 
@@ -1171,7 +1173,7 @@ A message to one person is a sealed line too (§11.7), with the type `2`. Its pa
 {"kind": "say", "node": "Studio", "from": {"name": "Studio"}, "to": {"name": "Attic"}, "text": "Hello"}
 ```
 
-- `kind` is `say` or `do`, as in a line (§11.5). `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room, and a message can have the same `styles`.
+- `kind` and `about` are as in a line (§11.5), where `to` is then the stamp of another message between the same two people. `node` is the name of the sender's node. `from` and `to` are people in the form that presences use. Names and text have the same limits as in the room, and a message can have the same `styles`.
 - It is encrypted to the recipient's **node**, so that node's user can read it, also where `to` names a person at a Mac behind it. AfterTalk only writes to its own users so far, because GlobalTalk Chat has no messages to one person.
 - Whether somebody is writing is never part of a line, as all nodes would see and keep it. Two nodes with a link of their own tell each other with the control message `lobbyTyping` (§5), only between Trusted Peers, and say it again every 4 seconds. It ends after 8 seconds without a word and when the message arrives, and is ignored from a blocked node. Nobody is told who writes to the room as a whole.
 - All can see who wrote to someone, when, and how long the message is, but not to whom or what.

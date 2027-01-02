@@ -83,6 +83,8 @@ extension AppState {
             interface: iface,
             bonjourName: selection.bonjourName ?? existingSaved?.bonjourName,
             aurpLocalPort: aurpLocalPort,
+            // The saved entry keeps its zone, and with it its key.
+            zone: existingSaved.map(\.zone) ?? selection.zone,
             isGuest: isGuest,
             username: username,
             lastVolume: volumeName,
@@ -99,7 +101,11 @@ extension AppState {
         chooserServers.reconcileSelection()
     }
 
+    /// Whether `saved` is the server in `selection`. An AppleTalk server must have the saved name as well:
+    /// node numbers are given out again, and another Mac must not get its password. At another address it is
+    /// the same server when it is the only one that was found with that name in the saved zone.
     func matchesSavedServer(_ saved: SavedServer, selection: ServerSelection) -> Bool {
+        let isSameLink: Bool
         switch selection.transport {
         case .tcp(let h, let p):
             guard saved.transportType == "tcp" else { return false }
@@ -110,33 +116,24 @@ extension AppState {
                 return true
             }
             return false
-        case .etherTalk(let iface, let addr):
-            let addrMatches = saved.transportType == "ethertalk"
-                && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
-            if !addrMatches { return false }
-            if PeerAppleTalkNode.isPeerInterface(iface) {
-                // The name says which peer. Another one at the same address must not get its password.
-                return saved.interface == iface
-            }
-            return saved.interface == nil || saved.interface == iface
-        case .ltoUDP(let group, let p, let addr):
-            let baseMatches = saved.transportType == "ltoudp"
-                && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
-                && saved.port == p
-            if !baseMatches { return false }
-            return saved.interface == nil || saved.interface == group
-        case .tashTalk(let device, let addr):
-            let baseMatches = saved.transportType == "tashtalk"
-                && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
-            if !baseMatches { return false }
-            return saved.interface == nil || saved.interface == device
-        case .aurp(let peerHost, let peerPort, _, let addr):
-            let baseMatches = saved.transportType == "aurp"
-                && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
-                && saved.port == peerPort
-            if !baseMatches { return false }
-            return saved.interface == nil || saved.interface == peerHost
+        case .etherTalk(let iface, _):
+            // The interface of a peer says which peer. Another one at the same address must not get its password.
+            isSameLink = saved.transportType == "ethertalk"
+                && (saved.interface == iface || saved.interface == nil && !PeerAppleTalkNode.isPeerInterface(iface))
+        case .ltoUDP(let group, let p, _):
+            isSameLink = saved.transportType == "ltoudp" && saved.port == p
+                && (saved.interface == nil || saved.interface == group)
+        case .tashTalk(let device, _):
+            isSameLink = saved.transportType == "tashtalk" && (saved.interface == nil || saved.interface == device)
+        case .aurp(let peerHost, let peerPort, _, _):
+            isSameLink = saved.transportType == "aurp" && saved.port == peerPort
+                && (saved.interface == nil || saved.interface == peerHost)
         }
+        guard isSameLink, let address = selection.transport.address,
+              saved.name.caseInsensitiveCompare(selection.name) == .orderedSame,
+              saved.canBe(inZone: selection.zone) else { return false }
+        return saved.host == "\(address.network).\(address.node).\(address.socket)"
+            || chooserServers.address(of: saved) == address
     }
 
     /// Restore fields from a saved server and initiate connection
@@ -218,6 +215,13 @@ extension AppState {
             return
         }
 
-        login.begin(for: selection, with: savedLogin(of: saved))
+        // The Mac may have another number now.
+        let transport = chooserServers.address(of: saved).map(selection.transport.to) ?? selection.transport
+        login.begin(
+            for: ServerSelection(
+                name: selection.name, transport: transport, bonjourName: selection.bonjourName, zone: saved.zone
+            ),
+            with: savedLogin(of: saved)
+        )
     }
 }

@@ -50,8 +50,17 @@ public enum ChatRoomActions {
             return ["messages": .array(lines.map(DaemonServiceSnapshots.encodeChatLine))]
         case "send_message":
             let (text, styles) = try message(in: params)
+            let answered = try DaemonServiceConfigParser.optionalInteger(params["reply_to"], "reply_to") as UInt32?
+            let line = try DaemonServiceConfigParser.optionalInteger(params["react_to"], "react_to") as UInt32?
+            guard answered == nil || line == nil else {
+                throw DaemonError.invalidArgument("Use either 'reply_to' or 'react_to', not both.")
+            }
             do {
-                try await server.visit(saying: text, styles: styles)
+                if let line {
+                    try await server.visit(reacting: text, to: line)
+                } else {
+                    try await server.visit(saying: text, styles: styles, about: answered ?? 0)
+                }
             } catch let error as ChatServerError {
                 throw DaemonError.invalidArgument(error.localizedDescription)
             }
@@ -122,6 +131,9 @@ public enum ChatRoomActions {
                 }
                 return ["messages": .array(messages.suffix(limit).map(DaemonServiceSnapshots.encodeLobbyMessage))]
             case "send_message" where computer != nil:
+                guard params["reply_to"] == nil, params["react_to"] == nil else {
+                    throw DaemonError.invalidArgument("'reply_to' and 'react_to' are only for messages to the whole room.")
+                }
                 let (text, styles) = try message(in: params)
                 let message = try await manager.sendLobbyMessage(text, styles: styles, toNodeNamed: computer ?? "")
                 return [

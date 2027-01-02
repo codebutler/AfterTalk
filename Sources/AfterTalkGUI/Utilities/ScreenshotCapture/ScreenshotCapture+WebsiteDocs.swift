@@ -50,6 +50,182 @@ extension ScreenshotCapture {
 
         // Seed clean, realistic, privacy-safe sample service states for Settings & Activity windows
         let now = Date()
+        seedAppleShare(appState, now: now)
+
+        appState.retroProxyService.seedDemo(mode: .retro)
+        appState.netBootService.seedDemo(withNetBoot1: true)
+        appState.netBootService.activityFilterIndex = 0
+        appState.p2pService.seedDemo()
+        appState.routerService.seedDemo(primaryInterface: "en0")
+        renameDemoTunnel(appState.routerService)
+        appState.mcpService.seedDemo(active: true)
+
+        // Seed realistic Program Linking (PPC Toolbox) hosts, ports, and event log
+        let ppc = appState.ppcService
+        seedProgramLinking(ppc)
+
+        seedHelperMonitor(appState, now: now)
+
+        // Seed realistic ANA/ARD lab for Remote Audio & Quit Applications dialogs
+        let ana = appState.anaService
+        ana.seedDemoLab()
+        appState.backupService.seedDemo()
+        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+
+        await captureSuite(in: lightDir, mode: .light, appState: appState)
+        await captureSuite(in: darkDir, mode: .dark, appState: appState)
+
+        // Cleanup
+        appState.fileSharingService.isRunning = false
+        appState.fileSharingService.connectedSessions = []
+        appState.fileSharingService.boundTCPAddress = ""
+        appState.retroProxyService.clearDemo()
+        appState.netBootService.clearDemo()
+        appState.routerService.clearDemo()
+        appState.mcpService.clearDemo()
+        appState.helperMonitor.isConnected = false
+        appState.helperMonitor.activeConnections = []
+        appState.helperMonitor.logs = []
+        ana.stopAll()
+        ppc.isDemoMode = false
+        ppc.hosts = []
+        appState.pinnedToolbarServices = savedPinned
+        appState.appearance.selectMode(initialMode, persist: false)
+        appState.appearance.modeOverride = initialAppearance
+        appState.appearance.applyMode()
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    /// Every picture of the website once, in one appearance.
+    private static func captureSuite(in themeDir: URL, mode: AppearanceMode, appState: AppState) async {
+        let ppc = appState.ppcService
+        let ana = appState.anaService
+        appState.appearance.selectMode(mode, persist: false)
+        appState.appearance.selectScheme(10, persist: false)
+        await waitFrames(300)
+
+        // 1. Settings -> Application -> Appearance (French Blue sits cleanly mid-list with zero bottom clipping)
+        appState.appearance.selectScheme(7, persist: false)
+        appState.selectedSettingsTab = 9
+        appState.selectedApplicationSettingsTab = 1
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("settings-application.png", in: themeDir, focusedOnly: true)
+        appState.showSettings = false
+        appState.appearance.selectScheme(10, persist: false) // Restore Classic Mac OS 9 Lavender for remaining screens
+        await waitFrames(150)
+
+        // 2. Customize Toolbar dialog
+        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+        appState.showCustomizeToolbar = true
+        SetWindowFocus.now(AfterTalkWindowID.customizeToolbar)
+        await waitFrames(350)
+        await snap("customize-toolbar.png", in: themeDir, focusedOnly: true)
+        appState.showCustomizeToolbar = false
+        await waitFrames(150)
+
+        // 3. AppleShare Activity
+        appState.fileSharingService.showServerInfo = true
+        appState.showAppleShareActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+        await waitFrames(350)
+        await snap("appleshare-activity.png", in: themeDir, focusedOnly: true)
+        appState.showAppleShareActivity = false
+        await waitFrames(150)
+
+        // 4. MCP Activity
+        appState.showMCPActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+        await waitFrames(350)
+        await snap("mcp-activity.png", in: themeDir, focusedOnly: true)
+        appState.showMCPActivity = false
+        await waitFrames(150)
+
+        // 4b. Scheduled Backups (Settings & Activity)
+        appState.backupService.seedDemo()
+        appState.selectedSettingsTab = 13
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("settings-backups.png", in: themeDir, focusedOnly: true)
+        appState.showSettings = false
+        await waitFrames(150)
+
+        appState.showBackupActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.backupActivity)
+        await waitFrames(350)
+        await snap("backup-activity.png", in: themeDir, focusedOnly: true)
+        appState.showBackupActivity = false
+        await waitFrames(150)
+
+        // 5. NetBoot Activity (re-seed after startup rescan so discoveredImages stays populated)
+        appState.netBootService.seedDemo(withNetBoot1: true, withApple2: true)
+        appState.netBootService.activityFilterIndex = 0
+        appState.showNetBootActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+        await waitFrames(350)
+        await snap("netboot-activity.png", in: themeDir, focusedOnly: true)
+        appState.showNetBootActivity = false
+        await waitFrames(150)
+
+        // 6. Router Activity (Ports tab with Ports / Routing Table / Zones / Log tabs)
+        appState.routerService.selectedTabIndex = 0
+        appState.showRouterActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
+        await waitFrames(350)
+        await snap("router-activity.png", in: themeDir, focusedOnly: true)
+        appState.showRouterActivity = false
+        await waitFrames(150)
+
+        // 7. Program Linking (Hosts, Running Applications / Ports, Remote Actions, Event Log)
+        ppc.selectedTabIndex = 0
+        appState.openProgramLinkingWindow()
+        SetWindowFocus.now(AfterTalkWindowID.programLinking)
+        await waitFrames(400)
+        await snap("program-linking.png", in: themeDir, focusedOnly: true)
+        appState.showProgramLinking = false
+        await waitFrames(150)
+
+        // 8. Helper Monitor
+        appState.helperMonitor.selectedTabIndex = 0
+        appState.showHelperMonitor = true
+        SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
+        await waitFrames(350)
+        await snap("helper-monitor.png", in: themeDir, focusedOnly: true)
+        appState.showHelperMonitor = false
+        await waitFrames(150)
+
+        // 9. Remote Audio (ANA Audio Announce & Talk)
+        if let first = ana.machines.first {
+            ana.audioController.seedForScreenshot(machine: first)
+            SetWindowFocus.now(ANAAudioDialog.windowID)
+            await waitFrames(350)
+            await snap("remote-audio.png", in: themeDir, focusedOnly: true)
+            ana.audioController.stop()
+            ana.audioController.isOpen = false
+            await waitFrames(150)
+
+            // 10. Remote Quit Applications confirmation dialog
+            appState.setMainWindowCompact(false, persist: false)
+            appState.setMainWindowViewMode(.chooser, persist: false)
+            appState.selectChooserService(.remoteControl)
+            appState.showMainWindow = true
+            SetWindowFocus.now(AfterTalkWindowID.main)
+            await waitFrames(250)
+            ana.openQuitAppsModal(for: first)
+            await waitFrames(350)
+            await snap("remote-quit-apps.png", in: themeDir, focusedOnly: true)
+            NativeWindowManager.shared.dismissAllModals()
+            ana.showQuitAppsModal = false
+            appState.showMainWindow = false
+            await waitFrames(150)
+        }
+    }
+
+    /// A running AppleShare server with three people connected.
+    private static func seedAppleShare(_ appState: AppState, now: Date) {
         appState.fileSharingService.serverName = "AfterTalk Server"
         appState.computerName.choose("AfterTalk Server", save: false)
         appState.fileSharingService.networks = Self.sharingNetworks
@@ -94,13 +270,11 @@ extension ScreenshotCapture {
                 connectedSince: now.addingTimeInterval(-245)
             ),
         ]
+    }
 
-        appState.retroProxyService.seedDemo(mode: .retro)
-        appState.netBootService.seedDemo(withNetBoot1: true)
-        appState.netBootService.activityFilterIndex = 0
-        appState.p2pService.seedDemo()
-        appState.routerService.seedDemo(primaryInterface: "en0")
-        let baseSnap = appState.routerService.snapshot
+    /// Shows the demo AURP tunnel under the name that the website uses.
+    private static func renameDemoTunnel(_ routerService: AppleTalkRouterService) {
+        let baseSnap = routerService.snapshot
         let cleanPorts = baseSnap.ports.map { port -> RouterPortSnapshot in
             guard port.kind == .aurp else { return port }
             return RouterPortSnapshot(
@@ -122,7 +296,7 @@ extension ScreenshotCapture {
                 localDeliveredPackets: port.localDeliveredPackets
             )
         }
-        appState.routerService.snapshot = RouterSnapshot(
+        routerService.snapshot = RouterSnapshot(
             isRunning: baseSnap.isRunning,
             startedAt: baseSnap.startedAt,
             ports: cleanPorts,
@@ -130,10 +304,10 @@ extension ScreenshotCapture {
             zones: baseSnap.zones,
             stats: baseSnap.stats
         )
-        appState.mcpService.seedDemo(active: true)
+    }
 
-        // Seed realistic Program Linking (PPC Toolbox) hosts, ports, and event log
-        let ppc = appState.ppcService
+    /// Made-up Macs with Program Linking, their programs and an event log.
+    private static func seedProgramLinking(_ ppc: PPCService) {
         ppc.isDemoMode = true
         ppc.transportMode = PPCTransportMode.appleTalk.rawValue
         ppc.zone = "Studio"
@@ -176,7 +350,10 @@ extension ScreenshotCapture {
         ppc.selectedSuiteIndex = 0
         ppc.selectedDictionaryRowIndex = 0
         ppc.selectedTabIndex = 0
+    }
 
+    /// Made-up connections and log lines of the privileged helper.
+    private static func seedHelperMonitor(_ appState: AppState, now: Date) {
         // Seed realistic Helper Monitor daemon sessions and logs
         appState.helperMonitor.isConnected = true
         appState.helperMonitor.connectionCount = 2
@@ -194,160 +371,6 @@ extension ScreenshotCapture {
             HelperLogRow(timestamp: now.addingTimeInterval(-190), level: "info", category: "ddp", message: "Acquired AppleTalk node 200.42 on en0 (session ddp-02)."),
             HelperLogRow(timestamp: now.addingTimeInterval(-64), level: "info", category: "ddp", message: "Opened ASP session ddp-03 to 65280.226.251 via vmenet0."),
         ]
-
-        // Seed realistic ANA/ARD lab for Remote Audio & Quit Applications dialogs
-        let ana = appState.anaService
-        ana.seedDemoLab()
-        appState.backupService.seedDemo()
-        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
-
-        func captureSuite(in themeDir: URL, mode: AppearanceMode) async {
-            appState.appearance.selectMode(mode, persist: false)
-            appState.appearance.selectScheme(10, persist: false)
-            await waitFrames(300)
-
-            // 1. Settings -> Application -> Appearance (French Blue sits cleanly mid-list with zero bottom clipping)
-            appState.appearance.selectScheme(7, persist: false)
-            appState.selectedSettingsTab = 9
-            appState.selectedApplicationSettingsTab = 1
-            appState.showSettings = true
-            SetWindowFocus.now(AfterTalkWindowID.settings)
-            await waitFrames(350)
-            await snap("settings-application.png", in: themeDir, focusedOnly: true)
-            appState.showSettings = false
-            appState.appearance.selectScheme(10, persist: false) // Restore Classic Mac OS 9 Lavender for remaining screens
-            await waitFrames(150)
-
-            // 2. Customize Toolbar dialog
-            appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
-            appState.showCustomizeToolbar = true
-            SetWindowFocus.now(AfterTalkWindowID.customizeToolbar)
-            await waitFrames(350)
-            await snap("customize-toolbar.png", in: themeDir, focusedOnly: true)
-            appState.showCustomizeToolbar = false
-            await waitFrames(150)
-
-            // 3. AppleShare Activity
-            appState.fileSharingService.showServerInfo = true
-            appState.showAppleShareActivity = true
-            SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
-            await waitFrames(350)
-            await snap("appleshare-activity.png", in: themeDir, focusedOnly: true)
-            appState.showAppleShareActivity = false
-            await waitFrames(150)
-
-            // 4. MCP Activity
-            appState.showMCPActivity = true
-            SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
-            await waitFrames(350)
-            await snap("mcp-activity.png", in: themeDir, focusedOnly: true)
-            appState.showMCPActivity = false
-            await waitFrames(150)
-
-            // 4b. Scheduled Backups (Settings & Activity)
-            appState.backupService.seedDemo()
-            appState.selectedSettingsTab = 13
-            appState.showSettings = true
-            SetWindowFocus.now(AfterTalkWindowID.settings)
-            await waitFrames(350)
-            await snap("settings-backups.png", in: themeDir, focusedOnly: true)
-            appState.showSettings = false
-            await waitFrames(150)
-
-            appState.showBackupActivity = true
-            SetWindowFocus.now(AfterTalkWindowID.backupActivity)
-            await waitFrames(350)
-            await snap("backup-activity.png", in: themeDir, focusedOnly: true)
-            appState.showBackupActivity = false
-            await waitFrames(150)
-
-            // 5. NetBoot Activity (re-seed after startup rescan so discoveredImages stays populated)
-            appState.netBootService.seedDemo(withNetBoot1: true, withApple2: true)
-            appState.netBootService.activityFilterIndex = 0
-            appState.showNetBootActivity = true
-            SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
-            await waitFrames(350)
-            await snap("netboot-activity.png", in: themeDir, focusedOnly: true)
-            appState.showNetBootActivity = false
-            await waitFrames(150)
-
-            // 6. Router Activity (Ports tab with Ports / Routing Table / Zones / Log tabs)
-            appState.routerService.selectedTabIndex = 0
-            appState.showRouterActivity = true
-            SetWindowFocus.now(AfterTalkWindowID.routerActivity)
-            await waitFrames(350)
-            await snap("router-activity.png", in: themeDir, focusedOnly: true)
-            appState.showRouterActivity = false
-            await waitFrames(150)
-
-            // 7. Program Linking (Hosts, Running Applications / Ports, Remote Actions, Event Log)
-            ppc.selectedTabIndex = 0
-            appState.openProgramLinkingWindow()
-            SetWindowFocus.now(AfterTalkWindowID.programLinking)
-            await waitFrames(400)
-            await snap("program-linking.png", in: themeDir, focusedOnly: true)
-            appState.showProgramLinking = false
-            await waitFrames(150)
-
-            // 8. Helper Monitor
-            appState.helperMonitor.selectedTabIndex = 0
-            appState.showHelperMonitor = true
-            SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
-            await waitFrames(350)
-            await snap("helper-monitor.png", in: themeDir, focusedOnly: true)
-            appState.showHelperMonitor = false
-            await waitFrames(150)
-
-            // 9. Remote Audio (ANA Audio Announce & Talk)
-            if let first = ana.machines.first {
-                ana.audioController.seedForScreenshot(machine: first)
-                SetWindowFocus.now(ANAAudioDialog.windowID)
-                await waitFrames(350)
-                await snap("remote-audio.png", in: themeDir, focusedOnly: true)
-                ana.audioController.stop()
-                ana.audioController.isOpen = false
-                await waitFrames(150)
-
-                // 10. Remote Quit Applications confirmation dialog
-                appState.setMainWindowCompact(false, persist: false)
-                appState.setMainWindowViewMode(.chooser, persist: false)
-                appState.selectChooserService(.remoteControl)
-                appState.showMainWindow = true
-                SetWindowFocus.now(AfterTalkWindowID.main)
-                await waitFrames(250)
-                ana.openQuitAppsModal(for: first)
-                await waitFrames(350)
-                await snap("remote-quit-apps.png", in: themeDir, focusedOnly: true)
-                NativeWindowManager.shared.dismissAllModals()
-                ana.showQuitAppsModal = false
-                appState.showMainWindow = false
-                await waitFrames(150)
-            }
-        }
-
-        await captureSuite(in: lightDir, mode: .light)
-        await captureSuite(in: darkDir, mode: .dark)
-
-        // Cleanup
-        appState.fileSharingService.isRunning = false
-        appState.fileSharingService.connectedSessions = []
-        appState.fileSharingService.boundTCPAddress = ""
-        appState.retroProxyService.clearDemo()
-        appState.netBootService.clearDemo()
-        appState.routerService.clearDemo()
-        appState.mcpService.clearDemo()
-        appState.helperMonitor.isConnected = false
-        appState.helperMonitor.activeConnections = []
-        appState.helperMonitor.logs = []
-        ana.stopAll()
-        ppc.isDemoMode = false
-        ppc.hosts = []
-        appState.pinnedToolbarServices = savedPinned
-        appState.appearance.selectMode(initialMode, persist: false)
-        appState.appearance.modeOverride = initialAppearance
-        appState.appearance.applyMode()
-        await waitFrames(150)
-        Application.quit()
     }
 
     /// Targeted Light & Dark 2× Retina headless Metal capture for Scheduled Backups

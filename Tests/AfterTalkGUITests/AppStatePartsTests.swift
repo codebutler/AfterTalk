@@ -5,6 +5,7 @@
 
 import AppleTalkCore
 import AppleTalkP2P
+import AirPrintBridge
 import Foundation
 import RetroProxy
 import Testing
@@ -215,7 +216,7 @@ struct AppStatePartsTests {
         try withDefaults { defaults in
             defaults.set(1, forKey: "AfterTalkGUI.NetworkAccessMode")
             defaults.set("eth1", forKey: "AfterTalkGUI.DefaultInterface")
-            defaults.set(["eth0"], forKey: "AfterTalkGUI.OffInterfaces")
+            defaults.set(Data(#"["eth0"]"#.utf8), forKey: "AfterTalkGUI.OffInterfaces")
             defaults.set("7", forKey: "AfterTalkGUI.LocalNode")
             defaults.set(false, forKey: "AfterTalkGUI.EnableLToUDP")
             defaults.set(true, forKey: "AfterTalkGUI.EnableTashTalk")
@@ -328,6 +329,96 @@ struct AppStatePartsTests {
         #expect(server.node == 9)
         saved.seedDemo([])
         #expect(chooser.rows.count == 2, "TCP/IP alone is enough for a server that is not saved")
+    }
+
+    @Test("A saved AppleTalk server is found by its name at its new address, never by its old address alone")
+    func savedServerMoved() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = SavedServerStore(fileURL: folder.appendingPathComponent("servers.json"))
+        let quadra = SavedServer(
+            name: "Quadra", transportType: "ethertalk", host: "1.2.128", port: 0, interface: "eth0",
+            isGuest: true, username: "", lastVolume: ""
+        )
+        store.seedDemo([quadra])
+        let discovery = ServerDiscovery()
+        let chooser = ChooserServers(discovery: discovery, saved: store)
+        func server(_ name: String, zone: String = "*", node: UInt8) -> AfterTalkGUI.DiscoveredServer {
+            .init(object: name, type: "AFPServer", zone: zone, network: 1, node: node, socket: 128, interface: "eth0")
+        }
+        discovery.nbp.afpServers = [server("Plus", node: 2), server("Quadra", node: 9)]
+        #expect(chooser.savedServer(for: discovery.nbp.afpServers[0]) == nil)
+        #expect(chooser.address(of: quadra) == AppleTalkAddress(network: 1, node: 9, socket: 128))
+        discovery.nbp.afpServers = [server("Quadra", zone: "A", node: 8), server("Quadra", zone: "B", node: 9)]
+        #expect(chooser.address(of: quadra) == nil)
+        discovery.nbp.afpServers.append(server("Quadra", zone: "C", node: 2))
+        #expect(chooser.address(of: quadra)?.node == 2)
+    }
+
+    @Test("A saved AppleTalk server belongs to one zone, and its list row and saved login go together")
+    func savedServerInZone() throws {
+        func quadra(zone: String?) -> SavedServer {
+            SavedServer(
+                name: "Quadra", transportType: "ethertalk", host: "1.2.128", port: 0, interface: "eth0", zone: zone,
+                isGuest: false, username: zone ?? "nobody", lastVolume: ""
+            )
+        }
+        let (office, lab) = (quadra(zone: "Office"), quadra(zone: "Lab"))
+        #expect(office.key != lab.key)
+        #expect(quadra(zone: "*").key == quadra(zone: nil).key)
+
+        let app = AppState(isInteractiveMockMode: true)
+        func server(zone: String, node: UInt8) -> AfterTalkGUI.DiscoveredServer {
+            .init(object: "Quadra", type: "AFPServer", zone: zone, network: 1, node: node, socket: 128, interface: "eth0")
+        }
+        func savedUser(_ server: AfterTalkGUI.DiscoveredServer) throws -> String? {
+            app.savedLogin(for: try #require(app.serverSelection(for: server)))?.username
+        }
+        func savedRows() -> [String] {
+            app.chooserServers.rows.compactMap { if case .saved(let saved) = $0 { saved.username } else { nil } }
+        }
+        // Both have new addresses.
+        let found = [server(zone: "Office", node: 8), server(zone: "Lab", node: 9)]
+        app.discovery.bonjour.servers = []
+        app.discovery.slp.servers = []
+        app.discovery.nbp.afpServers = found
+        app.savedServerStore.seedDemo([office, lab])
+        #expect(try savedUser(found[0]) == "Office")
+        #expect(try savedUser(found[1]) == "Lab")
+        #expect(savedRows().isEmpty)
+
+        // Without a saved zone it could be either, also when only one zone is listed, so its row stays and no
+        // password is filled in.
+        app.savedServerStore.seedDemo([quadra(zone: nil)])
+        #expect(try savedUser(found[0]) == nil)
+        #expect(savedRows() == ["nobody"])
+        app.discovery.nbp.afpServers = [found[0]]
+        #expect(try savedUser(found[0]) == nil)
+        #expect(savedRows() == ["nobody"])
+
+        // On a network without zones, names are unique.
+        let alone = server(zone: "*", node: 8)
+        app.discovery.nbp.afpServers = [alone]
+        #expect(try savedUser(alone) == "nobody")
+        #expect(savedRows().isEmpty)
+    }
+
+    @Test("Printers with one name in two zones stay two, and keep their own settings")
+    func printersInTwoZones() {
+        let service = PrintSharingService()
+        service.airPrintPrinters = []
+        func printer(zone: String, network: UInt16, node: UInt8) -> AfterTalkGUI.DiscoveredServer {
+            .init(object: "LaserWriter", type: "LaserWriter", zone: zone, network: network, node: node, socket: 129, interface: "en0")
+        }
+        let office = printer(zone: "Office", network: 1, node: 5), lab = printer(zone: "Lab", network: 2, node: 9)
+        service.mergeDiscoveredPrinters([office])
+        service.airPrintPrinters[0].enabled = true
+        service.mergeDiscoveredPrinters([office, lab])
+        #expect(service.airPrintPrinters.map(\.zone) == ["Office", "Lab"])
+        #expect(service.airPrintPrinters.map(\.enabled) == [true, false])
+        service.mergeDiscoveredPrinters([printer(zone: "Office", network: 1, node: 77), lab])
+        #expect(service.airPrintPrinters.map(\.address) == ["1.77.129", "2.9.129"])
     }
 
     @Test("An IPv6 address gets brackets in a URL")

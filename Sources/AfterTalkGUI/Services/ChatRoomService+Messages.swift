@@ -69,17 +69,26 @@ extension ChatRoomService {
         focus(window)
     }
 
+    /// The messages of a conversation.
+    private func messages(with address: LobbyAddress) -> [LobbyMessageToOne] {
+        messages.filter { $0.guest == nil && $0.correspondent == address }
+    }
+
     private func conversation(with address: LobbyAddress) -> ChatWindow? {
         windows.first { $0.isOpen && $0.correspondent?.address == address }
     }
 
     func showConversation(in window: ChatWindow) {
         guard let address = window.correspondent?.address else { return }
-        let lines = messages.filter { $0.guest == nil && $0.correspondent == address }.enumerated().map { index, message in
+        let all = messages(with: address), known = Set(all.map(\.id))
+        let lines = all.map { message in
             ChatLine(
-                id: UInt32(index + 1), date: message.date, event: message.isAction ? .action : .message,
+                id: window.number(of: message.id), date: message.date, event: message.kind.event,
                 user: message.isOwn ? 1 : 2, nickname: message.isOwn ? window.nickname : message.name,
-                text: message.text, styles: message.styles
+                text: message.text, styles: message.styles,
+                about: message.about.map {
+                    ChatQuote(line: known.contains($0.to) ? window.number(of: $0.to) : 0, nickname: $0.name, text: $0.text)
+                }
             )
         }
         window.show(lines, people: [])
@@ -102,8 +111,10 @@ extension ChatRoomService {
             windows.append(window)
             showConversation(in: window)
         }
-        if !message.isOwn, mayNotify(of: .message) {
-            PlatformBridge.postBackgroundNotification(title: message.name, body: message.text)
+        if !message.isOwn, message.kind != .unreact, mayNotify(of: .message) {
+            PlatformBridge.postBackgroundNotification(
+                title: message.name, body: message.kind == .react ? "Reacted \(message.text)" : message.text
+            )
         }
     }
 
@@ -155,12 +166,31 @@ extension ChatRoomService {
     }
 
     /// Sends a message to the person of a conversation.
-    func send(_ text: String, _ styles: ChatStyles, to person: ChatCorrespondent, as nickname: String) async throws {
-        guard let mail else { throw LobbyService.Problem.isOff }
+    ///
+    /// - Parameter about: The message that it answers.
+    func send(
+        _ text: String, _ styles: ChatStyles, about: LobbyQuote? = nil, to person: ChatCorrespondent, as nickname: String
+    ) async throws {
         let parsed = ChatText.parse(text, styles)
+        try await send(
+            parsed.text, parsed.styles, kind: parsed.isAction ? .do : .say, about: about, to: person, as: nickname
+        )
+    }
+
+    /// Chooses an emoji for a message, or takes it back.
+    func react(_ emoji: String, to line: UInt32, of person: ChatCorrespondent, in window: ChatWindow) async throws {
+        guard let quote = window.quote(ofLine: line).flatMap(window.lobbyQuote) else { throw ChatServerError.noLine }
+        let isOn = !(ChatReaction.all(in: window.lines)[line] ?? []).contains { $0.emoji == emoji && $0.users.contains(1) }
+        try await send(emoji, .plain, kind: isOn ? .react : .unreact, about: quote, to: person, as: window.nickname)
+    }
+
+    private func send(
+        _ text: String, _ styles: ChatStyles, kind: ChatPostKind, about: LobbyQuote?, to person: ChatCorrespondent, as nickname: String
+    ) async throws {
+        guard let mail else { throw LobbyService.Problem.isOff }
         try await mail.send(
-            parsed.text, styles: parsed.styles, to: LobbyPerson(name: person.name), at: person.address.node, named: person.node,
-            as: LobbyPerson(name: nickname), isAction: parsed.isAction
+            text, styles: styles, to: LobbyPerson(name: person.name), at: person.address.node, named: person.node,
+            as: LobbyPerson(name: nickname), kind: kind, about: about
         )
     }
 

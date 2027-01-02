@@ -759,14 +759,14 @@ struct AppleTalkToolsScreen: Screen {
         if !resolver.resolvedAddress.isEmpty || !resolver.errorMessage.isEmpty {
             Spacing()
             GenevaScope { [self] in
-                if !resolver.resolvedAddress.isEmpty {
+                if !resolver.errorMessage.isEmpty {
+                    ErrorText(resolver.errorMessage)
+                } else if !resolver.resolvedAddress.isEmpty {
                     let labelX = UI.cursorPos.x + 118
                     LabelValueRow("AppleTalk Address:", resolver.resolvedAddress, labelRightX: labelX)
                     if !resolver.resolvedMAC.isEmpty {
                         LabelValueRow("Hardware MAC:", resolver.resolvedMAC, labelRightX: labelX)
                     }
-                } else if !resolver.errorMessage.isEmpty {
-                    ErrorText(resolver.errorMessage)
                 }
             }
         }
@@ -1281,7 +1281,7 @@ struct AppleTalkToolsScreen: Screen {
         case .success(let transport):
             resolver.resolve(transport: transport, localNode: appState.links.localNodeNumber)
         case .failure(let error):
-            resolver.errorMessage = error.message
+            resolver.refuse(error.message)
         }
     }
 
@@ -1330,37 +1330,11 @@ struct AppleTalkToolsScreen: Screen {
     }
 
     private func connectToEntity(_ entity: NBPZoneEntity, fallbackInterface: String) {
-        let iface = entity.interface.isEmpty ? fallbackInterface : entity.interface
-        let addr = entity.address
-        let lower = iface.lowercased()
-        let selection: ServerSelection
-        if lower.hasPrefix(LToUDPConstants.interfacePrefix) {
-            let parsed = LToUDPConstants.parseSpec(iface)
-            selection = ServerSelection(
-                name: entity.object,
-                transport: .ltoUDP(
-                    group: parsed?.group ?? LToUDPConstants.defaultMulticastGroup,
-                    port: parsed?.port ?? LToUDPConstants.defaultPort,
-                    address: addr
-                )
-            )
-        } else if lower.hasPrefix(AURPConstants.interfacePrefix),
-                  let parsed = AURPConstants.parseSpec(iface) {
-            selection = ServerSelection(
-                name: entity.object,
-                transport: .aurp(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort,
-                    address: addr
-                )
-            )
-        } else {
-            selection = ServerSelection(
-                name: entity.object,
-                transport: .etherTalk(interface: iface, address: addr)
-            )
-        }
+        guard let selection = appState.serverSelection(
+            name: entity.object,
+            interface: entity.interface.isEmpty ? fallbackInterface : entity.interface,
+            address: entity.address
+        ) else { return }
         appState.login.begin(for: selection)
     }
 }

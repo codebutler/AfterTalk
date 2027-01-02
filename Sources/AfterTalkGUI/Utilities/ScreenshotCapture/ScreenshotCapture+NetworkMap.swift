@@ -369,8 +369,8 @@ extension ScreenshotCapture {
 
         // Seed deterministic AEP Echo RTT/jitter for active demo game lobbies (0% idle CPU)
         appState.gameLobbies.showDemo([
-            "100.42": NetworkMapGameLatencyMetrics(rttMs: 4.0, jitterMs: 1.0, minRttMs: 3.0, maxRttMs: 5.0, packetLossPercent: 0.0, sampleCount: 6),
-            "41000.12": NetworkMapGameLatencyMetrics(rttMs: 18.0, jitterMs: 2.0, minRttMs: 16.0, maxRttMs: 21.0, packetLossPercent: 0.0, sampleCount: 6),
+            "100.42@en0": NetworkMapGameLatencyMetrics(rttMs: 4.0, jitterMs: 1.0, minRttMs: 3.0, maxRttMs: 5.0, packetLossPercent: 0.0, sampleCount: 6),
+            "41000.12@p2p:alice-peer-01": NetworkMapGameLatencyMetrics(rttMs: 18.0, jitterMs: 2.0, minRttMs: 16.0, maxRttMs: 21.0, packetLossPercent: 0.0, sampleCount: 6),
         ])
     }
 

@@ -697,13 +697,18 @@ jobs:
 
       - name: Generate latest.json manifest and Sparkle appcast.xml
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           build_number="$(./scripts/build-number.sh "$VERSION")"
+          # The same list as in the GitHub release, which is made after this.
+          gh api "repos/${REPO}/releases/generate-notes" \
+            -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body > generated-notes.md
           args=(
+            --notes-file generated-notes.md
             --tag "$TAG"
             --version "$VERSION"
             --repo "$REPO"

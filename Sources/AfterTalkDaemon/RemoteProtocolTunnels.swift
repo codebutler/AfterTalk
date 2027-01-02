@@ -1084,21 +1084,15 @@ public final class DaemonProtocolTunnelHandler: Sendable {
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let (rxStream, rxCont) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(1_024))
-        let udpChannel: any Channel
+        let udp: UDPListener
         do {
-            udpChannel = try await DatagramBootstrap(group: group)
-                .channelOption(.socketOption(.so_reuseaddr), value: 1)
-                .channelInitializer { ch in
-                    ch.pipeline.addHandler(TunnelUDPInboundHandler(host: remoteAddr, continuation: rxCont))
-                }
-                .bind(host: "0.0.0.0", port: 0)
-                .get()
+            udp = try await UDPListener.open(on: group, host: "0.0.0.0", port: 0) {
+                TunnelUDPInboundHandler(host: remoteAddr, continuation: rxCont)
+            }
         } catch {
             try? await group.shutdownGracefully()
             return BinaryTunnelOpenAck(ok: false, error: "Failed to bind ANA UDP socket: \(error.localizedDescription)")
         }
-
-        let localPort = udpChannel.localAddress?.port ?? 0
 
         Task {
             let rxTask = Task {
@@ -1113,13 +1107,14 @@ public final class DaemonProtocolTunnelHandler: Sendable {
 
             let messages = TunnelMessageFraming.makeMessageStream(from: channel)
             for await wire in messages {
+                let udpChannel = udp.channel
                 var buf = udpChannel.allocator.buffer(capacity: wire.count)
                 buf.writeBytes(wire)
                 let env = AddressedEnvelope(remoteAddress: remoteAddr, data: buf)
                 try? await udpChannel.writeAndFlush(env).get()
             }
             rxTask.cancel()
-            try? await udpChannel.close().get()
+            await udp.close()
             try? await group.shutdownGracefully()
         }
 
@@ -1127,7 +1122,7 @@ public final class DaemonProtocolTunnelHandler: Sendable {
             ok: true,
             metadata: [
                 "local_ip": .string("127.0.0.1"),
-                "local_port": .int(localPort),
+                "local_port": .int(Int(udp.port)),
             ]
         )
     }
@@ -1258,13 +1253,7 @@ private final class TunnelUDPInboundHandler: ChannelInboundHandler, @unchecked S
         }
     }
 
-    func channelInactive(context: ChannelHandlerContext) {
-        continuation.finish()
-        context.fireChannelInactive()
-    }
-
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
-        continuation.finish()
         context.close(promise: nil)
     }
 }

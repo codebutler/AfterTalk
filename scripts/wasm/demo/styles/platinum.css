@@ -715,7 +715,8 @@ html[data-theme="dark"] :is(.mac-close-box, .mac-zoom-box, .mac-collapse-box):ac
 }
 
 /* Classic Mac OS 9 Platinum Print Notification Strip (above bottom taskbar) */
-#print-banner {
+#print-banner,
+#storage-banner {
   position: fixed;
   right: 10px;
   bottom: 44px;
@@ -734,7 +735,17 @@ html[data-theme="dark"] :is(.mac-close-box, .mac-zoom-box, .mac-collapse-box):ac
     2px 2px 0 rgba(0, 0, 0, 0.35);
   z-index: 1250;
 }
-#print-banner.hidden {
+#storage-banner {
+  right: auto;
+  left: 10px;
+  max-width: 420px;
+}
+#storage-banner .print-banner-sub {
+  white-space: normal;
+  color: var(--win-text);
+}
+#print-banner.hidden,
+#storage-banner.hidden {
   display: none;
 }
 .print-banner-icon {

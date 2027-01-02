@@ -35,7 +35,6 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
     /// Has no copy of the input, because an invite link holds a one-time secret and errors get logged.
     case unreadablePeerReference
     /// A manual WebRTC pairing code of the Web Demo that cannot be read.
-    case unreadablePairingCode
     case invalidKeyLength
     case invalidBackupFormat
     case wrongBackupPassphrase
@@ -52,7 +51,6 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
         switch self {
         case .invalidPeerCode(let s): return "Invalid AfterTalk peer code: '\(s)'"
         case .unreadablePeerReference: return "This is not a valid AfterTalk peer code or invite link."
-        case .unreadablePairingCode: return "This is not a valid AfterTalk pairing code."
         case .invalidKeyLength: return "Expected a 32-byte seed."
         case .invalidBackupFormat: return "Corrupted or unsupported identity backup file."
         case .wrongBackupPassphrase: return "Incorrect passphrase for identity backup."

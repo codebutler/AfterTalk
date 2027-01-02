@@ -1,6 +1,6 @@
 ---
 title: CLI reference
-description: Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Internet Peering, Time, NetBoot, Classic Mac archives, and MCP.
+description: Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Peer Sharing, Time, NetBoot, Classic Mac archives, and MCP.
 ---
 
 `aft` is AfterTalk’s command-line tool for scripting, diagnostics, and running headless services on macOS, Linux, and Raspberry Pi without a desktop environment.
@@ -52,7 +52,7 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 | `--ltoudp-group <group[:port]>` | Custom LocalTalk over UDP multicast group and port. Selects LocalTalk over UDP without `--ltoudp`. |
 | `--serial-device <path\|auto>` | TashTalk USB LocalTalk serial device (for example `/dev/cu.usbserial-...`, `/dev/ttyUSB0`, or `auto` for the only one). |
 | `--aurp <host[:port]>` | Tunnel AppleTalk over AURP (RFC 1504, default UDP port `387`). |
-| `--aurp-local-port <port>` | Local UDP port for AURP peering (default `387`). |
+| `--aurp-local-port <port>` | Local UDP port for AURP (default `387`). |
 | `--transport <kind>` | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported). |
 
 Without any of these flags, `aft afp serve`, `aft print serve`, `aft print airprint`, `aft netboot serve --apple2`, `aft time serve`, `aft macip start` and `aft chat serve` run on **every network at once**: each Ethernet network and LocalTalk over UDP. They follow networks that come and go while they run. TashTalk adapters and AURP tunnels are used only when you name them.
@@ -363,7 +363,7 @@ aft proxy serve --port 1984 --transform retro \
 
 Give LocalTalk or AppleTalk-only Macs IPv4 internet access using zero-root userspace NAT, or connect them directly to your network.
 
-- **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <computer name>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable, 1-65535; lets clients reach a service on a non-standard port of this computer).
+- **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>` (default: this computer's DNS server, also after it changes), `--secondary-dns <ip>`, `--name <computer name>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable, 1-65535; lets clients reach a service on a non-standard port of this computer).
 - **Directly on your network**: `--direct` gives Macs addresses from your network's DHCP server, or from `--pool-start` to `--pool-end`. It needs root, or `--mode xpc` on macOS, and can't be combined with `--subnet` or `--gateway-ip`. `--lan-interface <iface>` picks the Ethernet or Wi-Fi interface (default: the one this computer uses for the internet). See [Connect directly to your network](/AfterTalk/docs/dial-in/#connect-directly-to-your-network).
 
 ```bash
@@ -392,15 +392,15 @@ aft router start --phase1-transition \
 
 ---
 
-## `aft p2p` — Internet Peering
+## `aft p2p` — Peer Sharing
 
-Manage your encrypted peer identity, invites, trust requests, folder ACLs, and run the headless Internet Peering daemon.
+Manage your encrypted peer identity, invites, trust requests, folder ACLs, and run the headless Peer Sharing daemon.
 
 | Subcommand | Description | Key flags / arguments |
 | --- | --- | --- |
-| `aft p2p id` | Print your Peer Code (`aft1…`), invite URI, and fingerprint | `--seed-hex <64-hex>` (the identity of `p2p run --seed-hex`) |
+| `aft p2p id` | Print your peer code (`aft1…`), its link, and fingerprint | `--seed-hex <64-hex>` (the identity of `p2p run --seed-hex`) |
 | `aft p2p invite` | Generate a single-use auto-approve invite link | `--apple-share` / `--no-apple-share`, `--printing`, `--bridge`, `--name <name>`, `--expires-hours <168>` |
-| `aft p2p trust <ref>` | Send a signed Trust Request to a Peer Code or Invite URI | `--note <text>`, `--name <name>`, `--zone <AfterTalk>` |
+| `aft p2p trust <ref>` | Send a signed trust request to a peer code or invite link | `--note <text>`, `--name <name>`, `--zone <AfterTalk>` |
 | `aft p2p approve <peer>` | Approve a pending incoming request | `--printing`, `--bridge` |
 | `aft p2p ignore <peer>` / `cancel <peer>` | Dismiss an incoming or cancel an outgoing request | `<peer>` (ID prefix or fingerprint) |
 | `aft p2p permissions <peer>` | Update per-peer sharing flags | `--apple-share` / `--no-apple-share`, `--printing` / `--no-printing`, `--bridge` / `--no-bridge` |
@@ -409,7 +409,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p directory` | Browse peers advertising on the public directory, including which ones run an incompatible version of AfterTalk | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file>`; both: `--passphrase-stdin` (or `AFTERTALK_P2P_PASSPHRASE`, or the prompt) |
-| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve-peer <aft1...>` (repeatable), `--auto-approve` (loopback `--relay` only, never with `--bridge-lan`), `--trust <aft1...>` (repeatable), `--join-lobby`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
+| `aft p2p run` | Run the headless Peer Sharing daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--turn-server <host:port>`, `--turn-username <name>`, `--relay-only`, `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve-peer <aft1...>` (repeatable), `--auto-approve` (loopback `--relay` only, never with `--bridge-lan`), `--trust <aft1...>` (repeatable), `--join-lobby`, `--lobby` / `--no-lobby`, `--no-lobby-messages-from-anyone`, `--status-json` |
 
 ---
 
@@ -574,9 +574,9 @@ Without `--config`, the commands use your own `daemon.json`. If you have none an
 | `aft daemon run` | Run the multi-service daemon supervisor in the foreground (`SIGHUP` hot-reload, `SIGTERM` clean shutdown) | `--config <path>`, `--status-file <path>`, `--interface <iface>`, `--admin-port <port>`, `--admin-bind <host>`, `--listen <host:port>`, `--tls-mode <auto\|custom\|proxy>`, `--tls-cert <pem>`, `--tls-key <pem>`, `--admin-assets-dir <dir>`, `--auto-init` |
 | `aft daemon status` | Inspect live running daemon PID, supervised services, peer ID, and LAN endpoint | `--config <path>`, `--status-file <path>`, `--json` |
 | `aft daemon config` | Inspect, validate, edit supervised services, and store/read encrypted vault secrets (`path`, `show`, `validate`, `add-service`, `remove-service`, `enable-service`, `disable-service`, `set-secret`, `get-secret`) | `--config <path>`, `--config-json <json>`, `--value-stdin` |
-| `aft daemon invite` | Generate a single-use `aftadmin1…` pairing key (persists only `SHA256(secret)`, burned on first use) | `--config <path>`, `--role <admin\|read_only>`, `--label <name>`, `--ttl <seconds>`, `--json` |
-| `aft daemon keys` | List or revoke paired remote administrator keys (`list`, `revoke <peer-or-fp>`) | `--config <path>`, `--json` |
-| `aft daemon remote` | Pair and operate against a remote daemon (`pair`, `status`, `browse`, `upload`, `download`, `afp-check`, `ws-status`, `mount-proxy`). `pair` asks for the key or reads it from `AFTERTALK_ADMIN_KEY` | `--peer <aft1…>`, `--endpoint <host:port\|wss://…>`, `--tls-fingerprint <sha256>`, `--identity-path <json>` |
+| `aft daemon invite` | Generate a single-use admin key, `aftadmin1…` (persists only `SHA256(secret)`, burned on first use) | `--config <path>`, `--role <admin\|read_only>`, `--label <name>`, `--ttl <seconds>`, `--json` |
+| `aft daemon keys` | List or remove the computers that may manage this one (`list`, `revoke <peer-or-fp>`) | `--config <path>`, `--json` |
+| `aft daemon remote` | Connect to and control a remote host (`pair`, `status`, `browse`, `upload`, `download`, `afp-check`, `ws-status`, `mount-proxy`). `pair` asks for the key or reads it from `AFTERTALK_ADMIN_KEY` | `--peer <aft1…>`, `--endpoint <host:port\|wss://…>`, `--tls-fingerprint <sha256>`, `--identity-path <json>` |
 
 ```bash
 # Initialize and run with direct LAN HTTPS/WSS enabled
