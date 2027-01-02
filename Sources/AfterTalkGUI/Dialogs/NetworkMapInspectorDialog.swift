@@ -768,8 +768,10 @@ struct NetworkMapInspectorDialog: Screen {
             let gameTypes = Set(node.gameLobbies.map { $0.nbpType.lowercased() })
             for ent in nbpList {
                 let lower = ent.type.lowercased()
+                // A printer with a network port is the "Printing" row above. One that a Mac shares needs a row with its
+                // name, because the Mac has others.
                 guard !knownTypes.contains(lower), !gameTypes.contains(lower),
-                      ClassicPrinterType.from(nbpType: ent.type) == nil else { continue }
+                      ClassicPrinterType.from(nbpType: ent.type)?.speaksPAP != true else { continue }
                 rows.append(ServiceDisplayRow(
                     icon: SystemIconTextures.shared.tools16,
                     title: ent.type,
