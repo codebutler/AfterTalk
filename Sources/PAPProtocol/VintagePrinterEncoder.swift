@@ -313,26 +313,38 @@ public enum VintagePrinterEncoder {
         setup: String = ""
     ) -> Data {
         let effectiveDPI = dpi ?? page.dpiX
-        let width = page.width
-        let height = page.height
-        let rowByteCount = (width + 7) / 8
 
         var out = Data()
         // ESC E (Reset), ESC * t <dpi> R, ESC * r <width> S, ESC * r <U> U, ESC * r 0 A, ESC * b <M> M
         out.append(contentsOf: Array("\u{1B}E\(setup)".utf8))
         out.append(contentsOf: Array("\u{1B}*t\(effectiveDPI)R".utf8))
-        out.append(contentsOf: Array("\u{1B}*r\(width)S".utf8))
+        out.append(contentsOf: Array("\u{1B}*r\(page.width)S".utf8))
         out.append(contentsOf: Array("\u{1B}*r\(colorMode.rawValue)U".utf8))
         out.append(contentsOf: Array("\u{1B}*r0A".utf8))
         out.append(contentsOf: Array("\u{1B}*b\(compression.rawValue)M".utf8))
 
+        appendRasterRows(of: page, colorMode: colorMode, compression: compression, to: &out)
+
+        // End raster graphics (`ESC * r C`), eject page (`FF`), and reset (`ESC E`)
+        out.append(contentsOf: Array("\u{1B}*rC\u{0C}\u{1B}E".utf8))
+        return out
+    }
+
+    /// Appends every row of `page`, one `ESC * b` command for each ink.
+    ///
+    /// - Parameter doublesBlackWidth: Writes each black dot twice, for a printer set to 600 dpi across for black.
+    private static func appendRasterRows(
+        of page: RasterPage, colorMode: PCL3ColorMode, compression: PCL3CompressionMode,
+        doublesBlackWidth: Bool = false, to out: inout Data
+    ) {
+        let rowByteCount = (page.width + 7) / 8
         let planeCount = colorMode.planeCount
         var seedRows = Array(repeating: [UInt8](repeating: 0, count: rowByteCount), count: planeCount)
 
-        for y in 0..<height {
+        for y in 0..<page.height {
             // Build uncompressed bit-packed planes (MSB bit 7 = leftmost pixel)
             var planes = Array(repeating: [UInt8](repeating: 0, count: rowByteCount), count: planeCount)
-            for x in 0..<width {
+            for x in 0..<page.width {
                 let px = page.pixel(x: x, y: y)
                 let byteIdx = x >> 3
                 let mask: UInt8 = 0x80 >> (x & 7)
@@ -362,7 +374,8 @@ public enum VintagePrinterEncoder {
             }
 
             for planeIdx in 0..<planeCount {
-                let rawRow = planes[planeIdx]
+                let isBlack = planeIdx == 0 && (colorMode == .monochrome || colorMode == .kcmy)
+                let rawRow = doublesBlackWidth && isBlack ? planes[0].flatMap(doubledBits) : planes[planeIdx]
                 let encoded: [UInt8]
                 switch compression {
                 case .uncompressed:
@@ -383,10 +396,13 @@ public enum VintagePrinterEncoder {
                 out.append(contentsOf: encoded)
             }
         }
+    }
 
-        // End raster graphics (`ESC * r C`), eject page (`FF`), and reset (`ESC E`)
-        out.append(contentsOf: Array("\u{1B}*rC\u{0C}\u{1B}E".utf8))
-        return out
+    /// The eight dots of `byte`, each written twice.
+    private static func doubledBits(_ byte: UInt8) -> [UInt8] {
+        var doubled: UInt16 = 0
+        for bit in 0..<8 where byte & (1 << bit) != 0 { doubled |= 3 << (2 * bit) }
+        return [UInt8(doubled >> 8), UInt8(doubled & 0xFF)]
     }
 
     /// Encode a ``RasterPage`` of 300 dpi for a Color StyleWriter 6500, which is a renamed HP DeskJet.
@@ -412,22 +428,38 @@ public enum VintagePrinterEncoder {
 
     /// Encode a ``RasterPage`` of 300 dpi for a Color StyleWriter 4100 or 4500, renamed HP DeskJets of the 600 series.
     ///
-    /// Apple's driver was never seen sending a page (`docs/reverse-engineering/05-printers.md` §3.5), so this is what
-    /// Martin Lottermoser's `pcl3` 3.3 (Ghostscript, `pclgen.c`) sends to a DeskJet 600 or 690C: no PJL, `ESC & l 0 L`
-    /// for no top margin, and `ESC * p 0 Y` to start at the top. A DeskJet 697C printed such jobs (`doc/reports.txt`).
-    ///
-    /// Color is made of cyan, magenta and yellow only. The 4100 holds one cartridge, black or color, so with color
-    /// it has no black (`ci_hpdj600` in `pclcap.c`). The 4500 holds both and takes three inks too, and nothing on the
-    /// network tells the two apart before a job.
+    /// The commands and their order are those of Apple's `CSW 4000 Series (AT)` B1-1.0.3, recorded on Mac OS 8.1 in
+    /// normal quality on plain paper (`docs/reverse-engineering/05-printers.md` §3.5). Like Apple's driver, it sends
+    /// four inks in color, black first, to both models. Black has 600 dots to the inch across, the others 300.
     ///
     /// - Parameter paper: The sheet to print on, or `nil` for the size that the printer is set to.
     public static func encodeImageForColorStyleWriter4500(
         _ page: RasterPage, color: Bool, paper: PCLPaper? = nil
     ) -> Data {
-        encodeImageForDeskWriter(
-            page, colorMode: color ? .cmy : .monochrome, compression: .tiffPackBits, dpi: 300,
-            setup: pageSetup(paper)
+        func command(_ name: String, _ data: [UInt8]) -> Data { Data("\u{1B}\(name)\(data.count)W".utf8) + Data(data) }
+
+        // The zeros fill up a raster row that an interrupted job may have left unfinished.
+        var out = Data(count: 646)
+        // What `ESC * o <n> W` sets is not known. Apple's driver sends the same bytes with every job.
+        out.append(command("*o", [0x04, 0x0D, 0x00, 0x2F, 0x17]))
+        out.append(Data("\u{1B}%-12345X@PJL ENTER LANGUAGE=PCLSLEEK\n\u{1B}E\u{1B}&l0L".utf8))
+        out.append(command("*o", [0x04, 0x09, 0x00, 0x00, 0x00]))
+        let paperSize = paper.map { "\u{1B}&l\($0.rawValue)A" } ?? ""
+        // Feed from the tray, normal quality, paper type, paper size, load a sheet.
+        out.append(Data("\u{1B}&l1H\u{1B}*o0M\u{1B}&l1M\(paperSize)\u{1B}&l-2H\u{1B}*b2B".utf8))
+        out.append(command("*o", [0x04, 0x0C, 0x00, 0x00, 0x00]))
+        out.append(Data("\u{1B}*o1D\u{1B}&l0E\u{1B}*p0Y".utf8))
+        // Configure Raster Data, format 2: the number of inks, then dots per inch across and down and the levels of each.
+        let black: [UInt8] = [0x02, 0x58, 0x01, 0x2C, 0x00, 0x02]
+        let other: [UInt8] = [0x01, 0x2C, 0x01, 0x2C, 0x00, 0x02]
+        out.append(command("*g", color ? [2, 4] + black + other + other + other : [2, 1] + black))
+        out.append(Data("\u{1B}*p0X\u{1B}*r1A\u{1B}*b9M".utf8))
+        appendRasterRows(
+            of: page, colorMode: color ? .kcmy : .monochrome, compression: .compressedDeltaRow,
+            doublesBlackWidth: true, to: &out
         )
+        out.append(Data("\u{1B}*rbC\u{0C}\u{1B}&l1H\u{1B}E\u{1B}%-12345X".utf8))
+        return out
     }
 
     /// The commands for a page that starts at the top edge of `paper`, or of the size that the printer is set to.
@@ -619,42 +651,40 @@ public enum VintagePrinterEncoder {
     /// Compress a raster row using HP PCL3 Compression Method 9 (Compressed Replacement Delta Row,
     /// `ESC * b 9 M`) relative to `seedRow`.
     private static func compressPCL3CompressedDeltaRow(_ row: [UInt8], seedRow: [UInt8]) -> [UInt8] {
-        var out: [UInt8] = []
-        let count = row.count
-        var i = 0
-        while i < count {
-            var offset = 0
-            while i < count {
-                let seedByte: UInt8 = i < seedRow.count ? seedRow[i] : 0
-                if row[i] != seedByte { break }
-                offset += 1
-                i += 1
-            }
-            if i >= count { break }
-
-            // Emit up to 7 literal bytes per Mode 9 literal command (keeping count < 8 avoids ext count).
-            let runStart = i
-            var runLen = 0
-            while i < count && runLen < 7 {
-                let seedByte: UInt8 = i < seedRow.count ? seedRow[i] : 0
-                if runLen > 0 && row[i] == seedByte { break }
-                runLen += 1
-                i += 1
-            }
-
-            let baseOffset = min(offset, 15)
-            let cmd = UInt8((baseOffset << 3) | ((runLen - 1) & 0x07))
-            out.append(cmd)
-            if offset >= 15 {
-                var rem = offset - 15
-                while rem >= 255 {
-                    out.append(255)
-                    rem -= 255
-                }
-                out.append(UInt8(rem))
-            }
-            out.append(contentsOf: row[runStart..<(runStart + runLen)])
+        func seed(_ index: Int) -> UInt8 { index < seedRow.count ? seedRow[index] : 0 }
+        /// How many equal bytes start at `index`.
+        func run(at index: Int) -> Int {
+            var end = index + 1
+            while end < row.count && row[end] == row[index] { end += 1 }
+            return end - index
         }
-        return out
+        /// The bytes after a command whose field of `limit` was too small for `value`.
+        func rest(of value: Int, limit: Int) -> [UInt8] {
+            guard value >= limit else { return [] }
+            let rest = value - limit
+            return [UInt8](repeating: 255, count: rest / 255) + [UInt8(rest % 255)]
+        }
+
+        var out: [UInt8] = []
+        var end = 0
+        while true {
+            var start = end
+            while start < row.count && row[start] == seed(start) { start += 1 }
+            guard start < row.count else { return out }
+            let offset = start - end
+            let equal = run(at: start)
+            if equal >= 3 {
+                let count = equal - 2
+                out.append(0x80 | UInt8(min(offset, 3) << 5) | UInt8(min(count, 31)))
+                out += rest(of: offset, limit: 3) + rest(of: count, limit: 31) + [row[start]]
+                end = start + equal
+            } else {
+                end = start + 1
+                while end < row.count && row[end] != seed(end) && run(at: end) < 3 { end += 1 }
+                let count = end - start - 1
+                out.append(UInt8(min(offset, 15) << 3) | UInt8(min(count, 7)))
+                out += rest(of: offset, limit: 15) + rest(of: count, limit: 7) + row[start..<end]
+            }
+        }
     }
 }
