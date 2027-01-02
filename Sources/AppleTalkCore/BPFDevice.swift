@@ -136,20 +136,22 @@ public final class BPFDevice: RawEthernetIO, IPv4FilteringDevice, @unchecked Sen
 
     public func writeFrame(_ frame: Data) throws {
         guard !frame.isEmpty else { return }
-        let currentFD = lock.withLock { fd }
-        guard currentFD >= 0 else { throw BPFError.notOpen }
         sentFrames.record(frame)
-        while true {
-            let written = unsafe frame.withUnsafeBytes { rawBuffer -> Int in
-                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-                return unsafe Darwin.write(currentFD, baseAddress, frame.count)
+        // Holds the lock while it writes, which doesn't block: after a close, the number may belong to another file.
+        try lock.withLock {
+            guard fd >= 0 else { throw BPFError.notOpen }
+            while true {
+                let written = unsafe frame.withUnsafeBytes { rawBuffer -> Int in
+                    guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+                    return unsafe Darwin.write(fd, baseAddress, frame.count)
+                }
+                if written >= 0 { return }
+                let err = errno
+                if err == EINTR { continue }
+                // Transient ENOBUFS/EAGAIN on O_NONBLOCK BPF device behaves like Ethernet drop.
+                if err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS { return }
+                throw BPFError.writeFailed(err)
             }
-            if written >= 0 { return }
-            let err = errno
-            if err == EINTR { continue }
-            // Transient ENOBUFS/EAGAIN on O_NONBLOCK BPF device behaves like Ethernet drop.
-            if err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS { return }
-            throw BPFError.writeFailed(err)
         }
     }
 

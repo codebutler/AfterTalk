@@ -173,7 +173,8 @@ public struct ATModemResponder: Sendable {
                 // standard ITU-T MNP4 `SYN DLE STX` (0x16 0x10 0x02), or RFC 1662
                 // PPP Flag `0x7E` when a Classic Mac uses a `Null Modem` CCL script
                 // that skips AT commands entirely.
-                if lineBuffer.isEmpty && tryAutoDetectDirectFrame(byte: b, result: &result) {
+                // A stray byte, such as one from a cable that was just plugged in, may come first.
+                if tryAutoDetectDirectFrame(byte: b, result: &result) {
                     continue
                 }
                 processNullModemByte(b, result: &result)
@@ -192,9 +193,10 @@ public struct ATModemResponder: Sendable {
     /// - Apple `OTLib$AR2` start delimiter `SOH (0x01) ESC (0x1B) STX (0x02)` (`OTLib_AR2.pef` `FUN_100004f4`)
     /// - Standard ITU-T V.42 Annex A MNP4 start delimiter `SYN (0x16) DLE (0x10) STX (0x02)`
     private mutating func tryAutoDetectDirectFrame(byte: UInt8, result: inout ATModemStepResult) -> Bool {
-        // RFC 1662 §3.1 PPP Flag Sequence (`0x7E`, '~') never starts a Hayes AT command.
-        if byte == PPPConstants.flagSequence {
+        // RFC 1662 §3.1 PPP Flag Sequence (`0x7E`, '~') is in no Hayes command, but may be in a dialed text.
+        if byte == PPPConstants.flagSequence, !isTypingCommand {
             mnpDetectBytes.removeAll(keepingCapacity: true)
+            lineBuffer.removeAll(keepingCapacity: true)
             state = .onlineData
             result.enteredDataMode = true
             result.connectSpeed = advertisedBaudRate
@@ -236,6 +238,7 @@ public struct ATModemResponder: Sendable {
                 // replay the 3-byte start delimiter into trailingDataBytes.
                 let prefix = mnpDetectBytes
                 mnpDetectBytes.removeAll(keepingCapacity: true)
+                lineBuffer.removeAll(keepingCapacity: true)
                 state = .onlineData
                 result.enteredDataMode = true
                 result.connectSpeed = advertisedBaudRate
@@ -253,6 +256,11 @@ public struct ATModemResponder: Sendable {
 
         mnpDetectBytes.removeAll(keepingCapacity: true)
         return false
+    }
+
+    /// Whether the line begins with `AT`, so that what follows belongs to a command (V.250 §5.2.2).
+    private var isTypingCommand: Bool {
+        lineBuffer.count >= 2 && lineBuffer[0] & 0xDF == 0x41 && lineBuffer[1] & 0xDF == 0x54
     }
 
     // MARK: - Null-Modem AT Command Parser (ITU-T V.250 & Stock Apple CCLs)

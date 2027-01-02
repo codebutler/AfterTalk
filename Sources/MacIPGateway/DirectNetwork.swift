@@ -64,6 +64,8 @@ actor DirectNetwork {
     private var readerTask: Task<Void, Never>?
     private var monitorTask: Task<Void, Never>?
     private var onChange: @Sendable (LANHost) async -> Void = { _ in }
+    /// Changes on every stop, so that a connection that is being made then notices.
+    private var generation: UInt64 = 0
 
     var uplinks: [Int: Uplink] = [:]
     private var nextUplinkID = 0
@@ -123,6 +125,7 @@ actor DirectNetwork {
     ///   addresses are gone then, and the gateways have to start again.
     /// - Returns: This computer's place in the network.
     func start(onChange: @escaping @Sendable (LANHost) async -> Void) async throws -> LANHost {
+        let mine = generation
         self.onChange = onChange
         var found = findHost()
         // When the computer has just started, its network may still be on its way.
@@ -132,7 +135,7 @@ actor DirectNetwork {
             found = findHost()
         }
         guard let found else { throw DirectNetworkError.noNetwork(interface: settings.interface) }
-        try await connect(to: found)
+        try await connect(to: found, generation: mine)
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
@@ -145,6 +148,7 @@ actor DirectNetwork {
 
     /// The Macs keep their addresses, and go on using them when MacIP starts again. So they are not given back.
     func stop() async {
+        generation &+= 1
         monitorTask?.cancel()
         monitorTask = nil
         for uplink in uplinks.values { uplink.inbox.finish() }
@@ -153,7 +157,7 @@ actor DirectNetwork {
         host = nil
     }
 
-    private func connect(to new: LANHost) async throws {
+    private func connect(to new: LANHost, generation mine: UInt64) async throws {
         if let range = settings.range,
            !new.subnet.isUsableHost(range.lowerBound) || !new.subnet.isUsableHost(range.upperBound) {
             throw DirectNetworkError.rangeOutsideNetwork(
@@ -161,6 +165,10 @@ actor DirectNetwork {
             )
         }
         let opened = try await openPort(new.interface)
+        guard generation == mine else {
+            await opened.close()
+            throw CancellationError()
+        }
         host = new
         port = opened
         problem = nil
@@ -176,6 +184,7 @@ actor DirectNetwork {
         }
         // Addresses that were held before the port had to be opened again.
         await updateFilter()
+        guard generation == mine else { throw CancellationError() }
         directLogger.info("Connected to \(new.interface) as \(new.address) in \(new.subnet)")
     }
 
@@ -217,20 +226,25 @@ actor DirectNetwork {
             problem = Self.text(of: DirectNetworkError.noNetwork(interface: settings.interface))
             return
         }
-        guard now != host || port == nil else {
+        let moved = host.map { !now.isSamePlace(as: $0) } ?? true
+        guard moved || port == nil else {
+            // The router or the DNS server may be another one.
+            host = now
             problem = nil
             return
         }
-        let moved = now != host
+        let mine = generation
         do {
             if moved {
                 await disconnect()
                 host = nil
             }
-            try await connect(to: now)
+            try await connect(to: now, generation: mine)
             if moved { await onChange(now) }
-        } catch {
+        } catch where generation == mine {
             problem = Self.text(of: error)
+        } catch {
+            // Stopped meanwhile.
         }
     }
 

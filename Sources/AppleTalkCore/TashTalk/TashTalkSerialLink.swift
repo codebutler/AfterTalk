@@ -9,6 +9,7 @@ import FoundationEssentials
 import Foundation
 #endif
 import Logging
+import Utilities
 
 private let linkLogger = Logger(label: "com.codebutler.aftertalk.tashtalk.link")
 
@@ -41,11 +42,29 @@ public actor TashTalkSerialLink {
     private var generation: UInt64 = 0
 
     /// Whether the adapter is connected, being looked for again, or closed.
-    public private(set) var state: TashTalkLinkState = .disconnected
+    public private(set) var state: TashTalkLinkState = .disconnected {
+        didSet {
+            let isSearching = if case .reconnecting = state { isAutomatic } else { false }
+            place.withLock { $0.isSearching = isSearching }
+        }
+    }
     /// Times the connection was restored after an unplug.
     public private(set) var reconnectCount: UInt64 = 0
     /// Path of the serial device in use. Empty with an injected stream.
-    public private(set) var devicePath = ""
+    public private(set) var devicePath: String {
+        get { place.withLock { $0.path } }
+        set { place.withLock { $0.path = newValue } }
+    }
+
+    /// Where the adapter is, for those who look for it from outside.
+    struct Place {
+        /// The same as ``TashTalkSerialLink/devicePath``.
+        var path = ""
+        /// Whether an adapter that was opened with `auto` is unplugged, so that it may return under any path.
+        var isSearching = false
+    }
+
+    nonisolated let place = Locked(Place())
 
     /// - Parameters:
     ///   - name: Names the link in log messages.

@@ -489,7 +489,8 @@ public final class LToUDPMulticastSocket: Sendable {
     /// Transmit an LToUDP datagram to the configured multicast group, using the `lo0` fallback
     /// sender when the default LAN interface has not been observed looping back multicast.
     public func send(_ data: Data) throws {
-        let (sockFD, loFD, sendOnLoopback, dest) = state.withLock { state -> (Int32, Int32, Bool, sockaddr_in) in
+        // Holds the lock while it sends, which doesn't block: after a close, the number may belong to another file.
+        try state.withLock { state in
             if state.ownSenderIDPrefix == nil, data.count >= 4 {
                 let b = data.startIndex
                 state.ownSenderIDPrefix = (UInt32(data[b]) << 24)
@@ -497,50 +498,45 @@ public final class LToUDPMulticastSocket: Sendable {
                     | (UInt32(data[b + 2]) << 8)
                     | UInt32(data[b + 3])
             }
-            return (state.fd, state.loopbackSendFD, !state.defaultInterfaceLoopbackVerified, state.groupAddr)
-        }
-        guard sockFD >= 0 else {
-            throw AppleTalkIOError.deviceNotOpen
-        }
+            guard state.fd >= 0 else { throw AppleTalkIOError.deviceNotOpen }
 
-        func sendOn(_ descriptor: Int32) -> (Int, Int32) {
-            var target = dest
-            while true {
-                let n = unsafe data.withUnsafeBytes { raw -> Int in
-                    guard let base = raw.baseAddress else { return 0 }
-                    return unsafe withSockAddr(&target) { sa in
-                        #if canImport(Darwin)
-                        return unsafe Darwin.sendto(descriptor, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                        #elseif canImport(Glibc)
-                        return unsafe Glibc.sendto(descriptor, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                        #endif
-                    }
+            let hasLoopback = state.loopbackSendFD >= 0
+            let sendOnLoopback = hasLoopback && !state.defaultInterfaceLoopbackVerified
+            let errMain = Self.send(data, on: state.fd, to: state.groupAddr)
+            var errLo: Int32? = sendOnLoopback ? Self.send(data, on: state.loopbackSendFD, to: state.groupAddr) : nil
+            guard errMain != 0 else { return }
+            if !Self.isTransient(errMain), !sendOnLoopback, hasLoopback {
+                // The LAN interface is gone, and with it the copies that programs on this computer got.
+                state.defaultInterfaceLoopbackVerified = false
+                errLo = Self.send(data, on: state.loopbackSendFD, to: state.groupAddr)
+            }
+            if errLo == 0 || (Self.isTransient(errMain) && errLo.map(Self.isTransient) ?? true) { return }
+            throw LToUDPError.socketFailed(operation: "sendto", errno: errMain)
+        }
+    }
+
+    /// Transient send-buffer exhaustion on non-blocking multicast sockets behaves like a link drop.
+    private static func isTransient(_ error: Int32) -> Bool {
+        error == EAGAIN || error == EWOULDBLOCK || error == ENOBUFS
+    }
+
+    /// Sends one datagram. Returns the error number, or 0.
+    private static func send(_ data: Data, on descriptor: Int32, to group: sockaddr_in) -> Int32 {
+        var target = group
+        while true {
+            let n = unsafe data.withUnsafeBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return 0 }
+                return unsafe withSockAddr(&target) { sa in
+                    #if canImport(Darwin)
+                    return unsafe Darwin.sendto(descriptor, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif canImport(Glibc)
+                    return unsafe Glibc.sendto(descriptor, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #endif
                 }
-                if n >= 0 { return (n, 0) }
-                let err = errno
-                if err == EINTR { continue }
-                return (n, err)
             }
-        }
-
-        let (sentMain, errMain) = sendOn(sockFD)
-        var sentLo = -1
-        var errLo: Int32 = 0
-        if sendOnLoopback, loFD >= 0 {
-            (sentLo, errLo) = sendOn(loFD)
-        }
-        // Transient send-buffer exhaustion on non-blocking multicast sockets behaves like a link drop.
-        let isTransientMain = (errMain == EAGAIN || errMain == EWOULDBLOCK || errMain == ENOBUFS)
-        if sentMain < 0, !isTransientMain, !sendOnLoopback, loFD >= 0 {
-            // The LAN interface is gone, and with it the copies that programs on this computer got.
-            state.withLock { $0.defaultInterfaceLoopbackVerified = false }
-            (sentLo, errLo) = sendOn(loFD)
-        }
-        if sentMain < 0 && sentLo < 0 {
-            let isTransientLo = (!sendOnLoopback || loFD < 0 || errLo == EAGAIN || errLo == EWOULDBLOCK || errLo == ENOBUFS)
-            if !(isTransientMain && isTransientLo) {
-                throw LToUDPError.socketFailed(operation: "sendto", errno: errMain)
-            }
+            if n >= 0 { return 0 }
+            let error = errno
+            if error != EINTR { return error }
         }
     }
 

@@ -149,15 +149,27 @@ private actor SharedTashTalkAdapter {
         weak var adapter: SharedTashTalkAdapter?
     }
 
-    private static let adapters = Locked<[String: Weak]>([:])
+    private static let adapters = Locked<[Weak]>([])
+
+    /// Where the adapter was first looked for. It may have returned under another path since.
+    private nonisolated let firstPath: String
 
     /// The adapter at `device`, which all links to it share.
     static func adapter(for device: String?, link: () -> TashTalkSerialLink) -> SharedTashTalkAdapter {
-        let key = device ?? onlyDevicePath() ?? TashTalkConstants.autoDeviceToken
+        let onlyPath = device == nil ? onlyDevicePath() : nil
+        let path = device ?? onlyPath ?? TashTalkConstants.autoDeviceToken
         return adapters.withLock { adapters in
-            if let known = adapters[key]?.adapter { return known }
-            let adapter = SharedTashTalkAdapter(link: link())
-            adapters[key] = Weak(adapter: adapter)
+            adapters.removeAll { $0.adapter == nil }
+            let known = adapters.compactMap { known in
+                known.adapter.map { (adapter: $0, place: $0.link.place.withLock { $0 }) }
+            }
+            if let same = known.first(where: { ($0.place.path.isEmpty ? $0.adapter.firstPath : $0.place.path) == path }) {
+                return same.adapter
+            }
+            // The only device is the one that another link is waiting for.
+            if onlyPath != nil, let waiting = known.first(where: \.place.isSearching) { return waiting.adapter }
+            let adapter = SharedTashTalkAdapter(link: link(), firstPath: path)
+            adapters.append(Weak(adapter: adapter))
             return adapter
         }
     }
@@ -182,8 +194,9 @@ private actor SharedTashTalkAdapter {
     private var isBusy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    init(link: TashTalkSerialLink) {
+    init(link: TashTalkSerialLink, firstPath: String = "") {
         self.link = link
+        self.firstPath = firstPath
     }
 
     func join(device: String?, onFrame: @escaping @Sendable (LLAPFrame) async -> Void) async throws -> Int {

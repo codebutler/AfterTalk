@@ -455,7 +455,8 @@ public final class AppleTalkNode: Sendable {
         do {
             return try await attempt.value
         } catch {
-            state.withLock { if $0.currentAddress == nil { $0.acquisition = nil } }
+            // Another caller may have begun a new attempt already.
+            state.withLock { if $0.acquisition == attempt { $0.acquisition = nil } }
             throw error
         }
     }

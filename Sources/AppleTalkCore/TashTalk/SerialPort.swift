@@ -91,13 +91,17 @@ public struct SerialPortConfiguration: Equatable, Hashable, Sendable {
 
     /// Standard async serial configuration for ARAP (AppleTalk Remote Access Protocol)
     /// dial-in links: 8N1 raw framing at standard modem/serial speeds (default 57,600 baud).
+    ///
+    /// A Mac that was switched off holds CTS off for good, and then the call has to end. A busy one may do so for
+    /// some seconds. Calls over TCP have the same limit.
     public static func arap(
         baudRate: UInt32 = 57_600,
         hardwareFlowControl: Bool = true
     ) -> SerialPortConfiguration {
         SerialPortConfiguration(
             baudRate: baudRate,
-            hardwareFlowControl: hardwareFlowControl
+            hardwareFlowControl: hardwareFlowControl,
+            writeStallLimit: .seconds(60)
         )
     }
 }

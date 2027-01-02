@@ -189,6 +189,8 @@ public actor ARAPServer {
     private let loginThrottle = LoginThrottle()
     private var clientSnapshots: [String: ARAPClientSnapshot] = [:]
     private var totalSessionsServed: UInt64 = 0
+    /// Open sessions that someone has called. On a serial port a session waits from the start.
+    private var calledSessions: Set<String> = []
     /// Accepted TCP sessions, which count against `configuration.maxSessions`.
     private var tcpSessionIDs: [String] = []
     /// One pre-login deadline per session that has left modem command mode.
@@ -447,6 +449,7 @@ public actor ARAPServer {
         let sessions = Array(activeSessions.values)
         activeSessions.removeAll()
         clientSnapshots.removeAll()
+        calledSessions.removeAll()
         tcpSessionIDs.removeAll()
         for deadline in loginDeadlines.values {
             deadline.cancel()
@@ -580,7 +583,6 @@ public actor ARAPServer {
             forgetSession(sessionID)
             throw error
         }
-        totalSessionsServed &+= 1
 
         notifyUpdate()
         return handle
@@ -625,6 +627,7 @@ public actor ARAPServer {
     private func forgetSession(_ id: String) {
         activeSessions.removeValue(forKey: id)
         clientSnapshots.removeValue(forKey: id)
+        calledSessions.remove(id)
         tcpSessionIDs.removeAll { $0 == id }
         loginDeadlines.removeValue(forKey: id)?.cancel()
     }
@@ -728,6 +731,9 @@ public actor ARAPServer {
             clientSnapshots.removeValue(forKey: clientSnap.id)
         } else {
             clientSnapshots[clientSnap.id] = clientSnap
+            if clientSnap.phase != .awaitingCarrier, calledSessions.insert(clientSnap.id).inserted {
+                totalSessionsServed &+= 1
+            }
             if clientSnap.phase == .active {
                 loginDeadlines.removeValue(forKey: clientSnap.id)?.cancel()
             } else if clientSnap.phase != .awaitingCarrier {
