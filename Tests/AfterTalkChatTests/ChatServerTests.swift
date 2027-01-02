@@ -429,17 +429,29 @@ struct ChatClientTests {
         try await nodes.guest.start()
         var configuration = try ChatServerConfiguration(roomName: "Test", nickname: "Host", socket: 205)
         configuration.pollTimeout = .seconds(1)
-        // The sweep after five seconds ends a session that waits for lines, but not one that has just begun: that would
-        // end the login itself.
-        configuration.limits.sessionTimeout = .milliseconds(300)
-        let server = ChatServer(node: nodes.host, interface: "test", configuration: configuration)
+        let sleeps = ManualSleep()
+        let later = Mutex(Duration.zero)
+        let server = ChatServer(
+            link: .shared(nodes.host), socketNumber: 205, interface: "test", configuration: configuration,
+            now: { .now + later.withLock { $0 } }, sleep: sleeps.sleep
+        )
         try await server.start()
         let room = try #require(await server.snapshot().places.first).address
         let socket = try await nodes.guest.openSocket(nil)
         let client = ChatClient(io: socket, socket: socket.number, room: room)
         var lines = try await client.join(as: "Ada").makeAsyncIterator()
         try await server.post("Once")
-        #expect(await eventually(within: .seconds(120)) { await server.snapshot().lines.count { $0.nickname == "Ada" } >= 3 })
+        // Once Ada only waits for lines, the time of silence passes and the room's next sweep ends the visit. A sweep
+        // that comes while she asks for something spares her, so it is repeated.
+        #expect(await eventually { sleeps.pending.contains(.seconds(1)) })
+        let linesAboutAda: @Sendable () async -> Int = { await server.snapshot().lines.count { $0.nickname == "Ada" } }
+        repeat {
+            later.withLock { $0 += configuration.limits.sessionTimeout }
+            try #require(await sleeps.finish(.seconds(5)))
+            try #require(await eventually { sleeps.pending.contains(.seconds(5)) })
+        } while await linesAboutAda() < 2
+        // The client notices it after three seconds and comes in again.
+        #expect(await eventually(within: .seconds(30)) { await linesAboutAda() >= 3 })
         try await server.post("End")
         var texts: [String] = []
         while let line = try await lines.next(), line.text != "End" { texts.append(line.text) }
