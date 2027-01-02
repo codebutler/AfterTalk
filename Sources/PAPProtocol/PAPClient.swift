@@ -925,41 +925,10 @@ public actor PAPClient {
                     waitTime: waitTime
                 )
 
-                var reply: PAPOpenConnReply?
-                for _ in 0..<max(1, maxRetries) {
-                    try Task.checkCancellation()
-                    try await io.sendDDP(
-                        destination: sls,
-                        sourceSocket: localSocket,
-                        protocolType: PAPConstants.ddpProtocolType,
-                        payload: openPacket
-                    )
-
-                    let retryDeadline = ContinuousClock.now + timing.openConnRetryInterval
-                    while !Task.isCancelled && ContinuousClock.now < retryDeadline {
-                        if let datagram = try await io.nextDatagram(before: retryDeadline) {
-                            let matchesSocket = (datagram.destinationSocket == 0 || datagram.destinationSocket == localSocket)
-                            let matchesPeer = (datagram.sourceNode == sls.node || datagram.sourceNode == 0 || sls.node == 0)
-                                && (datagram.sourceNet == sls.network || datagram.sourceNet == 0 || sls.network == 0)
-                            if matchesSocket, matchesPeer,
-                               datagram.protocolType == PAPConstants.ddpProtocolType,
-                               let header = ATPHeader(data: datagram.payload),
-                               header.transactionID == tid,
-                               header.connID == connID,
-                               let parsed = PAPWire.parseOpenConnReply(header) {
-                                reply = parsed
-                                break
-                            }
-                        } else if ContinuousClock.now < retryDeadline {
-                            try await Task.sleep(for: .milliseconds(10))
-                        }
-                    }
-
-                    if reply != nil {
-                        break
-                    }
-                }
-
+                let reply = try await requestOpen(
+                    openPacket, transactionID: tid, connID: connID,
+                    from: localSocket, to: sls, over: io, maxRetries: maxRetries
+                )
                 guard let openReply = reply else {
                     throw PAPError.openTimedOut
                 }
@@ -1012,6 +981,47 @@ public actor PAPClient {
             }
             throw error
         }
+    }
+
+    /// Sends an `OpenConn` up to `maxRetries` times until its reply arrives. Returns nil if none does.
+    private func requestOpen(
+        _ openPacket: Data,
+        transactionID tid: UInt16,
+        connID: UInt8,
+        from localSocket: UInt8,
+        to sls: AppleTalkAddress,
+        over io: any AppleTalkDatagramIO,
+        maxRetries: Int
+    ) async throws -> PAPOpenConnReply? {
+        for _ in 0..<max(1, maxRetries) {
+            try Task.checkCancellation()
+            try await io.sendDDP(
+                destination: sls,
+                sourceSocket: localSocket,
+                protocolType: PAPConstants.ddpProtocolType,
+                payload: openPacket
+            )
+
+            let retryDeadline = ContinuousClock.now + timing.openConnRetryInterval
+            while !Task.isCancelled && ContinuousClock.now < retryDeadline {
+                if let datagram = try await io.nextDatagram(before: retryDeadline) {
+                    let matchesSocket = (datagram.destinationSocket == 0 || datagram.destinationSocket == localSocket)
+                    let matchesPeer = (datagram.sourceNode == sls.node || datagram.sourceNode == 0 || sls.node == 0)
+                        && (datagram.sourceNet == sls.network || datagram.sourceNet == 0 || sls.network == 0)
+                    if matchesSocket, matchesPeer,
+                       datagram.protocolType == PAPConstants.ddpProtocolType,
+                       let header = ATPHeader(data: datagram.payload),
+                       header.transactionID == tid,
+                       header.connID == connID,
+                       let reply = PAPWire.parseOpenConnReply(header) {
+                        return reply
+                    }
+                } else if ContinuousClock.now < retryDeadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+        }
+        return nil
     }
 
     public func read() async throws -> PAPReadResult {

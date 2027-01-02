@@ -201,87 +201,7 @@ public struct StyleWriterDecoder: Sendable {
 
         // 2. Check for printable plain text (no NUL bytes, predominantly ASCII printable/whitespace).
         if looksLikePlainText(data) {
-            let pageW = Int((8.5 * Double(textDPI)).rounded())
-            let pageH = Int((11.0 * Double(textDPI)).rounded())
-            let marginX = Int((0.5 * Double(textDPI)).rounded())
-            let marginY = Int((0.5 * Double(textDPI)).rounded())
-            let charAdvance = max(8, textDPI / 10)
-            let lineHeight = max(12, textDPI / 6)
-            let scaleX = max(1, charAdvance / 8)
-            let scaleY = max(1, textDPI / 72)
-
-            var budget = RasterJobBudget(limits: limits)
-            var page = RasterPage(width: pageW, height: pageH, dpiX: textDPI, dpiY: textDPI)
-            var x = marginX
-            var y = marginY
-
-            /// Deliver the finished page if the job's limits allow it and start a new one.
-            func commitPage() throws {
-                if budget.reservePage(width: pageW, height: pageH) {
-                    try onPage(page)
-                }
-                page = RasterPage(width: pageW, height: pageH, dpiX: textDPI, dpiY: textDPI)
-            }
-
-            // Mac text ends its lines with CR alone. In text that also has LF, CR only returns to the margin,
-            // as on a real printer (bold is printed by going over a line twice).
-            let returnEndsLine = !data.contains(0x0A)
-
-            /// Move to the next line, or to the next page when this one is full.
-            func newLine() throws {
-                x = marginX
-                y += lineHeight
-                if y + lineHeight > pageH - marginY {
-                    // A page of blank lines is not printed, but the text after it starts at the top again.
-                    if page.hasInk { try commitPage() }
-                    y = marginY
-                }
-            }
-
-            for byte in data {
-                // Stop at the job's page or pixel limit instead of rendering without bound.
-                if budget.isExhausted { break }
-                switch byte {
-                case 0x0D where !returnEndsLine:
-                    x = marginX
-                case 0x0A, 0x0D:
-                    try newLine()
-                case 0x0C:
-                    if page.hasInk {
-                        try commitPage()
-                    }
-                    x = marginX
-                    y = marginY
-                case 0x09:
-                    let col = max(0, (x - marginX) / charAdvance)
-                    x = marginX + ((col / 8) + 1) * 8 * charAdvance
-                default:
-                    if byte >= 0x20 {
-                        if x + charAdvance > pageW - marginX {
-                            try newLine()
-                        }
-                        page.drawGlyph(
-                            byte: byte,
-                            originX: x,
-                            originY: y,
-                            scaleX: scaleX,
-                            scaleY: scaleY,
-                            color: .black
-                        )
-                        x += charAdvance
-                    }
-                }
-            }
-            if !budget.isExhausted, page.hasInk || budget.pageCount == 0 {
-                try commitPage()
-            }
-            return StyleWriterDecodeResult(
-                detectedFormat: .plainText,
-                pages: [],
-                summary: "Rendered StyleWriter text job (\(budget.pageCount) page(s))",
-                rawByteCount: data.count,
-                isTruncated: budget.isExhausted
-            )
+            return try renderPlainText(data, limits: limits, onPage: onPage)
         }
 
         // 3. Proprietary Apple GrayShare / ColorShare / Canon BJ binary raster spool stream.
@@ -296,6 +216,95 @@ public struct StyleWriterDecoder: Sendable {
             pages: [],
             summary: "Captured raw StyleWriter/GrayShare spool (\(data.count) bytes, header: \(headerHex))",
             rawByteCount: data.count
+        )
+    }
+
+    /// Prints plain text in the built-in font, page by page.
+    private func renderPlainText(
+        _ data: Data,
+        limits: RasterJobLimits,
+        onPage: (RasterPage) throws -> Void
+    ) rethrows -> StyleWriterDecodeResult {
+        let pageW = Int((8.5 * Double(textDPI)).rounded())
+        let pageH = Int((11.0 * Double(textDPI)).rounded())
+        let marginX = Int((0.5 * Double(textDPI)).rounded())
+        let marginY = Int((0.5 * Double(textDPI)).rounded())
+        let charAdvance = max(8, textDPI / 10)
+        let lineHeight = max(12, textDPI / 6)
+        let scaleX = max(1, charAdvance / 8)
+        let scaleY = max(1, textDPI / 72)
+
+        var budget = RasterJobBudget(limits: limits)
+        var page = RasterPage(width: pageW, height: pageH, dpiX: textDPI, dpiY: textDPI)
+        var x = marginX
+        var y = marginY
+
+        /// Deliver the finished page if the job's limits allow it and start a new one.
+        func commitPage() throws {
+            if budget.reservePage(width: pageW, height: pageH) {
+                try onPage(page)
+            }
+            page = RasterPage(width: pageW, height: pageH, dpiX: textDPI, dpiY: textDPI)
+        }
+
+        // Mac text ends its lines with CR alone. In text that also has LF, CR only returns to the margin,
+        // as on a real printer (bold is printed by going over a line twice).
+        let returnEndsLine = !data.contains(0x0A)
+
+        /// Move to the next line, or to the next page when this one is full.
+        func newLine() throws {
+            x = marginX
+            y += lineHeight
+            if y + lineHeight > pageH - marginY {
+                // A page of blank lines is not printed, but the text after it starts at the top again.
+                if page.hasInk { try commitPage() }
+                y = marginY
+            }
+        }
+
+        for byte in data {
+            // Stop at the job's page or pixel limit instead of rendering without bound.
+            if budget.isExhausted { break }
+            switch byte {
+            case 0x0D where !returnEndsLine:
+                x = marginX
+            case 0x0A, 0x0D:
+                try newLine()
+            case 0x0C:
+                if page.hasInk {
+                    try commitPage()
+                }
+                x = marginX
+                y = marginY
+            case 0x09:
+                let col = max(0, (x - marginX) / charAdvance)
+                x = marginX + ((col / 8) + 1) * 8 * charAdvance
+            default:
+                if byte >= 0x20 {
+                    if x + charAdvance > pageW - marginX {
+                        try newLine()
+                    }
+                    page.drawGlyph(
+                        byte: byte,
+                        originX: x,
+                        originY: y,
+                        scaleX: scaleX,
+                        scaleY: scaleY,
+                        color: .black
+                    )
+                    x += charAdvance
+                }
+            }
+        }
+        if !budget.isExhausted, page.hasInk || budget.pageCount == 0 {
+            try commitPage()
+        }
+        return StyleWriterDecodeResult(
+            detectedFormat: .plainText,
+            pages: [],
+            summary: "Rendered StyleWriter text job (\(budget.pageCount) page(s))",
+            rawByteCount: data.count,
+            isTruncated: budget.isExhausted
         )
     }
 
