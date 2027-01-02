@@ -42,28 +42,18 @@ struct AppleTalkToolsScreen: Screen {
                maxSize: ImVec2(1440, 1080)) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .appleTalkTools }
 
-            let ifaceBinding = Binding<String>(
-                get: {
-                    if !resolver.selectedInterface.isEmpty && appState.links.interfaces.contains(resolver.selectedInterface) {
-                        return resolver.selectedInterface
-                    }
-                    return appState.links.defaultInterface
-                },
-                set: { newBSD in
-                    resolver.selectedInterface = newBSD
-                }
-            )
-            let activeIface = ifaceBinding.value
+            // Ethernet's, also while another network is chosen. Only for display.
+            let activeIface = resolver.etherTalk.usedInterface(on: appState.links)
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
-                handleEnterShortcut(ifaceName: activeIface)
+                handleEnterShortcut()
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
-                handleEnterShortcut(ifaceName: activeIface)
+                handleEnterShortcut()
             }
 
             // Shared top bar: Transport (EtherTalk / LToUDP / AURP) + router summary
-            renderTransportBar(ifaceBinding: ifaceBinding)
+            renderTransportBar()
 
             Spacing()
 
@@ -82,9 +72,9 @@ struct AppleTalkToolsScreen: Screen {
                 case 2:
                     renderMacIPLeasesTab()
                 case 3:
-                    renderResolveTab(ifaceName: activeIface)
+                    renderResolveTab()
                 case 4:
-                    renderPingTab(ifaceName: activeIface)
+                    renderPingTab()
                 default:
                     renderPacketMonitorTab(ifaceName: activeIface)
                 }
@@ -94,74 +84,17 @@ struct AppleTalkToolsScreen: Screen {
 
     // MARK: - Shared Transport Bar
 
-    @UIBuilder private func renderTransportBar(ifaceBinding: Binding<String>) -> Void {
+    @UIBuilder private func renderTransportBar() -> Void {
         ContentRegion { [self] avail in
             let originX = UI.cursorPos.x
-            let transports = AppleTalkToolTransportMode.available(on: appState.mountLabels)
-            let transportIndex = Binding<Int32>(
-                get: { Int32(transports.firstIndex(of: resolver.activeTransportMode) ?? 0) },
-                set: {
-                    resolver.transportMode = transports[max(0, min(Int($0), transports.count - 1))].rawValue
-                    resolver.peerInterface = PeerAppleTalkNode.interface
-                }
-            )
+            let choice = Binding<Int32>(get: { resolver.choice }, set: { resolver.choose($0) })
             Text("Transport:").alignTextToFramePadding()
             SameLine(spacing: 6)
             SetNextItemWidth(104)
-            Combo("##at_tool_transport", currentItem: transportIndex, items: transports.map(\.label))
+            Combo("##at_tool_transport", currentItem: choice, items: resolver.forms.map(\.title))
             SameLine(spacing: 12)
 
-            switch resolver.activeTransportMode {
-            case .etherTalk:
-                Text("Interface:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                NetworkInterfacePicker(
-                    "##at_tool_iface",
-                    items: appState.links.interfaceItems,
-                    selectedBSDName: ifaceBinding,
-                    width: 240
-                )
-            case .ltoUDP:
-                Text("Group:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(136)
-                InputText("##at_ltoudp_group", text: resolver.$ltoUDPGroup)
-                SameLine(spacing: 10)
-                Text("Port:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(58)
-                InputText("##at_ltoudp_port", text: resolver.$ltoUDPPort)
-            case .aurp:
-                let _ = {
-                    if resolver.aurpPeerHost.isEmpty,
-                       let peer = appState.aurpPeers.first.flatMap(AURPConstants.parseSpec) {
-                        resolver.aurpPeerHost = peer.peerPort == AURPConstants.defaultPort
-                            ? peer.peerHost : "\(peer.peerHost):\(peer.peerPort)"
-                        resolver.aurpLocalPort = "\(peer.localPort)"
-                    }
-                }()
-                Text("Peer:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(180)
-                InputTextWithHint("##at_aurp_peer", hint: "host or host:387", text: resolver.$aurpPeerHost)
-                SameLine(spacing: 10)
-                Text("Local Port:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(58)
-                InputText("##at_aurp_local_port", text: resolver.$aurpLocalPort)
-            case .tashTalk:
-                let _ = {
-                    if resolver.tashTalkDevice.isEmpty { resolver.tashTalkDevice = appState.links.tashTalkDevice }
-                }()
-                Text("Device:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(240)
-                InputTextWithHint("##at_tashtalk_device", hint: "Serial port", text: resolver.$tashTalkDevice)
-            case .peers:
-                Caption(
-                    resolver.peerInterface == PeerAppleTalkNode.interface ? "All connected peers" : "One connected peer"
-                ).alignTextToFramePadding()
-            }
+            resolver.form.fields(state: appState)
 
             let routerText = inspector.routerSummaryText
             if !routerText.isEmpty && avail.x >= 720 {
@@ -185,7 +118,7 @@ struct AppleTalkToolsScreen: Screen {
         let totalCount = inspector.inspection.entities.count
 
         // Top control row: Refresh/Stop, Watch, Type filter combo, Search filter
-        renderZonesAndNBPControls(ifaceName: ifaceName)
+        renderZonesAndNBPControls()
 
         // Status / Error line
         if !inspector.errorMessage.isEmpty {
@@ -264,7 +197,7 @@ struct AppleTalkToolsScreen: Screen {
                         size: ImVec2(entityPaneW, tableH),
                         isSortable: true
                     ) { [self] in
-                        renderEntityTable(filtered, ifaceName: ifaceName)
+                        renderEntityTable(filtered)
                     }
                 }
             }
@@ -272,11 +205,11 @@ struct AppleTalkToolsScreen: Screen {
             Spacing()
 
             // Bottom panel: Live AEP Echo / Ping Test for selected node
-            renderAEPEchoPanel(width: avail.x, ifaceName: ifaceName)
+            renderAEPEchoPanel(width: avail.x)
         }
     }
 
-    @UIBuilder private func renderZonesAndNBPControls(ifaceName: String) -> Void {
+    @UIBuilder private func renderZonesAndNBPControls() -> Void {
         ContentRegion { [self] avail in
             let originX = UI.cursorPos.x
             if inspector.isScanning {
@@ -285,7 +218,7 @@ struct AppleTalkToolsScreen: Screen {
                 }
             } else {
                 Button("Refresh", size: ImVec2(76, 0)) { [self] in
-                    startInspectorScan(ifaceName: ifaceName)
+                    startInspectorScan()
                 }
             }
 
@@ -316,7 +249,7 @@ struct AppleTalkToolsScreen: Screen {
         }
     }
 
-    @UIBuilder private func renderEntityTable(_ filtered: [NBPZoneEntity], ifaceName: String) -> Void {
+    @UIBuilder private func renderEntityTable(_ filtered: [NBPZoneEntity]) -> Void {
         TableSetupColumn(
             "Name",
             flags: ImGuiTableColumnFlags(
@@ -378,7 +311,7 @@ struct AppleTalkToolsScreen: Screen {
                 .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                 .onDoubleClicked { [self] in
                     if AppleTalkNameCodec.equalsCaseInsensitive(entity.type, "AFPServer") {
-                        connectToEntity(entity, fallbackInterface: ifaceName)
+                        connectToEntity(entity)
                     }
                 }
 
@@ -393,7 +326,7 @@ struct AppleTalkToolsScreen: Screen {
         }
     }
 
-    @UIBuilder private func renderAEPEchoPanel(width: Float, ifaceName: String) -> Void {
+    @UIBuilder private func renderAEPEchoPanel(width: Float) -> Void {
         let selected = inspector.selectedEntity
         let canConnect = selected.map { AppleTalkNameCodec.equalsCaseInsensitive($0.type, "AFPServer") } ?? false
         let innerW = max(260, width - 20)
@@ -429,13 +362,13 @@ struct AppleTalkToolsScreen: Screen {
                 BeginDisabled(selected == nil) { [self] in
                     Button("Ping (4)", size: ImVec2(pingW, 0)) { [self] in
                         if let e = selected {
-                            startInspectorPing(entity: e, fallbackInterface: ifaceName, count: 4)
+                            startInspectorPing(entity: e, count: 4)
                         }
                     }
                     SameLine(spacing: 6)
                     Button("Continuous", size: ImVec2(contW, 0)) { [self] in
                         if let e = selected {
-                            startInspectorPing(entity: e, fallbackInterface: ifaceName, count: nil)
+                            startInspectorPing(entity: e, count: nil)
                         }
                     }
                 }
@@ -451,7 +384,7 @@ struct AppleTalkToolsScreen: Screen {
             SameLine(spacing: 6)
             BeginDisabled(!canConnect) { [self] in
                 Button("Connect...", size: ImVec2(connW, 0)) { [self] in
-                    if let e = selected { connectToEntity(e, fallbackInterface: ifaceName) }
+                    if let e = selected { connectToEntity(e) }
                 }
                 .isDefault(canConnect)
             }
@@ -741,7 +674,7 @@ struct AppleTalkToolsScreen: Screen {
 
     // MARK: - Tab 3: Resolve Address (NBP + AARP)
 
-    @UIBuilder private func renderResolveTab(ifaceName: String) -> Void {
+    @UIBuilder private func renderResolveTab() -> Void {
         ContentRegion { avail in
             let resolveW: Float = 84
             let targetLabelW = UI.calcTextSize("Target:").x
@@ -752,14 +685,14 @@ struct AppleTalkToolsScreen: Screen {
             SetNextItemWidth(fieldW)
             InputTextWithHint("##at_target", hint: "Server name or 65280.128.250", text: resolver.$target)
                 .onSubmit { [self] in
-                    if !resolver.isResolving { startResolve(ifaceName: ifaceName) }
+                    if !resolver.isResolving { startResolve() }
                 }
             SameLine(spacing: 10)
             if resolver.isResolving {
                 Button("Stop", size: ImVec2(resolveW, 0)) { [self] in resolver.cancel() }
             } else {
                 Button("Resolve", size: ImVec2(resolveW, 0)) { [self] in
-                    startResolve(ifaceName: ifaceName)
+                    startResolve()
                 }
                 .isDefault(true)
             }
@@ -803,7 +736,7 @@ struct AppleTalkToolsScreen: Screen {
                 }
                 SameLine(spacing: 8)
                 Button("Ping", size: ImVec2(72, 0)) { [self] in
-                    pingTargetFromOtherTab(resolver.resolvedAddress, ifaceName: ifaceName)
+                    pingTargetFromOtherTab(resolver.resolvedAddress)
                 }
             }
             SameLine(spacing: 8)
@@ -815,7 +748,7 @@ struct AppleTalkToolsScreen: Screen {
 
     // MARK: - Tab 4: Standalone AEP Ping (`aft talk ping`)
 
-    @UIBuilder private func renderPingTab(ifaceName: String) -> Void {
+    @UIBuilder private func renderPingTab() -> Void {
         ContentRegion { avail in
             let pingW: Float = 84
             let targetLabelW = UI.calcTextSize("Target:").x
@@ -826,7 +759,7 @@ struct AppleTalkToolsScreen: Screen {
             SetNextItemWidth(fieldW)
             InputTextWithHint("##aep_target", hint: "Server name (Mac7) or address (65280.128)", text: pingService.$target)
                 .onSubmit { [self] in
-                    if !pingService.isPinging { startPingTab(ifaceName: ifaceName) }
+                    if !pingService.isPinging { startPingTab() }
                 }
             SameLine(spacing: 10)
             if pingService.isPinging {
@@ -835,7 +768,7 @@ struct AppleTalkToolsScreen: Screen {
                 }
             } else {
                 Button("Ping", size: ImVec2(pingW, 0)) { [self] in
-                    startPingTab(ifaceName: ifaceName)
+                    startPingTab()
                 }
                 .isDefault(true)
             }
@@ -993,7 +926,7 @@ struct AppleTalkToolsScreen: Screen {
         }()
 
         // Top controls row: Start/Stop, Clear, Auto-scroll, live count, search box
-        renderPacketMonitorControls(countText: countText, ifaceName: ifaceName)
+        renderPacketMonitorControls(countText: countText)
 
         // Compact protocol filter bar
         renderProtocolFilters()
@@ -1062,7 +995,7 @@ struct AppleTalkToolsScreen: Screen {
         }
     }
 
-    @UIBuilder private func renderPacketMonitorControls(countText: String, ifaceName: String) -> Void {
+    @UIBuilder private func renderPacketMonitorControls(countText: String) -> Void {
         ContentRegion { avail in
             let originX = UI.cursorPos.x
             if monitor.isCapturing {
@@ -1071,7 +1004,7 @@ struct AppleTalkToolsScreen: Screen {
                 }
             } else {
                 Button("Start", size: ImVec2(72, 0)) { [self] in
-                    startPacketMonitor(ifaceName: ifaceName)
+                    startPacketMonitor()
                 }
             }
             SameLine(spacing: 8)
@@ -1219,110 +1152,75 @@ struct AppleTalkToolsScreen: Screen {
 
     // MARK: - Transport & Action Helpers
 
-    private func resolvedTransport(ifaceName: String) -> Result<AppleTalkToolNetwork, AppleTalkToolTransportError> {
-        let result = resolver.buildTransportSpec(
-            interface: ifaceName,
-            availableInterfaces: appState.links.interfaces,
-            useXPC: appState.shouldUseHelper(forInterface: ifaceName)
-        )
-        if case .success(let network) = result, let tunnel = network.link as? AURPLink,
-           let reason = PlatformBridge.validateTCPUDPAddress(tunnel.peerHost) {
-            return .failure(AppleTalkToolTransportError(message: reason))
-        }
-        return result
+    /// The network that the fields describe.
+    private func chosenNetwork() throws(LinkFormProblem) -> AppleTalkToolNetwork {
+        let link = try resolver.form.link(on: appState.links)
+        return AppleTalkToolNetwork(link, useXPC: appState.shouldUseHelper(forInterface: link.interface))
     }
 
-    private func handleEnterShortcut(ifaceName: String) {
+    private func handleEnterShortcut() {
         switch resolver.selectedTabIndex {
         case 0:
             if let entity = inspector.selectedEntity,
                AppleTalkNameCodec.equalsCaseInsensitive(entity.type, "AFPServer") {
-                connectToEntity(entity, fallbackInterface: ifaceName)
+                connectToEntity(entity)
             } else if !inspector.isScanning {
-                startInspectorScan(ifaceName: ifaceName)
+                startInspectorScan()
             }
         case 3:
             if !resolver.isResolving {
-                startResolve(ifaceName: ifaceName)
+                startResolve()
             }
         case 4:
             if !pingService.isPinging {
-                startPingTab(ifaceName: ifaceName)
+                startPingTab()
             }
         default:
             break
         }
     }
 
-    private func startInspectorScan(ifaceName: String) {
-        switch resolvedTransport(ifaceName: ifaceName) {
-            case .success(let transport):
-            let spec = transport.link.interface
-            inspector.startScan(
-                interface: spec,
-                availableInterfaces: [spec],
-                useXPC: transport.useXPC
-            )
-            case .failure(let error):
-            inspector.errorMessage = error.message
-        }
+    private func startInspectorScan() {
+        do {
+            let network = try chosenNetwork()
+            let spec = network.link.interface
+            inspector.startScan(interface: spec, availableInterfaces: [spec], useXPC: network.useXPC)
+        } catch { inspector.errorMessage = error.message }
     }
 
-    private func startInspectorPing(entity: NBPZoneEntity, fallbackInterface: String, count: Int?) {
-        let targetIface: String
-        let useXPC: Bool
-        if !entity.interface.isEmpty {
-            targetIface = entity.interface
-            useXPC = appState.shouldUseHelper(forInterface: entity.interface)
-        } else {
-            switch resolvedTransport(ifaceName: fallbackInterface) {
-                case .success(let transport):
-                targetIface = transport.link.interface
-                useXPC = transport.useXPC
-                case .failure(let error):
-                inspector.pingError = error.message
-                return
-            }
-        }
-        inspector.startPing(
-            entity: entity,
-            interface: targetIface,
-            useXPC: useXPC,
-            count: count
-        )
+    private func startInspectorPing(entity: NBPZoneEntity, count: Int?) {
+        do {
+            let network = entity.interface.isEmpty
+                ? try chosenNetwork()
+                : AppleTalkToolNetwork(
+                    interface: entity.interface, useXPC: appState.shouldUseHelper(forInterface: entity.interface))
+            inspector.startPing(
+                entity: entity, interface: network.link.interface, useXPC: network.useXPC, count: count)
+        } catch { inspector.pingError = error.message }
     }
 
-    private func startResolve(ifaceName: String) {
-        switch resolvedTransport(ifaceName: ifaceName) {
-            case .success(let transport):
-            resolver.resolve(transport: transport, localNode: appState.links.localNodeNumber)
-            case .failure(let error):
+    private func startResolve() {
+        do { resolver.resolve(transport: try chosenNetwork(), localNode: appState.links.localNodeNumber) } catch {
             resolver.refuse(error.message)
         }
     }
 
-    private func startPingTab(ifaceName: String) {
-        switch resolvedTransport(ifaceName: ifaceName) {
-            case .success(let transport):
-            pingService.start(transport: transport, localNode: appState.links.localNodeNumber)
-            case .failure(let error):
+    private func startPingTab() {
+        do { pingService.start(transport: try chosenNetwork(), localNode: appState.links.localNodeNumber) } catch {
             pingService.errorMessage = error.message
         }
     }
 
-    private func startPacketMonitor(ifaceName: String) {
-        switch resolvedTransport(ifaceName: ifaceName) {
-            case .success(let transport):
-            monitor.start(transport: transport, localNode: appState.links.localNodeNumber)
-            case .failure(let error):
+    private func startPacketMonitor() {
+        do { monitor.start(transport: try chosenNetwork(), localNode: appState.links.localNodeNumber) } catch {
             monitor.errorMessage = error.message
         }
     }
 
-    private func pingTargetFromOtherTab(_ target: String, ifaceName: String) {
+    private func pingTargetFromOtherTab(_ target: String) {
         pingService.target = target
         resolver.selectedTabIndex = 4
-        startPingTab(ifaceName: ifaceName)
+        startPingTab()
     }
 
     private func iconTexture(for entity: NBPZoneEntity) -> ImTextureID {
@@ -1345,10 +1243,10 @@ struct AppleTalkToolsScreen: Screen {
         }
     }
 
-    private func connectToEntity(_ entity: NBPZoneEntity, fallbackInterface: String) {
+    private func connectToEntity(_ entity: NBPZoneEntity) {
         guard let selection = appState.serverSelection(
             name: entity.object,
-            interface: entity.interface.isEmpty ? fallbackInterface : entity.interface,
+            interface: entity.interface.isEmpty ? resolver.etherTalk.usedInterface(on: appState.links) : entity.interface,
             address: entity.address
         ) else { return }
         appState.login.begin(for: selection)

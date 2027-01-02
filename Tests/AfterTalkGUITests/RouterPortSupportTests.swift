@@ -25,20 +25,21 @@ struct RouterPortSupportTests {
         for kind in [RouterPortKind.etherTalk, .aurp, .p2p, .arap] {
             #expect(labels.routerPortProblem(kind) == nil)
         }
-        #expect(AppleTalkToolTransportMode.available(on: labels).contains(.ltoUDP) == (platform != .web))
     }
 
     @Test("The tools reach the network that an interface name stands for", arguments: [
-        ("en0", .etherTalk), ("ltoudp://239.192.76.84:1999", .ltoUDP), ("tashtalk:///dev/ttyUSB0", .tashTalk),
-        ("aurp://router.example:388?localPort=4387", .aurp),
-    ] as [(String, AppleTalkToolTransportMode)])
-    func toolNetwork(interface: String, mode: AppleTalkToolTransportMode) throws {
+        ("en0", "EtherTalk"), ("ltoudp://239.192.76.84:1999", "LToUDP"), ("tashtalk:///dev/ttyUSB0", "TashTalk"),
+        ("aurp://router.example:388?localPort=4387", "AURP"),
+    ])
+    func toolNetwork(interface: String, title: String) throws {
+        let links = NetworkLinks()
+        links.interfaces = ["en0"]
         let tools = AppleTalkResolverService()
         tools.selectNetwork(of: interface)
-        #expect(tools.activeTransportMode == mode)
-        let network = try tools.buildTransportSpec(interface: interface, availableInterfaces: ["en0"], useXPC: true).get()
-        #expect(network.link.interface == interface)
-        #expect(network.useXPC == (mode == .etherTalk))
+        #expect(tools.form.title == title)
+        let link = try tools.form.link(on: links)
+        #expect(link.interface == interface)
+        #expect(AppleTalkToolNetwork(link, useXPC: true).useXPC == (title == "EtherTalk"))
     }
 
     @Test("A saved port the browser cannot open stops the router with an error")

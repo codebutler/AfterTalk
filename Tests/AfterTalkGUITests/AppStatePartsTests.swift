@@ -95,73 +95,88 @@ struct AppStatePartsTests {
     @Test("A TCP address uses port 548 when the port is empty")
     func tcpAddress() throws {
         try withDefaults { defaults in
-            let draft = ServerAddressDraft(defaults: defaults)
-            #expect(draft.validatedSelection() == nil)
-            #expect(draft.validationFailureMessage() == "Enter a server name or IP address.")
-            draft.host = "  mac.example "
-            draft.port = ""
-            #expect(draft.validatedSelection()?.transport == .tcp(host: "mac.example", port: 548))
+            let form = ServerAddressDraft(defaults: defaults).tcp
+            #expect(problem(form) == "Enter a server name or IP address.")
+            form.host = "  mac.example "
+            form.port = ""
+            let server = try form.server()
+            #expect(server.transport == .tcp(host: "mac.example", port: 548))
             for bad in ["0", "65536", "-1", "afp"] {
-                draft.port = bad
-                #expect(draft.validatedSelection() == nil, "\(bad)")
-                #expect(draft.validationFailureMessage() == "Enter a valid TCP port (1-65535).")
+                form.port = bad
+                #expect(problem(form) == "Enter a valid TCP port (1-65535).", "\(bad)")
             }
         }
     }
 
-    @Test("Each AppleTalk transport needs a full net.node.socket address")
+    @Test("Each AppleTalk network needs a full net.node.socket address")
     func appleTalkAddresses() throws {
         try withDefaults { defaults in
             let draft = ServerAddressDraft(defaults: defaults)
-            draft.interface = "en0"
-            draft.aurpPeer = "router.example"
-            draft.tashTalkDevice = "/dev/ttyUSB0"
-            for transport in ServerAddressTransport.allCases where transport != .tcp {
-                draft.selectTransport(transport.rawValue)
+            draft.etherTalk.interface = "en0"
+            draft.aurp.peer = "router.example"
+            draft.tashTalk.device = "/dev/ttyUSB0"
+            let forms = draft.forms.compactMap { $0 as? any AppleTalkAddressForm }
+            #expect(forms.count == draft.forms.count - 1)
+            for form in forms {
                 for text in ["", "1.2", "1.300.4"] {
-                    draft.appleTalk = text
-                    draft.ltoUDPTarget = text
-                    draft.aurpTarget = text
-                    draft.tashTalkTarget = text
-                    #expect(draft.validatedSelection() == nil, "\(transport) \(text)")
-                    #expect(draft.validationFailureMessage() == "Enter a valid AppleTalk address (net.node.socket).")
+                    form.address = text
+                    #expect(problem(form) == "Enter a valid AppleTalk address (net.node.socket).", "\(form.title) \(text)")
                 }
-                draft.appleTalk = "65280.128.250"
-                draft.ltoUDPTarget = "65280.128.250"
-                draft.aurpTarget = "65280.128.250"
-                draft.tashTalkTarget = "65280.128.250"
-                #expect(draft.validatedSelection()?.name == "65280.128.250", "\(transport)")
+                form.address = "65280.128.250"
+                let server = try form.server()
+                #expect(server.name == "65280.128.250", "\(form.title)")
             }
         }
     }
 
-    @Test("The chosen transport is remembered")
+    @Test("What is missing is told before the address is looked at")
+    func missingNetwork() throws {
+        try withDefaults { defaults in
+            let draft = ServerAddressDraft(defaults: defaults)
+            draft.ltoUDP.group = " "
+            #expect(problem(draft.etherTalk) == "No Ethernet interface is available.")
+            #expect(problem(draft.ltoUDP) == "Enter a multicast group address (e.g. 239.192.76.84).")
+            #expect(problem(draft.aurp)
+                == "Enter the host name or IP address of the remote router (optional :port).")
+            #expect(problem(draft.tashTalk) == "Select a TashTalk USB serial device or enter its device path.")
+        }
+    }
+
+    private func problem(_ form: any ServerAddressForm) -> String? {
+        do { _ = try form.server() } catch { return error.message }
+        return nil
+    }
+
+    @Test("The chosen way to connect is remembered")
     func transportIsSaved() throws {
         try withDefaults { defaults in
-            ServerAddressDraft(defaults: defaults).selectTransport(ServerAddressTransport.aurp.rawValue)
-            #expect(ServerAddressDraft(defaults: defaults).selectedTransport == .aurp)
+            ServerAddressDraft(defaults: defaults).choose(3)
+            #expect(ServerAddressDraft(defaults: defaults).form is AURPAddressForm)
         }
     }
 
     @Test("Opening the window replaces an interface that is gone and keeps a chosen serial device")
     func prepareDraft() throws {
         try withDefaults { defaults in
+            let links = NetworkLinks()
+            @MainActor func found(_ interfaces: [String], default chosen: String, serial: [String], tashTalk: String) {
+                links.interfaces = interfaces
+                links.defaultInterface = chosen
+                links.serialDevices = serial.map { SerialPortDevice(path: $0) }
+                links.tashTalkDevice = tashTalk
+            }
             let draft = ServerAddressDraft(defaults: defaults)
-            draft.interface = "en9"
+            draft.etherTalk.interface = "en9"
             draft.error = "old"
-            draft.prepare(
-                interfaces: ["en0", "en1"], defaultInterface: "en1",
-                serialDevices: ["/dev/a", "/dev/b"], preferredSerialDevice: "/dev/b"
-            )
-            #expect(draft.interface == "en1")
-            #expect(draft.tashTalkDevice == "/dev/b")
+            found(["en0", "en1"], default: "en1", serial: ["/dev/a", "/dev/b"], tashTalk: "/dev/b")
+            draft.prepare(from: links)
+            #expect(draft.etherTalk.interface == "en1")
+            #expect(draft.tashTalk.device == "/dev/b")
             #expect(draft.error.isEmpty)
-            draft.prepare(
-                interfaces: ["en0", "en1"], defaultInterface: "en0",
-                serialDevices: ["/dev/a"], preferredSerialDevice: "/dev/a"
-            )
-            #expect(draft.interface == "en1")
-            #expect(draft.tashTalkDevice == "/dev/b")
+            found(["en0", "en1"], default: "en0", serial: ["/dev/a"], tashTalk: "/dev/a")
+            draft.prepare(from: links)
+            #expect(draft.etherTalk.interface == "en1")
+            #expect(draft.tashTalk.device == "/dev/b")
         }
     }
 

@@ -518,7 +518,7 @@ extension WASIVirtualEnvironment {
             browserSessions: openSessions.map(\.volumeName),
             browserSessionDetails: sessionDetails,
             showServerAddressModal: appState?.addressDraft.isOpen ?? false,
-            addressDraftHost: appState?.addressDraft.host ?? "",
+            addressDraftHost: appState?.addressDraft.tcp.host ?? "",
             addressDraftError: appState?.addressDraft.error ?? "",
             loginServerName: WASIExplicitNull(appState?.login.server?.name),
             showErrorAlert: appState?.showErrorAlert ?? false,

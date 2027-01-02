@@ -647,23 +647,21 @@ extension ScreenshotCapture {
         // 11. Server Address standalone dialog (TCP/IP, LToUDP, and AURP modes)
         appState.browserSessions = []
         appState.showMainWindow = false
-        appState.addressDraft.transport = ServerAddressTransport.tcp.rawValue
-        appState.addressDraft.host = "192.168.1.42"
-        appState.addressDraft.port = "548"
+        appState.addressDraft.choose(0)
+        appState.addressDraft.tcp.host = "192.168.1.42"
+        appState.addressDraft.tcp.port = "548"
         appState.openServerAddressModal()
         await waitFrames(350)
         await snap("11-server-address.png", in: outputDir, focusedOnly: true)
 
-        appState.addressDraft.transport = ServerAddressTransport.ltoUDP.rawValue
-        appState.addressDraft.ltoUDPGroup = LToUDPConstants.defaultMulticastGroup
-        appState.addressDraft.ltoUDPPort = "\(LToUDPConstants.defaultPort)"
-        appState.addressDraft.ltoUDPTarget = "0.226.251"
+        appState.addressDraft.choose(2)
+        appState.addressDraft.ltoUDP.address = "0.226.251"
         await waitFrames(250)
         await snap("11b-server-address-ltoudp.png", in: outputDir, focusedOnly: true)
 
-        appState.addressDraft.transport = ServerAddressTransport.aurp.rawValue
-        appState.addressDraft.aurpPeer = "air.globaltalk.example"
-        appState.addressDraft.aurpTarget = "200.42.251"
+        appState.addressDraft.choose(3)
+        appState.addressDraft.aurp.peer = "air.globaltalk.example"
+        appState.addressDraft.aurp.address = "200.42.251"
         await waitFrames(250)
         await snap("11c-server-address-aurp.png", in: outputDir, focusedOnly: true)
         appState.addressDraft.isOpen = false
@@ -789,7 +787,7 @@ extension ScreenshotCapture {
 
         // 17. AppleTalk Tools — InterPoll Zones & NBP Inspector + Live AEP Echo Test
         let inspectorIface = appState.links.defaultInterface.isEmpty ? "vmenet0" : appState.links.defaultInterface
-        appState.resolverService.selectedInterface = inspectorIface
+        appState.resolverService.etherTalk.interface = inspectorIface
         appState.networkInspector.seedDemo(interface: inspectorIface)
         appState.resolverService.selectedTabIndex = 0
         appState.showAppleTalkTools = true

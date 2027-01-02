@@ -603,12 +603,7 @@ extension AppState {
     /// Open the standalone Server Address window
     func openServerAddressModal() {
         refreshSerialDevices()
-        addressDraft.prepare(
-            interfaces: links.interfaces,
-            defaultInterface: links.defaultInterface,
-            serialDevices: links.serialDevices.map(\.path),
-            preferredSerialDevice: links.tashTalkDevice
-        )
+        addressDraft.prepare(from: links)
         addressDraft.isOpen = true
         SetWindowFocus.now(AfterTalkWindowID.serverAddress)
     }

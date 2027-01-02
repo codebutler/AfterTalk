@@ -119,7 +119,7 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         let iface = appState.links.defaultInterface.isEmpty ? "vmenet0" : appState.links.defaultInterface
-        appState.resolverService.selectedInterface = iface
+        appState.resolverService.etherTalk.interface = iface
         appState.networkInspector.seedDemo(interface: iface)
         appState.routerService.seedDemo(primaryInterface: iface)
         appState.macIPGatewayService.seedDemo(interfaces: [iface])
@@ -161,7 +161,7 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         let iface = appState.links.defaultInterface.isEmpty ? "vmenet0" : appState.links.defaultInterface
-        appState.resolverService.selectedInterface = iface
+        appState.resolverService.etherTalk.interface = iface
         appState.packetMonitor.seedDemo(interface: iface)
         appState.resolverService.selectedTabIndex = 5
         appState.showAppleTalkTools = true
@@ -489,7 +489,7 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         let iface = appState.links.defaultInterface.isEmpty ? "vmenet0" : appState.links.defaultInterface
-        appState.resolverService.selectedInterface = iface
+        appState.resolverService.etherTalk.interface = iface
         appState.resolverService.selectedTabIndex = 0
         appState.showAppleTalkTools = true
         SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
@@ -501,12 +501,12 @@ extension ScreenshotCapture {
         await snap("appletalk-tools-zones.png", in: outputDir, focusedOnly: true)
 
         appState.pingService.seedDemo()
-        appState.resolverService.transportMode = AppleTalkToolTransportMode.ltoUDP.rawValue
+        appState.resolverService.selectNetwork(of: LToUDPLink().interface)
         appState.resolverService.selectedTabIndex = 4
         await waitFrames(350)
         await snap("appletalk-tools-ping.png", in: outputDir, focusedOnly: true)
 
-        appState.resolverService.transportMode = AppleTalkToolTransportMode.etherTalk.rawValue
+        appState.resolverService.selectNetwork(of: iface)
         appState.pingService.clear()
         appState.packetMonitor.seedDemo(interface: iface)
         appState.resolverService.selectedTabIndex = 5
