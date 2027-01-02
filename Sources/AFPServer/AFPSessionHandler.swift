@@ -408,8 +408,12 @@ public actor AFPSessionHandler {
     /// the table first, so nothing can close them again; a caller arriving
     /// while they close waits for the same closes, and forks opened since
     /// (by a command that finished late) are closed after them.
+    ///
+    /// The session's token (`FPGetSessionToken`) ends here too, also when no fork is open.
     func closeForks() async {
         shared.byteRangeLocks.release(sessionID: id)
+        shared.removeSessionTokens(for: id)
+        sessionToken = nil
         enumeration = nil
         while true {
             if let (turn, task) = forkClosing {
@@ -425,8 +429,6 @@ public actor AFPSessionHandler {
             openForks.removeAll()
             openVolumes.removeAll()
             shared.byteRangeLocks.release(sessionID: id)
-            shared.removeSessionTokens(for: id)
-            sessionToken = nil
             forkClosingTurn += 1
             forkClosing = (forkClosingTurn, Task {
                 for fork in forks { try? await fork.handle.close(reason: .cleanup) }

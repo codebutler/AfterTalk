@@ -297,15 +297,10 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             }
             cachedDictionaries[key] = dicts
             return dicts
-        } catch {
-            // Do not fail the script if GetAETE itself isn't supported by the target app;
-            // propagate transport/auth failures directly.
-            if case AppleScriptError.transportError = error {
-                throw error
-            }
-            if error is PPCError {
-                throw error
-            }
+        } catch let error as AEDescCodecError {
+            // The application answered with something unreadable. All other errors mean that it wasn't reached: they end
+            // the script, and the next attempt asks again.
+            dictionaryProblems[key] = error.localizedDescription
             cachedDictionaries[key] = []
             return []
         }

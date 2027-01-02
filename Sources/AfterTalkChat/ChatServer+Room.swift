@@ -254,9 +254,11 @@ extension ChatServer {
             desk.visits[client] = visit
             await dismiss(ended)
         }
+        let events = events(for: client, user: session.user, after: 0)
         await answer(RoomAnswer.join(
             session: session.id, me: desk.visits[client]?.person ?? 0, run: desk.run,
-            start: start(for: client, user: session.user), note: configuration.sharedNote ?? ""
+            start: Self.start(of: events), note: configuration.sharedNote ?? "",
+            newest: events.last?.number ?? 0
         ), to: question)
     }
 
@@ -277,10 +279,14 @@ extension ChatServer {
     }
 
     /// Who has left the room, or was silent for too long, can't send or take the rest. The other Mac hears it.
+    /// Who took another name is still there, even before the first request of the new session.
     private func endTransfersOfThoseWhoLeft(and leaving: UInt32? = nil) {
-        let sessions = Set(room.sessions.map(\.id)).filter { $0 != leaving }
+        let isHere = { [desk, room] (client: RoomDesk.Client) in
+            guard let session = desk.visits[client]?.session, session != leaving else { return false }
+            return room.session(session, from: client.node) != nil
+        }
         for (event, transfer) in desk.transfers {
-            if let gone = [transfer.from, transfer.to].first(where: { !sessions.contains(desk.visits[$0]?.session ?? 0) }) {
+            if let gone = [transfer.from, transfer.to].first(where: { !isHere($0) }) {
                 note(.ended, of: event, by: gone)
             }
         }
@@ -460,8 +466,8 @@ extension ChatServer {
 
     /// The event after which a Mac starts that has nothing of this room yet: it gets the 30 before now that it
     /// may see.
-    private func start(for client: RoomDesk.Client, user: UInt32) -> UInt32 {
-        events(for: client, user: user, after: 0).dropLast(30).last?.number ?? 0
+    private static func start(of events: [RoomEvent]) -> UInt32 {
+        events.dropLast(30).last?.number ?? 0
     }
 
     private func sendNews(to session: UInt32, after: UInt32, _ question: Question) async {

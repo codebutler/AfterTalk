@@ -284,7 +284,11 @@ struct RoomProtocolTests {
         var lines: [UInt32] = []
         for number: UInt32 in 1...35 { lines.append(try #require(try await post("To all", number))) }
         for number: UInt32 in 36...70 { _ = try await post("To Ben", number, to: b.me) }
-        #expect(try await ChatMac(room: room, node: 12).join("Eve").start == lines[4])
+        let eve = ChatMac(room: room, node: 12)
+        #expect(try await eve.join("Eve").start == lines[4])
+        // The newest of them too, and not that others write to each other.
+        let joined = try await room.roomAnswer(eve.ask(2, long(7), RoomAnswer.string("Eve"), RoomAnswer.string("")))
+        #expect(joined.data.suffix(6) == RoomAnswer.text("") + long(lines[34]))
     }
 
     @Test func thePeopleAreBehindTheirComputer() async throws {
@@ -313,7 +317,7 @@ struct RoomProtocolTests {
         #expect(RoomHeadcount.people(in: answer(info, result: 0x0101_0000)) == nil, "The room refused")
         #expect(RoomHeadcount.people(in: answer(Data([2, 0]))) == nil, "Too short")
         let joined = try await room.roomAnswer(ada.ask(2, long(7), RoomAnswer.string("Ada"), RoomAnswer.string("")))
-        #expect(joined.data.dropFirst(16) == RoomAnswer.text("Everyone can read this."))
+        #expect(joined.data.dropFirst(16).dropLast(4) == RoomAnswer.text("Everyone can read this."))
         let session = joined.data.readUInt32(at: 0), me = joined.data.readUInt32(at: 4)
         func guest(_ id: String, _ computer: String, _ name: String, _ machine: String = "") -> ChatGuest {
             ChatGuest(computer: .init(id: id, name: computer), name: name, machine: machine, nickname: "\(computer)/\(name)")

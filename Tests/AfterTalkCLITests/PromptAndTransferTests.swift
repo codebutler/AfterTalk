@@ -192,6 +192,61 @@ struct MixedUpFileTests {
         }
     }
 
+    @Test("The export of a whole volume can be put back into a volume with that name")
+    func wholeVolume() async throws {
+        defer { computer.remove() }
+        let folder = share.appendingPathComponent("Folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("one".utf8).write(to: folder.appendingPathComponent("Letter"))
+        try await whileSharing {
+            let export = try await run("get / --zip all.zip")
+            #expect(export.exitCode == 0, "\(export)")
+            let result = try await run("put --unzip all.zip")
+            #expect(result.exitCode == 0, "\(result)")
+            let copy = share.appendingPathComponent("Projects/Folder/Letter")
+            #expect(try String(contentsOf: copy, encoding: .utf8) == "one")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") } == ["Letter"])
+        }
+    }
+
+    @Test("Ctrl-C during an upload leaves no half file on the server")
+    func interruptedUpload() async throws {
+        defer { computer.remove() }
+        // Takes many seconds to send. The file needs no space on the disk here.
+        let big = computer.home.appendingPathComponent("big.bin")
+        try Data().write(to: big)
+        let handle = try FileHandle(forWritingTo: big)
+        try handle.truncate(atOffset: 1 << 31 - 1)
+        try handle.close()
+        let uploaded = share.appendingPathComponent("big.bin").path
+        try await whileSharing {
+            let upload = try computer.start([
+                "afp", "connect", "--host", "127.0.0.1", "--port", "\(port)", "--guest", "--volume", "Projects",
+                "--command", "put big.bin",
+            ])
+            let deadline = ContinuousClock.now + .seconds(30)
+            while (try? FileManager.default.attributesOfItem(atPath: uploaded)[.size] as? Int) ?? 0 == 0 {
+                try #require(!upload.hasExited && ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            upload.interrupt()
+            let result = try await upload.result(timeout: .seconds(60))
+            #expect(result.exitCode == 130, "\(result)")
+            #expect(!FileManager.default.fileExists(atPath: uploaded))
+        }
+    }
+
+    @Test("`help` at the prompt explains one command, and says when there is none of that name")
+    func helpForCommand() async throws {
+        defer { computer.remove() }
+        try await whileSharing {
+            let help = try await run("help get")
+            #expect(help.exitCode == 0 && help.output.contains("USAGE") && help.output.contains("--zip"), "\(help)")
+            let unknown = try await run("help gte")
+            #expect(unknown.exitCode != 0 && unknown.output.contains("gte"), "\(unknown)")
+        }
+    }
+
     @Test("A file downloaded over another one does not keep the other's resource fork")
     func replacedDownload() async throws {
         defer { computer.remove() }

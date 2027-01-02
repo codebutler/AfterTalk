@@ -52,6 +52,8 @@ struct AppleScriptSemanticsTests {
         ("(6 / 2) as string", #""3.0""#),
         ("((6 / 2) as string) as integer", "3"),
         ("(10 ^ 308.2) > (10 ^ 308)", "true"),
+        // Text with a whole number counts as one.
+        (#""3" + 4"#, "7"), (#""3" * 2"#, "6"), (#"2 - "3""#, "-1"), (#""3.5" + 1"#, "4.5"), ("3.0 + 4", "7.0"),
         // Concatenation
         ("1 & 2", "{1, 2}"),
         (#"1 & "a""#, #"{1, "a"}"#),
@@ -87,6 +89,58 @@ struct AppleScriptSemanticsTests {
     func localExpression(source: String, expected: String) async throws {
         let result = try await AppleScriptInterpreter.run("return \(source)")
         #expect(result.value.appleScriptDescription == expected)
+    }
+
+    @Test("Parts of lists and records in a variable can be set", arguments: [
+        ("{1, 2, 3}", "set last item of x to 9", "{1, 2, 9}"),
+        ("{1, 2, 3}", "set first item of x to 9", "{9, 2, 3}"),
+        ("{1, 2, 3}", "set item -2 of x to 9", "{1, 9, 3}"),
+        ("{{1, 2}, 3}", "set item 1 of item 1 of x to 9", "{{9, 2}, 3}"),
+        ("{a:{1, 2}}", "set item 1 of a of x to 9", "{a:{9, 2}}"),
+        ("{a:{b:1}}", "set b of a of x to 9", "{a:{b:9}}"),
+        ("{{a:1}, 2}", "set a of item 1 of x to 9", "{{a:9}, 2}"),
+        ("{{1}, 2}", "set end of item 1 of x to 9", "{{1, 9}, 2}"),
+        ("{1, 2}", "set beginning of x to 9", "{9, 1, 2}"),
+        ("{1, 2, 3}", "repeat with i in x\nset contents of i to 0\nend repeat", "{0, 0, 0}"),
+        // A loop variable stands for the item, also when its list is itself an item.
+        ("{{1, 2}, {3}}", "repeat with r in x\nrepeat with c in r\nset contents of c to 0\nend repeat\nend repeat", "{{0, 0}, {0}}"),
+        ("{{1, 2}, {3}}", "repeat with r in x\nset item 1 of r to 9\nend repeat", "{{9, 2}, {9}}"),
+        ("{{1, 2}}", "repeat with r in x\nset item 2 of item 1 of x to 9\nset item 1 of r to 7\nend repeat", "{{7, 9}}"),
+        // The same name again and again
+        ("{a:1}", "repeat 20000 times\nrepeat with x in x\nend repeat\nend repeat", "{a:1}"),
+        ("{{1, 2}, {3}}", "repeat with r in x\nset r to {5}\nset item 1 of r to 9\nend repeat", "{{1, 2}, {3}}"),
+        ("{1, 2, 3}", "set n to 0\nset item (next()) of x to 9", "{9, 2, 3}"),
+    ])
+    func setPart(value: String, statement: String, expected: String) async throws {
+        // `next` must run only once.
+        let handler = "global n\non next()\nglobal n\nset n to n + 1\nreturn n\nend next\n"
+        let result = try await AppleScriptInterpreter.run("\(handler)set x to \(value)\n\(statement)\nreturn x")
+        #expect(result.value.appleScriptDescription == expected)
+    }
+
+    @Test("Loop variables that stand for one another without end are an error, not a change that gets lost")
+    func endlessLoopVariables() async throws {
+        let error = await #expect(throws: AppleScriptError.self) {
+            try await AppleScriptInterpreter.run("""
+            set x to {{{1}}}
+            repeat 100 times
+            repeat with r in x
+            repeat with x in r
+            end repeat
+            set contents of r to 0
+            end repeat
+            set item 1 of x to {{1}}
+            end repeat
+            """)
+        }
+        #expect(error?.localizedDescription.contains("nested too deeply") == true, "\(String(describing: error))")
+    }
+
+    @Test("Setting an item that isn't there is an error", arguments: ["item 4", "item 0", "item -4"])
+    func setMissingItem(item: String) async throws {
+        await #expect(throws: (any Error).self) {
+            try await AppleScriptInterpreter.run("set x to {1, 2, 3}\nset \(item) of x to 9\nreturn x")
+        }
     }
 
     @Test("A handler called inside a reference runs once")

@@ -333,7 +333,7 @@ extension ScreenshotCapture {
         }
 
         appState.p2pService.selectedPeersTab = 3
-        appState.p2pService.selectedDirectoryIndex = 1
+        appState.p2pService.selectedDirectoryPeerID = appState.p2pService.snapshot.directoryPeers.dropFirst().first?.peerID
         await waitFrames(250)
         if appState.p2pService.snapshot.directoryPeers.count > 1 {
             appState.p2pService.detailDirectoryPeerID = appState.p2pService.snapshot.directoryPeers[1].peerID

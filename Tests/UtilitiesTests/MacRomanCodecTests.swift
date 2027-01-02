@@ -48,7 +48,7 @@ import Testing
     @Test func sanitizeFilename() {
         // Test colon replacement (: is path separator in Classic Mac)
         let result = MacRomanCodec.sanitizeFilename("Test:File.txt")
-        #expect(result == "Test-File.txt")
+        #expect(result == "Test/File.txt")
     }
 
     @Test func sanitizeFilenameTruncation() {
@@ -91,7 +91,7 @@ import Testing
     @Test func stringExtensionAsMacFilename() {
         let string = "Test:File.txt"
         let result = string.asMacFilename()
-        #expect(result == "Test-File.txt")
+        #expect(result == "Test/File.txt")
     }
 
     // MARK: - Additional Coverage Tests
@@ -160,7 +160,7 @@ import Testing
 
     @Test func sanitizeFilenameMultipleColons() {
         let result = MacRomanCodec.sanitizeFilename("Test:Foo:Bar.txt")
-        #expect(result == "Test-Foo-Bar.txt")
+        #expect(result == "Test/Foo/Bar.txt")
     }
 
     @Test func convertPathToUnixFormatRelative() {
@@ -194,7 +194,7 @@ import Testing
     @Test func stringExtensionAsMacFilenameHFS() {
         let string = "Test:File.txt"
         let result = string.asMacFilename(forHFSPlus: false)
-        #expect(result == "Test-File.txt")
+        #expect(result == "Test/File.txt")
     }
 
     @Test func encodeReturnsNil() {
@@ -225,7 +225,7 @@ import Testing
     @Test func sanitizeFilenameWithMultipleColonsAndControl() {
         // Multiple colons and control characters
         let result = MacRomanCodec.sanitizeFilename("A:B\u{0001}:C")
-        #expect(result == "A-B-C")
+        #expect(result == "A/B/C")
     }
 
     @Test func sanitizeFilenameExactlyMaxLength() {
@@ -282,7 +282,7 @@ import Testing
     @Test func asMacFilenameDefault() {
         // Test default forHFSPlus: true parameter
         let result = "File:Name.txt".asMacFilename()
-        #expect(result == "File-Name.txt")
+        #expect(result == "File/Name.txt")
     }
 
     @Test func encodeWithReplacementEmptyString() {

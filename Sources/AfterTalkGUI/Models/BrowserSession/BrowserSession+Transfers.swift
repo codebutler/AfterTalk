@@ -349,8 +349,8 @@ extension BrowserSession {
 
         do {
             for (isRes, forkData) in [(false, file.dataFork), (true, file.resourceFork)] where !forkData.isEmpty {
-                let forkRef = try await openFork(
-                    client: client, volumeID: volumeID,
+                let forkRef = try await client.openFork(
+                    volumeID: volumeID,
                     directoryID: directoryID,
                     path: remoteName,
                     resourceFork: isRes,
@@ -446,8 +446,8 @@ extension BrowserSession {
             listedLength = resourceFork ? current.resourceForkLength : current.dataForkLength
         }
         guard listedLength > 0 else { return }
-        let forkRef = try await openFork(
-            client: client, volumeID: volumeID,
+        let forkRef = try await client.openFork(
+            volumeID: volumeID,
             directoryID: directoryID,
             path: item.name,
             resourceFork: resourceFork,
@@ -487,23 +487,11 @@ extension BrowserSession {
     nonisolated static func createFile(
         client: AFPClient, volumeID: UInt16, directoryID: UInt32, name: String
     ) async throws {
-        try await Task {
+        try await finishAfterCancel {
             try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: name)
-        }.value
-    }
-
-    /// Opens a fork. Like ``createFile(client:volumeID:directoryID:name:)`` it runs to its end, so
-    /// that a fork the server did open is always closed again.
-    nonisolated static func openFork(
-        client: AFPClient, volumeID: UInt16, directoryID: UInt32, path: String,
-        resourceFork: Bool, accessMode: ForkAccessMode
-    ) async throws -> UInt16 {
-        try await Task {
-            try await client.openFork(
-                volumeID: volumeID, directoryID: directoryID, path: path,
-                resourceFork: resourceFork, accessMode: accessMode
-            )
-        }.value
+        } late: {
+            try? await client.delete(volumeID: volumeID, directoryID: directoryID, path: name)
+        }
     }
 
     /// Delete a file this app created but could not finish. Runs in its own task because the
@@ -511,9 +499,23 @@ extension BrowserSession {
     nonisolated static func removePartialFile(
         client: AFPClient, volumeID: UInt16, directoryID: UInt32, name: String
     ) async {
-        await Task {
-            try? await client.delete(volumeID: volumeID, directoryID: directoryID, path: name)
-        }.value
+        try? await finishAfterCancel {
+            func fileID() async throws -> UInt32 {
+                try await client.getFileDirParams(volumeID: volumeID, directoryID: directoryID, path: name).nodeID
+            }
+            var busyFile: UInt32?
+            for _ in 0..<10 {
+                do {
+                    // Someone else may have given the name to another file by now.
+                    if let busyFile, try await fileID() != busyFile { return }
+                    return try await client.delete(volumeID: volumeID, directoryID: directoryID, path: name)
+                } catch AFPError.afpError(let code, _) where code == AFPResultCode.fileBusy.rawValue {
+                    // The server opened the file only now, after the transfer had stopped waiting. It is closed next.
+                    if busyFile == nil { busyFile = try await fileID() }
+                    try await Task.sleep(for: .seconds(1))
+                }
+            }
+        }
     }
 
     /// Bytes an upload of `urls` will send. Links are followed exactly as the upload follows them.
@@ -661,8 +663,8 @@ extension BrowserSession {
 
         try await Self.createFile(client: client, volumeID: volumeID, directoryID: directoryID, name: remoteFileName)
         do {
-            let forkRef = try await openFork(
-                client: client, volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
+            let forkRef = try await client.openFork(
+                volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
                 resourceFork: false, accessMode: .write
             )
             do {
@@ -688,8 +690,8 @@ extension BrowserSession {
             }
 
             if let resData = resData, !resData.isEmpty {
-                let resForkRef = try await openFork(
-                    client: client, volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
+                let resForkRef = try await client.openFork(
+                    volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
                     resourceFork: true, accessMode: .write
                 )
                 do {

@@ -15,6 +15,8 @@ struct ChatTranscript: Equatable {
     let text: DecodedMacStyledText
     /// The number of the line in each paragraph. `nil` where nothing was said.
     private(set) var lineOfParagraph: [UInt32?] = []
+    /// A number for each paragraph that stays the same while lines come, go and change.
+    private(set) var paragraphIDs: [Int64] = []
     /// By the number of the paragraph that says who sent it.
     private(set) var pictures: [Int: SelectableTextPicture] = [:]
 
@@ -63,9 +65,11 @@ struct ChatTranscript: Equatable {
             }
             let isSaid = if case .presence = line.event { false } else { true }
             lineOfParagraph.append(isSaid ? line.id : nil)
+            paragraphIDs.append(Int64(line.id) * 2)
             guard let shown = reactions[line.id], !shown.isEmpty else { continue }
             runs.append(Self.run("\n            " + shown.map(Self.summary).joined(separator: "   "), color: Self.gray))
             lineOfParagraph.append(line.id)
+            paragraphIDs.append(Int64(line.id) * 2 + 1)
         }
         /// What a reply answers, short, as the whole line is usually near.
         func quote(_ line: ChatLine) {
@@ -94,7 +98,10 @@ struct ChatTranscript: Equatable {
             }
             return runs
         }
-        if !note.isEmpty { runs.append(Self.run((lines.isEmpty ? "" : "\n") + note, color: Self.gray)) }
+        if !note.isEmpty {
+            runs.append(Self.run((lines.isEmpty ? "" : "\n") + note, color: Self.gray))
+            paragraphIDs.append(-1)
+        }
         text = DecodedMacStyledText(runs: runs, styleRecords: runs.map(\.style), plainText: runs.map(\.text).joined())
     }
 

@@ -4,12 +4,14 @@
 // Upload file command
 
 import ArgumentParser
+import Dispatch
 import Foundation
 import AFPProtocol
 import AfterTalkClient
 import ClassicMacArchives
 import Shared
 import ClassicMacFormats
+import Utilities
 
 struct Put: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "put", abstract: "Upload file")
@@ -29,15 +31,44 @@ struct Put: AsyncParsableCommand {
 
         // Without a remote path, the local name: on disk ":" stands for "/", as in a typed path.
         let target = remotePath.map { AFPPath($0) }
-        if unzip {
-            try await state.inParent(of: target ?? AFPPath("")) { root in
-                try await uploadMacZip(state: state, localURL: url, remoteRootName: root.filename)
+        try await Self.endingCleanlyOnInterrupt(state) {
+            if unzip {
+                try await state.inParent(of: target ?? AFPPath("")) { root in
+                    try await uploadMacZip(state: state, localURL: url, remoteRootName: root.filename)
+                }
+            } else {
+                try await state.inParent(of: target ?? AFPPath(url.lastPathComponent)) { name in
+                    try await uploadFile(state: state, url: url, targetName: name.filename)
+                }
             }
-            return
         }
-        try await state.inParent(of: target ?? AFPPath(url.lastPathComponent)) { name in
-            try await uploadFile(state: state, url: url, targetName: name.filename)
+    }
+
+    /// Runs an upload so that Ctrl-C cancels it, which deletes the unfinished file on the server, and then ends `aft`.
+    /// A second Ctrl-C ends it at once. The exit status is 128 + SIGINT, as without a handler.
+    private static func endingCleanlyOnInterrupt(
+        _ state: CLIState, _ upload: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        let running = Task { try await upload() }
+        let isInterrupted = Locked(false)
+        signal(SIGINT, SIG_IGN)
+        let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global(qos: .userInitiated))
+        interrupt.setEventHandler {
+            signal(SIGINT, SIG_DFL)
+            isInterrupted.withLock { $0 = true }
+            running.cancel()
         }
+        interrupt.resume()
+        defer {
+            interrupt.cancel()
+            signal(SIGINT, SIG_DFL)
+        }
+        let result = await running.result
+        if isInterrupted.withLock({ $0 }) {
+            await state.disconnect()
+            Foundation.exit(130)
+        }
+        try result.get()
     }
 
     /// Upload one file into the current directory as `targetName`.

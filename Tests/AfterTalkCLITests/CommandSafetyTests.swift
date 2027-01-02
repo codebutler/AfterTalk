@@ -28,6 +28,27 @@ struct CommandSafetyTests {
         #expect((status["status_file"] as? String)?.hasSuffix("no \"such\" file") == true)
     }
 
+    @Test("The help of a command group lists all its commands, also when one of them is the default", arguments: [
+        (["daemon", "config"], "SUBCOMMANDS"), (["daemon"], "SUBCOMMANDS"), (["daemon", "config", "show"], "USAGE"),
+    ])
+    func groupHelp(command: [String], expected: String) async throws {
+        defer { computer.remove() }
+        for flag in ["--help", "-h"] {
+            let help = try await computer.aft(command + [flag])
+            #expect(help.exitCode == 0 && help.output.contains(expected), "\(help)")
+        }
+    }
+
+    @Test("The daemon listens on an IPv6 address in brackets")
+    func listenOnIPv6() throws {
+        #expect(try parseHostPortAllowZero("[::1]:8749") == ("::1", 8749))
+        #expect(try parseHostPortAllowZero("127.0.0.1:8749") == ("127.0.0.1", 8749))
+        #expect(try parseHostPortAllowZero(":8749") == ("0.0.0.0", 8749))
+        for wrong in ["::1:8749", "[::1]", "host", "host:", "host:99999"] {
+            #expect(throws: (any Error).self, "\(wrong)") { try parseHostPortAllowZero(wrong) }
+        }
+    }
+
     @Test("`aft mac decode` keeps to --max-size-mb for an archive of one layer", arguments: ["bin", "hqx", "zip"])
     func decodeSizeLimit(format: String) async throws {
         defer { computer.remove() }

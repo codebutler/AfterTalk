@@ -66,7 +66,7 @@ extension TalkCommand {
             }
             guard let tuple = tuples.first else {
                 print("\(query.name) -> (not found)")
-                return
+                throw ExitCode.failure
             }
             print("\(query.name) -> \(tuple.network).\(tuple.node).\(tuple.socket)")
         }
@@ -89,7 +89,7 @@ extension TalkCommand {
                 try await withCleanup({ await io.close() }) {
                     try await io.open(interface: interface, promiscuous: true)
                     try await io.setLocalAddress(network: address.network, node: localNode)
-                    try await printMACAddress(of: address, shownAs: target, io: io)
+                    try await requireMACAddress(of: address, io: io)
                 }
                 return
             }
@@ -104,27 +104,36 @@ extension TalkCommand {
                 setup: AppleTalkClientSetup(node: localNode)
             ) { client in
                 if let address {
-                    try await printMACAddress(of: address, shownAs: target, io: io)
+                    try await requireMACAddress(of: address, io: io)
                 } else if let query {
                     let tuples = try await client.lookUp(object: query.object, type: query.type, zone: query.zone)
                     guard let tuple = tuples.first else {
                         print("\(query.name) -> (not found)")
-                        return
+                        throw ExitCode.failure
                     }
                     let found = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
                     let shown = "\(found.network).\(found.node).\(found.socket)"
                     print("\(query.name) -> \(shown)")
-                    try await printMACAddress(of: found, shownAs: shown, io: io)
+                    // The name was found, also when its Mac is behind a router and has no MAC address here.
+                    _ = try await printMACAddress(of: found, shownAs: shown, io: io)
                 }
             }
         }
 
-        private func printMACAddress(of address: AppleTalkAddress, shownAs shown: String, io: LocalAppleTalkService) async throws {
+        /// Prints the MAC address of the address that was asked for. Without one, nothing was found.
+        private func requireMACAddress(of address: AppleTalkAddress, io: LocalAppleTalkService) async throws {
+            guard try await printMACAddress(of: address, shownAs: target, io: io) else { throw ExitCode.failure }
+        }
+
+        private func printMACAddress(
+            of address: AppleTalkAddress, shownAs shown: String, io: LocalAppleTalkService
+        ) async throws -> Bool {
             if let mac = try await io.resolveMACAddress(for: address, timeoutSeconds: 2.0) {
                 print("\(shown) -> \(mac)")
-            } else {
-                print("\(shown) -> (timeout)")
+                return true
             }
+            print("\(shown) -> (timeout)")
+            return false
         }
     }
 }

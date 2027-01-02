@@ -235,6 +235,43 @@ struct PeerFileTests {
         #expect(sent.messages.withLock { $0 } == expected)
     }
 
+    @Test("Of many accepted files only some come at a time, and each that ends makes room for another")
+    func manyFiles() async throws {
+        let (nodes, ids) = try await pair(), folder = try makeFolder(), most = PeerFiles.maxFiles
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var offers: [LobbyStamp] = []
+        for number in 0..<most + 3 {
+            offers.append(try await nodes[0].sendLobbyFile(makeFile("\(number)", size: 10, in: folder), toNodeNamed: "Ben").id)
+        }
+        let all = offers
+        #expect(await eventually {
+            for id in all where await transfer(nodes[1], id)?.step != .offered { return false }
+            return true
+        })
+        for node in nodes { await node.stop() }
+
+        let files = nodes[1].files, sent = Sent(), link = UUID(), target = folder.appendingPathComponent("In")
+        func asked() -> [LobbyStamp] {
+            sent.messages.withLock { $0.compactMap { if case .get(let id, _, _) = $0 { id } else { nil } } }
+        }
+        // Accepted while the peer is away, and while it is there.
+        for id in all.dropLast() { try await files.accept(id, into: target) }
+        await files.connect(link, to: ids[0].lobbyKeys.author) { message in sent.messages.withLock { $0.append(message) } }
+        await files.resume(link)
+        try await files.accept(all[most + 2], into: target)
+        #expect(asked() == Array(all.prefix(most)))
+        #expect(await nodes[1].lobbyMail.progress[all[most]] == nil)
+
+        // One arrives, one is stopped, and one is taken back.
+        await files.receive(.piece(all[0], at: 0, try Data(contentsOf: folder.appendingPathComponent("0"))), from: link)
+        #expect(await transfer(nodes[1], all[0])?.step == .arrived)
+        #expect(asked() == Array(all.prefix(most + 1)))
+        await files.stop(all[1])
+        #expect(asked() == Array(all.prefix(most + 2)))
+        await files.receive(.ended(all[2], .withdrawn), from: link)
+        #expect(asked() == all)
+    }
+
     @Test("A peer gets nothing but the file that it was offered")
     func onlyWhatWasOffered() async throws {
         let (nodes, ids) = try await pair(), folder = try makeFolder()

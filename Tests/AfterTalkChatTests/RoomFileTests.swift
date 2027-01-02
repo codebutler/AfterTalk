@@ -126,6 +126,27 @@ struct RoomFileTests {
         #expect(try await ada.news(after: last)[18] == RoomEvent.Kind.fileStep.rawValue)
     }
 
+    @Test func anotherNicknameEndsNoFile() async throws {
+        let room = try await ChatServerFixture()
+        let ada = try await Mac("Ada", node: 10, in: room), ben = try await Mac("Ben", node: 11, in: room)
+        let event = try await ada.offer(1, to: ben.me, size: 1_000).data.readUInt32(at: 0)
+        #expect(try await ben.step(event, .accepted) == 0)
+        #expect(try await ada.put(event, 0, Data(count: 500)).wanted == 500)
+        // The room hears nothing of the new session before the other Mac asks for more.
+        let renamed = try await ada.mac.join("Ada L.")
+        #expect(renamed.session != ada.session)
+        #expect(try await ben.get(event, 0).data.count == 500)
+        let rest = try await room.roomAnswer(ada.mac.ask(11, long(renamed.session), long(event), long(500), Data(count: 500)))
+        #expect(rest.result == 0 && rest.data == long(1_000))
+        #expect(try await ben.get(event, 500).data.count == 500)
+        // A new session that is never used ends the file after all.
+        _ = try await ada.mac.join("Ada")
+        room.advance(.seconds(91))
+        #expect(await room.sleeps.finish(.seconds(5)))
+        #expect(try await eventually { try await ben.get(event, 500).result != 0 })
+        await room.server.stop()
+    }
+
     @Test func aSilentMacEndsItsFiles() async throws {
         let room = try await ChatServerFixture()
         let ada = try await Mac("Ada", node: 10, in: room), ben = try await Mac("Ben", node: 11, in: room)

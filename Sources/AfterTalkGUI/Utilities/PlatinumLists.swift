@@ -182,6 +182,11 @@ struct PlainList: Screen {
         with { $0.rowContextMenu(content) }
     }
 
+    /// An ID for each row that stays with its item, so that an open context menu does too when rows come and go.
+    func rowID(_ id: @escaping (Int) -> String) -> PlainList {
+        with { $0.rowID(id) }
+    }
+
     /// Rows of their own height, whose content starts at the top of the row.
     func rowHeight(_ height: @escaping (Int) -> Float) -> PlainList {
         with { $0.rowHeight(height).centersRows(false) }

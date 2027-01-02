@@ -33,8 +33,6 @@ final class SelectableTextState {
     fileprivate(set) var anchor = 0
     fileprivate(set) var focus = 0
     fileprivate var layout: SelectableText.Layout?
-    /// The paragraph that was under the pointer when the right-click menu opened, from 0.
-    fileprivate(set) var menuParagraph = 0
 
     var selection: Range<Int> { min(anchor, focus)..<max(anchor, focus) }
 
@@ -56,6 +54,42 @@ final class SelectableTextState {
     func copySelection() {
         guard !selection.isEmpty else { return }
         PlatformBridge.copyToClipboard(selectedText)
+    }
+
+    /// Keeps the same words selected when paragraphs around them come, go or change.
+    fileprivate func follow(from old: SelectableText.Layout, to new: SelectableText.Layout) {
+        guard !old.paragraphIDs.isEmpty, !new.paragraphIDs.isEmpty else { return (anchor, focus) = (0, 0) }
+        (anchor, focus) = Self.moved((anchor, focus), from: (old.characters, old.paragraphIDs), to: (new.characters, new.paragraphIDs))
+    }
+
+    /// Where two offsets into a text are after it changed. An offset whose paragraph is gone moves to the start of the
+    /// next one that is still there. When that is so for both, nothing of the selection is left.
+    static func moved(
+        _ offsets: (Int, Int), from old: (text: [Character], ids: [Int64]), to new: (text: [Character], ids: [Int64])
+    ) -> (Int, Int) {
+        func starts(_ text: [Character]) -> [Int] { [0] + text.indices.filter { text[$0].isNewline }.map { $0 + 1 } }
+        let (oldStarts, newStarts) = (starts(old.text), starts(new.text))
+        let places = Dictionary(zip(new.ids, newStarts.indices), uniquingKeysWith: { first, _ in first })
+        func move(_ offset: Int) -> (offset: Int, isKept: Bool) {
+            let paragraph = (oldStarts.lastIndex { $0 <= offset }) ?? 0
+            guard paragraph < old.ids.count else { return (new.text.count, false) }
+            if let place = places[old.ids[paragraph]] {
+                let end = place + 1 < newStarts.count ? newStarts[place + 1] - 1 : new.text.count
+                return (min(newStarts[place] + offset - oldStarts[paragraph], end), true)
+            }
+            let next = old.ids[paragraph...].lazy.compactMap { places[$0] }.first
+            return (next.map { newStarts[$0] } ?? new.text.count, false)
+        }
+        /// The end of a selection belongs to the character before it. So a line that comes below a selected one, such as
+        /// its reactions, does not get into the selection.
+        func moveEnd(_ offset: Int) -> (offset: Int, isKept: Bool) {
+            guard let paragraph = oldStarts.firstIndex(of: offset), (1...old.ids.count).contains(paragraph) else { return move(offset) }
+            guard let place = places[old.ids[paragraph - 1]] else { return (move(offset).offset, false) }
+            return (place + 1 < newStarts.count ? newStarts[place + 1] : new.text.count, true)
+        }
+        let first = offsets.0 > offsets.1 ? moveEnd(offsets.0) : move(offsets.0)
+        let second = offsets.1 > offsets.0 ? moveEnd(offsets.1) : move(offsets.1)
+        return first.isKept || second.isKept ? (first.offset, second.offset) : (0, 0)
     }
 
     /// Selects the characters around `offset` that are of the same kind: a word, or the space
@@ -102,6 +136,8 @@ struct SelectableText: Screen {
     private var pictures: [Int: SelectableTextPicture] = [:]
     private var texture: (UInt32) -> ImTextureID? = { _ in nil }
     private var hangs = false
+    private var paragraphIDs: [Int64] = []
+    private var onRightClick: ((Int) -> Void)?
 
     init(_ id: String, _ content: SelectableTextContent, width: Float, state: SelectableTextState) {
         self.id = id
@@ -122,6 +158,22 @@ struct SelectableText: Screen {
         var copy = self
         copy.pictures = pictures
         copy.texture = texture
+        return copy
+    }
+
+    /// A number for each paragraph that stays with it when the text changes, so that the selection does too. Without
+    /// them, a change clears the selection.
+    func paragraphIDs(_ ids: [Int64]) -> SelectableText {
+        var copy = self
+        copy.paragraphIDs = ids
+        return copy
+    }
+
+    /// Called with the number of the paragraph under the pointer, from 0, when the right-click menu opens. The text can
+    /// change while the menu is open, so note then what the paragraph is about.
+    func onRightClick(_ action: @escaping (Int) -> Void) -> SelectableText {
+        var copy = self
+        copy.onRightClick = action
         return copy
     }
 
@@ -162,6 +214,7 @@ struct SelectableText: Screen {
     fileprivate struct Layout {
         let content: SelectableTextContent
         let pictures: [Int: SelectableTextPicture]
+        let paragraphIDs: [Int64]
         let width: Float
         let characters: [Character]
         let lines: [Line]
@@ -187,7 +240,7 @@ struct SelectableText: Screen {
         KeyboardShortcut(ImGuiKey(ImGuiKey_C.rawValue), modifiers: .ctrl) { state.copySelection() }
         KeyboardShortcut(ImGuiKey(ImGuiKey_A.rawValue), modifiers: .ctrl) { state.selectAll() }
         #endif
-        SelectionArea(id: id, size: size, layout: layout, state: state)
+        SelectionArea(id: id, size: size, layout: layout, state: state, onRightClick: onRightClick)
             .contextMenu {
                 MenuItem("Copy", shortcut: "Cmd+C", enabled: !state.selection.isEmpty) { state.copySelection() }
                 MenuItem("Select All", shortcut: "Cmd+A") { state.selectAll() }
@@ -205,11 +258,8 @@ struct SelectableText: Screen {
     private func currentLayout() -> Layout {
         let width = max(80, self.width.rounded(.down))
         if let layout = state.layout, layout.width == width, layout.content == content, layout.pictures == pictures { return layout }
-        if state.layout?.content != content {
-            state.anchor = 0
-            state.focus = 0
-        }
         let layout = computeLayout(width: width)
+        if let old = state.layout, old.content != content { state.follow(from: old, to: layout) }
         state.layout = layout
         return layout
     }
@@ -517,7 +567,7 @@ struct SelectableText: Screen {
             y += lines[i].height + lineGap
             if let picture = lines[i].picture { y += picture.size.y + Self.pictureGap * 2 }
         }
-        return Layout(content: content, pictures: pictures, width: width, characters: characters, lines: lines, height: y)
+        return Layout(content: content, pictures: pictures, paragraphIDs: paragraphIDs, width: width, characters: characters, lines: lines, height: y)
     }
 
     private static let pictureGap: Float = 3
@@ -552,6 +602,7 @@ private struct SelectionArea: UIComponent {
     let size: ImVec2
     let layout: SelectableText.Layout
     let state: SelectableTextState
+    let onRightClick: ((Int) -> Void)?
 
     nonisolated func render() {
         MainActor.assumeIsolated {
@@ -567,7 +618,7 @@ private struct SelectionArea: UIComponent {
             let point = ImVec2(mouse.x - origin.x, mouse.y - origin.y)
             if ImGui.IsItemHovered(0), ImGui.IsMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue), false) {
                 let offset = SelectableText.character(at: point, in: layout)
-                state.menuParagraph = layout.characters[..<min(offset, layout.characters.count)].count(where: \.isNewline)
+                onRightClick?(layout.characters[..<min(offset, layout.characters.count)].count(where: \.isNewline))
             }
             if ImGui.IsItemActivated() {
                 switch ImGui.GetMouseClickedCount(0) {

@@ -53,6 +53,10 @@ public actor PeerFiles {
     static let pieceSize = 48 * 1_024
     /// Pieces that are asked for before the first of them has come, so that a long way doesn't slow the transfer down.
     static let window = 8
+    /// Files that come from one peer at the same time. The others wait for their turn. All pieces that are asked for
+    /// can wait at the sender at once, and must stay far below
+    /// ``WebRTCDataChannelTransport/maxUnsentControlBytes``, where it ends the connection.
+    static let maxFiles = 4
 
     /// A file that comes.
     private struct Incoming {
@@ -84,6 +88,10 @@ public actor PeerFiles {
     private let mail: LobbyMail
     private var links: [UUID: Link] = [:]
     private var incoming: [LobbyStamp: Incoming] = [:]
+    /// Files that will be in ``incoming`` once their part on this computer is open, and the link that they come from.
+    private var beginning: [LobbyStamp: UUID] = [:]
+    /// Files that are complete and being checked. They still count as accepted.
+    private var finishing: Set<LobbyStamp> = []
     private var outgoing: [LobbyStamp: Outgoing] = [:]
     /// Pieces that were asked for while the file is opened and compared with the offer.
     private var opening: [LobbyStamp: (link: UUID, requests: [(offset: Int64, count: Int)])] = [:]
@@ -213,11 +221,13 @@ public actor PeerFiles {
     private func end(_ message: LobbyMessageToOne, because reason: LobbyTransfer.Reason) async {
         let id = message.id
         closeOutgoing(id)
-        try? incoming.removeValue(forKey: id)?.handle.close()
+        let file = incoming.removeValue(forKey: id)
+        try? file?.handle.close()
         if !message.isOwn, message.transfer?.step == .accepted, let path = message.transfer?.path {
             try? FileManager.default.removeItem(atPath: path)
         }
         await mail.setTransfer(LobbyTransfer(.ended, because: reason, path: message.isOwn ? message.transfer?.path : nil), of: id)
+        if let file { await beginWaiting(on: file.link) }
     }
 
     private func closeOutgoing(_ id: LobbyStamp) {
@@ -308,9 +318,30 @@ public actor PeerFiles {
 
     // MARK: - Receiving
 
+    /// Starts to get a file that the user accepted, or leaves it for ``beginWaiting(on:)`` if enough others come.
     private func begin(_ id: LobbyStamp, on link: UUID) async {
-        guard incoming[id] == nil, let message = await mail.message(id), let file = message.file,
-              let path = message.transfer?.path else { return }
+        guard incoming[id] == nil, beginning[id] != link, !finishing.contains(id),
+              incoming.values.count(where: { $0.link == link }) + beginning.values.count(where: { $0 == link }) < Self.maxFiles
+        else { return }
+        beginning[id] = link
+        let hasBegun = await openPartialFile(id, on: link)
+        if beginning[id] == link { beginning[id] = nil }
+        if hasBegun { await advance(id) } else { await beginWaiting(on: link) }
+    }
+
+    /// Goes on with accepted files that have waited until others were done.
+    private func beginWaiting(on link: UUID) async {
+        guard let peer = links[link], peer.isReady else { return }
+        for message in await mail.messages where !message.isOwn && message.transfer?.step == .accepted
+            && message.correspondent.node == peer.node {
+            await begin(message.id, on: link)
+        }
+    }
+
+    /// Returns whether the file is in ``incoming`` now.
+    private func openPartialFile(_ id: LobbyStamp, on link: UUID) async -> Bool {
+        guard let message = await mail.message(id), let file = message.file, message.transfer?.step == .accepted,
+              let path = message.transfer?.path else { return false }
         do {
             let (handle, size) = try await Self.onQueue {
                 let handle = try FileHandle(forUpdating: URL(fileURLWithPath: path))
@@ -322,14 +353,16 @@ public actor PeerFiles {
                 return (handle, size)
             }
             guard await mail.message(id)?.transfer == message.transfer, links[link] != nil, incoming[id] == nil else {
-                return try handle.close()
+                try handle.close()
+                return false
             }
             incoming[id] = Incoming(file: file, handle: handle, link: link, received: size, requested: size)
             await mail.setProgress(size, of: id)
-            await advance(id)
+            return true
         } catch {
             logger.info("Can't go on with a file: \(error)")
             await fail(id, because: .notSaved)
+            return false
         }
     }
 
@@ -379,6 +412,7 @@ public actor PeerFiles {
     private func finish(_ id: LobbyStamp) async {
         guard let message = await mail.message(id), message.transfer?.step == .accepted, let path = message.transfer?.path,
               let file = incoming.removeValue(forKey: id) else { return }
+        finishing.insert(id)
         do {
             let saved = try await Self.onQueue { try Self.install(URL(fileURLWithPath: path), file.handle, as: file.file) }
             await mail.setTransfer(LobbyTransfer(.arrived, path: saved.path), of: id)
@@ -387,6 +421,8 @@ public actor PeerFiles {
             logger.info("Can't save a file: \(error)")
             await fail(id, because: error as? PeerFileError == .noSuchFile ? .gone : .notSaved)
         }
+        finishing.remove(id)
+        await beginWaiting(on: file.link)
     }
 
     private func fail(_ id: LobbyStamp, because reason: LobbyTransfer.Reason) async {

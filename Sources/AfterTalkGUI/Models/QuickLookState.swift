@@ -220,6 +220,8 @@ final class QuickLookController {
     /// Content-fit signature last applied to the Quick Look window so it resizes cleanly
     /// to fit each item's content without overriding subsequent user drags.
     var lastAppliedFitKey: String = ""
+    /// The size that fits what was shown last.
+    var fittedSize = ImVec2(420, 140)
 
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0

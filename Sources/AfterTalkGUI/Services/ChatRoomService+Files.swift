@@ -16,6 +16,8 @@ struct ChatFile: Equatable {
     let isOwn: Bool
     /// Bytes that are there, while it is on its way.
     var progress: Int64?
+    /// It was accepted, and other files of the same peer come first.
+    var isWaiting = false
     /// What is left, once it can be told.
     var secondsLeft: TimeInterval?
 
@@ -54,7 +56,9 @@ struct ChatFile: Equatable {
 
     /// How far it is, in one line.
     @MainActor var progressLine: String {
-        guard let progress else { return "It goes on when both computers are connected." }
+        guard let progress else {
+            return isWaiting ? "Waiting for other files to arrive." : "It goes on when both computers are connected."
+        }
         if progress == file.total { return "Checking the file..." }
         let line = "\(Formatters.formatSize(progress)) of \(Formatters.formatSize(file.total))"
         guard let secondsLeft else { return line }
@@ -132,6 +136,10 @@ extension ChatRoomService {
         guard var file = ChatFile(message) else { return nil }
         guard let progress = fileProgress[message.id] else {
             fileStarts[message.id] = nil
+            // Files that come have progress only while the two computers are connected.
+            file.isWaiting = !file.isOwn && file.transfer.step == .accepted && messages.contains {
+                !$0.isOwn && $0.correspondent.node == message.correspondent.node && fileProgress[$0.id] != nil
+            }
             return file
         }
         file.progress = progress

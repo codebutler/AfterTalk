@@ -66,6 +66,9 @@ final class ResourceViewerState {
 
     let soundPlayer = MacSoundPlayer()
 
+    /// Goes up with each resource that is shown. Another file can have one with the same type and number.
+    private var previewCount = 0
+
     // MARK: - Lifecycle & Loading
 
     func beginLoading(fileName: String) {
@@ -168,6 +171,7 @@ final class ResourceViewerState {
         let key = "\(res.type.stringValue)#\(res.id)"
         guard force || key != lastSelectedKey else { return }
         lastSelectedKey = key
+        previewCount += 1
 
         soundPlayer.stop()
         destroyTextures()
@@ -209,10 +213,10 @@ final class ResourceViewerState {
                 primaryTextureID = uploaded.texID
                 primaryTextureSize = ImVec2(Float(uploaded.width), Float(uploaded.height))
                 if !pict.embeddedImages.isEmpty, pict.embeddedImageData == nil {
-                    let expectedKey = key
+                    let expected = previewCount
                     Task { @MainActor [weak self] in
                         guard let drawn = await PICTImages.draw(in: res.data, decoded: pict), let self, self.isOpen,
-                              self.lastSelectedKey == expectedKey,
+                              self.previewCount == expected,
                               let texID = QuickLookController.uploadRGBATexture(
                                   drawn.rgba, width: drawn.width, height: drawn.height
                               ) else { return }
@@ -223,12 +227,12 @@ final class ResourceViewerState {
                     }
                 } else if let embedded = pict.embeddedImageData,
                    PlatformBridge.decodeImage(embedded) == nil {
-                    let expectedKey = key
+                    let expected = previewCount
                     Task { @MainActor [weak self] in
                         guard let self,
                               let asyncDecoded = await PlatformBridge.decodeImageAsync(embedded),
                               self.isOpen,
-                              self.lastSelectedKey == expectedKey,
+                              self.previewCount == expected,
                               let texID = QuickLookController.uploadRGBATexture(
                                 asyncDecoded.rgba,
                                 width: asyncDecoded.width,

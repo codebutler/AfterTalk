@@ -222,6 +222,9 @@ final class RunningCommand: Sendable {
         return try await result(timeout: .seconds(20))
     }
 
+    /// Presses Ctrl-C.
+    func interrupt() { send(SIGINT) }
+
     private func send(_ signal: Int32) {
         guard !hasExited else { return }
         kill(processID, signal)

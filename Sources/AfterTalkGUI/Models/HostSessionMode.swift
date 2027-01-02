@@ -216,6 +216,8 @@ final class RemoteManagementService {
     @State var lanFallbackEnabled: Bool = false
     @State var lanBindScopeIndex: Int32 = 0 // 0 = Localhost only, 1 = LAN (0.0.0.0)
     @State var lanPort: String = "\(RemoteLANFallbackConfig.defaultPort)"
+    /// The last port that the text was. It stays in the file while the text is not one.
+    private var lastLANPort = RemoteLANFallbackConfig.defaultPort
     @State var lanTLSModeIndex: Int32 = 0 // 0 = Auto Self-Signed, 1 = Custom Certificate, 2 = Behind Reverse Proxy
     @State var serveBrowserAdminGUI: Bool = true
 
@@ -260,7 +262,7 @@ final class RemoteManagementService {
         if isRunning {
             let modes: [String] = [
                 allowP2P ? "P2P" : nil,
-                lanFallbackEnabled ? "LAN :\(lanPort)" : nil,
+                lanFallbackEnabled ? "LAN :\(Self.port(lanPort) ?? lastLANPort)" : nil,
             ].compactMap { $0 }
             let modeText = modes.isEmpty ? "No transports enabled" : modes.joined(separator: ", ")
             let keyCount = authorizedAdmins.count
@@ -284,6 +286,7 @@ final class RemoteManagementService {
         lanFallbackEnabled = rm.lanFallback.enabled
         lanBindScopeIndex = (rm.lanFallback.bindHost == "0.0.0.0") ? 1 : 0
         lanPort = "\(rm.lanFallback.port)"
+        lastLANPort = rm.lanFallback.port
         switch rm.lanFallback.tlsMode {
         case .autoSelfSigned: lanTLSModeIndex = 0
         case .customCertificate: lanTLSModeIndex = 1
@@ -298,9 +301,18 @@ final class RemoteManagementService {
         #endif
     }
 
+    private static func port(_ text: String) -> UInt16? {
+        UInt16(text.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    /// What is wrong with the text in the LAN port field.
+    var lanPortError: String {
+        !lanFallbackEnabled || Self.port(lanPort) != nil ? "" : "The LAN port must be a number from 1 to 65535. Until then it stays \(lastLANPort)."
+    }
+
     func buildConfig(lanPort: String? = nil) -> DaemonRemoteManagementConfig {
         let lanPort = lanPort ?? self.lanPort
-        let portVal = UInt16(lanPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? RemoteLANFallbackConfig.defaultPort
+        let portVal = Self.port(lanPort) ?? lastLANPort
         let tlsMode: RemoteTLSMode
         switch lanTLSModeIndex {
         case 1: tlsMode = .customCertificate
@@ -328,6 +340,7 @@ final class RemoteManagementService {
     /// it is, because the daemon, its admin page and `aft daemon` change it too.
     func persistConfig() {
         #if !os(WASI)
+        if let port = Self.port(lanPort) { lastLANPort = port }
         let old = knownSwitches
         let new = buildConfig()
         knownSwitches = new

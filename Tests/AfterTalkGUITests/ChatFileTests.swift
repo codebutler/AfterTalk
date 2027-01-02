@@ -52,6 +52,15 @@ struct ChatFileTests {
         )
     }
 
+    @Test("An accepted file says whether it waits for a connection or for other files")
+    func waiting() throws {
+        let service = ChatRoomService(), messages = [1, 2].map { message($0, LobbyTransfer(.accepted)) }
+        service.messages = messages
+        #expect(try #require(service.file(of: messages[1])).progressLine == "It goes on when both computers are connected.")
+        service.fileProgress = [messages[0].id: 0]
+        #expect(try #require(service.file(of: messages[1])).progressLine == "Waiting for other files to arrive.")
+    }
+
     /// Shows the messages as they come from the Lobby.
     private func show(_ messages: [LobbyMessageToOne], in service: ChatRoomService) {
         service.messages = messages

@@ -226,14 +226,15 @@ final class BackupService {
     func selectJob(at index: Int32) {
         selectedJobIndex = index
         let idx = Int(index)
+        // The draft belongs to the Add or Edit dialog while it is open.
         guard idx >= 0, idx < jobStatuses.count else {
-            clearDraft()
+            if !showTargetModal { clearDraft() }
             selectedSnapshots = []
             selectedSnapshotIndex = -1
             return
         }
         let job = jobStatuses[idx].job
-        loadDraft(from: job)
+        if !showTargetModal { loadDraft(from: job) }
         loadSnapshotsForSelectedJob()
     }
 

@@ -116,9 +116,11 @@ struct ChatRoomScreen: Screen {
                 state: window.transcriptState
             )
             .hangsBelowSecondRun()
+            .paragraphIDs(window.transcript.paragraphIDs)
+            .onRightClick { [self] in window.openMenu(atParagraph: $0) }
             .pictures(window.transcript.pictures) { [self] in window.texture(of: $0) }
             .menu { [self] in
-                let quote = window.quote(atParagraph: window.transcriptState.menuParagraph)
+                let quote = window.menuQuote
                 if let file = quote.flatMap({ window.files[$0.line] }) { fileItems(file) }
                 if let quote, window.hasClosedPicture(quote.line) {
                     MenuItem("Show Picture") { [self] in service.showPicture(of: quote.line, in: window) }
@@ -154,6 +156,7 @@ struct ChatRoomScreen: Screen {
         PlainList("##chat_people", count: window.people.count, selection: window.$selectedPerson, size: size) { [self] i in
             ChatPersonRowView(row: window.people[i], isSelected: window.selectedPerson == Int32(i))
         }
+        .rowID { [self] i in window.peopleIDs[i] }
         .rowHeight { [self] i in ChatPersonRowView.height(of: window.people[i]) }
         .typeAheadLabels { [self] i in window.people[i].name }
         .onDoubleClick { [self] i in
