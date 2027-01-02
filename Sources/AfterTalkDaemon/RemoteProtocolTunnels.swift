@@ -862,42 +862,7 @@ public final class DaemonProtocolTunnelHandler: Sendable {
             if let factory = customDDPFactory {
                 io = try await factory(iface, txType, promiscuous)
             } else {
-                let spec = DaemonTransportSpec(type: txType, interface: iface)
-                let resolvedTransport = try spec.resolveNetworkTransport().transport
-                let isUDPEthernet: Bool
-                if case .etherTalk(let resolvedInterface) = resolvedTransport,
-                   UDPEthernetSpec.isUDPEthernetInterface(resolvedInterface) {
-                    isUDPEthernet = true
-                } else {
-                    isUDPEthernet = false
-                }
-                let effectiveMode: RuntimeMode
-                if isUDPEthernet {
-                    // Rootless udp:// and udp-eth:// Ethernet interfaces are multi-socket UDP
-                    // devices that do not require BPF or the single-socket macOS XPC helper.
-                    effectiveMode = .standalone
-                } else if supervisor.options.useXPC,
-                          case .etherTalk(let resolvedInterface) = resolvedTransport,
-                          !PeerAppleTalkNode.isPeerInterface(resolvedInterface) {
-                    return BinaryTunnelOpenAck(
-                        ok: false,
-                        error: "Raw EtherTalk DDP tunnels require multi-socket and local-address control, which the single-socket macOS XPC helper does not support. Run the daemon in --mode standalone or tunnel over LToUDP, TashTalk, or AURP."
-                    )
-                } else {
-                    effectiveMode = supervisor.options.useXPC ? .xpc : .standalone
-                }
-                let effectiveReceiveInterface = await Self.resolveDefaultReceiveInterface(supervisor: supervisor)
-                // Rootless udp:// and udp-eth:// Ethernet transports send and receive encapsulated
-                // frames on the same UDP socket; do not attach a BPF receive interface (e.g. pktap).
-                let tunnelReceiveInterface = isUDPEthernet ? nil : effectiveReceiveInterface
-                let opened = try await AppleTalkDatagramOpener.open(
-                    transport: resolvedTransport,
-                    mode: effectiveMode,
-                    replySocket: 0x20,
-                    receiveInterface: tunnelReceiveInterface,
-                    promiscuous: promiscuous
-                )
-                io = opened.io
+                io = try await openDDP(interface: iface, transportType: txType, promiscuous: promiscuous)
             }
         } catch {
             return BinaryTunnelOpenAck(ok: false, error: error.localizedDescription)
@@ -912,69 +877,118 @@ public final class DaemonProtocolTunnelHandler: Sendable {
         }
 
         Task {
-            // Inbound DDP -> remote client pump
-            let rxTask = Task {
-                var failures = 0
-                while !Task.isCancelled {
-                    let received: AppleTalkDatagram?
-                    do {
-                        received = try await io.readDDP()
-                        failures = 0
-                    } catch {
-                        // One failed read can be a passing problem. After a second of them the interface
-                        // is gone, and the other side has to know.
-                        failures += 1
-                        if failures >= 200, !Task.isCancelled {
-                            await channel.sendError(error.localizedDescription)
-                            break
-                        }
-                        received = nil
-                    }
-                    guard let dg = received else {
-                        try? await Task.sleep(for: .milliseconds(5))
-                        continue
-                    }
-                    let msg = TunneledDDPMessage.datagram(
-                        sourceNet: dg.sourceNet,
-                        sourceNode: dg.sourceNode,
-                        sourceSocket: dg.sourceSocket,
-                        destNet: dg.destinationNet,
-                        destNode: dg.destinationNode,
-                        destSocket: dg.destinationSocket,
-                        protocolType: dg.protocolType,
-                        payload: dg.payload
-                    )
-                    if let encoded = try? CBORCodableEncoder().encode(msg) {
-                        do {
-                            try await channel.send(TunnelMessageFraming.encode(encoded))
-                        } catch {
-                            break
-                        }
-                    }
-                }
-            }
+            let rxTask = Task { await Self.pumpDatagrams(from: io, to: channel) }
 
-            // Outbound client -> DDP pump
-            let messages = TunnelMessageFraming.makeMessageStream(from: channel)
-            for await raw in messages {
-                guard let msg = try? CBORCodableDecoder().decode(TunneledDDPMessage.self, from: raw) else { continue }
-                switch msg {
-                case .setLocalAddress(let net, let node):
-                    try? await io.setLocalAddress(network: net, node: node)
-                case .datagram(_, _, let ss, let dn, let dnode, let ds, let proto, let payload):
-                    try? await io.sendDDP(
-                        destination: AppleTalkAddress(network: dn, node: dnode, socket: ds),
-                        sourceSocket: ss,
-                        protocolType: proto,
-                        payload: payload
-                    )
-                }
-            }
+            await Self.pumpMessages(from: channel, to: io)
             rxTask.cancel()
             await io.close()
         }
 
         return BinaryTunnelOpenAck(ok: true, metadata: ["interface": .string(iface)])
+    }
+
+    /// Opens the AppleTalk network that a DDP tunnel is for.
+    private func openDDP(
+        interface iface: String,
+        transportType txType: String,
+        promiscuous: Bool
+    ) async throws -> any AppleTalkDatagramIO {
+        let spec = DaemonTransportSpec(type: txType, interface: iface)
+        let resolvedTransport = try spec.resolveNetworkTransport().transport
+        let isUDPEthernet: Bool
+        if case .etherTalk(let resolvedInterface) = resolvedTransport,
+           UDPEthernetSpec.isUDPEthernetInterface(resolvedInterface) {
+            isUDPEthernet = true
+        } else {
+            isUDPEthernet = false
+        }
+        let effectiveMode: RuntimeMode
+        if isUDPEthernet {
+            // Rootless udp:// and udp-eth:// Ethernet interfaces are multi-socket UDP
+            // devices that do not require BPF or the single-socket macOS XPC helper.
+            effectiveMode = .standalone
+        } else if supervisor.options.useXPC,
+                  case .etherTalk(let resolvedInterface) = resolvedTransport,
+                  !PeerAppleTalkNode.isPeerInterface(resolvedInterface) {
+            throw DaemonError.operationFailed(
+                "Raw EtherTalk DDP tunnels require multi-socket and local-address control, which the single-socket macOS XPC helper does not support. Run the daemon in --mode standalone or tunnel over LToUDP, TashTalk, or AURP."
+            )
+        } else {
+            effectiveMode = supervisor.options.useXPC ? .xpc : .standalone
+        }
+        let effectiveReceiveInterface = await Self.resolveDefaultReceiveInterface(supervisor: supervisor)
+        // Rootless udp:// and udp-eth:// Ethernet transports send and receive encapsulated
+        // frames on the same UDP socket; do not attach a BPF receive interface (e.g. pktap).
+        let tunnelReceiveInterface = isUDPEthernet ? nil : effectiveReceiveInterface
+        let opened = try await AppleTalkDatagramOpener.open(
+            transport: resolvedTransport,
+            mode: effectiveMode,
+            replySocket: 0x20,
+            receiveInterface: tunnelReceiveInterface,
+            promiscuous: promiscuous
+        )
+        return opened.io
+    }
+
+    /// Sends what arrives on the network to the remote client, until the tunnel or the network ends.
+    private static func pumpDatagrams(from io: any AppleTalkDatagramIO, to channel: BinaryTunnelChannel) async {
+        var failures = 0
+        while !Task.isCancelled {
+            let received: AppleTalkDatagram?
+            do {
+                received = try await io.readDDP()
+                failures = 0
+            } catch {
+                // One failed read can be a passing problem. After a second of them the interface
+                // is gone, and the other side has to know.
+                failures += 1
+                if failures >= 200, !Task.isCancelled {
+                    await channel.sendError(error.localizedDescription)
+                    break
+                }
+                received = nil
+            }
+            guard let dg = received else {
+                try? await Task.sleep(for: .milliseconds(5))
+                continue
+            }
+            let msg = TunneledDDPMessage.datagram(
+                sourceNet: dg.sourceNet,
+                sourceNode: dg.sourceNode,
+                sourceSocket: dg.sourceSocket,
+                destNet: dg.destinationNet,
+                destNode: dg.destinationNode,
+                destSocket: dg.destinationSocket,
+                protocolType: dg.protocolType,
+                payload: dg.payload
+            )
+            if let encoded = try? CBORCodableEncoder().encode(msg) {
+                do {
+                    try await channel.send(TunnelMessageFraming.encode(encoded))
+                } catch {
+                    break
+                }
+            }
+        }
+    }
+
+    /// Carries out what the remote client sends: datagrams for the network, and its own address.
+    private static func pumpMessages(from channel: BinaryTunnelChannel, to io: any AppleTalkDatagramIO) async {
+        let messages = TunnelMessageFraming.makeMessageStream(from: channel)
+        for await raw in messages {
+            guard let msg = try? CBORCodableDecoder().decode(TunneledDDPMessage.self, from: raw) else { continue }
+            switch msg {
+            case .setLocalAddress(let net, let node):
+                try? await io.setLocalAddress(network: net, node: node)
+            case .datagram(_, _, let ss, let dn, let dnode, let ds, let proto, let payload):
+                try? await io.sendDDP(
+                    destination: AppleTalkAddress(network: dn, node: dnode, socket: ds),
+                    sourceSocket: ss,
+                    protocolType: proto,
+                    payload: payload
+                )
+            }
+        }
     }
 
     // MARK: Timbuktu Proxy (TCP Transactions & Raw Unframed Streams)

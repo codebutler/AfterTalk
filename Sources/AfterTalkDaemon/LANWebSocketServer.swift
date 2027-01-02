@@ -118,41 +118,14 @@ public actor LANWebSocketServer {
             .detectingLostPeers()
             .childChannelInitializer { channel in
                 tracker.add(channel)
-                let wsUpgrader = NIOWebSocketServerUpgrader(
-                    maxFrameSize: 16 * 1024 * 1024,
-                    automaticErrorHandling: true,
-                    shouldUpgrade: { ch, head in
-                        // Accept RFC 6455 upgrades on `/ws` (ignoring query string).
-                        let pathOnly = head.uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? head.uri
-                        guard pathOnly == "/ws" else {
-                            return ch.eventLoop.makeSucceededFuture(nil)
-                        }
-                        return ch.eventLoop.makeSucceededFuture(HTTPHeaders())
-                    },
-                    upgradePipelineHandler: { ch, _ in
-                        let (frameStream, frameCont) = AsyncStream.makeStream(of: Data.self)
-                        let budget = AdminInboundBudget { tracker.authenticated(ch) }
-                        let wsHandler = LANWebSocketInboundHandler(continuation: frameCont, budget: budget)
-                        return ch.pipeline.addHandlers([UnauthenticatedByteLimit(budget: budget)], position: .first).flatMap {
-                            ch.pipeline.addHandler(wsHandler)
-                        }.map {
-                            let transport = WebSocketAdminFrameTransport(
-                                channel: ch,
-                                incomingFrames: frameStream,
-                                maskOutboundFrames: false,
-                                budget: budget
-                            )
-                            tracker.run {
-                                await LocalAdminControlServer.runAdminSession(
-                                    transport: transport,
-                                    dispatcher: disp,
-                                    daemonIdentity: identity,
-                                    onOpenTunnelChannel: openHandler
-                                )
-                            }
-                        }
-                    }
-                )
+                let wsUpgrader = Self.adminUpgrader(tracker: tracker) { transport in
+                    await LocalAdminControlServer.runAdminSession(
+                        transport: transport,
+                        dispatcher: disp,
+                        daemonIdentity: identity,
+                        onOpenTunnelChannel: openHandler
+                    )
+                }
 
                 let httpHandler = LANHTTPRequestHandler(
                     dispatcher: disp,
@@ -193,27 +166,67 @@ public actor LANWebSocketServer {
         }
 
         let actualPort = UInt16(ch.localAddress?.port ?? Int(config.port))
-        let displayHost = (config.bindHost == "0.0.0.0" || config.bindHost == "::") ? "127.0.0.1"
-            // An IPv6 address stands in brackets (RFC 3986 §3.2.2).
-            : config.bindHost.contains(":") ? "[\(config.bindHost)]" : config.bindHost
-        let tlsOn = sslContext != nil
-        let httpScheme = tlsOn ? "https" : "http"
-        let wsScheme = tlsOn ? "wss" : "ws"
-
-        let info = LANFallbackServerInfo(
-            bindHost: config.bindHost,
-            port: actualPort,
-            tlsEnabled: tlsOn,
-            tlsMode: config.tlsMode,
-            tlsSHA256Fingerprint: tlsSHA256,
-            tlsShortFingerprint: tlsShort,
-            httpBaseURL: "\(httpScheme)://\(displayHost):\(actualPort)",
-            webSocketURL: "\(wsScheme)://\(displayHost):\(actualPort)/ws"
-        )
+        let info = serverInfo(port: actualPort, tlsEnabled: sslContext != nil, tlsSHA256: tlsSHA256, tlsShort: tlsShort)
         self.group = elg
         self.serverChannel = ch
         self.serverInfo = info
         return info
+    }
+
+    /// Lets a connection to `/ws` become a WebSocket (RFC 6455) and starts `runSession` on it.
+    private static func adminUpgrader(
+        tracker: AdminConnectionTracker,
+        runSession: @escaping @Sendable (WebSocketAdminFrameTransport) async -> Void
+    ) -> NIOWebSocketServerUpgrader {
+        NIOWebSocketServerUpgrader(
+            maxFrameSize: 16 * 1024 * 1024,
+            automaticErrorHandling: true,
+            shouldUpgrade: { ch, head in
+                // Accept RFC 6455 upgrades on `/ws` (ignoring query string).
+                let pathOnly = head.uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? head.uri
+                guard pathOnly == "/ws" else {
+                    return ch.eventLoop.makeSucceededFuture(nil)
+                }
+                return ch.eventLoop.makeSucceededFuture(HTTPHeaders())
+            },
+            upgradePipelineHandler: { ch, _ in
+                let (frameStream, frameCont) = AsyncStream.makeStream(of: Data.self)
+                let budget = AdminInboundBudget { tracker.authenticated(ch) }
+                let wsHandler = LANWebSocketInboundHandler(continuation: frameCont, budget: budget)
+                return ch.pipeline.addHandlers([UnauthenticatedByteLimit(budget: budget)], position: .first).flatMap {
+                    ch.pipeline.addHandler(wsHandler)
+                }.map {
+                    let transport = WebSocketAdminFrameTransport(
+                        channel: ch,
+                        incomingFrames: frameStream,
+                        maskOutboundFrames: false,
+                        budget: budget
+                    )
+                    tracker.run {
+                        await runSession(transport)
+                    }
+                }
+            }
+        )
+    }
+
+    private func serverInfo(port: UInt16, tlsEnabled: Bool, tlsSHA256: String?, tlsShort: String?) -> LANFallbackServerInfo {
+        let displayHost = (config.bindHost == "0.0.0.0" || config.bindHost == "::") ? "127.0.0.1"
+            // An IPv6 address stands in brackets (RFC 3986 §3.2.2).
+            : config.bindHost.contains(":") ? "[\(config.bindHost)]" : config.bindHost
+        let httpScheme = tlsEnabled ? "https" : "http"
+        let wsScheme = tlsEnabled ? "wss" : "ws"
+
+        return LANFallbackServerInfo(
+            bindHost: config.bindHost,
+            port: port,
+            tlsEnabled: tlsEnabled,
+            tlsMode: config.tlsMode,
+            tlsSHA256Fingerprint: tlsSHA256,
+            tlsShortFingerprint: tlsShort,
+            httpBaseURL: "\(httpScheme)://\(displayHost):\(port)",
+            webSocketURL: "\(wsScheme)://\(displayHost):\(port)/ws"
+        )
     }
 
     /// Stops the LAN HTTP/HTTPS + WS/WSS server cleanly.
@@ -877,32 +890,12 @@ public enum LANWebSocketClientConnector {
             throw error
         }
 
-        let timeoutTask = rawChannel.eventLoop.scheduleTask(in: .seconds(8)) {
-            upgradePromise.fail(DaemonError.operationFailed("WebSocket upgrade timed out."))
-            rawChannel.close(promise: nil)
-        }
-        rawChannel.closeFuture.whenComplete { _ in
-            timeoutTask.cancel()
-            let reason = if !useTLS {
-                "The host did not accept the WebSocket connection."
-            } else if expectedNorm != nil {
-                "The host did not accept the connection, or its TLS certificate has another fingerprint."
-            } else {
-                "The host did not accept the connection, or its TLS certificate is not from a known authority. "
-                    + "A daemon that made its own certificate prints the SHA-256 fingerprint when it starts: give that as the TLS fingerprint."
-            }
-            upgradePromise.fail(DaemonError.operationFailed(reason))
-        }
-
         let upgraded: any Channel
         do {
-            upgraded = try await upgradePromise.futureResult.get()
-            timeoutTask.cancel()
-            // The user may have dismissed the dialog during the TLS upgrade.
-            // Stop before beginning the single-use invite handshake.
-            try Task.checkCancellation()
+            upgraded = try await waitForUpgrade(
+                of: rawChannel, promise: upgradePromise, useTLS: useTLS, hasFingerprint: expectedNorm != nil
+            )
         } catch {
-            timeoutTask.cancel()
             try? await rawChannel.close().get()
             try? await group.shutdownGracefully()
             throw error
@@ -920,6 +913,41 @@ public enum LANWebSocketClientConnector {
             daemonID: daemonID,
             credential: credential
         )
+    }
+
+    /// Waits until the host has made the connection a WebSocket.
+    ///
+    /// - Parameter hasFingerprint: Whether the user gave the fingerprint of the host's certificate,
+    ///   which decides what the error says.
+    private static func waitForUpgrade(
+        of rawChannel: any Channel,
+        promise upgradePromise: EventLoopPromise<any Channel>,
+        useTLS: Bool,
+        hasFingerprint: Bool
+    ) async throws -> any Channel {
+        let timeoutTask = rawChannel.eventLoop.scheduleTask(in: .seconds(8)) {
+            upgradePromise.fail(DaemonError.operationFailed("WebSocket upgrade timed out."))
+            rawChannel.close(promise: nil)
+        }
+        rawChannel.closeFuture.whenComplete { _ in
+            timeoutTask.cancel()
+            let reason = if !useTLS {
+                "The host did not accept the WebSocket connection."
+            } else if hasFingerprint {
+                "The host did not accept the connection, or its TLS certificate has another fingerprint."
+            } else {
+                "The host did not accept the connection, or its TLS certificate is not from a known authority. "
+                    + "A daemon that made its own certificate prints the SHA-256 fingerprint when it starts: give that as the TLS fingerprint."
+            }
+            upgradePromise.fail(DaemonError.operationFailed(reason))
+        }
+
+        defer { timeoutTask.cancel() }
+        let upgraded = try await upgradePromise.futureResult.get()
+        // The user may have dismissed the dialog during the TLS upgrade.
+        // Stop before beginning the single-use invite handshake.
+        try Task.checkCancellation()
+        return upgraded
     }
 }
 

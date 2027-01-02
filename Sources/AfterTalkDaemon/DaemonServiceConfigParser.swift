@@ -211,21 +211,17 @@ public enum DaemonServiceConfigParser {
         secrets: ServiceSecretSource
     ) throws -> AFPSharedVolumeConfig {
         if let rawURL = value.stringValue, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            do {
-                var parsed = try RemoteAFPProxyConfig.parse(rawURL)
-                if defaults.readOnly { parsed.isReadOnly = true }
-                return AFPSharedVolumeConfig(
-                    name: parsed.effectiveDisplayName,
-                    path: parsed.formattedURL(includeCredentials: false),
-                    kind: .remoteAFP,
-                    isReadOnly: parsed.isReadOnly,
-                    legacyVolumeSizeCap: defaults.legacyVolumeSizeCap,
-                    remoteAFPConfig: parsed,
-                    guestReadOnly: !defaults.guestWrite
-                )
-            } catch {
-                throw Self.unreadableProxyURL
-            }
+            var remote = try remoteVolume(fromURL: rawURL)
+            if defaults.readOnly { remote.isReadOnly = true }
+            return AFPSharedVolumeConfig(
+                name: remote.effectiveDisplayName,
+                path: remote.formattedURL(includeCredentials: false),
+                kind: .remoteAFP,
+                isReadOnly: remote.isReadOnly,
+                legacyVolumeSizeCap: defaults.legacyVolumeSizeCap,
+                remoteAFPConfig: remote,
+                guestReadOnly: !defaults.guestWrite
+            )
         }
 
         guard let obj = value.objectValue else {
@@ -234,84 +230,87 @@ public enum DaemonServiceConfigParser {
 
         let legacyCap = try legacyVolumeCap(obj["legacy_volume_cap"]) ?? defaults.legacyVolumeSizeCap
         let guestWrite = obj["guest_write"]?.boolValue ?? defaults.guestWrite
-
-        if let rawURL = obj["url"]?.stringValue, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            var parsed: RemoteAFPProxyConfig
-            do {
-                parsed = try RemoteAFPProxyConfig.parse(rawURL)
-            } catch {
-                throw Self.unreadableProxyURL
-            }
-            if let displayOverride = obj["display_name"]?.stringValue ?? obj["name"]?.stringValue,
-               !displayOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                parsed.displayName = displayOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if let ro = obj["read_only"]?.boolValue {
-                parsed.isReadOnly = ro
-            } else if defaults.readOnly {
-                parsed.isReadOnly = true
-            }
-            if let pwd = try secrets.value(of: "password", in: obj) {
-                parsed.password = pwd
-            }
-            if let pwd = try secrets.value(of: "volume_password", in: obj) {
-                parsed.volumePassword = pwd
-            }
-            if let allowCleartext = obj["allow_cleartext_password"]?.boolValue {
-                parsed.allowCleartextPassword = allowCleartext
-            }
-            return AFPSharedVolumeConfig(
-                name: parsed.effectiveDisplayName,
-                path: parsed.formattedURL(includeCredentials: false),
-                kind: .remoteAFP,
-                p2pAudience: peerAudience(obj) ?? .localLANOnly,
-                isReadOnly: parsed.isReadOnly,
-                legacyVolumeSizeCap: legacyCap,
-                remoteAFPConfig: parsed,
-                guestReadOnly: !guestWrite
-            )
+        let remote = if let rawURL = obj["url"]?.stringValue,
+                        !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try remoteVolume(fromURL: rawURL, overriddenBy: obj, defaults: defaults, secrets: secrets)
+        } else {
+            try remoteVolume(fromFields: obj, defaults: defaults, secrets: secrets)
         }
+        return AFPSharedVolumeConfig(
+            name: remote.effectiveDisplayName,
+            path: remote.formattedURL(includeCredentials: false),
+            kind: .remoteAFP,
+            p2pAudience: peerAudience(obj) ?? .localLANOnly,
+            isReadOnly: remote.isReadOnly,
+            legacyVolumeSizeCap: legacyCap,
+            remoteAFPConfig: remote,
+            guestReadOnly: !guestWrite
+        )
+    }
 
-        guard let rawHost = obj["host"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawHost.isEmpty else {
+    private static func remoteVolume(fromURL rawURL: String) throws -> RemoteAFPProxyConfig {
+        do {
+            return try RemoteAFPProxyConfig.parse(rawURL)
+        } catch {
+            throw unreadableProxyURL
+        }
+    }
+
+    /// Reads a volume given by its URL. Fields beside the URL replace what the URL says.
+    private static func remoteVolume(
+        fromURL rawURL: String,
+        overriddenBy obj: [String: DaemonValue],
+        defaults: AFPVolumeDefaults,
+        secrets: ServiceSecretSource
+    ) throws -> RemoteAFPProxyConfig {
+        var remote = try remoteVolume(fromURL: rawURL)
+        if let displayName = nonBlank((obj["display_name"]?.stringValue ?? obj["name"]?.stringValue).map(DaemonValue.string)) {
+            remote.displayName = displayName
+        }
+        if let readOnly = obj["read_only"]?.boolValue {
+            remote.isReadOnly = readOnly
+        } else if defaults.readOnly {
+            remote.isReadOnly = true
+        }
+        if let password = try secrets.value(of: "password", in: obj) {
+            remote.password = password
+        }
+        if let password = try secrets.value(of: "volume_password", in: obj) {
+            remote.volumePassword = password
+        }
+        if let allowCleartext = obj["allow_cleartext_password"]?.boolValue {
+            remote.allowCleartextPassword = allowCleartext
+        }
+        return remote
+    }
+
+    /// Reads a volume given by `host` and `volume`.
+    private static func remoteVolume(
+        fromFields obj: [String: DaemonValue],
+        defaults: AFPVolumeDefaults,
+        secrets: ServiceSecretSource
+    ) throws -> RemoteAFPProxyConfig {
+        guard let host = nonBlank(obj["host"]) else {
             throw DaemonError.invalidArgument("Each proxy_volumes object requires a non-empty 'host'.")
         }
-        guard let rawVol = (obj["volume"]?.stringValue)?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawVol.isEmpty else {
+        guard let volume = nonBlank(obj["volume"]) else {
             throw DaemonError.invalidArgument("Each proxy_volumes object requires a non-empty 'volume'.")
         }
         let port: UInt16 = try integer(obj["port"], "proxy_volumes port", default: RemoteAFPProxyConfig.defaultPort, in: 1...UInt16.max)
         let displayName = (obj["display_name"]?.stringValue ?? obj["name"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let username = (obj["username"]?.stringValue ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let password = try secrets.value(of: "password", in: obj)
-        let volumePassword = try secrets.value(of: "volume_password", in: obj)
-        let isGuest = obj["guest"]?.boolValue ?? username.isEmpty
-        let isReadOnly = obj["read_only"]?.boolValue ?? defaults.readOnly
-
-        let proxyCfg = RemoteAFPProxyConfig(
-            host: rawHost,
+        let username = nonBlank(obj["username"]) ?? ""
+        return RemoteAFPProxyConfig(
+            host: host,
             port: port,
-            remoteVolume: rawVol,
+            remoteVolume: volume,
             displayName: displayName,
-            isGuest: isGuest,
+            isGuest: obj["guest"]?.boolValue ?? username.isEmpty,
             username: username,
-            password: password,
-            volumePassword: volumePassword,
-            isReadOnly: isReadOnly,
+            password: try secrets.value(of: "password", in: obj),
+            volumePassword: try secrets.value(of: "volume_password", in: obj),
+            isReadOnly: obj["read_only"]?.boolValue ?? defaults.readOnly,
             allowCleartextPassword: obj["allow_cleartext_password"]?.boolValue
-        )
-        return AFPSharedVolumeConfig(
-            name: proxyCfg.effectiveDisplayName,
-            path: proxyCfg.formattedURL(includeCredentials: false),
-            kind: .remoteAFP,
-            p2pAudience: peerAudience(obj) ?? .localLANOnly,
-            isReadOnly: proxyCfg.isReadOnly,
-            legacyVolumeSizeCap: legacyCap,
-            remoteAFPConfig: proxyCfg,
-            guestReadOnly: !guestWrite
         )
     }
 
@@ -332,105 +331,12 @@ public enum DaemonServiceConfigParser {
         let serverName = cfg["server_name"]?.stringValue ?? AFPServerConfig.Defaults.serverName
         let volumeDefaults = try AFPVolumeDefaults(server: cfg)
 
-        let macEncoding: MacScriptEncoding
-        if let rawEnc = cfg["mac_encoding"]?.stringValue {
-            guard let parsed = MacScriptEncoding.parse(rawEnc) else {
-                throw DaemonError.invalidArgument("Invalid mac_encoding '\(rawEnc)'. Expected 'macroman' or 'shift-jis'.")
-            }
-            macEncoding = parsed
-        } else {
-            macEncoding = AFPServerConfig.Defaults.macEncoding
-        }
-
-        let unicodeNormalization: AFPUnicodeNormalization
-        if let rawNorm = cfg["unicode_normalization"]?.stringValue {
-            guard let parsed = AFPUnicodeNormalization.parse(rawNorm) else {
-                throw DaemonError.invalidArgument("Invalid unicode_normalization '\(rawNorm)'. Expected 'nfc', 'nfd', or 'preserve'.")
-            }
-            unicodeNormalization = parsed
-        } else {
-            unicodeNormalization = AFPServerConfig.Defaults.unicodeNormalization
-        }
-
-        var transportUAMPolicy: AFPTransportUAMPolicy = AFPServerConfig.Defaults.transportUAMPolicy
-        if let rawPreset = cfg["uam_policy"]?.stringValue {
-            guard let parsed = AFPTransportUAMPolicy.preset(named: rawPreset) else {
-                throw DaemonError.invalidArgument("Invalid uam_policy '\(rawPreset)'. Expected 'uniform' (no cleartext passwords over TCP), 'all', 'strict-tcp', or 'modern-tcp'.")
-            }
-            transportUAMPolicy = parsed
-        }
-        if let atList = Self.parseUAMValue(cfg["appletalk_uams"]) {
-            transportUAMPolicy.localTalkUAMs = atList
-            transportUAMPolicy.etherTalkUAMs = atList
-        } else if cfg["appletalk_uams"] != nil {
-            throw DaemonError.invalidArgument("Invalid appletalk_uams list. Expected UAM names (guest, cleartext, randnum, 2way, dhcast128, dhx2).")
-        }
-        if let ltList = Self.parseUAMValue(cfg["localtalk_uams"]) {
-            transportUAMPolicy.localTalkUAMs = ltList
-        } else if cfg["localtalk_uams"] != nil {
-            throw DaemonError.invalidArgument("Invalid localtalk_uams list.")
-        }
-        if let etList = Self.parseUAMValue(cfg["ethertalk_uams"]) {
-            transportUAMPolicy.etherTalkUAMs = etList
-        } else if cfg["ethertalk_uams"] != nil {
-            throw DaemonError.invalidArgument("Invalid ethertalk_uams list.")
-        }
-        if let tcpList = Self.parseUAMValue(cfg["tcp_uams"]) {
-            transportUAMPolicy.tcpUAMs = tcpList
-        } else if cfg["tcp_uams"] != nil {
-            throw DaemonError.invalidArgument("Invalid tcp_uams list.")
-        }
-
-        var parsedVolumes: [AFPSharedVolumeConfig] = []
-        if let volArray = cfg["volumes"]?.arrayValue {
-            for v in volArray {
-                guard let obj = v.objectValue else {
-                    throw DaemonError.invalidArgument("Each volume entry must be an object with 'local_path', 'image_path', or remote AFP proxy fields.")
-                }
-                let volume = try parseVolume(obj, defaults: volumeDefaults, secrets: secrets)
-                guard volume.kind != .folder || !volume.name.isEmpty else {
-                    throw DaemonError.invalidArgument("Each folder volume entry requires 'local_path' and 'name'.")
-                }
-                parsedVolumes.append(volume)
-            }
-        }
-
-        if let imageArray = cfg["images"]?.arrayValue {
-            for entry in imageArray {
-                if let str = entry.stringValue, !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let (imgPath, explicitName) = AFPVolumeFactory.parseImageSpec(str)
-                    parsedVolumes.append(AFPSharedVolumeConfig(
-                        name: explicitName ?? "",
-                        path: DaemonConfigStore.expandPath(imgPath),
-                        kind: .diskImage,
-                        isReadOnly: true
-                    ))
-                } else if let obj = entry.objectValue,
-                          let rawPath = obj["image_path"]?.stringValue ?? obj["local_path"]?.stringValue ?? obj["path"]?.stringValue,
-                          !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let volName = obj["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    parsedVolumes.append(AFPSharedVolumeConfig(
-                        name: volName,
-                        path: DaemonConfigStore.expandPath(rawPath),
-                        kind: .diskImage,
-                        isReadOnly: true
-                    ))
-                } else {
-                    throw DaemonError.invalidArgument("Each entry in config.images must be a file path string or {image_path|path, name?}.")
-                }
-            }
-        }
-
-        if let proxyArray = cfg["proxy_volumes"]?.arrayValue {
-            for (index, entry) in proxyArray.enumerated() {
-                do {
-                    parsedVolumes.append(try parseProxyVolumeValue(entry, defaults: volumeDefaults, secrets: secrets))
-                } catch {
-                    throw DaemonError.invalidArgument("Entry \(index + 1) of proxy_volumes: \(error.localizedDescription)")
-                }
-            }
-        }
-
+        let macEncoding = try macEncoding(cfg)
+        let unicodeNormalization = try unicodeNormalization(cfg)
+        let transportUAMPolicy = try transportUAMPolicy(cfg)
+        let parsedVolumes = try parseVolumeList(cfg["volumes"], defaults: volumeDefaults, secrets: secrets)
+            + parseImageList(cfg["images"])
+            + parseProxyVolumeList(cfg["proxy_volumes"], defaults: volumeDefaults, secrets: secrets)
         if requireVolumes && parsedVolumes.isEmpty {
             throw DaemonError.invalidArgument("afp_server requires config.volumes, config.images, or config.proxy_volumes.")
         }
@@ -453,6 +359,177 @@ public enum DaemonServiceConfigParser {
         let loginMessage = cfg["login_message"]?.stringValue ?? AFPServerConfig.Defaults.loginMessage
         let machineType = cfg["machine_type"]?.stringValue ?? AFPServerConfig.Defaults.machineType
 
+        let accounts = try parseAFPAccounts(cfg, allowChangePassword: allowChangePassword, secrets: secrets)
+        let users = accounts.users
+        if cfg["allow_change_password"]?.boolValue == true, !users.contains(where: \.canChangePassword) {
+            throw DaemonError.invalidArgument(
+                "'allow_change_password' needs an account with its password in the credential vault ('auth_pass_secret' or 'password_secret') under a key that nothing else uses, so that a new one can be saved."
+            )
+        }
+        if !allowGuest && users.isEmpty {
+            throw DaemonError.invalidArgument("afp_server requires 'auth_user' or 'users' when 'allow_guest' is false.")
+        }
+
+        let config = AFPServerConfig.build(
+            serverName: serverName,
+            enableAppleTalk: enableAppleTalk,
+            enableTCP: enableTCP,
+            tcpHost: tcpHost,
+            tcpPort: tcpPort,
+            enableBonjour: enableBonjour,
+            enableSLP: enableSLP,
+            slpPort: slpPort,
+            machineType: machineType,
+            transportUAMPolicy: transportUAMPolicy,
+            macEncoding: macEncoding,
+            unicodeNormalization: unicodeNormalization,
+            allowGuest: allowGuest,
+            users: users,
+            allowChangePassword: allowChangePassword,
+            savePassword: { username, password in
+                guard let key = accounts.savedKey(username),
+                      let text = MacRomanCodec.decode(Data(password)) else {
+                    throw DaemonError.operationFailed("The password of this account cannot be saved.")
+                }
+                try await secrets.save(text, forKey: key)
+            },
+            minimumPasswordLength: minPasswordLength,
+            disallowSamePassword: disallowSamePassword,
+            loginMessage: loginMessage
+        )
+
+        return ParsedAFPServerConfig(
+            config: config,
+            volumes: parsedVolumes,
+            primaryAuthUser: users.first?.username,
+            primaryAuthPassword: users.first?.password ?? "",
+            allowChangePassword: allowChangePassword,
+            transportSpec: transportSpec
+        )
+    }
+
+    private static func macEncoding(_ cfg: [String: DaemonValue]) throws -> MacScriptEncoding {
+        guard let raw = cfg["mac_encoding"]?.stringValue else { return AFPServerConfig.Defaults.macEncoding }
+        guard let parsed = MacScriptEncoding.parse(raw) else {
+            throw DaemonError.invalidArgument("Invalid mac_encoding '\(raw)'. Expected 'macroman' or 'shift-jis'.")
+        }
+        return parsed
+    }
+
+    private static func unicodeNormalization(_ cfg: [String: DaemonValue]) throws -> AFPUnicodeNormalization {
+        guard let raw = cfg["unicode_normalization"]?.stringValue else { return AFPServerConfig.Defaults.unicodeNormalization }
+        guard let parsed = AFPUnicodeNormalization.parse(raw) else {
+            throw DaemonError.invalidArgument("Invalid unicode_normalization '\(raw)'. Expected 'nfc', 'nfd', or 'preserve'.")
+        }
+        return parsed
+    }
+
+    /// Reads which ways to log in each network offers: the preset `uam_policy`, then the lists for
+    /// single networks, which replace what the preset says.
+    private static func transportUAMPolicy(_ cfg: [String: DaemonValue]) throws -> AFPTransportUAMPolicy {
+        var policy: AFPTransportUAMPolicy = AFPServerConfig.Defaults.transportUAMPolicy
+        if let rawPreset = cfg["uam_policy"]?.stringValue {
+            guard let parsed = AFPTransportUAMPolicy.preset(named: rawPreset) else {
+                throw DaemonError.invalidArgument("Invalid uam_policy '\(rawPreset)'. Expected 'uniform' (no cleartext passwords over TCP), 'all', 'strict-tcp', or 'modern-tcp'.")
+            }
+            policy = parsed
+        }
+        if let atList = Self.parseUAMValue(cfg["appletalk_uams"]) {
+            policy.localTalkUAMs = atList
+            policy.etherTalkUAMs = atList
+        } else if cfg["appletalk_uams"] != nil {
+            throw DaemonError.invalidArgument("Invalid appletalk_uams list. Expected UAM names (guest, cleartext, randnum, 2way, dhcast128, dhx2).")
+        }
+        if let ltList = Self.parseUAMValue(cfg["localtalk_uams"]) {
+            policy.localTalkUAMs = ltList
+        } else if cfg["localtalk_uams"] != nil {
+            throw DaemonError.invalidArgument("Invalid localtalk_uams list.")
+        }
+        if let etList = Self.parseUAMValue(cfg["ethertalk_uams"]) {
+            policy.etherTalkUAMs = etList
+        } else if cfg["ethertalk_uams"] != nil {
+            throw DaemonError.invalidArgument("Invalid ethertalk_uams list.")
+        }
+        if let tcpList = Self.parseUAMValue(cfg["tcp_uams"]) {
+            policy.tcpUAMs = tcpList
+        } else if cfg["tcp_uams"] != nil {
+            throw DaemonError.invalidArgument("Invalid tcp_uams list.")
+        }
+        return policy
+    }
+
+    private static func parseVolumeList(
+        _ value: DaemonValue?,
+        defaults volumeDefaults: AFPVolumeDefaults,
+        secrets: ServiceSecretSource
+    ) throws -> [AFPSharedVolumeConfig] {
+        var volumes: [AFPSharedVolumeConfig] = []
+        for v in value?.arrayValue ?? [] {
+            guard let obj = v.objectValue else {
+                throw DaemonError.invalidArgument("Each volume entry must be an object with 'local_path', 'image_path', or remote AFP proxy fields.")
+            }
+            let volume = try parseVolume(obj, defaults: volumeDefaults, secrets: secrets)
+            guard volume.kind != .folder || !volume.name.isEmpty else {
+                throw DaemonError.invalidArgument("Each folder volume entry requires 'local_path' and 'name'.")
+            }
+            volumes.append(volume)
+        }
+        return volumes
+    }
+
+    /// Reads `images`: disk image files, each given by its path or by an object.
+    private static func parseImageList(_ value: DaemonValue?) throws -> [AFPSharedVolumeConfig] {
+        var volumes: [AFPSharedVolumeConfig] = []
+        for entry in value?.arrayValue ?? [] {
+            if let str = entry.stringValue, !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let (imgPath, explicitName) = AFPVolumeFactory.parseImageSpec(str)
+                volumes.append(AFPSharedVolumeConfig(
+                    name: explicitName ?? "",
+                    path: DaemonConfigStore.expandPath(imgPath),
+                    kind: .diskImage,
+                    isReadOnly: true
+                ))
+            } else if let obj = entry.objectValue,
+                      let rawPath = obj["image_path"]?.stringValue ?? obj["local_path"]?.stringValue ?? obj["path"]?.stringValue,
+                      !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let volName = obj["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                volumes.append(AFPSharedVolumeConfig(
+                    name: volName,
+                    path: DaemonConfigStore.expandPath(rawPath),
+                    kind: .diskImage,
+                    isReadOnly: true
+                ))
+            } else {
+                throw DaemonError.invalidArgument("Each entry in config.images must be a file path string or {image_path|path, name?}.")
+            }
+        }
+        return volumes
+    }
+
+    private static func parseProxyVolumeList(
+        _ value: DaemonValue?,
+        defaults volumeDefaults: AFPVolumeDefaults,
+        secrets: ServiceSecretSource
+    ) throws -> [AFPSharedVolumeConfig] {
+        var volumes: [AFPSharedVolumeConfig] = []
+        for (index, entry) in (value?.arrayValue ?? []).enumerated() {
+            do {
+                volumes.append(try parseProxyVolumeValue(entry, defaults: volumeDefaults, secrets: secrets))
+            } catch {
+                throw DaemonError.invalidArgument("Entry \(index + 1) of proxy_volumes: \(error.localizedDescription)")
+            }
+        }
+        return volumes
+    }
+
+    /// Reads the accounts of an AFP server: `auth_user`, then those in `users`.
+    ///
+    /// - Returns: The accounts, and the vault key under which a user's changed password is saved.
+    private static func parseAFPAccounts(
+        _ cfg: [String: DaemonValue],
+        allowChangePassword: Bool,
+        secrets: ServiceSecretSource
+    ) throws -> (users: [AFPServerUser], savedKey: @Sendable (String) -> String?) {
         let authUserRaw = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let authUser: String? = authUserRaw.isEmpty ? nil : authUserRaw
         let authPass = try authUser.map {
@@ -491,51 +568,7 @@ public enum DaemonServiceConfigParser {
             user.canChangePassword = allowChangePassword && savedKey(user.username) != nil
             return user
         }
-        if cfg["allow_change_password"]?.boolValue == true, !users.contains(where: \.canChangePassword) {
-            throw DaemonError.invalidArgument(
-                "'allow_change_password' needs an account with its password in the credential vault ('auth_pass_secret' or 'password_secret') under a key that nothing else uses, so that a new one can be saved."
-            )
-        }
-        if !allowGuest && users.isEmpty {
-            throw DaemonError.invalidArgument("afp_server requires 'auth_user' or 'users' when 'allow_guest' is false.")
-        }
-
-        let config = AFPServerConfig.build(
-            serverName: serverName,
-            enableAppleTalk: enableAppleTalk,
-            enableTCP: enableTCP,
-            tcpHost: tcpHost,
-            tcpPort: tcpPort,
-            enableBonjour: enableBonjour,
-            enableSLP: enableSLP,
-            slpPort: slpPort,
-            machineType: machineType,
-            transportUAMPolicy: transportUAMPolicy,
-            macEncoding: macEncoding,
-            unicodeNormalization: unicodeNormalization,
-            allowGuest: allowGuest,
-            users: users,
-            allowChangePassword: allowChangePassword,
-            savePassword: { username, password in
-                guard let key = savedKey(username),
-                      let text = MacRomanCodec.decode(Data(password)) else {
-                    throw DaemonError.operationFailed("The password of this account cannot be saved.")
-                }
-                try await secrets.save(text, forKey: key)
-            },
-            minimumPasswordLength: minPasswordLength,
-            disallowSamePassword: disallowSamePassword,
-            loginMessage: loginMessage
-        )
-
-        return ParsedAFPServerConfig(
-            config: config,
-            volumes: parsedVolumes,
-            primaryAuthUser: users.first?.username,
-            primaryAuthPassword: users.first?.password ?? "",
-            allowChangePassword: allowChangePassword,
-            transportSpec: transportSpec
-        )
+        return (users, savedKey)
     }
 
     // MARK: 2. Retro Proxy & TLS Bridge
@@ -828,27 +861,8 @@ public enum DaemonServiceConfigParser {
         secrets: ServiceSecretSource,
         serviceHostPorts: [UInt16] = []
     ) throws -> ParsedARAPConfig {
-        let protocolMode: DialInProtocolMode
-        if let rawProto = firstSet(cfg["protocol_mode"], cfg["mode"])?.stringValue {
-            guard let parsed = DialInProtocolMode.parse(rawProto) else {
-                throw DaemonError.invalidArgument("Invalid dial-in protocol_mode '\(rawProto)'. Expected 'auto', 'arap', or 'ppp'.")
-            }
-            protocolMode = parsed
-        } else if cfg["ppp"]?.boolValue == true {
-            protocolMode = .ppp
-        } else {
-            protocolMode = ARAPServerConfiguration.Defaults.protocolMode
-        }
-
-        let pppAuthMode: PPPAuthMode
-        if let rawAuth = cfg["ppp_auth_mode"]?.stringValue {
-            guard let parsed = PPPAuthMode.parse(rawAuth) else {
-                throw DaemonError.invalidArgument("Invalid ppp_auth_mode '\(rawAuth)'. Expected 'auto', 'pap', 'chap', or 'none'.")
-            }
-            pppAuthMode = parsed
-        } else {
-            pppAuthMode = ARAPServerConfiguration.Defaults.pppAuthMode
-        }
+        let protocolMode = try dialInProtocolMode(cfg)
+        let pppAuthMode = try pppAuthMode(cfg)
 
         let serialPath = cfg["serial_device"]?.stringValue
         let enableSerialFlag = cfg["enable_serial"]?.boolValue
@@ -859,43 +873,14 @@ public enum DaemonServiceConfigParser {
         let tcpPort = try optionalInteger(cfg["tcp_port"], "tcp_port") as UInt16?
         let tcpBindHost = cfg["tcp_bind_host"]?.stringValue
 
-        let modemMode: ATModemMode
-        if let rawMode = cfg["modem_mode"]?.stringValue?.lowercased() {
-            switch rawMode {
-            case "physical", "physical_modem", "physicalmodemanswer", "hayes":
-                modemMode = .physicalModemAnswer
-            case "direct", "raw", "directrawmnp4", "direct_raw_mnp4":
-                modemMode = .directRawMNP4
-            default:
-                modemMode = .nullModemEmulator
-            }
-        } else if cfg["modem_answer"]?.boolValue == true {
-            modemMode = .physicalModemAnswer
-        } else {
-            modemMode = ARAPServerConfiguration.Defaults.modemMode
-        }
+        let modemMode = modemMode(cfg)
 
         let network = try integer(cfg["network"], "network", default: ARAPServerConfiguration.Defaults.network)
         // Unset, guests may only dial in when there are no accounts (``ARAPAuthPolicy``).
         let allowGuest = cfg["allow_guest"]?.boolValue
         let maxConnect = try integer(cfg["max_connect_time_seconds"], "max_connect_time_seconds", default: ARAPServerConfiguration.Defaults.maxConnectTimeSeconds)
 
-        var users: [ARAPUserAccount] = []
-        if let authUser = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !authUser.isEmpty {
-            let authPass = try requiredAccountPassword(cfg, field: "auth_pass", username: authUser, secrets: secrets)
-            users.append(ARAPUserAccount(username: authUser, password: authPass))
-        }
-        if let arr = cfg["users"]?.arrayValue {
-            for item in arr {
-                guard let obj = item.objectValue,
-                      let u = obj["username"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty else {
-                    continue
-                }
-                let p = try requiredAccountPassword(obj, field: "password", username: u, secrets: secrets)
-                users.append(ARAPUserAccount(username: u, password: p))
-            }
-        }
-
+        let users = try parseDialInUsers(cfg, secrets: secrets)
         let pppMRU = try integer(cfg["ppp_mru"], "ppp_mru", default: ARAPServerConfiguration.Defaults.pppMRU)
         let pppICMP = cfg["ppp_enable_icmp_proxy"]?.boolValue ?? ARAPServerConfiguration.Defaults.pppEnableICMPProxy
 
@@ -936,6 +921,60 @@ public enum DaemonServiceConfigParser {
             primaryAuthUser: users.first?.username,
             primaryAuthPassword: users.first?.password ?? ""
         )
+    }
+
+    private static func dialInProtocolMode(_ cfg: [String: DaemonValue]) throws -> DialInProtocolMode {
+        if let raw = firstSet(cfg["protocol_mode"], cfg["mode"])?.stringValue {
+            guard let parsed = DialInProtocolMode.parse(raw) else {
+                throw DaemonError.invalidArgument("Invalid dial-in protocol_mode '\(raw)'. Expected 'auto', 'arap', or 'ppp'.")
+            }
+            return parsed
+        }
+        return cfg["ppp"]?.boolValue == true ? .ppp : ARAPServerConfiguration.Defaults.protocolMode
+    }
+
+    private static func pppAuthMode(_ cfg: [String: DaemonValue]) throws -> PPPAuthMode {
+        guard let raw = cfg["ppp_auth_mode"]?.stringValue else { return ARAPServerConfiguration.Defaults.pppAuthMode }
+        guard let parsed = PPPAuthMode.parse(raw) else {
+            throw DaemonError.invalidArgument("Invalid ppp_auth_mode '\(raw)'. Expected 'auto', 'pap', 'chap', or 'none'.")
+        }
+        return parsed
+    }
+
+    private static func modemMode(_ cfg: [String: DaemonValue]) -> ATModemMode {
+        switch cfg["modem_mode"]?.stringValue?.lowercased() {
+        case "physical", "physical_modem", "physicalmodemanswer", "hayes":
+            return .physicalModemAnswer
+        case "direct", "raw", "directrawmnp4", "direct_raw_mnp4":
+            return .directRawMNP4
+        case .some:
+            return .nullModemEmulator
+        case nil:
+            return cfg["modem_answer"]?.boolValue == true ? .physicalModemAnswer : ARAPServerConfiguration.Defaults.modemMode
+        }
+    }
+
+    /// Reads who may dial in: `auth_user`, then the accounts in `users`.
+    private static func parseDialInUsers(
+        _ cfg: [String: DaemonValue],
+        secrets: ServiceSecretSource
+    ) throws -> [ARAPUserAccount] {
+        var users: [ARAPUserAccount] = []
+        if let authUser = cfg["auth_user"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !authUser.isEmpty {
+            let authPass = try requiredAccountPassword(cfg, field: "auth_pass", username: authUser, secrets: secrets)
+            users.append(ARAPUserAccount(username: authUser, password: authPass))
+        }
+        if let arr = cfg["users"]?.arrayValue {
+            for item in arr {
+                guard let obj = item.objectValue,
+                      let u = obj["username"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty else {
+                    continue
+                }
+                let p = try requiredAccountPassword(obj, field: "password", username: u, secrets: secrets)
+                users.append(ARAPUserAccount(username: u, password: p))
+            }
+        }
+        return users
     }
 
     // MARK: 7. AppleTalk Router
