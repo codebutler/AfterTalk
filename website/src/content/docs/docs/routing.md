@@ -52,6 +52,8 @@ Set **Mode** to **Non-Seed** for the port on that network, and leave the numbers
 2. Enter the other router’s hostname or IP address and click **Add**. AURP normally uses UDP port `387` on both sides.
 3. Click **Start**. When the other side has added you as well, its zones appear in your Chooser.
 
+If the other router can’t be reached, your own networks still work, and AfterTalk keeps trying. The tab and **Router Activity** say what is wrong.
+
 ![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](/AfterTalk/gui/light/router-aurp.png)
 ![Router AURP Tunnels settings in AfterTalk showing a configured GlobalTalk peer over UDP port 387](/AfterTalk/gui/dark/router-aurp.png)
 

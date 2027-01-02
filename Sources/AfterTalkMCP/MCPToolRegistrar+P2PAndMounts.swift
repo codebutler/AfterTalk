@@ -17,7 +17,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_status",
-            description: "Inspect host P2P Trusted Peers identity (peer code & fingerprint — never private keys), Nostr relay status, Trusted Peers, pending requests, blocked peers, and optional live online Directory search.",
+            description: "Inspect this computer's Peer Sharing identity (peer code & fingerprint — never private keys), Nostr relay status, trusted peers, pending requests, blocked peers, and optional live online directory search.",
             inputSchema: objSchema(properties: [
                 "include_directory": ["type": "boolean"],
                 "query": ["type": "string"],
@@ -34,7 +34,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_configure",
-            description: "Enable/disable host P2P Trusted Peers and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy (who may ask to connect: 'directory_and_codes', 'codes_only' for people with your peer code or an invite, which also keeps this computer out of the Directory, 'paused' for nobody), AppleTalk zone, Nostr relays, TURN relay, or automatic safe soft-seed local LAN bridging. Peers, and strangers in the Lobby and the directory, see the name of this computer.",
+            description: "Enable/disable Peer Sharing and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy (who may ask to connect: 'directory_and_codes', 'codes_only' for people with your peer code or an invite, which also keeps this computer out of the directory, 'paused' for nobody), AppleTalk zone, Nostr relays, TURN relay, or automatic safe soft-seed local LAN bridging. Peers, and strangers in the Lobby and the directory, see the name of this computer.",
             inputSchema: objSchema(properties: [
                 "enabled": ["type": "boolean"],
                 "visibility": ["type": "string", "enum": .array(PeerVisibility.allCases.map { .string($0.rawValue) })],
@@ -129,7 +129,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_peer",
-            description: "Manage host P2P Trusted Peers & ACLs: create invite links (with custom expires_hours and share_overrides), request trust, connect to Public nodes, disconnect a trusted peer until connect or the next start, approve/ignore/cancel/revoke/block/unblock peers (by aft1... ID or short fingerprint prefix), and update permissions or per-share ACLs.",
+            description: "Manage trusted peers and their permissions: create invite links (with custom expires_hours and share_overrides), request trust, connect to Public nodes, disconnect a trusted peer until connect or the next start, approve/ignore/cancel/revoke/block/unblock peers (by aft1... ID or short fingerprint prefix), and update permissions or per-share ACLs.",
             inputSchema: objSchema(
                 properties: [
                     "action": ["type": "string", "enum": ["invite", "request", "connect_public", "connect", "disconnect", "approve", "ignore", "cancel", "revoke", "block", "unblock", "set_permissions", "set_share_acl"]],

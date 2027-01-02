@@ -8,6 +8,7 @@
 import Foundation
 import TestSupport
 import Testing
+@testable import AfterTalkCLI
 
 @Suite("aft: commands that refuse to guess", .timeLimit(.minutes(2)))
 struct CommandSafetyTests {
@@ -89,6 +90,22 @@ struct CommandSafetyTests {
         #expect(blocked.exitCode == 0, "\(blocked)")
         let status = try await computer.aft(["p2p", "status"])
         #expect(status.output.contains("Blocked Peers (1)"), "\(status)")
+    }
+
+    @Test("A change to a peer that could not be saved is an error")
+    func unsavedPeerChange() async throws {
+        defer { computer.remove() }
+        // The settings folder can't be created, because a file has its name.
+        try Data().write(to: computer.home.appendingPathComponent(".config"))
+        let result = try await computer.aft(["p2p", "block", String(repeating: "ab", count: 32)])
+        #expect(result.exitCode != 0 && !result.output.contains("Blocked"), "\(result)")
+    }
+
+    @Test("`aft talk info` finds the port after an IPv6 address", arguments: [
+        ("::1", "::1", 548), ("fe80::1", "fe80::1", 548), ("[::1]:8548", "::1", 8548), ("mac.local:8548", "mac.local", 8548),
+    ] as [(String, String, UInt16)])
+    func hostAndPort(typed: String, host: String, port: UInt16) {
+        #expect(TalkCommand.Info.splitHostPort(typed, defaultPort: 548) == (host, port))
     }
 
     @Test("`aft p2p run` refuses a visibility, identity or interface it cannot use", arguments: [

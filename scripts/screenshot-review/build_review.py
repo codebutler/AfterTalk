@@ -1081,6 +1081,12 @@ def main() -> int:
     out_dark = out_dir / "screenshots" / "dark"
     out_light.mkdir(parents=True, exist_ok=True)
     out_dark.mkdir(parents=True, exist_ok=True)
+    # The page shows every picture in these folders, so those of an earlier run must go first.
+    for folder in (out_light, out_dark):
+        for old in folder.glob("icons-*.png" if args.icons_only else "*.png"):
+            old.unlink()
+    (out_dir / "screenshots" / "icons-manifest.json").unlink(missing_ok=True)
+    failures = 0
 
     metadata = json.loads(METADATA_PATH.read_text(encoding="utf-8"))
     known_screens: dict[str, dict[str, Any]] = metadata.get("screens", {})
@@ -1113,7 +1119,6 @@ def main() -> int:
 
         print(f"==> Running {len(jobs)} headless offscreen Metal capture passes (jobs={max(1, args.jobs)})...", flush=True)
         total_copied = 0
-        failures = 0
 
         with tempfile.TemporaryDirectory(prefix="aftertalk-review-") as tmp:
             scratch_root = Path(tmp)
@@ -1206,6 +1211,9 @@ def main() -> int:
     )
     if discovered_meta:
         print(f"    Auto-discovered {len(discovered_meta)} new screen(s): {sorted(discovered_meta.keys())}")
+    if failures > 0:
+        print(f"ERROR: {failures} capture pass(es) failed, so the page lacks their screens.", file=sys.stderr)
+        return 1
     return 0
 
 

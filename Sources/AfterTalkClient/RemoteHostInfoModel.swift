@@ -1070,10 +1070,10 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
             if afp.supportsServerMessages { caps.append("Messages") }
             if afp.supportsReconnect { caps.append("Reconnect") }
             if !caps.isEmpty { details.append("Flags: \(caps.joined(separator: ", "))") }
-            serviceLines.append("  AFP File Sharing: \(details.isEmpty ? "Enabled" : details.joined(separator: ", "))")
+            serviceLines.append("  AppleShare: \(details.isEmpty ? "Enabled" : details.joined(separator: ", "))")
         } else if !seedAFPVersions.isEmpty || !seedSupportedUAMs.isEmpty {
             let vStr = seedAFPVersions.joined(separator: ", ")
-            serviceLines.append("  AFP File Sharing: \(vStr.isEmpty ? "Enabled" : vStr)")
+            serviceLines.append("  AppleShare: \(vStr.isEmpty ? "Enabled" : vStr)")
         }
         if let tb = timbuktu {
             var details: [String] = [tb.platform]

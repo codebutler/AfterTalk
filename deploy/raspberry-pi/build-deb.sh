@@ -84,9 +84,14 @@ chmod 0750 /etc/aftertalk
 if [ ! -f /etc/aftertalk/daemon.json ]; then
   su -s /bin/sh aftertalk -c "/usr/bin/aft daemon init --config /etc/aftertalk/daemon.json" || true
 fi
+# On for a new installation. Later it stays as the administrator left it: deb-systemd-helper remembers that.
+if deb-systemd-helper --quiet was-enabled aftertalk-daemon.service; then
+  deb-systemd-helper enable aftertalk-daemon.service >/dev/null || true
+else
+  deb-systemd-helper update-state aftertalk-daemon.service >/dev/null || true
+fi
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
-  systemctl enable aftertalk-daemon.service || true
   # After an upgrade ($2 is the version before), the old program is still running. Respects a policy-rc.d.
   if [ -n "$2" ]; then action=restart; else action=start; fi
   deb-systemd-invoke "$action" aftertalk-daemon.service || true
@@ -100,7 +105,6 @@ cat > "$PKG_ROOT/DEBIAN/prerm" <<'EOF'
 set -e
 if [ "$1" = remove ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   deb-systemd-invoke stop aftertalk-daemon.service || true
-  systemctl disable aftertalk-daemon.service || true
 fi
 exit 0
 EOF
@@ -109,6 +113,9 @@ chmod 0755 "$PKG_ROOT/DEBIAN/prerm"
 cat > "$PKG_ROOT/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
+if [ "$1" = purge ] && command -v deb-systemd-helper >/dev/null 2>&1; then
+  deb-systemd-helper purge aftertalk-daemon.service >/dev/null || true
+fi
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
 fi

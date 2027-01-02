@@ -252,6 +252,83 @@ struct AppleTalkRouterUnitTests {
         #expect(table.lookup(network: 200)?.distance == 0)
     }
 
+    @Test("processRTMPData reports added, distance change, and an empty delta on an unchanged replay")
+    func rtmpDataDeltaReportsChange() {
+        var table = RoutingTable()
+        table.addDirectlyConnected(range: AppleTalkNetworkRange(start: 100, end: 100), portID: "portA", isExtended: false)
+        let peer = AppleTalkAddress(network: 100, node: 254, socket: 0)
+        func tuples(distance: UInt8) -> [RTMPRouteTuple] {
+            (0..<50).map { RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: UInt16(300 + $0), end: UInt16(300 + $0)), distance: distance, isExtended: false) }
+        }
+
+        // First broadcast installs every route; none of a 50-tuple ("multi-packet") set is dropped.
+        let first = table.processRTMPData(tuples: tuples(distance: 2), fromPort: "portA", sender: peer)
+        #expect(first.added.count == 50)
+        #expect(!first.isEmpty)
+        for start in 300..<350 { #expect(table.lookup(network: UInt16(start))?.distance == 3) }
+
+        // Replaying the identical broadcast changes nothing: the delta is empty, so the caller can
+        // skip the O(table) indirect-route reconciliation without losing any route.
+        let replay = table.processRTMPData(tuples: tuples(distance: 2), fromPort: "portA", sender: peer)
+        #expect(replay.isEmpty)
+        #expect(replay.added.isEmpty && replay.removed.isEmpty && !replay.changed)
+        #expect(table.entries.count == 51)
+
+        // A better metric for the same routes is a real change: `changed`, not empty.
+        let closer = table.processRTMPData(tuples: tuples(distance: 1), fromPort: "portA", sender: peer)
+        #expect(closer.changed)
+        #expect(!closer.isEmpty)
+        #expect(table.lookup(network: 300)?.distance == 2)
+    }
+
+    @Test("processRTMPData reports an equal-cost takeover that only moves a route's source port")
+    func rtmpDataDeltaReportsEqualCostPortTakeover() {
+        // A network learned through one neighbour at distance 2, then offered at the SAME resulting
+        // distance by a neighbour on a different port. The route's distance does not change, but its
+        // source port does — which changes what is exportable to AURP tunnel peers. The delta must
+        // report a change so the caller runs the indirect-route reconciliation. (Devin review, PR 697.)
+        var table = RoutingTable()
+        let range = AppleTalkNetworkRange(start: 500, end: 500)
+        let peerA = AppleTalkAddress(network: 10, node: 1, socket: 0)
+        let peerB = AppleTalkAddress(network: 20, node: 1, socket: 0)
+        let viaA = table.processRTMPData(tuples: [RTMPRouteTuple(networkRange: range, distance: 1, isExtended: false)], fromPort: "portA", sender: peerA)
+        #expect(viaA.added.count == 1)
+        #expect(table.entry(forExactRange: range)?.portID == "portA")
+
+        // Same resulting distance (1 + 1 == 2) from a different port: distance unchanged, port changes.
+        let takeover = table.processRTMPData(tuples: [RTMPRouteTuple(networkRange: range, distance: 1, isExtended: false)], fromPort: "portB", sender: peerB)
+        #expect(takeover.added.isEmpty && takeover.removed.isEmpty)
+        #expect(takeover.changed)
+        #expect(!takeover.isEmpty)
+        #expect(table.entry(forExactRange: range)?.portID == "portB")
+
+        // Replaying that same offer now changes nothing.
+        let replay = table.processRTMPData(tuples: [RTMPRouteTuple(networkRange: range, distance: 1, isExtended: false)], fromPort: "portB", sender: peerB)
+        #expect(replay.isEmpty)
+    }
+
+    @Test("processRTMPData reports a state change when a route is poisoned without a distance change")
+    func rtmpDataDeltaReportsPoisonStateChange() {
+        // A neighbour poisons (Notify Neighbor, distance 31) a route it previously advertised. The
+        // distance is unchanged but the route goes Good -> Bad; the caller (and restoreExteriorRoutes)
+        // must be able to see that something changed so a waiting exterior offer can take over and the
+        // AURP reconciliation runs. (Devin review, PR 697.)
+        var table = RoutingTable()
+        let range = AppleTalkNetworkRange(start: 600, end: 600)
+        let peer = AppleTalkAddress(network: 30, node: 1, socket: 0)
+        _ = table.processRTMPData(tuples: [RTMPRouteTuple(networkRange: range, distance: 1, isExtended: false)], fromPort: "portA", sender: peer)
+        #expect(table.entry(forExactRange: range)?.state == .good)
+
+        let poison = table.processRTMPData(tuples: [RTMPRouteTuple(networkRange: range, distance: RTMPConstants.badDistance, isExtended: false)], fromPort: "portA", sender: peer)
+        #expect(poison.changed)
+        #expect(!poison.isEmpty)
+        #expect(table.entry(forExactRange: range)?.state == .bad0)
+
+        // A second poison of an already-bad route changes nothing.
+        let again = table.processRTMPData(tuples: [RTMPRouteTuple(networkRange: range, distance: RTMPConstants.badDistance, isExtended: false)], fromPort: "portA", sender: peer)
+        #expect(again.isEmpty)
+    }
+
     // MARK: - ZIP ZIT, GetNetInfo, ExtendedReply & ATP Pagination
 
     @Test("ZIP GetNetInfo flags, zone multicast hash, and ExtendedReply reassembly")
