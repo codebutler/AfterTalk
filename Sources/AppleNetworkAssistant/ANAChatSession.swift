@@ -626,6 +626,8 @@ public actor ANAChatSession {
         }
         lastMessagePacket = .now
         try await sendPacket(packet)
+        // Sending can take a while, and the workstation needs its time from when the packet left.
+        lastMessagePacket = .now
     }
 
     private func sendPacket(_ packet: ANAChatPacket) async throws {

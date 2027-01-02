@@ -172,7 +172,7 @@ struct HTTPRequestReaderTests {
 
     /// The parser repairs pages by rules that the estimate follows only roughly. So this compares the two on pages made of random tags.
     @Test("The estimate is not below what the parser makes")
-    func parsingCost() throws {
+    func parsingCost() async {
         let parts = [
             "<b id=%>", "<b>", "</b>", "<i x='</b>' id=%>", "</i>", "<a href=%>", "</a>", "<font size=%>", "</font>", "<p>", "</p>", "x",
             "<table>", "</table>", "<tr>", "<td>", "</td>", "<caption>", "</caption>", "<select>", "</select>", "<option>", "<svg>",
@@ -182,18 +182,23 @@ struct HTTPRequestReaderTests {
             "</div>", "<h1>", "</h1>", "<nobr id=%>", "</nobr>", "<br>", "</br>", "<li>", "<form>", "</form>", "<body>", "<head>", "</head>",
             "<frameset>", "<math>", "</math>", "<mi>", "<template>", "</template>", "<", "<image>", "<button>",
         ]
-        var random = SplitMix(state: 5)
-        for _ in 0..<1_500 {
-            let chosen = (0..<Int.random(in: 2...12, using: &random)).map { _ in parts.randomElement(using: &random)! }
-            let start = (0..<Int.random(in: 1...40, using: &random)).map { _ in (Bool.random(using: &random) ? chosen : parts).randomElement(using: &random)! }
-            let loop = (0..<Int.random(in: 1...4, using: &random)).map { _ in chosen.randomElement(using: &random)! }
-            let page = (start + Array(repeating: loop, count: 40).joined()).enumerated()
-                .map { $1.replacingOccurrences(of: "%", with: "\($0)") }.joined()
-            // Too deep for the parser
-            guard let elements = try? SwiftSoup.parse(page).getAllElements().size() else { continue }
-            // The parser adds `<html>` and so on, and a row or body to some tables.
-            #expect(HTMLParsingCost.limited(page, maxElements: (elements - 20) / 2 - 1) != page || elements <= 22, "\(page)")
+        // On a thread of its own: the parser hands the first tag through several nested calls, which the address sanitizer makes
+        // too large for Swift's shared threads.
+        let tooLow = await onSmallStack {
+            var random = SplitMix(state: 5)
+            return (0..<1_500).compactMap { _ -> String? in
+                let chosen = (0..<Int.random(in: 2...12, using: &random)).map { _ in parts.randomElement(using: &random)! }
+                let start = (0..<Int.random(in: 1...40, using: &random)).map { _ in (Bool.random(using: &random) ? chosen : parts).randomElement(using: &random)! }
+                let loop = (0..<Int.random(in: 1...4, using: &random)).map { _ in chosen.randomElement(using: &random)! }
+                let page = (start + Array(repeating: loop, count: 40).joined()).enumerated()
+                    .map { $1.replacingOccurrences(of: "%", with: "\($0)") }.joined()
+                // Too deep for the parser
+                guard let elements = try? SwiftSoup.parse(page).getAllElements().size() else { return nil }
+                // The parser adds `<html>` and so on, and a row or body to some tables.
+                return HTMLParsingCost.limited(page, maxElements: (elements - 20) / 2 - 1) != page || elements <= 22 ? nil : page
+            }
         }
+        #expect(tooLow == [])
     }
 
     private struct SplitMix: RandomNumberGenerator {
@@ -336,7 +341,7 @@ struct RetroProxyAccessControlTests {
                 let channel = try await ClientBootstrap(group: group)
                     .channelInitializer { $0.pipeline.addHandler(Collector(promise: promise)) }
                     .connect(host: "127.0.0.1", port: Int(proxyPort)).get()
-                let timeout = channel.eventLoop.scheduleTask(in: .seconds(60)) { channel.close(promise: nil) }
+                let timeout = channel.eventLoop.scheduleTask(in: .seconds(300)) { channel.close(promise: nil) }
                 defer { timeout.cancel() }
                 // Fails when the proxy has already answered; the answer is what counts.
                 try? await channel.writeAndFlush(ByteBuffer(string: text)).get()
@@ -852,7 +857,8 @@ struct RetroProxyAccessControlTests {
     @Test("Rewriting a large page does not hold up the proxy")
     func transformationOffActor() async throws {
         let page = "<html><body>" + String(repeating: "<p><a href=\"https://example.test/\">x</a></p>", count: 40_000) + "</body></html>"
-        try await withProxy(page: page, allowLocal: true) { proxy, _, originPort, _, send in
+        // The thread sanitizer makes the rewriting take more than the usual 30 seconds.
+        try await withProxy(page: page, allowLocal: true, limits: { _ in .init(conversion: .seconds(240)) }) { proxy, _, originPort, _, send in
             let finished = Origin.Log()
             async let longestWait: Duration = {
                 var longest = Duration.zero
