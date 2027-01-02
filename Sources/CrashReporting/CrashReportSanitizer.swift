@@ -10,7 +10,6 @@
 // backtracking or mangling legitimate OS/app versions.
 
 import Foundation
-import PAPProtocol
 import Utilities
 #if os(macOS) && canImport(SentryWithoutUIKit)
 public import SentryWithoutUIKit
@@ -52,7 +51,7 @@ public enum CrashReportSanitizer {
 
     /// Known Classic Mac OS AppleTalk NBP entity types used to recognize `Object:Type@Zone`
     /// tuples unambiguously without false positives on C++ / Swift symbols.
-    private static let knownNBPTypes: Set<String> = Set([
+    private static let knownNBPTypes = Locked<Set<String>>([
         "afpserver",
         "workstation",
         "timelord",
@@ -66,7 +65,15 @@ public enum CrashReportSanitizer {
         "netboot",
         "arap",
         "snmppower",
-    ] + ClassicPrinterType.allKnownNBPTypes.map { $0.lowercased() })
+    ])
+
+    /// Adds the NBP types of printers, so that their names are redacted too. Programs that deal with printers call it
+    /// before ``CrashReportingService/startIfAllowed(config:store:environment:isDebugBuild:linuxUploadTransport:)``.
+    ///
+    /// This module doesn't know the printers itself, because the Finder extension and the helper use it too.
+    public static func addNBPTypes(_ types: [String]) {
+        knownNBPTypes.withLock { $0.formUnion(types.map { $0.lowercased() }) }
+    }
 
     /// URL schemes whose entire authority/path may contain hostnames, server names,
     /// AppleTalk addresses, share names, or invite tokens.
@@ -251,7 +258,7 @@ public enum CrashReportSanitizer {
                 }
                 // Ensure the user part is not a known NBP type or protocol keyword, and `@` precedes a host char.
                 let passPart = String(chars[(cIdx + 1)..<i]).lowercased()
-                if knownNBPTypes.contains(passPart) {
+                if knownNBPTypes.withLock({ $0.contains(passPart) }) {
                     return nil
                 }
                 if i + 1 < n && (chars[i + 1].isLetter || chars[i + 1].isNumber || chars[i + 1] == "[") {
@@ -454,7 +461,7 @@ public enum CrashReportSanitizer {
                     if let cIdx = colonIdx, cIdx > lastRedactedEnd, cIdx + 1 < i {
                         let typeText = String(chars[(cIdx + 1)..<i]).trimmingCharacters(in: .whitespaces)
                         let typeLower = typeText.lowercased()
-                        let isKnownType = knownNBPTypes.contains(typeLower)
+                        let isKnownType = knownNBPTypes.withLock { $0.contains(typeLower) }
                         let looksLikeCompactNBP = !typeText.contains(" ")
                             && !typeText.isEmpty
                             && typeText.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }

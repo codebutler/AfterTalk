@@ -40,7 +40,9 @@ struct PrinterDescriptionTests {
     /// Printers that AfterTalk pretends to be are left out, because each has settings of its own.
     @Test("Other code doesn't name a printer", arguments: ClassicPrinterType.allCases.filter { $0.virtual == nil })
     func namedOnce(_ printer: ClassicPrinterType) throws {
-        let names = Set((printer.allNBPTypes + printer.recognizedNBPTypes + [printer.rawValue]).map { "\"\($0.lowercased())\"" })
+        // A short name without a digit, "epson", is also the name of a company.
+        let shortNames = [printer.rawValue].filter { $0.contains(where: \.isNumber) }
+        let names = Set((printer.allNBPTypes + printer.recognizedNBPTypes + shortNames).map { "\"\($0.lowercased())\"" })
         let files = Self.sources.filter { file in names.contains { file.code.contains($0) } }.map(\.name)
         #expect(files.count == 1, "\(printer.displayName) is named in \(files.joined(separator: ", "))")
     }

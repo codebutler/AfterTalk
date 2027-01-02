@@ -142,7 +142,7 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 ```
 
 ### Adding a Printer - One Description, One Line
-Everything that AfterTalk knows about a kind of printer is in its `ClassicPrinterType` in `Sources/PAPProtocol/Printers/`: names, NBP types, icon, and what its jobs look like. The Chooser, `aft`, AirPrint, the MCP tools, the Network Map, the peers' firewall and the crash reports read it.
+Everything that AfterTalk knows about a kind of printer is in its `ClassicPrinterType` in `Sources/PAPProtocol/Printers/`: names, NBP types, icon, and what its jobs look like. The Chooser, `aft`, AirPrint, the MCP tools, the Network Map, the peers' packet filter and the crash reports read it.
 1. Write the description beside its driver, or in a file of its own if `PAPPrinterDriver`, `RasterPAPPrinterDriver` or `StyleWriterPrinterDriver` can print to it.
 2. Give it to its driver in `PrinterDrivers.all`.
 3. Add its tests, and a word in `docs/REFERENCE.md` and `website/src/content/docs/docs/printing.md`.

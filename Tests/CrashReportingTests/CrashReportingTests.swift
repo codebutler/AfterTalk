@@ -136,6 +136,13 @@ struct CrashReportingTests {
         #expect(scrubbed.contains("AfterTalk 1.2.3"))
     }
 
+    @Test("The name of a printer is redacted once its NBP type is known")
+    func printerNames() {
+        CrashReportSanitizer.addNBPTypes(["Test Printer 880"])
+        let scrubbed = CrashReportSanitizer.sanitizeString("printing to Jane Printer:Test Printer 880@Home failed")
+        #expect(!scrubbed.contains("Jane") && !scrubbed.contains("Home"))
+    }
+
     @Test("Sanitizer redacts AppleTalk net.node.socket addresses and NBP tuples")
     func sanitizeAppleTalkAndNBP() {
         let input = "AFP error on 65280.128.254 and AppleTalk 42.10.252 connecting to Macintosh IIci:AFPServer@Office and LaserWriter 16/600:LaserWriter@*"
