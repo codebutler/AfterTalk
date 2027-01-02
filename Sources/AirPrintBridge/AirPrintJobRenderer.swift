@@ -220,7 +220,7 @@ public enum AirPrintJobRenderer {
                 title: title,
                 colorMode: colorMode
             )
-        case .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter6500:
+        case .imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter4500, .colorStyleWriter6500:
             return try renderForRasterPrinter(
                 documentData: documentData,
                 format: format,
@@ -316,7 +316,7 @@ public enum AirPrintJobRenderer {
                 wire = VintagePrinterEncoder.encodeTextForImageWriterII(text)
             case .imageWriterLQ:
                 wire = VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
-            case .deskWriter, .colorStyleWriter6500:
+            case .deskWriter, .colorStyleWriter4500, .colorStyleWriter6500:
                 wire = VintagePrinterEncoder.encodeTextForDeskWriter(text)
             case .epsonStylus:
                 wire = ESCP2Encoder.encodeText(text)
@@ -344,7 +344,7 @@ public enum AirPrintJobRenderer {
         }
         func height(of page: RasterPage) -> Int {
             if isPicture { return area.height }
-            guard let edges = targetPrinterType.sheetEdges else { return .max }
+            guard let edges = targetPrinterType.sheetEdges(color: colorMode) else { return .max }
             // A page shorter than Letter paper, such as a label, goes on a Letter sheet and keeps its size.
             guard targetPrinterType == .epsonStylus else {
                 return Int((paper(for: page) ?? .letter).height * Double(area.dpi)) - edges
@@ -375,6 +375,10 @@ public enum AirPrintJobRenderer {
                 encoded = VintagePrinterEncoder.encodeImageForImageWriterLQ(
                     dithered,
                     colorMode: colorMode
+                )
+            case .colorStyleWriter4500:
+                encoded = VintagePrinterEncoder.encodeImageForColorStyleWriter4500(
+                    dithered, color: colorMode, paper: paper(for: page)
                 )
             case .colorStyleWriter6500:
                 encoded = VintagePrinterEncoder.encodeImageForColorStyleWriter6500(

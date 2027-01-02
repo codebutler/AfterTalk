@@ -478,7 +478,7 @@ public enum PrintOutputBackend {
             let res = try StyleWriterDecoder().decode(data, limits: .streaming, onPage: output)
             isTruncated = res.isTruncated
             diagnosticNote = res.summary
-        case .laserWriter, .epsonStylus, .epsonShared, .colorStyleWriter6500, .laserWriter300:
+        case .laserWriter, .epsonStylus, .epsonShared, .colorStyleWriter4500, .colorStyleWriter6500, .laserWriter300:
             isTruncated = false
             diagnosticNote = nil
         }
@@ -694,7 +694,7 @@ public enum PrintOutputBackend {
     /// Prepare a local file for transmission to any classic AppleTalk printer over PAP:
     /// - `.laserWriter`: delegates to ``preparePostScript(from:)``.
     /// - `.styleWriter`, `.laserWriter300`: throws ``PrintBackendError/printerNotSupported(_:)``. ``StyleWriterPrinterDriver`` makes its jobs.
-    /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`, `.epsonStylus`, `.colorStyleWriter6500`:
+    /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`, `.epsonStylus`, `.colorStyleWriter4500`, `.colorStyleWriter6500`:
     ///   - Raw printer escape streams (`.iw2`, `.iwlq`, `.pcl`, `.prn`, `.raw`, or leading `ESC`) pass through verbatim.
     ///   - Raster images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.ppm`, `.tif`, `.tiff`, `.gif`) are decoded to RGBA
     ///     and encoded with ``VintagePrinterEncoder``.
@@ -733,6 +733,8 @@ public enum PrintOutputBackend {
                     return VintagePrinterEncoder.encodeImageForImageWriterII(page, colorMode: colorMode, pitch: .extended72)
                 case .imageWriterLQ:
                     return VintagePrinterEncoder.encodeImageForImageWriterLQ(page, colorMode: colorMode)
+                case .colorStyleWriter4500:
+                    return VintagePrinterEncoder.encodeImageForColorStyleWriter4500(page, color: colorMode)
                 case .colorStyleWriter6500:
                     return VintagePrinterEncoder.encodeImageForColorStyleWriter6500(page, color: colorMode)
                 case .deskWriter:
@@ -759,7 +761,7 @@ public enum PrintOutputBackend {
             return VintagePrinterEncoder.encodeTextForImageWriterII(text)
         case .imageWriterLQ:
             return VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
-        case .deskWriter, .colorStyleWriter6500:
+        case .deskWriter, .colorStyleWriter4500, .colorStyleWriter6500:
             return VintagePrinterEncoder.encodeTextForDeskWriter(text)
         case .epsonStylus:
             return ESCP2Encoder.encodeText(text)
