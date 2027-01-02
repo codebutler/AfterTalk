@@ -111,7 +111,7 @@ struct PrintingActivityScreen: Screen {
                 var subtitleParts: [String] = []
                 if printing.isRunning {
                     let ifaceDetail: String = {
-                        if printing.livePrinters != nil || !printing.networks.isEmpty {
+                        if !printing.networks.isEmpty {
                             return NetworkInterfaceDisplay.status(of: printing.networks)
                         }
                         if !printing.boundLPRAddress.isEmpty {

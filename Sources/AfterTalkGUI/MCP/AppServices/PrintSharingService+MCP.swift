@@ -24,7 +24,7 @@ extension PrintSharingService: MCPService {
                 lprBindHost: lprBindHost
             ),
             outputMode: outputModeName,
-            appleTalk: await livePrinters?(),
+            appleTalk: await livePrinters(),
             lprPort: boundLPRPort > 0 ? boundLPRPort : nil,
             jobs: classicPrintJobs,
             serviceID: mcpID

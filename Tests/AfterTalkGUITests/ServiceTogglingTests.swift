@@ -124,7 +124,7 @@ struct ServiceTogglingTests {
             printing.enableLPR = false
             printing.outputDirectory = folder.path
             defer { printing.stop() }
-            func toggle(_ printer: ClassicPrinterType, _ enabled: Bool) {
+            @MainActor func toggle(_ printer: ClassicPrinterType, _ enabled: Bool) {
                 printing.togglePrinter(printer, enabled: enabled)
                 printing.applyPrinterChange(on: networks, turnedOn: enabled)
             }
@@ -137,8 +137,8 @@ struct ServiceTogglingTests {
             #expect(printing.activePrinterSummary == "LaserWriter, DeskWriter")
             toggle(.laserWriter, false)
             toggle(.imageWriterII, true)
-            try await wait("\(printing.errorMessage)") { printing.isRunning }
-            #expect(printing.activePrinterSummary == "ImageWriter II, DeskWriter")
+            #expect(printing.isRunning, "the other printers stopped too")
+            try await wait("\(printing.errorMessage)") { printing.activePrinterSummary == "ImageWriter II, DeskWriter" }
             #expect(printing.autoStart)
 
             toggle(.imageWriterII, false)
@@ -156,15 +156,10 @@ struct ServiceTogglingTests {
             printing.computerName = { "Studio" }
             func found(_ name: String) -> AfterTalkGUI.DiscoveredServer {
                 AfterTalkGUI.DiscoveredServer(
-                    object: name, type: "LaserWriter", zone: "*", network: 1, node: 9, socket: 130, interface: "eth0"
+                    object: name, type: "LaserWriter", zone: "Upstairs", network: 1, node: 9, socket: 130, interface: "eth0"
                 )
             }
-            printing.mergeDiscoveredPrinters([found("Office"), found("Studio LaserWriter")])
-            #expect(printing.airPrintPrinters.map(\.displayName) == ["Office"], "our own virtual printer is listed twice")
-
-            printing.selectedPrinterRow = 0
-            printing.editSelectedAirPrintPrinter()
-            #expect(!printing.showAirPrintModal, "a virtual printer has nothing to edit")
+            printing.mergeDiscoveredPrinters([found("Office")])
 
             printing.selectedAirPrintPrinterIndex = 0
             printing.editSelectedAirPrintPrinter()
@@ -179,9 +174,21 @@ struct ServiceTogglingTests {
             printing.airPrintDraft.target = "2.7.128"
             #expect(printing.saveAirPrintDraft())
             #expect(printing.airPrintPrinters.map(\.address) == ["1.9.130", "2.7.128"])
+            #expect(printing.airPrintPrinters[1].colorSupported == ClassicPrinterType.laserWriter.offersColor)
             #expect(printing.selectedAirPrintPrinterIndex == 1)
             printing.removeSelectedAirPrintPrinter()
             #expect(printing.airPrintPrinters.map(\.displayName) == ["Downstairs"])
+            #expect(printing.airPrintPrinters[0].zone == "Upstairs")
+
+            // Another printer can be in another zone.
+            printing.selectedAirPrintPrinterIndex = 0
+            printing.editSelectedAirPrintPrinter()
+            printing.airPrintDraft.target = "Proof:StyleWriterII"
+            printing.airPrintDraft.type = .styleWriter
+            printing.airPrintDraft.color = AirPrintBridgedPrinterConfig.defaultColorSupport(for: .styleWriter)
+            _ = printing.saveAirPrintDraft()
+            #expect(printing.airPrintPrinters[0].zone == printing.airPrintZone && printing.airPrintPrinters[0].address.isEmpty)
+            #expect(!printing.airPrintPrinters[0].colorSupported, "a StyleWriter II prints in black only")
         }
     }
 

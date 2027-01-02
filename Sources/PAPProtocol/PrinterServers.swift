@@ -17,6 +17,23 @@ public final class PrinterServers: Sendable {
             self.networks = networks
             self.printers = printers
         }
+
+        /// The printers of several services. They share the node on each network.
+        public init(merging parts: [Snapshot]) {
+            for part in parts {
+                printers += part.printers
+                for network in part.networks {
+                    guard let index = networks.firstIndex(where: { $0.interface == network.interface }) else {
+                        networks.append(network)
+                        continue
+                    }
+                    networks[index].address = networks[index].address ?? network.address
+                    networks[index].problem = networks[index].problem ?? network.problem
+                    networks[index].sameNetworkAs = networks[index].sameNetworkAs ?? network.sameNetworkAs
+                    networks[index].warning = networks[index].warning ?? network.warning
+                }
+            }
+        }
     }
 
     private let service: AppleTalkNetworkService<PAPMultiPrinterServer>

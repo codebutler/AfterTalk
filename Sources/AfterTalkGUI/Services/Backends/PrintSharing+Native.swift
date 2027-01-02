@@ -13,6 +13,7 @@ import AirPrintBridge
 import Logging
 import PAPProtocol
 import Shared
+import Utilities
 
 // MARK: - PrintSharingService Native Backend
 
@@ -90,72 +91,67 @@ extension PrintSharingService {
             showLPR(lpr, host: LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1", port: port)
         }
 
-        let printers = configuration.buildPAPConfigurations()
-        var servers: PrinterServers?
-        if !printers.isEmpty {
-            let resolver = peerNameResolver
-            let processingOptions = configuration.processingOptions
-            let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
-                let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
-                let peerName = await resolver?(job.sourceAddress)
-                let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                let record: ReceivedPrintJobRecord
-                do {
-                    let result = try await PrintOutputBackend.processAsync(
-                        job: job,
-                        mode: outputMode,
-                        options: processingOptions
-                    )
-                    record = ReceivedPrintJobRecord(
-                        id: job.id,
-                        title: title,
-                        fromAddress: from,
-                        byteCount: job.data.count,
-                        receivedAt: job.receivedAt,
-                        format: result.format,
-                        detail: result.detail,
-                        outputPath: result.outputURL?.path,
-                        transport: .pap,
-                        printerType: job.printerType
-                    )
-                } catch {
-                    record = ReceivedPrintJobRecord(
-                        id: job.id,
-                        title: title,
-                        fromAddress: from,
-                        byteCount: job.data.count,
-                        receivedAt: job.receivedAt,
-                        format: "Error",
-                        detail: "\(error)",
-                        outputPath: nil,
-                        transport: .pap,
-                        printerType: job.printerType
-                    )
-                }
-                await MainActor.run { [weak self] in
-                    self?.recordReceivedJob(record)
-                }
+        let resolver = peerNameResolver
+        let processingOptions = configuration.processingOptions
+        let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
+            let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
+            let peerName = await resolver?(job.sourceAddress)
+            let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+            let record: ReceivedPrintJobRecord
+            do {
+                let result = try await PrintOutputBackend.processAsync(
+                    job: job,
+                    mode: outputMode,
+                    options: processingOptions
+                )
+                record = ReceivedPrintJobRecord(
+                    id: job.id,
+                    title: title,
+                    fromAddress: from,
+                    byteCount: job.data.count,
+                    receivedAt: job.receivedAt,
+                    format: result.format,
+                    detail: result.detail,
+                    outputPath: result.outputURL?.path,
+                    transport: .pap,
+                    printerType: job.printerType
+                )
+            } catch {
+                record = ReceivedPrintJobRecord(
+                    id: job.id,
+                    title: title,
+                    fromAddress: from,
+                    byteCount: job.data.count,
+                    receivedAt: job.receivedAt,
+                    format: "Error",
+                    detail: "\(error)",
+                    outputPath: nil,
+                    transport: .pap,
+                    printerType: job.printerType
+                )
             }
-
-            let appleTalk = PrinterServers(on: networks, configurations: printers, onJobReceived: jobCallback)
-            run.onStop { await appleTalk.stop() }
-            try await appleTalk.start()
-            try run.checkWanted()
-            servers = appleTalk
-            showPrinters(printers) { await appleTalk.snapshot() }
-
-            let peerPrinting = Task {
-                await PAPMultiPrinterServer.servePeers(configurations: printers, onJobReceived: jobCallback)
-            }
-            run.onStop {
-                peerPrinting.cancel()
-                await peerPrinting.value
+            await MainActor.run { [weak self] in
+                self?.recordReceivedJob(record)
             }
         }
 
-        showStarted()
-        guard let servers else { return await run.untilStopped() }
-        await run.poll { await servers.snapshot() } show: { showNetworks($0) }
+        try await hostPrinters(run, configuration: configuration) { printer in
+            let appleTalk = PrinterServers(on: networks, configurations: [printer], onJobReceived: jobCallback)
+            let peerPrinting = Locked<Task<Void, Never>?>(nil)
+            return HostedPrinter {
+                try await appleTalk.start()
+                peerPrinting.withLock {
+                    $0 = Task { await PAPMultiPrinterServer.servePeers(configurations: [printer], onJobReceived: jobCallback) }
+                }
+            } stop: {
+                let peers = peerPrinting.withLock { $0 }
+                peers?.cancel()
+                await appleTalk.stop()
+                await peers?.value
+            } snapshot: {
+                await appleTalk.snapshot()
+            }
+        }
     }
 
     func startEnabledPrintServices(on networks: AppleTalkNetworks) {

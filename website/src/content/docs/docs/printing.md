@@ -9,16 +9,16 @@ AfterTalk prints in both directions. Your vintage Mac sees AfterTalk as a printe
 
 On the computer running AfterTalk:
 
-1. Open **Settings → Printing → Printers** and turn on the ones to offer to vintage Macs. Choose **LaserWriter** if the Mac has the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver. Otherwise choose the ImageWriter, DeskWriter or StyleWriter that matches the driver it has.
+1. Open **Settings → Printing → Virtual Printers** and turn on the printers to offer. Choose **LaserWriter** if the Mac has the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver. Otherwise choose the ImageWriter, DeskWriter or StyleWriter that matches the driver it has.
 2. In the **Settings** tab, set **Destination** to **Save as PDF**, and click **Choose…** to pick an **Output Folder**.
 3. Click **Start**.
 
 You can turn printers on and off while AfterTalk is running them. To change anything in the **Settings** tab, click **Stop** first.
 
-![The list of printers in AfterTalk’s Printing settings, with virtual printers for vintage Macs and AppleTalk printers for AirPrint](/AfterTalk/gui/light/printing.png)
-![The list of printers in AfterTalk’s Printing settings, with virtual printers for vintage Macs and AppleTalk printers for AirPrint](/AfterTalk/gui/dark/printing.png)
+![The list of virtual printers in AfterTalk’s Printing settings, with the name that each has in the Chooser](/AfterTalk/gui/light/printing.png)
+![The list of virtual printers in AfterTalk’s Printing settings, with the name that each has in the Chooser](/AfterTalk/gui/dark/printing.png)
 
-*The printers that AfterTalk offers to vintage Macs and over AirPrint*
+*Virtual printers in AfterTalk*
 
 ![The Settings tab of AfterTalk’s Printing settings with the folder for PDF files](/AfterTalk/gui/light/printing-settings.png)
 ![The Settings tab of AfterTalk’s Printing settings with the folder for PDF files](/AfterTalk/gui/dark/printing-settings.png)
@@ -75,9 +75,15 @@ So can a Canon BJC-4550, from a Mac with Canon’s driver. In the Chooser, click
 
 AfterTalk can make AppleTalk printers available to iPhones, iPads, Macs, Linux and Windows computers on your network, with no drivers to install. It works with LaserWriter, ImageWriter, DeskWriter, EPSON Stylus and Color StyleWriter 4100, 4500 and 6500 printers.
 
-1. Open **Settings → Printing → Printers** and click **Find Printers**. To add one yourself, click **Add…**.
-2. Turn on each printer you want to offer. To say whether it prints in color, double-click it.
-3. Click **Start**.
+1. Open **Settings → Printing → AirPrint Bridge**.
+2. Click **Refresh** to find your printers. To add one yourself, type its name and AppleTalk address below the list and click **Add**.
+3. Check **Share** next to each printer you want to offer, and **Color** if it prints in color.
+4. Click **Start**.
+
+![The AirPrint Bridge settings sharing a LaserWriter, a Color ImageWriter II and a DeskWriter](/AfterTalk/gui/light/printing-airprint.png)
+![The AirPrint Bridge settings sharing a LaserWriter, a Color ImageWriter II and a DeskWriter](/AfterTalk/gui/dark/printing-airprint.png)
+
+*Sharing vintage printers over AirPrint*
 
 Now choose **Print** in any app on your phone or computer, and pick the printer by name.
 
