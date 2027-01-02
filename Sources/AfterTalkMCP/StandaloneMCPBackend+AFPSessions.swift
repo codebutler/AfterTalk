@@ -231,14 +231,14 @@ extension StandaloneMCPBackend {
 
     /// The network that `spec` names, and a connection to the file server that is not open yet.
     private func makeAFPTransport(
-        _ spec: TransportSpec
+        _ spec: TransportSpec, mode: RuntimeMode? = nil
     ) throws -> (network: Shared.NetworkTransport, transport: any AFPTransport) {
         let (network, address) = try spec.resolveNetworkTransport(
             defaultInterface: configuration.defaultInterface,
             defaultTransportType: configuration.defaultTransportType
         )
         let factory = try makeServiceFactory(
-            mode: configuration.useXPC ? .xpc : .standalone,
+            mode: mode ?? (configuration.useXPC ? .xpc : .standalone),
             receiveInterface: configuration.defaultReceiveInterface
         )
         let transport = try factory.createTransport(
@@ -247,12 +247,13 @@ extension StandaloneMCPBackend {
         return (network, transport)
     }
 
-    /// Connects without a login, to see that the saved server still has its address.
+    /// Connects without a login, to see that the saved server still has its address. Uses the helper, as the
+    /// Finder extension does, since the user may not be allowed to open Ethernet directly.
     func checkSavedServer(_ savedServer: String?) async throws {
         guard let savedServer, !savedServer.isEmpty,
               case let (spec, saved?) = try resolveAFPTargetSpec(savedServer: savedServer, transport: nil),
               AppleTalkLinks.kind(typeName: saved.transportType) != nil else { return }
-        let (network, transport) = try makeAFPTransport(spec)
+        let (network, transport) = try makeAFPTransport(spec, mode: .xpc)
         let session = AFPSession(config: AFPSessionConfig(transport: network, readOnly: true), transport: transport)
         try await session.connect()
         let name = await session.serverName
