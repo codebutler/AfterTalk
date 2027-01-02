@@ -254,13 +254,13 @@ extension HTTPRequest {
                 attributes[trimmed(key).lowercased()] = trimmed(value)
             }
             let cookiePath = attributes["path"].flatMap { $0.hasPrefix("/") ? $0 : nil }
-                ?? path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
+                ?? path.lastIndex(of: "/").flatMap { $0 == path.startIndex ? nil : String(path[..<$0]) } ?? "/"
             guard path == cookiePath || path.hasPrefix(cookiePath.hasSuffix("/") ? cookiePath : cookiePath + "/") else { continue }
-            let domain = attributes["domain"]?.lowercased() ?? ""
-            guard domain.isEmpty || host.hasSuffix(domain.hasPrefix(".") ? domain : "." + domain) else { continue }
+            let domain = (attributes["domain"]?.lowercased() ?? "").drop { $0 == "." }
+            guard domain.isEmpty || host.hasSuffix("." + domain) else { continue }
             let isDeleted = attributes["max-age"].flatMap { Int($0) }.map { $0 <= 0 }
                 ?? attributes["expires"].flatMap(Self.cookieDate).map { $0 <= Date() } ?? false
-            let scope = [String(name(of: pair)), domain, cookiePath]
+            let scope = [String(name(of: pair)), String(domain), cookiePath]
             old.removeAll { name(of: $0) == name(of: pair) }
             new.removeAll { $0.scope == scope }
             if !isDeleted { new.append((attributes["secure"] != nil ? SecureCookie.marked(pair) : pair, scope)) }

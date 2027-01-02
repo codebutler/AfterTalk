@@ -423,6 +423,12 @@ struct RetroProxyAccessControlTests {
             "later=1; Expires=Fri, 01 Jan 2100 00:00:00 GMT", "other=1; Domain=elsewhere.example", "side=1; Path=/ap",
         ], from: plain)
         #expect(request.headerValue(named: "Cookie") == "k=1; sid=app; later=1; sid=site")
+        let root = try #require(HTTPTargetEndpoint.parse(absoluteURL: "http://site.example/login"))
+        request.headers = []
+        request.takeCookies([
+            "a=1", "a=; Path=/; Max-Age=0", "b=1; Domain=.site.example", "b=2; Domain=site.example",
+        ], from: root)
+        #expect(request.headerValue(named: "Cookie") == "b=2")
         #expect(HTTPRequest.cookieDate("Sun, 06-Nov-94 08:49:37 GMT") == Date(timeIntervalSince1970: 784_111_777))
 
         #expect(plain.maySetCookie("a=secure") && !plain.maySetCookie("a=1; Secure") && !plain.maySetCookie("__Host-a=1"))
