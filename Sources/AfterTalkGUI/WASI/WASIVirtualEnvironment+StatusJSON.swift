@@ -8,6 +8,7 @@
 #if os(WASI)
 
 import Foundation
+import AfterTalkChat
 import AfterTalkClient
 import AFPProtocol
 import AFPServer
