@@ -73,18 +73,24 @@ class DemoMac {
     }, timeoutMs);
   }
 
-  async doubleClick(x, y) {
+  /** Opens what lies there. Not with a double click: a slow computer can lose its second half. */
+  async open(x, y) {
     await this.cdp.eval(`(async () => {
       const mac = ${this.api};
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       mac.sendMouseMove(${x}, ${y});
       await wait(500);
-      for (let i = 0; i < 2; i++) {
-        mac.sendMouseButton(true, ${x}, ${y});
-        await wait(70);
-        mac.sendMouseButton(false, ${x}, ${y});
-        await wait(90);
-      }
+      mac.sendMouseButton(true, ${x}, ${y});
+      await wait(150);
+      mac.sendMouseButton(false, ${x}, ${y});
+      await wait(1500);
+      mac.sendKey('MetaLeft', true);
+      await wait(150);
+      mac.sendKey('KeyO', true);
+      await wait(150);
+      mac.sendKey('KeyO', false);
+      await wait(150);
+      mac.sendKey('MetaLeft', false);
     })()`);
   }
 
@@ -125,7 +131,7 @@ async function chatFrom(cdp, spec, nickname) {
     if (!await cdp.eval(`${mac.api}.hasDiskChanges`)) throw new Error('Its disk has no programs of ours');
     // scripts/wasm/preinstall_chat.py sets the corner of the icon. Up to System 7 the Finder counts from below
     // the menu bar, so this is the lower part of the icon on some Macs and the upper one on others.
-    await mac.doubleClick(spec.screenWidth - 64 + 16, Math.floor(spec.screenHeight / 2) - 48 + 26);
+    await mac.open(spec.screenWidth - 64 + 16, Math.floor(spec.screenHeight / 2) - 48 + 26);
     await sleep(25_000); // The room's name comes a few seconds after the window
     await mac.picture('rooms');
     await mac.type(nickname);
@@ -140,7 +146,7 @@ async function chatFrom(cdp, spec, nickname) {
   } catch (err) {
     if (spec.emulator === 'snow') { // TEMPORARY: where did the Finder put it?
       await mac.picture('failed');
-      await mac.doubleClick(472, 50);
+      await mac.open(472, 50);
       await sleep(8000);
     }
     throw err;
@@ -169,6 +175,16 @@ async function main() {
     await click(cdp, 380, 118);
     const machines = await cdp.eval('window.afterTalkDemo.manifest.machines');
     const names = ['ada', 'grace', 'alan', 'edsger'];
+    for (const variant of ['A', 'C']) { // TEMPORARY
+      const spec = machines[0];
+      await cdp.eval(`window.afterTalkDemo.manifest.machines[0].assets.diskChanges = './disk-changes/${variant}.gz'`);
+      await cdp.eval(`window.afterTalkDemo.launchMachine('${spec.id}').then(() => true)`);
+      const mac = new DemoMac(cdp, spec);
+      await mac.settle('System 6', 12_000, BOOT_MS).catch((err) => console.log(err.message));
+      await mac.picture(`variant${variant}`);
+      await cdp.eval(`window.afterTalkDemo.stopMachine('${spec.id}').then(() => true)`);
+    }
+    await cdp.eval(`window.afterTalkDemo.manifest.machines[0].assets.diskChanges = '${machines[0].assets.diskChanges}'`);
     for (const [index, spec] of machines.entries()) {
       try {
         await chatFrom(cdp, spec, names[index]);

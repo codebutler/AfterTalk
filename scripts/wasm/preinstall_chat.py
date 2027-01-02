@@ -37,7 +37,7 @@ APPLICATION, CREATOR = b"APPL", b"ATch"
 ALIAS_TO_APPLICATION = b"adrp"
 ROOT_ID = 2  # The catalog's number for a disk's root folder
 ON_DESKTOP = -2  # `fdFldr` of a file on the desktop, before System 7
-HAS_BUNDLE, HAS_CUSTOM_ICON, IS_ALIAS, INITED = 0x2000, 0x0400, 0x8000, 0x0100
+HAS_BUNDLE, HAS_CUSTOM_ICON, IS_ALIAS, INITED, IS_ON_DESK = 0x2000, 0x0400, 0x8000, 0x0100, 0x0001
 CUSTOM_ICON = -16455
 BLOCK = 512
 MAC_EPOCH = 2082844800  # Seconds from 1904 to 1970
@@ -159,14 +159,14 @@ def alias_record(volume: Volume, file: CatalogFile) -> bytes:
     return struct.pack(">4xHH", 8 + len(fixed) + len(extra), 2) + fixed + extra
 
 
-def install(image: Path, program: Path, has_aliases: bool, place: Tuple[int, int]) -> None:
+def install(image: Path, program: Path, has_aliases: bool, place: Tuple[int, int], variant: str = 'B') -> None:
     renamed = image.with_name("program.bin")  # The file is called AfterTalkChat
     renamed.write_bytes(named(program.read_bytes(), NAME))
     _, fork = macbinary_forks(renamed.read_bytes())
     start = hfs_partition(image)
     with HFSDisk(image) as disk:
         disk.add_macbinary(":", renamed)
-        if not has_aliases:
+        if not has_aliases and variant == 'B':  # TEMPORARY variants
             # The Finder of System 6 puts a file that it sees for the first time back into the disk's window, so ours
             # has to look known. Then it gets its icon only when the Finder makes its Desktop file anew.
             disk._run("hdel", ":Desktop")
@@ -190,7 +190,7 @@ def install(image: Path, program: Path, has_aliases: bool, place: Tuple[int, int
         volume.set_finder_info(link, IS_ALIAS | HAS_CUSTOM_ICON | INITED, place)
         volume.set_finder_info(file, HAS_BUNDLE)
     else:
-        volume.set_finder_info(file, HAS_BUNDLE | INITED, place, ON_DESKTOP)
+        volume.set_finder_info(file, HAS_BUNDLE | IS_ON_DESK | (0 if variant == 'C' else INITED), place, ON_DESKTOP)
     image.write_bytes(volume.image)
 
 
@@ -235,6 +235,11 @@ def main() -> None:
             target = args.output / Path(assets["diskChanges"]).name
             target.write_bytes(result)
             print(f"{target.name}: {len(result)} bytes\n")
+            if machine["id"].startswith("system-6"):  # TEMPORARY
+                for variant in "AC":
+                    work.write_bytes(pristine.read_bytes())
+                    install(work, args.program, False, place, variant)
+                    (args.output / f"{variant}.gz").write_bytes(changes(pristine.read_bytes(), work.read_bytes()))
 
 
 if __name__ == "__main__":
