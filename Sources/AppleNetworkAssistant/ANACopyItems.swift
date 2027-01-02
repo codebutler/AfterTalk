@@ -681,9 +681,7 @@ public struct ANACopyItem: Sendable, Equatable {
 
     /// The names of everything in a folder. On a Mac, `contentsOfDirectory` leaves out names that start with `._`.
     private static func names(inFolder path: String) throws -> [String] {
-        #if os(WASI)
-        return try FileManager.default.contentsOfDirectory(atPath: path)
-        #else
+        #if os(macOS)
         guard let folder = unsafe opendir(path) else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
@@ -702,6 +700,8 @@ public struct ANACopyItem: Sendable, Equatable {
             }
             if name != ".", name != ".." { names.append(name) }
         }
+        #else
+        return try FileManager.default.contentsOfDirectory(atPath: path)
         #endif
     }
 
