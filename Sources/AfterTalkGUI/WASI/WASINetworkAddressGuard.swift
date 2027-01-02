@@ -7,6 +7,7 @@
 
 #if os(WASI)
 
+import AppleTalkCore
 import Foundation
 import Utilities
 
