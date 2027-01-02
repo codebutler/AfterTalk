@@ -1274,8 +1274,13 @@ public actor AFPClient {
         path: String = "",
         startIndex: UInt16 = 1
     ) async throws -> [AFPFileInfo] {
+        // Kept for the whole list: a reconnect can negotiate another version while a reply is on its way.
+        let format = EnumerationFormat(
+            version: negotiatedVersion, fileBitmap: preferredFileBitmap,
+            directoryBitmap: preferredDirectoryBitmap, pathType: preferredPathnameType
+        )
         // Only FPEnumerateExt2 has a 32-bit index. There, only `limit` stops a server that never ends the list.
-        let hasWideIndex = negotiatedVersion >= .afp31
+        let hasWideIndex = format.version >= .afp31
         let maxIndex = hasWideIndex ? Int(Int32.max) : Int(UInt16.max)
         let maxItems = hasWideIndex ? Int.max : Int(UInt16.max)
         var allItems: [AFPFileInfo] = []
@@ -1284,10 +1289,11 @@ public actor AFPClient {
         var index = Int(startIndex)
 
         while allItems.count < maxItems, index <= maxIndex {
-            let command = try enumerateCommand(volumeID: volumeID, directoryID: directoryID, path: path, startIndex: index)
+            let command = try enumerateCommand(
+                format, volumeID: volumeID, directoryID: directoryID, path: path, startIndex: index)
             var items: [AFPFileInfo]
             do {
-                items = try parseEnumeration(try await transport.sendAFPCommand(command))
+                items = try parseEnumeration(try await transport.sendAFPCommand(command), format)
             } catch AFPError.afpError(let code, _) where code == AFPResultCode.objectNotFound.rawValue {
                 // Only objectNotFound (-5018) signals end-of-enumeration; propagate all real errors
                 logger.debug("enumerate: objectNotFound at index \(index), done")
@@ -1306,42 +1312,50 @@ public actor AFPClient {
         return allItems
     }
 
+    /// How a folder's contents are asked for and read, which depends on the AFP version.
+    private struct EnumerationFormat {
+        let version: AFPVersion
+        let fileBitmap: FileBitmap
+        let directoryBitmap: FileBitmap
+        let pathType: PathnameType
+    }
+
     /// The request for the next part of a folder's contents, in the newest form that the server knows.
     private func enumerateCommand(
-        volumeID: UInt16, directoryID: UInt32, path: String, startIndex: Int
+        _ format: EnumerationFormat, volumeID: UInt16, directoryID: UInt32, path: String, startIndex: Int
     ) throws -> Data {
         let reqCount: UInt16 = 100
-        if negotiatedVersion >= .afp31 {
+        if format.version >= .afp31 {
             return try AFPCommandBuilder.enumerateExt2(
                 volumeID: volumeID,
                 directoryID: directoryID,
-                fileBitmap: preferredFileBitmap,
-                directoryBitmap: preferredDirectoryBitmap,
+                fileBitmap: format.fileBitmap,
+                directoryBitmap: format.directoryBitmap,
                 reqCount: reqCount,
                 startIndex: Int32(startIndex),
                 maxReplySize: 65_536,
                 path: path,
-                pathType: preferredPathnameType
+                pathType: format.pathType
             )
         }
-        if negotiatedVersion >= .afp30 {
+        if format.version >= .afp30 {
             return try AFPCommandBuilder.enumerateExt(
                 volumeID: volumeID,
                 directoryID: directoryID,
-                fileBitmap: preferredFileBitmap,
-                directoryBitmap: preferredDirectoryBitmap,
+                fileBitmap: format.fileBitmap,
+                directoryBitmap: format.directoryBitmap,
                 reqCount: reqCount,
                 startIndex: UInt16(startIndex),
                 maxReplySize: AFPConstants.enumerateMaxReplySize,
                 path: path,
-                pathType: preferredPathnameType
+                pathType: format.pathType
             )
         }
         return try AFPCommandBuilder.enumerate(
             volumeID: volumeID,
             directoryID: directoryID,
-            fileBitmap: preferredFileBitmap,
-            directoryBitmap: preferredDirectoryBitmap,
+            fileBitmap: format.fileBitmap,
+            directoryBitmap: format.directoryBitmap,
             reqCount: reqCount,
             startIndex: UInt16(startIndex),
             // Over AppleTalk/ASP, cap MaxReplySize to the ASP reply quantum (4624 B = 8 × 578 B,
@@ -1351,17 +1365,17 @@ public actor AFPClient {
                 ? AFPConstants.aspEnumerateMaxReplySize
                 : AFPConstants.enumerateMaxReplySize,
             path: path,
-            pathType: preferredPathnameType
+            pathType: format.pathType
         )
     }
 
-    /// The entries in the reply to ``enumerateCommand(volumeID:directoryID:path:startIndex:)``.
-    private func parseEnumeration(_ response: Data) throws -> [AFPFileInfo] {
-        if negotiatedVersion >= .afp30 {
+    /// The entries in the reply to ``enumerateCommand(_:volumeID:directoryID:path:startIndex:)``.
+    private func parseEnumeration(_ response: Data, _ format: EnumerationFormat) throws -> [AFPFileInfo] {
+        if format.version >= .afp30 {
             return try parseEnumerateExtResponse(response)
         }
         return try parseEnumerateResponse(
-            response, fileBitmap: preferredFileBitmap, dirBitmap: preferredDirectoryBitmap
+            response, fileBitmap: format.fileBitmap, dirBitmap: format.directoryBitmap
         )
     }
 
