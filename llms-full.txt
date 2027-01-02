@@ -54,9 +54,11 @@ Follow the [Installation guide](https://codebutler.github.io/AfterTalk/docs/inst
 
 ## 2. Finish Setup Assistant
 
-1. In **Setup Assistant**, click **Continue**. On macOS, install the **AfterTalk Helper** under **System Integration** so AfterTalk can use physical Ethernet for AppleTalk.
+1. In **Setup Assistant**, check the **Computer Name**. Others see it on everything you share and in chats. Then click **Continue**. On macOS, install the **AfterTalk Helper** under **System Integration** so AfterTalk can use physical Ethernet for AppleTalk.
 2. Choose any services you want to start right away (file sharing, virtual printers, or Retro Proxy). If you only want to browse a vintage Mac’s disk first, leave them off.
-3. Click **Finish**. You can reopen the assistant anytime from **File → Setup Assistant…**.
+3. On the **Peer Sharing** page, you can already [link up with a friend](https://codebutler.github.io/AfterTalk/docs/peers/#link-with-a-friend): click **Copy Invite Link** and send them the link, or paste the one they sent you.
+4. On the **Chat** page, choose whether to open a [chat room](https://codebutler.github.io/AfterTalk/docs/chat/) on your network and whether to show the Lobby, where you can meet other AfterTalk users. Both are on unless you turn them off.
+5. Click **Finish**. You can reopen the assistant anytime from **File → Setup Assistant…**.
 
 ![AfterTalk Setup Assistant welcome window choosing between setting up this computer or connecting to a remote host](https://codebutler.github.io/AfterTalk/gui/light/wizard-welcome.png)
 ![AfterTalk Setup Assistant welcome window choosing between setting up this computer or connecting to a remote host](https://codebutler.github.io/AfterTalk/gui/dark/wizard-welcome.png)
@@ -234,7 +236,7 @@ AfterTalk supports every common way vintage Macs connect to a local network — 
 
 ## Computer name
 
-Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It’s also your name in [chat rooms](https://codebutler.github.io/AfterTalk/docs/chat/) and for your [peers](https://codebutler.github.io/AfterTalk/docs/peers/). It starts out as the name that your computer already has. To change it, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
+Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It’s also your name in [chat rooms](https://codebutler.github.io/AfterTalk/docs/chat/) and for your [peers](https://codebutler.github.io/AfterTalk/docs/peers/). It starts out as the name that your computer already has. Setup Assistant asks for it on the first page. To change it later, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
 
 Every computer on your network needs a name of its own. If another one already uses yours, AfterTalk tells you in the settings of the services you share, because a Mac can’t tell the two apart.
 
@@ -1444,6 +1446,15 @@ Connections are end-to-end encrypted, and you decide what each friend can use. F
 
 ## Link with a friend
 
+The quickest way is the **Peer Sharing** page of Setup Assistant. Click **Copy Invite Link** and send the link to your friend, or paste the one your friend sent you.
+
+![Setup Assistant with a button for an invite link and a field for a friend’s link](https://codebutler.github.io/AfterTalk/gui/light/wizard-p2p.png)
+![Setup Assistant with a button for an invite link and a field for a friend’s link](https://codebutler.github.io/AfterTalk/gui/dark/wizard-p2p.png)
+
+*Adding a friend in Setup Assistant*
+
+You can add friends at any other time too:
+
 1. Both of you open **Settings → Peers**. Your friends will see your [Computer Name](https://codebutler.github.io/AfterTalk/docs/transports/#computer-name). Click **Start** if Peer Sharing is off.
 2. Click **Create Invite Link…** and send the link to your friend privately. It works once. You can also send your permanent code, with **Copy My Peer Code**.
 3. Have your friend click **Add Peer…**, paste the invite link or peer code, and click **Send Request**.
@@ -1580,7 +1591,7 @@ Docker Desktop on a Mac or PC won’t work for this, because its containers can�
 
 ### On another computer
 
-Create the configuration, add a service and start the daemon. This example shares a folder:
+Create the configuration, add a service and start the daemon. A new configuration already has a [chat room](https://codebutler.github.io/AfterTalk/docs/chat/). This example also shares a folder:
 
 ```bash
 # Create daemon.json and a file for encrypted passwords
@@ -2076,18 +2087,23 @@ AfterTalk can host a chat room for the vintage Macs on your network. They connec
 
 To try it without a vintage Mac, open the [Web Demo](https://codebutler.github.io/AfterTalk/demo/). AfterTalk Chat is on the desktop of all its Macs, and a room is already open.
 
-## Open a room
+## Your room
 
-1. Open **Settings → Chat**.
-2. Enter a **Room Name**.
-3. Click **Start**. The room appears on every network AfterTalk uses, including any you connect later.
+AfterTalk opens a chat room for you from the start, unless you turn it off in Setup Assistant. It appears on every network AfterTalk uses, including any you connect later, and has the name of your computer.
+
+![Setup Assistant with the switches for the chat room and the Lobby](https://codebutler.github.io/AfterTalk/gui/light/wizard-chat.png)
+![Setup Assistant with the switches for the chat room and the Lobby](https://codebutler.github.io/AfterTalk/gui/dark/wizard-chat.png)
+
+*Chat in Setup Assistant*
+
+To give it another name, open **Settings → Chat**, click **Stop**, enter a **Room Name** and click **Start**.
 
 ![Chat settings in AfterTalk with the room name](https://codebutler.github.io/AfterTalk/gui/light/settings-chat.png)
 ![Chat settings in AfterTalk with the room name](https://codebutler.github.io/AfterTalk/gui/dark/settings-chat.png)
 
 *Chat settings in AfterTalk*
 
-To start chatting, click **Activity…**, then **Open Chat Window**. Others see you under your [Computer Name](https://codebutler.github.io/AfterTalk/docs/transports/#computer-name), here and in every other room. Closing the window takes you out of the room, but the room stays open for everyone else. It also reopens whenever you start AfterTalk, until you click **Stop**.
+To start chatting, click **Activity…**, then **Open Chat Window**. Others see you under your [Computer Name](https://codebutler.github.io/AfterTalk/docs/transports/#computer-name), here and in every other room. Closing the window takes you out of the room, but the room stays open for everyone else. If you don’t want a room, click **Stop** in **Settings → Chat**. It stays closed until you click **Start** again.
 
 ![A chat room in AfterTalk with messages from two vintage Macs and the list of people](https://codebutler.github.io/AfterTalk/gui/light/chat-room.png)
 ![A chat room in AfterTalk with messages from two vintage Macs and the list of people](https://codebutler.github.io/AfterTalk/gui/dark/chat-room.png)
@@ -2189,10 +2205,11 @@ aft chat rooms --interface en0
 aft chat join "Lounge" --interface en0
 ```
 
-To keep a room open in the background, add it to the [AfterTalk daemon](https://codebutler.github.io/AfterTalk/docs/remote-daemon/):
+The [AfterTalk daemon](https://codebutler.github.io/AfterTalk/docs/remote-daemon/) keeps a room open in the background. A new one has the name of its computer. To change the name, or to close the room for good, use one of these and restart the daemon:
 
 ```bash
 aft daemon config add-service chat --config-json '{"room":"Lounge"}'
+aft daemon config remove-service chat
 ```
 
 See [`aft chat`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-chat--chat-rooms-for-classic-macs) in the [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/) for all options.
@@ -2205,7 +2222,7 @@ Anyone who can reach your AppleTalk network can join the room and read the conve
 
 The Lobby is a single chat room shared over the internet by [trusted peers](https://codebutler.github.io/AfterTalk/docs/peers/): you, your friends, their friends, and so on.
 
-1. Turn on Peer Sharing in **Settings → Peers**.
+1. The Lobby comes with [Peer Sharing](https://codebutler.github.io/AfterTalk/docs/peers/), which Setup Assistant turns on. If you turned it off, click **Start** in **Settings → Peers**.
 2. Select **Chat** in the Chooser and double-click **Lobby**.
 
 ![The Lobby in AfterTalk](https://codebutler.github.io/AfterTalk/gui/light/chat-lobby.png)
@@ -2219,7 +2236,7 @@ Expect to meet people you don’t know. Everyone in the Lobby can see your compu
 
 ### Pictures in the Lobby
 
-You send pictures the same way as in [your own room](https://codebutler.github.io/AfterTalk/docs/chat/#open-a-room). In the Lobby they are small, and in the colors of a vintage Mac.
+You send pictures the same way as in [your own room](https://codebutler.github.io/AfterTalk/docs/chat/#your-room). In the Lobby they are small, and in the colors of a vintage Mac.
 
 Pictures from your trusted peers show up right away. Because anyone can be in the Lobby, AfterTalk doesn’t show you pictures from other people until you ask for them: right-click the message and choose **Show Picture**. Until then, your computer doesn’t even download them.
 
@@ -3103,7 +3120,7 @@ Without `--config`, the commands use your own `daemon.json`. If you have none an
 
 | Subcommand          | Description                                                                                                                                                                                                        | Key flags                                                                                                                                                                                                                                                    |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `aft daemon init`   | Initialize versioned `daemon.json` and `0600` ChaCha20-Poly1305 credential vault                                                                                                                                   | `--config <path>`, `--host-name <name>`, `--interface <iface>`, `--force`                                                                                                                                                                                    |
+| `aft daemon init`   | Initialize versioned `daemon.json` and `0600` ChaCha20-Poly1305 credential vault. A new configuration has one service, a chat room                                                                                 | `--config <path>`, `--host-name <name>`, `--interface <iface>`, `--force`                                                                                                                                                                                    |
 | `aft daemon run`    | Run the multi-service daemon supervisor in the foreground (`SIGHUP` hot-reload, `SIGTERM` clean shutdown)                                                                                                          | `--config <path>`, `--status-file <path>`, `--interface <iface>`, `--admin-port <port>`, `--admin-bind <host>`, `--listen <host:port>`, `--tls-mode <auto\|custom\|proxy>`, `--tls-cert <pem>`, `--tls-key <pem>`, `--admin-assets-dir <dir>`, `--auto-init` |
 | `aft daemon status` | Inspect live running daemon PID, supervised services, peer ID, and LAN endpoint                                                                                                                                    | `--config <path>`, `--status-file <path>`, `--json`                                                                                                                                                                                                          |
 | `aft daemon config` | Inspect, validate, edit supervised services, and store/read encrypted vault secrets (`path`, `show`, `validate`, `add-service`, `remove-service`, `enable-service`, `disable-service`, `set-secret`, `get-secret`) | `--config <path>`, `--config-json <json>`, `--value-stdin`                                                                                                                                                                                                   |
