@@ -377,7 +377,9 @@ struct BrowserOnServerTests {
             }
             window.cancelDelete()
             try await waitUntil { !window.isOperationRunning }
-            #expect(!window.items.isEmpty && window.items.count < 400)
+            // After Cancel the window waits 3 s at most for the new list. On a slow machine the list comes later.
+            try await waitUntil { window.items.count < 400 }
+            #expect(!window.items.isEmpty)
             #expect(window.operationError.isEmpty)
             await window.close(closeVolume: true)
         }
