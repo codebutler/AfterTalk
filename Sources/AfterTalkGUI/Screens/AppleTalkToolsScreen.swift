@@ -1231,7 +1231,7 @@ struct AppleTalkToolsScreen: Screen {
 
     private func startInspectorScan(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
-        case .success(let transport):
+            case .success(let transport):
             let spec = transport.interfaceSpec
             let useXPC: Bool
             if case .etherTalk(_, let xpc) = transport {
@@ -1244,7 +1244,7 @@ struct AppleTalkToolsScreen: Screen {
                 availableInterfaces: [spec],
                 useXPC: useXPC
             )
-        case .failure(let error):
+            case .failure(let error):
             inspector.errorMessage = error.message
         }
     }
@@ -1257,14 +1257,14 @@ struct AppleTalkToolsScreen: Screen {
             useXPC = appState.shouldUseHelper(forInterface: entity.interface)
         } else {
             switch resolvedTransport(ifaceName: fallbackInterface) {
-            case .success(let transport):
+                case .success(let transport):
                 targetIface = transport.interfaceSpec
                 if case .etherTalk(_, let xpc) = transport {
                     useXPC = xpc
                 } else {
                     useXPC = false
                 }
-            case .failure(let error):
+                case .failure(let error):
                 inspector.pingError = error.message
                 return
             }
@@ -1279,27 +1279,27 @@ struct AppleTalkToolsScreen: Screen {
 
     private func startResolve(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
-        case .success(let transport):
+            case .success(let transport):
             resolver.resolve(transport: transport, localNode: appState.links.localNodeNumber)
-        case .failure(let error):
+            case .failure(let error):
             resolver.refuse(error.message)
         }
     }
 
     private func startPingTab(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
-        case .success(let transport):
+            case .success(let transport):
             pingService.start(transport: transport, localNode: appState.links.localNodeNumber)
-        case .failure(let error):
+            case .failure(let error):
             pingService.errorMessage = error.message
         }
     }
 
     private func startPacketMonitor(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
-        case .success(let transport):
+            case .success(let transport):
             monitor.start(transport: transport, localNode: appState.links.localNodeNumber)
-        case .failure(let error):
+            case .failure(let error):
             monitor.errorMessage = error.message
         }
     }

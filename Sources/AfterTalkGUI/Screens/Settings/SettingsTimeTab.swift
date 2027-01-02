@@ -64,71 +64,71 @@ extension SettingsScreen {
 
         BottomDockedLayout("##settings_time_pane", spacing: 8) { [self] _ in
             // Group 1: TimeLord over AppleTalk ATP
-        PlatinumGroupBox("TimeLord (AppleTalk ATP — System 6–8.1 / Apple IIgs)", width: width) { [self] in
-            BeginDisabled(locked) { [self] in
-                let enableTLBinding = Binding<Bool>(
-                    get: { timeServer.enableTimeLord },
-                    set: { timeServer.enableTimeLord = $0; timeServer.persistConfig() }
-                )
-                Checkbox("Enable TimeLord over AppleTalk", value: enableTLBinding)
-
-                BeginDisabled(!timeServer.enableTimeLord) { [self] in
-                    let tzBinding = Binding<Int32>(
-                        get: { timeServer.timeZoneModeIndex },
-                        set: { timeServer.timeZoneModeIndex = $0; timeServer.persistConfig() }
+            PlatinumGroupBox("TimeLord (AppleTalk ATP — System 6–8.1 / Apple IIgs)", width: width) { [self] in
+                BeginDisabled(locked) { [self] in
+                    let enableTLBinding = Binding<Bool>(
+                        get: { timeServer.enableTimeLord },
+                        set: { timeServer.enableTimeLord = $0; timeServer.persistConfig() }
                     )
-                    Text("Time Zone:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    Combo(
-                        "##time_tl_tz",
-                        currentItem: tzBinding,
-                        items: ["GMT / UTC (Netatalk default)", "Local Time (System 6 / Classic)"]
-                    )
-                    .itemWidth(fieldWidth)
-                }
-            }
+                    Checkbox("Enable TimeLord over AppleTalk", value: enableTLBinding)
 
-            if !timeServer.timeLordWarning.isEmpty {
-                ErrorText(timeServer.timeLordWarning)
-            }
-        }
-
-        Spacing()
-
-        // Group 2: Local SNTP / NTP responder (UDP 123)
-        PlatinumGroupBox("SNTP / NTP Server (UDP — Mac OS 8.5–9 Date & Time)", width: width) { [self] in
-            let sntpSupported = PlatformBridge.supportsSNTP
-            BeginDisabled(locked || !sntpSupported) { [self] in
-                let enableSNTPBinding = Binding<Bool>(
-                    get: { sntpSupported && timeServer.enableSNTP },
-                    set: { timeServer.enableSNTP = $0; timeServer.persistConfig() }
-                )
-                Checkbox("Enable Local SNTP / NTP Responder", value: enableSNTPBinding)
-
-                BeginDisabled(!sntpSupported || !timeServer.enableSNTP) { [self] in
-                    let portBinding = Binding<String>(
-                        get: { timeServer.sntpPortText },
-                        set: { timeServer.sntpPortText = $0; timeServer.persistConfig() }
-                    )
-                    Text("UDP Port:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(76)
-                    InputText("##time_sntp_port", text: portBinding)
-                    SameLine(spacing: 10)
-                    if PlatformCapabilities.isBrowserHosted {
-                        Caption("Virtual LAN UDP port 123 on 10.0.2.1 (RFC 4330 SNTP)")
-                    } else {
-                        Caption("Standard NTP port is 123 (use e.g. 1123 without root)")
+                    BeginDisabled(!timeServer.enableTimeLord) { [self] in
+                        let tzBinding = Binding<Int32>(
+                            get: { timeServer.timeZoneModeIndex },
+                            set: { timeServer.timeZoneModeIndex = $0; timeServer.persistConfig() }
+                        )
+                        Text("Time Zone:").alignTextToFramePadding()
+                        SameLine(offsetFromStartX: labelColX)
+                        Combo(
+                            "##time_tl_tz",
+                            currentItem: tzBinding,
+                            items: ["GMT / UTC (Netatalk default)", "Local Time (System 6 / Classic)"]
+                        )
+                        .itemWidth(fieldWidth)
                     }
                 }
+
+                if !timeServer.timeLordWarning.isEmpty {
+                    ErrorText(timeServer.timeLordWarning)
+                }
             }
 
-            if !sntpSupported {
-                Caption("UDP SNTP/NTP requires the native desktop app. TimeLord over AppleTalk runs live in the browser.", wrapped: true)
-            } else if !timeServer.sntpWarning.isEmpty {
-                ErrorText(timeServer.sntpWarning)
+            Spacing()
+
+            // Group 2: Local SNTP / NTP responder (UDP 123)
+            PlatinumGroupBox("SNTP / NTP Server (UDP — Mac OS 8.5–9 Date & Time)", width: width) { [self] in
+                let sntpSupported = PlatformBridge.supportsSNTP
+                BeginDisabled(locked || !sntpSupported) { [self] in
+                    let enableSNTPBinding = Binding<Bool>(
+                        get: { sntpSupported && timeServer.enableSNTP },
+                        set: { timeServer.enableSNTP = $0; timeServer.persistConfig() }
+                    )
+                    Checkbox("Enable Local SNTP / NTP Responder", value: enableSNTPBinding)
+
+                    BeginDisabled(!sntpSupported || !timeServer.enableSNTP) { [self] in
+                        let portBinding = Binding<String>(
+                            get: { timeServer.sntpPortText },
+                            set: { timeServer.sntpPortText = $0; timeServer.persistConfig() }
+                        )
+                        Text("UDP Port:").alignTextToFramePadding()
+                        SameLine(offsetFromStartX: labelColX)
+                        SetNextItemWidth(76)
+                        InputText("##time_sntp_port", text: portBinding)
+                        SameLine(spacing: 10)
+                        if PlatformCapabilities.isBrowserHosted {
+                            Caption("Virtual LAN UDP port 123 on 10.0.2.1 (RFC 4330 SNTP)")
+                        } else {
+                            Caption("Standard NTP port is 123 (use e.g. 1123 without root)")
+                        }
+                    }
+                }
+
+                if !sntpSupported {
+                    Caption("UDP SNTP/NTP requires the native desktop app. TimeLord over AppleTalk runs live in the browser.", wrapped: true)
+                } else if !timeServer.sntpWarning.isEmpty {
+                    ErrorText(timeServer.sntpWarning)
+                }
             }
-        }
 
             renderPaneError(timeServer.errorMessage)
         } footer: { [self] in

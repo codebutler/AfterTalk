@@ -101,79 +101,79 @@ extension SettingsScreen {
                 columns: 5,
                 size: ImVec2(innerWidth, tableHeight)
             ) { [self] in
-            TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-            TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
-            TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-            TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
-            TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-            TableSetupScrollFreeze(cols: 0, rows: 1)
-            TableHeadersRow()
+                TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
+                TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
+                TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-            if localIndices.isEmpty {
-                TableNextRow()
-                TableNextColumn()
-                TextDisabled("No local ports configured. Click Add Port... to begin.")
-                TableNextColumn()
-                TableNextColumn()
-                TableNextColumn()
-                TableNextColumn()
-            } else {
-                ForEachIndex(0..<localIndices.count) { [self] rowIdx in
-                    let portIdx = localIndices[rowIdx]
-                    let draft = router.ports[portIdx]
-                    let live: RouterPortSnapshot? = portIdx < snapPorts.count ? snapPorts[portIdx] : nil
-                    let isSelected = selIdx == portIdx
-                    let textCol = UI.platinumRowTextColor(selected: isSelected)
-
-                    ListTableRow(selected: isSelected)
-
+                if localIndices.isEmpty {
+                    TableNextRow()
                     TableNextColumn()
-                    let selFlags = ImGuiSelectableFlags(
-                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                        ImGuiSelectableFlags_AllowOverlap.rawValue |
-                        ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                    )
-                    let selBinding = Binding<Bool>(
-                        get: { isSelected },
-                        set: { if $0 { router.selectedPortIndex = Int32(portIdx) } }
-                    )
-                    Selectable("\(draft.displayPortName)##srport_\(portIdx)", selected: selBinding, flags: selFlags)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-                        .onDoubleClicked { [self] in
-                            guard canEdit else { return }
-                            router.openEditPortModal(at: portIdx)
-                        }
-
+                    TextDisabled("No local ports configured. Click Add Port... to begin.")
                     TableNextColumn()
-                    Text(draft.kind.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
                     TableNextColumn()
-                    Text(draft.kind.isExterior ? "Peer" : draft.seedMode.displayName)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
                     TableNextColumn()
-                    let netText: String = {
-                        if let r = live?.networkRange {
-                            return r.start == r.end ? "\(r.start)" : "\(r.start)–\(r.end)"
-                        }
-                        return draft.displayRange
-                    }()
-                    Text(netText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
                     TableNextColumn()
-                    let zoneText: String = {
-                        if let zs = live?.zones, !zs.isEmpty {
-                            return zs.joined(separator: ", ")
-                        }
-                        return draft.zones.isEmpty ? "—" : draft.zones
-                    }()
-                    Text(zoneText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                } else {
+                    ForEachIndex(0..<localIndices.count) { [self] rowIdx in
+                        let portIdx = localIndices[rowIdx]
+                        let draft = router.ports[portIdx]
+                        let live: RouterPortSnapshot? = portIdx < snapPorts.count ? snapPorts[portIdx] : nil
+                        let isSelected = selIdx == portIdx
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
+
+                        ListTableRow(selected: isSelected)
+
+                        TableNextColumn()
+                        let selFlags = ImGuiSelectableFlags(
+                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                            ImGuiSelectableFlags_AllowOverlap.rawValue |
+                            ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                        )
+                        let selBinding = Binding<Bool>(
+                            get: { isSelected },
+                            set: { if $0 { router.selectedPortIndex = Int32(portIdx) } }
+                        )
+                        Selectable("\(draft.displayPortName)##srport_\(portIdx)", selected: selBinding, flags: selFlags)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                            .onDoubleClicked { [self] in
+                                guard canEdit else { return }
+                                router.openEditPortModal(at: portIdx)
+                            }
+
+                        TableNextColumn()
+                        Text(draft.kind.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(draft.kind.isExterior ? "Peer" : draft.seedMode.displayName)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        let netText: String = {
+                            if let r = live?.networkRange {
+                                return r.start == r.end ? "\(r.start)" : "\(r.start)–\(r.end)"
+                            }
+                            return draft.displayRange
+                        }()
+                        Text(netText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        let zoneText: String = {
+                            if let zs = live?.zones, !zs.isEmpty {
+                                return zs.joined(separator: ", ")
+                            }
+                            return draft.zones.isEmpty ? "—" : draft.zones
+                        }()
+                        Text(zoneText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    }
                 }
             }
-        }
 
         } footer: { [self] in
             let hasSelection = selIdx >= 0 && selIdx < router.ports.count

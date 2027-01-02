@@ -54,42 +54,42 @@ struct ANATextChatView: Screen {
                     "##ana_chat_transcript_\(window.id.uuidString)",
                     size: ImVec2(0, transcriptHeight)
                 ) { [self] in
-                GenevaScope { [self] in
-                    if window.messages.isEmpty && window.peerLiveText.isEmpty {
-                        TextDisabled("Begin typing your message below. Messages appear live in the remote Mac's \"Text Chat With Administrator\" window.")
-                    } else {
-                        for msg in window.messages {
-                            let stamp = Self.timeFormatter.string(from: msg.timestamp)
-                            switch msg.sender {
-                            case .local:
-                                TextDisabled("[\(stamp)]")
+                    GenevaScope { [self] in
+                        if window.messages.isEmpty && window.peerLiveText.isEmpty {
+                            TextDisabled("Begin typing your message below. Messages appear live in the remote Mac's \"Text Chat With Administrator\" window.")
+                        } else {
+                            for msg in window.messages {
+                                let stamp = Self.timeFormatter.string(from: msg.timestamp)
+                                switch msg.sender {
+                                case .local:
+                                    TextDisabled("[\(stamp)]")
+                                    SameLine(spacing: 6)
+                                    Text("\(window.adminName):")
+                                    SameLine(spacing: 6)
+                                    TextWrapped(msg.text)
+                                case .remote:
+                                    TextDisabled("[\(stamp)]")
+                                    SameLine(spacing: 6)
+                                    Text("\(window.computerName):")
+                                    SameLine(spacing: 6)
+                                    TextWrapped(msg.text)
+                                case .system:
+                                    TextDisabled("[\(stamp)] \(msg.text)")
+                                }
+                            }
+                            if !window.peerLiveText.isEmpty {
+                                TextDisabled("\(window.computerName) (typing):")
                                 SameLine(spacing: 6)
-                                Text("\(window.adminName):")
-                                SameLine(spacing: 6)
-                                TextWrapped(msg.text)
-                            case .remote:
-                                TextDisabled("[\(stamp)]")
-                                SameLine(spacing: 6)
-                                Text("\(window.computerName):")
-                                SameLine(spacing: 6)
-                                TextWrapped(msg.text)
-                            case .system:
-                                TextDisabled("[\(stamp)] \(msg.text)")
+                                TextWrapped(window.peerLiveText)
                             }
                         }
-                        if !window.peerLiveText.isEmpty {
-                            TextDisabled("\(window.computerName) (typing):")
-                            SameLine(spacing: 6)
-                            TextWrapped(window.peerLiveText)
+
+                        if window.scrollToBottom {
+                            ScrollHereY(1.0)
+                            window.scrollToBottom = false
                         }
                     }
-
-                    if window.scrollToBottom {
-                        ScrollHereY(1.0)
-                        window.scrollToBottom = false
-                    }
                 }
-            }
 
             } footer: { [self] in
                 // Message compose row (InputText + Send default button)

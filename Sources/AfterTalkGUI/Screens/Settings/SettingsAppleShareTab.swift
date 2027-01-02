@@ -155,164 +155,164 @@ extension SettingsScreen {
                         columns: 4,
                         size: ImVec2(boxInnerWidth, foldersTableH)
                     ) { [self] in
-                TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
-                TableSetupColumn("Source / Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.33)
-                TableSetupColumn("Status / Backup", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
-                TableSetupColumn("Peer Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+                        TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
+                        TableSetupColumn("Source / Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.33)
+                        TableSetupColumn("Status / Backup", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
+                        TableSetupColumn("Peer Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
 
-                if sharing.volumes.isEmpty {
-                    TableNextRow()
-                    TableNextColumn()
-                    TextDisabled("No volumes added. Click Add... or drop a folder or disk image here.")
-                    TableNextColumn()
-                    TableNextColumn()
-                    TableNextColumn()
-                } else {
-                    ForEachIndex(0..<sharing.volumes.count) { i in
-                        let v = sharing.volumes[i]
-                        let isSel = (sharing.selectedVolumeIndex == Int32(i))
-                        let textCol = UI.platinumRowTextColor(selected: isSel)
-                        let overrideCount = appState.p2pService.snapshot.trustedPeers.filter { $0.shareOverrides[v.name] != nil }.count
-                        let isGlobalRO = sharing.readOnly
-                        let isDiskImg = v.isDiskImage
-                        let isRemoteAFP = v.isRemoteAFP
-                        let isFolderRO = v.isReadOnly || isDiskImg
-                        let effectiveRO = isGlobalRO || isFolderRO
-                        let tmDisplay: (label: String, tooltip: String?) = {
-                            if isDiskImg {
-                                return (
-                                    "Read-only",
-                                    "Classic Mac disk image served read-only (CNIDs, data/resource forks, and FinderInfo preserved)."
-                                )
-                            }
-                            if isRemoteAFP {
-                                return (
-                                    effectiveRO ? "TCP Bridge, RO" : "TCP Bridge, R/W",
-                                    "Bridges an upstream AFP-over-TCP server with zero host mounting (preserves data/resource forks and FinderInfo)."
-                                )
-                            }
-                            if v.isTimeMachineTarget {
-                                if effectiveRO {
-                                    return ("Off (RO)", "Time Machine targets require read-write access.")
-                                }
-                                if let cap = v.quotaDisplayLabel {
-                                    return ("TM (\(cap))", "Advertised via Bonjour _adisk._tcp with a \(cap) size cap.")
-                                }
-                                return ("Time Machine", "Advertised via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine.")
-                            }
-                            if let cap = v.quotaDisplayLabel {
-                                return ("Cap: \(cap)", "Maximum volume size cap of \(cap) enforced on writes.")
-                            }
-                            return (isFolderRO ? "Read-only" : "Read & Write", nil)
-                        }()
-                        let audienceDisplay: (label: String, tooltip: String?) = {
-                            switch v.p2pAudience {
-                            case .localLANOnly:
-                                if isDiskImg {
-                                    return ("LAN Only (RO)", "Disk image volumes are always served read-only.")
-                                } else if isGlobalRO {
-                                    return ("LAN Only (RO)", "Global Read-only access is enabled for all shared volumes.")
-                                } else if isFolderRO {
-                                    return ("LAN Only (RO)", "This volume is set to read-only.")
-                                }
-                                return ("LAN Only", nil)
-                            case .trustedReadOnly:
-                                return (
-                                    "Read-only",
-                                    isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
-                                )
-                            case .trustedReadWrite:
-                                if isDiskImg {
-                                    return (
-                                        "Read-only (image)",
-                                        "Disk image volumes are always read-only."
-                                    )
-                                } else if isGlobalRO {
-                                    return (
-                                        "Read-only (global)",
-                                        "Peer Access is set to Read & Write, but global Read-only access clamps all shared volumes to read-only."
-                                    )
-                                } else if isFolderRO {
-                                    return (
-                                        "Read-only (volume)",
-                                        "Peer Access is set to Read & Write, but this volume is set to read-only."
-                                    )
-                                }
-                                return ("Read & Write", nil)
-                            case .publicReadOnly:
-                                return (
-                                    "Public",
-                                    isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
-                                )
-                            }
-                        }()
-                        let p2pSummary = overrideCount > 0
-                            ? "\(audienceDisplay.label), +\(overrideCount)"
-                            : audienceDisplay.label
-
-                        ListTableRow(selected: isSel)
-                        TableNextColumn()
-                        let rowIcon: ImTextureID
-                        if isRemoteAFP {
-                            rowIcon = SystemIconTextures.shared.appleShare16
-                        } else if isDiskImg {
-                            rowIcon = SystemIconTextures.shared.volume16
+                        if sharing.volumes.isEmpty {
+                            TableNextRow()
+                            TableNextColumn()
+                            TextDisabled("No volumes added. Click Add... or drop a folder or disk image here.")
+                            TableNextColumn()
+                            TableNextColumn()
+                            TableNextColumn()
                         } else {
-                            rowIcon = SystemIconTextures.shared.folder16
-                        }
-                        Image(textureID: rowIcon, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Selectable(
-                            "\(v.name)##share_vol_\(i)",
-                            selected: .constant(isSel),
-                            flags: ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue |
-                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                            )
-                        ) {
-                            sharing.selectedVolumeIndex = Int32(i)
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        .onDoubleClicked {
-                            guard !sharing.isStarting else { return }
-                            sharing.selectedVolumeIndex = Int32(i)
-                            if v.isRemoteAFP {
-                                sharing.openEditProxyVolumeModal(at: i, compatibleServers: compatibleTCPSavedServers)
-                            } else {
-                                sharing.volumeNameDraft = nil
-                                appState.p2pService.showFolderEditModal = true
+                            ForEachIndex(0..<sharing.volumes.count) { i in
+                                let v = sharing.volumes[i]
+                                let isSel = (sharing.selectedVolumeIndex == Int32(i))
+                                let textCol = UI.platinumRowTextColor(selected: isSel)
+                                let overrideCount = appState.p2pService.snapshot.trustedPeers.filter { $0.shareOverrides[v.name] != nil }.count
+                                let isGlobalRO = sharing.readOnly
+                                let isDiskImg = v.isDiskImage
+                                let isRemoteAFP = v.isRemoteAFP
+                                let isFolderRO = v.isReadOnly || isDiskImg
+                                let effectiveRO = isGlobalRO || isFolderRO
+                                let tmDisplay: (label: String, tooltip: String?) = {
+                                    if isDiskImg {
+                                        return (
+                                            "Read-only",
+                                            "Classic Mac disk image served read-only (CNIDs, data/resource forks, and FinderInfo preserved)."
+                                        )
+                                    }
+                                    if isRemoteAFP {
+                                        return (
+                                            effectiveRO ? "TCP Bridge, RO" : "TCP Bridge, R/W",
+                                            "Bridges an upstream AFP-over-TCP server with zero host mounting (preserves data/resource forks and FinderInfo)."
+                                        )
+                                    }
+                                    if v.isTimeMachineTarget {
+                                        if effectiveRO {
+                                            return ("Off (RO)", "Time Machine targets require read-write access.")
+                                        }
+                                        if let cap = v.quotaDisplayLabel {
+                                            return ("TM (\(cap))", "Advertised via Bonjour _adisk._tcp with a \(cap) size cap.")
+                                        }
+                                        return ("Time Machine", "Advertised via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine.")
+                                    }
+                                    if let cap = v.quotaDisplayLabel {
+                                        return ("Cap: \(cap)", "Maximum volume size cap of \(cap) enforced on writes.")
+                                    }
+                                    return (isFolderRO ? "Read-only" : "Read & Write", nil)
+                                }()
+                                let audienceDisplay: (label: String, tooltip: String?) = {
+                                    switch v.p2pAudience {
+                                    case .localLANOnly:
+                                        if isDiskImg {
+                                            return ("LAN Only (RO)", "Disk image volumes are always served read-only.")
+                                        } else if isGlobalRO {
+                                            return ("LAN Only (RO)", "Global Read-only access is enabled for all shared volumes.")
+                                        } else if isFolderRO {
+                                            return ("LAN Only (RO)", "This volume is set to read-only.")
+                                        }
+                                        return ("LAN Only", nil)
+                                    case .trustedReadOnly:
+                                        return (
+                                            "Read-only",
+                                            isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
+                                        )
+                                    case .trustedReadWrite:
+                                        if isDiskImg {
+                                            return (
+                                                "Read-only (image)",
+                                                "Disk image volumes are always read-only."
+                                            )
+                                        } else if isGlobalRO {
+                                            return (
+                                                "Read-only (global)",
+                                                "Peer Access is set to Read & Write, but global Read-only access clamps all shared volumes to read-only."
+                                            )
+                                        } else if isFolderRO {
+                                            return (
+                                                "Read-only (volume)",
+                                                "Peer Access is set to Read & Write, but this volume is set to read-only."
+                                            )
+                                        }
+                                        return ("Read & Write", nil)
+                                    case .publicReadOnly:
+                                        return (
+                                            "Public",
+                                            isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
+                                        )
+                                    }
+                                }()
+                                let p2pSummary = overrideCount > 0
+                                    ? "\(audienceDisplay.label), +\(overrideCount)"
+                                    : audienceDisplay.label
+
+                                ListTableRow(selected: isSel)
+                                TableNextColumn()
+                                let rowIcon: ImTextureID
+                                if isRemoteAFP {
+                                    rowIcon = SystemIconTextures.shared.appleShare16
+                                } else if isDiskImg {
+                                    rowIcon = SystemIconTextures.shared.volume16
+                                } else {
+                                    rowIcon = SystemIconTextures.shared.folder16
+                                }
+                                Image(textureID: rowIcon, size: ImVec2(14, 14))
+                                SameLine(spacing: 5)
+                                Selectable(
+                                    "\(v.name)##share_vol_\(i)",
+                                    selected: .constant(isSel),
+                                    flags: ImGuiSelectableFlags(
+                                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                        ImGuiSelectableFlags_AllowOverlap.rawValue |
+                                        ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                                    )
+                                ) {
+                                    sharing.selectedVolumeIndex = Int32(i)
+                                }
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                .onDoubleClicked {
+                                    guard !sharing.isStarting else { return }
+                                    sharing.selectedVolumeIndex = Int32(i)
+                                    if v.isRemoteAFP {
+                                        sharing.openEditProxyVolumeModal(at: i, compatibleServers: compatibleTCPSavedServers)
+                                    } else {
+                                        sharing.volumeNameDraft = nil
+                                        appState.p2pService.showFolderEditModal = true
+                                    }
+                                }
+
+                                TableNextColumn()
+                                Text(v.path)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                                TableNextColumn()
+                                if let tmTip = tmDisplay.tooltip {
+                                    Text(tmDisplay.label)
+                                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                        .tooltip(tmTip)
+                                } else {
+                                    Text(tmDisplay.label)
+                                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                }
+
+                                TableNextColumn()
+                                if let tip = audienceDisplay.tooltip {
+                                    Text(p2pSummary)
+                                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                        .tooltip(tip)
+                                } else {
+                                    Text(p2pSummary)
+                                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                }
                             }
-                        }
-
-                        TableNextColumn()
-                        Text(v.path)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        if let tmTip = tmDisplay.tooltip {
-                            Text(tmDisplay.label)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .tooltip(tmTip)
-                        } else {
-                            Text(tmDisplay.label)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        }
-
-                        TableNextColumn()
-                        if let tip = audienceDisplay.tooltip {
-                            Text(p2pSummary)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .tooltip(tip)
-                        } else {
-                            Text(p2pSummary)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         }
                     }
-                }
-            }
 
                 } footer: { [self] in
                     let canRemoveSelected = hasSelectedVolume && (!sharing.isRunning || sharing.volumes.count > 1)
