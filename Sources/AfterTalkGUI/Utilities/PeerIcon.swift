@@ -7,6 +7,7 @@ import SwiftImGui
 import CImGui
 import AppleTalkP2P
 
+/// A peer in a list: status light and icon.
 @MainActor
 struct PeerIcon: Screen {
     let state: PeerConnectionState

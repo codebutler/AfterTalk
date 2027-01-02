@@ -21,6 +21,7 @@ import RetroProxy
 import ClassicMacArchives
 import Utilities
 
+/// A connection that does nothing, for screenshots of windows that need a server.
 actor DemoNoOpAFPTransport: AFPTransport {
     func connect() async throws {}
     func disconnect() async {}
@@ -30,6 +31,7 @@ actor DemoNoOpAFPTransport: AFPTransport {
     func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data { Data() }
 }
 
+/// Takes the screenshots for the documentation and for checking changes.
 @MainActor
 enum ScreenshotCapture {
     /// True when launched in live interactive mock mode (`AFTERTALK_MOCK=1` or `--mock`).

@@ -335,6 +335,12 @@ public actor RetroHTTPProxyServer {
             || httpsForms.contains(HTTPSAuthorityKey(formAt: endpoint).withAnyForm)
     }
 
+    /// The port for HTTPS at an address with the port `port`: the standard port of HTTP stands for the standard port of
+    /// HTTPS, and any other port for itself, such as :8443.
+    private func httpsPort(for port: UInt16) -> UInt16 {
+        port == limits.httpPort ? limits.httpsPort : port
+    }
+
     /// Whether the host has answered over HTTPS.
     private func usesHTTPS(host: String, port: UInt16) -> Bool {
         httpsAuthorities.contains(HTTPSAuthorityKey(host: host, port: port))
@@ -440,9 +446,7 @@ public actor RetroHTTPProxyServer {
         var allowPlainHTTPFallback = false
         // Whether HTTPS is tried because of a link, not because the user's settings say so.
         var isLinked = false
-        // An address with the standard port of HTTP stands for the standard port of HTTPS, and any other port for
-        // itself (such as :8443).
-        let tlsPort = originalEndpoint.port == limits.httpPort ? limits.httpsPort : originalEndpoint.port
+        let tlsPort = httpsPort(for: originalEndpoint.port)
         let stripCredentials = (cfg.transformMode == .wayback)
 
         if cfg.transformMode == .wayback,
@@ -598,7 +602,11 @@ public actor RetroHTTPProxyServer {
                         request, from: currentEndpoint, stripCredentials: strippedCredentials
                     )
                     if isSameHostHTTPSUpgrade {
-                        rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: plainPort))
+                        // A redirect to another port says nothing about the other pages of the site: a router may move
+                        // only `/admin` to :8443. Each of them is asked for again where the browser asked.
+                        if resolvedRedirect.port == httpsPort(for: plainPort) {
+                            rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: plainPort))
+                        }
                         if resolvedRedirect.port != 443 {
                             rememberHTTPSAuthority(HTTPSAuthorityKey(host: resolvedRedirect.host, port: resolvedRedirect.port))
                         }
@@ -1556,6 +1564,8 @@ private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @uncheck
     private let promise: EventLoopPromise<HTTPResponse>
     private var parser: IncrementalHTTPResponseParser
     private var completed = false
+    private var sentBytes = 0
+    private static let sliceBytes = 32 * 1024
 
     init(
         requestBytes: Data,
@@ -1581,9 +1591,19 @@ private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @uncheck
             context.close(promise: nil)
             return
         }
-        var out = context.channel.allocator.buffer(capacity: requestBytes.count)
-        out.writeBytes(requestBytes)
-        context.writeAndFlush(wrapOutboundOut(out), promise: nil)
+        sendNextSlice(context.channel)
+    }
+
+    /// Sends the request in slices, one after the other. ``IdleStateHandler`` counts a write only when it is complete,
+    /// so a large upload in one piece would look idle, and TLS would join slices that are written at once.
+    private func sendNextSlice(_ channel: any Channel) {
+        guard !completed, sentBytes < requestBytes.count else { return }
+        let start = requestBytes.startIndex + sentBytes
+        let slice = requestBytes[start..<min(start + Self.sliceBytes, requestBytes.endIndex)]
+        sentBytes += slice.count
+        var out = channel.allocator.buffer(capacity: slice.count)
+        out.writeBytes(slice)
+        channel.writeAndFlush(out).whenSuccess { self.sendNextSlice(channel) }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {

@@ -32,6 +32,8 @@ import Utilities
 
 // MARK: - Live WASI MCP Bridge
 
+/// Answers AI assistants in the browser build.
+///
 /// Live in-browser MCP backend wired directly to AfterTalk's WASI virtual EtherTalk Phase 2
 /// stack (`WASIVirtualEnvironment.node`), `AFPSession`, `ANAClient`/`ANASession`,
 /// `AEPPingClient`, `AppleTalkPacketDecoder`, `AppleScriptInterpreter`, and `AppState`.

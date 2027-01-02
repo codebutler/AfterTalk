@@ -304,6 +304,12 @@ public struct AETEClass: Equatable, Sendable {
         self.properties = properties
         self.elements = elements
     }
+
+    /// Whether this is the plural of another class with the same code, such as `disks`. Its first property marks it:
+    /// `kAESpecialClassProperties = 'c@#!'` without a name and with the plural flag (`AEUserTermTypes.r`).
+    public var isPlural: Bool {
+        properties.contains { $0.isPlural && $0.name.allSatisfy(\.isWhitespace) }
+    }
 }
 
 /// A custom comparison operator defined in an ``AETESuite`` (`AEUserTermTypes.r`).

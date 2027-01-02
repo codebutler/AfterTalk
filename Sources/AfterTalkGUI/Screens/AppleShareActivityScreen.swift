@@ -12,6 +12,7 @@ import SwiftImGui
 import AFPServer
 import AppleTalkCore
 
+/// The AppleShare Activity window: who is connected, and messages to them.
 @MainActor
 struct AppleShareActivityScreen: Screen {
     let appState: AppState

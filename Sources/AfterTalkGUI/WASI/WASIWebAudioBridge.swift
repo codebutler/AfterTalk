@@ -65,6 +65,8 @@ func aftertalk_ana_audio_stop_playback()
 
 // MARK: - WebAudio Bridge Errors
 
+/// Why the browser could not record or play sound.
+///
 /// User-facing errors surfaced when browser microphone capture or WebAudio playback fails
 /// (for example when `getUserMedia()` permission is denied or no microphone is available).
 enum WASIWebAudioError: Error, LocalizedError, CustomStringConvertible, Sendable {

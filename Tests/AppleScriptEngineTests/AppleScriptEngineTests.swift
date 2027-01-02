@@ -636,8 +636,8 @@ struct AppleScriptEngineTests {
 
         // Raw 4CC record keys resolve to English property names via dictionary
         let rawKeyRec = AppleScriptValue.record([
-            ("pjnm", .string("Newsletter")),
-            ("pnam", .string("LaserWriter 8")),
+            ("«class pjnm»", .string("Newsletter")),
+            ("«class pnam»", .string("LaserWriter 8")),
         ])
         #expect(
             rawKeyRec.prettyAppleScriptDescription(dictionary: customDict)

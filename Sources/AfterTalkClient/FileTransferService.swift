@@ -13,6 +13,7 @@ import Foundation
 import Logging
 import Utilities
 
+/// Copies files to and from a server in parts, so that large ones don't fill the memory.
 public actor FileTransferService {
     private let logger = Logger(label: "com.codebutler.aftertalk.transfer")
     private let client: AFPClient

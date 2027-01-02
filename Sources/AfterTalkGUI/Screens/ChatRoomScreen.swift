@@ -8,6 +8,7 @@ import CImGui
 import Foundation
 import SwiftImGui
 
+/// A chat room: what people wrote, who is there, and a field to write in.
 @MainActor
 struct ChatRoomScreen: Screen {
     let window: ChatWindow
@@ -42,16 +43,15 @@ struct ChatRoomScreen: Screen {
                 personBanner(person)
             }
 
-            ContentRegion { [self] avail in
-                let gap = UI.itemSpacing.y
-                let height = max(80, avail.y - UI.frameHeight - gap * 2)
-                transcript(size: ImVec2(avail.x - (peopleWidth > 0 ? peopleWidth + 8 : 0), height))
+            let availW = UI.contentRegionAvail.x
+            BottomDockedLayout("##chat_room_layout_\(window.windowID)", spacing: 8, minContentHeight: 80) { [self] height in
+                transcript(size: ImVec2(availW - (peopleWidth > 0 ? peopleWidth + 8 : 0), height))
                 if peopleWidth > 0 {
                     SameLine(spacing: 8)
                     people(size: ImVec2(peopleWidth, height))
                 }
-                Spacing()
-                messageRow(width: avail.x)
+            } footer: { [self] in
+                messageRow(width: availW)
             }
 
             LinkQuestion(id: window.windowID, computer: window.linkTarget, trigger: window.$asksLink) { [self] in

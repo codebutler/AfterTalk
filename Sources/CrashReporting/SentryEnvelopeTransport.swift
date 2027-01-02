@@ -66,6 +66,8 @@ public struct URLSessionSentryEnvelopeTransport: SentryEnvelopeTransport, Sendab
 #endif
 
 #if os(Linux)
+/// Sends crash reports on Linux.
+///
 /// Linux SwiftNIO + NIOSSL HTTP/HTTPS POST transport so release binaries compiled with
 /// `--static-swift-stdlib` require zero `libcurl` / `FoundationNetworking` runtime libraries.
 public struct NIOSentryEnvelopeTransport: SentryEnvelopeTransport, Sendable {
@@ -126,6 +128,8 @@ public struct PendingCrashUploadSummary: Sendable, Equatable {
     }
 }
 
+/// Sends the crash reports that earlier runs have left.
+///
 /// Processes pending `.crash` files written by the async-signal-safe POSIX signal handler,
 /// sanitizes them with ``CrashReportSanitizer``, serializes Sentry Envelopes, and POSTs them
 /// to the configured Sentry/GlitchTip DSN with bounded retries and age-based expiration.

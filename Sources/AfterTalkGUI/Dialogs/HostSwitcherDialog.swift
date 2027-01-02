@@ -22,6 +22,8 @@ import SwiftImGui
 import CImGui
 import AfterTalkDaemon
 
+/// The field for the key that pairs this app with another computer.
+///
 /// Reusable Classic Mac OS 8/9 Platinum single-box 3-line wrapping pairing panel
 /// shared between `AddRemoteHostDialog`, `HostSwitcherDialog` (Browser `/admin/`),
 /// and `SetupWizardScreen`.
@@ -225,6 +227,7 @@ struct AddRemoteHostDialog: Screen {
     }
 }
 
+/// Chooses which computer the app manages: this one or a paired one.
 @MainActor
 struct HostSwitcherDialog: Screen {
     let appState: AppState

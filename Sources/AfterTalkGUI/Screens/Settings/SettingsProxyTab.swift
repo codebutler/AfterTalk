@@ -218,29 +218,33 @@ extension SettingsScreen {
 
         // Group 2: Retro TLS Bridge (Mini stunnel)
         let supportsTLSBridge = RetroProxyService.supportsTLSBridge
-        let tlsErrorReserve: Float = proxy.tlsErrorMessage.isEmpty && supportsTLSBridge ? 0 : 24
-        // TLS Bridge box chrome + checkbox (~60) + add/remove row (~30) + ClassicSoftwareLinks (~24)
-        let tlsRulesTableH = max(114, (UI.contentRegionAvail.y - 114 - tlsErrorReserve).rounded(.down))
 
-        PlatinumGroupBox("Retro TLS Bridge", width: width) { [self] in
-            BeginDisabled(locked || !supportsTLSBridge) { [self] in
-                let enableTLSBinding = Binding<Bool>(
-                    get: { supportsTLSBridge && proxy.enableTLSBridge },
-                    set: { proxy.enableTLSBridge = $0; proxy.persistConfig() }
-                )
-                Checkbox("Enable Retro TLS Bridge (IRC, POP3, IMAP, SMTP, Usenet)", value: enableTLSBinding)
-            }
+        BottomDockedLayout("##proxy_pane", spacing: 8, minContentHeight: 170) { [self] boxAvailH in
+            PlatinumGroupBox("Retro TLS Bridge", width: width, height: boxAvailH) { [self] in
+                BeginDisabled(locked || !supportsTLSBridge) { [self] in
+                    let enableTLSBinding = Binding<Bool>(
+                        get: { supportsTLSBridge && proxy.enableTLSBridge },
+                        set: { proxy.enableTLSBridge = $0; proxy.persistConfig() }
+                    )
+                    Checkbox("Enable Retro TLS Bridge (IRC, POP3, IMAP, SMTP, Usenet)", value: enableTLSBinding)
+                }
 
-            if !supportsTLSBridge {
-                Caption("Retro TLS Bridge requires the native macOS or Linux desktop app.", wrapped: true)
-            }
+                if !supportsTLSBridge {
+                    Caption("Retro TLS Bridge requires the native macOS or Linux desktop app.", wrapped: true)
+                }
 
-            BeginDisabled(!supportsTLSBridge || !proxy.enableTLSBridge) { [self] in
-                ListTable(
-                    "##proxy_tls_rules",
-                    columns: 4,
-                    size: ImVec2(boxInnerWidth, tlsRulesTableH)
-                ) { [self] in
+                BottomDockedLayout(
+                    "##proxy_tls_box",
+                    spacing: 8,
+                    minContentHeight: 114,
+                    anchorFooterToBottom: false
+                ) { [self] tlsRulesTableH in
+                    BeginDisabled(!supportsTLSBridge || !proxy.enableTLSBridge) { [self] in
+                        ListTable(
+                            "##proxy_tls_rules",
+                            columns: 4,
+                            size: ImVec2(boxInnerWidth, tlsRulesTableH)
+                        ) { [self] in
                     TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 30)
                     TableSetupColumn("Local", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
                     TableSetupColumn("Remote Endpoint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
@@ -289,32 +293,34 @@ extension SettingsScreen {
                         Text(rule.startTLS.shortLabel)
                             .alignTextToFramePadding()
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                        }
                     }
+                    }
+                } footer: { [self] in
+                    BeginDisabled(!supportsTLSBridge || !proxy.enableTLSBridge) { [self] in
+                        let canRemove = proxy.selectedRuleIndex >= 0 && Int(proxy.selectedRuleIndex) < proxy.tlsRules.count
+                        ListButtonBar(
+                            id: "tls",
+                            add: .init(enabled: !locked) { [self] in proxy.openAddRuleModal() },
+                            remove: .init(enabled: !locked && canRemove) { [self] in proxy.removeSelectedRule() }
+                        )
+                    }
+                    renderPaneError(proxy.tlsErrorMessage)
                 }
 
-                Spacing()
-
-                let canRemove = proxy.selectedRuleIndex >= 0 && Int(proxy.selectedRuleIndex) < proxy.tlsRules.count
-                ListButtonBar(
-                    id: "tls",
-                    add: .init(enabled: !locked) { [self] in proxy.openAddRuleModal() },
-                    remove: .init(enabled: !locked && canRemove) { [self] in proxy.removeSelectedRule() }
-                )
+                renderProxyAddRuleModal()
             }
-
-            renderProxyAddRuleModal()
-            renderPaneError(proxy.tlsErrorMessage)
+        } footer: { [self] in
+            renderPaneFooter(
+                linksPrefix: "Vintage Mac software:",
+                links: [
+                    ExternalLinkItem(label: "Netscape 4", url: "https://macintoshgarden.org/apps/netscape-communicator-4x"),
+                    ExternalLinkItem(label: "Classilla", url: "https://macintoshgarden.org/apps/classilla"),
+                    ExternalLinkItem(label: "Eudora", url: "https://macintoshgarden.org/apps/eudora-pro-4"),
+                    ExternalLinkItem(label: "Ircle", url: "https://macintoshgarden.org/apps/ircle-3"),
+                ]
+            )
         }
-
-        renderBottomSoftwareLinks(
-            prefix: "Vintage Mac software:",
-            links: [
-                ExternalLinkItem(label: "Netscape 4", url: "https://macintoshgarden.org/apps/netscape-communicator-4x"),
-                ExternalLinkItem(label: "Classilla", url: "https://macintoshgarden.org/apps/classilla"),
-                ExternalLinkItem(label: "Eudora", url: "https://macintoshgarden.org/apps/eudora-pro-4"),
-                ExternalLinkItem(label: "Ircle", url: "https://macintoshgarden.org/apps/ircle-3"),
-            ]
-        )
     }
 
     // MARK: - Add TLS Bridge Rule Modal

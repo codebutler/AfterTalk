@@ -22,6 +22,7 @@ import SwiftImGui
 import CImGui
 import AfterTalkClient
 
+/// The Agent Setup Instructions window.
 @MainActor
 struct MCPAgentInstructionsScreen: Screen {
     let appState: AppState

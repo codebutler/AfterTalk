@@ -25,6 +25,7 @@ import Utilities
 @preconcurrency import FSKit
 #endif
 
+/// Mounts volumes in the operating system, and knows the state of the Finder extension and the helper.
 @MainActor
 final class FSKitMountService {
     nonisolated static let extensionBundleID = "com.codebutler.aftertalk.fs"

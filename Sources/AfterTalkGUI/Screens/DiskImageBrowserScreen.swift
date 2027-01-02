@@ -11,6 +11,7 @@ import AFPProtocol
 import ClassicMacArchives
 import Utilities
 
+/// A file window for a disk image, which can only be read.
 @MainActor
 struct DiskImageBrowserScreen: Screen {
     let session: DiskImageSession

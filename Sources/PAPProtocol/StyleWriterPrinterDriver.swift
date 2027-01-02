@@ -62,8 +62,7 @@ public struct StyleWriterPrinterDriver: PrinterDriver {
             return pages.job(title: file.lastPathComponent)
         }
         try PrintOutputBackend.requirePlainText(data, fileExtension: fileExtension)
-        // A text file from a Mac is in MacRoman, which has a character for every byte.
-        try pages.appendText(String(data: data, encoding: .utf8) ?? MacRomanCodec.decode(data) ?? "")
+        try pages.appendText(PrintOutputBackend.plainText(data))
         return pages.job(title: file.lastPathComponent)
     }
 

@@ -9,6 +9,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 
+/// The About AfterTalk window.
 @MainActor
 struct AboutDialog: Screen {
     let appState: AppState

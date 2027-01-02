@@ -573,6 +573,7 @@ public final class Application {
     }
 }
 
+/// Passes the Mac's application events on to the app: quitting, opening files and links.
 private class AppDelegate: NSObject, NSApplicationDelegate {
     var showsMainWindow: Bool
     var onWillTerminate: (() -> Void)?
@@ -619,6 +620,7 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Draws the app into a picture instead of a window, for screenshots.
 @MainActor
 private final class HeadlessMetalRenderer<S: Scene> {
     let commandQueue: MTLCommandQueue
@@ -726,6 +728,7 @@ private final class HeadlessMetalRenderer<S: Scene> {
     }
 }
 
+/// Draws the app into its single window.
 private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
@@ -888,7 +891,7 @@ public final class Application {
     }
 
     @MainActor
-    private static func beginAnimationFrameCycle() {
+    internal static func beginAnimationFrameCycle() {
         needsAnimationFrame = false
         redrawLock.lock()
         pendingRedrawFlag = false

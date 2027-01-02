@@ -307,6 +307,8 @@ enum WASIAssetRegistry {
 
 // MARK: - Async Browser `<input type="file">` Picker Bridge
 
+/// Lets the user pick files in the browser.
+///
 /// Coordinates asynchronous browser `<input type="file">` selections from `PlatformBridge.chooseOpenURLsAsync`,
 /// staging picked `File` bytes into WASI's in-memory filesystem under `/tmp/picked/<uuid>/<filename>`
 /// so every shared screen, service, and codec reads standard `URL`s without `#if os(WASI)` guards.
@@ -398,6 +400,8 @@ final class WASIBrowserFilePicker {
 
 // MARK: - Async Browser Image Decoder (`createImageBitmap` + 2D Canvas)
 
+/// Lets the browser decode pictures.
+///
 /// Bridges non-PNG raster image decoding (JPEG, GIF, WebP, BMP, QuickTime-embedded JPEG
 /// inside PICT, etc.) to the browser's native `createImageBitmap` + `getImageData()` pipeline.
 final class WASIBrowserImageDecoder: @unchecked Sendable {
@@ -427,6 +431,7 @@ final class WASIBrowserImageDecoder: @unchecked Sendable {
     }
 }
 
+/// Writes log messages to the browser's console.
 private struct WASIBrowserLogHandler: LogHandler {
     var metadata: Logger.Metadata = [:]
     var logLevel: Logger.Level = .warning
@@ -454,6 +459,7 @@ private struct WASIBrowserLogHandler: LogHandler {
 
 // MARK: - Browser Scene Wrapper (Classic Mac OS 9 Top Menu Bar + Real AfterTalkScene)
 
+/// The app's windows with a menu bar above them, as the browser shows them.
 @MainActor
 private struct BrowserDesktopScene: Scene {
     let inner: AfterTalkScene
@@ -538,6 +544,8 @@ private struct BrowserDesktopScene: Scene {
 
 // MARK: - WASI UserDefaults VFS Mirror (`~/.config/aftertalk/user_defaults_wasi.plist`)
 
+/// Keeps the app's preferences when the page is loaded again.
+///
 /// Mirrors `UserDefaults.standard` losslessly to a binary property list inside the
 /// IndexedDB-backed WASI VFS so every app preference (`AppState`, `P2PService`,
 /// `FileSharingService`, `NodeIdentity`, etc.) survives full browser page reloads
@@ -760,6 +768,7 @@ func wasi_gui_admin_connect_lan() -> Int32 {
     }
 }
 
+/// A service of the managed computer, as the page's JavaScript reports it.
 private struct WASILiveAdminServicePayload: Decodable {
     var id: String
     var kind: String
@@ -777,6 +786,7 @@ private struct WASILiveAdminServicePayload: Decodable {
     }
 }
 
+/// The connection to the managed computer, as the page's JavaScript reports it.
 private struct WASILiveAdminSessionPayload: Decodable {
     var hostName: String
     var hostID: String
@@ -852,6 +862,7 @@ func wasi_gui_admin_apply_live_session(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: 
     return 1
 }
 
+/// A file or folder of the managed computer, as the page's JavaScript reports it.
 private struct WASIRemoteDirEntryPayload: Decodable {
     var name: String
     var fullPath: String
@@ -861,6 +872,7 @@ private struct WASIRemoteDirEntryPayload: Decodable {
     var isWritable: Bool?
 }
 
+/// A folder's content on the managed computer, as the page's JavaScript reports it.
 private struct WASIRemoteDirListingPayload: Decodable {
     var path: String
     var parentPath: String?
@@ -908,6 +920,7 @@ func wasi_gui_admin_apply_directory_listing(_ jsonPtr: UnsafeRawPointer?, _ json
     return 1
 }
 
+/// All services of the managed computer, as the page's JavaScript reports them.
 private struct WASIRemoteServicesPayload: Decodable {
     var services: [WASILiveAdminServicePayload]
     /// The report follows a start, stop or restart from this page.
@@ -1419,154 +1432,120 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
     guard let hashRange = rawName.range(of: "###") else { return false }
     let idSuffix = String(rawName[hashRange.lowerBound...])
 
+    return closeSingleWindow(idSuffix, appState: appState) || closeOneOfSeveralWindows(idSuffix, appState: appState)
+}
+
+/// Closes a window that the app has only once.
+@MainActor
+private func closeSingleWindow(_ idSuffix: String, appState: AppState) -> Bool {
     switch idSuffix {
     case AfterTalkWindowID.main:
         appState.hideMainWindow()
-        return true
     case AfterTalkWindowID.customizeToolbar:
         appState.showCustomizeToolbar = false
-        return true
     case AfterTalkWindowID.serverAddress:
         appState.addressDraft.isOpen = false
         appState.addressDraft.error = ""
-        return true
     case AfterTalkWindowID.login:
         appState.login.cancel()
-        return true
     case AfterTalkWindowID.changePassword:
         appState.login.cancelChangePassword()
-        return true
     case AfterTalkWindowID.anaPassword:
         appState.anaService.cancelPasswordPrompt()
-        return true
     case AfterTalkWindowID.timbuktuLogin:
         appState.timbuktuService.showAuthModal = false
-        return true
     case AfterTalkWindowID.timbuktuFlashNote:
         appState.timbuktuService.showFlashNoteModal = false
-        return true
     case AfterTalkWindowID.volumeSelect:
         appState.dismissVolumeSelect()
-        return true
     case AfterTalkWindowID.settings:
         appState.showSettings = false
-        return true
     case AfterTalkWindowID.appleShareActivity:
         appState.showAppleShareActivity = false
-        return true
     case AfterTalkWindowID.backupActivity:
         appState.showBackupActivity = false
-        return true
     case AfterTalkWindowID.printers:
         appState.showPrinters = false
-        return true
     case AfterTalkWindowID.laserWriterUtility:
         appState.showLaserWriterUtility = false
-        return true
     case AfterTalkWindowID.networkMapInspector:
         appState.closeNetworkMapInspector()
-        return true
     case AfterTalkWindowID.networkMapPrintDrop:
         appState.cancelPendingNetworkMapPrint()
-        return true
     case AfterTalkWindowID.networkMapVolumePicker:
         appState.networkMapState.pendingVolumePicker = nil
-        return true
     case AfterTalkWindowID.networkMapDiskImageDrop:
         appState.networkMapState.pendingDiskImageDrop = nil
-        return true
     case AfterTalkWindowID.networkMapArchiveDrop:
         appState.networkMapState.pendingArchiveDrop = nil
-        return true
     case AfterTalkWindowID.cleartextPassword:
         appState.login.answerCleartextPasswordPrompt(false)
-        return true
     case AfterTalkWindowID.closeDuringTransfer:
         appState.answerCloseDuringTransferPrompt(false)
-        return true
     case AfterTalkWindowID.hostSwitcher:
         appState.remoteHost.showSwitcher = false
-        return true
     case AfterTalkWindowID.addRemoteHost:
         appState.remoteHost.showAddHost = false
-        return true
     case AfterTalkWindowID.remoteFolderBrowser:
         appState.remoteHost.folderBrowser.isOpen = false
-        return true
     case AfterTalkWindowID.addAdminKey:
         appState.remoteManagementService.showAddAdminKeyModal = false
-        return true
     case AfterTalkWindowID.trustCertificate:
         appState.remoteHost.cancelTrustPrompt()
-        return true
     case AfterTalkWindowID.mountedVolumes:
         appState.showMountedVolumes = false
-        return true
     case AfterTalkWindowID.appleTalkTools:
         appState.showAppleTalkTools = false
         appState.pingService.stop()
         appState.networkInspector.stopAll()
         appState.packetMonitor.stop()
-        return true
     case AfterTalkWindowID.routerActivity:
         appState.showRouterActivity = false
-        return true
     case AfterTalkWindowID.programLinking:
         appState.showProgramLinking = false
         appState.ppcService.stop()
-        return true
     case AfterTalkWindowID.scriptEditor:
         appState.showScriptEditor = false
         appState.scriptEditorService.stop()
-        return true
     case AfterTalkWindowID.helperMonitor:
         appState.showHelperMonitor = false
         appState.helperMonitor.disconnect()
-        return true
     case AfterTalkWindowID.p2pActivity:
         appState.showP2PActivity = false
-        return true
     case AfterTalkWindowID.retroProxyLog:
         appState.showRetroProxyLog = false
-        return true
     case AfterTalkWindowID.timeActivity:
         appState.showTimeActivity = false
-        return true
     case AfterTalkWindowID.chatActivity:
         appState.showChatActivity = false
-        return true
     case AfterTalkWindowID.netBootActivity:
         appState.showNetBootActivity = false
-        return true
     case AfterTalkWindowID.arapActivity:
         appState.showARAPActivity = false
-        return true
     case AfterTalkWindowID.mcpActivity:
         appState.showMCPActivity = false
-        return true
     case AfterTalkWindowID.mcpAgentInstructions:
         appState.closeMCPAgentInstructions()
-        return true
     case AfterTalkWindowID.setupWizard:
         appState.setupWizard.skip(appState: appState)
-        return true
     case AfterTalkWindowID.about:
         appState.showAbout = false
-        return true
     case AfterTalkWindowID.updateDialog:
         appState.showUpdateDialog = false
-        return true
     case "###error_alert":
         appState.dismissErrorAlert()
-        return true
     case ANAAudioDialog.windowID:
         appState.anaService.audioController.isOpen = false
         appState.anaService.audioController.stop()
-        return true
     default:
-        break
+        return false
     }
+    return true
+}
 
+/// Closes a window of a kind that can be open more than once, whose ID says which one it is.
+@MainActor
+private func closeOneOfSeveralWindows(_ idSuffix: String, appState: AppState) -> Bool {
     if idSuffix.hasPrefix("###browser_") {
         let key = String(idSuffix.dropFirst("###browser_".count))
         if let session = appState.browserSessions.first(where: { "\($0.id)" == key }) {

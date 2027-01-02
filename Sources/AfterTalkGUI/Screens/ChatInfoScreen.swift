@@ -9,6 +9,7 @@ import CImGui
 import Foundation
 import SwiftImGui
 
+/// Get Info for a person or a computer in a chat room.
 @MainActor
 struct ChatInfoScreen: Screen {
     let info: ChatInfo

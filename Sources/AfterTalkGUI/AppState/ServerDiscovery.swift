@@ -7,6 +7,7 @@ import Foundation
 import Shared
 import SwiftImGui
 
+/// Finds servers, printers and zones with AppleTalk NBP, Bonjour and SLP.
 @MainActor
 final class ServerDiscovery {
     let nbp = NBPBrowseService()

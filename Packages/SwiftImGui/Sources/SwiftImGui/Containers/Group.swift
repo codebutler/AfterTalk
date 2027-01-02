@@ -35,6 +35,7 @@ public struct Group: UIComponent {
 public struct PlatinumGroupBox: UIComponent {
     private let title: String
     private let width: Float
+    private let height: Float
     private let content: () -> Void
 
     /// Drop from the layout cursor to the etched top edge, so a title straddles the border.
@@ -51,13 +52,21 @@ public struct PlatinumGroupBox: UIComponent {
         (titled ? titleDrop : 0) + padTop(titled: titled) + padBottom + bottomMargin
     }
 
+    /// - Parameters:
+    ///   - title: Optional group title straddling the etched top border.
+    ///   - width: Explicit width in points, or `0` to fill available width.
+    ///   - height: Minimum total height in points (including title drop and bottom margin), or `0`
+    ///     to size tightly to `content`. When `height > 0`, `LayoutBounds` is scoped to the box's
+    ///     interior so nested `BottomDockedLayout` or expanding tables fill it automatically.
     public init(
         _ title: String,
         width: Float = 0,
+        height: Float = 0,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.title = title
         self.width = width
+        self.height = height
         self.content = content
     }
 
@@ -72,6 +81,7 @@ public struct PlatinumGroupBox: UIComponent {
         let startScreen = ImGui.GetCursorScreenPos()
         let localStartX = ImGui.GetCursorPosX()
         let boxTop = startScreen.y + (title.isEmpty ? 0 : Self.titleDrop)
+        let targetBoxBottom: Float? = height > 0 ? (startScreen.y + height - Self.bottomMargin) : nil
 
         // Use a dedicated ImDrawListSplitter so PlatinumGroupBox can safely nest inside PlatinumTabView
         var splitter = ImDrawListSplitter()
@@ -84,13 +94,20 @@ public struct PlatinumGroupBox: UIComponent {
         ImGui.BeginGroup()
         let prevWorkMaxX = PlatinumPushWorkRectMaxX(startScreen.x + boxWidth - padX)
         ImGui.PushTextWrapPos(localStartX + boxWidth - padX)
-        content()
+        if let targetBoxBottom {
+            LayoutBounds.withBottomScreenY(max(boxTop + padTop, targetBoxBottom - padBottom)) {
+                content()
+            }
+        } else {
+            content()
+        }
         ImGui.PopTextWrapPos()
         PlatinumPopWorkRectMaxX(prevWorkMaxX)
         ImGui.EndGroup()
 
         let contentMaxY = ImGui.GetItemRectMax().y
-        let boxBottom = max(boxTop + padTop + padBottom + 10, contentMaxY + padBottom)
+        let naturalBoxBottom = max(boxTop + padTop + padBottom + 10, contentMaxY + padBottom)
+        let boxBottom = targetBoxBottom.map { max(naturalBoxBottom, $0) } ?? naturalBoxBottom
 
         if let dl {
             splitter.SetCurrentChannel(dl, 0)

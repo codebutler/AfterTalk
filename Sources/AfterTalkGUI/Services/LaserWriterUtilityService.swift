@@ -46,6 +46,7 @@ struct LaserWriterTargetPrinter: Equatable, Identifiable {
     }
 }
 
+/// Asks PostScript printers for their state and changes their settings, for the LaserWriter Utility window.
 @MainActor
 final class LaserWriterUtilityService {
     /// Starter PostScript diagnostic snippet displayed in the PostScript Console tab.

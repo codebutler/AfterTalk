@@ -79,6 +79,7 @@ struct PPCEventLogEntry: Identifiable, Equatable {
     let reply: String
 }
 
+/// Finds programs on other Macs and sends them Apple events, for the Program Linking window.
 @MainActor
 final class PPCService {
     // MARK: - Transport & Discovery State

@@ -1,5 +1,7 @@
 import CImGui
 
+/// An area that reacts to clicks and drags, like the gestures of SwiftUI.
+///
 /// An interactive region that handles hit testing, occlusion, and input
 /// routing automatically — like SwiftUI gesture modifiers.
 ///

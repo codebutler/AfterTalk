@@ -568,6 +568,8 @@ public struct RemoteHostANAStatusInfo: Codable, Equatable, Sendable {
     }
 }
 
+/// What the Finder of another Mac has told about that Mac.
+///
 /// System details retrieved via authenticated Classic Mac OS `Finder` Apple Events
 /// over Program Linking (`PPCToolBox` ADSP or `eppc://` TCP 3031; `docs/reverse-engineering/04-ppc-eppc.md`).
 public struct RemoteHostFinderSystemInfo: Codable, Equatable, Sendable {
@@ -752,6 +754,8 @@ public enum FinderSystemInfoParser: Sendable {
 
 // MARK: - Unified Remote Host Info Aggregate
 
+/// What the Get Info window shows about another computer or printer.
+///
 /// Unified progressive Remote Computer / Printer Get Info snapshot aggregating passive
 /// and authenticated probes across NBP, AARP, MacIP, AEP, AFP, Timbuktu, PPC, PAP, ANA,
 /// and Classic Finder Apple Events.

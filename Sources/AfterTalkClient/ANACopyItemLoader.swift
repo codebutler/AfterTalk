@@ -8,6 +8,8 @@ import ClassicMacArchives
 import Foundation
 import Utilities
 
+/// Reads a local file or folder with its Mac resource fork, to copy it with Network Assistant.
+///
 /// Shared loader converting a local file, directory, AppleDouble sidecar (`._*`),
 /// MacBinary I/II/III (`.bin`), or BinHex 4.0 (`.hqx`) into a dual-fork `ANACopyItem`
 /// ready for `ANASession.copyItem(_:)`. Shared by CLI, GUI, and MCP frontends.

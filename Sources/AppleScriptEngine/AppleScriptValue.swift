@@ -66,6 +66,20 @@ public struct AppleScriptList: RandomAccessCollection, ExpressibleByArrayLiteral
 
 /// Fields of an AppleScript record, together with how deeply they nest. See ``AppleScriptList``.
 public struct AppleScriptRecord: RandomAccessCollection, ExpressibleByArrayLiteral, Sendable {
+    /// The key as it is compared: names without regard to case, and codes by their four bytes, so `«class abcd»` is
+    /// the same as `«property abcd»` but not as `«class ABCD»`.
+    static func normalizedKey(_ key: String) -> String {
+        switch AppleScriptTermResolver.rawCode(key) {
+        case .type(let code): "«class \(code.rawValue)»"
+        case nil: key.lowercased()
+        default: key
+        }
+    }
+
+    static func isSameKey(_ lhs: String, _ rhs: String) -> Bool {
+        normalizedKey(lhs) == normalizedKey(rhs)
+    }
+
     public typealias Element = (key: String, value: AppleScriptValue)
 
     /// The fields in order.
@@ -386,13 +400,14 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
     /// Resolve a raw 4CC record key (e.g. `"pnam"` -> `"name"`) when it is not already an
     /// English property identifier in the active terminology resolver.
     private static func resolvedRecordKey(_ key: String, resolver: AppleScriptTermResolver) -> String {
-        if resolver.resolvePropertyCode(named: key) == nil,
-           key.utf8.count == 4,
-           let fourCC = AEFourCC(macRoman: key),
-           let resolved = resolver.propertyName(for: fourCC) {
-            return resolved
-        }
-        return key
+        recordKeyword(key).flatMap(resolver.propertyName(for:)) ?? key
+    }
+
+    /// The Apple event keyword in a record key that is written as a raw code, such as `«class pnam»`. Any other key
+    /// is a name, also if it has four letters, such as `city`.
+    private static func recordKeyword(_ key: String) -> AEFourCC? {
+        guard case .type(let keyword)? = AppleScriptTermResolver.rawCode(key) else { return nil }
+        return keyword
     }
 
     /// Escape backslashes, double quotes, and control whitespace (`\n`, `\r`, `\t`) into a
@@ -605,10 +620,8 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
             var aeFields: [AERecordField] = []
             var userFields: [PPCToolbox.AEDesc] = []
             for (key, val) in fields {
-                if let code = termResolver?.resolvePropertyCode(named: key) {
+                if let code = Self.recordKeyword(key) ?? termResolver?.resolvePropertyCode(named: key) {
                     aeFields.append(AERecordField(keyword: code, value: val.toAEDesc(termResolver: termResolver)))
-                } else if key.utf8.count == 4, let fourCC = AEFourCC(macRoman: key) {
-                    aeFields.append(AERecordField(keyword: fourCC, value: val.toAEDesc(termResolver: termResolver)))
                 } else {
                     // AppleScript user-defined record keys live in `keyASUserRecordFields = 'usrf'`
                     // as alternating `[name, value, ...]` pairs (`ASRegistry.h`).
@@ -687,7 +700,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
                         idx += 2
                     }
                 } else {
-                    let name = termResolver?.propertyName(for: field.keyword) ?? field.keyword.description
+                    let name = termResolver?.propertyName(for: field.keyword) ?? "«class \(field.keyword.description)»"
                     result.append((key: name, value: fromAEDesc(field.value, termResolver: termResolver)))
                 }
             }
@@ -743,9 +756,9 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         _ fields: AppleScriptRecord,
         by equal: (AppleScriptValue, AppleScriptValue) -> Bool = appleScriptEquals
     ) -> Bool {
-        let values = Dictionary(record.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        let values = Dictionary(record.map { (AppleScriptRecord.normalizedKey($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
         return fields.allSatisfy { field in
-            values[field.key.lowercased()].map { equal($0, field.value) } ?? false
+            values[AppleScriptRecord.normalizedKey(field.key)].map { equal($0, field.value) } ?? false
         }
     }
 

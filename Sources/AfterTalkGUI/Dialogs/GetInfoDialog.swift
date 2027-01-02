@@ -85,6 +85,7 @@ final class GetInfoEntry {
     }
 }
 
+/// The Get Info window of a file, folder or volume.
 @MainActor
 struct GetInfoDialog: Screen {
     let entry: GetInfoEntry

@@ -9,6 +9,7 @@ import CImGui
 import SwiftImGui
 import RetroProxy
 
+/// The Proxy Activity window.
 @MainActor
 struct ProxyActivityScreen: Screen {
     let appState: AppState
@@ -90,16 +91,12 @@ struct ProxyActivityScreen: Screen {
 
             let entries = filteredEntries
 
-            // Main scrollable Platinum data-browser table leaving room for footer bar
-            // (`avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`).
-            ContentRegion { avail in
-                let footerReserve: Float = 30
-                let tableH = max(100, avail.y - footerReserve)
-
+            // Main scrollable Platinum data-browser table above auto-measured footer bar
+            BottomDockedLayout("##proxy_live_log_layout", spacing: 8, minContentHeight: 100) { tableH in
                 ListTable(
                     "##proxy_live_log_table",
                     columns: 6,
-                    size: ImVec2(avail.x, tableH)
+                    size: ImVec2(UI.contentRegionAvail.x, tableH)
                 ) {
                     TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 60)
                     TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 40)
@@ -138,39 +135,38 @@ struct ProxyActivityScreen: Screen {
                         }
                     }
                 }
-            }
+            } footer: { [self] in
+                ContentRegion { [self] avail in
+                    let originX = UI.cursorPos.x
+                    let filterW: Float = 78
+                    let clearW: Float = 68
+                    let controlsW = filterW + clearW + 8
 
-            Spacing()
-            ContentRegion { [self] avail in
-                let originX = UI.cursorPos.x
-                let filterW: Float = 78
-                let clearW: Float = 68
-                let controlsW = filterW + clearW + 8
+                    let footerSummary: String = {
+                        if proxy.logEntries.isEmpty {
+                            return "No proxy or TLS bridge activity yet."
+                        } else if entries.count == proxy.logEntries.count {
+                            return "Showing \(PlatinumForm.plural(entries.count, "recent event"))."
+                        } else {
+                            return "Showing \(entries.count) of \(PlatinumForm.plural(proxy.logEntries.count, "recent event")) (filtered)."
+                        }
+                    }()
+                    Caption(footerSummary).alignTextToFramePadding()
 
-                let footerSummary: String = {
-                    if proxy.logEntries.isEmpty {
-                        return "No proxy or TLS bridge activity yet."
-                    } else if entries.count == proxy.logEntries.count {
-                        return "Showing \(PlatinumForm.plural(entries.count, "recent event"))."
-                    } else {
-                        return "Showing \(entries.count) of \(PlatinumForm.plural(proxy.logEntries.count, "recent event")) (filtered)."
-                    }
-                }()
-                Caption(footerSummary).alignTextToFramePadding()
+                    SameLine(spacing: 0)
+                    SetCursorPosX(max(originX + 240, originX + avail.x - controlsW))
+                    Combo(
+                        "##proxy_log_filter",
+                        currentItem: proxy.$logFilterIndex,
+                        items: Self.filterLabels
+                    )
+                    .itemWidth(filterW)
 
-                SameLine(spacing: 0)
-                SetCursorPosX(max(originX + 240, originX + avail.x - controlsW))
-                Combo(
-                    "##proxy_log_filter",
-                    currentItem: proxy.$logFilterIndex,
-                    items: Self.filterLabels
-                )
-                .itemWidth(filterW)
-
-                SameLine(spacing: 8)
-                BeginDisabled(proxy.logEntries.isEmpty) { [self] in
-                    Button("Clear##proxy_win_clear", size: ImVec2(clearW, 0)) { [self] in
-                        proxy.clearLog()
+                    SameLine(spacing: 8)
+                    BeginDisabled(proxy.logEntries.isEmpty) { [self] in
+                        Button("Clear##proxy_win_clear", size: ImVec2(clearW, 0)) { [self] in
+                            proxy.clearLog()
+                        }
                     }
                 }
             }

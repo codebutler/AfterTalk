@@ -188,6 +188,7 @@ public struct Image: UIComponent {
 
 // MARK: - ImageButton
 
+/// A button that shows a picture.
 public struct ImageButton: UIComponent {
     private let id: String
     private let textureID: ImTextureID

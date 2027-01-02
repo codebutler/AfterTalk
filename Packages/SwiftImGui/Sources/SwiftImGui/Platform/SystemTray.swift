@@ -96,6 +96,7 @@ public enum TrayMenuItem {
 
 #if os(macOS)
 
+/// The app's icon in the menu bar or system tray, and its menu.
 @MainActor
 public final class SystemTray {
     private static var activeTrays: [ObjectIdentifier: WeakTrayRef] = [:]
@@ -288,6 +289,7 @@ public final class SystemTray {
 
 // MARK: - Linux Implementation (SDL3 SDL_Tray)
 
+/// Tells the C callback of a menu item which item it is.
 private final class SDL3TrayCallbackBox: @unchecked Sendable {
     let id: UInt64
     weak var owner: SystemTray?
@@ -307,6 +309,7 @@ private func sdl3TrayEntryTrampoline(
     box.owner?.enqueueCallback(id: box.id)
 }
 
+/// The app's icon in the menu bar or system tray, and its menu.
 @MainActor
 public final class SystemTray {
     private static var activeTrays: [ObjectIdentifier: WeakTrayRef] = [:]
@@ -708,6 +711,7 @@ public final class SystemTray {
 
 #else
 
+/// The app's icon in the menu bar or system tray, and its menu.
 @MainActor
 public final class SystemTray {
     public init(icon: TrayIcon? = nil, tooltip: String = "", menuBuilder: @escaping @MainActor () -> [TrayMenuItem]) {}

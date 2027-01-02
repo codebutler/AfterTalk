@@ -8,6 +8,7 @@ import Foundation
 import Shared
 import SwiftImGui
 
+/// A line of AfterTalk Helper's log.
 struct HelperLogRow: Identifiable, Sendable {
     let id = UUID()
     let timestamp: Date
@@ -16,6 +17,7 @@ struct HelperLogRow: Identifiable, Sendable {
     let message: String
 }
 
+/// A connection that AfterTalk Helper holds.
 struct HelperConnectionRow: Identifiable, Sendable {
     let id: String
     let transportType: String
@@ -24,6 +26,7 @@ struct HelperConnectionRow: Identifiable, Sendable {
     let isSessionOpen: Bool
 }
 
+/// Asks AfterTalk Helper for its connections and log while the Helper Monitor window is open.
 @MainActor
 final class HelperMonitorService {
     @State var selectedTabIndex: Int32 = 0

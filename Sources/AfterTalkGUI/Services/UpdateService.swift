@@ -16,6 +16,7 @@ import SwiftImGui
 import Sparkle
 #endif
 
+/// Looks for new versions, with Sparkle where the app has it.
 @MainActor
 final class UpdateService {
     /// `true` when this app target was built for the Mac App Store.

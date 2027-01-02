@@ -27,6 +27,7 @@ struct NetworkMapPrintFile {
     let isTemporary: Bool
 }
 
+/// Files that were dropped on a printer and wait for the Print dialog.
 @MainActor
 final class NetworkMapPendingPrintDrop {
     let printer: DiscoveredServer
@@ -51,6 +52,7 @@ final class NetworkMapPendingPrintDrop {
     var totalSize: Int64 { files.reduce(0) { ForkLengths.sum($0, $1.size) } }
 }
 
+/// Files that were dropped on a server with several open volumes, until one is chosen.
 @MainActor
 final class NetworkMapPendingVolumePicker {
     let nodeID: String
@@ -76,6 +78,7 @@ final class NetworkMapPendingVolumePicker {
     }
 }
 
+/// Files that were dropped on a server without a login, which are copied after it.
 @MainActor
 struct NetworkMapPendingAFPDrop {
     let externalURLs: [URL]
@@ -112,6 +115,7 @@ extension NetworkMapNode {
     }
 }
 
+/// Disk images that were dropped on the Network Map and wait for an answer.
 @MainActor
 final class NetworkMapPendingDiskImageDrop {
     let urls: [URL]
@@ -132,6 +136,7 @@ struct NetworkMapArchiveEntryRow: Equatable, Sendable {
     let creator: String
 }
 
+/// An archive that was dropped on the Network Map, and what is in it.
 @MainActor
 final class NetworkMapPendingArchiveDrop {
     let fileURL: URL

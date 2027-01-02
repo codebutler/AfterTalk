@@ -170,6 +170,16 @@ struct VintageHardwareIconCatalogTests {
         }
     }
 
+    @Test(arguments: [" \t", "\r\n", "\n", "\r"])
+    func whiteSpaceAroundAModelDoesNotMatter(space: String) {
+        let icon = VintageHardwareIconCatalog.hardwareIcon(forBonjourModel: "iMac,1")
+        #expect(icon != nil)
+        #expect(VintageHardwareIconCatalog.hardwareIcon(forBonjourModel: space + "iMac,1" + space) == icon)
+        #expect(VintageHardwareHostIdentity.normalizedHost(space + "Quadra.local" + space)
+            == VintageHardwareHostIdentity.normalizedHost("Quadra.local"))
+        #expect(VintageHardwareIconCatalog.hardwareIcon(forBonjourModel: space) == nil)
+    }
+
     // MARK: - Printer NBP & PAP `product` Classification
 
     @Test func printerNBPAndPAPProductClassification() {

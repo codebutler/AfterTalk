@@ -7,6 +7,7 @@ import Foundation
 import AFPProtocol
 import Utilities
 
+/// Turns file sizes, dates and kinds into text.
 @MainActor
 enum Formatters {
     private static let decimalFormatter: NumberFormatter = {

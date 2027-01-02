@@ -167,6 +167,8 @@ final class WASITimbuktuTCPTransportProvider: TimbuktuTransportProvider, @unchec
 
 // MARK: - 2. Apple Network Assistant / ARD 1.x over Virtual UDP (Port 3283)
 
+/// Carries Network Assistant packets over UDP in the browser build.
+///
 /// WASI virtual-network ``ANADatagramTransport`` carrying 4-byte-header `NetCommander` packets
 /// over ``WASIVNetUDPSocket`` (IPv4 UDP port `3283`, max `1450` B payload).
 ///
@@ -257,6 +259,8 @@ final class WASIANAUDPTransport: ANADatagramTransport, @unchecked Sendable {
 
 // MARK: - 3. Program Linking `eppc://` Virtual TCP Byte Stream (TCP 3031)
 
+/// A connection for Apple events over TCP in the browser build.
+///
 /// ``EPPCByteStream`` backed by ``WASIVNetTCPConnection`` so ``EPPCClient`` executes its full
 /// Mac OS 9.2.2 `'PPCT'` v0 handshake, COBS-ZPE 20-byte-trailer framing, PBKDF2-DES auth,
 /// chained 16-byte-inner HMAC-SHA1 verification, `'LPRT'`/`'LRSP'` listing, and AppleEvent
@@ -494,6 +498,8 @@ actor WASILPRServer {
 
 // MARK: - 5. RFC 1504 AURP over Virtual UDP (Port 387)
 
+/// Carries AURP over UDP in the browser build.
+///
 /// WASI virtual-network ``AURPWireLink`` backed by ``WASIVNetUDPSocket`` (UDP port `387`,
 /// RFC 1504 §2.5), enabling `AURPTunnelService` and `AURPRouterPort` to peer with `10.0.2.0/24`
 /// guests or public AURP routers (GlobalTalk / Apple Internet Router / jrouter) over Wisp UDP.

@@ -17,6 +17,7 @@ import SwiftImGui
 import AppleScriptEngine
 import PPCToolbox
 
+/// The Script Editor window.
 @MainActor
 struct ScriptEditorScreen: Screen {
     let appState: AppState
@@ -45,13 +46,8 @@ struct ScriptEditorScreen: Screen {
             Spacing()
 
             // 3. Main split body: Syntax-Highlighted Script Editor (top) + Result / Event Log tabs (bottom)
-            // (`avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`).
-            ContentRegion { [self] avail in
-                let itemGap = UI.itemSpacing.y
-                let statusRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 2
-                // Exact height below ContentRegion: ItemSpacing.y + Spacing() + Separator(1 + ItemSpacing.y) + Spacing() + statusRowH
-                let footerHeight = (itemGap * 4 + 1 + statusRowH).rounded(.up)
-                let bodyHeight = max(240, avail.y - footerHeight)
+            let availW = UI.contentRegionAvail.x
+            BottomDockedLayout("##script_editor_layout", spacing: 8, minContentHeight: 240) { [self] bodyHeight in
                 let editorHeight = max(140, (bodyHeight * 0.50).rounded(.down))
                 let bottomHeight = max(100, bodyHeight - editorHeight - 8)
 
@@ -61,7 +57,7 @@ struct ScriptEditorScreen: Screen {
                     SyntaxHighlightedCodeEditor(
                         "##applescript_source_editor",
                         text: editor.$scriptText,
-                        size: ImVec2(avail.x, editorHeight)
+                        size: ImVec2(availW, editorHeight)
                     ) { src in
                         editor.highlightedSpans(for: src, darkMode: isDark)
                     }
@@ -86,7 +82,7 @@ struct ScriptEditorScreen: Screen {
                     "##script_editor_bottom_tabs",
                     tabs: ["Result", logLabel],
                     selection: editor.$selectedBottomTab,
-                    width: avail.x,
+                    width: availW,
                     height: bottomHeight
                 ) { [self] in
                     if editor.selectedBottomTab == 0 {
@@ -95,13 +91,11 @@ struct ScriptEditorScreen: Screen {
                         renderEventLogPane()
                     }
                 }
+            } footer: { [self] in
+                Separator()
+                Spacing()
+                renderStatusFooter()
             }
-
-            // 4. Bottom Classic Mac status placard
-            Spacing()
-            Separator()
-            Spacing()
-            renderStatusFooter()
         }
     }
 
@@ -277,7 +271,8 @@ struct ScriptEditorScreen: Screen {
         let contentStartX = UI.cursorPos.x
         let contentRightEdge = contentStartX + UI.contentRegionAvail.x
         let rightX = max(contentStartX + leftWidth + 16, contentRightEdge - rightWidth)
-        SameLine(offsetFromStartX: rightX)
+        SameLine(spacing: 0)
+        SetCursorPosX(rightX)
         Caption(rightText)
     }
 }

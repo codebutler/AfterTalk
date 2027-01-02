@@ -15,6 +15,7 @@ import AfterTalkClient
 import AppleTalkP2P
 import RetroProxy
 
+/// The Setup Assistant for the first start.
 @MainActor
 struct SetupWizardScreen: Screen {
     let appState: AppState

@@ -326,23 +326,106 @@ public enum RemoteHostInspectorService {
         }
 
         // Resolve per-protocol AppleTalk sockets from explicit hints + discovered NBP entities.
-        let resolvedSockets = resolveProtocolSockets(target: target, entities: discoveredEntities)
-        let targetNet = resolvedNet
-        let targetNode = resolvedNode
-
         // Step 2: Fan out all independent zero-auth probes concurrently via structured TaskGroup.
-        enum ProbeUpdate: Sendable {
-            case aarp(mac: String?, outcome: RemoteHostProbeOutcome)
-            case ping(RemoteHostPingInfo?, outcome: RemoteHostProbeOutcome)
-            case afp(AFPServerProbeResult?, outcome: RemoteHostProbeOutcome)
-            case ana(RemoteHostANAStatusInfo?, outcome: RemoteHostProbeOutcome)
-            case timbuktu(RemoteHostTimbuktuInfo?, outcome: RemoteHostProbeOutcome)
-            case ppc([RemoteHostPPCPort]?, outcome: RemoteHostProbeOutcome)
-            case pap(RemoteHostPAPInfo?, outcome: RemoteHostProbeOutcome)
+        let probes = PassiveProbes(
+            target: target,
+            options: options,
+            iface: iface,
+            canOpenAppleTalk: canOpenAppleTalk,
+            ioFactory: ioFactory,
+            targetNet: resolvedNet,
+            targetNode: resolvedNode,
+            resolvedSockets: resolveProtocolSockets(target: target, entities: discoveredEntities)
+        )
+        await withTaskGroup(of: ProbeUpdate?.self) { group in
+            probes.addAARP(to: &group)
+
+            probes.addPing(to: &group)
+
+            probes.addAppleShare(to: &group)
+
+            probes.addNetworkAssistant(to: &group)
+
+            probes.addTimbuktu(to: &group)
+
+            probes.addProgramLinking(to: &group)
+
+            probes.addPAPStatus(to: &group)
+
+            // Collect updates incrementally as each protocol replies.
+            for await update in group {
+                guard let update else { continue }
+                update.apply(to: &info)
+                onProgress?(info)
+            }
         }
 
-        await withTaskGroup(of: ProbeUpdate?.self) { group in
-            // 2a. AARP Ethernet MAC resolution (EtherTalk local LAN)
+        info.stage = .passiveComplete
+        onProgress?(info)
+        return info
+    }
+
+    /// The answer of one probe.
+    private enum ProbeUpdate: Sendable {
+        case aarp(mac: String?, outcome: RemoteHostProbeOutcome)
+        case ping(RemoteHostPingInfo?, outcome: RemoteHostProbeOutcome)
+        case afp(AFPServerProbeResult?, outcome: RemoteHostProbeOutcome)
+        case ana(RemoteHostANAStatusInfo?, outcome: RemoteHostProbeOutcome)
+        case timbuktu(RemoteHostTimbuktuInfo?, outcome: RemoteHostProbeOutcome)
+        case ppc([RemoteHostPPCPort]?, outcome: RemoteHostProbeOutcome)
+        case pap(RemoteHostPAPInfo?, outcome: RemoteHostProbeOutcome)
+
+        /// Adds the answer to what is known about the host.
+        func apply(to info: inout RemoteHostInfo) {
+            switch self {
+            case .aarp(let mac, let outcome):
+                info.sourceStatus["aarp"] = outcome
+                if let mac, !mac.isEmpty {
+                    info.macAddress = mac
+                    info.macVendor = OUIVendorLookup.vendor(forMAC: mac)
+                }
+            case .ping(let ping, let outcome):
+                info.sourceStatus["ping"] = outcome
+                if let ping { info.ping = ping }
+            case .afp(let afp, let outcome):
+                info.sourceStatus["afp"] = outcome
+                if let afp { info.afp = afp }
+            case .ana(let ana, let outcome):
+                info.sourceStatus["ana"] = outcome
+                if let ana {
+                    info.ana = ana
+                    if info.macAddress == nil, let mac = ana.macAddress, !mac.isEmpty {
+                        info.macAddress = mac
+                        info.macVendor = OUIVendorLookup.vendor(forMAC: mac)
+                    }
+                }
+            case .timbuktu(let tb, let outcome):
+                info.sourceStatus["timbuktu"] = outcome
+                if let tb { info.timbuktu = tb }
+            case .ppc(let ports, let outcome):
+                info.sourceStatus["ppc"] = outcome
+                if let ports { info.ppcPorts = ports }
+            case .pap(let pap, let outcome):
+                info.sourceStatus["pap"] = outcome
+                if let pap { info.pap = pap }
+            }
+        }
+    }
+
+    /// The checks that need no password. Each `add` function starts its probe if the host has an address
+    /// for it, and leaves the group alone if not.
+    private struct PassiveProbes: Sendable {
+        let target: RemoteHostProbeTarget
+        let options: RemoteHostProbeOptions
+        let iface: String
+        let canOpenAppleTalk: Bool
+        let ioFactory: RemoteHostDatagramIOFactory?
+        let targetNet: UInt16?
+        let targetNode: UInt8?
+        let resolvedSockets: ResolvedProtocolSockets
+
+        /// The Ethernet address, by AARP on the local EtherTalk network.
+        func addAARP(to group: inout TaskGroup<ProbeUpdate?>) {
             if options.probeAARP, canOpenAppleTalk, let ioFactory,
                let net = targetNet, let nd = targetNode {
                 group.addTask {
@@ -359,8 +442,10 @@ public enum RemoteHostInspectorService {
                     return .aarp(mac: nil, outcome: .unavailable)
                 }
             }
+        }
 
-            // 2b. AEP Echo Ping (DDP type 4, SAS socket 4 — built into every AppleTalk Mac)
+        /// An AEP echo (DDP type 4, socket 4), which every AppleTalk Mac answers.
+        func addPing(to group: inout TaskGroup<ProbeUpdate?>) {
             if options.probePing, canOpenAppleTalk, let ioFactory,
                let net = targetNet, let nd = targetNode {
                 group.addTask {
@@ -379,8 +464,10 @@ public enum RemoteHostInspectorService {
                     return .ping(nil, outcome: .unavailable)
                 }
             }
+        }
 
-            // 2c. AFP FPGetSrvrInfo / DSIGetStatus (TCP/DSI and/or AppleTalk/ASP)
+        /// AFP server information, over TCP (DSIGetStatus) or else AppleTalk (ASP).
+        func addAppleShare(to group: inout TaskGroup<ProbeUpdate?>) {
             if options.probeAFP {
                 let tcpHost = target.tcpHost
                 let tcpPort = target.tcpPort ?? 548
@@ -421,8 +508,10 @@ public enum RemoteHostInspectorService {
                     }
                 }
             }
+        }
 
-            // 2d. ANA / ARD unauthenticated 0x14->0x01 status beacon + 0x23 sub=9 display query
+        /// The status beacon (0x14, answered by 0x01) and display query (0x23 sub 9) of Network Assistant and Remote Desktop.
+        func addNetworkAssistant(to group: inout TaskGroup<ProbeUpdate?>) {
             if options.probeANA {
                 let anaSock = resolvedSockets.anaSocket
                 let anaUDP = target.anaUDPPort
@@ -447,8 +536,10 @@ public enum RemoteHostInspectorService {
                     }
                 }
             }
+        }
 
-            // 2e. Timbuktu Pro unauthenticated GetHostInfo (0x0023 / 0x0020)
+        /// Timbuktu Pro GetHostInfo (0x0023 / 0x0020), which needs no password.
+        func addTimbuktu(to group: inout TaskGroup<ProbeUpdate?>) {
             if options.probeTimbuktu {
                 let tbSock = resolvedSockets.timbuktuSocket
                 let tbUDP = target.timbuktuUDPPort
@@ -473,8 +564,10 @@ public enum RemoteHostInspectorService {
                     }
                 }
             }
+        }
 
-            // 2f. Program Linking IPCListPorts ('LPRT' -> 'LRSP')
+        /// Program Linking's list of ports: IPCListPorts (`LPRT`, answered by `LRSP`).
+        func addProgramLinking(to group: inout TaskGroup<ProbeUpdate?>) {
             if options.probePPC {
                 let ppcSock = resolvedSockets.ppcSocket
                 let eppcPort = target.eppcPort
@@ -499,8 +592,10 @@ public enum RemoteHostInspectorService {
                     }
                 }
             }
+        }
 
-            // 2g. PAP Printer Status (connectionless SendStatus; strictly skips GrayShare ADSP!)
+        /// PAP printer status, by a SendStatus without a connection. GrayShare printers speak ADSP and are skipped.
+        func addPAPStatus(to group: inout TaskGroup<ProbeUpdate?>) {
             if options.probePAP, canOpenAppleTalk, let ioFactory,
                let net = targetNet, let nd = targetNode,
                let papSock = resolvedSockets.papSocket,
@@ -520,49 +615,7 @@ public enum RemoteHostInspectorService {
                     return .pap(nil, outcome: .unavailable)
                 }
             }
-
-            // Collect updates incrementally as each protocol replies.
-            for await update in group {
-                guard let update else { continue }
-                switch update {
-                case .aarp(let mac, let outcome):
-                    info.sourceStatus["aarp"] = outcome
-                    if let mac, !mac.isEmpty {
-                        info.macAddress = mac
-                        info.macVendor = OUIVendorLookup.vendor(forMAC: mac)
-                    }
-                case .ping(let ping, let outcome):
-                    info.sourceStatus["ping"] = outcome
-                    if let ping { info.ping = ping }
-                case .afp(let afp, let outcome):
-                    info.sourceStatus["afp"] = outcome
-                    if let afp { info.afp = afp }
-                case .ana(let ana, let outcome):
-                    info.sourceStatus["ana"] = outcome
-                    if let ana {
-                        info.ana = ana
-                        if info.macAddress == nil, let mac = ana.macAddress, !mac.isEmpty {
-                            info.macAddress = mac
-                            info.macVendor = OUIVendorLookup.vendor(forMAC: mac)
-                        }
-                    }
-                case .timbuktu(let tb, let outcome):
-                    info.sourceStatus["timbuktu"] = outcome
-                    if let tb { info.timbuktu = tb }
-                case .ppc(let ports, let outcome):
-                    info.sourceStatus["ppc"] = outcome
-                    if let ports { info.ppcPorts = ports }
-                case .pap(let pap, let outcome):
-                    info.sourceStatus["pap"] = outcome
-                    if let pap { info.pap = pap }
-                }
-                onProgress?(info)
-            }
         }
-
-        info.stage = .passiveComplete
-        onProgress?(info)
-        return info
     }
 
     /// Runs authenticated deep system info probes against `target` (merging into `existing`):

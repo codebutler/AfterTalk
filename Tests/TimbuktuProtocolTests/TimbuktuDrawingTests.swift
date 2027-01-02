@@ -217,4 +217,19 @@ struct TimbuktuDrawingTests {
         #expect(await host.stream?.isClosed == true)
         await host.host.stop()
     }
+
+    /// *Imaging With QuickDraw*, Ch. 3, "Pattern modes": patCopy, patOr, patXor, patBic and their inversions.
+    @Test("A 1-bit pattern follows the pen's mode on white and on black")
+    func patternModes() throws {
+        func paint(mode: UInt8, black: Bool) throws -> Set<Character> {
+            let d = try dec()
+            let whole = TimbuktuQDPEncoder.encodeDeltaRect(dt: 0, dl: 0, dh: 16, dw: 16)
+            // PaintRect or EraseRect, then PenPat (gray), PenMode and PaintRect.
+            try draw([black ? 0x46 : 0x47] + whole + [0x22, 0x11, mode, 0x46] + same, d)
+            return Set(rows(d).joined())
+        }
+        let mixed: Set<Character> = ["#", "."]
+        #expect(try [8, 9, 10, 11].map { try paint(mode: $0, black: false) } == [mixed, mixed, mixed, ["."]])
+        #expect(try [8, 9, 10, 11].map { try paint(mode: $0, black: true) } == [mixed, ["#"], mixed, mixed])
+    }
 }

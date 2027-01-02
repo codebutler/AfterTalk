@@ -227,4 +227,49 @@ struct PrintJobContentTests {
         #expect(StyleWriterDecoder().detectQuickDrawStreamTags(in: job) == [.pixmap, .bitmap, .text])
         #expect(StyleWriterDecoder().detectQuickDrawStreamTags(in: Data("Pix".utf8)).isEmpty)
     }
+
+    @Test("Text that is not UTF-8 is read as MacRoman")
+    func macRomanText() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func job(_ text: Data) throws -> Data {
+            try text.write(to: file)
+            return try PrintOutputBackend.prepareJob(from: file, for: .laserWriter)
+        }
+        #expect(try job(Data([0x63, 0x61, 0x66, 0x8E, 0x0D])) == job(Data("café\r".utf8)))
+    }
+
+    /// Jobs of text without form feeds count on the sheet's length of 66 lines.
+    @Test("Every ImageWriter sheet starts at the same height", arguments: [false, true])
+    func imageWriterSheets(formFeeds: Bool) {
+        var job = ""
+        for sheet in 1...4 {
+            for line in 1...(formFeeds ? 54 : 66) { job += (line <= 54 ? "P\(sheet)L\(line)" : "") + "\r\n" }
+            if formFeeds { job += "\u{0C}" }
+        }
+        var tops: [Int] = []
+        let decoder = ImageWriterDecoder(options: ImageWriterDecoderOptions(model: .imageWriterII, greenBarPaper: false))
+        _ = decoder.decode(Data(job.utf8), limits: .streaming) { page in
+            tops.append((0..<page.height).first { y in (0..<page.width).contains { page.pixel(x: $0, y: y).r < 128 } } ?? -1)
+        }
+        #expect(tops.count == 4)
+        #expect(Set(tops).count == 1)
+    }
+
+    @Test("A form feed ends a sheet that has print only in its top margin")
+    func formFeedInMargin() {
+        // The 65th line feed moves the paper to the next sheet, above its first line.
+        let job = "A" + String(repeating: "\r\n", count: 65) + "B\u{0C}C\u{0C}"
+        let decoder = ImageWriterDecoder(options: ImageWriterDecoderOptions(model: .imageWriterII, greenBarPaper: false))
+        var sheets = 0
+        _ = decoder.decode(Data(job.utf8), limits: .streaming) { _ in sheets += 1 }
+        #expect(sheets == 3)
+    }
+
+    @Test("Changing the form length without printing does not go on without end", .timeLimit(.minutes(1)))
+    func formLengthChanges() {
+        let job = String(repeating: "\u{1B}H3168\u{1B}H3167", count: 200_000)
+        let decoder = ImageWriterDecoder(options: ImageWriterDecoderOptions(model: .imageWriterII, greenBarPaper: false))
+        #expect(decoder.decode(Data(job.utf8), limits: .streaming) { _ in }.isTruncated)
+    }
 }

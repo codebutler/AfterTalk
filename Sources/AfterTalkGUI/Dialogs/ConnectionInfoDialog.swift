@@ -26,6 +26,7 @@ final class ConnectionInfoEntry {
     }
 }
 
+/// The details of a server connection and the messages that the server has sent.
 @MainActor
 struct ConnectionInfoDialog: Screen {
     let entry: ConnectionInfoEntry

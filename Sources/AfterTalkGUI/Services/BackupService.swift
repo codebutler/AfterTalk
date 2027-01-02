@@ -52,11 +52,13 @@ private struct GUIBackupCredentialStore: CredentialStoring {
     }
 }
 
+/// Refers to the service without keeping it, for a callback that is made before the service is complete.
 @MainActor
 private final class WeakBackupServiceBox {
     weak var service: BackupService?
 }
 
+/// Runs the scheduled backups and keeps their settings.
 @MainActor
 final class BackupService {
     private static let autoStartDefaultsKey = "AfterTalkGUI.BackupSchedulerAutoStart.v1"

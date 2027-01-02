@@ -484,4 +484,15 @@ struct FailedPrintJobTests {
             #expect(!state.isUtilityPayload(Data(document.utf8)), "\(document)")
         }
     }
+
+    @Test("A font download is refused, because the next job could not use the font")
+    func fontDownload() {
+        var state = VirtualLaserWriterState()
+        let fonts = state.fonts
+        let job = "%!PS-Adobe-3.0 ExitServer\rserverdict begin 0 exitserver\r%!PS-AdobeFont-1.0: Zapfoid\r/FontName /Zapfoid def\r"
+            + "currentfile eexec\r0011\rcleartomark\r"
+        #expect(state.isUtilityPayload(Data(job.utf8)))
+        #expect(String(decoding: state.handleUtilityPayload(Data(job.utf8)), as: UTF8.self).contains("Error: VMerror"))
+        #expect(state.fonts == fonts)
+    }
 }

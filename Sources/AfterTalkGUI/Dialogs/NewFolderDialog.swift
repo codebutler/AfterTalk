@@ -5,6 +5,7 @@ import SwiftImGui
 import CImGui
 import Foundation
 
+/// Asks for the name of a new folder on a server.
 @MainActor
 struct NewFolderDialog: Screen {
     let session: BrowserSession

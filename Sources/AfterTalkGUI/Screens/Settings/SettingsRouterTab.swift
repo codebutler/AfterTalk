@@ -95,15 +95,12 @@ extension SettingsScreen {
             return localIndices.first ?? -1
         }()
 
-        let errorReserve: Float = router.errorMessage.isEmpty ? 0 : 24
-        // Add/Edit/Remove row (~26) + Spacing (8)
-        let tableHeight = max(140, (UI.contentRegionAvail.y - 34 - errorReserve).rounded(.down))
-
-        ListTable(
-            "##settings_router_ports_table",
-            columns: 5,
-            size: ImVec2(innerWidth, tableHeight)
-        ) { [self] in
+        BottomDockedLayout("##router_ports_tab", spacing: 8, minContentHeight: 140) { [self] tableHeight in
+            ListTable(
+                "##settings_router_ports_table",
+                columns: 5,
+                size: ImVec2(innerWidth, tableHeight)
+            ) { [self] in
             TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
             TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
             TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
@@ -178,23 +175,23 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
-
-        let hasSelection = selIdx >= 0 && selIdx < router.ports.count
-        ListButtonBar(
-            id: "srport",
-            add: .init(enabled: canEdit) { [self] in
-                router.openAddPortModal(defaultInterface: appState.links.defaultInterface)
-            },
-            edit: .init(enabled: canEdit && hasSelection) { [self] in router.openEditPortModal(at: selIdx) },
-            remove: .init(enabled: canEdit && hasSelection) { [self] in
-                router.selectedPortIndex = Int32(selIdx)
-                router.removeSelectedPort()
-            }
-        )
+        } footer: { [self] in
+            let hasSelection = selIdx >= 0 && selIdx < router.ports.count
+            ListButtonBar(
+                id: "srport",
+                add: .init(enabled: canEdit) { [self] in
+                    router.openAddPortModal(defaultInterface: appState.links.defaultInterface)
+                },
+                edit: .init(enabled: canEdit && hasSelection) { [self] in router.openEditPortModal(at: selIdx) },
+                remove: .init(enabled: canEdit && hasSelection) { [self] in
+                    router.selectedPortIndex = Int32(selIdx)
+                    router.removeSelectedPort()
+                }
+            )
+            renderPaneError(router.errorMessage)
+        }
 
         renderRouterPortModal()
-        renderPaneError(router.errorMessage)
     }
 
     // MARK: - Tab 2: Advanced
@@ -226,11 +223,7 @@ extension SettingsScreen {
         let canEdit = !router.isRunning && !router.isStarting
         let aurpIndices = router.aurpPortIndices
 
-        ContentRegion { [self] rem in
-            let errorReserve: Float = router.tunnelMessage.isEmpty ? 0 : 24
-            // Spacing (8) + Button row (26) + peer links footer (Spacing 4 + Geneva 13 = 17)
-            let tableH = max(140, (rem.y - 51 - errorReserve).rounded(.down))
-
+        BottomDockedLayout("##router_aurp_tab", spacing: 8, minContentHeight: 140) { [self] tableH in
             ListTable(
                 "##settings_router_aurp_table",
                 columns: 3,
@@ -294,8 +287,7 @@ extension SettingsScreen {
                 }
             }
 
-            Spacing()
-
+        } footer: { [self] in
             let hasSelection = router.selectedAURPIndex >= 0 && Int(router.selectedAURPIndex) < aurpIndices.count
             ListButtonBar(
                 id: "raurp",
@@ -306,10 +298,9 @@ extension SettingsScreen {
                 remove: .init(enabled: canEdit && hasSelection) { [self] in router.removeSelectedAURPTunnel() }
             )
 
-            renderRouterAURPModal()
             renderPaneError(router.tunnelMessage)
-
-            renderBottomSoftwareLinks(
+            Spacing()
+            ClassicSoftwareLinks(
                 prefix: "Connect to remote",
                 links: [
                     ExternalLinkItem(label: "Apple Internet Router 3", url: "https://macintoshgarden.org/apps/apple-internet-router"),
@@ -320,6 +311,8 @@ extension SettingsScreen {
                 suffix: "peers."
             )
         }
+
+        renderRouterAURPModal()
     }
 
     // MARK: - Add / Edit Router Port Modal

@@ -61,6 +61,7 @@ struct DialInCallTests {
         let peer = TestPPPClientPeer(endpoint: client)
         try await peer.open()
         try await session.start()
+        try await peer.beginCall()
         try await openLCP(peer)
         try await body(peer)
         await session.stop()
@@ -80,6 +81,7 @@ struct DialInCallTests {
         let peer = TestPPPClientPeer(endpoint: client)
         try await peer.open()
         try await session.start()
+        try await peer.beginCall()
 
         func proposal() async throws -> (PPPControlPacket, accm: UInt32?) {
             while true {
@@ -210,6 +212,69 @@ struct DialInCallTests {
         try await client.write(MNP4AsyncFramer.encodeFrame(MNP4LPDU.linkRequest(.arapDefault).encode()))
         while await session.snapshot().phase == .detectingProtocol { try await Task.sleep(for: .milliseconds(1)) }
         #expect(await session.snapshot().connectSpeed == 9600)
+        await session.stop()
+    }
+
+    @Test("A direct line waits for the caller's first byte", arguments: [DialInProtocolMode.auto, .ppp, .arap])
+    func idleDirectLine(mode: DialInProtocolMode) async throws {
+        var configuration = ARAPServerConfiguration(tcpPort: 0, modemMode: .directRawMNP4, loginTimeoutSeconds: 1)
+        configuration.protocolMode = mode
+        let server = ARAPServer(configuration: configuration)
+        _ = try await server.start()
+        let (line, caller) = VirtualSerialEndpoint.makePair()
+        try await caller.open()
+        _ = try await server.acceptStream(line, isTCP: false)
+        try await Task.sleep(for: .seconds(2))
+        #expect(await server.snapshot().clients.map(\.phase) == [.awaitingCarrier])
+        await server.stop()
+    }
+
+    /// RFC 1661 section 4.1: a Configure-Request while open starts the negotiation again.
+    @Test("A PPP caller can negotiate its address again during a call", arguments: [false, true])
+    func addressAgain(terminates: Bool) async throws {
+        let (server, client) = VirtualSerialEndpoint.makePair()
+        let bridge = MockPPPNetworkBridge()
+        let session = PPPSession(
+            stream: server,
+            configuration: PPPSessionConfiguration(
+                authPolicy: ARAPAuthPolicy(), authMode: .auto, modemMode: .directRawMNP4, restartTimerMilliseconds: 30_000
+            ), networkBridge: bridge
+        )
+        let peer = TestPPPClientPeer(endpoint: client)
+        try await peer.open()
+        try await session.start()
+        try await openLCP(peer)
+
+        func send(_ packet: PPPControlPacket) async throws {
+            try await peer.sendFrame(protocolID: PPPProtocol.ipcp, information: packet.encode())
+        }
+        /// Asks for the address, accepts the server's request, and waits for the answer.
+        func negotiate(identifier: UInt8) async throws {
+            try await send(PPPControlPacket(
+                code: .configureRequest, identifier: identifier,
+                data: PPPConfigOption.encodeList([IPCPOptionCodec.ipAddress(IPv4Address(192, 168, 200, 77))])
+            ))
+            var isAccepted = false, hasAccepted = false
+            while !(isAccepted && hasAccepted) {
+                let packet = try #require(PPPControlPacket.decode(try await next(PPPProtocol.ipcp, from: peer)))
+                if packet.code == .configureRequest {
+                    try await send(PPPControlPacket(code: .configureAck, identifier: packet.identifier, data: packet.data))
+                    hasAccepted = true
+                } else if packet.code == .configureAck, packet.identifier == identifier {
+                    isAccepted = true
+                }
+            }
+            while await session.snapshot().phase != .active { try await Task.sleep(for: .milliseconds(1)) }
+        }
+        if terminates {
+            // Closing it in the middle of the first negotiation must not end it for good either.
+            _ = try await next(PPPProtocol.ipcp, from: peer)
+            try await send(PPPControlPacket(code: .terminateRequest, identifier: 8))
+        }
+        try await negotiate(identifier: 9)
+        if terminates { try await send(PPPControlPacket(code: .terminateRequest, identifier: 20)) }
+        try await negotiate(identifier: 21)
+        #expect(await bridge.activeLeaseCount() == 1)
         await session.stop()
     }
 }

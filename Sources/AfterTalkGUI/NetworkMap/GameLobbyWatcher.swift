@@ -7,6 +7,7 @@ import AfterTalkClient
 import AppleTalkCore
 import Foundation
 
+/// Watches the network games on the Network Map: their round-trip time, and priority for their packets.
 @MainActor
 final class GameLobbyWatcher {
     /// Round-trip time of each game host, by `net.node`.

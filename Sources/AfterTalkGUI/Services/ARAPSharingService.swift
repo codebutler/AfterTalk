@@ -72,6 +72,7 @@ enum ARAPBaudRatePreset: Int32, CaseIterable {
     }
 }
 
+/// Runs the dial-in server and keeps its settings.
 @MainActor
 final class ARAPSharingService {
     static let settings = StoredSettings<ARAPSharingService>(

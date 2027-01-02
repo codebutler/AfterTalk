@@ -19,6 +19,7 @@ import Utilities
 
 // MARK: - Dedicated Platinum Timbuktu Remote Screen Window
 
+/// A window that shows another Mac's screen with Timbuktu, and can control it.
 @MainActor
 struct TimbuktuRemoteScreenView: Screen {
     let window: TimbuktuRemoteScreenWindow

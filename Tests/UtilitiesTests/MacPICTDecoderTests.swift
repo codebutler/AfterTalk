@@ -284,7 +284,9 @@ import Testing
         #expect(pixel(in: img, x: 10, y: 20) == (0xEE, 0, 0, 255))
         #expect(img.extractedText == ["MAC"])
         #expect(img.embeddedImageFormat == "JPEG")
-        #expect(img.embeddedImageData?.prefix(3) == Data([0xFF, 0xD8, 0xFF]))
+        // The image is only a part of the picture, so it does not stand for the whole.
+        #expect(img.embeddedImageData == nil)
+        #expect(img.embeddedImages.map { $0.prefix(3) } == [Data([0xFF, 0xD8, 0xFF])])
     }
 
     @Test func decodeDirectBitsRectDefaultPackType0UsesPackBits() {

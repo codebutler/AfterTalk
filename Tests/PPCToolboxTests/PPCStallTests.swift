@@ -71,4 +71,14 @@ struct PPCStallTests {
         }
         await accepted.close(abort: true)
     }
+
+    @Test("Canceling ends a write that a Mac on TCP takes no more data from")
+    func tcpCancel() async throws {
+        let client = try await EPPCClient.connect(stream: FullStream(limit: 50_000, pause: .zero))
+        let writing = Task { try await client.writeBlock(block, stallTimeout: .seconds(600)) }
+        try await Task.sleep(for: .milliseconds(200))
+        writing.cancel()
+        // Without the fix this waits until the suite's time limit.
+        await #expect(throws: (any Error).self) { try await writing.value }
+    }
 }

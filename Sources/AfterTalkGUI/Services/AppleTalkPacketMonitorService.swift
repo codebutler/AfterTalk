@@ -12,6 +12,7 @@ import AppleTalkCore
 import AFPProtocol
 import SwiftImGui
 
+/// Captures AppleTalk packets for the Packet Monitor tab.
 @MainActor
 final class AppleTalkPacketMonitorService {
     /// Bounded ring buffer capacity to keep memory and table rendering crisp.

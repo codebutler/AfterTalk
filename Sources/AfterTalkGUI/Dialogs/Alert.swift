@@ -60,6 +60,7 @@ struct Alert {
     }
 }
 
+/// Icon, text and buttons of an alert, for a window of its own or a modal dialog.
 @MainActor
 private struct AlertBody: Screen {
     let alert: Alert

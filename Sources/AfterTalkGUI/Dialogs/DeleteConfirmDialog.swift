@@ -4,6 +4,7 @@
 import SwiftImGui
 import AFPProtocol
 
+/// Asks before files on a server are deleted.
 @MainActor
 struct DeleteConfirmDialog: Screen {
     let session: BrowserSession

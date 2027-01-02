@@ -62,7 +62,8 @@ extension SettingsScreen {
         let fieldWidth = max(140, boxInnerWidth - labelColX)
         let locked = timeServer.isRunning || timeServer.isStarting
 
-        // Group 1: TimeLord over AppleTalk ATP
+        BottomDockedLayout("##settings_time_pane", spacing: 8) { [self] _ in
+            // Group 1: TimeLord over AppleTalk ATP
         PlatinumGroupBox("TimeLord (AppleTalk ATP — System 6–8.1 / Apple IIgs)", width: width) { [self] in
             BeginDisabled(locked) { [self] in
                 let enableTLBinding = Binding<Bool>(
@@ -129,14 +130,15 @@ extension SettingsScreen {
             }
         }
 
-        renderPaneError(timeServer.errorMessage)
-
-        renderBottomSoftwareLinks(
-            prefix: "Vintage Mac software:",
-            links: [
-                ExternalLinkItem(label: "Tardis (System 6–8.1)", url: "https://macintoshgarden.org/apps/tardis"),
-            ]
-        )
+            renderPaneError(timeServer.errorMessage)
+        } footer: { [self] in
+            renderPaneFooter(
+                linksPrefix: "Vintage Mac software:",
+                links: [
+                    ExternalLinkItem(label: "Tardis (System 6–8.1)", url: "https://macintoshgarden.org/apps/tardis"),
+                ]
+            )
+        }
     }
 
 }

@@ -25,6 +25,7 @@ import AFPProtocol
 import AppleTalkCore
 import AppleNetworkAssistant
 
+/// The Chooser in the main window.
 @MainActor
 struct ChooserBodyView: Screen {
     let state: AppState

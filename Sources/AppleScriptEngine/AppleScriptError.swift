@@ -67,6 +67,20 @@ public enum AppleScriptError: Error, Equatable, Sendable, LocalizedError {
         }
     }
 
+    /// This error with `note` after its message, if it says that a word is unknown.
+    ///
+    /// The numbers are errOSASyntaxError, errAENoSuchObject and errAEEventNotHandled.
+    func unknownWord(adding note: String) -> AppleScriptError {
+        switch self {
+        case .parseError(let message, let location):
+            return .parseError(message: message + " " + note, location: location)
+        case .runtimeError(let message, let number, let location) where number == -1728 || number == -1708:
+            return .runtimeError(message: message + " " + note, number: number, location: location)
+        default:
+            return self
+        }
+    }
+
     /// Numeric Classic Mac OS / AppleScript error number exposed to `on error ... number n`.
     public var errorNumber: Int32 {
         switch self {

@@ -9,6 +9,7 @@ import AfterTalkClient
 import SwiftImGui
 import CImGui
 
+/// Chooses which buttons the toolbar has.
 @MainActor
 struct CustomizeToolbarDialog: Screen {
     let appState: AppState

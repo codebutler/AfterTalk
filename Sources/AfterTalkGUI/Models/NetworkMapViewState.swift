@@ -313,7 +313,16 @@ final class NetworkMapViewState {
     ) {
         let dt = Double(min(max(deltaTime, 0.0), 0.1))
 
-        // 1. Advance queued return-trip pulses
+        advanceReturnPulses(by: dt)
+        advancePulses(by: dt)
+        fadeLEDs(by: dt)
+        let childTraffic = pulseDeviceTraffic(snapshot: snapshot, layout: layout)
+        pulseGatewayTraffic(snapshot: snapshot, layout: layout, childTraffic: childTraffic)
+        pulsePeerFlows(snapshot: snapshot, layout: layout)
+    }
+
+    private func advanceReturnPulses(by dt: Double) {
+        // Advance queued return-trip pulses
         if !pendingReturnPulses.isEmpty {
             var remaining: [(delay: Double, nodeID: String, fabric: NetworkMapFabric, path: [NetworkMapPoint])] = []
             for var item in pendingReturnPulses {
@@ -332,8 +341,10 @@ final class NetworkMapViewState {
             }
             pendingReturnPulses = remaining
         }
+    }
 
-        // 2. Advance active traveling pulses and blink RX LED on arrival
+    private func advancePulses(by dt: Double) {
+        // Advance active traveling pulses and blink RX LED on arrival
         if !activePulses.isEmpty {
             var next: [NetworkMapPacketPulse] = []
             next.reserveCapacity(activePulses.count)
@@ -347,8 +358,10 @@ final class NetworkMapViewState {
             }
             activePulses = next
         }
+    }
 
-        // 3. Decay active 5x5 transceiver LEDs cleanly back to idle
+    private func fadeLEDs(by dt: Double) {
+        // Decay active 5x5 transceiver LEDs cleanly back to idle
         if !nodeLEDs.isEmpty {
             var nextLEDs: [String: (mode: NetworkMapLEDMode, remaining: Double)] = [:]
             for (id, entry) in nodeLEDs {
@@ -359,36 +372,57 @@ final class NetworkMapViewState {
             }
             nodeLEDs = nextLEDs
         }
+    }
 
-        // 4. Spawn new pulses ONLY when real `packetCounter` / directional RX/TX counters increment.
+    /// Packets counted since the last frame.
+    private struct PacketCounts {
+        var rx: UInt64 = 0
+        var tx: UInt64 = 0
+        var total: UInt64 = 0
+    }
+
+    /// Nil if the node has no new packets, or is counted for the first time.
+    private func newTraffic(of node: NetworkMapNode) -> PacketCounts? {
+        let total = node.packetCounter
+        let rx = node.rxPacketCounter
+        let tx = node.txPacketCounter
+        let previousTotal = lastNodeCounters[node.id]
+        let previous = lastNodeDirectionalCounters[node.id]
+        lastNodeCounters[node.id] = total
+        lastNodeDirectionalCounters[node.id] = (rx: rx, tx: tx)
+
+        guard let previousTotal, total > previousTotal else { return nil }
+        var new = PacketCounts(total: total - previousTotal)
+        if let previous {
+            new.rx = rx > previous.rx ? rx - previous.rx : 0
+            new.tx = tx > previous.tx ? tx - previous.tx : 0
+        }
+        return new
+    }
+
+    /// Returns the new packets of the devices below each gateway.
+    private func pulseDeviceTraffic(
+        snapshot: NetworkMapSnapshot, layout: NetworkMapLayout
+    ) -> [String: PacketCounts] {
+        // Spawn new pulses ONLY when real `packetCounter` / directional RX/TX counters increment.
         // Process Level-3 device nodes first so we know which parent gateways already had child
         // pulses traversing their trunk this frame (avoiding stacked duplicate trunk pulses while
         // still blinking the gateway's transceiver LED cleanly).
-        var childTrafficByParent: [String: (rx: UInt64, tx: UInt64, total: UInt64)] = [:]
+        var childTrafficByParent: [String: PacketCounts] = [:]
 
         for node in snapshot.nodes where node.kind.isDevice {
-            let total = node.packetCounter
-            let rx = node.rxPacketCounter
-            let tx = node.txPacketCounter
-            let prevTotal = lastNodeCounters[node.id]
-            let prevDir = lastNodeDirectionalCounters[node.id]
-
-            if let prevTotal, total > prevTotal {
-                let totalDelta = total - prevTotal
-                let rxDelta = (prevDir != nil && rx > prevDir!.rx) ? (rx - prevDir!.rx) : 0
-                let txDelta = (prevDir != nil && tx > prevDir!.tx) ? (tx - prevDir!.tx) : 0
-
+            if let new = newTraffic(of: node) {
                 if let parentID = node.parentID {
-                    var acc = childTrafficByParent[parentID] ?? (0, 0, 0)
-                    acc.rx &+= rxDelta
-                    acc.tx &+= txDelta
-                    acc.total &+= totalDelta
+                    var acc = childTrafficByParent[parentID] ?? PacketCounts()
+                    acc.rx &+= new.rx
+                    acc.tx &+= new.tx
+                    acc.total &+= new.total
                     childTrafficByParent[parentID] = acc
                 }
 
                 if let path = layout.wirePath(fromHubTo: node.id), path.count >= 2 {
-                    if txDelta > 0 || rxDelta > 0 {
-                        if txDelta > 0 {
+                    if new.tx > 0 || new.rx > 0 {
+                        if new.tx > 0 {
                             spawnPulse(
                                 path: path,
                                 fabric: node.fabric,
@@ -400,7 +434,7 @@ final class NetworkMapViewState {
                                 blinkLED(nodeID: parentID, mode: .tx)
                             }
                         }
-                        if rxDelta > 0 {
+                        if new.rx > 0 {
                             spawnPulse(
                                 path: path,
                                 fabric: node.fabric,
@@ -413,7 +447,7 @@ final class NetworkMapViewState {
                             }
                         }
                     } else {
-                        let reverse = (totalDelta & 1) == 1
+                        let reverse = (new.total & 1) == 1
                         spawnPulse(
                             path: path,
                             fabric: node.fabric,
@@ -426,33 +460,26 @@ final class NetworkMapViewState {
                         }
                     }
                 } else {
-                    blinkLED(nodeID: node.id, mode: rxDelta > 0 ? .rx : .tx)
+                    blinkLED(nodeID: node.id, mode: new.rx > 0 ? .rx : .tx)
                 }
             }
-
-            lastNodeCounters[node.id] = total
-            lastNodeDirectionalCounters[node.id] = (rx: rx, tx: tx)
         }
+        return childTrafficByParent
+    }
 
+    private func pulseGatewayTraffic(
+        snapshot: NetworkMapSnapshot, layout: NetworkMapLayout, childTraffic: [String: PacketCounts]
+    ) {
         // Process Level-2 gateway nodes for broadcast, router, or P2P traffic not already pulsed by a child device
         for node in snapshot.nodes where node.kind.isGateway {
-            let total = node.packetCounter
-            let rx = node.rxPacketCounter
-            let tx = node.txPacketCounter
-            let prevTotal = lastNodeCounters[node.id]
-            let prevDir = lastNodeDirectionalCounters[node.id]
+            if let new = newTraffic(of: node) {
+                let child = childTraffic[node.id] ?? PacketCounts()
 
-            if let prevTotal, total > prevTotal {
-                let totalDelta = total - prevTotal
-                let rxDelta = (prevDir != nil && rx > prevDir!.rx) ? (rx - prevDir!.rx) : 0
-                let txDelta = (prevDir != nil && tx > prevDir!.tx) ? (tx - prevDir!.tx) : 0
-                let child = childTrafficByParent[node.id] ?? (0, 0, 0)
+                let unaccountedRx = new.rx > child.rx ? (new.rx - child.rx) : 0
+                let unaccountedTx = new.tx > child.tx ? (new.tx - child.tx) : 0
+                let unaccountedTotal = new.total > child.total ? (new.total - child.total) : 0
 
-                let unaccountedRx = rxDelta > child.rx ? (rxDelta - child.rx) : 0
-                let unaccountedTx = txDelta > child.tx ? (txDelta - child.tx) : 0
-                let unaccountedTotal = totalDelta > child.total ? (totalDelta - child.total) : 0
-
-                if unaccountedTx > 0 || unaccountedRx > 0 || (rxDelta == 0 && txDelta == 0 && unaccountedTotal > 0) {
+                if unaccountedTx > 0 || unaccountedRx > 0 || (new.rx == 0 && new.tx == 0 && unaccountedTotal > 0) {
                     if let path = layout.wirePath(fromHubTo: node.id), path.count >= 2 {
                         if unaccountedTx > 0 || unaccountedRx > 0 {
                             if unaccountedTx > 0 {
@@ -488,13 +515,12 @@ final class NetworkMapViewState {
                     }
                 }
             }
-
-            lastNodeCounters[node.id] = total
-            lastNodeDirectionalCounters[node.id] = (rx: rx, tx: tx)
         }
+    }
 
-        // 5. Spawn direct `Node A -> Node B` pulses for observed third-party bus & cross-fabric
-        //    routed flows (`wasm0` L2 switch, shared `LToUDP` bus, `AppleTalkRouter` forwarding).
+    private func pulsePeerFlows(snapshot: NetworkMapSnapshot, layout: NetworkMapLayout) {
+        // Spawn direct `Node A -> Node B` pulses for observed third-party bus & cross-fabric
+        // routed flows (`wasm0` L2 switch, shared `LToUDP` bus, `AppleTalkRouter` forwarding).
         if !hasInitializedFlowBaseline {
             for flow in snapshot.peerFlows {
                 lastFlowCounters[flow.id] = flow.packetCounter
