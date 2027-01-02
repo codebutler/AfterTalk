@@ -1435,15 +1435,16 @@ extension ANASession {
             self.fileTransferAckQueue.removeAll()
         }
 
-        onProgress?(ANACopyProgressUpdate(
-            phase: .connecting,
-            currentItemName: item.name,
-            bytesTransferred: 0,
-            totalBytes: stats.logicalBytes,
-            itemsCompleted: 0,
-            totalItems: Int(stats.itemCount),
-            retransmittedPackets: 0
-        ))
+        let transfer = CopyTransfer(
+            sessionID: sessionID,
+            topItemName: item.name,
+            totals: stats,
+            chunkSize: chunkSize,
+            windowSize: clampedWindow,
+            includeChecksum: includeChecksum,
+            onProgress: onProgress
+        )
+        transfer.report(.connecting, CopyCounters(), name: item.name)
 
         // Step 1: Send `0x28` Session Start (574 B Classic format, valid on DDP & UDP).
         let startModel = ANACopySessionStart(
@@ -1470,56 +1471,14 @@ extension ANASession {
 
         var replacedExisting = false
         if initAck.status == .error {
-            let copyErr = ANACopyErrorCode(rawValue: initAck.errorCode)
-            if copyErr == .itemAlreadyExists {
-                let resolution: ANACopyConflictResolution
-                switch conflictPolicy {
-                case .replace:
-                    resolution = .replace
-                case .cancel:
-                    resolution = .cancel
-                case .ask:
-                    if let handler = conflictHandler {
-                        resolution = await handler(item.name)
-                    } else {
-                        resolution = .cancel
-                    }
-                }
-                if resolution == .cancel {
-                    // Send `0x0F sub=3` abort so the workstation releases its temp directory (`FUN_00014658`).
-                    let abortPayload = ANACopyWireCodec.encodeAbortTransfer(sessionID: sessionID, windowID: 1)
-                    _ = try? await sendRPC(handlerID: ANAOpcodes.fileTransferData, payload: abortPayload)
-                    onProgress?(ANACopyProgressUpdate(
-                        phase: .canceled,
-                        currentItemName: item.name,
-                        bytesTransferred: 0,
-                        totalBytes: stats.logicalBytes,
-                        itemsCompleted: 0,
-                        totalItems: Int(stats.itemCount),
-                        retransmittedPackets: 0
-                    ))
-                    throw ANAClientError.remoteError(
-                        ANAStatusCode(rawValue: initAck.errorCode),
-                        ANACopyErrorCode.itemAlreadyExists.description
-                    )
-                }
-                replacedExisting = true
-            } else {
-                let abortPayload = ANACopyWireCodec.encodeAbortTransfer(sessionID: sessionID, windowID: 1)
-                _ = try? await sendRPC(handlerID: ANAOpcodes.fileTransferData, payload: abortPayload)
-                let detail = copyErr?.description ?? "File transfer init rejected (code \(initAck.errorCode))"
-                throw ANAClientError.remoteError(ANAStatusCode(rawValue: initAck.errorCode), detail)
-            }
+            try await resolveInitError(
+                initAck, of: transfer, conflictPolicy: conflictPolicy, conflictHandler: conflictHandler
+            )
+            replacedExisting = true
         }
 
         // Step 3: Stream items (metadata `0x0F sub=4`, then Data Fork `forkType=1`, then Resource Fork `forkType=2`).
-        var windowID: Int32 = 1
-        var totalBytesSent: UInt64 = 0
-        var totalDataForkBytes: UInt64 = 0
-        var totalResourceForkBytes: UInt64 = 0
-        var itemsCompleted = 0
-        var windowsSent = 0
-        var retransmittedPackets = 0
+        var counters = CopyCounters()
 
         // Flatten item tree in preorder paired with each item's `directoryDepth` (`0` = top-level).
         var flattened: [(item: ANACopyItem, macName: String, depth: UInt16)] = []
@@ -1527,122 +1486,16 @@ extension ANASession {
 
         do {
             for entry in flattened {
-                let current = entry.item
-
-                // 3a. Send `0x0F sub=4` metadata as its own single-packet window (`packetIndex = 0, maxPacketIndex = 0`,
-                // matching `ARD Agent` `FUN_000157f0` / `FUN_00015a54`).
-                let metaModel = ANACopyMetadataPacket(
-                    sessionID: sessionID,
-                    windowID: windowID,
-                    packetIndex: 0,
-                    maxPacketIndex: 0,
-                    item: current,
-                    macName: entry.macName,
-                    directoryDepth: entry.depth
-                )
-                let metaPayload = ANACopyWireCodec.encodeMetadataPacket(
-                    metaModel,
-                    extended: false,
-                    includeChecksum: includeChecksum
-                )
-                let metaRetransmits = try await sendWindowWithARQ(
-                    sessionID: sessionID,
-                    windowID: windowID,
-                    packets: [metaPayload]
-                )
-                retransmittedPackets += metaRetransmits
-                windowsSent += 1
-                windowID += 1
-
-                if !current.isDirectory {
-                    // 3b. Stream Data Fork (`forkType = 1`) first, matching `FUN_000150e0` & `FUN_0001a518`.
-                    if current.dataForkSize > 0 {
-                        let forkStats = try await sendForkWithARQ(
-                            forkData: try await current.loadedDataFork(),
-                            forkType: ANACopyConstants.dataForkType,
-                            itemName: current.name,
-                            sessionID: sessionID,
-                            windowID: &windowID,
-                            chunkSize: chunkSize,
-                            windowSize: clampedWindow,
-                            includeChecksum: includeChecksum,
-                            onWindowCompleted: { bytesInWindow, retx in
-                                totalBytesSent &+= bytesInWindow
-                                totalDataForkBytes &+= bytesInWindow
-                                retransmittedPackets += retx
-                                windowsSent += 1
-                                onProgress?(ANACopyProgressUpdate(
-                                    phase: .transferring,
-                                    currentItemName: current.name,
-                                    bytesTransferred: totalBytesSent,
-                                    totalBytes: stats.logicalBytes,
-                                    itemsCompleted: itemsCompleted,
-                                    totalItems: Int(stats.itemCount),
-                                    retransmittedPackets: retransmittedPackets
-                                ))
-                            }
-                        )
-                        _ = forkStats
-                    }
-
-                    // 3c. Stream Resource Fork (`forkType = 2`) second, matching `FUN_000150e0` & `FUN_0001a518`.
-                    if !current.resourceFork.isEmpty {
-                        let forkStats = try await sendForkWithARQ(
-                            forkData: current.resourceFork,
-                            forkType: ANACopyConstants.resourceForkType,
-                            itemName: current.name,
-                            sessionID: sessionID,
-                            windowID: &windowID,
-                            chunkSize: chunkSize,
-                            windowSize: clampedWindow,
-                            includeChecksum: includeChecksum,
-                            onWindowCompleted: { bytesInWindow, retx in
-                                totalBytesSent &+= bytesInWindow
-                                totalResourceForkBytes &+= bytesInWindow
-                                retransmittedPackets += retx
-                                windowsSent += 1
-                                onProgress?(ANACopyProgressUpdate(
-                                    phase: .transferring,
-                                    currentItemName: current.name,
-                                    bytesTransferred: totalBytesSent,
-                                    totalBytes: stats.logicalBytes,
-                                    itemsCompleted: itemsCompleted,
-                                    totalItems: Int(stats.itemCount),
-                                    retransmittedPackets: retransmittedPackets
-                                ))
-                            }
-                        )
-                        _ = forkStats
-                    }
-                }
-
-                itemsCompleted += 1
-                onProgress?(ANACopyProgressUpdate(
-                    phase: .transferring,
-                    currentItemName: current.name,
-                    bytesTransferred: totalBytesSent,
-                    totalBytes: stats.logicalBytes,
-                    itemsCompleted: itemsCompleted,
-                    totalItems: Int(stats.itemCount),
-                    retransmittedPackets: retransmittedPackets
-                ))
+                try await sendCopyEntry(entry, of: transfer, &counters)
             }
 
             // Step 4: Send `0x0F sub=2` End-of-Transfer commit and await `0x0000` RPC reply (`echoedOpcode = 0x0F`;
             // note `Handler_0x0f` returns a 1-byte RPC ACK body `*param_6 = 1`, NOT a 2-byte status code).
-            onProgress?(ANACopyProgressUpdate(
-                phase: .finishing,
-                currentItemName: item.name,
-                bytesTransferred: totalBytesSent,
-                totalBytes: stats.logicalBytes,
-                itemsCompleted: itemsCompleted,
-                totalItems: Int(stats.itemCount),
-                retransmittedPackets: retransmittedPackets
-            ))
+            transfer.report(.finishing, counters, name: item.name)
 
             let finishPayload = ANACopyWireCodec.encodeFinishTransfer(
                 sessionID: sessionID,
-                windowID: windowID,
+                windowID: counters.windowID,
                 packetIndex: 0,
                 maxPacketIndex: 0,
                 flagByte: 0
@@ -1650,30 +1503,22 @@ extension ANASession {
             // The reply body is always the byte 1 (`Handler_0x0f`, `*param_6 = 1`), whatever happened. A problem
             // while moving the items into place, such as a full disk, comes as a `0x02` error instead.
             _ = try await sendRPC(handlerID: ANAOpcodes.fileTransferData, payload: finishPayload)
-            windowsSent += 1
+            counters.windowsSent += 1
             if let failure = fileTransferAckQueue.first(where: { $0.sessionID == sessionID && $0.status == .error }) {
                 let detail = ANACopyErrorCode(rawValue: failure.errorCode)?.description
                     ?? "Workstation transfer error \(failure.errorCode)"
                 throw ANAClientError.remoteError(ANAStatusCode(rawValue: failure.errorCode), detail)
             }
 
-            onProgress?(ANACopyProgressUpdate(
-                phase: .completed,
-                currentItemName: item.name,
-                bytesTransferred: totalBytesSent,
-                totalBytes: stats.logicalBytes,
-                itemsCompleted: itemsCompleted,
-                totalItems: Int(stats.itemCount),
-                retransmittedPackets: retransmittedPackets
-            ))
+            transfer.report(.completed, counters, name: item.name)
 
             return ANACopyResult(
-                itemsCopied: itemsCompleted,
-                totalDataForkBytes: totalDataForkBytes,
-                totalResourceForkBytes: totalResourceForkBytes,
-                totalBytesTransferred: totalBytesSent,
-                windowsSent: windowsSent,
-                retransmittedPackets: retransmittedPackets,
+                itemsCopied: counters.itemsCompleted,
+                totalDataForkBytes: counters.dataForkBytes,
+                totalResourceForkBytes: counters.resourceForkBytes,
+                totalBytesTransferred: counters.bytesSent,
+                windowsSent: counters.windowsSent,
+                retransmittedPackets: counters.retransmittedPackets,
                 destination: destination.displayName,
                 openedAfterCopy: copyAndOpen,
                 replacedExisting: replacedExisting
@@ -1681,11 +1526,168 @@ extension ANASession {
         } catch {
             // Best-effort abort `0x0F sub=3` if transfer failed mid-stream so remote agent cleans up.
             if !isClosed {
-                let abortPayload = ANACopyWireCodec.encodeAbortTransfer(sessionID: sessionID, windowID: windowID)
+                let abortPayload = ANACopyWireCodec.encodeAbortTransfer(sessionID: sessionID, windowID: counters.windowID)
                 try? await transport.send(ANADatagram(handlerID: ANAOpcodes.fileTransferData, payload: abortPayload))
             }
             throw error
         }
+    }
+
+    /// What stays the same during one call of ``copyItem``.
+    private struct CopyTransfer {
+        let sessionID: UInt16
+        let topItemName: String
+        let totals: ANACopyTransferStats
+        let chunkSize: Int
+        let windowSize: Int
+        let includeChecksum: Bool
+        let onProgress: (@Sendable (ANACopyProgressUpdate) -> Void)?
+
+        func report(_ phase: ANACopyProgressUpdate.Phase, _ counters: CopyCounters, name: String) {
+            onProgress?(ANACopyProgressUpdate(
+                phase: phase,
+                currentItemName: name,
+                bytesTransferred: counters.bytesSent,
+                totalBytes: totals.logicalBytes,
+                itemsCompleted: counters.itemsCompleted,
+                totalItems: Int(totals.itemCount),
+                retransmittedPackets: counters.retransmittedPackets
+            ))
+        }
+    }
+
+    /// How far one call of ``copyItem`` has got.
+    private struct CopyCounters {
+        /// Number of the next window.
+        var windowID: Int32 = 1
+        var dataForkBytes: UInt64 = 0
+        var resourceForkBytes: UInt64 = 0
+        var itemsCompleted = 0
+        var windowsSent = 0
+        var retransmittedPackets = 0
+
+        var bytesSent: UInt64 { dataForkBytes &+ resourceForkBytes }
+    }
+
+    /// Decides what to do when the workstation refuses the start of a copy. Returns when the item there
+    /// is to be replaced; otherwise ends the copy on the workstation and throws.
+    private func resolveInitError(
+        _ initAck: ANAFileTransferAck,
+        of transfer: CopyTransfer,
+        conflictPolicy: ANACopyConflictPolicy,
+        conflictHandler: (@Sendable (String) async -> ANACopyConflictResolution)?
+    ) async throws {
+        let reason = ANACopyErrorCode(rawValue: initAck.errorCode)
+        // Makes the workstation release its temp directory (`FUN_00014658`).
+        func abort() async {
+            let payload = ANACopyWireCodec.encodeAbortTransfer(sessionID: transfer.sessionID, windowID: 1)
+            _ = try? await sendRPC(handlerID: ANAOpcodes.fileTransferData, payload: payload)
+        }
+        guard reason == .itemAlreadyExists else {
+            await abort()
+            let detail = reason?.description ?? "File transfer init rejected (code \(initAck.errorCode))"
+            throw ANAClientError.remoteError(ANAStatusCode(rawValue: initAck.errorCode), detail)
+        }
+
+        let resolution: ANACopyConflictResolution
+        switch conflictPolicy {
+        case .replace:
+            resolution = .replace
+        case .cancel:
+            resolution = .cancel
+        case .ask:
+            resolution = await conflictHandler?(transfer.topItemName) ?? .cancel
+        }
+        if resolution == .cancel {
+            await abort()
+            transfer.report(.canceled, CopyCounters(), name: transfer.topItemName)
+            throw ANAClientError.remoteError(
+                ANAStatusCode(rawValue: initAck.errorCode),
+                ANACopyErrorCode.itemAlreadyExists.description
+            )
+        }
+    }
+
+    /// Sends one file or folder of the tree: its metadata, its data fork, then its resource fork.
+    private func sendCopyEntry(
+        _ entry: (item: ANACopyItem, macName: String, depth: UInt16),
+        of transfer: CopyTransfer,
+        _ counters: inout CopyCounters
+    ) async throws {
+        let current = entry.item
+
+        // 3a. Send `0x0F sub=4` metadata as its own single-packet window (`packetIndex = 0, maxPacketIndex = 0`,
+        // matching `ARD Agent` `FUN_000157f0` / `FUN_00015a54`).
+        let metaModel = ANACopyMetadataPacket(
+            sessionID: transfer.sessionID,
+            windowID: counters.windowID,
+            packetIndex: 0,
+            maxPacketIndex: 0,
+            item: current,
+            macName: entry.macName,
+            directoryDepth: entry.depth
+        )
+        let metaPayload = ANACopyWireCodec.encodeMetadataPacket(
+            metaModel,
+            extended: false,
+            includeChecksum: transfer.includeChecksum
+        )
+        let metaRetransmits = try await sendWindowWithARQ(
+            sessionID: transfer.sessionID,
+            windowID: counters.windowID,
+            packets: [metaPayload]
+        )
+        counters.retransmittedPackets += metaRetransmits
+        counters.windowsSent += 1
+        counters.windowID += 1
+
+        // 3b. The data fork first, then the resource fork, matching `FUN_000150e0` & `FUN_0001a518`.
+        if !current.isDirectory {
+            if current.dataForkSize > 0 {
+                try await sendFork(
+                    try await current.loadedDataFork(), ANACopyConstants.dataForkType,
+                    bytesSent: \.dataForkBytes, of: current, transfer, &counters
+                )
+            }
+            if !current.resourceFork.isEmpty {
+                try await sendFork(
+                    current.resourceFork, ANACopyConstants.resourceForkType,
+                    bytesSent: \.resourceForkBytes, of: current, transfer, &counters
+                )
+            }
+        }
+
+        counters.itemsCompleted += 1
+        transfer.report(.transferring, counters, name: current.name)
+    }
+
+    /// Sends one fork and reports the progress after each window.
+    private func sendFork(
+        _ fork: Data,
+        _ forkType: UInt16,
+        bytesSent: WritableKeyPath<CopyCounters, UInt64>,
+        of item: ANACopyItem,
+        _ transfer: CopyTransfer,
+        _ counters: inout CopyCounters
+    ) async throws {
+        var windowID = counters.windowID
+        defer { counters.windowID = windowID }
+        _ = try await sendForkWithARQ(
+            forkData: fork,
+            forkType: forkType,
+            itemName: item.name,
+            sessionID: transfer.sessionID,
+            windowID: &windowID,
+            chunkSize: transfer.chunkSize,
+            windowSize: transfer.windowSize,
+            includeChecksum: transfer.includeChecksum,
+            onWindowCompleted: { bytesInWindow, retransmitted in
+                counters[keyPath: bytesSent] &+= bytesInWindow
+                counters.retransmittedPackets += retransmitted
+                counters.windowsSent += 1
+                transfer.report(.transferring, counters, name: item.name)
+            }
+        )
     }
 
     /// Push multiple items sequentially to the workstation using `copyItem`.
