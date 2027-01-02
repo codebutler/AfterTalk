@@ -16,36 +16,6 @@ import AFPProtocol
 import Shared
 import SwiftImGui
 
-/// The kind of network that the AppleTalk tools use.
-enum AppleTalkToolTransportMode: Int32, CaseIterable {
-    case etherTalk = 0
-    case ltoUDP = 1
-    case aurp = 2
-    case tashTalk = 3
-    case peers = 4
-
-    var label: String {
-        switch self {
-        case .etherTalk: return "EtherTalk"
-        case .ltoUDP: return "LToUDP"
-        case .aurp: return "AURP"
-        case .tashTalk: return "TashTalk"
-        case .peers: return "Peers"
-        }
-    }
-
-    /// Transports the tools can use. Browsers have no UDP multicast sockets for LToUDP, and reach the
-    /// other links through their one built-in network.
-    static func available(on labels: MountPlatformLabels) -> [AppleTalkToolTransportMode] {
-        labels.supportsLToUDP ? allCases : [.etherTalk, .aurp]
-    }
-}
-
-/// Why the chosen network can't be used, in words for the user.
-struct AppleTalkToolTransportError: Error {
-    let message: String
-}
-
 /// The network that the AppleTalk tools use.
 struct AppleTalkToolNetwork {
     let link: any AppleTalkLink
@@ -79,126 +49,41 @@ final class AppleTalkResolverService {
 
     // MARK: - Shared Transport Selection
 
-    @State var transportMode: Int32 = AppleTalkToolTransportMode.etherTalk.rawValue
-    @State var ltoUDPGroup: String = LToUDPConstants.defaultMulticastGroup
-    @State var ltoUDPPort: String = "\(LToUDPConstants.defaultPort)"
-    @State var aurpPeerHost: String = ""
-    @State var aurpPeerPort: String = "\(AURPConstants.defaultPort)"
-    @State var aurpLocalPort: String = "\(AURPConstants.defaultPort)"
-    @State var tashTalkDevice: String = ""
-    /// ``PeerAppleTalkNode/interface`` for all peers, or the name of one peer.
-    @State var peerInterface: String = PeerAppleTalkNode.interface
+    let etherTalk = EtherTalkToolForm()
+    let ltoUDP = LToUDPToolForm()
+    let aurp = AURPToolForm()
+    let tashTalk = TashTalkToolForm()
+    let peers = PeersToolForm()
 
-    var activeTransportMode: AppleTalkToolTransportMode {
-        AppleTalkToolTransportMode(rawValue: transportMode) ?? .etherTalk
+    /// The networks that the tools can use, in the order of the menu. Browsers have no UDP multicast sockets
+    /// for LToUDP, and reach the other links through their one built-in network.
+    private(set) lazy var forms: [any ToolNetworkForm] = {
+        #if os(WASI)
+        [etherTalk, aurp]
+        #else
+        [etherTalk, ltoUDP, aurp, tashTalk, peers]
+        #endif
+    }()
+    /// The chosen position in `forms`.
+    @State private(set) var choice: Int32 = 0
+
+    var form: any ToolNetworkForm { forms[Int(choice)] }
+
+    func choose(_ index: Int32) {
+        guard forms.indices.contains(Int(index)) else { return }
+        choice = index
+        form.wasChosen()
     }
 
-    /// Sets the transport to the network that `interface` names.
+    /// Chooses the network that `interface` names.
     func selectNetwork(of interface: String) {
-        switch AppleTalkLinks.link(interface: interface) {
-        case let link as LToUDPLink:
-            transportMode = AppleTalkToolTransportMode.ltoUDP.rawValue
-            ltoUDPGroup = link.group
-            ltoUDPPort = "\(link.port)"
-        case let link as AURPLink:
-            transportMode = AppleTalkToolTransportMode.aurp.rawValue
-            aurpPeerHost = link.peerHost
-            aurpPeerPort = "\(link.peerPort)"
-            aurpLocalPort = "\(link.localPort)"
-        case let link as TashTalkLink:
-            transportMode = AppleTalkToolTransportMode.tashTalk.rawValue
-            tashTalkDevice = link.device
-        case is PeersLink:
-            #if os(WASI)
-            transportMode = AppleTalkToolTransportMode.etherTalk.rawValue
-            #else
-            transportMode = AppleTalkToolTransportMode.peers.rawValue
-            #endif
-            peerInterface = interface
-        default:
-            transportMode = AppleTalkToolTransportMode.etherTalk.rawValue
-            selectedInterface = interface
-        }
-    }
-
-    func buildTransportSpec(
-        interface: String,
-        availableInterfaces: [String],
-        useXPC: Bool
-    ) -> Result<AppleTalkToolNetwork, AppleTalkToolTransportError> {
-        switch activeTransportMode {
-        case .etherTalk:
-            let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-            let iface: String
-            if !interface.isEmpty && validInterfaces.contains(interface) {
-                iface = interface
-            } else if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
-                iface = selectedInterface
-            } else if let first = validInterfaces.first {
-                iface = first
-                selectedInterface = first
-            } else {
-                return .failure(AppleTalkToolTransportError(message: "No active network interface is available."))
-            }
-            return .success(AppleTalkToolNetwork(EtherTalkLink(interface: iface), useXPC: useXPC))
-
-        case .ltoUDP:
-            let group = ltoUDPGroup.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !group.isEmpty else {
-                return .failure(AppleTalkToolTransportError(message: "Enter an LToUDP multicast group (default \(LToUDPConstants.defaultMulticastGroup))."))
-            }
-            guard let port = UInt16(ltoUDPPort.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else {
-                return .failure(AppleTalkToolTransportError(message: "Enter a valid LToUDP UDP port (1–65535)."))
-            }
-            return .success(AppleTalkToolNetwork(LToUDPLink(group: group, port: port)))
-
-        case .aurp:
-            let rawPeer = aurpPeerHost.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !rawPeer.isEmpty else {
-                return .failure(AppleTalkToolTransportError(message: "Enter the host name or IP address of the remote router."))
-            }
-            // Allow "host:port" convenience syntax in the peer field
-            let host: String
-            let peerPort: UInt16
-            if let colonIdx = rawPeer.lastIndex(of: ":"),
-               !rawPeer.contains("]"),
-               let parsedPort = UInt16(rawPeer[rawPeer.index(after: colonIdx)...]),
-               parsedPort > 0 {
-                host = String(rawPeer[..<colonIdx])
-                peerPort = parsedPort
-            } else {
-                host = rawPeer
-                guard let parsedPort = UInt16(aurpPeerPort.trimmingCharacters(in: .whitespacesAndNewlines)),
-                      parsedPort > 0 else {
-                    return .failure(AppleTalkToolTransportError(message: "Enter a valid port for the remote router (1–65535)."))
-                }
-                peerPort = parsedPort
-            }
-            guard let localPort = UInt16(aurpLocalPort.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  localPort > 0 else {
-                return .failure(AppleTalkToolTransportError(message: "Enter a valid AURP local UDP port (1–65535)."))
-            }
-            return .success(AppleTalkToolNetwork(AURPLink(peerHost: host, peerPort: peerPort, localPort: localPort)))
-
-        case .tashTalk:
-            let device = tashTalkDevice.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !device.isEmpty else {
-                return .failure(AppleTalkToolTransportError(message: "Enter the serial device of the TashTalk adapter."))
-            }
-            return .success(AppleTalkToolNetwork(TashTalkLink(device: device)))
-
-        case .peers:
-            guard PeerAppleTalkNode.host != nil else {
-                return .failure(AppleTalkToolTransportError(message: "Peer Sharing is not running."))
-            }
-            return .success(AppleTalkToolNetwork(interface: peerInterface, useXPC: false))
-        }
+        guard let link = AppleTalkLinks.link(interface: interface) else { return }
+        choice = Int32(forms.firstIndex { $0.show(link) } ?? 0)
     }
 
     // MARK: - Resolve Address (NBP + AARP) State
 
     @State var target: String = ""
-    @State var selectedInterface: String = ""
     @State var isResolving: Bool = false
     @State var resolvedAddress: String = ""
     @State var resolvedMAC: String = ""

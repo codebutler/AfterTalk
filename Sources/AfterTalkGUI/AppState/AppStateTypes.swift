@@ -35,15 +35,6 @@ enum NetworkAccessMode: Int32, CaseIterable {
     }
 }
 
-/// Transport mode inside the Server Address dialog.
-enum ServerAddressTransport: Int32, CaseIterable {
-    case tcp = 0
-    case appleTalk = 1
-    case ltoUDP = 2
-    case aurp = 3
-    case tashTalk = 4
-}
-
 /// A unified row inside the Chooser's server list.
 enum ChooserServerRow {
     case sectionHeader(String)
@@ -92,6 +83,14 @@ struct AURPTunnelID: Equatable {
     /// In lower case.
     let host: String
     let localPort: UInt16
+}
+
+extension AURPTunnelID {
+    /// `nil` for other networks.
+    init?(_ link: (any AppleTalkLink)?) {
+        guard let tunnel = link as? AURPLink else { return nil }
+        self.init(host: tunnel.peerHost.lowercased(), localPort: tunnel.localPort)
+    }
 }
 
 /// A server selected for connection

@@ -302,7 +302,7 @@ final class AppState {
         p2pService.onConnectionFailure = showFailure
         anaService.onFailure = showFailure
         timbuktuService.onFailure = showFailure
-        addressDraft.tashTalkDevice = links.tashTalkDevice
+        addressDraft.tashTalk.device = links.tashTalkDevice
         links.onChange = { [weak self] scopeChanged in
             if scopeChanged {
                 self?.chooserServers.clearSelection()

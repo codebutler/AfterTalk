@@ -18,10 +18,7 @@ extension AppState {
 
     func refreshSerialDevices() {
         links.refreshSerialDevices()
-        if !addressDraft.useCustomTashTalkPath && addressDraft.tashTalkDevice.isEmpty,
-           let first = links.serialDevices.first {
-            addressDraft.tashTalkDevice = first.path
-        }
+        addressDraft.update(from: links)
     }
 
     func refreshInterfaces() {
@@ -42,17 +39,9 @@ extension AppState {
     }
 
     private func updateChosenInterfaces() {
-        let found = links.interfaces
-        let defaultInterface = links.defaultInterface
-        if addressDraft.interface.isEmpty || !found.contains(addressDraft.interface) {
-            addressDraft.interface = links.defaultInterface
-        }
-
-        // Replace a service's interface only when it is unset or gone.
-        func update(_ interface: inout String, valid: [String], fallback: String) {
-            if interface.isEmpty || !valid.contains(interface) { interface = fallback }
-        }
-        update(&resolverService.selectedInterface, valid: found, fallback: defaultInterface)
+        addressDraft.update(from: links)
+        // Replaced only when it is unset or gone.
+        resolverService.etherTalk.interface = resolverService.etherTalk.usedInterface(on: links)
     }
 
     /// The configured AURP peers as interface names.
@@ -187,15 +176,7 @@ extension AppState {
 
     /// Leaves the AURP tunnel that AppleTalk Tools is set to, while its window is open, to the tools.
     func followToolsTunnel() {
-        var tunnel: AURPTunnelID?
-        // The field takes "host" and "host:port".
-        if showAppleTalkTools, resolverService.activeTransportMode == .aurp,
-           let peer = AURPConstants.parseSpec(resolverService.aurpPeerHost) {
-            tunnel = AURPTunnelID(
-                host: peer.peerHost.lowercased(),
-                localPort: UInt16(resolverService.aurpLocalPort) ?? AURPConstants.defaultPort
-            )
-        }
+        let tunnel = showAppleTalkTools ? AURPTunnelID(try? resolverService.form.link(on: links)) : nil
         guard tunnel != toolsTunnel else { return }
         toolsTunnel = tunnel
         updatePausedTunnels()
@@ -214,13 +195,9 @@ extension AppState {
         let transports = [pendingLogin?.transport].compactMap { $0 }
             + clientContexts.values.map(\.selection.transport)
             + fskitService.mountedTransports
-        var used: [(host: String, localPort: UInt16)] = transports.compactMap {
-            ($0.network.link as? AURPLink).map { ($0.peerHost.lowercased(), $0.localPort) }
-        }
-        if let toolsTunnel { used.append((toolsTunnel.host, toolsTunnel.localPort)) }
+        let used = transports.compactMap { AURPTunnelID($0.network.link) } + [toolsTunnel].compactMap { $0 }
         discovery.nbp.pause(Set(aurpInterfaces.filter { interface in
-            guard let tunnel = AURPConstants.parseSpec(interface) else { return false }
-            return used.contains { $0 == (tunnel.peerHost.lowercased(), tunnel.localPort) }
+            AURPTunnelID(AppleTalkLinks.link(interface: interface)).map(used.contains) ?? false
         }))
     }
 }
