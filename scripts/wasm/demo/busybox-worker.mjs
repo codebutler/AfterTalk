@@ -1068,6 +1068,7 @@ export function runWasi({
     },
     fd_read(fd, iovsPtr, iovsLen, nreadPtr) {
       const entry = fds[fd];
+      if (entry instanceof SyncVfsDir) return WASI_ERRNO.ISDIR;
       if (!entry || typeof entry.fd_read !== 'function') return WASI_ERRNO.BADF;
       const iovs = readIovecs(iovsPtr, iovsLen);
       let totalRead = 0;

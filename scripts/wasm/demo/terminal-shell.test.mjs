@@ -695,7 +695,7 @@ test('a folder where a file belongs gives an ordinary error', async () => {
     await run('mkdir folder');
     const tail = await run('tail folder');
     assert.notEqual(tail.exitCode, 0);
-    assert.doesNotMatch(tail.stderr, /TypeError/);
+    assert.match(tail.stderr, /^tail: .*Is a directory\n$/);
 
     for (const command of ['mv file missing/', 'cp file missing/', 'touch missing/', 'echo x > missing/', 'cat file/']) {
       const failed = await run(command);
