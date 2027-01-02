@@ -10,6 +10,8 @@ import AFPProtocol
 import Utilities
 
 /// A file or folder of an AFP volume, as FSKit holds it.
+///
+/// Unchecked because `FSItem` is not `Sendable`. The variables are used only inside ``withLock(_:)``.
 final class AFPItem: FSItem, @unchecked Sendable {
     private let lock = NSLock()
 

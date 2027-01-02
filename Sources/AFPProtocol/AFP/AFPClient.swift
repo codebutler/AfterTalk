@@ -2452,44 +2452,26 @@ public actor AFPClient {
     }
 }
 
-/// Thread-safe, WASI-compatible relay forwarding synchronous transport `onAttention`
-/// callbacks into the active FIFO `AsyncStream<UInt16>.Continuation`.
-private final class AttentionStreamRelay: @unchecked Sendable {
-    #if !os(WASI)
-    private let lock = NSLock()
-    #endif
-    private var continuation: AsyncStream<UInt16>.Continuation?
-
-    private func withLock<T>(_ body: () -> T) -> T {
-        #if os(WASI)
-        return body()
-        #else
-        lock.lock()
-        defer { lock.unlock() }
-        return body()
-        #endif
-    }
+/// Passes attention codes from the transport's callback on to the stream that is read at the moment.
+private final class AttentionStreamRelay: Sendable {
+    private let continuation = Locked<AsyncStream<UInt16>.Continuation?>(nil)
 
     func replace(_ newContinuation: AsyncStream<UInt16>.Continuation) {
-        let old = withLock { () -> AsyncStream<UInt16>.Continuation? in
-            let previous = continuation
-            continuation = newContinuation
-            return previous
-        }
-        old?.finish()
+        exchange(newContinuation)?.finish()
     }
 
     func yield(_ code: UInt16) {
-        let active = withLock { continuation }
-        active?.yield(code)
+        continuation.withLock { $0 }?.yield(code)
     }
 
     func finish() {
-        let old = withLock { () -> AsyncStream<UInt16>.Continuation? in
-            let previous = continuation
-            continuation = nil
-            return previous
+        exchange(nil)?.finish()
+    }
+
+    private func exchange(_ new: AsyncStream<UInt16>.Continuation?) -> AsyncStream<UInt16>.Continuation? {
+        continuation.withLock { current in
+            defer { current = new }
+            return current
         }
-        old?.finish()
     }
 }

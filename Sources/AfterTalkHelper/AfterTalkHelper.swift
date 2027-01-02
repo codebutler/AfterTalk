@@ -7,6 +7,7 @@
 import Foundation
 import Security
 import Shared
+import Utilities
 import os.log
 public import Logging
 
@@ -89,24 +90,24 @@ public struct BroadcastLogHandler: Logging.LogHandler {
     }
 }
 
-private let broadcastBootstrapLock = NSLock()
-private nonisolated(unsafe) var isBroadcastLoggingBootstrapped = false
+private let isBroadcastLoggingBootstrapped = Locked(false)
 
 /// Configure logging to broadcast to XPC subscribers (strictly idempotent).
 public func configureBroadcastLogging(level: Logging.Logger.Level = .debug) {
-    broadcastBootstrapLock.lock()
-    defer { broadcastBootstrapLock.unlock() }
-    guard !isBroadcastLoggingBootstrapped else { return }
-    isBroadcastLoggingBootstrapped = true
-
-    LoggingSystem.bootstrap { label in
-        BroadcastLogHandler(label: label, level: level)
+    isBroadcastLoggingBootstrapped.withLock { isBootstrapped in
+        guard !isBootstrapped else { return }
+        isBootstrapped = true
+        LoggingSystem.bootstrap { label in
+            BroadcastLogHandler(label: label, level: level)
+        }
     }
 }
 
 // MARK: - Global Log Store
 
-/// Keeps the last log messages of the helper and passes new ones to the clients that want them.
+/// Keeps the last log messages of the helper, and which connections it has.
+///
+/// Unchecked because it holds `NSXPCConnection`s. Everything is used only inside ``withLock(_:)``.
 final class LogStore: @unchecked Sendable {
     static let shared = LogStore()
 

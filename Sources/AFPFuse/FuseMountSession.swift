@@ -106,6 +106,8 @@ public enum FuseMountError: Error, LocalizedError, Sendable {
 
 /// Manages mounting an `AFPFuseFileSystem` onto a Linux directory via `fusermount3`
 /// and running the `/dev/fuse` request/reply loop.
+///
+/// Unchecked because a dispatch source is not `Sendable` on Linux: `stateLock` protects all variables but `unmountResult`.
 public final class FuseMountSession: @unchecked Sendable {
     public let mountPoint: String
     public let filesystem: AFPFuseFileSystem

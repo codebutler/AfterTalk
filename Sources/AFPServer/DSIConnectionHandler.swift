@@ -13,33 +13,33 @@ import Logging
 import Utilities
 
 /// Caps on simultaneous connections, so one host cannot use up the server's descriptors.
-final class DSIConnectionLimiter: @unchecked Sendable {
+final class DSIConnectionLimiter: Sendable {
     /// AFP allows 255 sessions (one-byte session IDs); status queries come and go besides.
     static let maxTotal = 512
     static let maxPerPeer = 64
-    private let lock = PlatformLock()
-    private var total = 0
-    private var byPeer: [String: Int] = [:]
+    private let connections = Locked((total: 0, byPeer: [String: Int]()))
 
     func admit(_ peer: String) -> Bool {
-        lock.withLock {
-            guard total < Self.maxTotal, byPeer[peer, default: 0] < Self.maxPerPeer else { return false }
-            total += 1
-            byPeer[peer, default: 0] += 1
+        connections.withLock {
+            guard $0.total < Self.maxTotal, $0.byPeer[peer, default: 0] < Self.maxPerPeer else { return false }
+            $0.total += 1
+            $0.byPeer[peer, default: 0] += 1
             return true
         }
     }
 
     func left(_ peer: String) {
-        lock.withLock {
-            total -= 1
-            let count = byPeer[peer, default: 1] - 1
-            byPeer[peer] = count > 0 ? count : nil
+        connections.withLock {
+            $0.total -= 1
+            let count = $0.byPeer[peer, default: 1] - 1
+            $0.byPeer[peer] = count > 0 ? count : nil
         }
     }
 }
 
 /// Reads DSI packets from one TCP connection and runs them in order.
+///
+/// Unchecked because SwiftNIO calls a handler only on its connection's event loop, where all its variables are used.
 final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 

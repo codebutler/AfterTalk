@@ -10,23 +10,26 @@ import Foundation
 import AFPProtocol
 import Shared
 import Logging
+import Utilities
 
 /// Handles DSI I/O for a single XPC connection.
 ///
 /// `NIODSIFrameTransport` does the work, so the Finder extension reads from the network exactly as
 /// the desktop app and `aft` do. This class turns XPC calls into calls on it.
-final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
+final class DSIHandler: NSObject, AfterTalkDSIProtocol, Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.helper.dsi")
 
     private let onConnected: (@Sendable (String) -> Void)?
     private let onDisconnected: (@Sendable () -> Void)?
 
-    /// Protects the properties below.
-    private let lock = NSLock()
-    private var transport: NIODSIFrameTransport?
-    /// Counts `connect` and `disconnect` calls, so that an old connection can't change a newer one.
-    private var generation: UInt64 = 0
-    private var isLost = false
+    private struct State {
+        var transport: NIODSIFrameTransport?
+        /// Counts `connect` and `disconnect` calls, so that an old connection can't change a newer one.
+        var generation: UInt64 = 0
+        var isLost = false
+    }
+
+    private let state = Locked(State())
 
     init(
         onConnected: (@Sendable (String) -> Void)? = nil,
@@ -42,15 +45,15 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     func connect(host: String, port: UInt16, reply: @escaping @Sendable ((any Error)?) -> Void) {
         logger.info("DSI connect: \(host):\(port)")
 
-        let (gen, new, old) = lock.withLock {
-            generation &+= 1
-            let gen = generation
-            let old = transport
+        let (gen, new, old) = state.withLock { state in
+            state.generation &+= 1
+            let gen = state.generation
+            let old = state.transport
             let new = NIODSIFrameTransport(host: host, port: port) { [weak self] in
                 self?.connectionLost(generation: gen)
             }
-            transport = new
-            isLost = false
+            state.transport = new
+            state.isLost = false
             return (gen, new, old)
         }
 
@@ -59,7 +62,7 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
             do {
                 try await new.connect()
                 // The server may have closed the connection already, or the client may have gone on.
-                guard lock.withLock({ generation == gen && !isLost }) else {
+                guard state.withLock({ $0.generation == gen && !$0.isLost }) else {
                     await new.disconnect()
                     throw DSIError.connectionClosed
                 }
@@ -73,7 +76,7 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     }
 
     func sendFrame(_ frame: Data, reply: @escaping @Sendable ((any Error)?) -> Void) {
-        guard let transport = lock.withLock({ transport }) else {
+        guard let transport = state.withLock({ $0.transport }) else {
             reply(Self.xpcError(DSIError.notConnected))
             return
         }
@@ -88,7 +91,7 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     }
 
     func recvFrame(reply: @escaping @Sendable (Data?, (any Error)?) -> Void) {
-        guard let transport = lock.withLock({ transport }) else {
+        guard let transport = state.withLock({ $0.transport }) else {
             reply(nil, Self.xpcError(DSIError.notConnected))
             return
         }
@@ -104,10 +107,10 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     func disconnect(reply: @escaping @Sendable ((any Error)?) -> Void) {
         logger.info("DSI disconnect")
 
-        let old = lock.withLock {
-            generation &+= 1
-            let old = transport
-            transport = nil
+        let old = state.withLock { state in
+            state.generation &+= 1
+            let old = state.transport
+            state.transport = nil
             return old
         }
 
@@ -121,9 +124,9 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     // MARK: - Connection Loss
 
     private func connectionLost(generation gen: UInt64) {
-        let isCurrent = lock.withLock {
-            guard generation == gen else { return false }
-            isLost = true
+        let isCurrent = state.withLock { state in
+            guard state.generation == gen else { return false }
+            state.isLost = true
             return true
         }
         if isCurrent { onDisconnected?() }

@@ -50,18 +50,15 @@ public enum XPCError: Error, LocalizedError {
 ///     proxy.recv(reply: reply)
 /// }
 /// ```
+///
+/// Unchecked because not every SDK marks `NSXPCConnection` as `Sendable`. It can be used from any thread.
 public final class XPCConnection<Protocol>: @unchecked Sendable {
     private let connection: NSXPCConnection
-    private let lock = NSLock()
-    private var isInvalidated = false
 
     /// Initialize with a Mach service name (for launchd daemons)
     public init(serviceName: String, interface: NSXPCInterface) {
         connection = NSXPCConnection(machServiceName: serviceName, options: .privileged)
         connection.remoteObjectInterface = interface
-        connection.invalidationHandler = { [weak self] in
-            self?.lock.withLock { self?.isInvalidated = true }
-        }
         connection.resume()
     }
 

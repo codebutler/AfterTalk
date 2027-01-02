@@ -17,12 +17,13 @@ import Utilities
 ///   `dk<N>=adVN=...,adVF=0x81` TXT records whenever at least one shared volume is marked
 ///   as a Time Machine target, and unpublished immediately if all Time Machine volumes are
 ///   removed or toggled off.
+///
+/// Unchecked because `NetService` is not `Sendable`: both services are used only on the main queue.
 final class DSIBonjourAdvertiser: NSObject, NetServiceDelegate, @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.dsibonjour")
     private var afpService: NetService?
     private var adiskService: NetService?
-    private var advertisedName: String = ""
-    private let lock = NSLock()
+    private let advertisedName = Locked("")
 
     func start(
         name: String,
@@ -31,18 +32,14 @@ final class DSIBonjourAdvertiser: NSObject, NetServiceDelegate, @unchecked Senda
         macAddress: String = ""
     ) {
         stop()
-        lock.withLock {
-            self.advertisedName = name
-        }
+        advertisedName.withLock { $0 = name }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             let svc = NetService(domain: "local.", type: "_afpovertcp._tcp.", name: name, port: Int32(port))
             unsafe svc.delegate = self
             svc.schedule(in: .main, forMode: .common)
             svc.publish()
-            self.lock.withLock {
-                self.afpService = svc
-            }
+            self.afpService = svc
             self.logger.info("Advertising Bonjour _afpovertcp._tcp '\(name)' on port \(port)")
             self.applyAdiskOnMain(name: name, volumes: timeMachineVolumes, macAddress: macAddress)
         }
@@ -54,7 +51,7 @@ final class DSIBonjourAdvertiser: NSObject, NetServiceDelegate, @unchecked Senda
         _ volumes: [AFPTimeMachineVolumeTarget],
         macAddress: String
     ) {
-        let name = lock.withLock { advertisedName }
+        let name = advertisedName.withLock { $0 }
         guard !name.isEmpty else { return }
         DispatchQueue.main.async { [weak self] in
             self?.applyAdiskOnMain(name: name, volumes: volumes, macAddress: macAddress)
@@ -73,12 +70,8 @@ final class DSIBonjourAdvertiser: NSObject, NetServiceDelegate, @unchecked Senda
         )
         guard !txtDict.isEmpty else {
             // No Time Machine volumes active: stop any existing `_adisk._tcp.` advertisement.
-            let existing = lock.withLock { () -> NetService? in
-                let s = adiskService
+            if let existing = adiskService {
                 adiskService = nil
-                return s
-            }
-            if let existing {
                 existing.stop()
                 existing.remove(from: .main, forMode: .common)
                 logger.info("Stopped Bonjour _adisk._tcp advertisement (no Time Machine volumes)")
@@ -87,8 +80,7 @@ final class DSIBonjourAdvertiser: NSObject, NetServiceDelegate, @unchecked Senda
         }
 
         let txtData = NetService.data(fromTXTRecord: txtDict)
-        let current = lock.withLock { adiskService }
-        if let current {
+        if let current = adiskService {
             current.setTXTRecord(txtData)
             logger.info("Updated Bonjour _adisk._tcp '\(name)' TXT records (\(volumes.count) Time Machine volume(s))")
         } else {
@@ -102,30 +94,22 @@ final class DSIBonjourAdvertiser: NSObject, NetServiceDelegate, @unchecked Senda
             adisk.setTXTRecord(txtData)
             adisk.schedule(in: .main, forMode: .common)
             adisk.publish()
-            lock.withLock {
-                self.adiskService = adisk
-            }
+            adiskService = adisk
             logger.info("Advertising Bonjour _adisk._tcp '\(name)' on port \(AFPTimeMachineAdvertisement.port) (\(volumes.count) Time Machine volume(s))")
         }
     }
 
     func stop() {
-        lock.withLock {
-            advertisedName = ""
-        }
+        advertisedName.withLock { $0 = "" }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let (afp, adisk) = self.lock.withLock { () -> (NetService?, NetService?) in
-                let pair = (self.afpService, self.adiskService)
+            if let afp = self.afpService {
                 self.afpService = nil
-                self.adiskService = nil
-                return pair
-            }
-            if let afp {
                 afp.stop()
                 afp.remove(from: .main, forMode: .common)
             }
-            if let adisk {
+            if let adisk = self.adiskService {
+                self.adiskService = nil
                 adisk.stop()
                 adisk.remove(from: .main, forMode: .common)
             }

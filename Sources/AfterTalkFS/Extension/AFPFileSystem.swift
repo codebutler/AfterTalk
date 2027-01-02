@@ -47,6 +47,8 @@ private enum FSKeychainLookup {
 // MARK: - AFP File System
 
 /// Mounts AFP volumes for the Finder: FSKit asks it to turn a mount URL into an ``AFPVolume``.
+///
+/// Unchecked because `FSUnaryFileSystem` is not `Sendable`. This class has no variables.
 final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unchecked Sendable {
     private let logger = Logging.Logger(label: "com.codebutler.aftertalk.fs.filesystem")
 

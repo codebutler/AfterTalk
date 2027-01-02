@@ -14,10 +14,9 @@ import AppleTalkCore
 import Utilities
 
 /// Claimed once, from any task.
-final class OnceGate: @unchecked Sendable {
-    private let lock = PlatformLock()
-    private var claimed = false
-    func claim() -> Bool { lock.withLock { defer { claimed = true }; return !claimed } }
+final class OnceGate: Sendable {
+    private let claimed = Locked(false)
+    func claim() -> Bool { claimed.withLock { defer { $0 = true }; return !$0 } }
 }
 
 /// Reads a request block; every read past the end is ParamErr.

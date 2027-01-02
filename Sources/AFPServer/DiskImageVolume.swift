@@ -18,25 +18,6 @@ public import ClassicMacArchives
 import AFPProtocol
 import Utilities
 
-// MARK: - Thread-Safe Volume Name Box
-
-/// Thread-safe live volume name storage for ``DiskImageVolume`` so
-/// ``AFPServerCore/updateVolume`` can rename an advertised disk image volume without
-/// tearing down open sessions while keeping `isReadOnly == true` immutable.
-private final class DiskImageNameBox: @unchecked Sendable {
-    private let lock = PlatformLock()
-    private var _name: String
-
-    init(name: String) {
-        self._name = name
-    }
-
-    var name: String {
-        get { lock.withLock { _name } }
-        set { lock.withLock { _name = newValue } }
-    }
-}
-
 // MARK: - DiskImageVolume
 
 /// Shares the contents of a Classic Mac disk image, read from its ``HFSVolume`` without unpacking it first.
@@ -68,7 +49,7 @@ public actor DiskImageVolume: AFPServerVolume {
     /// AFP `FPOpenFork` `AccessMode` bit 1 (`0x0002` = Write; *Inside AppleTalk* Ch. 13 p. 13-118).
     private static let afpAccessWriteBit: UInt16 = 0x0002
 
-    private nonisolated let nameBox: DiskImageNameBox
+    private nonisolated let currentName: Locked<String>
 
     /// Parsed read-only Classic Mac HFS volume backing this AFP share.
     public nonisolated let hfsVolume: HFSVolume
@@ -80,7 +61,7 @@ public actor DiskImageVolume: AFPServerVolume {
     public nonisolated let volumeID: UInt16
 
     /// Current advertised AFP volume name (defaults to HFS MDB `drVN`).
-    public nonisolated var name: String { nameBox.name }
+    public nonisolated var name: String { currentName.withLock { $0 } }
 
     /// Classic disk image volumes are ALWAYS read-only (`kReadOnly` bit 0 `0x0001`).
     public nonisolated var isReadOnly: Bool { true }
@@ -116,7 +97,7 @@ public actor DiskImageVolume: AFPServerVolume {
         imageURL: URL? = nil
     ) {
         let resolvedName = Self.resolveVolumeName(override: name, fallback: hfsVolume.volumeName)
-        self.nameBox = DiskImageNameBox(name: resolvedName)
+        self.currentName = Locked(resolvedName)
         self.volumeID = volumeID
         self.hfsVolume = hfsVolume
         self.imageURL = imageURL
@@ -166,7 +147,7 @@ public actor DiskImageVolume: AFPServerVolume {
         if let name {
             let trimmed = name.trimmingWhitespace()
             if !trimmed.isEmpty {
-                nameBox.name = trimmed
+                currentName.withLock { $0 = trimmed }
             }
         }
     }

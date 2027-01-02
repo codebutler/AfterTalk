@@ -257,6 +257,8 @@ struct AFPStoredNode: Sendable, Equatable {
 /// - `<hash>.db`: the nodes and the Desktop database, replaced atomically.
 ///
 /// All methods except ``write(_:)`` and ``finish(_:next:)`` block; call them on a volume's queue.
+///
+/// Unchecked because each variable is used on one queue only, the volume's or ``queue``, as noted beside it.
 public final class AFPVolumeStateStore: @unchecked Sendable {
     /// Why a folder's state cannot be kept.
     enum Failure: Error, CustomStringConvertible {

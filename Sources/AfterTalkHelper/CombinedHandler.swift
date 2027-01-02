@@ -10,6 +10,9 @@ import Shared
 import Logging
 
 /// Answers one XPC connection, for all protocols of the helper.
+///
+/// Unchecked because XPC needs a class that it can call from any thread. `lock` protects the handlers; the other
+/// variables are set once, before the connection starts.
 final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.helper.combined")
 

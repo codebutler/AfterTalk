@@ -5,26 +5,26 @@ import AppleTalkCore
 import Foundation
 import Logging
 import Shared
+import Utilities
 
 /// Raw Ethernet for MacIP connected directly to the network, for one XPC connection. `LocalLANPort` limits
 /// what can be sent and received.
-final class LANHandler: NSObject, AfterTalkLANProtocol, @unchecked Sendable {
+final class LANHandler: NSObject, AfterTalkLANProtocol, Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.helper.lan")
     private let onOpened: @Sendable (String) -> Void
     private let onClosed: @Sendable () -> Void
-    private let lock = NSLock()
-    private var port: LocalLANPort?
+    private let port = Locked<LocalLANPort?>(nil)
 
     init(onOpened: @escaping @Sendable (String) -> Void, onClosed: @escaping @Sendable () -> Void) {
         self.onOpened = onOpened
         self.onClosed = onClosed
     }
 
-    deinit { port?.closeNow() }
+    deinit { port.withLock { $0 }?.closeNow() }
 
     /// Puts `new` in the place of the open port and closes that one.
     private func replace(with new: LocalLANPort?) -> Bool {
-        let old = lock.withLock { () -> LocalLANPort? in
+        let old = port.withLock { port -> LocalLANPort? in
             defer { port = new }
             return port
         }
@@ -33,7 +33,7 @@ final class LANHandler: NSObject, AfterTalkLANProtocol, @unchecked Sendable {
     }
 
     private func open() throws -> LocalLANPort {
-        guard let port = lock.withLock({ port }) else { throw AppleTalkIOError.deviceClosed }
+        guard let port = port.withLock({ $0 }) else { throw AppleTalkIOError.deviceClosed }
         return port
     }
 

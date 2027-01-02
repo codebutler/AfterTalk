@@ -17,7 +17,7 @@ import Utilities
 ///
 /// The Finder of Mac OS 8 and 9 locks bytes of `Network Trash Folder/Trash Can Usage Map` to get a trash folder of its
 /// own. If the server doesn't know the command, the Finder of 8.1 hangs.
-final class AFPByteRangeLockTable: @unchecked Sendable {
+final class AFPByteRangeLockTable: Sendable {
     /// Canonical key identifying a single fork across all sessions on the server.
     struct ForkKey: Hashable, Sendable {
         let volumeID: UInt16
@@ -85,10 +85,23 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
     /// server-wide table and starve the others.
     static let maxLocksPerSession = 1024
 
-    private let lock = PlatformLock()
-    private var entriesByFork: [ForkKey: [LockEntry]] = [:]
-    private var totalLocks = 0
-    private var opensByFork: [ForkKey: [OpenEntry]] = [:]
+    private struct State {
+        var entriesByFork: [ForkKey: [LockEntry]] = [:]
+        var totalLocks = 0
+        var opensByFork: [ForkKey: [OpenEntry]] = [:]
+
+        /// Forgets the opens that `matching` selects.
+        mutating func removeOpens(matching: (OpenEntry) -> Bool) {
+            for (key, entries) in opensByFork {
+                let kept = entries.filter { !matching($0) }
+                if kept.count != entries.count {
+                    opensByFork[key] = kept.isEmpty ? nil : kept
+                }
+            }
+        }
+    }
+
+    private let state = Locked(State())
 
     /// Record an open of `forkKey` with the AFP `accessMode`, unless it conflicts with an open
     /// already in place; returns `false` (`kFPDenyConflict`, `-5006`) on a conflict.
@@ -101,11 +114,11 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
     func open(forkKey: ForkKey, sessionID: UInt32, forkRef: UInt16, accessMode: UInt16) -> Bool {
         let access = accessMode & 0x3
         let deny = (accessMode >> 4) & 0x3
-        return lock.withLock {
-            for entry in opensByFork[forkKey] ?? [] where access & entry.deny != 0 || deny & entry.access != 0 {
+        return state.withLock { state in
+            for entry in state.opensByFork[forkKey] ?? [] where access & entry.deny != 0 || deny & entry.access != 0 {
                 return false
             }
-            opensByFork[forkKey, default: []].append(
+            state.opensByFork[forkKey, default: []].append(
                 OpenEntry(sessionID: sessionID, forkRef: forkRef, access: access, deny: deny)
             )
             return true
@@ -115,19 +128,9 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
     /// Whether any session has either fork of `item` open (`kFPFileBusy`, `-5010`, from
     /// `FPDelete` p. 13-71 and a hard `FPCreateFile` p. 13-69: "open by any user").
     func isOpen(volumeID: UInt16, item: ServerFileInfo, encoding: MacScriptEncoding) -> Bool {
-        lock.withLock {
+        state.withLock { state in
             [false, true].contains { resource in
-                opensByFork[ForkKey(volumeID: volumeID, item: item, isResourceFork: resource, encoding: encoding)] != nil
-            }
-        }
-    }
-
-    /// Forget the opens `matching` selects. The caller holds `lock`.
-    private func removeOpens(matching: (OpenEntry) -> Bool) {
-        for (key, entries) in opensByFork {
-            let kept = entries.filter { !matching($0) }
-            if kept.count != entries.count {
-                opensByFork[key] = kept.isEmpty ? nil : kept
+                state.opensByFork[ForkKey(volumeID: volumeID, item: item, isResourceFork: resource, encoding: encoding)] != nil
             }
         }
     }
@@ -144,10 +147,10 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
         start: Int64,
         length: Int64
     ) -> AFPResultCode {
-        lock.withLock {
+        state.withLock { state in
             let (rawEnd, overflow) = start.addingReportingOverflow(length - 1)
             let endInclusive = overflow ? Int64.max : rawEnd
-            let existing = entriesByFork[forkKey] ?? []
+            let existing = state.entriesByFork[forkKey] ?? []
             for entry in existing {
                 // Two closed intervals [a, b] and [c, d] overlap iff a <= d && c <= b.
                 if start <= entry.endInclusive && entry.start <= endInclusive {
@@ -157,23 +160,23 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
                     return .lockErr
                 }
             }
-            guard totalLocks < Self.maxLocks else {
+            guard state.totalLocks < Self.maxLocks else {
                 return .noMoreLocks
             }
             // Per-session cap: without it one logged-in or guest session can take every slot in the
             // server-wide table and make all other sessions fail with kFPNoMoreLocks. Counting this
             // session's current locks across all forks is cheap because the table is small (<= maxLocks).
             var sessionLocks = 0
-            for entries in entriesByFork.values {
+            for entries in state.entriesByFork.values {
                 for entry in entries where entry.sessionID == sessionID { sessionLocks += 1 }
             }
             guard sessionLocks < Self.maxLocksPerSession else {
                 return .noMoreLocks
             }
-            entriesByFork[forkKey, default: []].append(
+            state.entriesByFork[forkKey, default: []].append(
                 LockEntry(sessionID: sessionID, forkRef: forkRef, start: start, length: length)
             )
-            totalLocks += 1
+            state.totalLocks += 1
             return .noError
         }
     }
@@ -190,8 +193,8 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
         start: Int64,
         length: Int64
     ) -> AFPResultCode {
-        lock.withLock {
-            guard var list = entriesByFork[forkKey],
+        state.withLock { state in
+            guard var list = state.entriesByFork[forkKey],
                   let idx = list.firstIndex(where: {
                       $0.sessionID == sessionID && $0.forkRef == forkRef
                           && $0.start == start && $0.length == length
@@ -199,11 +202,11 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
                 return .rangeNotLocked
             }
             list.remove(at: idx)
-            totalLocks -= 1
+            state.totalLocks -= 1
             if list.isEmpty {
-                entriesByFork.removeValue(forKey: forkKey)
+                state.entriesByFork.removeValue(forKey: forkKey)
             } else {
-                entriesByFork[forkKey] = list
+                state.entriesByFork[forkKey] = list
             }
             return .noError
         }
@@ -212,17 +215,17 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
     /// Release a specific open fork: its access and deny modes and all byte-range locks it
     /// holds (`FPCloseFork`, p. 13-56).
     func release(sessionID: UInt32, forkRef: UInt16) {
-        lock.withLock {
-            removeOpens { $0.sessionID == sessionID && $0.forkRef == forkRef }
-            for key in Array(entriesByFork.keys) {
-                guard var list = entriesByFork[key] else { continue }
+        state.withLock { state in
+            state.removeOpens { $0.sessionID == sessionID && $0.forkRef == forkRef }
+            for key in Array(state.entriesByFork.keys) {
+                guard var list = state.entriesByFork[key] else { continue }
                 let before = list.count
                 list.removeAll { $0.sessionID == sessionID && $0.forkRef == forkRef }
-                totalLocks -= (before - list.count)
+                state.totalLocks -= (before - list.count)
                 if list.isEmpty {
-                    entriesByFork.removeValue(forKey: key)
+                    state.entriesByFork.removeValue(forKey: key)
                 } else {
-                    entriesByFork[key] = list
+                    state.entriesByFork[key] = list
                 }
             }
         }
@@ -230,17 +233,17 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
 
     /// Release all opens and byte-range locks held by a closing/disconnected session.
     func release(sessionID: UInt32) {
-        lock.withLock {
-            removeOpens { $0.sessionID == sessionID }
-            for key in Array(entriesByFork.keys) {
-                guard var list = entriesByFork[key] else { continue }
+        state.withLock { state in
+            state.removeOpens { $0.sessionID == sessionID }
+            for key in Array(state.entriesByFork.keys) {
+                guard var list = state.entriesByFork[key] else { continue }
                 let before = list.count
                 list.removeAll { $0.sessionID == sessionID }
-                totalLocks -= (before - list.count)
+                state.totalLocks -= (before - list.count)
                 if list.isEmpty {
-                    entriesByFork.removeValue(forKey: key)
+                    state.entriesByFork.removeValue(forKey: key)
                 } else {
-                    entriesByFork[key] = list
+                    state.entriesByFork[key] = list
                 }
             }
         }
@@ -248,11 +251,11 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
 
     /// Release all opens and byte-range locks on a removed/unshared volume across all sessions.
     func release(volumeID: UInt16) {
-        lock.withLock {
-            opensByFork = opensByFork.filter { $0.key.volumeID != volumeID }
-            for key in Array(entriesByFork.keys) where key.volumeID == volumeID {
-                if let list = entriesByFork.removeValue(forKey: key) {
-                    totalLocks -= list.count
+        state.withLock { state in
+            state.opensByFork = state.opensByFork.filter { $0.key.volumeID != volumeID }
+            for key in Array(state.entriesByFork.keys) where key.volumeID == volumeID {
+                if let list = state.entriesByFork.removeValue(forKey: key) {
+                    state.totalLocks -= list.count
                 }
             }
         }
@@ -282,11 +285,11 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
         length: Int64
     ) -> Int64? {
         guard length > 0 else { return nil }
-        return lock.withLock {
+        return state.withLock { state in
             let (rawEnd, overflow) = start.addingReportingOverflow(length - 1)
             let endInclusive = overflow ? Int64.max : rawEnd
             var first: Int64?
-            for entry in entriesByFork[forkKey] ?? [] {
+            for entry in state.entriesByFork[forkKey] ?? [] {
                 if entry.sessionID == sessionID && entry.forkRef == forkRef { continue }
                 if start <= entry.endInclusive && entry.start <= endInclusive {
                     first = min(first ?? Int64.max, max(start, entry.start))

@@ -15,43 +15,6 @@ public import Utilities
 
 #if !os(WASI) // Upstream TCP/DSI networking via SwiftNIO is unavailable on WASI
 
-// MARK: - Live Mutable Metadata Box
-
-/// Thread-safe mutable metadata storage for ``RemoteAFPProxyVolume`` so live
-/// ``AFPServerCore/updateVolume`` calls can rename or toggle read-only / legacy capacity
-/// caps without restarting the server or dropping the upstream TCP/DSI session.
-private final class RemoteAFPProxyMetadataBox: @unchecked Sendable {
-    private let lock = PlatformLock()
-    private var _name: String
-    private var _isReadOnly: Bool
-    private var _legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
-
-    init(
-        name: String,
-        isReadOnly: Bool,
-        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none
-    ) {
-        self._name = name
-        self._isReadOnly = isReadOnly
-        self._legacyVolumeSizeCap = legacyVolumeSizeCap
-    }
-
-    var name: String {
-        get { lock.withLock { _name } }
-        set { lock.withLock { _name = newValue } }
-    }
-
-    var isReadOnly: Bool {
-        get { lock.withLock { _isReadOnly } }
-        set { lock.withLock { _isReadOnly = newValue } }
-    }
-
-    var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap {
-        get { lock.withLock { _legacyVolumeSizeCap } }
-        set { lock.withLock { _legacyVolumeSizeCap = newValue } }
-    }
-}
-
 // MARK: - Remote AFP-over-TCP Proxy Volume
 
 /// Shares a volume of an AFP over TCP server, such as Mac OS X 10.6 or Netatalk, without mounting it on this computer.
@@ -66,15 +29,22 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
 
     /// Upstream TCP/DSI connection and authentication configuration.
     public nonisolated let config: RemoteAFPProxyConfig
-    private nonisolated let metadata: RemoteAFPProxyMetadataBox
+    /// What ``AFPServerCore/updateVolume`` can change while the volume is in use.
+    private struct Metadata {
+        var name: String
+        var isReadOnly: Bool
+        var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
+    }
+
+    private nonisolated let metadata: Locked<Metadata>
     private nonisolated let clientFactory: @Sendable (RemoteAFPProxyConfig) -> AFPClient
 
-    public nonisolated var name: String { metadata.name }
+    public nonisolated var name: String { metadata.withLock { $0.name } }
     public nonisolated let volumeID: UInt16
-    public nonisolated var isReadOnly: Bool { metadata.isReadOnly }
+    public nonisolated var isReadOnly: Bool { metadata.withLock { $0.isReadOnly } }
     public nonisolated var isRemoteAFP: Bool { true }
     public nonisolated var remoteAFPConfig: RemoteAFPProxyConfig? { config.withoutSecrets() }
-    public nonisolated var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { metadata.legacyVolumeSizeCap }
+    public nonisolated var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { metadata.withLock { $0.legacyVolumeSizeCap } }
     public nonisolated let macEncoding: MacScriptEncoding
     public nonisolated let unicodeNormalization: AFPUnicodeNormalization
 
@@ -141,11 +111,11 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     ) {
         self.config = config
         self.volumeID = volumeID
-        self.metadata = RemoteAFPProxyMetadataBox(
+        self.metadata = Locked(Metadata(
             name: config.effectiveDisplayName,
             isReadOnly: forceReadOnly || config.isReadOnly,
             legacyVolumeSizeCap: legacyVolumeSizeCap
-        )
+        ))
         self.macEncoding = macEncoding
         self.unicodeNormalization = unicodeNormalization
         knownDirectories = directoryLimit
@@ -158,8 +128,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     // MARK: - Live Metadata Updates
 
     public nonisolated func updateVolumeMetadata(name: String?, isReadOnly: Bool?) {
-        if let name { metadata.name = name }
-        if let isReadOnly { metadata.isReadOnly = isReadOnly }
+        if let name { metadata.withLock { $0.name = name } }
+        if let isReadOnly { metadata.withLock { $0.isReadOnly = isReadOnly } }
     }
 
     public nonisolated func updateQuirkGuardMetadata(
@@ -168,7 +138,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     ) {
         _ = autoRestoreTypeCreator
         if let legacyVolumeSizeCap {
-            metadata.legacyVolumeSizeCap = legacyVolumeSizeCap
+            metadata.withLock { $0.legacyVolumeSizeCap = legacyVolumeSizeCap }
         }
     }
 

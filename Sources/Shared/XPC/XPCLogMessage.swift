@@ -8,7 +8,7 @@ public import Foundation
 
 /// Log message capturing os.log output from AfterTalkHelper
 @objc(XPCLogMessage)
-public final class XPCLogMessage: NSObject, NSSecureCoding, @unchecked Sendable {
+public final class XPCLogMessage: NSObject, NSSecureCoding, Sendable {
     public static var supportsSecureCoding: Bool { true }
 
     @objc public let timestamp: Date

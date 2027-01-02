@@ -15,66 +15,6 @@ import AFPProtocol
 import Logging
 public import Utilities
 
-/// Thread-safe mutable metadata storage for ``LocalFilesystemVolume`` so live
-/// ``AFPServerCore/updateVolume(volumeID:name:isReadOnly:access:isTimeMachineTarget:quotaMegabytes:)``
-/// calls can rename, toggle read-only/Time Machine status, or change volume quotas without
-/// replacing the volume actor or discarding its assigned AFP directory NodeIDs (`CNID`s).
-private final class LocalVolumeMetadataBox: @unchecked Sendable {
-    private let lock = PlatformLock()
-    private var _name: String
-    private var _isReadOnly: Bool
-    private var _isTimeMachineTarget: Bool
-    private var _quotaMegabytes: UInt64?
-    private var _legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
-    private var _autoRestoreTypeCreator: Bool
-
-    init(
-        name: String,
-        isReadOnly: Bool,
-        isTimeMachineTarget: Bool = false,
-        quotaMegabytes: UInt64? = nil,
-        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
-        autoRestoreTypeCreator: Bool = false
-    ) {
-        self._name = name
-        self._isReadOnly = isReadOnly
-        self._isTimeMachineTarget = isTimeMachineTarget
-        self._quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
-        self._legacyVolumeSizeCap = legacyVolumeSizeCap
-        self._autoRestoreTypeCreator = autoRestoreTypeCreator
-    }
-
-    var name: String {
-        get { lock.withLock { _name } }
-        set { lock.withLock { _name = newValue } }
-    }
-
-    var isReadOnly: Bool {
-        get { lock.withLock { _isReadOnly } }
-        set { lock.withLock { _isReadOnly = newValue } }
-    }
-
-    var isTimeMachineTarget: Bool {
-        get { lock.withLock { _isTimeMachineTarget } }
-        set { lock.withLock { _isTimeMachineTarget = newValue } }
-    }
-
-    var quotaMegabytes: UInt64? {
-        get { lock.withLock { _quotaMegabytes } }
-        set { lock.withLock { _quotaMegabytes = (newValue ?? 0) > 0 ? newValue : nil } }
-    }
-
-    var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap {
-        get { lock.withLock { _legacyVolumeSizeCap } }
-        set { lock.withLock { _legacyVolumeSizeCap = newValue } }
-    }
-
-    var autoRestoreTypeCreator: Bool {
-        get { lock.withLock { _autoRestoreTypeCreator } }
-        set { lock.withLock { _autoRestoreTypeCreator = newValue } }
-    }
-}
-
 /// Shares a folder of this computer as a volume.
 public actor LocalFilesystemVolume: AFPServerVolume {
     /// File system calls block, so they run on the volume's own queue.
@@ -83,16 +23,28 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     private let logger = Logger(label: "com.codebutler.aftertalk.volume")
 
-    private nonisolated let metadata: LocalVolumeMetadataBox
+    /// What ``AFPServerCore/updateVolume(volumeID:name:isReadOnly:access:isTimeMachineTarget:quotaMegabytes:)`` can
+    /// change while the volume is in use.
+    private struct Metadata {
+        var name: String
+        var isReadOnly: Bool
+        var isTimeMachineTarget: Bool
+        /// Nil for no limit, never 0.
+        var quotaMegabytes: UInt64?
+        var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
+        var autoRestoreTypeCreator: Bool
+    }
+
+    private nonisolated let metadata: Locked<Metadata>
     private nonisolated let quotaTracker: VolumeQuotaTracker
-    public nonisolated var name: String { metadata.name }
+    public nonisolated var name: String { metadata.withLock { $0.name } }
     public nonisolated let volumeID: UInt16
     public nonisolated let rootPath: URL
-    public nonisolated var isReadOnly: Bool { metadata.isReadOnly }
-    public nonisolated var isTimeMachineTarget: Bool { metadata.isTimeMachineTarget }
-    public nonisolated var quotaMegabytes: UInt64? { metadata.quotaMegabytes }
-    public nonisolated var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { metadata.legacyVolumeSizeCap }
-    public nonisolated var autoRestoreTypeCreator: Bool { metadata.autoRestoreTypeCreator }
+    public nonisolated var isReadOnly: Bool { metadata.withLock { $0.isReadOnly } }
+    public nonisolated var isTimeMachineTarget: Bool { metadata.withLock { $0.isTimeMachineTarget } }
+    public nonisolated var quotaMegabytes: UInt64? { metadata.withLock { $0.quotaMegabytes } }
+    public nonisolated var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { metadata.withLock { $0.legacyVolumeSizeCap } }
+    public nonisolated var autoRestoreTypeCreator: Bool { metadata.withLock { $0.autoRestoreTypeCreator } }
     public nonisolated let macEncoding: MacScriptEncoding
     public nonisolated let unicodeNormalization: AFPUnicodeNormalization
     /// When `true`, synthesizes HFS FinderInfo type `'dimg'` (`0x64696D67`) / creator `'ddsk'` (`0x6464736B`)
@@ -172,14 +124,14 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         privatePaths: [String] = []
     ) {
         self.privatePaths = AFPPrivatePaths(privatePaths, root: rootPath)
-        self.metadata = LocalVolumeMetadataBox(
+        self.metadata = Locked(Metadata(
             name: name,
             isReadOnly: readOnly,
             isTimeMachineTarget: isTimeMachineTarget,
-            quotaMegabytes: quotaMegabytes,
+            quotaMegabytes: (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil,
             legacyVolumeSizeCap: legacyVolumeSizeCap,
             autoRestoreTypeCreator: autoRestoreTypeCreator
-        )
+        ))
         self.quotaTracker = VolumeQuotaTracker(rootPath: rootPath, quotaMegabytes: quotaMegabytes)
         self.volumeID = volumeID
         self.rootPath = rootPath
@@ -199,8 +151,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// `LocalFilesystemVolume`'s write guards and `getVolumeInfo()` `ReadOnly` attribute bit
     /// (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-102, bit 0 `0x0001`).
     public nonisolated func updateMetadata(name: String? = nil, isReadOnly: Bool? = nil) {
-        if let name { metadata.name = name }
-        if let isReadOnly { metadata.isReadOnly = isReadOnly }
+        if let name { metadata.withLock { $0.name = name } }
+        if let isReadOnly { metadata.withLock { $0.isReadOnly = isReadOnly } }
     }
 
     public nonisolated func updateVolumeMetadata(name: String?, isReadOnly: Bool?) {
@@ -212,10 +164,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         quotaMegabytes: UInt64??
     ) {
         if let isTimeMachineTarget {
-            metadata.isTimeMachineTarget = isTimeMachineTarget
+            metadata.withLock { $0.isTimeMachineTarget = isTimeMachineTarget }
         }
         if let quotaMegabytes {
-            metadata.quotaMegabytes = quotaMegabytes
+            metadata.withLock { $0.quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil }
             quotaTracker.setQuotaMegabytes(quotaMegabytes)
         }
     }
@@ -225,10 +177,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         autoRestoreTypeCreator: Bool?
     ) {
         if let legacyVolumeSizeCap {
-            metadata.legacyVolumeSizeCap = legacyVolumeSizeCap
+            metadata.withLock { $0.legacyVolumeSizeCap = legacyVolumeSizeCap }
         }
         if let autoRestoreTypeCreator {
-            metadata.autoRestoreTypeCreator = autoRestoreTypeCreator
+            metadata.withLock { $0.autoRestoreTypeCreator = autoRestoreTypeCreator }
         }
     }
 
@@ -434,7 +386,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             let hostTotal = UInt64(max(0, resourceValues.volumeTotalCapacity ?? 0))
             let hostFree = UInt64(max(0, resourceValues.volumeAvailableCapacity ?? 0))
 
-            if let quotaMB = metadata.quotaMegabytes {
+            if let quotaMB = quotaMegabytes {
                 let used = quotaTracker.usedBytes()
                 let capped = VolumeQuotaTracker.applyQuota(
                     hostTotal: hostTotal,
