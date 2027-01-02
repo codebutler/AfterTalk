@@ -17,11 +17,13 @@ struct StaleStateTests {
     private func pascal(_ text: String) -> [UInt8] { [UInt8(text.utf8.count)] + Array(text.utf8) }
 
     /// Runs `body` with a guest that is connected over TCP to a server of `volume`.
-    private func serving(_ volume: any AFPServerVolume, body: (AFPClient, UInt16) async throws -> Void) async throws {
+    private func serving(
+        _ volume: any AFPServerVolume, versions: [String] = ["AFP2.2"], body: (AFPClient, UInt16) async throws -> Void
+    ) async throws {
         let server = try await AFPServerCore(
             config: AFPServerConfig.build(
                 serverName: "Files", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
-                enableBonjour: false, enableSLP: false, allowGuest: true,
+                enableBonjour: false, enableSLP: false, supportedVersions: versions, allowGuest: true,
                 volumeAccess: [volume.volumeID: AFPVolumeAccess(guestReadOnly: false)]
             ),
             volumes: [volume]
@@ -153,10 +155,11 @@ struct StaleStateTests {
     func movedFileOfBridgedVolume() async throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
+        // The bridge gets whole names from a server of AFP 3, and shortens them for older Macs.
         let longName = "Quarterly Report for the Whole Year 2026.txt"
         try Data("text".utf8).write(to: root.appendingPathComponent(longName))
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Archive"), withIntermediateDirectories: true)
-        try await serving(LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: root)) { _, port in
+        try await serving(LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: root), versions: ["AFP3.2"]) { _, port in
             let proxy = RemoteAFPProxyVolume(
                 config: RemoteAFPProxyConfig(host: "127.0.0.1", port: port, remoteVolume: "Disk", displayName: "Disk"), volumeID: 1
             )

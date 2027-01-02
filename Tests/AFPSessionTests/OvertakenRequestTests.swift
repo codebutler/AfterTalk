@@ -6,7 +6,6 @@
 #if !os(WASI)
 
 import AFPServer
-import AfterTalkClient
 import ClassicMacFormats
 import Foundation
 import TestSupport
