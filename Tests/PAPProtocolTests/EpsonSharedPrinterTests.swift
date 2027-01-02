@@ -56,6 +56,9 @@ private actor SC880Host: AppleTalkDatagramIO {
     private(set) var blocks: [Data] = []
     private var current = Data()
     private var retried = false
+    private let losesLastRelease: Bool
+
+    init(losesLastRelease: Bool = false) { self.losesLastRelease = losesLastRelease }
 
     func open(interface: String, promiscuous: Bool) async throws {}
     func setLocalAddress(network: UInt16, node: UInt8) async throws {}
@@ -104,22 +107,24 @@ private actor SC880Host: AppleTalkDatagramIO {
             retried = true
             pull(1, bitmap: 2)
         } else {
-            reply(ATPPacketBuilder.releasePacket(transactionID: header.transactionID))
+            if blocks.count < 3 || !losesLastRelease {
+                reply(ATPPacketBuilder.releasePacket(transactionID: header.transactionID))
+            }
             if blocks.count < 3 { pull(header.transactionID + 1) }
         }
     }
 }
 
 extension EpsonSharedPrinterTests {
-    @Test("Selective retry and lost release preserve both SC 880 forks")
-    func pulls() async throws {
+    @Test("Selective retry and lost releases preserve both SC 880 forks", arguments: [false, true])
+    func pulls(losesLastRelease: Bool) async throws {
         var pages = StyleWriterPrintFile()
         try pages.appendText(String(repeating: "abcdefghijklmnopqrstuvwxyz0123456789\n", count: 120))
         let job = pages.job(title: "report")
         let spool = try EpsonSpool(job: job, object: "Studio")
-        let host = SC880Host()
+        let host = SC880Host(losesLastRelease: losesLastRelease)
         let link = PrinterLink(io: host, localAddress: AppleTalkAddress(network: 1, node: 2, socket: 251), object: "Studio")
-        try await EpsonSharedPrinterDriver().send(job, to: SC880Host.server, over: link, status: nil, progress: nil)
+        try await EpsonSharedPrinterDriver(lastReleaseWait: .milliseconds(300)).send(job, to: SC880Host.server, over: link, status: nil, progress: nil)
         let blocks = await host.blocks
         try #require(blocks.count == 3)
         #expect(blocks[0] == Data([0, 6, 0, 0]) + spool.data.prefix(4616))

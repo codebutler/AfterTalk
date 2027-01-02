@@ -6,6 +6,9 @@ import Foundation
 /// EPSON Printer Server pulls QuickDraw files over ATP (Inside AppleTalk, 2nd ed., ch. 9).
 /// The network card driver uses a different NBP type and PAP.
 struct EpsonSharedPrinterDriver: PrinterDriver {
+    /// How long the Mac may take to ask for the last block again. Tests shorten it.
+    var lastReleaseWait: Duration = .seconds(10)
+
     /// NBP lookup observed with SC 880, §4.7.
     func supports(nbpType: String) -> Bool {
         ClassicPrinterType.from(nbpType: nbpType) == .epsonShared
@@ -103,16 +106,23 @@ struct EpsonSharedPrinterDriver: PrinterDriver {
         var pending: AppleTalkDatagram?
         var completed = 0
         let total = spool.data.count + spool.resources.count
+        // ATP sends the release once (ch. 9, p. 9-7), and after the last block no new request shows that it
+        // arrived. A Mac that misses a part of the response asks again, so silence after that block means it
+        // has the whole job. Reporting a failure here would make people print it twice.
         for fork in [spool.data, spool.resources] {
             // §4.7: 4,616 file bytes, plus transfer ID and fork flags, per response.
             for start in stride(from: 0, to: fork.count, by: 4616) {
                 let end = min(fork.count, start + 4616)
                 let payload = id + Data([end == fork.count ? 4 : 0, 0]) + fork[start..<end]
                 var transaction: UInt16?
-                let deadline = ContinuousClock.now + .seconds(30)
+                let isLast = completed + end - start == total
+                var deadline = ContinuousClock.now + .seconds(30)
                 while true {
                     try Task.checkCancellation()
-                    guard ContinuousClock.now < deadline else { throw Failure.transferInterrupted }
+                    guard ContinuousClock.now < deadline else {
+                        if isLast, transaction != nil { break }
+                        throw Failure.transferInterrupted
+                    }
                     let packet: AppleTalkDatagram
                     if let next = pending {
                         packet = next
@@ -150,6 +160,7 @@ struct EpsonSharedPrinterDriver: PrinterDriver {
                             protocolType: DDPConstants.protocolATP, payload: response
                         )
                     }
+                    if isLast { deadline = .now + lastReleaseWait }
                 }
                 lastID = transaction
                 completed += end - start
