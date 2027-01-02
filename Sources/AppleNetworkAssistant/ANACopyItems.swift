@@ -681,21 +681,27 @@ public struct ANACopyItem: Sendable, Equatable {
 
     /// The names of everything in a folder. On a Mac, `contentsOfDirectory` leaves out names that start with `._`.
     private static func names(inFolder path: String) throws -> [String] {
-        #if os(macOS)
-        guard let folder = opendir(path) else {
+        #if os(WASI)
+        return try FileManager.default.contentsOfDirectory(atPath: path)
+        #else
+        guard let folder = unsafe opendir(path) else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        defer { closedir(folder) }
+        defer { unsafe closedir(folder) }
         var names: [String] = []
-        while let entry = readdir(folder) {
-            let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
-                String(decoding: bytes.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+        while true {
+            // `readdir` gives nothing at the end and after an error. Only an error sets `errno`.
+            errno = 0
+            guard let entry = unsafe readdir(folder) else {
+                guard errno == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                return names
+            }
+            // Read in place: an entry is shorter than its type says, so a copy could read past the end.
+            let name = unsafe withUnsafeBytes(of: &entry.pointee.d_name) { bytes in
+                unsafe String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
             }
             if name != ".", name != ".." { names.append(name) }
         }
-        return names
-        #else
-        return try FileManager.default.contentsOfDirectory(atPath: path)
         #endif
     }
 
