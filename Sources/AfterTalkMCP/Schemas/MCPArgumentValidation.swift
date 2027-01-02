@@ -30,6 +30,12 @@ enum MCPArgument {
         Int((boundedSeconds(seconds) * 1000.0).rounded())
     }
 
+    /// How long to wait for a remote screen to stop changing, from 50 ms to 5 s. The session is locked for other
+    /// calls meanwhile.
+    static func settleMilliseconds(_ raw: Int?, default fallback: Int) -> Int {
+        min(max(raw ?? fallback, 50), 5000)
+    }
+
     /// Decodes a piece of a UTF-8 text whose first and last characters may have been cut.
     ///
     /// A character has up to three continuation bytes (`10xxxxxx`) after its first byte (RFC 3629, §3), so

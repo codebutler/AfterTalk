@@ -81,7 +81,7 @@ struct TimbuktuScreenshotTool: MCPToolHandler {
                     "target": ["type": "string", "description": "AppleTalk address, NBP name, or IP/hostname."],
                     "transport": transportSchema(),
                     "credentials": credentialSchema(),
-                    "settle_ms": ["type": "integer", "description": "Wait duration in ms for trailing QDP paint bands (default 600)."],
+                    "settle_ms": ["type": "integer", "description": "Wait duration in ms for trailing QDP paint bands (default 600, from 50 to 5000)."],
                     "timeout_seconds": ["type": "number", "description": "Session & capture timeout in seconds (default 8.0)."],
                 ],
                 required: ["target"]
@@ -122,7 +122,7 @@ struct TimbuktuInputTool: MCPToolHandler {
                     "text": ["type": "string", "description": "Text to type character-by-character for action='type'."],
                     "modifiers": ["type": "array", "items": ["type": "string"], "description": "Optional Classic Mac modifiers: command, shift, option, control, capslock."],
                     "capture_screenshot": ["type": "boolean", "description": "Return an updated inline PNG screenshot after injecting input."],
-                    "settle_ms": ["type": "integer", "description": "Post-input settle delay in ms before screenshot (default 400)."],
+                    "settle_ms": ["type": "integer", "description": "Post-input settle delay in ms before screenshot (default 400, from 50 to 5000)."],
                     "transport": transportSchema(),
                     "credentials": credentialSchema(),
                     "timeout_seconds": ["type": "number", "description": "Session timeout in seconds (default 8.0)."],

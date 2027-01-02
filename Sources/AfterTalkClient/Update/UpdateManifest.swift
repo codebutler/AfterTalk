@@ -35,6 +35,7 @@
 // }
 
 public import Foundation
+import Utilities
 
 /// One downloadable release asset referenced by ``UpdateManifest/downloads``.
 public struct UpdateDownload: Codable, Sendable, Equatable, Hashable {
@@ -178,7 +179,7 @@ public struct UpdateManifest: Codable, Sendable, Equatable {
         do {
             manifest = try decoder.decode(UpdateManifest.self, from: data)
         } catch let error as DecodingError {
-            throw UpdateManifestError.malformedJSON(Self.describe(error))
+            throw UpdateManifestError.malformedJSON(error.explanation)
         } catch {
             throw UpdateManifestError.malformedJSON(error.localizedDescription)
         }
@@ -208,7 +209,7 @@ public struct UpdateManifest: Codable, Sendable, Equatable {
     ///
     /// - ``InstallChannel/macOSDMG``: notarized DMG.
     /// - ``InstallChannel/debianAPT``: desktop `.deb` (or headless `aftertalk-cli` `.deb` when
-    ///   `packageName == "aftertalk-cli"`).
+    ///   `packageName == "aftertalk-cli"`). `nil` for `aftertalk-daemon`, which people build themselves.
     /// - ``InstallChannel/linuxAppImage``: AppImage for the host architecture.
     /// - ``InstallChannel/archAUR``: release tarball consumed by `aftertalk-bin`.
     /// - ``InstallChannel/docker`` / ``InstallChannel/sourceBuild`` / ``InstallChannel/macAppStore``: `nil` (image registry / release page / store).
@@ -220,6 +221,8 @@ public struct UpdateManifest: Codable, Sendable, Equatable {
         switch channel {
         case .macOSDMG:
             return downloads[UpdateAssetKey.macOSDMG]
+        case .debianAPT where packageName == InstallChannelDetector.daemonPackage:
+            return nil
         case .debianAPT:
             if packageName == "aftertalk-cli" {
                 return downloads[UpdateAssetKey.debianCLI(architecture)] ?? downloads[UpdateAssetKey.debianDesktop(architecture)]
@@ -246,17 +249,5 @@ public struct UpdateManifest: Codable, Sendable, Equatable {
             return lines.joined(separator: "\n")
         }
         return (lines.prefix(maxLines) + ["…"]).joined(separator: "\n")
-    }
-
-    private static func describe(_ error: DecodingError) -> String {
-        switch error {
-        case .keyNotFound(let key, _):
-            return "missing \"\(key.stringValue)\""
-        case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
-            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
-            return path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
-        @unknown default:
-            return "invalid JSON"
-        }
     }
 }

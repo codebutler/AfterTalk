@@ -191,7 +191,7 @@ extension StandaloneMCPBackend {
         on session: ANASession,
         keepObserving: Bool
     ) async throws -> (fields: [String: Value], png: Data) {
-        let settleMs = max(50, min(5000, request.settleMilliseconds ?? 250))
+        let settleMs = MCPArgument.settleMilliseconds(request.settleMilliseconds, default: 250)
         try? await Task.sleep(for: .milliseconds(settleMs))
         let shot = try await session.captureScreenshot(
             controlMode: .controlShared,

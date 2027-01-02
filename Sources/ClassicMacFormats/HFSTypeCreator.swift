@@ -34,6 +34,13 @@ public struct FourCharCode: Equatable, Hashable, CustomStringConvertible, Sendab
         self.value = result
     }
 
+    /// A code that a person or program gives as text, or `nil` if it is not exactly 4 Mac Roman characters.
+    /// The initializer without a label cuts a longer text off and fills a shorter one up.
+    public init?(exactly string: String) {
+        guard let bytes = MacRomanCodec.encode(string) else { return nil }
+        self.init(parsingBytes: Array(bytes))
+    }
+
     /// Failable initializer from exactly 4 bytes
     public init?(parsingBytes bytes: [UInt8]) {
         guard bytes.count == 4 else { return nil }

@@ -785,6 +785,21 @@ extension BrowserSession {
         return total
     }
 
+    /// Downloads a folder with everything in it. Nothing may exist at `localURL` yet, but its parent must.
+    nonisolated static func downloadFolder(
+        client: AFPClient, volumeID: UInt16, folder: AFPFileInfo, to localURL: URL
+    ) async throws {
+        var visited: Set<UInt32> = [folder.nodeID]
+        var limit = AFPTreeLimit()
+        var doneBytes: Int64 = 0
+        try await downloadDirectoryRecursive(
+            client: client, volumeID: volumeID, folder: folder,
+            canonicalRoot: localURL.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path,
+            to: localURL, depth: 0, visited: &visited, limit: &limit, totalBytes: 0, doneBytes: &doneBytes,
+            onStatus: { _, _, _ in }
+        )
+    }
+
     nonisolated private static func downloadDirectoryRecursive(
         client: AFPClient,
         volumeID: UInt16,

@@ -103,13 +103,11 @@ extension TalkCommand {
                     sourceSocket: client.socket
                 )
 
-                let replies = try await runPingWithSignalHandling(
+                return try await runPingWithSignalHandling(
                     client: AEPPingClient(io: client.io),
                     target: resolvedAddress,
                     configuration: config
                 )
-
-                return AEPPingStatistics(target: resolvedAddress, replies: replies)
             }
 
             printSummary(stats)
@@ -124,11 +122,11 @@ extension TalkCommand {
             client: AEPPingClient,
             target: AppleTalkAddress,
             configuration: AEPPingConfiguration
-        ) async throws -> [AEPPingReply] {
-            let task = Task<[AEPPingReply], any Error> {
-                var collected: [AEPPingReply] = []
+        ) async throws -> AEPPingStatistics {
+            let task = Task<AEPPingStatistics, any Error> {
+                var tally = AEPPingTally(target: target)
                 for try await reply in client.pingStream(target: target, configuration: configuration) {
-                    collected.append(reply)
+                    tally.add(reply)
                     if let responder = reply.responder, let rttMs = reply.roundTripMilliseconds {
                         print("\(reply.ddpPayloadSize) bytes from \(responder): aep_seq=\(reply.sequence) time=\(String(format: "%.2f", rttMs)) ms")
                     } else {
@@ -136,7 +134,7 @@ extension TalkCommand {
                     }
                     fflush(nil)
                 }
-                return collected
+                return tally.statistics
             }
 
             signal(SIGINT, SIG_IGN)

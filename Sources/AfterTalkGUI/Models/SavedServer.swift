@@ -92,6 +92,37 @@ struct SavedServer: Codable, Identifiable, Equatable {
         }
     }
 
+    /// The network it is on, as one text with everything that a connection needs: LToUDP and AURP have ports
+    /// too. `nil` for TCP/IP.
+    var networkInterface: String? {
+        switch transportType {
+        case "tcp":
+            nil
+        case "ltoudp":
+            LToUDPConstants.interfaceString(
+                group: interface.flatMap { $0.isEmpty ? nil : $0 } ?? LToUDPConstants.defaultMulticastGroup,
+                port: port > 0 ? port : LToUDPConstants.defaultPort)
+        case "aurp":
+            AURPConstants.interfaceString(
+                peerHost: interface ?? "", peerPort: port > 0 ? port : AURPConstants.defaultPort,
+                localPort: aurpLocalPort ?? AURPConstants.defaultPort)
+        default:
+            interface
+        }
+    }
+
+    /// Where an AppleTalk server is now, chosen from the servers that were found with its name. At another address
+    /// than the saved one, it must be the only one, and in the saved zone: other zones can have a server with the
+    /// same name.
+    static func currentAddress(
+        savedAs host: String, zone: String?, among found: [(address: AppleTalkAddress, zone: String?)]
+    ) -> AppleTalkAddress? {
+        func text(_ address: AppleTalkAddress) -> String { "\(address.network).\(address.node).\(address.socket)" }
+        if let same = found.first(where: { text($0.address) == host }) { return same.address }
+        guard found.count == 1, knownZone(found[0].zone)?.lowercased() == zone?.lowercased() else { return nil }
+        return found[0].address
+    }
+
     /// Slot that holds the login password of this entry's account.
     var passwordAccount: String {
         PasswordSlots.account(key: key, username: username)

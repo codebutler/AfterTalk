@@ -158,7 +158,7 @@ extension StandaloneMCPBackend {
         timeoutSeconds: Double
     ) async throws -> (payload: Value, pngData: Data) {
         let timeoutDur = MCPArgument.duration(seconds: timeoutSeconds, minimumMilliseconds: 1000)
-        let settleDur = Duration.milliseconds(max(50, settleMilliseconds ?? 600))
+        let settleDur = Duration.milliseconds(MCPArgument.settleMilliseconds(settleMilliseconds, default: 600))
         let creds = resolveTimbuktuCredentials(credentials)
         return try await withTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur) { provider in
             let frame = try await Self.explainingReadablePassword {
@@ -336,7 +336,7 @@ extension StandaloneMCPBackend {
 
             var pngData: Data? = nil
             if captureScreenshot {
-                let settle = Duration.milliseconds(max(50, settleMilliseconds ?? 400))
+                let settle = Duration.milliseconds(MCPArgument.settleMilliseconds(settleMilliseconds, default: 400))
                 do {
                     let snap = try await session.waitForPicture(timeout: timeout, settleDuration: settle)
                     let png = snap.toPNG()

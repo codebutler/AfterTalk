@@ -97,6 +97,9 @@ final class BackupService {
     @State var draftPassword: String = ""
     @State var draftIncludeSystemFolders: Bool = false
     @State var draftSavedServerKey: String? = nil
+    /// The name and zone of the saved AppleTalk server, which say where it is when its address has changed.
+    var draftServerName: String?
+    var draftServerZone: String?
 
     // MARK: - Add / Edit Target Modal State
 
@@ -282,7 +285,7 @@ final class BackupService {
         if let first = savedServers.first {
             applySavedServerToTargetModal(first)
         } else {
-            draftSavedServerKey = nil
+            setSavedServer(nil)
             draftName = ""
             draftTransportIndex = 0
             draftHost = ""
@@ -312,11 +315,11 @@ final class BackupService {
     }
 
     func applySavedServerToTargetModal(_ saved: SavedServer) {
-        draftSavedServerKey = saved.key
+        setSavedServer(saved)
         draftTransportIndex = Int32(Self.transportKeys.firstIndex(of: saved.transportType.lowercased()) ?? 0)
         draftHost = saved.host
         draftPort = "\(saved.port)"
-        draftInterface = saved.interface ?? ""
+        draftInterface = saved.networkInterface ?? ""
         draftIsGuest = saved.isGuest
         draftUsername = saved.username
         draftPassword = ""
@@ -333,8 +336,14 @@ final class BackupService {
         targetModalError = ""
     }
 
+    private func setSavedServer(_ saved: SavedServer?) {
+        draftSavedServerKey = saved?.key
+        draftServerName = saved.flatMap { $0.transportType == "tcp" ? nil : $0.name }
+        draftServerZone = saved?.zone
+    }
+
     func selectCustomServerInTargetModal(defaultInterface: String) {
-        draftSavedServerKey = nil
+        setSavedServer(nil)
         if draftInterface.isEmpty {
             draftInterface = defaultInterface
         }
@@ -384,17 +393,27 @@ final class BackupService {
         let subTrim = draftRemoteSubpath.trimmingASCIIWhitespace()
 
         let existing = jobStatuses.first { $0.job.id == draftJobID }?.job
+        var transport = AFPBackupTransportConfig(
+            transportType: txKey,
+            host: hostTrim,
+            port: parsedPort,
+            interface: ifaceTrim.isEmpty ? nil : ifaceTrim,
+            localNode: existing?.transport.localNode,
+            savedServerKey: draftSavedServerKey,
+            serverName: draftServerName,
+            serverZone: draftServerZone
+        )
+        if let existing, existing.isGuest == draftIsGuest {
+            // The dialog doesn't show the login method, which an AI assistant can have set. It may allow an
+            // unencrypted password, so it is for this server only.
+            var same = transport
+            same.uam = existing.transport.uam
+            if same == existing.transport { transport = same }
+        }
         let updated = AFPBackupJobConfig(
             id: draftJobID,
             name: nameTrim,
-            transport: AFPBackupTransportConfig(
-                transportType: txKey,
-                host: hostTrim,
-                port: parsedPort,
-                interface: ifaceTrim.isEmpty ? nil : ifaceTrim,
-                localNode: existing?.transport.localNode,
-                savedServerKey: draftSavedServerKey
-            ),
+            transport: transport,
             isGuest: draftIsGuest,
             username: draftUsername.trimmingASCIIWhitespace(),
             volumeName: draftVolumeName.trimmingASCIIWhitespace(),
@@ -482,13 +501,67 @@ final class BackupService {
 
     // MARK: - AFP Session Opener (Cross-Platform via PlatformBridge)
 
+    /// `job` with what its saved server says now: the name and network of an AppleTalk server.
+    ///
+    /// - Throws: When the job names another server than the saved one, which must not get that one's password.
+    static func linked(_ job: AFPBackupJobConfig, to servers: [SavedServer]) throws -> AFPBackupJobConfig {
+        guard let key = job.transport.savedServerKey, let saved = servers.first(where: { $0.key == key }) else {
+            return job
+        }
+        var job = job
+        let type = job.transport.transportType.lowercased()
+        let isSame = type == saved.transportType && (type != "tcp"
+            || job.transport.port == saved.port
+            && job.transport.host.caseInsensitiveCompare(saved.host) == .orderedSame)
+        guard isSame else {
+            throw AFPBackupError.invalidConfiguration(
+                "The address of this target is not the one of the saved server \u{201C}\(saved.name)\u{201D}.")
+        }
+        if type != "tcp" {
+            job.transport.interface = saved.networkInterface
+            job.transport.serverName = saved.name
+            job.transport.serverZone = saved.zone
+        }
+        return job
+    }
+
+    /// Where the saved AppleTalk server of `job` is now. A Mac can get another number after each start.
+    private func currentAddress(
+        of job: AFPBackupJobConfig, on transport: ServerSelection.Transport, useXPC: Bool
+    ) async throws -> AppleTalkAddress? {
+        guard let name = job.transport.serverName, let interface = transport.network.appleTalkInterface else { return nil }
+        let zone = job.transport.serverZone
+        let network = AppleTalkToolTransportSpec(interface: interface, useXPC: useXPC)
+        do {
+            let found = try await withAppleTalkClient(
+                network.makeDatagramIO(socket: AppleTalkNode.dynamicSockets.lowerBound), interface: interface,
+                replySocket: AppleTalkNode.dynamicSockets.lowerBound
+            ) { client in
+                try await client.lookUp(object: name, type: "AFPServer", zone: zone ?? "*", timeout: .seconds(2))
+            }
+            return SavedServer.currentAddress(
+                savedAs: job.transport.host, zone: zone,
+                among: found.filter { $0.object.caseInsensitiveCompare(name) == .orderedSame }.map {
+                    // Without a router, a Mac answers with "*" for the zone it was asked in.
+                    (AppleTalkAddress(network: $0.network, node: $0.node, socket: $0.socket),
+                     SavedServer.knownZone($0.zone) ?? zone)
+                }
+            )
+        } catch {
+            // Then the saved address is tried, and the server there has to say the right name.
+            try Task.checkCancellation()
+            return nil
+        }
+    }
+
     private func openAFPSession(
         for job: AFPBackupJobConfig,
         credentials: AFPBackupCredentials
     ) async throws -> AFPSession {
+        let job = try Self.linked(job, to: appStateRef?.savedServerStore.servers ?? [])
         let tx = job.transport
         let lowerTx = tx.transportType.lowercased()
-        let selectionTransport: ServerSelection.Transport
+        var selectionTransport: ServerSelection.Transport
 
         switch lowerTx {
         case "ethertalk":
@@ -509,7 +582,7 @@ final class BackupService {
             guard let addr = try? AddressParser.parseAddress(tx.host) else {
                 throw AFPBackupError.invalidConfiguration("Invalid AppleTalk address '\(tx.host)'.")
             }
-            let dev = tx.interface ?? ""
+            let dev = tx.interface ?? appStateRef?.links.tashTalkDevice ?? ""
             selectionTransport = .tashTalk(device: dev, address: addr)
         case "aurp":
             guard let addr = try? AddressParser.parseAddress(tx.host) else {
@@ -528,7 +601,6 @@ final class BackupService {
             selectionTransport = .tcp(host: tx.host, port: tx.port)
         }
 
-        let selection = ServerSelection(name: job.name, transport: selectionTransport)
         let localNode: UInt8 = tx.localNode ?? UInt8(appStateRef?.links.localNode ?? "1") ?? 1
         let useXPC: Bool = {
             guard let appState = appStateRef else { return false }
@@ -538,6 +610,10 @@ final class BackupService {
             return false
         }()
 
+        if let address = try await currentAddress(of: job, on: selectionTransport, useXPC: useXPC) {
+            selectionTransport = selectionTransport.to(address)
+        }
+        let selection = ServerSelection(name: job.name, transport: selectionTransport)
         let afpTransport = try PlatformBridge.makeAFPTransport(
             for: selection,
             localNode: localNode,
@@ -557,19 +633,7 @@ final class BackupService {
             ),
             transport: afpTransport
         )
-        do {
-            try await session.connect()
-            if job.isGuest || job.username.trimmingASCIIWhitespace().isEmpty {
-                try await session.loginGuest()
-            } else {
-                try await session.login(username: job.username, password: password ?? "")
-            }
-        } catch {
-            // Old servers have few places, and every retry connects again.
-            await session.disconnect()
-            throw error
-        }
-        return session
+        return try await AFPBackupManager.logIn(session, to: job, password: password)
     }
 
     // MARK: - State Sync Helpers
@@ -582,6 +646,7 @@ final class BackupService {
         guard job.transport.savedServerKey?.isEmpty == false else {
             return try await manager.upsertJob(job, credentials: credentials)
         }
+        let job = try Self.linked(job, to: appStateRef?.savedServerStore.servers ?? [])
         let previous = await manager.listJobs().first { $0.id == job.id }
         let saved = try await manager.upsertJob(
             job, credentials: AFPBackupCredentials(volumePassword: credentials?.volumePassword)
@@ -701,6 +766,8 @@ final class BackupService {
         draftPassword = ""
         draftIncludeSystemFolders = job.includeSystemFolders
         draftSavedServerKey = job.transport.savedServerKey
+        draftServerName = job.transport.serverName
+        draftServerZone = job.transport.serverZone
     }
 
     private func clearDraft() {
@@ -720,7 +787,7 @@ final class BackupService {
         draftUsername = ""
         draftPassword = ""
         draftIncludeSystemFolders = false
-        draftSavedServerKey = nil
+        setSavedServer(nil)
     }
 
     // MARK: - Pure Swift WASI-Safe Helpers

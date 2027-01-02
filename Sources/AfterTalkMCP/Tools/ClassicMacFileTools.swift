@@ -225,7 +225,8 @@ struct MacUnpackArchiveTool: MCPToolHandler {
     }
 
     func isMutating(_ args: [String: Value]) -> Bool {
-        args["destination"] != nil && args["dry_run"]?.boolValue != true
+        // Some clients send null for what they leave out.
+        args["destination"].map { !$0.isNull } == true && args["dry_run"]?.boolValue != true
     }
 
     func call(_ args: [String: Value], context: Server.HandlerContext) async throws -> CallTool.Result {

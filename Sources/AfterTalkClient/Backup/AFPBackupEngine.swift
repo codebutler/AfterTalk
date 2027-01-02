@@ -560,6 +560,10 @@ public enum AFPBackupEngine {
         private var nextNumber: [String: Int] = [:]
         /// The local paths of all folders below the root, parents first.
         private(set) var directoryPaths: [String] = []
+        /// Number of names in the path and local path of each remote folder, by remote path. Filled when it is needed.
+        private var remoteFolders: [String: (depth: Int, path: String)] = [:]
+        /// The local folders that ``keepFile(_:earlierPath:)`` made, by the path they would have without a collision.
+        private var keptFolders: [String: String] = [:]
 
         /// - Parameter directories: Remote folders as component lists, parents first.
         init(directories remote: [[String]]) {
@@ -574,10 +578,45 @@ public enum AFPBackupEngine {
             claim(name, in: directory, fallback: "_file")
         }
 
+        /// A free path for a file of an earlier snapshot whose folder could not be listed this time. It goes to where
+        /// that folder is now, and never takes the place of another file.
+        ///
+        /// - Parameter earlierPath: Its local path in the earlier snapshot.
+        mutating func keepFile(_ remotePath: String, earlierPath: String) -> String {
+            if remoteFolders.isEmpty {
+                for (components, path) in directories {
+                    remoteFolders[components.joined(separator: "/")] = (components.count, path)
+                }
+            }
+            // The deepest folder on the way to the file that this run knows.
+            var rest = remotePath.utf8[...]
+            var known = (depth: 0, path: "")
+            while let slash = rest.lastIndex(of: UInt8(ascii: "/")) {
+                rest = rest[..<slash]
+                if let folder = remoteFolders[String(Substring(rest))] {
+                    known = folder
+                    break
+                }
+            }
+            var names = earlierPath.splitScalars(separator: "/").map { String($0) }
+            guard let file = names.popLast() else { return claim(base: "_file", in: known.path) }
+            var parent = known.path
+            for name in names.dropFirst(known.depth) {
+                let earlier = parent + "/" + name
+                let path = keptFolders[earlier] ?? claim(base: name, in: parent)
+                keptFolders[earlier] = path
+                parent = path
+            }
+            return claim(base: file, in: parent)
+        }
+
         private mutating func claim(_ name: String, in directory: [String], fallback: String) -> String {
-            let parent = directories[directory] ?? ""
+            claim(
+                base: AFPBackupEngine.sanitizeLocalComponent(name, fallback: fallback), in: directories[directory] ?? "")
+        }
+
+        private mutating func claim(base: String, in parent: String) -> String {
             let prefix = parent.isEmpty ? "" : parent + "/"
-            let base = AFPBackupEngine.sanitizeLocalComponent(name, fallback: fallback)
             let baseKey = Self.key(prefix + base)
             var candidate = base
             var number = nextNumber[baseKey] ?? 1

@@ -38,11 +38,21 @@ PKG_ROOT="$STAGE/aftertalk-daemon_${VERSION}_${ARCH}"
 mkdir -p \
   "$PKG_ROOT/DEBIAN" \
   "$PKG_ROOT/usr/bin" \
+  "$PKG_ROOT/usr/share/aftertalk" \
   "$PKG_ROOT/lib/systemd/system" \
   "$PKG_ROOT/etc/aftertalk" \
   "$OUT_DIR"
 
 install -m 0755 "$AFT_BIN" "$PKG_ROOT/usr/bin/aft"
+# For `aft --version` and `aft update`
+cat > "$PKG_ROOT/usr/share/aftertalk/build-info.json" <<EOF
+{
+  "version": "${VERSION}",
+  "channel": "debian-apt",
+  "package": "aftertalk-daemon"
+}
+EOF
+chmod 0644 "$PKG_ROOT/usr/share/aftertalk/build-info.json"
 # The template is for a manual installation in /usr/local; the package installs to /usr/bin.
 UNIT="$PKG_ROOT/lib/systemd/system/aftertalk-daemon.service"
 sed 's|^ExecStart=/usr/local/bin/aft |ExecStart=/usr/bin/aft |' \

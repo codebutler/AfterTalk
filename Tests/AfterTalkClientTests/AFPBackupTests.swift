@@ -761,10 +761,10 @@ struct AFPBackupTests {
 
     @Test("A path is below a folder only at a slash")
     func pathsBelowFolders() {
-        #expect(AFPBackupRun.isBelow(["A/B"], "A/B/C/D"))
-        #expect(AFPBackupRun.isBelow(["A/B"], "A/B/C"))
-        #expect(!AFPBackupRun.isBelow(["A/B"], "A/B"))
-        #expect(!AFPBackupRun.isBelow(["A/B"], "A/Bc/D"))
+        #expect(AFPBackupPlan.isBelow(["A/B"], "A/B/C/D"))
+        #expect(AFPBackupPlan.isBelow(["A/B"], "A/B/C"))
+        #expect(!AFPBackupPlan.isBelow(["A/B"], "A/B"))
+        #expect(!AFPBackupPlan.isBelow(["A/B"], "A/Bc/D"))
     }
 
     @Test("What the user keeps under the name \"latest\" stays", arguments: ["folder", "file", "link", "ours", "nothing"])

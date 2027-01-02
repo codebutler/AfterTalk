@@ -90,6 +90,8 @@ struct AFPBackupPlan: Sendable {
     let bytesToTransfer: Int64
     /// The files of the earlier snapshots by remote path. Where two snapshots have a file, the later one counts.
     let previousCopies: [String: PreviousCopy]
+    /// The files of the earlier snapshots in folders that could not be listed, and their places in the new snapshot.
+    let unseenCopies: [(remotePath: String, relativePath: String)]
 
     /// Compares what the server has with the earlier snapshots. Looks at the local disk, so it must not run on
     /// Swift's cooperative threads.
@@ -124,8 +126,29 @@ struct AFPBackupPlan: Sendable {
         }
         bytesToTransfer = items.reduce(0) { $1.unchangedCopy == nil ? $0.saturatingAdd($1.entry.totalSize) : $0 }
         skippedDirectories = scan.skippedDirs
+        var unseen: [(remotePath: String, relativePath: String)] = []
+        if !scan.skippedDirs.isEmpty {
+            let planned = Set(items.map(\.entry.relativePath))
+            let skipped = Set(scan.skippedDirs)
+            for (remotePath, previous) in previousCopies.sorted(by: { $0.key < $1.key })
+            where !planned.contains(remotePath) && Self.isBelow(skipped, remotePath) {
+                unseen.append((
+                    remotePath, localPaths.keepFile(remotePath, earlierPath: previous.record.relativePath)))
+            }
+        }
+        unseenCopies = unseen
         filesScanned = scan.files.count
         self.previousCopies = previousCopies
+    }
+
+    /// Whether a path leads through one of `folders`. Looks up each folder on the way, because there can be very many.
+    static func isBelow(_ folders: Set<String>, _ path: String) -> Bool {
+        var rest = path.utf8[...]
+        while let slash = rest.lastIndex(of: UInt8(ascii: "/")) {
+            rest = rest[..<slash]
+            if folders.contains(String(Substring(rest))) { return true }
+        }
+        return false
     }
 }
 
@@ -340,14 +363,7 @@ struct AFPBackupRun {
             errors.append(AFPBackupFileError(relativePath: "", message: "The connection to the server was lost."))
             unseen += plan.items.map { ($0.entry.relativePath, $0.relativePath) }
         }
-        let planned = Set(plan.items.map(\.entry.relativePath))
-        let skipped = Set(plan.skippedDirectories)
-        if !skipped.isEmpty {
-            for (remotePath, previous) in plan.previousCopies.sorted(by: { $0.key < $1.key })
-            where !planned.contains(remotePath) && Self.isBelow(skipped, remotePath) {
-                unseen.append((remotePath, previous.record.relativePath))
-            }
-        }
+        unseen += plan.unseenCopies
         for file in unseen where !recorded.contains(file.remotePath) {
             if Task.isCancelled {
                 wasCancelled = true
@@ -355,16 +371,6 @@ struct AFPBackupRun {
             }
             _ = await keepEarlierCopy(of: file.remotePath, at: file.relativePath)
         }
-    }
-
-    /// Whether a path leads through one of `folders`. Looks up each folder on the way, because there can be very many.
-    static func isBelow(_ folders: Set<String>, _ path: String) -> Bool {
-        var rest = path.utf8[...]
-        while let slash = rest.lastIndex(of: UInt8(ascii: "/")) {
-            rest = rest[..<slash]
-            if folders.contains(String(Substring(rest))) { return true }
-        }
-        return false
     }
 
     private func link(_ source: URL, to target: URL) async throws {

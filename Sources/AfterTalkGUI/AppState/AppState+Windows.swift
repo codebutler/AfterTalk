@@ -274,7 +274,7 @@ extension AppState {
         for session in sessions { session.isOpen = false }
     }
 
-    /// Whether AfterTalk may quit now. While files are being transferred or a service runs, this opens the alert and returns
+    /// Whether AfterTalk may quit now. While files are being transferred, or a service or backup runs, this opens the alert and returns
     /// `false`; choosing Quit there quits again and is not asked twice.
     func confirmQuit() -> Bool {
         if isQuitConfirmed {
@@ -284,7 +284,8 @@ extension AppState {
         let open = browserSessions.filter(\.isOpen)
         guard !skipQuitConfirmationForRelaunch,
               let prompt = CloseDuringTransferPrompt(
-                  quittingWith: open, services: activeBackgroundServiceNames
+                  quittingWith: open, services: activeBackgroundServiceNames,
+                  backups: backupService.jobStatuses.filter(\.isRunning).map(\.job.name)
               ) else { return true }
         closeDuringTransferPrompt = prompt
         Application.activate()

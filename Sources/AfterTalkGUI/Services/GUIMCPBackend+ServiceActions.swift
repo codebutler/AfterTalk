@@ -291,8 +291,8 @@ extension GUIMCPBackend {
             answer["selected_packet_id"] = packetID.map { .int(Int($0)) } ?? .null
         case "set_filters":
             let protocols = params["protocols"]?.arrayValue?.compactMap(\.stringValue)
-            let filter = await MainActor.run {
-                Self.applyPacketMonitorFilters(protocols, to: monitor)
+            let filter = try await MainActor.run {
+                try Self.applyPacketMonitorFilters(protocols, to: monitor)
                 return monitor.bufferSnapshot.activeProtocolFilter
             }
             answer["action"] = "set_filters"
@@ -306,9 +306,14 @@ extension GUIMCPBackend {
     }
 
     @MainActor
-    static func applyPacketMonitorFilters(_ protocols: [String]?, to pm: AppleTalkPacketMonitorService) {
-        let parsed = AppleTalkPacketProtocol.parseFilterList((protocols ?? []).joined(separator: ",")).protocols
-        // No protocol, or none that it knows, means all of them.
+    static func applyPacketMonitorFilters(_ protocols: [String]?, to pm: AppleTalkPacketMonitorService) throws {
+        let parsed: Set<AppleTalkPacketProtocol>
+        do {
+            parsed = try AppleTalkPacketProtocol.filter(named: protocols ?? [])
+        } catch {
+            throw AfterTalkMCPError.invalidArgument(error.localizedDescription)
+        }
+        // No protocol means all of them.
         func shows(_ kinds: AppleTalkPacketProtocol...) -> Bool {
             parsed.isEmpty || kinds.contains(where: parsed.contains)
         }

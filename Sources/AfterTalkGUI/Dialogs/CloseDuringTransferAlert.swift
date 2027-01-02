@@ -15,12 +15,16 @@ struct CloseDuringTransferPrompt {
     let isQuitting: Bool
 
     /// Asks before quitting. `nil` when nothing would be stopped.
-    init?(quittingWith sessions: [BrowserSession], services: [String]) {
+    ///
+    /// - Parameter backups: The names of the targets that are being backed up.
+    init?(quittingWith sessions: [BrowserSession], services: [String], backups: [String] = []) {
+        let others = services
+        let services = services + backups.map { "Backup of \u{201C}\($0)\u{201D}" }
         if let transfer = Self(closing: sessions, isQuitting: true) {
             self = transfer
             if !services.isEmpty {
-                message = "Files are still being transferred and services are running. If you quit AfterTalk, "
-                    + "all of them will stop and connected computers will be disconnected."
+                message = "Files are still being transferred and \(others.isEmpty ? "a backup is" : "services are") running. If you quit AfterTalk, "
+                    + "all of them will stop\(others.isEmpty ? "" : " and connected computers will be disconnected")."
                 detail = ([transfer.detail] + services).joined(separator: ", ")
             }
             return
@@ -28,7 +32,9 @@ struct CloseDuringTransferPrompt {
         guard !services.isEmpty else { return nil }
         self.sessions = sessions
         isQuitting = true
-        message = "Services are running. If you quit AfterTalk, they will stop and connected computers will be disconnected."
+        message = others.isEmpty
+            ? "A backup is running. If you quit AfterTalk, it will stop and nothing of it will be kept."
+            : "Services are running. If you quit AfterTalk, they will stop and connected computers will be disconnected."
         detail = services.joined(separator: ", ")
     }
 

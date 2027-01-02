@@ -23,7 +23,8 @@ final class AppleTalkPingService {
     @State var isPinging: Bool = false
     @State var resolvedTargetLabel: String = ""
     @State var resolvedAddress: AppleTalkAddress? = nil
-    @State var replies: [AEPPingReply] = []
+    /// The newest replies, for the list. ``statistics`` counts all.
+    @State private(set) var replies: [AEPPingReply] = []
     @State var statusMessage: String = ""
     @State var errorMessage: String = ""
 
@@ -32,9 +33,24 @@ final class AppleTalkPingService {
     private var pingTask: Task<Void, Never>?
     private var pingGeneration: UInt64 = 0
 
-    var statistics: AEPPingStatistics? {
-        guard let targetAddr = resolvedAddress, !replies.isEmpty else { return nil }
-        return AEPPingStatistics(target: targetAddr, replies: replies)
+    /// How many replies the list keeps. A continuous ping can run for days.
+    static let listedReplies = 2000
+
+    private var tally: AEPPingTally?
+    var statistics: AEPPingStatistics? { tally?.statistics }
+
+    func add(_ reply: AEPPingReply) {
+        tally = tally ?? AEPPingTally(target: reply.target)
+        tally?.add(reply)
+        replies.append(reply)
+        // Not one at a time, because the others have to move up.
+        if replies.count >= Self.listedReplies * 2 { replies.removeFirst(replies.count - Self.listedReplies) }
+        needsScrollToBottom = true
+    }
+
+    func removeReplies() {
+        replies = []
+        tally = nil
     }
 
     func start(
@@ -93,7 +109,7 @@ final class AppleTalkPingService {
         errorMessage = ""
         resolvedTargetLabel = ""
         resolvedAddress = nil
-        replies = []
+        removeReplies()
         statusMessage = "Resolving \(query) on \(ifaceLabel)..."
 
         pingTask = Task { @MainActor [weak self] in
@@ -137,8 +153,7 @@ final class AppleTalkPingService {
                     let stream = AEPPingClient(io: client.io).pingStream(target: resolvedAddr, configuration: config)
                     for try await reply in stream {
                         if Task.isCancelled || self.pingGeneration != gen { break }
-                        self.replies.append(reply)
-                        self.needsScrollToBottom = true
+                        self.add(reply)
                     }
 
                     if self.pingGeneration == gen {
@@ -180,7 +195,7 @@ final class AppleTalkPingService {
 
     func clear() {
         stop()
-        replies = []
+        removeReplies()
         resolvedTargetLabel = ""
         resolvedAddress = nil
         statusMessage = ""
@@ -207,6 +222,9 @@ final class AppleTalkPingService {
         var lines: [String] = []
         if !resolvedTargetLabel.isEmpty {
             lines.append("PING \(resolvedTargetLabel)")
+        }
+        if let statistics, statistics.transmitted > replies.count {
+            lines.append("(only the last \(replies.count) replies)")
         }
         for reply in replies {
             if let rtt = reply.roundTripMilliseconds, let from = reply.responder {

@@ -71,11 +71,7 @@ final class AppleTalkInspectorService {
 
     private var pingTask: Task<Void, Never>?
     private var pingGeneration: UInt64 = 0
-    private var pingTransmittedCount: Int = 0
-    private var pingReceivedCount: Int = 0
-    private var pingMinRTT: Duration?
-    private var pingMaxRTT: Duration?
-    private var pingTotalRTTSeconds: Double = 0
+    private var pingTally: AEPPingTally?
 
     // MARK: - Derived View Models
 
@@ -364,11 +360,7 @@ final class AppleTalkInspectorService {
         pingError = ""
         pingReplies = []
         pingStatistics = nil
-        pingTransmittedCount = 0
-        pingReceivedCount = 0
-        pingMinRTT = nil
-        pingMaxRTT = nil
-        pingTotalRTTSeconds = 0
+        pingTally = nil
         pingTargetAddress = entity.echoAddress
         pingTargetLabel = "\(entity.object) (\(entity.echoAddress))"
         pingStatus = "Pinging \(entity.echoAddress)..."
@@ -440,34 +432,10 @@ final class AppleTalkInspectorService {
             pingReplies.removeFirst(pingReplies.count - Self.maxRetainedPingReplies)
         }
 
-        pingTransmittedCount += 1
-        if let rtt = reply.roundTripTime {
-            pingReceivedCount += 1
-            if let existingMin = pingMinRTT {
-                if rtt < existingMin { pingMinRTT = rtt }
-            } else {
-                pingMinRTT = rtt
-            }
-            if let existingMax = pingMaxRTT {
-                if rtt > existingMax { pingMaxRTT = rtt }
-            } else {
-                pingMaxRTT = rtt
-            }
-            pingTotalRTTSeconds += AEPPingStatistics.milliseconds(from: rtt) / 1_000.0
-        }
-
-        let avgRTT: Duration? = pingReceivedCount > 0
-            ? .nanoseconds(Int64(((pingTotalRTTSeconds / Double(pingReceivedCount)) * 1_000_000_000.0).rounded()))
-            : nil
-
-        pingStatistics = AEPPingStatistics(
-            target: target,
-            transmitted: pingTransmittedCount,
-            received: pingReceivedCount,
-            minRTT: pingMinRTT,
-            avgRTT: avgRTT,
-            maxRTT: pingMaxRTT
-        )
+        var tally = pingTally ?? AEPPingTally(target: target)
+        tally.add(reply)
+        pingTally = tally
+        pingStatistics = tally.statistics
     }
 
     func stopPing() {
@@ -486,11 +454,7 @@ final class AppleTalkInspectorService {
         pingTargetAddress = nil
         pingReplies = []
         pingStatistics = nil
-        pingTransmittedCount = 0
-        pingReceivedCount = 0
-        pingMinRTT = nil
-        pingMaxRTT = nil
-        pingTotalRTTSeconds = 0
+        pingTally = nil
         pingStatus = ""
         pingError = ""
     }

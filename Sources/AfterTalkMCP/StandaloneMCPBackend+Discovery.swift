@@ -425,12 +425,13 @@ extension StandaloneMCPBackend {
         transport: TransportSpec?,
         mode: String?
     ) throws -> (target: RemoteHostProbeTarget, ioFactory: RemoteHostDatagramIOFactory) {
-        var txSpec = transport ?? TransportSpec()
+        var txSpec = transport ?? savedMatch.map(Self.transportSpec(of:)) ?? TransportSpec()
         txSpec.type = mode
         // The target is found by name or address below, so a name here must not stand for a TCP host.
         txSpec.host = nil
-        if txSpec.interface == nil, let iface = savedMatch?.interface {
-            txSpec.interface = iface
+        // For AURP, `interface` of a saved server is the remote router.
+        if transport != nil, txSpec.interface == nil, mode != "aurp", let saved = savedMatch, saved.transportType == mode {
+            txSpec.interface = saved.interface
         }
         let tx = try resolveAppleTalkTransport(txSpec)
         let runtimeMode: RuntimeMode = configuration.useXPC ? .xpc : .standalone

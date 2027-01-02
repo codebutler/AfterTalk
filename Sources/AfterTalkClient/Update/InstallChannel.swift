@@ -28,7 +28,7 @@ public enum InstallChannel: String, CaseIterable, Sendable, Codable, Hashable {
     case macOSDMG = "macos-dmg"
     /// Mac App Store build (compiled with `AFTERTALK_MAC_APP_STORE`, or carrying an App Store receipt).
     case macAppStore = "mac-app-store"
-    /// `aftertalk` / `aftertalk-cli` Debian package installed with `apt` / `dpkg`.
+    /// `aftertalk` / `aftertalk-cli` / `aftertalk-daemon` Debian package installed with `apt` / `dpkg`.
     case debianAPT = "debian-apt"
     /// `aftertalk-bin` / `aftertalk` / `aftertalk-git` Arch Linux package (AUR).
     case archAUR = "arch-aur"
@@ -148,7 +148,7 @@ public enum HostArchitecture: String, Sendable, Codable, CaseIterable {
 /// What a Linux package says about itself: its version and where it came from.
 ///
 /// Optional `share/aftertalk/build-info.json` written by `scripts/package-linux.sh`, the
-/// Arch `PKGBUILD`s and `deploy/docker/Dockerfile` next to the installed binaries (`/usr/share/aftertalk/build-info.json` for
+/// Arch `PKGBUILD`s, `deploy/raspberry-pi/build-deb.sh` and `deploy/docker/Dockerfile` next to the installed binaries (`/usr/share/aftertalk/build-info.json` for
 /// `/usr/bin/aft`), carrying the packaged release version and install channel.
 ///
 /// ```json
@@ -359,6 +359,9 @@ public enum InstallChannelDetector {
     /// Environment variable that forces a specific channel (raw value or alias).
     public static let overrideEnvironmentKey = "AFTERTALK_INSTALL_CHANNEL"
 
+    /// The Debian package that `deploy/raspberry-pi/build-deb.sh` builds, with `aft` and its service.
+    static let daemonPackage = "aftertalk-daemon"
+
     public static func detect(_ probe: InstallChannelProbe) -> InstallChannelDetection {
         // 1. Explicit override wins so packagers can bake/force channels without code changes.
         if let raw = probe.environment[overrideEnvironmentKey], !raw.isEmpty,
@@ -412,7 +415,7 @@ public enum InstallChannelDetector {
         if isSystemInstall {
             // dpkg records every installed package's file list in /var/lib/dpkg/info/<pkg>[:<arch>].list.
             let dpkgEntries = probe.directoryContents("/var/lib/dpkg/info")
-            for name in ["aftertalk-cli", "aftertalk"] {
+            for name in [daemonPackage, "aftertalk-cli", "aftertalk"] {
                 let matched = dpkgEntries.contains { entry in
                     entry == "\(name).list" || (entry.hasPrefix("\(name):") && entry.hasSuffix(".list"))
                 } || probe.fileExists("/var/lib/dpkg/info/\(name).list")

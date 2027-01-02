@@ -185,15 +185,11 @@ final class ChooserServers {
     }
 
     /// The address at which the server `saved` was found by its name (*Inside AppleTalk, 2nd Ed.*, Ch. 7), or
-    /// `nil` when it was not found. At another address than the saved one, it must be the only server with this
-    /// name, and in the saved zone: only the zone chosen in the Chooser is listed, and other zones can have a
-    /// server with the same name.
+    /// `nil` when it was not found. Only the zone chosen in the Chooser is listed.
     func address(of saved: SavedServer) -> AppleTalkAddress? {
         let found = discovery.nbp.afpServers.filter { canBe($0, saved) }
-        let same = found.first { isAddress(of: $0, savedIn: saved) }
-        let moved = found.count == 1 && SavedServer.knownZone(found[0].zone)?.lowercased() == saved.zone?.lowercased()
-        guard let server = same ?? (moved ? found[0] : nil) else { return nil }
-        return AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
+            .map { (AppleTalkAddress(network: $0.network, node: $0.node, socket: $0.socket), $0.zone as String?) }
+        return SavedServer.currentAddress(savedAs: saved.host, zone: saved.zone, among: found)
     }
 
     /// Whether `server` is the one in `saved`, which then needs no row of its own. It may have another

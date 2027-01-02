@@ -42,6 +42,9 @@ extension StandaloneMCPBackend {
             guard let ft = fileType, let cr = creator else {
                 throw AfterTalkMCPError.invalidArgument("'file_type' and 'creator' are required for set_type_creator.")
             }
+            for (name, code) in [("file_type", ft), ("creator", cr)] where FourCharCode(exactly: code) == nil {
+                throw AfterTalkMCPError.invalidArgument("'\(name)' must be exactly 4 Mac Roman characters (got '\(code)').")
+            }
             switch target {
             case .afp(let sid, let volume, let path):
                 let normPath = try await withAFPVolume(sid, volume: volume) { session, volName in

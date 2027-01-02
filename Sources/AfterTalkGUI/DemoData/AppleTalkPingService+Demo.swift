@@ -20,12 +20,13 @@ extension AppleTalkPingService {
         let targetAddr = AppleTalkAddress(network: 65280, node: 226, socket: AEPConstants.echoerSocket)
         resolvedAddress = targetAddr
         resolvedTargetLabel = "Mac7:AFPServer@* (65280.226.4)"
-        replies = [
+        removeReplies()
+        for reply in [
             AEPPingReply(sequence: 1, target: targetAddr, responder: targetAddr, payloadSize: 32, roundTripTime: .microseconds(1840)),
             AEPPingReply(sequence: 2, target: targetAddr, responder: targetAddr, payloadSize: 32, roundTripTime: .microseconds(1420)),
             AEPPingReply(sequence: 3, target: targetAddr, responder: targetAddr, payloadSize: 32, roundTripTime: .microseconds(1560)),
             AEPPingReply(sequence: 4, target: targetAddr, responder: targetAddr, payloadSize: 32, roundTripTime: .microseconds(1390)),
-        ]
+        ] { add(reply) }
         statusMessage = "Done — 4/4 replies received."
     }
 }

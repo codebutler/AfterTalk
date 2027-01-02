@@ -34,7 +34,7 @@ final class BackupService: ManagedService {
         for parsed in jobs {
             _ = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
         }
-        parts.add { await manager.stopScheduler() }
+        parts.add { await manager.shutDown() }
         if config["start_scheduler"]?.boolValue ?? true {
             await manager.startScheduler()
         } else {
