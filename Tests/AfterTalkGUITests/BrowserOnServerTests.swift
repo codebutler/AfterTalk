@@ -196,8 +196,8 @@ struct BrowserOnServerTests {
         }
     }
 
-    @Test("A cancelled upload leaves nothing behind when the server opens the file late")
-    func lateOpen() async throws {
+    @Test("A cancelled upload leaves nothing behind when the server opens the file late", arguments: [false, true])
+    func lateOpen(isReplaced: Bool) async throws {
         try await withServer { setup in
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-tests-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -213,8 +213,18 @@ struct BrowserOnServerTests {
             try await waitUntil { !window.isTransferring }
             let remote = setup.root.appendingPathComponent("Notes").path
             #expect(FileManager.default.fileExists(atPath: remote), "The server does not delete an open file")
-            await transport.release()
-            try await waitUntil { !FileManager.default.fileExists(atPath: remote) }
+            if isReplaced { // By someone else: that file stays.
+                let other = try await setup.openWindow()
+                try await other.client.rename(volumeID: other.volumeID, directoryID: 2, oldPath: "Notes", newName: "Part")
+                try await BrowserSession.createFile(client: other.client, volumeID: other.volumeID, directoryID: 2, name: "Notes")
+                await transport.release()
+                try await Task.sleep(for: .seconds(3))
+                #expect(FileManager.default.fileExists(atPath: remote))
+                await other.client.disconnect()
+            } else {
+                await transport.release()
+                try await waitUntil { !FileManager.default.fileExists(atPath: remote) }
+            }
             await window.client.disconnect()
         }
     }
