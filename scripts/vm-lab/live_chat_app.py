@@ -408,42 +408,61 @@ def use_pictures(macs: Dict[str, Mac], room: Server, work: Path) -> bool:
                 ok = False
             mac.click(150, 288)
     for name, mac in macs.items():
-        since = room.size()
-        try:
-            if name == "Edsger":  # A picture of the screen on the clipboard
-                mac._x(["xdotool", "key", "alt+ctrl+shift+3"])
-                time.sleep(5)
-                mac.key("alt+v")
-                size = "320 x 240"
-            else:
-                scale = 800 / 512 if isinstance(mac, SnowMac) else 1  # How large Snow shows the Mac's screen
-                menu, item = (int(172 * scale), int(10 * scale)), (int(192 * scale), int(59 * scale))
-                mac.move(*menu)
-                time.sleep(1)  # Snow's pointer is late
-                mac._x(["xdotool", "mousedown", "1"])
-                time.sleep(1.5)
-                mac._glide(menu, item)
-                mac.screenshot("picture-menu")
-                mac._x(["xdotool", "mouseup", "1"])
-                time.sleep(4)
-                if not isinstance(mac, SnowMac):
-                    mac.key("alt+d")  # The desktop
-                time.sleep(3)
-                mac.type(PICTURE[:2].lower())
+        size = "320 x 240" if name == "Edsger" else "160 x 120"
+        for attempt in range(3):  # An emulator can miss a key or a move of the pointer
+            since = room.size()
+            paste_screen(mac) if name == "Edsger" else choose_picture(mac)
+            try:
+                room.wait_for(f"{shown(name)}: [Picture, {size}]", 45, since)
+                break
+            except Exception as error:
+                log(f"{name}, attempt {attempt + 1}: {error}")
+                mac.screenshot("picture-failed")
+                mac.key("Escape")
                 time.sleep(1)
-                mac.screenshot("picture-file")
-                mac.key("Return")
-                size = "160 x 120"
-            room.wait_for(f"{shown(name)}: [Picture, {size}]", 60, since)
-        except Exception as error:
-            log(f"PROBLEM {name}: {error}")
-            mac.screenshot("picture-failed")
-            mac.key("Escape")
+                mac.key("super+a" if isinstance(mac, SnowMac) else "alt+a", "BackSpace")  # What was typed or pasted instead
+        else:
+            log(f"PROBLEM {name}: sent no picture")
             ok = False
         time.sleep(20)
         for other in macs.values():
             other.screenshot(f"picture-from-{name.lower()}")
     return ok
+
+
+def paste_screen(mac: Mac) -> None:
+    """Put a picture of the screen on the clipboard (Command-Control-Shift-3) and paste it."""
+    held = ("alt", "ctrl", "shift")
+    for key in held:
+        mac._x(["xdotool", "keydown", key])
+        time.sleep(0.3)
+    mac.key("3")
+    time.sleep(0.5)
+    for key in reversed(held):
+        mac._x(["xdotool", "keyup", key])
+    time.sleep(5)
+    mac.key("alt+v")
+
+
+def choose_picture(mac: Mac) -> None:
+    """Send the picture file with Chat > Send Picture."""
+    scale = 800 / 512 if isinstance(mac, SnowMac) else 1  # How large Snow shows the Mac's screen
+    menu, item = (int(172 * scale), int(10 * scale)), (int(192 * scale), int(59 * scale))
+    mac._glide((int(172 * scale), int(100 * scale)), menu)  # Snow can miss a single move
+    time.sleep(1)
+    mac._x(["xdotool", "mousedown", "1"])
+    time.sleep(1.5)
+    mac._glide(menu, item)
+    mac.screenshot("picture-menu")
+    mac._x(["xdotool", "mouseup", "1"])
+    time.sleep(4)
+    if not isinstance(mac, SnowMac):
+        mac.key("alt+d")  # The desktop
+    time.sleep(3)
+    mac.type(PICTURE[:2].lower())
+    time.sleep(1)
+    mac.screenshot("picture-file")
+    mac.key("Return")
 
 
 def count_green(mac: Mac) -> int:
