@@ -4,7 +4,7 @@
 // Live GUI-mirrored background service lifecycle (`service_list`, `service_start`,
 // `service_stop`). A `service_start` with settings goes to `StandaloneMCPBackend`, so the
 // settings the user saved in the app stay as they are.
-// The status is in `GUIMCPBackend+ServiceStatus.swift`, the actions in `GUIMCPBackend+ServiceActions.swift`.
+// What differs between the services is in `MCP/AppServices`.
 
 import Foundation
 import MCP
@@ -15,61 +15,41 @@ import Shared
 
 extension GUIMCPBackend {
 
-    // MARK: - Canonical Service Mapping
-
-    private static func canonicalGUIServiceID(for kind: String) -> String? {
-        switch kind.lowercased() {
-        case "afp_server", "file_sharing": return "gui:file_sharing"
-        case "backup": return "gui:backup"
-        case "print_server", "print", "lpr": return "gui:print_sharing"
-        case "airprint_bridge", "airprint": return "gui:airprint_bridge"
-        case "router": return "gui:router"
-        case "macip": return "gui:macip"
-        case "time_server": return "gui:time_server"
-        case "chat": return "gui:chat"
-        case "netboot": return "gui:netboot"
-        case "retro_proxy": return "gui:retro_proxy"
-        case "arap": return "gui:arap"
-        case "packet_monitor": return "gui:packet_monitor"
-        default: return nil
-        }
-    }
-
-    private static func canonicalKind(for kind: String?) -> String? {
-        guard let k = kind?.lowercased(), !k.isEmpty else { return nil }
-        if k == "file_sharing" { return "afp_server" }
-        if k == "lpr" || k == "print" { return "print_server" }
-        if k == "airprint" { return "airprint_bridge" }
-        return k
-    }
+    // MARK: - The App's Services
 
     /// The services of the app, running or not.
-    func appServices() async -> [(id: String, kind: String, running: Bool)] {
-        await MainActor.run { [weak appState] in
-            guard let appState else { return [] }
-            return [
-                ("gui:file_sharing", "afp_server", appState.fileSharingService.isRunning),
-                ("gui:backup", "backup", appState.backupService.isSchedulerRunning),
-                ("gui:print_sharing", "print_server", appState.printSharingService.isRunning),
-                ("gui:airprint_bridge", "airprint_bridge", appState.printSharingService.isAirPrintRunning),
-                ("gui:router", "router", appState.routerService.isRunning),
-                ("gui:macip", "macip", appState.macIPGatewayService.isRunning),
-                ("gui:time_server", "time_server", appState.timeServerService.isRunning),
-                ("gui:chat", "chat", appState.chatRoomService.isRunning),
-                ("gui:netboot", "netboot", appState.netBootService.isRunning),
-                ("gui:retro_proxy", "retro_proxy", appState.retroProxyService.isAnyRunning),
-                ("gui:arap", "arap", appState.arapService.isRunning),
-                ("gui:packet_monitor", "packet_monitor", appState.packetMonitor.isCapturing),
-            ]
-        }
+    @MainActor
+    private var services: [any MCPService] {
+        guard let appState else { return [] }
+        return appState.mcpServices + [appState.packetMonitor]
+    }
+
+    @MainActor
+    private func service(ofKind kind: String) -> (any MCPService)? {
+        let kind = kind.lowercased()
+        return services.first { $0.mcpKind == kind || $0.otherMCPKinds.contains(kind) }
+    }
+
+    /// The service of the app with this ID, which can be one that a caller chose.
+    @MainActor
+    private func service(withID id: String) -> (any MCPService)? {
+        guard let guiID = resolveGUIServiceID(id) else { return nil }
+        return services.first { $0.mcpID == guiID }
     }
 
     // MARK: - List Services
 
     func listServices(kind: String?) async -> Value {
-        let filterKind = Self.canonicalKind(for: kind)
+        let filterKind: String? = if let kind, !kind.isEmpty {
+            await service(ofKind: kind)?.mcpKind ?? kind.lowercased()
+        } else {
+            nil
+        }
         let base = await standalone.listServices(kind: filterKind)
-        let guiServices = await appServices().filter { filterKind == nil || $0.kind == filterKind }
+        let guiServices = await MainActor.run {
+            services.filter { filterKind == nil || $0.mcpKind == filterKind }
+                .map { (id: $0.mcpID, kind: $0.mcpKind, running: $0.isRunning) }
+        }
 
         let guiValues: [Value] = guiServices.map { svc in
             .object([
@@ -102,17 +82,18 @@ extension GUIMCPBackend {
 
     func startService(kind: String, config: [String: Value]?, serviceID: String?) async throws -> Value {
         let lowerKind = kind.lowercased()
-        guard let guiID = Self.canonicalGUIServiceID(for: lowerKind),
-              let appState else {
+        guard let appState, let service = await service(ofKind: lowerKind) else {
             return try await standalone.startService(kind: kind, config: config, serviceID: serviceID)
         }
 
+        let guiID = await service.mcpID
+        let monitor = service as? AppleTalkPacketMonitorService
         let cfg = config ?? [:]
         // The app saves the settings of its services when they start, so an agent's settings never go
         // there: they would replace the user's shared folders, accounts and ports for good. A service
         // with settings of its own runs beside the app's. The packet monitor has nothing to save.
         let hasOwnSettings = !cfg.isEmpty || lowerKind == "lpr"
-        if hasOwnSettings && guiID != "gui:packet_monitor" {
+        if hasOwnSettings && monitor == nil {
             return try await startSeparateService(kind: kind, config: config, serviceID: serviceID)
         }
 
@@ -123,18 +104,14 @@ extension GUIMCPBackend {
 
         // A network that the app's monitor can't show gets a separate one.
         var monitorTransport: AppleTalkToolTransportSpec?
-        if guiID == "gui:packet_monitor" {
+        if monitor != nil {
             guard let transport = try await packetMonitorTransport(cfg) else {
                 return try await startSeparateService(kind: kind, config: config, serviceID: serviceID)
             }
             monitorTransport = transport
         }
 
-        let alreadyRunning = guiID == "gui:retro_proxy"
-            ? await appState.retroProxyService.isHTTPRunning
-            : await appServices().contains { $0.id == guiID && $0.running }
-
-        if alreadyRunning {
+        if await service.isOnForMCP {
             if cfg.isEmpty {
                 let effectiveID = registerAlias(serviceID, for: guiID)
                 return try await serviceStatus(serviceID: effectiveID)
@@ -143,103 +120,19 @@ extension GUIMCPBackend {
         }
 
         try await MainActor.run { [monitorTransport] in
-            switch guiID {
-            case "gui:file_sharing":
-                appState.fileSharingService.start(on: appState.serviceNetworks)
-
-            case "gui:retro_proxy":
-                let svc = appState.retroProxyService
-                if !svc.isHTTPRunning && !svc.isHTTPStarting {
-                    svc.startHTTPProxy()
-                }
-
-            case "gui:print_sharing":
-                appState.printSharingService.start(on: appState.serviceNetworks)
-
-            case "gui:airprint_bridge":
-                appState.printSharingService.startAirPrintBridge(on: appState.serviceNetworks)
-
-            case "gui:time_server":
-                appState.timeServerService.start(on: appState.serviceNetworks)
-
-            case "gui:chat":
-                appState.startChatRoom()
-
-            case "gui:arap":
-                let svc = appState.arapService
-                svc.start()
-
-            case "gui:netboot":
-                appState.netBootService.start(on: appState.serviceNetworks)
-
-            case "gui:router":
-                let svc = appState.routerService
-                svc.ensureDefaultPorts(defaultInterface: appState.links.defaultInterface)
-                svc.start()
-
-            case "gui:macip":
-                appState.macIPGatewayService.start(on: appState.serviceNetworks)
-
-            case "gui:packet_monitor":
-                if let protos = cfg["protocols"]?.arrayValue?.compactMap(\.stringValue) {
-                    try Self.applyPacketMonitorFilters(protos, to: appState.packetMonitor)
-                }
-                if let monitorTransport { appState.packetMonitor.start(transport: monitorTransport) }
-
-            case "gui:backup":
-                appState.backupService.startScheduler()
-
-            default:
-                break
+            if let monitor {
+                if let protos = cfg["protocols"]?.arrayValue?.compactMap(\.stringValue) { try monitor.showOnly(protos) }
+                if let monitorTransport { monitor.start(transport: monitorTransport) }
+            } else {
+                service.startForMCP(in: appState)
             }
         }
 
         // Wait briefly for asynchronous service startup to complete or surface an error
         let deadline = Date().addingTimeInterval(5.0)
         while Date() < deadline {
-            let state = await MainActor.run { () -> (starting: Bool, running: Bool, error: String) in
-                switch guiID {
-                case "gui:file_sharing":
-                    let s = appState.fileSharingService
-                    return (s.isStarting, s.isRunning, s.errorMessage)
-                case "gui:retro_proxy":
-                    let s = appState.retroProxyService
-                    let err = !s.httpErrorMessage.isEmpty ? s.httpErrorMessage : s.tlsErrorMessage
-                    return (s.isHTTPStarting || s.isTLSStarting, s.isAnyRunning, err)
-                case "gui:print_sharing":
-                    let s = appState.printSharingService
-                    return (s.isStarting, s.isRunning, s.errorMessage)
-                case "gui:airprint_bridge":
-                    let s = appState.printSharingService
-                    return (s.isAirPrintStarting, s.isAirPrintRunning, s.airPrintErrorMessage)
-                case "gui:time_server":
-                    let s = appState.timeServerService
-                    return (s.isStarting, s.isRunning, s.errorMessage)
-                case "gui:chat":
-                    let s = appState.chatRoomService
-                    return (s.isStarting, s.isRunning, s.errorMessage)
-                case "gui:arap":
-                    let s = appState.arapService
-                    return (s.isStarting, s.isRunning, s.errorMessage)
-                case "gui:netboot":
-                    let s = appState.netBootService
-                    return (s.isStarting, s.isRunning, s.errorMessage)
-                case "gui:router":
-                    let s = appState.routerService
-                    return (s.isStarting, s.isRunning, s.errorMessage)
-                case "gui:macip":
-                    let s = appState.macIPGatewayService
-                    return (s.isStarting, s.isRunning, s.errorMessage)
-                case "gui:packet_monitor":
-                    let s = appState.packetMonitor
-                    return (false, s.isCapturing, s.errorMessage)
-                case "gui:backup":
-                    let s = appState.backupService
-                    // The scheduler starts in a task of its own.
-                    return (!s.isSchedulerRunning && s.errorMessage.isEmpty, s.isSchedulerRunning, s.errorMessage)
-                default:
-                    return (false, false, "")
-                }
+            let state = await MainActor.run {
+                (starting: service.isStartingForMCP, running: service.isRunning, error: service.errorMessage)
             }
             if !state.starting {
                 if !state.running && !state.error.isEmpty {
@@ -290,45 +183,50 @@ extension GUIMCPBackend {
     // MARK: - Stop Service
 
     func stopService(serviceID: String, graceSeconds: Int?, message: String?) async throws -> Value {
-        if let guiID = resolveGUIServiceID(serviceID), let appState {
-            let handled: Bool
+        if let service = await service(withID: serviceID) {
+            let guiID = await service.mcpID
             // False for a file server whose countdown was called off: it goes on.
-            var isStopped = true
-            switch guiID {
-            case "gui:file_sharing":
-                isStopped = await appState.fileSharingService.stopAndWait(graceSeconds: graceSeconds, message: message)
-                handled = true
-            case "gui:retro_proxy":
-                await appState.retroProxyService.stopAllAndWait()
-                handled = true
-            default:
-                handled = await MainActor.run { () -> Bool in
-                    switch guiID {
-                    case "gui:print_sharing": appState.printSharingService.stop(); return true
-                    case "gui:airprint_bridge": appState.printSharingService.stopAirPrintBridge(); return true
-                    case "gui:router": appState.routerService.stop(); return true
-                    case "gui:macip": appState.macIPGatewayService.stop(); return true
-                    case "gui:time_server": appState.timeServerService.stop(); return true
-                    case "gui:chat": appState.chatRoomService.stop(); return true
-                    case "gui:netboot": appState.netBootService.stop(); return true
-                    case "gui:arap": appState.arapService.stop(); return true
-                    case "gui:packet_monitor": appState.packetMonitor.stop(); return true
-                    case "gui:backup": appState.backupService.stopScheduler(); return true
-                    default: return false
-                    }
-                }
-            }
-            if handled {
-                if isStopped { clearAliases(for: guiID) }
-                await eventBus.notifyResourceUpdated("aftertalk://services", "aftertalk://gui/state/services")
-                return .object([
-                    "service_id": .string(serviceID),
-                    "gui_service_id": .string(guiID),
-                    "managed_by": .string("gui"),
-                    "stopped": .bool(isStopped),
-                ])
-            }
+            let isStopped = await service.stopForMCP(graceSeconds: graceSeconds, message: message)
+            if isStopped { clearAliases(for: guiID) }
+            await eventBus.notifyResourceUpdated("aftertalk://services", "aftertalk://gui/state/services")
+            return .object([
+                "service_id": .string(serviceID),
+                "gui_service_id": .string(guiID),
+                "managed_by": .string("gui"),
+                "stopped": .bool(isStopped),
+            ])
         }
         return try await standalone.stopService(serviceID: serviceID, graceSeconds: graceSeconds, message: message)
+    }
+
+    // MARK: - Status and Actions
+
+    /// The daemon's encoders write the status, so a service has the same one whether the app or the daemon runs it.
+    func serviceStatus(serviceID: String) async throws -> Value {
+        guard let service = await service(withID: serviceID) else {
+            return try await standalone.serviceStatus(serviceID: serviceID)
+        }
+        let running = await service.isRunning
+        var fields = await service.mcpStatus()?.toMCPValue().objectValue ?? [:]
+        fields["service_id"] = .string(serviceID)
+        fields["gui_service_id"] = .string(await service.mcpID)
+        fields["kind"] = .string(await service.mcpKind)
+        fields["managed_by"] = .string("gui")
+        fields["is_running"] = .bool(running)
+        return .object(fields)
+    }
+
+    func serviceAction(serviceID: String, action: String, params: [String: Value]?) async throws -> Value {
+        guard let guiID = resolveGUIServiceID(serviceID), appState != nil else {
+            return try await standalone.serviceAction(serviceID: serviceID, action: action, params: params)
+        }
+        if let service = await service(withID: serviceID) {
+            let call = MCPServiceCall(
+                backend: self, serviceID: serviceID, kind: await service.mcpKind, action: action.lowercased(),
+                params: params ?? [:]
+            )
+            if let answer = try await service.performMCPAction(call) { return answer }
+        }
+        throw AfterTalkMCPError.invalidArgument("Unsupported action '\(action)' for GUI service '\(guiID)'.")
     }
 }

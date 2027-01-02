@@ -539,7 +539,7 @@ struct AppStatePartsTests {
     @Test("The packet monitor can show only ADSP or only DDP", arguments: ["ADSP", "DDP"])
     func packetFilter(name: String) throws {
         let monitor = AppleTalkPacketMonitorService()
-        try GUIMCPBackend.applyPacketMonitorFilters([name.lowercased()], to: monitor)
+        try monitor.showOnly([name.lowercased()])
         #expect(monitor.enabledProtocols.map(\.displayLabel) == [name])
     }
 
