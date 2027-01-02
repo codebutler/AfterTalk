@@ -238,12 +238,19 @@ public actor AFPSessionHandler {
         for (ref, fork) in staleForkRefs { try? await close(fork, ref, reason: .cleanup) }
     }
 
-    /// Closes a fork that is no longer in ``openForks``, and then ends its locks and its access and deny modes
-    /// (*Inside AppleTalk, 2nd Ed.*, p. 13-56), also when closing failed. In this order, because some volumes store the
-    /// last writes only now, and whoever gets the lock next must read them.
+    /// Closes a fork that is no longer in ``openForks``, and ends its locks and its access and deny modes
+    /// (*Inside AppleTalk, 2nd Ed.*, p. 13-56).
     func close(_ fork: OpenFork, _ forkRef: UInt16, reason: ForkCloseReason) async throws {
-        defer { shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef) }
+        await endLocks(of: fork, forkRef)
         try await fork.handle.close(reason: reason)
+    }
+
+    /// Whoever gets a lock next must read what was written under it, so collected writes go first. What can't be
+    /// written is tried again, and reported, when the fork is closed. The locks don't wait for that: a volume may never
+    /// answer.
+    private func endLocks(of fork: OpenFork, _ forkRef: UInt16) async {
+        try? await fork.handle.writePending()
+        shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
     }
 
     /// Resolve an open `VolumeID` against both this session's `openVolumes` set and the live
@@ -430,7 +437,11 @@ public actor AFPSessionHandler {
             openVolumes.removeAll()
             forkClosingTurn += 1
             forkClosing = (forkClosingTurn, Task {
-                for (ref, fork) in forks { try? await close(fork, ref, reason: .cleanup) }
+                // All at once, so that one volume that doesn't answer holds no locks on others.
+                await withTaskGroup { group in
+                    for (ref, fork) in forks { group.addTask { await self.endLocks(of: fork, ref) } }
+                }
+                for (_, fork) in forks { try? await fork.handle.close(reason: .cleanup) }
             })
         }
     }

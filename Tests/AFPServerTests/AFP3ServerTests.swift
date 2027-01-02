@@ -48,6 +48,14 @@ struct AFP3ServerTests {
         /// Called before each write. With it, forks collect small writes, as in the browser.
         private var beforeWrite: (@Sendable () async -> Void)?
 
+        /// Forks that wait to be closed, while the volume doesn't answer.
+        private var closing: [CheckedContinuation<Void, Never>]?
+
+        func holdCloses() { closing = [] }
+        func letCloses() { closing?.forEach { $0.resume() }; closing = nil }
+        func waitToClose() async {
+            if closing != nil { await withCheckedContinuation { closing?.append($0) } }
+        }
         func collectWrites(beforeWrite: @escaping @Sendable () async -> Void) { self.beforeWrite = beforeWrite }
 
         init(
@@ -207,7 +215,7 @@ struct AFP3ServerTests {
             await volume.setLengthSparse(key: key, isResource: isResourceFork, length: length)
         }
 
-        func close() async throws {}
+        func close() async throws { await volume.waitToClose() }
     }
 
     private func send(
@@ -980,6 +988,32 @@ struct AFP3ServerTests {
         #expect(results.withLock { $0 } == [AFPResultCode.lockErr.rawValue])
         #expect(await lock(forks[1], by: 1) == 0)
         #expect(await send([0x3C, 0] + be16(forks[1]) + be64(0) + be64(3), by: 1).payload == Data("new".utf8))
+    }
+
+    @Test("A volume that never answers a close holds no locks")
+    func stalledClose() async throws {
+        let volume = Sparse64Volume(name: "Vol")
+        let config = AFPServerConfig(
+            serverName: "Host", enableAppleTalk: false, enableTCP: true, allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
+        )
+        let shared = AFPServerSharedState(volumes: [volume], volumeAccess: config.volumeAccess)
+        let session = StubSession()
+        let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: shared)
+        #expect(await send(buildLoginExt(version: "AFP3.2", uam: "No User Authent", user: ""), to: handler, session: session).errorCode == 0)
+        #expect(await send(buildOpenVol(bitmap: 0x0020, name: "Vol"), to: handler, session: session).errorCode == 0)
+        for resourceFork: UInt8 in [0, 0x80] {
+            let open = Data([0x1A, resourceFork] + be16(1) + be32(2) + be16(0) + be16(3) + utf8Path("huge.bin"))
+            #expect(await send(open, to: handler, session: session).errorCode == 0)
+        }
+        let file = try await volume.getFileDirParams(directoryID: 2, path: "huge.bin")
+        #expect(shared.byteRangeLocks.isOpen(volumeID: 1, item: file, encoding: config.macEncoding))
+
+        await volume.holdCloses()
+        let end = Task { await handler.closeForks() }
+        #expect(await eventually { !shared.byteRangeLocks.isOpen(volumeID: 1, item: file, encoding: config.macEncoding) })
+        await volume.letCloses()
+        await end.value
     }
 
     // MARK: - 6. FPGetSessionToken, FPDisconnectOldSession, FPSyncDir/Fork, FPZzzzz, UTF-8 FPMapID/MapName, UnixPrivs
