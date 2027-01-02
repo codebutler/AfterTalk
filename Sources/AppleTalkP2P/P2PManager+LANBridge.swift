@@ -11,6 +11,7 @@ public import AppleTalkCore
 public import AppleTalkRouter
 import Foundation
 import Logging
+import Utilities
 
 extension P2PManager {
     /// The router in use: the user's own one takes precedence.
@@ -19,7 +20,7 @@ extension P2PManager {
     }
 
     func resolvedLocalZoneName() -> String {
-        let trimmed = p2pTrimASCII(config.zoneName)
+        let trimmed = config.zoneName.trimmingASCIIWhitespace()
         return trimmed.isEmpty ? RouterPortConfig.defaultZoneName : trimmed
     }
 
@@ -163,7 +164,7 @@ extension P2PManager {
             return
         }
 
-        let configuredZone = p2pTrimASCII(config.autoLANBridge.fallbackZoneName)
+        let configuredZone = config.autoLANBridge.fallbackZoneName.trimmingASCIIWhitespace()
         let fallbackZone = configuredZone.isEmpty ? resolvedLocalZoneName() : configuredZone
         let desiredSignature = "\(resolvedIfaces.map { $0.lowercased() }.joined(separator: ","))|\(fallbackZone.lowercased())|\(config.autoLANBridge.fallbackNetworkBase)"
 

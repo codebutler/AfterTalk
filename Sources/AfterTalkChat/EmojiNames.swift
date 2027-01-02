@@ -5,12 +5,14 @@
 /// whose text is MacRoman, and are a way to write and to find them. AfterTalk Chat (`classic/chat/Glyphs.c`) has the
 /// same names.
 public enum EmojiNames {
+    /// One emoji and its names.
     public struct Emoji: Sendable {
         public let scalar: Unicode.Scalar
         /// At least one. The first is the usual one.
         public let names: [String]
     }
 
+    /// Emoji that belong together, such as the animals.
     public struct Group: Sendable {
         public let name: String
         public let emoji: [Emoji]

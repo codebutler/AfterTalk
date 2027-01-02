@@ -71,6 +71,7 @@ public struct LobbyFile: Sendable, Hashable, Codable {
 
 /// How far a file is that was offered.
 public struct LobbyTransfer: Sendable, Hashable, Codable {
+    /// How far it got.
     public enum Step: String, Sendable, Codable {
         /// The recipient has not answered yet.
         case offered

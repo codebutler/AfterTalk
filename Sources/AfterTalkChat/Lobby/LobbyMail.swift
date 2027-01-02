@@ -86,6 +86,7 @@ private struct LobbyMailContent: Codable {
 /// The Lobby carries them as sealed lines. What the user wrote can't be opened again, so this keeps it, in a
 /// file of its own together with what came.
 public actor LobbyMail {
+    /// What changed.
     public enum Update: Sendable {
         case message(LobbyMessageToOne)
         /// A file got further. See ``LobbyMessageToOne/transfer`` and ``LobbyMail/progress``.
@@ -109,6 +110,7 @@ public actor LobbyMail {
         }
     }
 
+    /// What the file holds.
     struct Saved: Codable, Equatable {
         var messages: [LobbyMessageToOne] = []
         var blocks: [Block] = []

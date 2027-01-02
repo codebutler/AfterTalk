@@ -7,17 +7,17 @@ import AFPServer
 import AppleTalkCore
 import AppleTalkP2P
 import Foundation
+import Utilities
 
 /// The manager of ``DaemonPeers``, once there is one, for code that cannot wait.
 final class DaemonPeerLink: Sendable {
-    private let lock = NSLock()
-    private nonisolated(unsafe) var current: P2PManager?
+    private let current: Locked<P2PManager?>
 
-    init(_ manager: P2PManager?) { unsafe current = manager }
+    init(_ manager: P2PManager?) { current = Locked(manager) }
 
     var manager: P2PManager? {
-        get { lock.withLock { unsafe current } }
-        set { lock.withLock { unsafe current = newValue } }
+        get { current.withLock { $0 } }
+        set { current.withLock { $0 = newValue } }
     }
 
     /// Makes a file server tell peers from local clients, also when the peers' service starts after it.
@@ -59,6 +59,7 @@ actor DaemonPeers {
     /// names, in case the owner puts them back into the settings, but no other volume gets it (``claimName(for:)``).
     private var retiredVolumes: [String: String] = [:]
 
+    /// A volume as it was when its service started.
     private struct StartVolume {
         /// 0 for one that is only in the settings of a disabled service.
         let volumeID: UInt16

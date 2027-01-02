@@ -22,6 +22,7 @@ public import Foundation
 ///
 /// `Link` names a link to a peer.
 public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
+    /// How much is kept and accepted, so that nobody can fill the memory of others.
     public struct Limits: Sendable, Equatable {
         /// How many lines are kept, and for how long.
         public var lines = 2_000
@@ -109,12 +110,14 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         }
     }
 
+    /// Why a line can't be written.
     public enum Problem: Error, Sendable, Equatable { case tooLong }
 
     static var version: Int { 1 }
 
     /// The lines that were dropped to make room.
     struct Dropped: Sendable, Equatable, Codable {
+        /// The dropped lines of one author from one start of their program.
         struct Run: Sendable, Equatable, Codable {
             /// The one with the highest stamp.
             var last: LobbyStamp
@@ -175,6 +178,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         }
     }
 
+    /// How far the exchange with one peer is.
     private struct LinkState: Sendable {
         /// Whose link it is, if known.
         let peer: String?
@@ -215,6 +219,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         }
     }
 
+    /// A line that is kept.
     private struct Line: Sendable {
         let record: LobbyRecord
         /// The order in which lines came here.

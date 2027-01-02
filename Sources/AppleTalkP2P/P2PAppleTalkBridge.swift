@@ -9,6 +9,7 @@
 
 public import Foundation
 import Logging
+import Utilities
 public import AfterTalkChat
 public import AppleTalkCore
 public import AppleTalkRouter
@@ -629,6 +630,7 @@ public actor P2PRouterPort: RouterPort {
 /// so `AFPServerCore`, `AFPClient`, `PAPClient`, `PAPServer`, and `NBPBrowseService` work
 /// directly over P2P even when no local Ethernet/LToUDP router is active!
 public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
+    /// A linked peer, with its network numbers and what it may send.
     private struct AttachedPeer {
         let peerID: String
         let displayName: String
@@ -1165,10 +1167,12 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
 /// `P2PRouterPort` attached *after* the peer has already connected (for example, when toggling
 /// `allowRouterBridge` on live or switching between auto-bridge and a user-managed router)
 /// immediately learns the peer's routes and zones without forcing a reconnect.
-public final class PeerChannelLinkFanout: @unchecked Sendable {
+public final class PeerChannelLinkFanout: Sendable {
+    /// Marks a link that is one reader's view of a shared one.
     internal protocol SubscriberLinkView: PeerChannelLink {}
 
-    private final class SubscriberLink: SubscriberLinkView, @unchecked Sendable {
+    /// What one reader of the link sees of it.
+    private final class SubscriberLink: SubscriberLinkView {
         let id = UUID()
         let peerID: String
         let isRelayed: Bool
@@ -1176,7 +1180,7 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
         let incomingControl: AsyncStream<Data>
         private let ddpCont: AsyncStream<Data>.Continuation
         private let ctrlCont: AsyncStream<Data>.Continuation
-        private weak var parent: PeerChannelLinkFanout?
+        private weak let parent: PeerChannelLinkFanout?
 
         init(parent: PeerChannelLinkFanout, replayControl: [Data]) {
             self.parent = parent
@@ -1236,50 +1240,55 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
     /// applying routes is slower than receiving them, so a peer could otherwise fill the memory.
     static let maxUnreadControl = 64
 
+    private struct State {
+        var subscribers: [UUID: SubscriberLink] = [:]
+        var cachedHelloControl: Data?
+        var cachedRoutesSyncControl: Data?
+        var isClosed = false
+        /// What reads the link, until it is closed.
+        var pumps: [Task<Void, Never>] = []
+        var lobbyHandler: (@Sendable (P2PControlMessage) async -> Void)?
+        var earlyLobbyID: P2PControlMessage?
+
+        mutating func takeSubscribers() -> [SubscriberLink] {
+            defer { subscribers.removeAll() }
+            return Array(subscribers.values)
+        }
+    }
+
     public let upstream: any PeerChannelLink
-    private let lock = NSLock()
-    private var subscribers: [UUID: SubscriberLink] = [:]
-    private var cachedHelloControl: Data?
-    private var cachedRoutesSyncControl: Data?
-    private var isClosed = false
-    private var ddpPumpTask: Task<Void, Never>?
-    private var ctrlPumpTask: Task<Void, Never>?
-    private var lobbyHandler: (@Sendable (P2PControlMessage) async -> Void)?
-    private var earlyLobbyID: P2PControlMessage?
+    private let state = Locked(State())
 
     public init(upstream: any PeerChannelLink) {
         self.upstream = upstream
         let ddpStream = upstream.incomingDDP
         let ctrlStream = upstream.incomingControl
-        self.ddpPumpTask = Task { [weak self] in
+        let ddpPump = Task { [weak self] in
             for await raw in ddpStream {
                 guard let self else { break }
                 self.broadcastDDP(raw)
             }
             self?.finishAllSubscribers()
         }
-        self.ctrlPumpTask = Task { [weak self] in
+        let controlPump = Task { [weak self] in
             for await raw in ctrlStream {
                 guard let self else { break }
                 await self.broadcastControl(raw)
             }
         }
+        state.withLock { $0.pumps = [ddpPump, controlPump] }
     }
 
     /// Creates an independent `PeerChannelLink` view receiving every inbound DDP/control frame.
     /// Closing the returned view only unsubscribes that view without closing `upstream`.
     public func makeSubscriber(replayControl: Bool = false) -> any PeerChannelLink {
-        lock.withLock {
-            var replay: [Data] = []
-            if replayControl {
-                if let hello = cachedHelloControl { replay.append(hello) }
-                if let sync = cachedRoutesSyncControl { replay.append(sync) }
-            }
+        state.withLock { state in
+            let replay = replayControl ? [state.cachedHelloControl, state.cachedRoutesSyncControl].compactMap { $0 } : []
             let sub = SubscriberLink(parent: self, replayControl: replay)
-            if isClosed {
+            if state.isClosed {
                 sub.finishStreams()
             } else {
-                subscribers[sub.id] = sub
+                state.subscribers[sub.id] = sub
             }
             return sub
         }
@@ -1299,30 +1308,22 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
 
     /// Closes the underlying `PeerChannelLink` and terminates all active subscribers.
     public func close() async {
-        let (ddpTask, ctrlTask, subs) = lock.withLock { () -> (Task<Void, Never>?, Task<Void, Never>?, [SubscriberLink]) in
-            isClosed = true
-            let all = Array(subscribers.values)
-            subscribers.removeAll()
-            let d = ddpPumpTask
-            let c = ctrlPumpTask
-            ddpPumpTask = nil
-            ctrlPumpTask = nil
-            return (d, c, all)
+        let (pumps, subs) = state.withLock { state in
+            state.isClosed = true
+            defer { state.pumps = [] }
+            return (state.pumps, state.takeSubscribers())
         }
-        ddpTask?.cancel()
-        ctrlTask?.cancel()
+        for pump in pumps { pump.cancel() }
         for sub in subs { sub.finishStreams() }
         await upstream.close()
     }
 
     private func removeSubscriber(id: UUID) {
-        lock.withLock {
-            _ = subscribers.removeValue(forKey: id)
-        }
+        state.withLock { _ = $0.subscribers.removeValue(forKey: id) }
     }
 
     private func broadcastDDP(_ data: Data) {
-        let targets = lock.withLock { Array(subscribers.values) }
+        let targets = state.withLock { Array($0.subscribers.values) }
         for sub in targets { sub.yieldDDP(data) }
     }
 
@@ -1330,10 +1331,10 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
     /// dropped, because the exchange starts again later.
     /// - Returns: The peer's Lobby ID if it came before. The peer tells it only once.
     func setLobbyHandler(_ handler: @escaping @Sendable (P2PControlMessage) async -> Void) -> P2PControlMessage? {
-        lock.withLock {
-            lobbyHandler = handler
-            defer { earlyLobbyID = nil }
-            return earlyLobbyID
+        state.withLock { state in
+            state.lobbyHandler = handler
+            defer { state.earlyLobbyID = nil }
+            return state.earlyLobbyID
         }
     }
 
@@ -1343,24 +1344,24 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
         case .lobby, .lobbyID, .lobbyTyping, .file:
             // Waiting here leaves later messages with the link, which limits how many it keeps.
             guard let message else { return }
-            let handler = lock.withLock {
-                if lobbyHandler == nil, case .lobbyID = message { earlyLobbyID = message }
-                return lobbyHandler
+            let handler = state.withLock {
+                if $0.lobbyHandler == nil, case .lobbyID = message { $0.earlyLobbyID = message }
+                return $0.lobbyHandler
             }
             await handler?(message)
             return
         default: break
         }
-        let targets = lock.withLock { () -> [SubscriberLink] in
+        let targets = state.withLock { state in
             switch message {
             case .hello:
-                cachedHelloControl = data
+                state.cachedHelloControl = data
             case .routesSync:
-                cachedRoutesSyncControl = data
+                state.cachedRoutesSyncControl = data
             default:
                 break
             }
-            return Array(subscribers.values)
+            return Array(state.subscribers.values)
         }
         var isKeepingUp = true
         for sub in targets where !sub.yieldControl(data) { isKeepingUp = false }
@@ -1372,11 +1373,6 @@ public final class PeerChannelLinkFanout: @unchecked Sendable {
     }
 
     private func finishAllSubscribers() {
-        let subs = lock.withLock { () -> [SubscriberLink] in
-            let all = Array(subscribers.values)
-            subscribers.removeAll()
-            return all
-        }
-        for sub in subs { sub.finishStreams() }
+        for sub in state.withLock({ $0.takeSubscribers() }) { sub.finishStreams() }
     }
 }

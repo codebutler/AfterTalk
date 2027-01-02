@@ -12,6 +12,9 @@ import Foundation
 ///
 /// Create it before the server starts, so that a signal during the start also leads to a clean
 /// shutdown, and `wait()` once the server runs.
+///
+/// `@unchecked`: both properties are set once. Dispatch sources are not marked Sendable on Linux, though they are
+/// thread-safe.
 final class ShutdownSignal: @unchecked Sendable {
     private let signals: AsyncStream<Void>
     private let sources: [any DispatchSourceSignal]

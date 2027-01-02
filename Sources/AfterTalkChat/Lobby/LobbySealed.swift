@@ -17,6 +17,7 @@ public import Foundation
 ///
 /// The author in the plaintext stops others from sending a copy of the body as their own.
 public struct LobbySealed: Sendable, Equatable, Identifiable {
+    /// What the sealed text is, as it is sent.
     public enum Kind: UInt8, Sendable {
         /// Asks to become a trusted peer.
         case linkRequest = 1

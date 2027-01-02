@@ -60,6 +60,9 @@ public actor PeerFiles {
         let link: UUID
         var received: Int64
         var requested: Int64
+        /// Whether ``advance(_:)`` is asking for pieces. Only one at a time, or its requests could pass each other on the
+        /// way and the pieces would come in the wrong order.
+        var isAsking = false
     }
 
     /// A file that goes.
@@ -69,6 +72,7 @@ public actor PeerFiles {
         let link: UUID
     }
 
+    /// A linked peer that files can go to and come from.
     private struct Link {
         let node: Data
         /// Whether the peer knows who this computer is, and so answers requests.
@@ -330,15 +334,22 @@ public actor PeerFiles {
 
     /// Asks for what comes next, or finishes the file.
     private func advance(_ id: LobbyStamp) async {
-        while let file = incoming[id], let link = links[file.link] {
+        guard let start = incoming[id], !start.isAsking else { return }
+        // While a request is sent, the file can end and be accepted again.
+        while let file = incoming[id], file.handle === start.handle, let link = links[file.link] {
             if file.received == file.file.total { return await finish(id) }
             let count = min(Int64(Self.pieceSize), file.file.total - file.requested)
-            guard count > 0, file.requested - file.received < Int64(Self.window * Self.pieceSize) else { return }
+            guard count > 0, file.requested - file.received < Int64(Self.window * Self.pieceSize) else {
+                incoming[id]?.isAsking = false
+                return
+            }
+            incoming[id]?.isAsking = true
             incoming[id]?.requested += count
             do {
                 try await link.send(.get(id, at: file.requested, count: Int(count)))
             } catch {
                 // It goes on with the next link.
+                if incoming[id]?.handle === start.handle { incoming[id]?.isAsking = false }
                 return
             }
         }
