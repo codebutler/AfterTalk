@@ -624,7 +624,7 @@ public enum PrintOutputBackend {
             let errMsg = result.stderr.isEmpty ? stdout : String(decoding: result.stderr, as: UTF8.self)
             throw PrintBackendError.cupsSpoolFailed(errMsg.isEmpty ? "lp exited with status \(result.status)" : errMsg)
         }
-        let summary = trimWhitespaceAndNewlines(stdout)
+        let summary = stdout.trimmingWhitespace()
         return PrintOutputResult(
             outputURL: nil,
             format: "CUPS",
@@ -663,7 +663,7 @@ public enum PrintOutputBackend {
         var printers: [String] = []
         // `lpstat -a` emits one line per queue: "<queue-name> accepting requests since ...".
         for rawLine in stdout.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-            let line = trimWhitespace(String(rawLine))
+            let line = String(rawLine).trimmingSpacesAndTabs()
             guard !line.isEmpty else { continue }
             if let name = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).first {
                 printers.append(String(name))
@@ -1027,30 +1027,6 @@ public enum PrintOutputBackend {
         return out
     }
 
-    /// Trim leading/trailing ASCII space and tab characters (WASI-safe without `CharacterSet`).
-    private static func trimWhitespace(_ text: String) -> String {
-        var slice = text[...]
-        while let first = slice.first, first == " " || first == "\t" {
-            slice = slice.dropFirst()
-        }
-        while let last = slice.last, last == " " || last == "\t" {
-            slice = slice.dropLast()
-        }
-        return String(slice)
-    }
-
-    /// Trim leading/trailing whitespace and newline characters (WASI-safe without `CharacterSet`).
-    private static func trimWhitespaceAndNewlines(_ text: String) -> String {
-        var slice = text[...]
-        while let first = slice.first, first.isWhitespace || first.isNewline {
-            slice = slice.dropFirst()
-        }
-        while let last = slice.last, last.isWhitespace || last.isNewline {
-            slice = slice.dropLast()
-        }
-        return String(slice)
-    }
-
     #if !os(WASI)
     /// Create `url` and any missing parent directories, wrapping errors as `.directoryCreationFailed`.
     private static func ensureDirectory(_ url: URL) throws {
@@ -1063,7 +1039,7 @@ public enum PrintOutputBackend {
 
     /// Build a cross-platform filesystem-safe stem `<sanitized-title>-yyyyMMdd-HHmmss`.
     private static func makeSafeBaseName(title: String?, date: Date) -> String {
-        let rawTitle = trimWhitespaceAndNewlines(title ?? "")
+        let rawTitle = (title ?? "").trimmingWhitespace()
         // Leave out control characters, which a terminal that lists the folder obeys, and those that disguise a name.
         let printable = rawTitle.unicodeScalars.map(String.init).filter { $0.sanitizedForDisplay() == $0 }.joined()
         // Replace path separators (`/`, `:`, `\`), and `%`, which Ghostscript expands in output file names. This
