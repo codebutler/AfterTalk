@@ -106,7 +106,12 @@ def drive(mcp: MCP, room: Server, mac: Mac, program: Path, wire: Dict[str, Any])
     send("Leav", "No such room")
     send("Leav")
     send("Join", ROOM, Nick="Ada L")
-    send("LPeo")
+    # The room allows no empty nickname, so the program keeps the old one and the script hears of it.
+    refused = send("Join", ROOM, Nick="   ")
+    if "does not allow this name" not in refused:
+        raise LiveMacError("A script does not hear that the room refused its nickname")
+    if "Ada L" not in send("LPeo"):
+        raise LiveMacError("The old nickname is gone")
     # Our own interpreter reads the script before it asks the program for its words.
     mcp.call("applescript_run", linking, script=f'tell application "{NAME}"\nlist people\nend tell',
              default_target=ASSISTANT_HOST, must=False)
