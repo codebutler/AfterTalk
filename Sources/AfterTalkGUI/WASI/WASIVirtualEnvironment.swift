@@ -695,7 +695,10 @@ final class WASIVirtualEnvironment {
         appState.refreshInterfaces()
         WASIWebSerialBridge.configureDefaults(appState: appState)
 
+        // The demo's own AppleTalk node keeps the zone it starts with (see `bootTask`), so a later change of the
+        // computer's name must not change the zone of the bridge: pick it once, as if the user had typed it.
         if Self.isVirtualLANMode && !hadPersistedP2P {
+            p2p.zoneName = p2p.defaultZoneName
             if let pubIdx = PeerVisibility.allCases.firstIndex(of: .publicOpen) {
                 p2p.visibilityIndex = Int32(pubIdx)
             }

@@ -231,10 +231,11 @@ struct PartialServiceStartTests {
                 "tls_forwards": .array([.string("\(tlsPort):127.0.0.1:9")]),
             ])
         }
+        // The ports are below those that systems give to outgoing connections, so no other test has them by chance.
         // The first attempt fails: both parts want the same port.
-        await #expect(throws: (any Error).self) { try await start(tlsPort: 39_481, httpPort: 39_481) }
+        await #expect(throws: (any Error).self) { try await start(tlsPort: 29_481, httpPort: 29_481) }
         // If the proxy of the first attempt still ran, its port would be taken.
-        try await start(tlsPort: 39_482, httpPort: 39_481)
+        try await start(tlsPort: 29_482, httpPort: 29_481)
         await supervisor.shutdown()
     }
 }
