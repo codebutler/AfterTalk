@@ -1331,10 +1331,10 @@ public final class PeerChannelLinkFanout: Sendable {
     /// dropped, because the exchange starts again later.
     /// - Returns: The peer's Lobby ID if it came before. The peer tells it only once.
     func setLobbyHandler(_ handler: @escaping @Sendable (P2PControlMessage) async -> Void) -> P2PControlMessage? {
-        state.withLock {
-            $0.lobbyHandler = handler
-            defer { $0.earlyLobbyID = nil }
-            return $0.earlyLobbyID
+        state.withLock { state in
+            state.lobbyHandler = handler
+            defer { state.earlyLobbyID = nil }
+            return state.earlyLobbyID
         }
     }
 
