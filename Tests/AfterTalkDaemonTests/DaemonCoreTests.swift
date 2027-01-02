@@ -9,6 +9,7 @@
 import Foundation
 import Testing
 import TestSupport
+import AfterTalkChat
 import AfterTalkClient
 @testable import AfterTalkDaemon
 

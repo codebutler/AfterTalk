@@ -624,6 +624,8 @@ final class SetupWizardState {
             p2p.start()
             if !friendCode.allSatisfy(\.isWhitespace) {
                 p2p.addPeerCodeDraft = friendCode
+                // A greeting left over from Add Peer... is not for this friend.
+                p2p.addPeerNoteDraft = ""
                 p2p.sendTrustRequestFromDraft()
             }
         } else {
