@@ -27,7 +27,7 @@ struct NetBootActivityRow: Sendable, Equatable, Identifiable {
 
 /// Runs the NetBoot server and keeps its settings.
 @MainActor
-final class NetBootSharingService {
+final class NetBootSharingService: Sendable {
     let activityWindow = ActivityWindow(name: "netboot_activity", title: "NetBoot Activity")
 
     static let settings = StoredSettings<NetBootSharingService>(

@@ -305,20 +305,9 @@ struct GUIStateTree {
     }
 
     private var services: Value {
-        .object([
-            "file_sharing": .bool(app.fileSharingService.isRunning),
-            "backups": .bool(app.backupService.isSchedulerRunning),
-            "print_sharing": .bool(app.printSharingService.isRunning),
-            "airprint_bridge": .bool(app.printSharingService.isAirPrintRunning),
-            "router": .bool(app.routerService.isRunning),
-            "macip": .bool(app.macIPGatewayService.isRunning),
-            "time_server": .bool(app.timeServerService.isRunning),
-            "chat": .bool(app.chatRoomService.isRunning),
-            "netboot": .bool(app.netBootService.isRunning),
-            "retro_proxy": .bool(app.retroProxyService.isAnyRunning),
-            "arap": .bool(app.arapService.isRunning),
-            "p2p": .bool(app.p2pService.snapshot.isRunning),
-        ])
+        var services: [String: Value] = ["p2p": .bool(app.p2pService.isRunning)]
+        for service in app.mcpServices { services[service.mcpStateName] = .bool(service.isRunning) }
+        return .object(services)
     }
 
     private var mcp: Value {
