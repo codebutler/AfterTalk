@@ -456,7 +456,7 @@ extension ScreenshotCapture {
         appState.getInfoWindows = []
 
         // 1. Unified AfterTalk window: canonical 3-branch historically-accurate Network Map + 48x42 icon-only toolbar
-        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+        appState.pinnedToolbarServices = appState.defaultPinnedToolbarServices
         seedCanonicalMockTopology(appState: appState)
         appState.setMainWindowViewMode(.map, persist: false)
         appState.networkMapState.selectedNodeID = nil

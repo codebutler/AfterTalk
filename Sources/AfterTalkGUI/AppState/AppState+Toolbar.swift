@@ -1,13 +1,11 @@
 // AppState+Toolbar.swift
 // AfterTalkGUI
 //
-// Unified toolbar customization persistence, live service status snapshots,
-// and 1-click service toggle helpers shared by ToolbarScreen and StatusBarController.
+// The services on the toolbar and in the menu of the menu bar icon, and which of them the user pinned.
 
 import Foundation
 import AfterTalkClient
 import SwiftImGui
-import AppleTalkP2P
 
 extension AppState {
     // MARK: - Customize Toolbar Window
@@ -19,6 +17,15 @@ extension AppState {
 
     // MARK: - Pinned Toolbar Services Persistence
 
+    /// The services that are pinned until the user chooses others.
+    var defaultPinnedToolbarServices: Set<ToolbarServiceButton> {
+        Set(toolbarServices.map(\.button).filter(\.isPinnedByDefault))
+    }
+
+    private func savePinnedToolbarServices() {
+        ToolbarServiceButton.savePinned(toolbarServices.map(\.button).filter(pinnedToolbarServices.contains))
+    }
+
     func isToolbarServicePinned(_ service: ToolbarServiceButton) -> Bool {
         pinnedToolbarServices.contains(service)
     }
@@ -29,241 +36,32 @@ extension AppState {
         } else {
             pinnedToolbarServices.remove(service)
         }
-        ToolbarServiceButton.savePinned(pinnedToolbarServices)
+        savePinnedToolbarServices()
     }
 
     /// Unions `services` into the persisted pinned set (called when the Setup Assistant finishes).
     func pinToolbarServices(_ services: Set<ToolbarServiceButton>) {
         guard !services.isEmpty else { return }
         pinnedToolbarServices.formUnion(services)
-        ToolbarServiceButton.savePinned(pinnedToolbarServices)
+        savePinnedToolbarServices()
     }
 
     func resetPinnedToolbarServicesToDefaults() {
-        pinnedToolbarServices = ToolbarServiceButton.defaultPinned
-        ToolbarServiceButton.savePinned(pinnedToolbarServices)
+        pinnedToolbarServices = defaultPinnedToolbarServices
+        savePinnedToolbarServices()
     }
 
-    // MARK: - Unified Service Runtime State & Visibility
-
-    /// Live runtime status for a single service button (used by both ToolbarScreen and StatusBarController).
-    func runtimeState(for service: ToolbarServiceButton) -> ToolbarServiceRuntimeState {
-        switch service {
-        case .appleShare:
-            let s = fileSharingService
-            let canToggle = s.isRunning || s.isStarting || !s.volumes.isEmpty
-            return ToolbarServiceRuntimeState(
-                isRunning: s.isRunning,
-                isStarting: s.isStarting,
-                hasError: !s.errorMessage.isEmpty,
-                pendingBadgeCount: 0,
-                canToggle: canToggle
-            )
-
-        case .printing:
-            let p = printSharingService
-            let canToggle = p.isRunning || p.isStarting || p.canStartVirtualPrinters
-            return ToolbarServiceRuntimeState(
-                isRunning: p.isRunning,
-                isStarting: p.isStarting,
-                hasError: !p.errorMessage.isEmpty,
-                pendingBadgeCount: 0,
-                canToggle: canToggle
-            )
-
-        case .peers:
-            let snap = p2pService.snapshot
-            return ToolbarServiceRuntimeState(
-                isRunning: snap.isRunning,
-                isStarting: p2pService.isStarting,
-                hasError: !p2pService.statusError.isEmpty,
-                pendingBadgeCount: snap.pendingRequestCount,
-                canToggle: true
-            )
-
-        case .proxy:
-            let p = retroProxyService
-            let canToggle = p.isAnyRunning || p.isAnyStarting || p.canStartAny
-            return ToolbarServiceRuntimeState(
-                isRunning: p.isAnyRunning,
-                isStarting: p.isAnyStarting,
-                hasError: p.hasAnyError,
-                pendingBadgeCount: 0,
-                canToggle: canToggle
-            )
-
-        case .router:
-            let r = routerService
-            let canToggle = r.isRunning || r.isStarting
-                || !r.ports.isEmpty || !links.defaultInterface.isEmpty || !links.interfaces.isEmpty
-            return ToolbarServiceRuntimeState(
-                isRunning: r.isRunning,
-                isStarting: r.isStarting,
-                hasError: !r.errorMessage.isEmpty,
-                pendingBadgeCount: 0,
-                canToggle: canToggle
-            )
-
-        case .macIP:
-            let m = macIPGatewayService
-            let canToggle = m.isRunning || m.isStarting || m.canStart
-            return ToolbarServiceRuntimeState(
-                isRunning: m.isRunning,
-                isStarting: m.isStarting,
-                hasError: !m.errorMessage.isEmpty,
-                pendingBadgeCount: 0,
-                canToggle: canToggle
-            )
-
-        case .time:
-            let t = timeServerService
-            let effectiveSNTP = PlatformBridge.supportsSNTP && t.enableSNTP
-            let validSNTP = !effectiveSNTP || t.parsedSNTPPort != nil
-            let canToggle = t.isRunning || t.isStarting
-                || ((t.enableTimeLord || effectiveSNTP) && validSNTP)
-            return ToolbarServiceRuntimeState(
-                isRunning: t.isRunning,
-                isStarting: t.isStarting,
-                hasError: !t.errorMessage.isEmpty,
-                pendingBadgeCount: 0,
-                canToggle: canToggle
-            )
-
-        case .chat:
-            let chat = chatRoomService
-            return ToolbarServiceRuntimeState(
-                isRunning: chat.isRunning,
-                isStarting: chat.isStarting,
-                hasError: !chat.errorMessage.isEmpty,
-                pendingBadgeCount: 0,
-                canToggle: chat.isRunning || chat.isStarting || canStartChatRoom
-            )
-
-        case .netBoot:
-            let n = netBootService
-            let canToggle = n.isRunning || n.isStarting || n.canStart
-            return ToolbarServiceRuntimeState(
-                isRunning: n.isRunning,
-                isStarting: n.isStarting,
-                hasError: !n.errorMessage.isEmpty,
-                pendingBadgeCount: 0,
-                canToggle: canToggle
-            )
-
-        case .dialIn:
-            let a = arapService
-            let canToggle = a.isRunning || a.isStarting || a.canStart
-            return ToolbarServiceRuntimeState(
-                isRunning: a.isRunning,
-                isStarting: a.isStarting,
-                hasError: !a.errorMessage.isEmpty,
-                pendingBadgeCount: 0,
-                canToggle: canToggle
-            )
-
-        case .mcp:
-            let m = mcpService
-            return ToolbarServiceRuntimeState(
-                isRunning: m.isListening,
-                isStarting: false,
-                hasError: !m.errorMessage.isEmpty,
-                pendingBadgeCount: m.pendingApprovals.count,
-                canToggle: m.isListening || m.canStart
-            )
-        }
+    /// The service of a button.
+    func service(for button: ToolbarServiceButton) -> (any ToolbarService)? {
+        toolbarServices.first { $0.button == button }
     }
 
-    /// Snapshot map of runtime states for all 10 services.
-    var allToolbarServiceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState] {
-        var result: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [:]
-        result.reserveCapacity(ToolbarServiceButton.allCases.count)
-        for service in ToolbarServiceButton.allCases {
-            result[service] = runtimeState(for: service)
-        }
-        return result
-    }
+    typealias VisibleService = (service: any ToolbarService, state: ToolbarServiceRuntimeState)
 
-    // MARK: - 1-Click Service Start/Stop Toggle (Shared by Toolbar & Menu Bar)
-
-    func toggleService(_ service: ToolbarServiceButton) {
-        switch service {
-        case .appleShare:
-            if fileSharingService.isRunning || fileSharingService.isStarting {
-                fileSharingService.stop()
-            } else {
-                fileSharingService.start(on: serviceNetworks)
-            }
-
-        case .printing:
-            if printSharingService.isRunning || printSharingService.isStarting {
-                printSharingService.stop()
-            } else {
-                printSharingService.start(on: serviceNetworks)
-            }
-
-        case .peers:
-            if p2pService.snapshot.isRunning || p2pService.isStarting {
-                p2pService.stop()
-            } else {
-                p2pService.start()
-            }
-
-        case .proxy:
-            if retroProxyService.isAnyRunning || retroProxyService.isAnyStarting {
-                retroProxyService.stopAll()
-            } else {
-                retroProxyService.startEnabled()
-            }
-
-        case .router:
-            if routerService.isRunning || routerService.isStarting {
-                routerService.stop()
-            } else {
-                routerService.ensureDefaultPorts(defaultInterface: links.defaultInterface)
-                routerService.start()
-            }
-
-        case .macIP:
-            if macIPGatewayService.isRunning || macIPGatewayService.isStarting {
-                macIPGatewayService.stop()
-            } else {
-                macIPGatewayService.start(on: serviceNetworks)
-            }
-
-        case .time:
-            if timeServerService.isRunning || timeServerService.isStarting {
-                timeServerService.stop()
-            } else {
-                timeServerService.start(on: serviceNetworks)
-            }
-
-        case .chat:
-            if chatRoomService.isRunning || chatRoomService.isStarting {
-                chatRoomService.stop()
-            } else {
-                startChatRoom()
-            }
-
-        case .netBoot:
-            if netBootService.isRunning || netBootService.isStarting {
-                netBootService.stop()
-            } else {
-                netBootService.start(on: serviceNetworks)
-            }
-
-        case .dialIn:
-            if arapService.isRunning || arapService.isStarting {
-                arapService.stop()
-            } else {
-                arapService.start()
-            }
-
-        case .mcp:
-            if mcpService.isListening {
-                mcpService.stop()
-            } else {
-                mcpService.start(appState: self)
-            }
-        }
+    /// What the toolbar and the menu bar icon show: the services that the user pinned, and those that are
+    /// on or need attention.
+    var visibleToolbarServices: [VisibleService] {
+        toolbarServices.map { (service: $0, state: $0.runtimeState(in: self)) }
+            .filter { pinnedToolbarServices.contains($0.service.button) || $0.state.shouldAutoShow }
     }
 }
