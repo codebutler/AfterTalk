@@ -118,6 +118,24 @@ struct AppleScriptSemanticsTests {
         #expect(result.value.appleScriptDescription == expected)
     }
 
+    @Test("Loop variables that stand for one another without end are an error, not a change that gets lost")
+    func endlessLoopVariables() async throws {
+        let error = await #expect(throws: AppleScriptError.self) {
+            try await AppleScriptInterpreter.run("""
+            set x to {{{1}}}
+            repeat 100 times
+            repeat with r in x
+            repeat with x in r
+            end repeat
+            set contents of r to 0
+            end repeat
+            set item 1 of x to {{1}}
+            end repeat
+            """)
+        }
+        #expect(error?.localizedDescription.contains("nested too deeply") == true, "\(String(describing: error))")
+    }
+
     @Test("Setting an item that isn't there is an error", arguments: ["item 4", "item 0", "item -4"])
     func setMissingItem(item: String) async throws {
         await #expect(throws: (any Error).self) {

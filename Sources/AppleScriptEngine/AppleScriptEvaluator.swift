@@ -115,7 +115,7 @@ private final class ExecutionContext {
         let origin: (list: Variable, index: Int)?
         /// How many lists are around that place. Each of them is a list in the next one, so values limit it too, but
         /// for lists that the script has since replaced.
-        private let depth: Int
+        let depth: Int
 
         init(_ value: AppleScriptValue) {
             ownValue = value
@@ -126,9 +126,8 @@ private final class ExecutionContext {
         /// The loop variable for the item at `index` of `list`.
         init(_ value: AppleScriptValue, at index: Int, of list: Variable) {
             ownValue = value
-            let isTooDeep = list.depth >= AppleScriptInterpreter.maxValueNesting
-            origin = isTooDeep ? nil : (list, index)
-            depth = isTooDeep ? 0 : list.depth + 1
+            origin = (list, index)
+            depth = list.depth + 1
         }
 
         /// What the variable holds, or for a loop variable what is at its place in the list now.
@@ -620,6 +619,9 @@ private final class ExecutionContext {
                 switch seqVal {
                 case .list(let arr): (items, list) = (arr.elements, sharedVariable(listExpr))
                 default: (items, list) = ([seqVal], nil)
+                }
+                if let list, list.depth >= AppleScriptInterpreter.maxValueNesting {
+                    throw nestingError("Loop variables are", at: nil)
                 }
                 for (index, item) in items.enumerated() {
                     try await checkLoopCancelled()
