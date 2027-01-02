@@ -82,6 +82,7 @@ struct Connection {
     char entity[100], results[104];
 
     unsigned long nonce, session, run, lastEvent;
+    Boolean isCatchingUp;       // What the room tells was said before we came
     long me;
     unsigned long peopleVersion;   // Of the list that is shown or loading
     unsigned long newestPeople;    // The last one that the room told about
@@ -157,17 +158,18 @@ static void GetName(Reader *reader, StringPtr name, short limit) {
     reader->at += length;
 }
 
-static void TakeNickname(Connection *connection) {
+// A nickname as the room gets it.
+static void NicknameToText(ConstStringPtr nickname, Str63 to) {
     // A longer one than that becomes shorter in the room too.
     unsigned char text[3 * 31];
-    long length = RomanToText(gSettings.nickname + 1, gSettings.nickname[0], text, sizeof text);
+    long length = RomanToText(nickname + 1, nickname[0], text, sizeof text);
     if (length > 63) {
         length = 63;
         while (length > 0 && (text[length] & 0xC0) == 0x80) length--;  // Not in the middle of a character
     }
     if (length < 0) length = 0;
-    connection->nickname[0] = length;
-    BlockMove((Ptr)text, (Ptr)connection->nickname + 1, length);
+    to[0] = length;
+    BlockMove((Ptr)text, (Ptr)to + 1, length);
 }
 
 static const unsigned char *GetText(Reader *reader, short *length) {
@@ -286,7 +288,7 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     connection->next = gFirst;
     gFirst = connection;
     CopyString(connection->room, room, 32);
-    TakeNickname(connection);
+    NicknameToText(gSettings.nickname, connection->nickname);
     connection->address = address;
     connection->state = kJoining;
     connection->nextNumber = 1;
@@ -473,6 +475,8 @@ static void Joined(Connection *connection, Reader *answer) {
         short i;
         ForgetLines(connection);
         for (i = 0; i < connection->queued; i++) connection->queue[i].about = 0;
+        connection->upload.about = 0;
+        connection->isCatchingUp = true;
         connection->run = run;
         connection->newestPeople = 0;
         connection->lastEvent = start;
@@ -567,7 +571,7 @@ static void Failed(Connection *connection) {
 static void ReadNews(Connection *connection, Reader *answer) {
     unsigned long run = Get(answer, 4), people = Get(answer, 4);
     short count;
-    Get(answer, 1);  // Whether there is more. The next poll comes at once anyway
+    Boolean hasMore = Get(answer, 1) != 0;  // The next poll comes at once anyway
     count = Get(answer, 1);
     if (answer->isBad || run != connection->run) {
         SessionEnded(connection);
@@ -597,11 +601,13 @@ static void ReadNews(Connection *connection, Reader *answer) {
         if (event.kind == kEventFile) Get(answer, 4);  // Its creator, which the file brings along
         event.step = event.kind == kEventFileStep ? Get(answer, 1) : 0;
         if (answer->isBad) return;
+        event.isOld = connection->isCatchingUp;
         // Never twice, whatever the room sends.
         if (event.number <= connection->lastEvent) continue;
         connection->lastEvent = event.number;
         ShowEvent(connection, &event, event.kind >= kEventFile ? NoteFile(connection, &event) : kFileIsUnknown);
     }
+    if (!hasMore) connection->isCatchingUp = false;
     ReadWriters(connection, answer);
 }
 
@@ -855,7 +861,8 @@ static void RunJoined(Connection *connection) {
         Put(request, connection->run, 4);
         Put(request, connection->lastEvent, 4);
         Put(request, connection->newestPeople, 4);
-        Put(request, kPollSeconds, 1);
+        // While we catch up the room answers at once, so that nothing new is among the old.
+        Put(request, connection->isCatchingUp ? 0 : kPollSeconds, 1);
         Put(request, IsUnattended(), 1);
         Put(request, connection->writersMark, 4);
         if (Start(connection, request, kPoll, false) != noErr) {
@@ -879,7 +886,7 @@ static void RunJoined(Connection *connection) {
 void JoinAgain(Connection *connection, ATAddress address) {
     Str63 old;
     CopyString(old, connection->nickname, 63);
-    TakeNickname(connection);
+    NicknameToText(gSettings.nickname, connection->nickname);
     if (!connection->isOver) {
         if (EqualString(old, connection->nickname, true, true)) return;
         // The room ends the session with the old name when we ask for one with the new.
@@ -896,6 +903,12 @@ void JoinAgain(Connection *connection, ATAddress address) {
 RoomState GetRoomState(const Connection *connection) {
     if (connection->isOver) return kRoomRefused;
     return connection->state == kJoined ? kRoomIsOpen : kRoomIsAsked;
+}
+
+Boolean HasNickname(const Connection *connection, ConstStringPtr nickname) {
+    Str63 text;
+    NicknameToText(nickname, text);
+    return EqualString(connection->nickname, text, true, true);
 }
 
 Boolean KnowsPeople(const Connection *connection) { return connection->knowsPeople; }

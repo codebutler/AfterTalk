@@ -534,7 +534,7 @@ void ShowEvent(Connection *connection, const ChatEvent *event, FileNews news) {
         }
     }
     EndLine(&line);
-    if (isTalk && (event->flags & kEventIsMine) == 0) {
+    if (isTalk && !event->isOld && (event->flags & kEventIsMine) == 0) {
         if (person != 0 && chat->person == person && !chat->isUnread && chat->window != FrontWindow()) {
             CopyString(words, event->name, 63);
             AppendString(words, "\p wrote to you in another window.", 255);

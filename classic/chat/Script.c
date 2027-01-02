@@ -93,6 +93,9 @@ static OSErr WaitForRoom(ConstStringPtr room, AppleEvent *reply) {
         isOpen = false;
         switch (GetRoomState(WindowConnection(window))) {
         case kRoomIsOpen:
+            if (!HasNickname(WindowConnection(window), gSettings.nickname)) {
+                return Fail(reply, kFailed, "\pThe room does not allow this name, so you keep the old one.");
+            }
             if (KnowsPeople(WindowConnection(window))) return noErr;
             isOpen = true;
             RunWhileWaiting();
@@ -106,7 +109,8 @@ static OSErr WaitForRoom(ConstStringPtr room, AppleEvent *reply) {
 
 static pascal OSErr JoinRoom(const AppleEvent *event, AppleEvent *reply, long reference) {
     Str32 room, name;
-    Str31 nickname;
+    Str31 nickname, old;
+    WindowPtr window;
     ATAddress address;
     short i;
     OSErr error = GetText(event, kDirect, room, 32);
@@ -117,10 +121,16 @@ static pascal OSErr JoinRoom(const AppleEvent *event, AppleEvent *reply, long re
     FindRoomsNow();
     for (i = 0; GetRoom(i, name, &address); i++) {
         if (!EqualString(name, room, false, true)) continue;
+        CopyString(old, gSettings.nickname, 31);
         if (nickname[0] != 0) SetNickname(nickname);
         if (gSettings.nickname[0] == 0) return Fail(reply, kFailed, "\pGive a nickname.");
         OpenRoomWindow(name, address);
-        return WaitForRoom(name, reply);
+        error = WaitForRoom(name, reply);
+        window = FindRoomWindow(name);
+        // The name that the room refused is not to be tried again in the next one.
+        if (window != NULL && GetRoomState(WindowConnection(window)) == kRoomIsOpen
+            && !HasNickname(WindowConnection(window), gSettings.nickname)) SetNickname(old);
+        return error;
     }
     return Fail(reply, kNoSuchThing, "\pThere is no such room on the network.");
 }

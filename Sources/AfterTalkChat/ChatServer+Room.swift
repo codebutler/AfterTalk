@@ -277,10 +277,14 @@ extension ChatServer {
     }
 
     /// Who has left the room, or was silent for too long, can't send or take the rest. The other Mac hears it.
+    /// Who took another name is still there, even before the first request of the new session.
     private func endTransfersOfThoseWhoLeft(and leaving: UInt32? = nil) {
-        let sessions = Set(room.sessions.map(\.id)).filter { $0 != leaving }
+        let isHere = { [desk, room] (client: RoomDesk.Client) in
+            guard let session = desk.visits[client]?.session, session != leaving else { return false }
+            return room.session(session, from: client.node) != nil
+        }
         for (event, transfer) in desk.transfers {
-            if let gone = [transfer.from, transfer.to].first(where: { !sessions.contains(desk.visits[$0]?.session ?? 0) }) {
+            if let gone = [transfer.from, transfer.to].first(where: { !isHere($0) }) {
                 note(.ended, of: event, by: gone)
             }
         }

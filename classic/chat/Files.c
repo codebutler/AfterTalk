@@ -27,6 +27,7 @@ typedef struct Offer {
     unsigned long number;        // Our own count, for those from here
     unsigned long event;         // 0 as long as the room has not got it
     Boolean isMine, isAccepted;
+    Boolean isTold;              // The room knows that it ended, and its event is still to come
     FileStep step;               // Still to be told, or 0
     Str31 name;
     Str31 part;                  // Of the file with what has come so far, until it is complete
@@ -252,7 +253,6 @@ static void Stop(Offer *offer, ConstStringPtr why) {
     if (why != NULL) ShowFileNote(offer, why);
     DropPart(offer);
     CloseForks(offer);
-    offer->isAccepted = false;
     offer->step = kFileEnded;
     offer->nextTry = 0;
 }
@@ -566,9 +566,8 @@ FileNews NoteFile(Connection *connection, const ChatEvent *event) {
     switch (event->step) {
     case kFileAccepted: if (offer->isMine && !wasAccepted && offer->step == 0) StartSending(offer); break;
     case kFileEnded:
-        // Our own word comes back while the request that said it may still run. If we have not said it, the room did,
-        // because it had not heard from this Mac for too long.
-        if (isMine && offer->step == kFileEnded) break;
+        // Our own word, or the room said it because it had not heard from this Mac for too long. A request that says
+        // the same may still run, and its answer finds nothing any more.
         DropPart(offer);
         Dispose(offer);
         break;
@@ -582,7 +581,7 @@ Boolean WantedFile(Connection *connection, FileWork *work, unsigned char *bytes)
     Offer *offer, *found = NULL;
     Boolean isPast = false;
     for (offer = gFirst; offer != NULL; offer = offer->next) {
-        if (offer->connection == connection && offer->event != 0 && Ticks() >= offer->nextTry
+        if (offer->connection == connection && offer->event != 0 && !offer->isTold && Ticks() >= offer->nextTry
             && (offer->step != 0 || (offer->isAccepted && offer->done < offer->size)) && (found == NULL || isPast)) {
             found = offer;
             if (isPast) break;
@@ -610,6 +609,11 @@ void FileAnswered(Connection *connection, const FileWork *work, FileAnswer answe
     if (offer == NULL) return;
     if (answer == kAnswerLost) {
         offer->nextTry = Ticks() + kTicksPerSecond;
+        return;
+    }
+    if (work->step == kFileEnded && answer == kAnswerIsThere) {
+        // It stays until the event, which needs to know whether the file was accepted.
+        offer->isTold = true;
         return;
     }
     if (work->step == kFileEnded || work->step == kFileArrived) {
@@ -645,7 +649,7 @@ void FileAnswered(Connection *connection, const FileWork *work, FileAnswer answe
 Boolean AreFilesMoving(void) {
     const Offer *offer;
     for (offer = gFirst; offer != NULL; offer = offer->next) {
-        if (offer->isAccepted && offer->done < offer->size && Ticks() >= offer->nextTry) return true;
+        if (offer->isAccepted && offer->step != kFileEnded && offer->done < offer->size && Ticks() >= offer->nextTry) return true;
     }
     return false;
 }
@@ -657,7 +661,8 @@ void GetProgress(const Connection *connection, long person, Str255 text) {
     text[0] = 0;
     for (offer = gFirst; offer != NULL; offer = offer->next) {
         Str31 number;
-        if (offer->connection != connection || offer->person != person || !offer->isAccepted || offer->done >= offer->size) continue;
+        if (offer->connection != connection || offer->person != person || !offer->isAccepted || offer->step == kFileEnded
+            || offer->done >= offer->size) continue;
         CopyString(text, offer->name, 31);
         NumToString(offer->percent > 100 ? 100 : offer->percent, number);
         AppendString(text, "\p: ", 255);

@@ -199,7 +199,7 @@ You can send files to your trusted peers. Drop one on the conversation, or click
 
 *Basement offers a file*
 
-Each file has its own window, which shows you how far it is. If you close it before the file has arrived, AfterTalk asks whether to stop the transfer.
+Each file has its own window, which shows you how far it is. If you close it before the file has arrived, AfterTalk asks whether to stop the transfer. Save as many files as you like: four arrive at a time, and the others wait for their turn.
 
 ![A window in AfterTalk that shows how much of a file has arrived](/AfterTalk/gui/light/chat-file-progress.png)
 ![A window in AfterTalk that shows how much of a file has arrived](/AfterTalk/gui/dark/chat-file-progress.png)
