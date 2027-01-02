@@ -642,6 +642,24 @@ test('TCP still receives after closing its own side, and ignores a repeated FIN'
   second.conn.abort();
 });
 
+test('TCP ends at once when the peer closes too while the FIN still waits for an acknowledgement', () => {
+  const { conn, sent, reply } = guestConnection();
+  let closed = null;
+  conn.onEnd = () => {};
+  conn.onClose = (isError) => { closed = isError; };
+  conn.write(enc.encode('bye'));
+  const unacknowledged = sent.at(-1).tcp.seq;
+  conn.close();
+  reply({ ackn: unacknowledged, fin: true });
+  assert.equal(conn.state, 'close-wait');
+  reply({ seq: 102, ackn: conn.sndNxt });
+  assert.equal(sent.at(-1).tcp.fin, true);
+  assert.equal(conn.state, 'last-ack');
+  reply({ seq: 102, ackn: conn.sndNxt });
+  assert.equal(conn.state, 'closed');
+  assert.equal(closed, false);
+});
+
 test('TCP answers a repeated SYN with the same SYN-ACK, and one with another number with a new connection', () => {
   const sw = new L2EthernetSwitch();
   const router = new VirtualTCPIPRouter();

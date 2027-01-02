@@ -40,6 +40,19 @@ struct BottomDockedLayoutTests {
         try body()
     }
 
+    /// What a test draws and measures, one frame after the other. Local variables that the nested closures
+    /// change crash Swift 6.3.3 on macOS in optimized builds ("SendNonSendable").
+    private final class Frame {
+        var footerText = "Short link row"
+        var showsError = false
+        var contentH: Float = 0
+        var contentMaxY: Float = 0
+        var footerMinY: Float = 0
+        var footerMaxY: Float = 0
+        var availBottomY: Float = 0
+        var availH: Float = 0
+    }
+
     private func runFrame(@UIBuilder _ body: () -> Void) {
         ImGuiBootstrap.prepareFrame()
         ImGui.NewFrame()
@@ -51,27 +64,22 @@ struct BottomDockedLayoutTests {
     @Test("Multi-line wrapped footer automatically shrinks expanding content above without overflow or overlap")
     func multiLineWrappedFooterShrinksContent() {
         withImGui(fontSize: 13.0) {
-            var footerText = "Short link row"
-            var recordedContentH: Float = 0
-            var recordedContentMaxY: Float = 0
-            var recordedFooterMinY: Float = 0
-            var recordedFooterMaxY: Float = 0
-            var recordedAvailBottomY: Float = 0
+            let frame = Frame()
 
             @MainActor func renderStep() {
                 runFrame {
                     ImGui.SetNextWindowPos(ImVec2(0, 0), ImGuiCond(ImGuiCond_Always.rawValue), ImVec2(0, 0))
                     ImGui.SetNextWindowSize(ImVec2(320, 300), ImGuiCond(ImGuiCond_Always.rawValue))
                     if ImGui.Begin("WrapTest", nil, ImGuiWindowFlags(ImGuiWindowFlags_NoDecoration.rawValue)) {
-                        recordedAvailBottomY = ImGui.GetCursorScreenPos().y + ImGui.GetContentRegionAvail().y
+                        frame.availBottomY = ImGui.GetCursorScreenPos().y + ImGui.GetContentRegionAvail().y
                         BottomDockedLayout("##wrap_layout", spacing: 8, minContentHeight: 60) { contentH in
-                            recordedContentH = contentH
+                            frame.contentH = contentH
                             ImGui.Dummy(ImVec2(280, contentH))
-                            recordedContentMaxY = ImGui.GetItemRectMax().y
+                            frame.contentMaxY = ImGui.GetItemRectMax().y
                         } footer: {
-                            recordedFooterMinY = ImGui.GetCursorScreenPos().y
-                            TextWrapped(footerText)
-                            recordedFooterMaxY = ImGui.GetItemRectMax().y
+                            frame.footerMinY = ImGui.GetCursorScreenPos().y
+                            TextWrapped(frame.footerText)
+                            frame.footerMaxY = ImGui.GetItemRectMax().y
                         }
                     }
                     ImGui.End()
@@ -81,24 +89,24 @@ struct BottomDockedLayoutTests {
             // Settle 1-line footer
             renderStep()
             renderStep()
-            let oneLineContentH = recordedContentH
-            let oneLineFooterH = recordedFooterMaxY - recordedFooterMinY
+            let oneLineContentH = frame.contentH
+            let oneLineFooterH = frame.footerMaxY - frame.footerMinY
             #expect(oneLineFooterH > 0)
-            #expect(recordedFooterMinY >= recordedContentMaxY + 7.5)
-            #expect(recordedFooterMaxY <= recordedAvailBottomY + 1.0)
+            #expect(frame.footerMinY >= frame.contentMaxY + 7.5)
+            #expect(frame.footerMaxY <= frame.availBottomY + 1.0)
 
             // Switch to a long localized multi-line footer
-            footerText = "Systemsoftware und Startdateien für PowerPC- und Apple-II-Computer herunterladen: NetBoot für Mac OS 9, Mac OS X Server 1.x, AppleShare 3.0, GS/OS System 6.0.1, ProDOS 8."
+            frame.footerText = "Systemsoftware und Startdateien für PowerPC- und Apple-II-Computer herunterladen: NetBoot für Mac OS 9, Mac OS X Server 1.x, AppleShare 3.0, GS/OS System 6.0.1, ProDOS 8."
             renderStep()
             renderStep()
-            let multiLineContentH = recordedContentH
-            let multiLineFooterH = recordedFooterMaxY - recordedFooterMinY
+            let multiLineContentH = frame.contentH
+            let multiLineFooterH = frame.footerMaxY - frame.footerMinY
 
             #expect(multiLineFooterH > oneLineFooterH * 2.0)
             #expect(multiLineContentH < oneLineContentH)
             #expect(abs((oneLineContentH - multiLineContentH) - (multiLineFooterH - oneLineFooterH)) <= 2.0)
-            #expect(recordedFooterMinY >= recordedContentMaxY + 7.5)
-            #expect(recordedFooterMaxY <= recordedAvailBottomY + 1.0)
+            #expect(frame.footerMinY >= frame.contentMaxY + 7.5)
+            #expect(frame.footerMaxY <= frame.availBottomY + 1.0)
         }
     }
 
@@ -147,21 +155,19 @@ struct BottomDockedLayoutTests {
     @Test("Dynamic footer appearing and disappearing settles cleanly with zero ImGui assertions and idle purity")
     func dynamicEmptyNonEmptyFooterAndIdlePurity() {
         withImGui(fontSize: 13.0) {
-            var showError = false
-            var recordedContentH: Float = 0
-            var recordedAvailH: Float = 0
+            let frame = Frame()
 
             @MainActor func renderStep() {
                 runFrame {
                     ImGui.SetNextWindowPos(ImVec2(0, 0), ImGuiCond(ImGuiCond_Always.rawValue), ImVec2(0, 0))
                     ImGui.SetNextWindowSize(ImVec2(400, 300), ImGuiCond(ImGuiCond_Always.rawValue))
                     if ImGui.Begin("DynamicFooter", nil, ImGuiWindowFlags(ImGuiWindowFlags_NoDecoration.rawValue)) {
-                        recordedAvailH = ImGui.GetContentRegionAvail().y
+                        frame.availH = ImGui.GetContentRegionAvail().y
                         BottomDockedLayout("##dyn_layout", spacing: 8, minContentHeight: 60) { h in
-                            recordedContentH = h
+                            frame.contentH = h
                             ImGui.Dummy(ImVec2(360, h))
                         } footer: {
-                            if showError {
+                            if frame.showsError {
                                 TextWrapped("Could not bind UDP port 67: Permission denied.")
                             }
                         }
@@ -173,27 +179,27 @@ struct BottomDockedLayoutTests {
             // 1. Empty footer: fills 100% of available height with zero redraws needed
             Application.beginAnimationFrameCycle()
             renderStep()
-            #expect(recordedContentH == recordedAvailH.rounded(.down))
+            #expect(frame.contentH == frame.availH.rounded(.down))
             #expect(Application.hasPendingRedraw == false)
 
             // 2. Error appears: schedules one settle redraw, then settles to zero redraws
-            showError = true
+            frame.showsError = true
             Application.beginAnimationFrameCycle()
             renderStep()
             #expect(Application.hasPendingRedraw == true)
             Application.beginAnimationFrameCycle()
             renderStep()
-            #expect(recordedContentH < recordedAvailH.rounded(.down) - 16)
+            #expect(frame.contentH < frame.availH.rounded(.down) - 16)
             #expect(Application.hasPendingRedraw == false)
 
             // 3. Error clears: transitions back cleanly with no SetCursorPos assert and returns to full height
-            showError = false
+            frame.showsError = false
             Application.beginAnimationFrameCycle()
             renderStep()
             #expect(Application.hasPendingRedraw == true)
             Application.beginAnimationFrameCycle()
             renderStep()
-            #expect(recordedContentH == recordedAvailH.rounded(.down))
+            #expect(frame.contentH == frame.availH.rounded(.down))
             #expect(Application.hasPendingRedraw == false)
         }
     }

@@ -359,3 +359,18 @@ test('dispatchWasmRequest routes all operations cleanly with binary payloads', a
   const readRes = await bridge.dispatchWasmRequest('readFile', { handleId, relPath: 'hello.txt', offset: 0, length: 16 });
   assert.equal(dec.decode(readRes.payload), 'abc');
 });
+
+test('one file that is gone or locked does not hide the rest of its folder', async () => {
+  const dirHandle = createVirtualDirectoryHandle('Share', { gone: 'a', locked: 'bb', fine: 'ccc' });
+  const fail = { gone: 'NotFoundError', locked: 'NotReadableError' };
+  const entries = dirHandle.entries.bind(dirHandle);
+  dirHandle.entries = async function* () {
+    for await (const [name, handle] of entries()) {
+      if (fail[name]) handle.getFile = async () => { throw new DOMException('no', fail[name]); };
+      yield [name, handle];
+    }
+  };
+  const bridge = new FileSystemAccessBridge({ windowObj: {} });
+  const { handleId } = bridge.registerDirectoryHandle(dirHandle);
+  assert.deepEqual((await bridge.listDir(handleId)).map((e) => [e.name, e.size]), [['fine', 3], ['locked', 0]]);
+});
