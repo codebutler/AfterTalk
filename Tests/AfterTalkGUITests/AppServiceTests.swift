@@ -24,7 +24,7 @@ struct AppServiceTests {
         try await keepingSettings {
             let app = AppState()
             app.pinnedToolbarServices = [.printing]
-            func shown() -> [String] { app.visibleToolbarServices.map(\.service.button.id) }
+            @MainActor func shown() -> [String] { app.visibleToolbarServices.map(\.service.button.id) }
             #expect(shown() == ["printing"])
             app.timeServerService.isRunning = true
             app.netBootService.isStarting = true
@@ -53,7 +53,7 @@ struct AppServiceTests {
     func setupAssistant() async throws {
         try await keepingSettings {
             let app = AppState()
-            func pinned(_ draft: SetupWizardDraft) -> [String] {
+            @MainActor func pinned(_ draft: SetupWizardDraft) -> [String] {
                 app.toolbarServices.filter { $0.isOn(in: draft) }.map(\.button.id)
             }
             var draft = SetupWizardDefaults.makeRecommendedDraft(hostName: "Quadra 800")
