@@ -24,7 +24,7 @@ extension ScreenshotCapture {
         appState.appearance.modeOverride = .light
         appState.appearance.applyMode()
         appState.selectedApplicationSettingsTab = 0
-        appState.openSettingsWindow(tab: 9)
+        appState.openSettingsWindow(.appearance)
         await waitFrames(300)
         await snap("settings-application-general-light.png", in: outputDir, focusedOnly: true)
 

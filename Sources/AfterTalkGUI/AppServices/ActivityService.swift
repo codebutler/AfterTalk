@@ -7,7 +7,7 @@ import SwiftImGui
 
 /// A service with a window that shows what it does, such as "Time Activity".
 @MainActor
-protocol ActivityService: AppService {
+protocol ActivityService: SettingsService {
     var activityWindow: ActivityWindow { get }
 
     /// Reads again what the window shows, just before it opens.

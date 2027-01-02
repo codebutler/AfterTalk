@@ -8,10 +8,6 @@ import AfterTalkClient
 import SwiftImGui
 
 extension AppState {
-    func openMCPSettingsWindow() {
-        openSettingsWindow(tab: 10)
-    }
-
     /// Show (or bring to front) the Platinum "Agent Setup Instructions" window.
     /// - Parameter commandPath: Full path to `aft` shown in every snippet (resolved automatically when `nil`).
     func openMCPAgentInstructions(commandPath: String? = nil) {

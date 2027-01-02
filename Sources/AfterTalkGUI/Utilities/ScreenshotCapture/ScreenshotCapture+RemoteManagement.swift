@@ -164,7 +164,7 @@ extension ScreenshotCapture {
         appState.remoteHost.trustPrompt = nil
         appState.remoteHost.showTrustDetails = false
         rm.selectedSubTab = 0
-        appState.selectedSettingsTab = SettingsPane.remoteManagement.rawValue
+        appState.selectedSettingsPane = .remoteManagement
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)

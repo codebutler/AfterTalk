@@ -63,7 +63,7 @@ struct MCPActivityScreen: Screen {
                     subtitle: presentation.subtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open MCP Settings") { [self] in
-                        appState.openMCPSettingsWindow()
+                        appState.openSettingsWindow(.mcp)
                     },
                     serviceControl: headerControl
                 )

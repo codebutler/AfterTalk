@@ -25,7 +25,7 @@ extension ScreenshotCapture {
 
         // 1. Settings -> Dial-In (Config-only, Running state with compact status + Show Dial-In Activity...)
         appState.arapService.seedDemo(active: true)
-        appState.selectedSettingsTab = 8
+        appState.selectedSettingsPane = .dialIn
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(400)
@@ -50,7 +50,7 @@ extension ScreenshotCapture {
 
         // 3. Settings -> Dial-In (Idle / Off configuration state, detected port -> Device Path hidden)
         appState.arapService.seedDemo(active: false)
-        appState.selectedSettingsTab = 8
+        appState.selectedSettingsPane = .dialIn
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)

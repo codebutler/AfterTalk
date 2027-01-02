@@ -55,7 +55,7 @@ struct BackupActivityScreen: Screen {
             subtitle: backups.headerSubtitle,
             width: contentWidth,
             secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Backups Settings") { [self] in
-                appState.openBackupsSettingsWindow()
+                appState.openSettingsWindow(.backups)
             },
             serviceControl: headerControl
         )

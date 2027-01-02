@@ -50,7 +50,7 @@ extension SettingsScreen {
         if !appState.isInteractiveMockMode && !ScreenshotCapture.isAutomatedCaptureSession {
             let _ = rm.refreshRepeatedly { [weak appState] in
                 appState?.showSettings == true
-                    && appState?.selectedSettingsTab == SettingsPane.remoteManagement.rawValue
+                    && appState?.selectedSettingsPane == .remoteManagement
             }
         }
         #endif

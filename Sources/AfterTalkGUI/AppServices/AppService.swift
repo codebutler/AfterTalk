@@ -1,8 +1,8 @@
 // AppService.swift
 // AfterTalkGUI
 //
-// What every service of the app has in common. To add a service, let its class conform to `AppService`,
-// `ToolbarService` and `ActivityService`, as they apply, in a file of this folder and add it to
+// What every service of the app has in common. To add a service, let its class conform to `SettingsService`,
+// `ActivityService` and `ToolbarService`, as they apply, in a file of this folder and add it to
 // `AppState.makeServices()`.
 
 import AfterTalkClient
@@ -20,6 +20,9 @@ protocol AppService: AnyObject {
     var isStarting: Bool { get }
     var hasError: Bool { get }
 
+    /// The number of things that wait for the user, such as requests.
+    var pendingCount: Int { get }
+
     /// The name in the alert that asks before the app quits. Nil if the app needs no permission to stop
     /// this service.
     var nameInQuitAlert: String? { get }
@@ -35,18 +38,16 @@ protocol AppService: AnyObject {
 }
 
 extension AppService {
+    var pendingCount: Int { 0 }
     var isUsedByOthers: Bool { false }
 }
 
 /// A service with a button on the toolbar and a line in the menu of the menu bar icon.
 @MainActor
-protocol ToolbarService: AppService {
+protocol ToolbarService: SettingsService {
     /// Its names there.
     var button: ToolbarServiceButton { get }
     var icon: ServiceIcon { get }
-
-    /// The number of requests that wait for the user.
-    var pendingCount: Int { get }
 
     /// Whether the settings are complete enough to start.
     func canStart(in app: AppState) -> Bool
@@ -67,7 +68,6 @@ protocol ToolbarService: AppService {
 
 extension ToolbarService {
     var nameInQuitAlert: String? { button.menuTitle }
-    var pendingCount: Int { 0 }
     func stopForQuitting() { stop(persistStop: false) }
 
     /// Starts the service, or stops it if it runs or is starting.
@@ -119,6 +119,7 @@ extension AppState {
             netBootService,
             arapService,
             mcpService,
+            remoteManagementService,
         ]
     }
 

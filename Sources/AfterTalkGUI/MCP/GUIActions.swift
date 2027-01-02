@@ -105,7 +105,7 @@ struct GUIActions {
             throw AfterTalkMCPError.invalidArgument("'params.window' is required for \(action).")
         }
         if name.lowercased() == "settings", let tab = params["tab"]?.intValue {
-            app.openSettingsWindow(tab: Int32(clamping: tab))
+            app.openSettingsWindow(SettingsPane(rawValue: Int32(clamping: tab)))
         } else {
             try focusWindow(name)
         }
@@ -137,17 +137,17 @@ struct GUIActions {
         case "about", "about_aftertalk": app.openAboutDialog()
         case "update", "software_update", "check_for_updates": app.openUpdateDialog()
         case "settings": app.openSettingsWindow()
-        case "backups", "backups_settings": app.openBackupsSettingsWindow()
+        case "backups", "backups_settings": app.openSettingsWindow(.backups)
         case "laserwriter_utility", "printer_utility": app.openLaserWriterUtilityWindow()
         case "mounted_volumes": app.openMountedVolumesWindow()
         case "appletalk_tools", "network_inspector": app.openNetworkInspectorWindow()
         case "packet_monitor": app.openPacketMonitorWindow()
-        case "router_settings": app.openRouterSettingsWindow()
+        case "router_settings": app.openSettingsWindow(.router)
         case "program_linking", "ppc": app.openProgramLinkingWindow()
         case "script_editor", "applescript": app.openScriptEditorWindow()
         case "helper_monitor": app.openHelperMonitorWindow()
         case "peers", "p2p", "p2p_settings", "peers_settings": app.openP2PSettingsWindow()
-        case "chat_settings": app.openChatSettingsWindow()
+        case "chat_settings": app.openSettingsWindow(.chat)
         case "chat_room": app.chatRoomService.openOwnRoom()
         case "lobby": app.chatRoomService.openLobby()
         case "mcp_agent_instructions", "agent_instructions": app.openMCPAgentInstructions()

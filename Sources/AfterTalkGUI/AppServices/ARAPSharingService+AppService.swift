@@ -8,6 +8,10 @@ extension ToolbarServiceButton {
     static let dialIn = Self(id: "dialIn", toolbarLabel: "Dial-In", menuTitle: "Dial-In Server")
 }
 
+extension SettingsPane {
+    static let dialIn = Self(rawValue: 8)
+}
+
 extension ARAPSharingService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .dialIn }
     var icon: ServiceIcon { ServiceIcon(small: \.modem16, large: \.modem32, largeOff: \.modem32Disabled) }
@@ -21,15 +25,20 @@ extension ARAPSharingService: ToolbarService, ActivityService {
 
     func isOn(in draft: SetupWizardDraft) -> Bool { draft.enableARAPServer }
 
-    @UIBuilder func menuItems(in app: AppState) -> Void {
-        MenuItem("Dial-In Activity...") {
-            app.openActivityWindow(of: self)
-        }
-        Separator()
-        MenuItem("Dial-In Settings...") {
-            app.openARAPSettingsWindow()
-        }
+    func activityScreen(in app: AppState) -> any Screen { ARAPActivityScreen(appState: app) }
+
+    var settingsPane: SettingsPane { .dialIn }
+    var settingsTitle: String { "Dial-In" }
+
+    func prepareSettings(in app: AppState) {
+        app.refreshSerialDevices()
     }
 
-    func activityScreen(in app: AppState) -> any Screen { ARAPActivityScreen(appState: app) }
+    @UIBuilder func settingsHeader(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderARAPHeader(width: width)
+    }
+
+    @UIBuilder func settingsBody(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderARAPBody(width: width)
+    }
 }

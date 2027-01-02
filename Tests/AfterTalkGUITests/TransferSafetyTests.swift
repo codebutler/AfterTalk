@@ -104,7 +104,7 @@ struct TransferSafetyTests {
         let app = AppState()
         app.fileSharingService.volumes = []
         app.showSettings = true
-        app.selectedSettingsTab = SettingsPane.appleShare.rawValue
+        app.selectedSettingsPane = .appleShare
         let browser = BrowserSession(
             client: AFPClient(transport: DemoNoOpAFPTransport()), volumeID: 1,
             volumeName: "Macintosh HD", serverName: "Quadra", ownsVolume: false, isReadOnly: true

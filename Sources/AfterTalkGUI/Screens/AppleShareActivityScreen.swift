@@ -59,7 +59,7 @@ struct AppleShareActivityScreen: Screen {
                 subtitle: headerSubtitle,
                 width: contentWidth,
                 secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open AppleShare Settings") { [self] in
-                    appState.openAppleShareSettingsWindow()
+                    appState.openSettingsWindow(.appleShare)
                 },
                 serviceControl: headerControl
             )

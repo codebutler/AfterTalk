@@ -8,6 +8,10 @@ extension ToolbarServiceButton {
     static let router = Self(id: "router", toolbarLabel: "Router", menuTitle: "AppleTalk Router")
 }
 
+extension SettingsPane {
+    static let router = Self(rawValue: 12)
+}
+
 extension AppleTalkRouterService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .router }
     var icon: ServiceIcon { ServiceIcon(small: \.router16, large: \.router32, largeOff: \.router32Disabled) }
@@ -28,20 +32,27 @@ extension AppleTalkRouterService: ToolbarService, ActivityService {
 
     func isOn(in draft: SetupWizardDraft) -> Bool { draft.enableRouter }
 
-    @UIBuilder func menuItems(in app: AppState) -> Void {
-        MenuItem("Router Activity...") {
-            app.openActivityWindow(of: self)
-        }
-        Separator()
-        MenuItem("Router Settings...") {
-            app.openRouterSettingsWindow()
-        }
-    }
-
     func prepareActivityWindow(in app: AppState) {
         if app.links.interfaces.isEmpty { app.refreshInterfaces() }
         ensureDefaultPorts(defaultInterface: app.links.defaultInterface)
     }
 
     func activityScreen(in app: AppState) -> any Screen { RouterActivityScreen(appState: app) }
+
+    var settingsPane: SettingsPane { .router }
+    var settingsTitle: String { "Router" }
+
+    func prepareSettings(in app: AppState) {
+        if app.links.interfaces.isEmpty { app.refreshInterfaces() }
+        app.refreshSerialDevices()
+        ensureDefaultPorts(defaultInterface: app.links.defaultInterface)
+    }
+
+    @UIBuilder func settingsHeader(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderRouterHeader(width: width)
+    }
+
+    @UIBuilder func settingsBody(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderRouterBody(width: width)
+    }
 }

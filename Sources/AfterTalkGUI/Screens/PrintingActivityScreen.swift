@@ -166,7 +166,7 @@ struct PrintingActivityScreen: Screen {
                 subtitle: headerSubtitle,
                 width: avail.x,
                 secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Printing Settings") { [self] in
-                    appState.openPrintingSettingsWindow()
+                    appState.openSettingsWindow(.printing)
                 },
                 serviceControl: headerControl
             )

@@ -66,7 +66,7 @@ func aftertalk_demo_service_action(
                 appState.retroProxyService.stopHTTPProxy()
             }
             if openWindow == 1 {
-                appState.openRetroProxySettingsWindow()
+                appState.openSettingsWindow(.proxy)
             } else if openWindow == 2 {
                 appState.openActivityWindow(of: appState.retroProxyService)
             }
@@ -78,7 +78,7 @@ func aftertalk_demo_service_action(
                 appState.macIPGatewayService.stop()
             }
             if openWindow == 1 {
-                appState.openSettingsWindow(tab: 4)
+                appState.openSettingsWindow(.macIP)
             } else if openWindow == 2 {
                 appState.openMacIPLeasesWindow()
             }
@@ -106,7 +106,7 @@ func aftertalk_demo_service_action(
                 appState.timeServerService.stop()
             }
             if openWindow == 1 {
-                appState.openSettingsWindow(tab: 5)
+                appState.openSettingsWindow(.time)
             }
             return true
         case "time-sntp":
@@ -117,7 +117,7 @@ func aftertalk_demo_service_action(
                 appState.timeServerService.stop()
             }
             if openWindow == 1 {
-                appState.openSettingsWindow(tab: 5)
+                appState.openSettingsWindow(.time)
             }
             return true
         case "printing-lpr":
@@ -128,7 +128,7 @@ func aftertalk_demo_service_action(
                 appState.printSharingService.stop()
             }
             if openWindow == 1 {
-                appState.openSettingsWindow(tab: 3)
+                appState.openSettingsWindow(.printing)
             } else if openWindow == 2 {
                 appState.openActivityWindow(of: appState.printSharingService)
             }
@@ -144,7 +144,7 @@ func aftertalk_demo_service_action(
                 appState.arapService.stop()
             }
             if openWindow == 1 {
-                appState.openSettingsWindow(tab: 8)
+                appState.openSettingsWindow(.dialIn)
             } else if openWindow == 2 {
                 appState.openActivityWindow(of: appState.arapService)
             }

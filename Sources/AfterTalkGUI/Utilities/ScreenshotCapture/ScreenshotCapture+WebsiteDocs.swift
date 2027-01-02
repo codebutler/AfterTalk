@@ -107,7 +107,7 @@ extension ScreenshotCapture {
 
         // 1. Settings -> Application -> Appearance (French Blue sits cleanly mid-list with zero bottom clipping)
         appState.appearance.selectScheme(7, persist: false)
-        appState.selectedSettingsTab = 9
+        appState.selectedSettingsPane = .appearance
         appState.selectedApplicationSettingsTab = 1
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
@@ -145,7 +145,7 @@ extension ScreenshotCapture {
 
         // 4b. Scheduled Backups (Settings & Activity)
         appState.backupService.seedDemo()
-        appState.selectedSettingsTab = 13
+        appState.selectedSettingsPane = .backups
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
@@ -425,7 +425,7 @@ extension ScreenshotCapture {
             await waitFrames(300)
 
             // 1. Settings -> Backups
-            appState.selectedSettingsTab = 13
+            appState.selectedSettingsPane = .backups
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(350)

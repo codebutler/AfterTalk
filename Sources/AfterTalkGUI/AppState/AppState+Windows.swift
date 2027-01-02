@@ -41,7 +41,7 @@ extension AppState {
     func handleDroppedFiles(_ urls: [URL], onWindow windowKey: String?, at position: ImVec2?) {
         if handleExternalFileDropOnNetworkMap(urls: urls, windowKey: windowKey, position: position) { return }
         var rest = urls
-        if showSettings, selectedSettingsTab == SettingsPane.appleShare.rawValue, isSettingsDropTarget(windowKey) {
+        if showSettings, selectedSettingsPane == .appleShare, isSettingsDropTarget(windowKey) {
             rest.removeAll { fileSharingService.addDroppedURL($0) }
         } else if let chat = chatWindow(forDropOnWindow: windowKey) {
             if chat.correspondent != nil {
@@ -500,27 +500,19 @@ extension AppState {
         openMainWindow(compact: false, viewMode: .map)
     }
 
-    func selectSettingsPane(_ tab: Int32) {
-        selectedSettingsTab = tab
-        if (tab == 0 || tab == 2 || tab == 3 || tab == 4 || tab == 5 || tab == 12) && links.interfaces.isEmpty {
-            refreshInterfaces()
-        }
-        if tab == 0 || tab == 8 || tab == 12 {
+    func selectSettingsPane(_ pane: SettingsPane) {
+        selectedSettingsPane = pane
+        switch pane {
+        case .appleTalk:
+            if links.interfaces.isEmpty { refreshInterfaces() }
             refreshSerialDevices()
-        }
-        if tab == 1 {
+        case .finder:
             fskitService.refreshAll()
-        } else if tab == 3 {
-            printSharingService.refreshCUPSPrinters()
-        } else if tab == 7 {
-            netBootService.rescanImages()
-        } else if tab == 9 {
+        case .appearance:
             appearance.refreshOmarchyThemeAccent()
             refreshLoginItemState()
-        } else if tab == 10 {
-            Task { await mcpService.refreshApprovalSnapshot() }
-        } else if tab == 12 {
-            routerService.ensureDefaultPorts(defaultInterface: links.defaultInterface)
+        default:
+            service(for: pane)?.prepareSettings(in: self)
         }
     }
 
@@ -539,46 +531,11 @@ extension AppState {
         #endif
     }
 
-    func openSettingsWindow(tab: Int32? = nil) {
-        if let tab {
-            selectSettingsPane(tab)
-        } else {
-            selectSettingsPane(selectedSettingsTab)
-        }
+    /// Opens the Settings window on a page, or on the one that it showed last.
+    func openSettingsWindow(_ pane: SettingsPane? = nil) {
+        selectSettingsPane(pane ?? selectedSettingsPane)
         showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
-    }
-
-    func openAppleTalkSettingsWindow() {
-        openSettingsWindow(tab: 0)
-    }
-
-    func openFinderIntegrationWindow() {
-        openSettingsWindow(tab: 1)
-    }
-
-    func openAppleShareSettingsWindow() {
-        openSettingsWindow(tab: 2)
-    }
-
-    func openPrintingSettingsWindow() {
-        openSettingsWindow(tab: 3)
-    }
-
-    func openMacIPSettingsWindow() {
-        openSettingsWindow(tab: 4)
-    }
-
-    func openTimeSettingsWindow() {
-        openSettingsWindow(tab: 5)
-    }
-
-    func openRetroProxySettingsWindow() {
-        openSettingsWindow(tab: 6)
-    }
-
-    func openBackupsSettingsWindow() {
-        openSettingsWindow(tab: 13)
     }
 
     func openLaserWriterUtilityWindow(for printer: DiscoveredServer? = nil) {
@@ -624,10 +581,6 @@ extension AppState {
         openAppleTalkToolsWindow(tab: 5)
     }
 
-    func openRouterSettingsWindow() {
-        openSettingsWindow(tab: 12)
-    }
-
     func openHelperMonitorWindow() {
         guard mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper else { return }
         showHelperMonitor = true
@@ -639,7 +592,7 @@ extension AppState {
         if let tab {
             p2pService.selectedPeersTab = tab
         }
-        openSettingsWindow(tab: 11)
+        openSettingsWindow(.p2p)
     }
 
     func openChooserForP2PPeer(peerID: String, displayName: String) {

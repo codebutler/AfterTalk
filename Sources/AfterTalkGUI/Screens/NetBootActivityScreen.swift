@@ -91,7 +91,7 @@ struct NetBootActivityScreen: Screen {
                     subtitle: headerSubtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open NetBoot Settings") { [self] in
-                        appState.openNetBootSettingsWindow()
+                        appState.openSettingsWindow(.netBoot)
                     },
                     serviceControl: headerControl
                 )

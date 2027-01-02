@@ -77,7 +77,7 @@ struct TimeActivityScreen: Screen {
                     subtitle: headerSubtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Time Settings") { [self] in
-                        appState.openTimeSettingsWindow()
+                        appState.openSettingsWindow(.time)
                     },
                     serviceControl: headerControl
                 )

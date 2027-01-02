@@ -114,7 +114,7 @@ extension WASIMCPBridge {
             case "chooser": appState.openChooserWindow()
             case "mcp_activity": appState.openActivityWindow(of: appState.mcpService)
             case "settings": appState.openSettingsWindow()
-            case "mcp_settings": appState.openMCPSettingsWindow()
+            case "mcp_settings": appState.openSettingsWindow(.mcp)
             case "appletalk_tools": appState.openAppleTalkToolsWindow()
             case "script_editor": appState.openScriptEditorWindow()
             case "laserwriter_utility", "printer_utility": appState.openLaserWriterUtilityWindow()

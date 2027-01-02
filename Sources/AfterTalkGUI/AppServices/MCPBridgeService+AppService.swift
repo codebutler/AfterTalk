@@ -8,6 +8,10 @@ extension ToolbarServiceButton {
     static let mcp = Self(id: "mcp", toolbarLabel: "MCP", menuTitle: "MCP Server")
 }
 
+extension SettingsPane {
+    static let mcp = Self(rawValue: 10)
+}
+
 extension MCPBridgeService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .mcp }
     var icon: ServiceIcon { ServiceIcon(small: \.mcp16, large: \.mcp32, largeOff: \.mcp32Disabled) }
@@ -29,12 +33,12 @@ extension MCPBridgeService: ToolbarService, ActivityService {
         }
         if pendingCount > 0 {
             MenuItem("Pending Approvals (\(pendingCount))...") {
-                app.openMCPSettingsWindow()
+                app.openSettingsWindow(.mcp)
             }
         }
         Separator()
         MenuItem("MCP Settings...") {
-            app.openMCPSettingsWindow()
+            app.openSettingsWindow(.mcp)
         }
     }
 
@@ -43,4 +47,19 @@ extension MCPBridgeService: ToolbarService, ActivityService {
     }
 
     func activityScreen(in app: AppState) -> any Screen { MCPActivityScreen(appState: app) }
+
+    var settingsPane: SettingsPane { .mcp }
+    var settingsTitle: String { "MCP" }
+
+    func prepareSettings(in app: AppState) {
+        Task { await refreshApprovalSnapshot() }
+    }
+
+    @UIBuilder func settingsHeader(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderMCPHeader(width: width)
+    }
+
+    @UIBuilder func settingsBody(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderMCPBody(width: width)
+    }
 }

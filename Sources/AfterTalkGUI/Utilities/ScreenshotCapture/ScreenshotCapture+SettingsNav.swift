@@ -70,7 +70,7 @@ extension ScreenshotCapture {
         SetWindowFocus.now(AfterTalkWindowID.settings)
 
         // 01–03: General section (alphabetical: Application, Finder, Network)
-        appState.selectedSettingsTab = 9
+        appState.selectedSettingsPane = .appearance
         appState.selectedApplicationSettingsTab = 0
         await waitFrames(250)
         await snap("01a-application-general.png", in: outputDir, focusedOnly: true)
@@ -79,7 +79,7 @@ extension ScreenshotCapture {
         await snap("01b-application-appearance.png", in: outputDir, focusedOnly: true)
         appState.selectedApplicationSettingsTab = 0
 
-        appState.selectedSettingsTab = 1
+        appState.selectedSettingsPane = .finder
         await waitFrames(250)
         await snap("02-finder.png", in: outputDir, focusedOnly: true)
 
@@ -103,7 +103,7 @@ extension ScreenshotCapture {
         appState.netBootService.selectedModeTab = 0
         appState.p2pService.selectedPeersTab = 0
         for (tab, filename) in servicePanes {
-            appState.selectedSettingsTab = tab
+            appState.selectedSettingsPane = SettingsPane(rawValue: tab)
             await waitFrames(250)
             await snap(filename, in: outputDir, focusedOnly: true)
             if tab == 2 {
@@ -124,11 +124,11 @@ extension ScreenshotCapture {
         // 14–15: Dark Platinum spot-checks (AppleShare + Peers)
         appState.appearance.modeOverride = .dark
         appState.appearance.applyMode()
-        appState.selectedSettingsTab = 2
+        appState.selectedSettingsPane = .appleShare
         await waitFrames(300)
         await snap("14-appleshare-dark.png", in: outputDir, focusedOnly: true)
 
-        appState.selectedSettingsTab = 11
+        appState.selectedSettingsPane = .p2p
         await waitFrames(250)
         await snap("15-peers-dark.png", in: outputDir, focusedOnly: true)
 
@@ -201,7 +201,7 @@ extension ScreenshotCapture {
             ]
         )
 
-        appState.selectedSettingsTab = 0
+        appState.selectedSettingsPane = .appleTalk
         appState.selectedNetworkSettingsTab = 0
         appState.links.offInterfaces = []
         await waitFrames(250)
@@ -226,10 +226,10 @@ extension ScreenshotCapture {
         )
         await waitFrames(200)
         await snap("03a3-network-interfaces-needs-helper.png", in: outputDir, focusedOnly: true)
-        appState.selectedSettingsTab = 9
+        appState.selectedSettingsPane = .appearance
         await waitFrames(200)
         await snap("03a4-network-needs-helper-unselected.png", in: outputDir, focusedOnly: true)
-        appState.selectedSettingsTab = 0
+        appState.selectedSettingsPane = .appleTalk
         appState.fskitService.helperStatus = savedHelperStatus
         appState.discovery.nbp.seedDemo(
             entries: [

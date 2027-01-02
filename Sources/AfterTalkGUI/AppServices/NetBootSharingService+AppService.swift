@@ -8,6 +8,10 @@ extension ToolbarServiceButton {
     static let netBoot = Self(id: "netBoot", toolbarLabel: "NetBoot", menuTitle: "NetBoot Server")
 }
 
+extension SettingsPane {
+    static let netBoot = Self(rawValue: 7)
+}
+
 extension NetBootSharingService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .netBoot }
     var icon: ServiceIcon { ServiceIcon(small: \.volume16, large: \.volume32, largeOff: \.volume32Disabled) }
@@ -21,15 +25,20 @@ extension NetBootSharingService: ToolbarService, ActivityService {
 
     func isOn(in draft: SetupWizardDraft) -> Bool { draft.enableNetBootServer }
 
-    @UIBuilder func menuItems(in app: AppState) -> Void {
-        MenuItem("NetBoot Activity...") {
-            app.openActivityWindow(of: self)
-        }
-        Separator()
-        MenuItem("NetBoot Settings...") {
-            app.openNetBootSettingsWindow()
-        }
+    func activityScreen(in app: AppState) -> any Screen { NetBootActivityScreen(appState: app) }
+
+    var settingsPane: SettingsPane { .netBoot }
+    var settingsTitle: String { "NetBoot" }
+
+    func prepareSettings(in app: AppState) {
+        rescanImages()
     }
 
-    func activityScreen(in app: AppState) -> any Screen { NetBootActivityScreen(appState: app) }
+    @UIBuilder func settingsHeader(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderNetBootHeader(width: width)
+    }
+
+    @UIBuilder func settingsBody(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderNetBootBody(width: width)
+    }
 }

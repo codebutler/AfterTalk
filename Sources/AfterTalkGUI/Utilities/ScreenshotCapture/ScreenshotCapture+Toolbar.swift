@@ -175,7 +175,7 @@ extension ScreenshotCapture {
 
             // 6. Settings -> Application -> General (updated unified startup wording)
             appState.showMainWindow = false
-            appState.selectedSettingsTab = 9
+            appState.selectedSettingsPane = .appearance
             appState.selectedApplicationSettingsTab = 0
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)

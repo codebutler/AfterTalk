@@ -101,7 +101,7 @@ extension ScreenshotCapture {
         appState.printSharingService.destinationKind = PrintDestinationKind.savePDF.rawValue
         appState.printSharingService.outputDirectory = serverOutDir
         appState.printSharingService.clearJobHistory()
-        appState.openPrintingSettingsWindow()
+        appState.openSettingsWindow(.printing)
         await waitFrames(250)
         SetWindowCollapsed.now("Settings\(AfterTalkWindowID.settings)", collapsed: false)
         await waitFrames(150)

@@ -70,7 +70,7 @@ struct RouterActivityScreen: Screen {
                     subtitle: headerSubtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Router Settings") { [self] in
-                        appState.openRouterSettingsWindow()
+                        appState.openSettingsWindow(.router)
                     },
                     serviceControl: headerControl
                 )

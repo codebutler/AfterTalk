@@ -9,6 +9,10 @@ extension ToolbarServiceButton {
     static let peers = Self(id: "peers", toolbarLabel: "Peers", menuTitle: "Peer Sharing", isPinnedByDefault: true)
 }
 
+extension SettingsPane {
+    static let p2p = Self(rawValue: 11)
+}
+
 extension P2PService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .peers }
     var icon: ServiceIcon { ServiceIcon(small: \.peers16, large: \.peers32, largeOff: \.peers32Disabled) }
@@ -49,4 +53,15 @@ extension P2PService: ToolbarService, ActivityService {
     }
 
     func activityScreen(in app: AppState) -> any Screen { P2PActivityScreen(appState: app) }
+
+    var settingsPane: SettingsPane { .p2p }
+    var settingsTitle: String { "Peers" }
+
+    @UIBuilder func settingsHeader(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderP2PHeader(width: width)
+    }
+
+    @UIBuilder func settingsBody(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderP2PBody(width: width)
+    }
 }

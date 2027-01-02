@@ -8,6 +8,10 @@ extension ToolbarServiceButton {
     static let chat = Self(id: "chat", toolbarLabel: "Chat Room", menuTitle: "Chat Room")
 }
 
+extension SettingsPane {
+    static let chat = Self(rawValue: 15)
+}
+
 extension ChatRoomService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .chat }
     var icon: ServiceIcon { ServiceIcon(small: \.chat16, large: \.chat32, largeOff: \.chat32Disabled) }
@@ -35,9 +39,29 @@ extension ChatRoomService: ToolbarService, ActivityService {
         }
         Separator()
         MenuItem("Chat Settings...") {
-            app.openChatSettingsWindow()
+            app.openSettingsWindow(.chat)
         }
     }
 
     func activityScreen(in app: AppState) -> any Screen { ChatActivityScreen(appState: app) }
+
+    var settingsPane: SettingsPane { .chat }
+    var settingsTitle: String { "Chat" }
+
+    @UIBuilder func settingsHeader(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderChatHeader(width: width)
+    }
+
+    @UIBuilder func settingsBody(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderChatBody(width: width)
+    }
+
+    func networkMenuItems(in app: AppState) -> [any MenuBarElement] {
+        [
+            MenuBarItem("Lobby", isEnabled: { app.hasLobby }) { self.openLobby() },
+            MenuBarItem("Chat Room", isEnabled: { self.isRunning }) { self.openOwnRoom() },
+            activityMenuItem(in: app),
+            settingsMenuItem(in: app),
+        ]
+    }
 }

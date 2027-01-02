@@ -59,7 +59,7 @@ extension ScreenshotCapture {
             // 1. Settings -> NetBoot -> PowerPC Macs tab (Active ProxyDHCP BSDP + TFTP + AFP)
             nb.seedDemo(withNetBoot1: false, withApple2: true)
             nb.selectedModeTab = 0
-            appState.selectedSettingsTab = 7
+            appState.selectedSettingsPane = .netBoot
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(350)

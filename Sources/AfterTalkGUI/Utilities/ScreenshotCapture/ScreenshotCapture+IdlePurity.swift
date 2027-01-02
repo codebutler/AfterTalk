@@ -72,17 +72,17 @@ extension ScreenshotCapture {
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
 
-        appState.selectedSettingsTab = 9
+        appState.selectedSettingsPane = .appearance
         appState.selectedApplicationSettingsTab = 0
         await verifyIdle("Settings -> Application (General)")
         appState.selectedApplicationSettingsTab = 1
         await verifyIdle("Settings -> Application (Appearance)")
         appState.selectedApplicationSettingsTab = 0
 
-        appState.selectedSettingsTab = 1
+        appState.selectedSettingsPane = .finder
         await verifyIdle("Settings -> Finder")
 
-        appState.selectedSettingsTab = 0
+        appState.selectedSettingsPane = .appleTalk
         appState.selectedNetworkSettingsTab = 0
         await verifyIdle("Settings -> Network (Interfaces)")
         appState.selectedNetworkSettingsTab = 1
@@ -105,7 +105,7 @@ extension ScreenshotCapture {
         ]
         appState.routerService.selectedSettingsTab = 0
         for (tab, name) in servicePanes {
-            appState.selectedSettingsTab = tab
+            appState.selectedSettingsPane = SettingsPane(rawValue: tab)
             await verifyIdle(name)
             if tab == 12 {
                 appState.routerService.selectedSettingsTab = 1

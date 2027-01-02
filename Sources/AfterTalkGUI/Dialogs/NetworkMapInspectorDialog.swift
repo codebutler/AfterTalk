@@ -845,7 +845,7 @@ struct NetworkMapInspectorDialog: Screen {
             return [
                 ActionItem(label: "AppleShare Settings...") {
                     state.closeNetworkMapInspector()
-                    state.openAppleShareSettingsWindow()
+                    state.openSettingsWindow(.appleShare)
                 },
                 ActionItem(label: "Printing Activity...") {
                     state.closeNetworkMapInspector()
@@ -853,11 +853,11 @@ struct NetworkMapInspectorDialog: Screen {
                 },
                 ActionItem(label: "Router Settings...") {
                     state.closeNetworkMapInspector()
-                    state.openRouterSettingsWindow()
+                    state.openSettingsWindow(.router)
                 },
                 ActionItem(label: "MacIP Settings...") {
                     state.closeNetworkMapInspector()
-                    state.openMacIPSettingsWindow()
+                    state.openSettingsWindow(.macIP)
                 },
                 ActionItem(label: "Peers Settings...") {
                     state.closeNetworkMapInspector()

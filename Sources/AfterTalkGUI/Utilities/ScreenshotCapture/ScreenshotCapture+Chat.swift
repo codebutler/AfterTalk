@@ -121,7 +121,7 @@ extension ScreenshotCapture {
             await snap("chat-activity.png", in: folder, focusedOnly: true)
             appState.chatRoomService.activityWindow.isOpen = false
 
-            appState.selectedSettingsTab = SettingsPane.chat.rawValue
+            appState.selectedSettingsPane = .chat
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(350)

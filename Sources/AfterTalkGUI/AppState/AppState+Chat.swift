@@ -17,10 +17,6 @@ extension AppState {
 
     func startChatRoom() { chatRoomService.start(on: serviceNetworks) }
 
-    func openChatSettingsWindow() {
-        openSettingsWindow(tab: SettingsPane.chat.rawValue)
-    }
-
     // MARK: - The Lobby
 
     /// Whether the Lobby is turned on. The browser has none yet.

@@ -148,7 +148,7 @@ extension ScreenshotCapture {
             appState.routerService.addAURPTunnel(peer: "air.globaltalk.example")
             appState.routerService.addAURPTunnel(peer: "192.168.1.50:387")
             appState.routerService.selectedAURPIndex = 0
-            appState.selectedSettingsTab = 0
+            appState.selectedSettingsPane = .appleTalk
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
@@ -295,7 +295,7 @@ extension ScreenshotCapture {
             SharedVolumeConfig(name: "Classic Software", path: "/Users/eric/Shared/Classic Software")
         ]
         appState.fileSharingService.selectedVolumeIndex = 0
-        appState.selectedSettingsTab = 2
+        appState.selectedSettingsPane = .appleShare
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
@@ -380,7 +380,7 @@ extension ScreenshotCapture {
             ),
         ]
         appState.printSharingService.selectedJobIndex = 0
-        appState.selectedSettingsTab = 3
+        appState.selectedSettingsPane = .printing
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
@@ -675,7 +675,7 @@ extension ScreenshotCapture {
         let savedMacIPSubnet = appState.macIPGatewayService.subnetCIDR
         let savedMacIPDNS = appState.macIPGatewayService.dnsServer
         appState.macIPGatewayService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
-        appState.selectedSettingsTab = 4
+        appState.selectedSettingsPane = .macIP
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
@@ -687,7 +687,7 @@ extension ScreenshotCapture {
         // 14c. Settings — Network Time Server tab (TimeLord ATP + SNTP/NTP)
         let savedTimePort = appState.timeServerService.sntpPortText
         appState.timeServerService.seedDemo(interfaces: ["en0", LToUDPConstants.interfaceString()])
-        appState.selectedSettingsTab = 5
+        appState.selectedSettingsPane = .time
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
@@ -697,7 +697,7 @@ extension ScreenshotCapture {
 
         // 14d. Settings — Retro Proxy & TLS Bridge tab + dedicated Retro Proxy Log window
         appState.retroProxyService.seedDemo(mode: .retro)
-        appState.selectedSettingsTab = 6
+        appState.selectedSettingsPane = .proxy
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
@@ -714,7 +714,7 @@ extension ScreenshotCapture {
 
         // 14f. Settings — Dial-In (ARAP) tab + dedicated Dial-In Activity monitor window
         appState.arapService.seedDemo(active: true)
-        appState.selectedSettingsTab = 8
+        appState.selectedSettingsPane = .dialIn
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
@@ -733,13 +733,13 @@ extension ScreenshotCapture {
     /// Finder, NetBoot and appearance settings.
     private static func captureFinderNetBootAndAppearanceSettings(appState: AppState, outputDir: URL) async {
         // 15. Settings — Finder tab
-        appState.selectedSettingsTab = 1
+        appState.selectedSettingsPane = .finder
         await waitFrames(300)
         await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
         // 15a. Settings — NetBoot tab + dedicated NetBoot Activity monitor window
         appState.netBootService.seedDemo(withNetBoot1: false)
-        appState.selectedSettingsTab = 7
+        appState.selectedSettingsPane = .netBoot
         await waitFrames(300)
         await snap("15a-settings-netboot.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false
@@ -755,7 +755,7 @@ extension ScreenshotCapture {
         appState.showSettings = true
 
         // 15b. Settings — Application -> Appearance tab (with color swatches!)
-        appState.selectedSettingsTab = 9
+        appState.selectedSettingsPane = .appearance
         appState.selectedApplicationSettingsTab = 1
         await waitFrames(300)
         await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)

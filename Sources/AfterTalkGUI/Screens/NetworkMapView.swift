@@ -678,16 +678,16 @@ struct NetworkMapView: Screen {
                 switch node.kind {
                 case .hub:
                     MenuItem("AppleShare Settings...") {
-                        state.openAppleShareSettingsWindow()
+                        state.openSettingsWindow(.appleShare)
                     }
                     MenuItem("Printing Activity...") {
                         state.openActivityWindow(of: state.printSharingService)
                     }
                     MenuItem("Router Settings...") {
-                        state.openRouterSettingsWindow()
+                        state.openSettingsWindow(.router)
                     }
                     MenuItem("MacIP Settings...") {
-                        state.openMacIPSettingsWindow()
+                        state.openSettingsWindow(.macIP)
                     }
                     MenuItem("Peers Settings...") {
                         state.openP2PSettingsWindow()
@@ -1326,12 +1326,12 @@ struct NetworkMapView: Screen {
     ) {
         if node.kind == .hub {
             switch capability {
-            case .afp: state.openAppleShareSettingsWindow()
+            case .afp: state.openSettingsWindow(.appleShare)
             case .pap: state.openActivityWindow(of: state.printSharingService)
-            case .macIP: state.openMacIPSettingsWindow()
-            case .time: state.openTimeSettingsWindow()
+            case .macIP: state.openSettingsWindow(.macIP)
+            case .time: state.openSettingsWindow(.time)
             case .chat: state.chatRoomService.openOwnRoom()
-            case .router: state.openRouterSettingsWindow()
+            case .router: state.openSettingsWindow(.router)
             case .p2p: state.openP2PSettingsWindow()
             case .ana, .timbuktu, .game, .ppc, .workstation, .other:
                 state.openSettingsWindow()

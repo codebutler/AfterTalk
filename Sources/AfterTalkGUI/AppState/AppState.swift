@@ -70,7 +70,7 @@ final class AppState {
     let setupWizard = SetupWizardState()
     @State var showWidgetGallery: Bool = false
     @State var showSettings: Bool = false
-    @State var selectedSettingsTab: Int32 = 0
+    @State var selectedSettingsPane: SettingsPane = .appleTalk
     @State var selectedNetworkSettingsTab: Int32 = 0 // 0 = Networks, 1 = TashTalk, 2 = Advanced
     @State var selectedApplicationSettingsTab: Int32 = 0 // 0 = General, 1 = Appearance
     @State var loginItemState: LoginItemState = .disabled
@@ -118,6 +118,7 @@ final class AppState {
     /// Every service, in the order of the toolbar.
     private(set) lazy var services = makeServices()
     /// Those with a button on the toolbar.
+    private(set) lazy var settingsServices = services.compactMap { $0 as? any SettingsService }
     private(set) lazy var activityServices = services.compactMap { $0 as? any ActivityService }
     private(set) lazy var toolbarServices = services.compactMap { $0 as? any ToolbarService }
 

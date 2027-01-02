@@ -65,7 +65,7 @@ struct ARAPActivityScreen: Screen {
                     subtitle: headerSubtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Dial-In Settings") { [self] in
-                        appState.openARAPSettingsWindow()
+                        appState.openSettingsWindow(.dialIn)
                     },
                     serviceControl: headerControl
                 )

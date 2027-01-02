@@ -94,7 +94,7 @@ extension ScreenshotCapture {
         // --- 3. Settings (Light Lavender) — Tab onto controls in Application / Network ---
         appState.appearance.selectScheme(10, persist: false)
         appState.appearance.selectMode(.light, persist: false)
-        appState.selectedSettingsTab = 0 // Network
+        appState.selectedSettingsPane = .appleTalk
         appState.selectedNetworkSettingsTab = 0
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)

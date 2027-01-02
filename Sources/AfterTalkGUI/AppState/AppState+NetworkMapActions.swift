@@ -411,11 +411,11 @@ extension AppState {
         case .p2pPeer:
             openP2PSettingsWindow()
         case .routerGateway, .tunnelGroup:
-            openRouterSettingsWindow()
+            openSettingsWindow(.router)
         case .arapGateway, .arapClient:
-            openARAPSettingsWindow()
+            openSettingsWindow(.dialIn)
         case .localPort:
-            openAppleTalkSettingsWindow()
+            openSettingsWindow(.appleTalk)
         default:
             openSettingsWindow()
         }

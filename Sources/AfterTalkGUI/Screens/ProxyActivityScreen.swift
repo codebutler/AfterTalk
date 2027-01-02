@@ -83,7 +83,7 @@ struct ProxyActivityScreen: Screen {
                     subtitle: headerSubtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Proxy Settings") { [self] in
-                        appState.openRetroProxySettingsWindow()
+                        appState.openSettingsWindow(.proxy)
                     },
                     serviceControl: headerControl
                 )

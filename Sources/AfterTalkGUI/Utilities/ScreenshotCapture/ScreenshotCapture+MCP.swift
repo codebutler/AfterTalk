@@ -20,7 +20,7 @@ extension ScreenshotCapture {
 
         // 1. Settings -> MCP (Light Platinum, running)
         appState.mcpService.seedDemo(active: true)
-        appState.selectedSettingsTab = 10
+        appState.selectedSettingsPane = .mcp
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(400)
@@ -64,7 +64,7 @@ extension ScreenshotCapture {
 
         // 4. Settings -> MCP (Dark Platinum)
         appState.closeMCPAgentInstructions()
-        appState.selectedSettingsTab = 10
+        appState.selectedSettingsPane = .mcp
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)

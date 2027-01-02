@@ -115,7 +115,7 @@ struct GUIStateTree {
             "setup_wizard": .bool(app.showSetupWizard),
             "about": .bool(app.showAbout),
             "settings": .bool(app.showSettings),
-            "settings_tab": .int(Int(app.selectedSettingsTab)),
+            "settings_tab": .int(Int(app.selectedSettingsPane.rawValue)),
             "laserwriter_utility": .bool(app.showLaserWriterUtility),
             "mounted_volumes": .bool(app.showMountedVolumes),
             "appletalk_tools": .bool(app.showAppleTalkTools),
