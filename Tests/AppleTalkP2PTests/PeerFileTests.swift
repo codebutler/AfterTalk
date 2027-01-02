@@ -212,6 +212,29 @@ struct PeerFileTests {
         #expect(try Data(contentsOf: target.appendingPathComponent("a.bin")) == content)
     }
 
+    @Test("Pieces are asked for in their order when one arrives during a request")
+    func requestsInOrder() async throws {
+        let (nodes, ids) = try await pair(), folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try makeFile("a.bin", size: 600_000, in: folder), content = try Data(contentsOf: file)
+        let id = try await nodes[0].sendLobbyFile(file, toNodeNamed: "Ben").id
+        #expect(await eventually { await transfer(nodes[1], id)?.step == .offered })
+        for node in nodes { await node.stop() }
+
+        let files = nodes[1].files, sent = Sent(), link = UUID(), piece = PeerFiles.pieceSize
+        try await files.accept(id, into: folder.appendingPathComponent("In"))
+        await files.connect(link, to: ids[0].lobbyKeys.author) { message in
+            // The first piece is here before the second request has left.
+            if message == .get(id, at: Int64(piece), count: piece) {
+                await files.receive(.piece(id, at: 0, content.prefix(piece)), from: link)
+            }
+            sent.messages.withLock { $0.append(message) }
+        }
+        await files.resume(link)
+        let expected = (0...PeerFiles.window).map { PeerFileMessage.get(id, at: Int64($0 * piece), count: piece) }
+        #expect(sent.messages.withLock { $0 } == expected)
+    }
+
     @Test("A peer gets nothing but the file that it was offered")
     func onlyWhatWasOffered() async throws {
         let (nodes, ids) = try await pair(), folder = try makeFolder()
