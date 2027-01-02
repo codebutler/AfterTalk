@@ -328,8 +328,6 @@ export class DemoPersistenceStore {
     // When each file was stored, its node, its size and whether it was complete. `_cutOff` has the files that were
     // still being written then: what is stored of those is cut off.
     this._stored = new Map();
-    // Files whose content came in one go, so that it is never cut off.
-    this._complete = new Set();
     this._cutOff = new Set();
     this._flushTimer = null;
     this._flushPromise = null;
@@ -400,11 +398,11 @@ export class DemoPersistenceStore {
   /**
    * Records a VFS mutation emitted by `wasi-shim.js` and schedules a debounced
    * IndexedDB commit.
-   * @param {{ op: 'put'|'delete', path: string, from?: string, isComplete?: boolean, node?: { type: string, data?: Uint8Array, mtime?: bigint|string|number, xattrs?: Map<string, Uint8Array>|Record<string, Uint8Array> } }} event
+   * @param {{ op: 'put'|'delete', path: string, from?: string, node?: { type: string, isComplete?: boolean, data?: Uint8Array, mtime?: bigint|string|number, xattrs?: Map<string, Uint8Array>|Record<string, Uint8Array> } }} event
    */
   recordVfsMutation(event) {
     if (this._resetting || !event || !shouldPersistPath(event.path)) return;
-    const { op, path, node, from, isComplete } = event;
+    const { op, path, node, from } = event;
     if (op === 'delete') {
       this._dirtyPuts.delete(path);
       this._dirtyDeletes.add(path);
@@ -412,8 +410,6 @@ export class DemoPersistenceStore {
       this._dirtyDeletes.delete(path);
       // Only the node: a file is written in small pieces, and copying all of it for each one would block the page.
       this._dirtyPuts.set(path, node);
-      if (isComplete) this._complete.add(path);
-      else this._complete.delete(path);
       const stored = this._stored.get(path);
       if (stored) {
         // What is stored is a complete older version when it was stored as one, or when the file is replaced or
@@ -518,7 +514,8 @@ export class DemoPersistenceStore {
    * @returns {Promise<unknown>} The error when something could not be stored
    */
   async _commit(nodes, deletes) {
-    const complete = new Set(this._complete);
+    // As they are now: each can change while this stores them.
+    const complete = new Set(Array.from(nodes).filter(([, node]) => node.isComplete).map(([path]) => path));
     const apply = async (units, otherDeletes = []) => {
       const puts = units.map((unit) => unit.record);
       const gone = [...otherDeletes, ...units.flatMap((unit) => unit.deletes)];
@@ -536,7 +533,6 @@ export class DemoPersistenceStore {
         deletes.delete(path);
         this._cutOff.delete(path);
         this._stored.delete(path);
-        if (!this._dirtyPuts.has(path)) this._complete.delete(path);
       }
       this.stats.flushes++;
       this.stats.putsCommitted += puts.length;

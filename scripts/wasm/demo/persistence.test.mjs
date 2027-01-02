@@ -423,7 +423,10 @@ test('a complete saved file stays when its next version comes soon and does not 
   };
   for (const [how, save] of Object.entries(replace)) {
     const { store, wasi, unsaved, names } = await storeWithLittleRoom(1000);
-    wasi.writeFile(`${home}/Novel`, new Uint8Array(600));
+    // Neither a new name nor Finder information makes it an unfinished file.
+    wasi.writeFile(`${home}/Draft`, new Uint8Array(600));
+    wasi.rename(`${home}/Draft`, `${home}/Novel`);
+    wasi.setXattr(`${home}/Novel`, 'com.apple.FinderInfo', new Uint8Array(32));
     await store.flush();
     save(wasi);
     wasi.writeFile(`${home}/Note`, new Uint8Array(450));

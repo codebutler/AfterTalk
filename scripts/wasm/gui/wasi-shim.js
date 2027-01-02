@@ -69,9 +69,12 @@ export function createWasiShim(options = {}) {
     }
     return map.size > 0 ? map : undefined;
   };
-  /** `from` is the old path of a renamed entry. `isComplete` tells that nobody still writes the content. */
-  const emitPut = (path, node, { from, isComplete = false } = {}) => {
-    if (onMutate) onMutate({ op: 'put', path, node, from, isComplete });
+  /**
+   * `from` is the old path of a renamed entry. `node.isComplete` is true for a file whose content came in one go, and
+   * false for one that a program writes piece by piece, because nothing tells when that one is finished.
+   */
+  const emitPut = (path, node, from) => {
+    if (onMutate) onMutate({ op: 'put', path, node, from });
   };
   const emitDelete = (path) => {
     if (onMutate) onMutate({ op: 'delete', path });
@@ -346,6 +349,7 @@ export function createWasiShim(options = {}) {
       const node = vfs.get(entry.path);
       if (!node || node.type !== 'file') return ERRNO_INVAL;
       resizeData(node, Number(size));
+      node.isComplete = false;
       node.mtime = nowNs();
       emitPut(entry.path, node);
       return ERRNO_SUCCESS;
@@ -479,6 +483,7 @@ export function createWasiShim(options = {}) {
         entry.offset = end;
         total += len;
       }
+      node.isComplete = false;
       node.mtime = nowNs();
       emitPut(entry.path, node);
       dv.setUint32(nwrittenPtr, total, true);
@@ -531,6 +536,7 @@ export function createWasiShim(options = {}) {
         if ((oflags & OFLAGS_DIRECTORY) && node.type !== 'dir') return ERRNO_NOTDIR;
         if (node.type === 'file' && (oflags & OFLAGS_TRUNC)) {
           node.data = new Uint8Array(0);
+          node.isComplete = false;
           node.mtime = nowNs();
           emitPut(fullPath, node);
         }
@@ -626,13 +632,13 @@ export function createWasiShim(options = {}) {
           const suffix = oldPath === src ? '' : oldPath.slice(src.length);
           const nextPath = dst + suffix;
           vfs.set(nextPath, v);
-          emitPut(nextPath, v, { from: oldPath });
+          emitPut(nextPath, v, oldPath);
         }
       } else {
         vfs.delete(src);
         emitDelete(src);
         vfs.set(dst, node);
-        emitPut(dst, node, { from: src });
+        emitPut(dst, node, src);
       }
       return ERRNO_SUCCESS;
     },
@@ -671,12 +677,13 @@ export function createWasiShim(options = {}) {
       ensureDir(parentDir(norm));
       if (existing && existing.type === 'file') {
         existing.data = new Uint8Array(bytes);
+        existing.isComplete = !isPartial;
         existing.mtime = nowNs();
-        emitPut(norm, existing, { isComplete: !isPartial });
+        emitPut(norm, existing);
       } else {
-        const node = { type: 'file', data: new Uint8Array(bytes), mtime: nowNs() };
+        const node = { type: 'file', data: new Uint8Array(bytes), mtime: nowNs(), isComplete: !isPartial };
         vfs.set(norm, node);
-        emitPut(norm, node, { isComplete: !isPartial });
+        emitPut(norm, node);
       }
     },
     getXattr(path, name) {
@@ -857,13 +864,13 @@ export function createWasiShim(options = {}) {
           const suffix = p === src ? '' : p.slice(src.length);
           const nextPath = dst + suffix;
           vfs.set(nextPath, v);
-          emitPut(nextPath, v, { from: p });
+          emitPut(nextPath, v, p);
         }
       } else {
         vfs.delete(src);
         emitDelete(src);
         vfs.set(dst, node);
-        emitPut(dst, node, { from: src });
+        emitPut(dst, node, src);
       }
     },
     hydrateEntries(entries) {

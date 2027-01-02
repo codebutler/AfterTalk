@@ -500,11 +500,17 @@ private struct BrowserDesktopScene: Scene {
                 var stagedURLs: [URL] = []
                 let dropBatchDir = "/tmp/aftdrop-\(UUID().uuidString)"
                 var counts: [String: Int] = [:]
+                let totals = Dictionary(drops.map { ($0.name, 1) }, uniquingKeysWith: +)
                 for drop in drops {
                     let safeName = drop.name.isEmpty ? "DroppedFile" : drop.name
                     // Files from different folders can have the same name, so the second one goes into another folder.
                     // A file and its AppleDouble companion (`._name`) stay side by side, which is how they are found.
-                    let folder = "\(dropBatchDir)/\(counts[safeName, default: 0])"
+                    var folder = "\(dropBatchDir)/\(counts[safeName, default: 0])"
+                    if safeName.hasPrefix("._"), let files = totals[String(safeName.dropFirst(2))],
+                       files > 1, files != totals[safeName] {
+                        // The browser doesn't say which of the files it belongs to, and the wrong one must not get it.
+                        folder += "-companion"
+                    }
                     counts[safeName, default: 0] += 1
                     try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
                     let url = URL(fileURLWithPath: "\(folder)/\(safeName)")
