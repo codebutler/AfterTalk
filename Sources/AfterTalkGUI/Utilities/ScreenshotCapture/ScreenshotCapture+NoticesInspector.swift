@@ -200,6 +200,23 @@ extension ScreenshotCapture {
         NativeWindowManager.shared.dismissAllPopups()
         appState.showMainWindow = false
 
+        await captureTrustedPeersAndRequests(appState: appState, outputDir: outputDir)
+
+        await capturePeerDirectoryAndActivity(appState: appState, outputDir: outputDir)
+
+        await captureNetworkAndSharingSettings(appState: appState, outputDir: outputDir)
+
+        await captureAppleShareWithPeer(appState: appState, outputDir: outputDir)
+
+        await captureRouterWithPeerPort(appState: appState, outputDir: outputDir)
+
+        appState.fileSharingService.volumes = savedVolumes
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    /// Identity, trusted peers and trust requests.
+    private static func captureTrustedPeersAndRequests(appState: AppState, outputDir: URL) async {
         // 2. Settings → P2P — Identity tab (first), then Trusted tab + Trusted Peer detail modal
         appState.p2pService.selectedPeersTab = 0
         appState.selectedSettingsTab = 11
@@ -268,7 +285,10 @@ extension ScreenshotCapture {
         appState.p2pService.showRequestDetailModal = false
         appState.p2pService.snapshot = demoSnapshot
         await waitFrames(250)
+    }
 
+    /// The directory of peers, invitations and the Peers Activity window.
+    private static func capturePeerDirectoryAndActivity(appState: AppState, outputDir: URL) async {
         // 4. Peers — Directory (4) tab (clean list, no embedded buttons) + Directory Peer detail modal
         appState.p2pService.selectedPeersTab = 3
         appState.p2pService.selectedDirectoryIndex = 1
@@ -332,7 +352,10 @@ extension ScreenshotCapture {
         await snap("04g-p2p-activity-log.png", in: outputDir, focusedOnly: true)
         appState.p2pService.selectedActivityTab = 0
         appState.showP2PActivity = false
+    }
 
+    /// Network settings, and the settings of a shared folder.
+    private static func captureNetworkAndSharingSettings(appState: AppState, outputDir: URL) async {
         // 5. Settings — Network pane (Interfaces & Advanced tabs)
         appState.selectedNetworkSettingsTab = 0
         appState.selectedSettingsTab = 0
@@ -359,7 +382,10 @@ extension ScreenshotCapture {
         appState.p2pService.showFolderEditModal = false
         await waitFrames(250)
         appState.showSettings = false
+    }
 
+    /// AppleShare Activity while a peer is connected.
+    private static func captureAppleShareWithPeer(appState: AppState, outputDir: URL) async {
         // 7. AppleShare Activity with a live P2P peer session (single-face icon + display name)
         let savedRunning = appState.fileSharingService.isRunning
         let savedStartedAt = appState.fileSharingService.startedAt
@@ -402,7 +428,10 @@ extension ScreenshotCapture {
         appState.fileSharingService.isRunning = savedRunning
         appState.fileSharingService.startedAt = savedStartedAt
         appState.fileSharingService.connectedSessions = savedSessions
+    }
 
+    /// The router with a port that leads to a peer.
+    private static func captureRouterWithPeerPort(appState: AppState, outputDir: URL) async {
         // 8. AppleTalk Router showing dynamic Peer-to-Peer port
         let iface = appState.links.defaultInterface.isEmpty ? "en0" : appState.links.defaultInterface
         appState.routerService.seedDemo(primaryInterface: iface)
@@ -452,10 +481,6 @@ extension ScreenshotCapture {
         await snap("08-appletalk-router-p2p.png", in: outputDir, focusedOnly: true)
         appState.showRouterActivity = false
         appState.routerService.clearDemo()
-
-        appState.fileSharingService.volumes = savedVolumes
-        await waitFrames(150)
-        Application.quit()
     }
 
     static func runPingCaptureSequence(appState: AppState, outputDir: URL) async {
