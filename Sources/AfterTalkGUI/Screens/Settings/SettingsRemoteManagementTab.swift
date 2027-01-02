@@ -218,7 +218,7 @@ extension SettingsScreen {
                 remove: .init("Remove", enabled: canRevoke) { rm.revokeSelectedAdmin() }
             )
 
-            renderPaneError(rm.errorMessage)
+            renderPaneError(rm.errorMessage.isEmpty ? rm.lanPortError : rm.errorMessage)
         }
     }
 
@@ -276,7 +276,7 @@ extension SettingsScreen {
                 remove: .init(enabled: canRemoveRoot) { rm.removeSelectedBrowseRoot() }
             )
 
-            renderPaneError(rm.errorMessage)
+            renderPaneError(rm.errorMessage.isEmpty ? rm.lanPortError : rm.errorMessage)
         }
     }
 }

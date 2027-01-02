@@ -95,10 +95,10 @@ final class P2PService {
     @State var autoBridgeRouterSnapshot: RouterSnapshot? = nil
     @State var selectedPeersTab: Int32 = 0 // 0 = Identity, 1 = Trusted, 2 = Requests (N), 3 = Directory (N)
     @State var selectedActivityTab: Int32 = 0 // 0 = Peers, 1 = Relays, 2 = Log
-    /// Peer and request selected in the lists, by ID: a new entry shifts the rows.
+    /// Peers and request selected in the lists, by ID: a new entry shifts the rows.
     @State var selectedPeerID: String?
     @State var selectedRequestID: PendingTrustRequest.ID?
-    @State var selectedDirectoryIndex: Int32 = -1
+    @State var selectedDirectoryPeerID: String?
     @State var directorySearch: String = ""
     @State var activityLog: [P2PActivityLogEntry] = []
 

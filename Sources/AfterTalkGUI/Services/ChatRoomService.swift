@@ -793,7 +793,17 @@ final class ChatWindow: Identifiable {
     /// Messages that the room has not confirmed yet.
     @State var unsent: Int = 0
     @State var lines: [ChatLine] = []
-    @State var people: [ChatPersonRow] = []
+    @State var people: [ChatPersonRow] = [] {
+        didSet {
+            let old = peopleIDs
+            peopleIDs = ChatPersonRow.ids(of: people)
+            // Rows move when someone comes or goes, and the selection stays with the person.
+            guard old.indices.contains(Int(selectedPerson)) else { return }
+            selectedPerson = Int32(peopleIDs.firstIndex(of: old[Int(selectedPerson)]) ?? -1)
+        }
+    }
+    /// An ID for each row of `people`.
+    private(set) var peopleIDs: [String] = []
     @State var selectedPerson: Int32 = -1
     /// The computer that the user is about to trust. People come and go while the question is open.
     private(set) var linkTarget: ChatPersonRow.Computer?
@@ -802,6 +812,8 @@ final class ChatWindow: Identifiable {
 
     let transcriptState = SelectableTextState()
     private(set) var transcript: ChatTranscript = ChatTranscript([])
+    /// The line that the right-click menu is about.
+    private(set) var menuLine: UInt32?
     private var shownPictures: Set<UInt32> = []
     /// The pictures of the lines that have one.
     var pictures: [UInt32: ChatPicture] = [:] {
@@ -866,13 +878,14 @@ final class ChatWindow: Identifiable {
     /// Whether others see the styles of a message. Rooms of other computers have GlobalTalk Chat's protocol.
     var canStyle: Bool { phase == .joined && room == nil }
 
-    /// The line of a paragraph of the transcript, if one can answer it or react to it here.
-    func quote(atParagraph index: Int) -> ChatQuote? {
-        guard canStyle, transcript.lineOfParagraph.indices.contains(index), let id = transcript.lineOfParagraph[index] else {
-            return nil
-        }
-        return quote(ofLine: id)
+    /// The right-click menu opens at a paragraph of the transcript. It is about the line there until it closes, also when
+    /// that line moves.
+    func openMenu(atParagraph index: Int) {
+        menuLine = transcript.lineOfParagraph.indices.contains(index) ? transcript.lineOfParagraph[index] : nil
     }
+
+    /// The line that the right-click menu is about, if one can answer it or react to it here.
+    var menuQuote: ChatQuote? { canStyle ? menuLine.flatMap(quote(ofLine:)) : nil }
 
     func quote(ofLine id: UInt32) -> ChatQuote? {
         lines.first { $0.id == id }.map { ChatQuote(line: id, nickname: $0.nickname, text: $0.text) }

@@ -61,8 +61,7 @@ extension BrowserSession {
             } catch {
                 // The user may have cancelled. The items before that, or before an error, are gone.
                 if !Task.isCancelled { changeFailed(error, inDialog: dialog) }
-                // In a task of its own, because this one may be cancelled.
-                if isOpen { await Task { try? await loadDirectory() }.value }
+                if isOpen { try? await finishAfterCancel { try await self.loadDirectory() } }
             }
             isOperationRunning = false
             deleteTask = nil
@@ -341,8 +340,8 @@ extension BrowserSession {
         do {
             let writeChunkSize = Int32(clamping: max(1, await dstClient.maximumWriteSize))
             for (isRes, listedLength) in [(false, item.dataForkLength), (true, item.resourceForkLength)] where listedLength > 0 {
-                let dstFork = try await openFork(
-                    client: dstClient, volumeID: dstVolID, directoryID: dstDirID, path: destName,
+                let dstFork = try await dstClient.openFork(
+                    volumeID: dstVolID, directoryID: dstDirID, path: destName,
                     resourceFork: isRes, accessMode: .write
                 )
                 do {

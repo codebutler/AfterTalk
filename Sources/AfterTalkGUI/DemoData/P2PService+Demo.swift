@@ -172,6 +172,6 @@ extension P2PService {
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1840), category: "Service", target: fp, message: "Peer Sharing started (Discoverable), 3 relays connected."),
         ]
         selectedPeerID = snapshot.trustedPeers.first?.peerID
-        selectedDirectoryIndex = 0
+        selectedDirectoryPeerID = snapshot.directoryPeers.first?.peerID
     }
 }

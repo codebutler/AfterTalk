@@ -17,7 +17,9 @@ import Shared
 struct AFPServerMessageSessionTests {
 
     /// Runs `body` with a guest session on the folder `root`, shared by a server on this computer.
-    private func withShare(of root: URL, _ body: (AFPSession) async throws -> Void) async throws {
+    private func withShare(
+        of root: URL, over wrap: (any AFPTransport) -> any AFPTransport = { $0 }, _ body: (AFPSession) async throws -> Void
+    ) async throws {
         let server = try await AFPServerCore(
             config: AFPServerConfig(
                 serverName: "Replace", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
@@ -31,7 +33,7 @@ struct AFPServerMessageSessionTests {
         let port = try #require(await server.boundTCPPort)
         let session = AFPSession(
             config: AFPSessionConfig(transport: .tcp(host: "127.0.0.1", port: port)),
-            transport: DSITransport(host: "127.0.0.1", port: port)
+            transport: wrap(DSITransport(host: "127.0.0.1", port: port))
         )
         try await session.connect()
         try await session.loginGuest()
@@ -42,6 +44,23 @@ struct AFPServerMessageSessionTests {
         await server.stop()
         await running.value
         if let failure { throw failure }
+    }
+
+    @Test("Disconnecting from a server that has stopped answering takes seconds, also during an upload", .timeLimit(.minutes(2)))
+    func disconnectWhileServerHangs() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var stalling: StallingTransport?
+        try await withShare(of: root, over: { stalling = StallingTransport($0); return stalling! }) { session in
+            let transport = try #require(stalling)
+            await transport.stall()
+            let upload = Task { try await session.upload(Data(count: 100_000), to: "New") }
+            while await transport.waitingRequests == 0 { try await Task.sleep(for: .milliseconds(5)) }
+            let start = ContinuousClock.now
+            await session.disconnect()
+            #expect(ContinuousClock.now - start < .seconds(20))
+            await #expect(throws: (any Error).self) { try await upload.value }
+        }
     }
 
     @Test("Replacing a file keeps a slash in its name, and works in a folder that is not the current one", .timeLimit(.minutes(1)))
