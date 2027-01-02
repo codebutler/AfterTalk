@@ -17,8 +17,7 @@ final class ChatService: ManagedService {
     private let server: ChatServer
 
     init(_ start: ServiceStart, parts: inout ServiceParts) async throws {
-        var (config, transport) = try DaemonServiceConfigParser.parseChat(start.config)
-        config.computerName = start.computerName
+        let (config, transport) = try DaemonServiceConfigParser.parseChat(start.config, computerName: start.computerName)
         let server = ChatServer(on: try start.networks(transport), configuration: config)
         parts.add { await server.stop() }
         try await server.start()

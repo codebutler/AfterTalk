@@ -9,6 +9,7 @@
 import Foundation
 import Testing
 import TestSupport
+import AfterTalkChat
 import AfterTalkClient
 @testable import AfterTalkDaemon
 
@@ -30,6 +31,8 @@ struct DaemonCoreTests {
         #expect(cfg.hostName == "Studio Pi")
         #expect(cfg.defaultInterface == "eth0")
         #expect(FileManager.default.fileExists(atPath: store.vaultURL.path))
+        // A new daemon has a chat room, and nothing that connects to the internet.
+        #expect(cfg.services.map(\.kind) == [.chat] && cfg.services.allSatisfy(\.enabled))
 
         // Re-initializing without --force must fail.
         #expect(throws: DaemonError.self) {
@@ -52,6 +55,13 @@ struct DaemonCoreTests {
         #expect(throws: DaemonError.self) {
             try dup.validate()
         }
+    }
+
+    @Test("The chat room has the name of the host, unless it gets its own")
+    func chatRoomName() throws {
+        #expect(try DaemonServiceConfigParser.parseChat([:], computerName: "Studio Pi").config.roomName == "Studio Pi")
+        let named = try DaemonServiceConfigParser.parseChat(["room": .string("Lounge")], computerName: "Studio Pi").config
+        #expect(named.roomName == "Lounge" && named.computerName == "Studio Pi")
     }
 
     @Test("aft daemon uses the installed daemon's settings when the user has none")

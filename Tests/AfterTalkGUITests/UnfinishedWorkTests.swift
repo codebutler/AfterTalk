@@ -170,6 +170,33 @@ struct UnfinishedWorkTests {
         }
     }
 
+    @Test("The chat room is on from the start, under the Computer Name, until the user stops it")
+    func chatRoomByDefault() async throws {
+        try await keepingSettings {
+            UserDefaults.standard.removeObject(forKey: "AfterTalkGUI.ChatRoomConfig.v1")
+            let chat = ChatRoomService()
+            chat.computerName = { "Studio" }
+            #expect(chat.autoStart && chat.problem == nil && chat.defaultRoomName == "Studio")
+            chat.stop()
+            #expect(!ChatRoomService().autoStart)
+        }
+    }
+
+    @Test("The Setup Assistant takes only a code that can belong to a friend")
+    func friendCodes() async throws {
+        try await keepingSettings {
+            let app = AppState()
+            let wizard = SetupWizardState()
+            #expect(wizard.friendCodeProblem(appState: app) == nil)
+            wizard.friendCode = "hello"
+            #expect(wizard.friendCodeProblem(appState: app) != nil)
+            wizard.friendCode = try #require(app.p2pService.identity?.peerCode)
+            #expect(wizard.friendCodeProblem(appState: app)?.contains("your own") == true)
+            wizard.friendCode = " \(try NodeIdentity().peerCode)\n"
+            #expect(wizard.friendCodeProblem(appState: app) == nil)
+        }
+    }
+
     @Test("A folder chosen in the Setup Assistant takes the place of the shared one")
     func wizardReplacesFolder() async throws {
         let first = try makeFolder(), second = try makeFolder()

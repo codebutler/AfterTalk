@@ -19,9 +19,9 @@ struct ToolbarAndMenuBarTests {
     }
 
     @Test func setupWizardEnabledServicesPinning() {
-        // Default Setup Assistant draft enables AppleShare, Printing, Proxy (HTTP), Peers, and MCP
+        // Default Setup Assistant draft enables AppleShare, Printing, Proxy (HTTP), Peers, Chat, and MCP
         let recommended = SetupWizardDefaults.makeRecommendedDraft(hostName: "Quadra 800")
-        #expect(ToolbarServiceButton.servicesEnabled(in: recommended) == [.appleShare, .printing, .peers, .proxy, .mcp])
+        #expect(ToolbarServiceButton.servicesEnabled(in: recommended) == [.appleShare, .printing, .peers, .proxy, .chat, .mcp])
 
         // Enabling optional extras + TLS bridge pins those services too
         var allEnabled = recommended
@@ -42,6 +42,7 @@ struct ToolbarAndMenuBarTests {
         allDisabled.enableP2P = false
         allDisabled.enableHTTPProxy = false
         allDisabled.enableTLSBridge = false
+        allDisabled.enableChatRoom = false
         allDisabled.enableMCP = false
         #expect(ToolbarServiceButton.servicesEnabled(in: allDisabled).isEmpty)
     }

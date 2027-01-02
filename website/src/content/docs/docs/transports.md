@@ -7,7 +7,7 @@ AfterTalk supports every common way vintage Macs connect to a local network — 
 
 ## Computer name
 
-Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It’s also your name in [chat rooms](/AfterTalk/docs/chat/) and for your [peers](/AfterTalk/docs/peers/). It starts out as the name that your computer already has. To change it, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
+Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It’s also your name in [chat rooms](/AfterTalk/docs/chat/) and for your [peers](/AfterTalk/docs/peers/). It starts out as the name that your computer already has. Setup Assistant asks for it on the first page. To change it later, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
 
 Every computer on your network needs a name of its own. If another one already uses yours, AfterTalk tells you in the settings of the services you share, because a Mac can’t tell the two apart.
 

@@ -108,9 +108,8 @@ public struct ChatServerConfiguration: Sendable, Equatable {
             ? ComputerName.fallback : nickname
     }
 
-    /// The name for a room when none is given: that of this computer.
-    public static func defaultRoomName() -> String {
-        let name = ComputerName.system
+    /// The name for a room when none is given: that of its computer, if classic Macs can show it.
+    public static func defaultRoomName(forComputer name: String = ComputerName.system) -> String {
         return (try? ChatServerConfiguration(roomName: name))?.roomName ?? "AfterTalk"
     }
 }

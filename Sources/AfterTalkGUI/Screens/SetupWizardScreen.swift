@@ -11,7 +11,9 @@
 import Foundation
 import SwiftImGui
 import CImGui
+import AfterTalkChat
 import AfterTalkClient
+import AppleTalkCore
 import AppleTalkP2P
 import RetroProxy
 
@@ -196,6 +198,8 @@ struct SetupWizardScreen: Screen {
                 renderRetroProxyStep(width: innerW)
             case .p2p:
                 renderP2PStep(width: innerW)
+            case .chat:
+                renderChatStep(width: innerW)
             case .mcp:
                 renderMCPStep(width: innerW)
             case .extras:
@@ -237,6 +241,11 @@ struct SetupWizardScreen: Screen {
         Caption("Share files, virtual printers, Retro Proxy, and AppleTalk services from this computer.", wrapped: true)
 
         Spacing()
+        BeginDisabled(!localBinding.value) { [self] in
+            renderComputerName(width: width)
+        }
+
+        Spacing()
         Spacing()
 
         RadioButton("Connect to a remote host", active: remoteBinding.value) { [self] in
@@ -244,6 +253,23 @@ struct SetupWizardScreen: Screen {
         }
         SetCursorPosX(UI.cursorPos.x + 22)
         Caption("Control AfterTalk running on a Raspberry Pi, Linux server, or another Mac.", wrapped: true)
+    }
+
+    /// Comes first, because every service that the next steps turn on uses the name.
+    @UIBuilder
+    private func renderComputerName(width: Float) -> Void {
+        let indent: Float = 22
+        SetCursorPosX(UI.cursorPos.x + indent)
+        Text("Computer Name:").alignTextToFramePadding()
+        SameLine(spacing: 10)
+        let fieldX = UI.cursorPos.x
+        SetNextItemWidth(min(260, width - fieldX))
+        InputTextWithHint("##wiz_computer_name", hint: ComputerName.system, text: Binding(
+            get: { wizard.draft.computerName },
+            set: { wizard.draft.computerName = $0 }
+        ))
+        SetCursorPosX(fieldX)
+        Caption("Everything you share has this name, and it is your name in chats. People you don't know can see it too.", wrapped: true)
     }
 
     // MARK: - Remote Host Pairing Step
@@ -694,7 +720,7 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderP2PStep(width: Float) -> Void {
-        Text("Share files and printers with trusted peers over the internet.")
+        Text("Vintage Macs are more fun with friends. Link up with theirs over the internet to open each other's shared folders, chat, and play network games.")
             .wrapped()
         Spacing()
 
@@ -707,47 +733,97 @@ struct SetupWizardScreen: Screen {
         Spacing()
 
         BeginDisabled(!wizard.draft.enableP2P) { [self] in
-            PlatinumGroupBox("Your Peer Profile", width: width) { [self] in
-                let innerW = width - 20
-                let labelX = PlatinumForm.labelColumnX(labels: ["Computer Name:", "Visibility:"], startX: 0, gap: 10)
-                let fieldW = max(180, innerW - labelX)
+            renderFriends(width: width)
 
-                let nameBinding = Binding<String>(
-                    get: { wizard.draft.computerName },
-                    set: { wizard.draft.computerName = $0 }
-                )
+            Spacing()
 
-                Text("Computer Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelX)
-                SetNextItemWidth(fieldW)
-                InputText("##wiz_p2p_name", text: nameBinding)
+            let labelX = PlatinumForm.labelColumnX(labels: ["Visibility:"], startX: 0, gap: 10)
+            let visBinding = Binding<Int32>(
+                get: { wizard.draft.p2pVisibilityIndex },
+                set: { wizard.draft.p2pVisibilityIndex = $0 }
+            )
+            Text("Visibility:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelX)
+            Combo(
+                "##wiz_p2p_vis",
+                currentItem: visBinding,
+                items: PeerVisibility.allCases.map(\.displayLabel)
+            )
+            .itemWidth(max(180, width - labelX))
+            SetCursorPosX(UI.cursorPos.x + labelX)
+            Caption(wizard.p2pVisibilityDescription, wrapped: true)
+        }
+    }
 
-                let visBinding = Binding<Int32>(
-                    get: { wizard.draft.p2pVisibilityIndex },
-                    set: { wizard.draft.p2pVisibilityIndex = $0 }
-                )
-                Text("Visibility:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelX)
-                Combo(
-                    "##wiz_p2p_vis",
-                    currentItem: visBinding,
-                    items: PeerVisibility.allCases.map(\.displayLabel)
-                )
-                .itemWidth(fieldW)
+    /// The two ways to link up with a friend, both of which can wait.
+    @UIBuilder
+    private func renderFriends(width: Float) -> Void {
+        PlatinumGroupBox("Add Your Friends", width: width) { [self] in
+            let innerW = width - 20
+            let copyW: Float = 136
+            Text("Send a friend an invite link:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: innerW - copyW)
+            Button(
+                wizard.inviteCopied ? "Copied!###wiz_invite" : "Copy Invite Link###wiz_invite", size: ImVec2(copyW, 0)
+            ) { [self] in
+                wizard.copyInviteLink(appState: appState)
+            }
+            Caption("They paste it in Settings > Peers > Add Peer... Each link works once, so copy a new one for every friend.", wrapped: true)
 
-                SetCursorPosX(UI.cursorPos.x + labelX)
-                Caption(wizard.p2pVisibilityDescription, wrapped: true)
-                SetCursorPosX(UI.cursorPos.x + labelX)
+            Spacing()
+
+            Text("Or paste a friend's link or code:").alignTextToFramePadding()
+            SameLine(spacing: 10)
+            SetNextItemWidth(max(140, innerW - UI.cursorPos.x))
+            InputTextWithHint("##wiz_friend_code", hint: "aftertalk://peer/... or aft1...", text: wizard.$friendCode, bufferSize: 1024)
+            if let problem = wizard.friendCodeProblem(appState: appState) {
+                ErrorText(problem)
+            } else {
+                Caption("No friends with AfterTalk yet? You can do this later in Settings > Peers.", wrapped: true)
+            }
+        }
+    }
+
+    // MARK: - Step 8: Chat
+
+    @UIBuilder
+    private func renderChatStep(width: Float) -> Void {
+        Text("Chat with people on vintage Macs and with other AfterTalk users.")
+            .wrapped()
+        Spacing()
+
+        PlatinumGroupBox("Chat Room", width: width) { [self] in
+            Checkbox("Open a chat room on my network", value: Binding(
+                get: { wizard.draft.enableChatRoom },
+                set: { wizard.draft.enableChatRoom = $0 }
+            ))
+            Caption("Vintage Macs join it with AfterTalk Chat or GlobalTalk Chat.", wrapped: true)
+        }
+
+        // The browser has no Lobby yet.
+        if !PlatformBridge.isBrowserHosted {
+            Spacing()
+            PlatinumGroupBox("Lobby", width: width) { [self] in
+                let hasPeers = wizard.draft.enableP2P
+                BeginDisabled(!hasPeers) { [self] in
+                    Checkbox("Show the Lobby", value: Binding(
+                        get: { hasPeers && wizard.draft.enableLobby },
+                        set: { wizard.draft.enableLobby = $0 }
+                    ))
+                }
                 Caption(
-                    "Everything you share has the Computer Name. Strangers see it too, if they find you in the directory or "
-                        + "the chat Lobby.",
+                    hasPeers
+                        ? "A room shared over the internet with your peers, and with their peers. While its window is open, everyone "
+                            + "in it sees the name \"\(ChatServerConfiguration.nickname(forComputer: wizard.computerName))\", also "
+                            + "people you don't know. Macs on your network find the room too."
+                        : "The Lobby needs Peer Sharing. Go back one page to turn it on.",
                     wrapped: true
                 )
             }
         }
     }
 
-    // MARK: - Step 8: AI Assistants (MCP)
+    // MARK: - Step 9: AI Assistants (MCP)
 
     @UIBuilder
     private func renderMCPStep(width: Float) -> Void {
@@ -775,7 +851,7 @@ struct SetupWizardScreen: Screen {
         }
     }
 
-    // MARK: - Step 9: Additional Services (Extras — Standard Platinum Multi-Column List)
+    // MARK: - Step 10: Additional Services (Extras — Standard Platinum Multi-Column List)
 
     @UIBuilder
     private func renderExtrasStep(width: Float) -> Void {
@@ -809,16 +885,6 @@ struct SetupWizardScreen: Screen {
                 checked: Binding<Bool>(
                     get: { wizard.draft.enableTimeServer },
                     set: { wizard.draft.enableTimeServer = $0 }
-                )
-            )
-
-            renderExtraServiceRow(
-                id: "chat",
-                name: "Chat Room",
-                configSummary: "For Macs with GlobalTalk Chat",
-                checked: Binding<Bool>(
-                    get: { wizard.draft.enableChatRoom },
-                    set: { wizard.draft.enableChatRoom = $0 }
                 )
             )
 
@@ -873,7 +939,7 @@ struct SetupWizardScreen: Screen {
         }
     }
 
-    // MARK: - Step 10: Summary ("Ready to Go" — Standard Platinum Multi-Column List)
+    // MARK: - Step 11: Summary ("Ready to Go" — Standard Platinum Multi-Column List)
 
     @UIBuilder
     private func renderSummaryStep(width: Float) -> Void {
@@ -906,6 +972,9 @@ struct SetupWizardScreen: Screen {
             let p2pDetails = d.enableP2P
                 ? "\"\(wizard.computerName)\" (\(wizard.p2pVisibility.displayLabel))"
                 : "—"
+            let hasLobby = d.enableP2P && d.enableLobby && !PlatformBridge.isBrowserHosted
+            let chatDetails = [d.enableChatRoom ? "Chat room" : nil, hasLobby ? "Lobby" : nil]
+                .compactMap { $0 }.joined(separator: ", ")
             let mcpDetails: String = {
                 guard d.enableMCP else { return "—" }
                 var parts = ["Ready for Claude / Cursor"]
@@ -914,7 +983,6 @@ struct SetupWizardScreen: Screen {
             }()
             var enabledExtras: [String] = []
             if d.enableTimeServer { enabledExtras.append("Time Server") }
-            if d.enableChatRoom { enabledExtras.append("Chat Room") }
             if d.enableMacIPGateway { enabledExtras.append("MacIP") }
             if d.enableARAPServer { enabledExtras.append("Dial-In") }
             if d.enableNetBootServer { enabledExtras.append("NetBoot") }
@@ -925,6 +993,7 @@ struct SetupWizardScreen: Screen {
                 ("Virtual Printers", d.enablePrinting ? "On" : "Off", prnDetails),
                 ("Retro Proxy", proxyOn ? "On" : "Off", proxyDetails),
                 ("Peer Sharing", d.enableP2P ? "On" : "Off", p2pDetails),
+                ("Chat", chatDetails.isEmpty ? "Off" : "On", chatDetails.isEmpty ? "—" : chatDetails),
                 ("AI Assistants (MCP)", d.enableMCP ? "On" : "Off", mcpDetails),
                 ("Optional Services", enabledExtras.isEmpty ? "Off" : "On", enabledExtras.isEmpty ? "None" : enabledExtras.joined(separator: ", ")),
             ]
@@ -1010,7 +1079,8 @@ struct SetupWizardScreen: Screen {
         }
 
         let primaryTitle = isRemoteStep ? "Connect" : (isLast ? "Finish" : "Continue")
-        let primaryEnabled = isRemoteStep ? canConnectRemote : true
+        let primaryEnabled = isRemoteStep
+            ? canConnectRemote : step != .p2p || wizard.friendCodeProblem(appState: appState) == nil
 
         let trailing: [DialogButton] = [
             DialogButton("Go Back", minWidth: 92, enabled: !isFirst) { [self] in

@@ -54,13 +54,15 @@ struct SetupWizardDefaultsTests {
         #expect(draft.p2pZoneName == "AfterTalk")
         #expect(draft.p2pVisibilityIndex == 1)
 
+        // Chat defaults on, with the Lobby
+        #expect(draft.enableChatRoom && draft.enableLobby)
+
         // MCP defaults on
         #expect(draft.enableMCP)
         #expect(!draft.mcpReadOnly)
 
         // Extras default unchecked
         #expect(!draft.enableTimeServer)
-        #expect(!draft.enableChatRoom)
         #expect(!draft.enableMacIPGateway)
         #expect(!draft.enableARAPServer)
         #expect(!draft.enableNetBootServer)

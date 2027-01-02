@@ -56,7 +56,7 @@ Docker Desktop on a Mac or PC wonâ€™t work for this, because its containers canâ
 
 ### On another computer
 
-Create the configuration, add a service and start the daemon. This example shares a folder:
+Create the configuration, add a service and start the daemon. A new configuration already has a [chat room](/AfterTalk/docs/chat/). This example also shares a folder:
 
 ```bash
 # Create daemon.json and a file for encrypted passwords

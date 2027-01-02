@@ -570,7 +570,7 @@ Without `--config`, the commands use your own `daemon.json`. If you have none an
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft daemon init` | Initialize versioned `daemon.json` and `0600` ChaCha20-Poly1305 credential vault | `--config <path>`, `--host-name <name>`, `--interface <iface>`, `--force` |
+| `aft daemon init` | Initialize versioned `daemon.json` and `0600` ChaCha20-Poly1305 credential vault. A new configuration has one service, a chat room | `--config <path>`, `--host-name <name>`, `--interface <iface>`, `--force` |
 | `aft daemon run` | Run the multi-service daemon supervisor in the foreground (`SIGHUP` hot-reload, `SIGTERM` clean shutdown) | `--config <path>`, `--status-file <path>`, `--interface <iface>`, `--admin-port <port>`, `--admin-bind <host>`, `--listen <host:port>`, `--tls-mode <auto\|custom\|proxy>`, `--tls-cert <pem>`, `--tls-key <pem>`, `--admin-assets-dir <dir>`, `--auto-init` |
 | `aft daemon status` | Inspect live running daemon PID, supervised services, peer ID, and LAN endpoint | `--config <path>`, `--status-file <path>`, `--json` |
 | `aft daemon config` | Inspect, validate, edit supervised services, and store/read encrypted vault secrets (`path`, `show`, `validate`, `add-service`, `remove-service`, `enable-service`, `disable-service`, `set-secret`, `get-secret`) | `--config <path>`, `--config-json <json>`, `--value-stdin` |

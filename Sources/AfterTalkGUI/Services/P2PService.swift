@@ -780,6 +780,25 @@ final class P2PService {
         setTransientFeedback("Copied the invite link (single-use, expires in 7 days).")
     }
 
+    /// Makes a link with the usual permissions and puts it on the clipboard.
+    /// - Parameter name: The name that this computer is about to get.
+    func copyNewInviteLink(name: String) async -> Bool {
+        guard let manager else { return false }
+        PlatformBridge.copyToClipboard(await manager.createInviteURI(name: name).uri)
+        return true
+    }
+
+    /// Why no trust request can go to a peer code or invite link. `nil` if one can.
+    func problem(withPeerCode code: String) -> String? {
+        do {
+            let peer = try NodeIdentity.parsePeerReference(code.trimmingCharacters(in: .whitespacesAndNewlines))
+            guard peer.isPeerCode else { return "This is not a peer code or an invite link." }
+            return peer.peerID == identity?.peerID ? "This is your own code. Your friend needs it, not you." : nil
+        } catch {
+            return "This is not a peer code or an invite link."
+        }
+    }
+
     func sendTrustRequestFromDraft() {
         let ref = addPeerCodeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let noteText = addPeerNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -798,7 +817,7 @@ final class P2PService {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                if !self.snapshot.isRunning {
+                if !self.snapshot.isRunning, !self.isStarting {
                     self.start()
                 }
                 let req = try await mgr.sendTrustRequest(peerReference: ref, note: noteText)

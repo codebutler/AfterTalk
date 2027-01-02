@@ -11,9 +11,11 @@ Follow the [Installation guide](/AfterTalk/docs/install/) to install AfterTalk o
 
 ## 2. Finish Setup Assistant
 
-1. In **Setup Assistant**, click **Continue**. On macOS, install the **AfterTalk Helper** under **System Integration** so AfterTalk can use physical Ethernet for AppleTalk.
+1. In **Setup Assistant**, check the **Computer Name**. Others see it on everything you share and in chats. Then click **Continue**. On macOS, install the **AfterTalk Helper** under **System Integration** so AfterTalk can use physical Ethernet for AppleTalk.
 2. Choose any services you want to start right away (file sharing, virtual printers, or Retro Proxy). If you only want to browse a vintage Mac’s disk first, leave them off.
-3. Click **Finish**. You can reopen the assistant anytime from **File → Setup Assistant…**.
+3. On the **Peer Sharing** page, you can already [link up with a friend](/AfterTalk/docs/peers/#link-with-a-friend): click **Copy Invite Link** and send them the link, or paste the one they sent you.
+4. On the **Chat** page, choose whether to open a [chat room](/AfterTalk/docs/chat/) on your network and whether to show the Lobby, where you can meet other AfterTalk users. Both are on unless you turn them off.
+5. Click **Finish**. You can reopen the assistant anytime from **File → Setup Assistant…**.
 
 ![AfterTalk Setup Assistant welcome window choosing between setting up this computer or connecting to a remote host](/AfterTalk/gui/light/wizard-welcome.png)
 ![AfterTalk Setup Assistant welcome window choosing between setting up this computer or connecting to a remote host](/AfterTalk/gui/dark/wizard-welcome.png)

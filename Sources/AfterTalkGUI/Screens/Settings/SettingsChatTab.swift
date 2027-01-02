@@ -65,7 +65,7 @@ extension SettingsScreen {
                     Text("Room Name:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: fieldX)
                     SetNextItemWidth(fieldWidth)
-                    InputText("##chat_room_name", text: Binding(
+                    InputTextWithHint("##chat_room_name", hint: chat.defaultRoomName, text: Binding(
                         get: { chat.roomName },
                         set: { chat.roomName = $0; chat.persistConfig() }
                     ))

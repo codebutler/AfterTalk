@@ -82,6 +82,18 @@
           "slug": "wizard-p2p",
           "theme": "light"
         },
+        "07-wizard-p2p-dark.png": {
+          "slug": "wizard-p2p",
+          "theme": "dark"
+        },
+        "07b-wizard-chat-dark.png": {
+          "slug": "wizard-chat",
+          "theme": "dark"
+        },
+        "07b-wizard-chat.png": {
+          "slug": "wizard-chat",
+          "theme": "light"
+        },
         "08-wizard-mcp.png": {
           "slug": "wizard-mcp",
           "theme": "light"

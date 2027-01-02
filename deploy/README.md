@@ -5,7 +5,7 @@ This directory contains reference service templates for running AfterTalk headle
 ## Quick Start
 
 ```bash
-# 1. Initialize daemon.json and its 0600 encrypted credential vault
+# 1. Initialize daemon.json, which starts with a chat room, and its 0600 encrypted credential vault
 aft daemon init --host-name "Studio Pi"
 
 # 2. Store any service passwords securely in the encrypted vault (never plaintext in daemon.json)
