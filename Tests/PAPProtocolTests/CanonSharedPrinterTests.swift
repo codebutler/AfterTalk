@@ -28,7 +28,7 @@ import Testing
         let job = try Self.job()
         let file = try #require(StyleWriterPrintFile(dataFork: job))
         #expect(file.model == .canonBJC4550)
-        let spool = try CanonSpool(job: job)
+        let spool = try CanonSpool(job: job, format: .bjc4550)
         #expect(spool.data.prefix(512) == Data(count: 512))
         #expect(spool.resources[1].map(\.id) == [-8192, -7840, 0, 1, 2])
         #expect(number(spool.resources[1][0].data) == file.pages.map(\.count).max())
@@ -51,7 +51,7 @@ import Testing
 
     @Test("The print record is as recorded from Canon's driver for US Letter, with the number of pages")
     func printRecord() throws {
-        let record = try CanonSpool(job: Self.job()).resources[0][0].data
+        let record = try CanonSpool(job: Self.job(), format: .bjc4550).resources[0][0].data
         #expect(record.map { String(format: "%02x", $0) }.joined() == """
             00020000004800480000000002fb0250fff8fff70310025bb302052803fc0000000001680168000000000ee70b90016800500b40\
             000000000001010100000001270f0001010100000000000000000000000001060064000d00006a92063200020001270f0100a200\
@@ -67,7 +67,7 @@ import Testing
         try file.appendText("one\u{0C}two")
         let job = file.job(title: "report")
         #expect(StyleWriterPrintFile(dataFork: job)?.model == .canonBJC2100)
-        let spool = try CanonSpool(job: job)
+        let spool = try CanonSpool(job: job, format: .bjc2100)
         #expect(spool.data == file.pages.reduce(Data(), +))
         #expect(spool.resources.map { $0.map(\.type) } == [
             ["PREC"] + [String](repeating: "STR ", count: 5) + ["cPin", "Rdrt", "sTan"], ["Page", "Page", "Page"], ["Page"],
@@ -94,6 +94,19 @@ import Testing
         #expect(index.dropFirst(68).allSatisfy { $0 == 0 })
     }
 
+    @Test("A saved job for another printer gets the format of the printer it is sent to", arguments: [
+        StyleWriterPrintFile.Model.canonBJC4550, .canonBJC2100, ClassicPrinterType.styleWriter.printFile,
+    ])
+    func savedJob(_ model: StyleWriterPrintFile.Model?) throws {
+        var file = StyleWriterPrintFile(for: try #require(model))
+        try file.appendText("one")
+        for format in [CanonSpool.Format.bjc4550, .bjc2100] {
+            let spool = try CanonSpool(job: file.job(title: "saved"), format: format)
+            #expect(spool.data.range(of: file.pages[0]) != nil)
+            #expect(spool.resources[0][4].data.dropFirst() == Data(format.driverName.utf8))
+        }
+    }
+
     @Test("Rows with a color image are marked as such")
     func color() async throws {
         try await onOwnThreads {
@@ -102,7 +115,7 @@ import Testing
             for color in [false, true] {
                 var file = StyleWriterPrintFile(for: .canonBJC4550)
                 try file.appendImage(image, isSheet: false, color: color)
-                let spool = try CanonSpool(job: file.job(title: "photo"))
+                let spool = try CanonSpool(job: file.job(title: "photo"), format: .bjc4550)
                 let ink = Data(spool.data.suffix(53_056))
                 #expect(ink[5] == (color ? 255 : 0))
                 #expect(Array(ink[51_006..<51_008]) == (color ? [0xFF, 0xFF] : [0, 1]))
@@ -122,8 +135,8 @@ import Testing
         file.replaceSubrange(2..<6, with: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: file.count >> $0) })
         file.replaceSubrange(10..<12, with: [1, 0xF5])
         #expect(StyleWriterPrintFile(dataFork: file)?.pages.count == 501)
-        #expect(throws: CanonSharedPrinterDriver.Failure.invalidJob) { try CanonSpool(job: file) }
-        #expect(throws: CanonSharedPrinterDriver.Failure.invalidJob) { try CanonSpool(job: Data("text".utf8)) }
+        #expect(throws: CanonSharedPrinterDriver.Failure.invalidJob) { try CanonSpool(job: file, format: .bjc4550) }
+        #expect(throws: CanonSharedPrinterDriver.Failure.invalidJob) { try CanonSpool(job: Data("text".utf8), format: .bjc4550) }
     }
 
     @Test("The Mac gets the whole job in the recorded order, after the jobs before it", .timeLimit(.minutes(5)))
@@ -143,7 +156,7 @@ import Testing
             try await reply(jobsAhead: 1, on: connection)
             try await reply(jobsAhead: 0, on: connection)
 
-            let spool = try CanonSpool(job: job)
+            let spool = try CanonSpool(job: job, format: .bjc4550)
             var data = Data()
             var next = try await message(from: connection)
             while next[2] == 0 {
@@ -223,7 +236,7 @@ import Testing
         let listener = await ADSPListener.listen(on: listening)
         let socket = try await client.openSocket()
         try await body(
-            CanonSharedPrinterDriver(answerWait: answerWait), listening.address, PrinterLink(io: socket, localAddress: socket.address),
+            CanonSharedPrinterDriver(.canonBJC4550, format: .bjc4550, answerWait: answerWait), listening.address, PrinterLink(io: socket, localAddress: socket.address),
             Mac(listener: listener)
         )
         await listener.close()

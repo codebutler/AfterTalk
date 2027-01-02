@@ -94,7 +94,8 @@ public enum PrinterDrivers {
         StyleWriterPrinterDriver(.styleWriter),
         RasterPAPPrinterDriver(.epsonStylus),
         EpsonSharedPrinterDriver(),
-        CanonSharedPrinterDriver(),
+        CanonSharedPrinterDriver.bjc4550,
+        CanonSharedPrinterDriver.bjc2100,
         RasterPAPPrinterDriver(.colorStyleWriter4500, .colorStyleWriter6500),
         StyleWriterPrinterDriver(.laserWriter300),
     ]

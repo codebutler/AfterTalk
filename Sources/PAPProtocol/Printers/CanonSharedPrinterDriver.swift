@@ -58,10 +58,21 @@ extension StyleWriterPrintFile.Model {
 /// The printer has no network port. `BJ Backgrounder` on the Mac takes a ``CanonSpool`` over ADSP, and the Mac prints
 /// it with Canon's driver, so this one never makes the printer's own data.
 struct CanonSharedPrinterDriver: PrinterDriver {
-    let printers = [ClassicPrinterType.canonBJC4550, .canonBJC2100]
+    let printers: [ClassicPrinterType]
+    /// The jobs of Canon's driver for this printer, whatever printer a saved job was made for.
+    private let format: CanonSpool.Format
 
     /// How long the Mac may take to answer, or to report progress with the jobs before this one. Tests shorten it.
-    var answerWait: Duration = .seconds(300)
+    private let answerWait: Duration
+
+    static let bjc4550 = Self(.canonBJC4550, format: .bjc4550)
+    static let bjc2100 = Self(.canonBJC2100, format: .bjc2100)
+
+    init(_ printer: ClassicPrinterType, format: CanonSpool.Format, answerWait: Duration = .seconds(300)) {
+        printers = [printer]
+        self.format = format
+        self.answerWait = answerWait
+    }
 
     /// Makes the same kind of job as for a StyleWriter. ``send(_:to:over:status:progress:)`` turns it into Canon's.
     func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
@@ -85,7 +96,7 @@ struct CanonSharedPrinterDriver: PrinterDriver {
         status: (@Sendable (String) -> Void)?,
         progress: (@Sendable (Int, Int) -> Void)?
     ) async throws {
-        let spool = try CanonSpool(job: job)
+        let spool = try CanonSpool(job: job, format: format)
         try await withSession(at: printer, over: link) { session in
             try await session.send(.hello, user: spool.user, document: spool.title)
             while case let ahead = try await session.jobsAhead(), ahead > 0 {
