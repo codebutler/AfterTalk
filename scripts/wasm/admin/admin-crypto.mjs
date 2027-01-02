@@ -43,6 +43,16 @@ export function makeAdminPairingKey(daemonID, oneTimeSecret) {
 }
 
 /**
+ * The admin key or link in the part of an address after `#`: `#key=...` or `#aftertalk://admin/...`, else ''.
+ * A link comes back as it is, since `parseAdminPairingKey` decodes its `%` codes.
+ */
+export function adminKeyInHash(hash) {
+  const text = hash.replace(/^#/, '');
+  if (text.toLowerCase().startsWith('aftertalk://admin/')) return text;
+  return new URLSearchParams(text).get('key') || '';
+}
+
+/**
  * Parses a single-use `aftadmin1...` key or `aftertalk://admin/...` link:
  * `version || daemon ID (32 bytes) || one-time secret (32 bytes)`.
  */
@@ -54,14 +64,8 @@ export function parseAdminPairingKey(raw) {
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const webURL = new URL(trimmed);
-      const hash = webURL.hash.replace(/^#/, '');
-      if (hash.toLowerCase().startsWith('aftertalk://admin/')) {
-        trimmed = hash;
-      } else {
-        const hp = new URLSearchParams(hash);
-        const extracted = hp.get('key') || webURL.searchParams.get('key');
-        if (extracted) trimmed = extracted.trim();
-      }
+      const extracted = adminKeyInHash(webURL.hash) || webURL.searchParams.get('key');
+      if (extracted) trimmed = extracted.trim();
     } catch {}
   }
 
