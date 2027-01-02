@@ -272,6 +272,40 @@ struct PeerFileTests {
         #expect(asked() == all)
     }
 
+    @Test("All files go on when the next connection comes while the last one is ending")
+    func linksOverlap() async throws {
+        let (nodes, ids) = try await pair(), folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var offers: [LobbyStamp] = []
+        for number in 0..<PeerFiles.maxFiles {
+            offers.append(try await nodes[0].sendLobbyFile(makeFile("\(number)", size: 10, in: folder), toNodeNamed: "Ben").id)
+        }
+        let all = offers
+        #expect(await eventually {
+            for id in all where await transfer(nodes[1], id)?.step != .offered { return false }
+            return true
+        })
+        for node in nodes { await node.stop() }
+
+        let files = nodes[1].files, anna = ids[0].lobbyKeys.author, target = folder.appendingPathComponent("In")
+        for id in all { try await files.accept(id, into: target) }
+        var link = UUID()
+        await files.connect(link, to: anna) { _ in }
+        await files.resume(link)
+        // The two meet at another place each time.
+        for _ in 0..<50 {
+            let sent = Sent(), next = UUID(), old = link
+            async let end: Void = files.disconnect(old)
+            await files.connect(next, to: anna) { message in sent.messages.withLock { $0.append(message) } }
+            await files.resume(next)
+            await end
+            let asked = sent.messages.withLock { $0.compactMap { if case .get(let id, _, _) = $0 { id } else { nil } } }
+            #expect(Set(asked) == Set(all))
+            link = next
+        }
+        await files.disconnect(link)
+    }
+
     @Test("A peer gets nothing but the file that it was offered")
     func onlyWhatWasOffered() async throws {
         let (nodes, ids) = try await pair(), folder = try makeFolder()

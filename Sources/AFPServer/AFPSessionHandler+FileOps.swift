@@ -149,16 +149,12 @@ extension AFPSessionHandler {
         guard let fork = openForks.removeValue(forKey: forkRef) else {
             return .error(AFPResultCode.paramErr.rawValue)
         }
-        // Inside AppleTalk 2nd Ed., Ch. 13, p. 13-56: FPCloseFork automatically releases
-        // all byte-range locks held by this OForkRefNum.
-        shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
-
         // The reference is gone either way; a close the volume refused is
         // the client's error to see (data may not have reached storage).
         // Some volumes store what was written only now.
         defer { if fork.canWrite { shared.noteContentChange(volumeID: fork.volumeID) } }
         do {
-            try await fork.handle.close(reason: .client)
+            try await close(fork, forkRef, reason: .client)
             return .success()
         } catch {
             logger.error("CloseFork failed: \(error)")
@@ -592,6 +588,8 @@ extension AFPSessionHandler {
         let forkKey = fork.syncKey
 
         if isUnlock {
+            // Whoever locks the range next must read what was written under this lock.
+            do { try await fork.handle.writePending() } catch { return failure(error) }
             let rc = shared.byteRangeLocks.unlock(
                 forkKey: forkKey,
                 sessionID: id,
@@ -843,6 +841,8 @@ extension AFPSessionHandler {
         let forkKey = fork.syncKey
 
         if isUnlock {
+            // Whoever locks the range next must read what was written under this lock.
+            do { try await fork.handle.writePending() } catch { return failure(error) }
             let rc = shared.byteRangeLocks.unlock(
                 forkKey: forkKey,
                 sessionID: id,

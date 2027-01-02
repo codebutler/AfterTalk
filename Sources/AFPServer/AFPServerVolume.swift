@@ -166,6 +166,9 @@ public protocol ForkHandle: Sendable {
     /// "unknown").
     func getLength() async throws -> Int64
     func setLength(_ length: Int64) async throws
+    /// Passes on writes that this fork has collected, so that other opens of the file see them. Unlike ``flush()`` it
+    /// doesn't wait for the disk.
+    func writePending() async throws
     /// Flush any buffered writes for this fork (`FPFlushFork`, `0x0B`).
     func flush() async throws
     /// Durably commit fork data and metadata to stable storage (`FPSyncFork`, `0x4F`, AFP 3.2+).
@@ -178,6 +181,9 @@ public protocol ForkHandle: Sendable {
 }
 
 extension ForkHandle {
+    /// Write-through handles have nothing to pass on.
+    public func writePending() async throws {}
+
     /// Write-through handles have nothing to flush.
     public func flush() async throws {}
 
