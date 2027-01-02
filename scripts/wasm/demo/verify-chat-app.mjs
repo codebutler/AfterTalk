@@ -123,8 +123,9 @@ async function chatFrom(cdp, spec, nickname) {
     await mac.settle(`${spec.name} to start`, 12_000, BOOT_MS);
     await mac.picture('desktop');
     if (!await cdp.eval(`${mac.api}.hasDiskChanges`)) throw new Error('Its disk has no programs of ours');
-    // The place from scripts/wasm/preinstall_chat.py, which is the corner of the icon.
-    await mac.doubleClick(spec.screenWidth - 64 + 16, Math.floor(spec.screenHeight / 2) - 48 + 16);
+    // scripts/wasm/preinstall_chat.py sets the corner of the icon. Up to System 7 the Finder counts from below
+    // the menu bar, so this is the lower part of the icon on some Macs and the upper one on others.
+    await mac.doubleClick(spec.screenWidth - 64 + 16, Math.floor(spec.screenHeight / 2) - 48 + 26);
     await sleep(25_000); // The room's name comes a few seconds after the window
     await mac.picture('rooms');
     await mac.type(nickname);
@@ -136,6 +137,13 @@ async function chatFrom(cdp, spec, nickname) {
     await mac.press('Enter');
     await until(`what ${nickname} wrote`, async () => (await chatRoom(cdp)).messages > messages, 30_000);
     await sleep(3000);
+  } catch (err) {
+    if (spec.emulator === 'snow') { // TEMPORARY: where did the Finder put it?
+      await mac.picture('failed');
+      await mac.doubleClick(472, 50);
+      await sleep(8000);
+    }
+    throw err;
   } finally {
     await mac.picture('end').catch((err) => console.log(`No picture: ${err.message}`));
     await cdp.eval(`window.afterTalkDemo.stopMachine(${JSON.stringify(spec.id)}).then(() => true)`);

@@ -166,6 +166,10 @@ def install(image: Path, program: Path, has_aliases: bool, place: Tuple[int, int
     start = hfs_partition(image)
     with HFSDisk(image) as disk:
         disk.add_macbinary(":", renamed)
+        if not has_aliases:
+            # The Finder of System 6 puts a file that it sees for the first time back into the disk's window, so ours
+            # has to look known. Then it gets its icon only when the Finder makes its Desktop file anew.
+            disk._run("hdel", ":Desktop")
         print(disk.listing(":"))
     volume = Volume(bytearray(image.read_bytes()), start)
     now = int(time.time()) + MAC_EPOCH
@@ -186,7 +190,7 @@ def install(image: Path, program: Path, has_aliases: bool, place: Tuple[int, int
         volume.set_finder_info(link, IS_ALIAS | HAS_CUSTOM_ICON | INITED, place)
         volume.set_finder_info(file, HAS_BUNDLE)
     else:
-        volume.set_finder_info(file, HAS_BUNDLE, place, ON_DESKTOP)
+        volume.set_finder_info(file, HAS_BUNDLE | INITED, place, ON_DESKTOP)
     image.write_bytes(volume.image)
 
 
