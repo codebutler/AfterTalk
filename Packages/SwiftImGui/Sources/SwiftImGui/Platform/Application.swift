@@ -888,7 +888,7 @@ public final class Application {
     }
 
     @MainActor
-    private static func beginAnimationFrameCycle() {
+    internal static func beginAnimationFrameCycle() {
         needsAnimationFrame = false
         redrawLock.lock()
         pendingRedrawFlag = false
