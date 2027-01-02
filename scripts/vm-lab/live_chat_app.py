@@ -19,7 +19,7 @@ import time
 import traceback
 import wave
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -427,6 +427,9 @@ def use_pictures(macs: Dict[str, Mac], room: Server, work: Path) -> bool:
         time.sleep(20)
         for other in macs.values():
             other.screenshot(f"picture-from-{name.lower()}")
+            if name != "Edsger" and not isinstance(other, SnowMac) and count_sky(other) < 5000:
+                log(f"PROBLEM {name}: the picture looks wrong on another Mac")
+                ok = False
     return ok
 
 
@@ -467,8 +470,17 @@ def choose_picture(mac: Mac) -> None:
 
 def count_green(mac: Mac) -> int:
     """The dots of pure green in the transcript."""
+    return count_dots(mac, lambda red, green, blue: red < 60 and green > 180 and blue < 60)
+
+
+def count_sky(mac: Mac) -> int:
+    """The dots in the blue of the sky of the picture file."""
+    return count_dots(mac, lambda red, green, blue: red < 60 and 110 < green < 200 and blue > 200)
+
+
+def count_dots(mac: Mac, matches: Callable[[int, int, int], bool]) -> int:
     pixels = mac.pixels()
-    return sum(pixels[i] < 60 and pixels[i + 1] > 180 and pixels[i + 2] < 60
+    return sum(matches(*pixels[i:i + 3])
                for y in range(45, 265) for i in range(((y - MENU_BAR_ROWS) * mac.width + 12) * 3, ((y - MENU_BAR_ROWS) * mac.width + 320) * 3, 3))
 
 

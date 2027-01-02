@@ -244,6 +244,7 @@ void LosePicture(Connection *connection, unsigned long number) {
 static Handle DrawInColor(PicHandle picture, const Rect *bounds) {
     short width = bounds->right, height = bounds->bottom, row = RowBytes(width, 8), y;
     GWorldPtr world = NULL;
+    PixMapHandle map;
     CGrafPtr port;
     GDHandle device;
     Handle dots = NewLargeHandle((long)row * height);
@@ -258,8 +259,9 @@ static Handle DrawInColor(PicHandle picture, const Rect *bounds) {
     }
     GetGWorld(&port, &device);
     SetGWorld((CGrafPtr)world, NULL);
-    if (LockPixels(GetGWorldPixMap(world))) {
-        PixMapHandle map = GetGWorldPixMap(world);
+    // GetGWorldPixMap gives this too, but only since System 7 (Imaging With QuickDraw, p. 6-32).
+    map = ((CGrafPtr)world)->portPixMap;
+    if (LockPixels(map)) {
         Ptr from;
         EraseRect(bounds);
         DrawPicture(picture, bounds);
