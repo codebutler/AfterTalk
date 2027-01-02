@@ -2,6 +2,7 @@
 // AfterTalkClientTests
 
 import Foundation
+import PAPProtocol
 import Testing
 @testable import AfterTalkClient
 
@@ -33,13 +34,8 @@ struct SetupWizardDefaultsTests {
 
         // Printing defaults on with all 5 Classic AppleTalk virtual printers enabled
         #expect(draft.enablePrinting)
-        #expect(draft.enableLaserWriter)
-        #expect(draft.enableImageWriterII)
-        #expect(draft.enableImageWriterLQ)
-        #expect(draft.enableDeskWriter)
-        #expect(draft.enableStyleWriter)
+        #expect(draft.virtualPrinters == Set(ClassicPrinterType.hostable))
         #expect(!draft.enableLPR)
-        #expect(draft.enabledVirtualPrinterCount == 5)
         #expect(draft.printOutputDirectory == "/Users/alice/Downloads/AfterTalk Prints")
 
         // Retro Proxy defaults on

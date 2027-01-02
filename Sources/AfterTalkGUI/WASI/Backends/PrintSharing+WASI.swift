@@ -247,142 +247,136 @@ extension PrintSharingService {
             showLPR(lpr, host: "10.0.2.1", port: port)
         }
 
-        let printers = configuration.buildPAPConfigurations()
-        var hosted: PAPMultiPrinterServer?
-        if !printers.isEmpty {
-            // Ensure AfterTalk's EtherTalk Phase 2 node has completed AARP address acquisition
-            // before opening PAP Session Listening Sockets and registering NBP names.
-            _ = try await WASIVirtualEnvironment.node.start()
-            try run.checkWanted()
+        // Ensure AfterTalk's EtherTalk Phase 2 node has completed AARP address acquisition
+        // before opening PAP Session Listening Sockets and registering NBP names.
+        _ = try await WASIVirtualEnvironment.node.start()
+        try run.checkWanted()
 
-            let resolver = peerNameResolver
-            let greenBar = configuration.greenBarPaper
-            let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
-                let rawTitle = job.metadata.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let title = (rawTitle?.isEmpty == false) ? rawTitle! : "\(job.printerType.displayName) Job"
-                let peerName = await resolver?(job.sourceAddress)
-                let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                let suggestedFilename = Self.makeSafePDFFilename(title: rawTitle, printerName: job.printerName)
+        let resolver = peerNameResolver
+        let greenBar = configuration.greenBarPaper
+        let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
+            let rawTitle = job.metadata.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = (rawTitle?.isEmpty == false) ? rawTitle! : "\(job.printerType.displayName) Job"
+            let peerName = await resolver?(job.sourceAddress)
+            let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+            let suggestedFilename = Self.makeSafePDFFilename(title: rawTitle, printerName: job.printerName)
 
-                // Determine payload kind: LaserWriter jobs carry raw PostScript for in-browser
-                // Ghostscript WASM conversion; raster classic printers decode in pure Swift to PDF.
-                let payloadKind: String
-                let payloadData: Data
-                let initialFormat: String
-                let initialDetail: String
-                var conversionError: String? = nil
+            // Determine payload kind: LaserWriter jobs carry raw PostScript for in-browser
+            // Ghostscript WASM conversion; raster classic printers decode in pure Swift to PDF.
+            let payloadKind: String
+            let payloadData: Data
+            let initialFormat: String
+            let initialDetail: String
+            var conversionError: String? = nil
 
-                switch job.printerType {
-                case .laserWriter:
-                    payloadKind = "postscript"
-                    payloadData = job.data
-                    initialFormat = "Converting..."
-                    initialDetail = "Converting PostScript to PDF with Ghostscript..."
-                case .imageWriterII, .imageWriterLQ:
-                    let decoder = ImageWriterDecoder(
-                        options: ImageWriterDecoderOptions(
-                            model: job.printerType == .imageWriterLQ ? .imageWriterLQ : .imageWriterII,
-                            greenBarPaper: greenBar
-                        )
+            switch job.printerType {
+            case .laserWriter:
+                payloadKind = "postscript"
+                payloadData = job.data
+                initialFormat = "Converting..."
+                initialDetail = "Converting PostScript to PDF with Ghostscript..."
+            case .imageWriterII, .imageWriterLQ:
+                let decoder = ImageWriterDecoder(
+                    options: ImageWriterDecoderOptions(
+                        model: job.printerType == .imageWriterLQ ? .imageWriterLQ : .imageWriterII,
+                        greenBarPaper: greenBar
                     )
-                    let decoded = decoder.decode(job.data)
-                    if !decoded.pages.isEmpty {
-                        payloadKind = "pdf"
-                        payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
-                        initialFormat = "Converting..."
-                        initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
-                    } else {
-                        payloadKind = "error"
-                        payloadData = Data()
-                        initialFormat = "Error"
-                        initialDetail = "ImageWriter job produced no printable pages."
-                        conversionError = initialDetail
-                    }
-                case .deskWriter:
-                    let decoded = PCL3Decoder().decode(job.data)
-                    if !decoded.pages.isEmpty {
-                        payloadKind = "pdf"
-                        payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
-                        initialFormat = "Converting..."
-                        initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
-                    } else {
-                        payloadKind = "error"
-                        payloadData = Data()
-                        initialFormat = "Error"
-                        initialDetail = "DeskWriter PCL3 job produced no printable pages."
-                        conversionError = initialDetail
-                    }
-                case .styleWriter:
-                    let decoded = StyleWriterDecoder().decode(job.data)
-                    if !decoded.pages.isEmpty {
-                        payloadKind = "pdf"
-                        payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
-                        initialFormat = "Converting..."
-                        initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
-                    } else {
-                        payloadKind = "error"
-                        payloadData = Data()
-                        initialFormat = "Error"
-                        initialDetail = "StyleWriter job could not be converted to PDF."
-                        conversionError = initialDetail
-                    }
-                default:
-                    // AfterTalk never pretends to be one (``ClassicPrinterType/virtual``), so no job arrives.
+                )
+                let decoded = decoder.decode(job.data)
+                if !decoded.pages.isEmpty {
+                    payloadKind = "pdf"
+                    payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                    initialFormat = "Converting..."
+                    initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                } else {
                     payloadKind = "error"
                     payloadData = Data()
                     initialFormat = "Error"
-                    initialDetail = "\(job.printerType.displayName) jobs can't be converted to PDF."
+                    initialDetail = "ImageWriter job produced no printable pages."
                     conversionError = initialDetail
                 }
-
-                let record = ReceivedPrintJobRecord(
-                    id: job.id,
-                    title: title,
-                    fromAddress: from,
-                    byteCount: job.data.count,
-                    receivedAt: job.receivedAt,
-                    format: initialFormat,
-                    detail: initialDetail,
-                    outputPath: nil,
-                    transport: .pap,
-                    printerType: job.printerType
-                )
-
-                await MainActor.run { [weak self] in
-                    self?.recordReceivedJob(record)
-                    if conversionError == nil {
-                        let metaJSON = Self.encodeMetaJSON(PrintJobBridgeMeta(
-                            jobID: job.id.uuidString,
-                            printerName: job.printerName,
-                            printerType: job.printerType.rawValue,
-                            documentTitle: title,
-                            suggestedFilename: suggestedFilename,
-                            fromAddress: from,
-                            payloadKind: payloadKind
-                        ))
-                        WASIAssetRegistry.notifyPrintJobReceived(metaJSON: metaJSON, data: payloadData)
-                    }
+            case .deskWriter:
+                let decoded = PCL3Decoder().decode(job.data)
+                if !decoded.pages.isEmpty {
+                    payloadKind = "pdf"
+                    payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                    initialFormat = "Converting..."
+                    initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                } else {
+                    payloadKind = "error"
+                    payloadData = Data()
+                    initialFormat = "Error"
+                    initialDetail = "DeskWriter PCL3 job produced no printable pages."
+                    conversionError = initialDetail
                 }
+            case .styleWriter:
+                let decoded = StyleWriterDecoder().decode(job.data)
+                if !decoded.pages.isEmpty {
+                    payloadKind = "pdf"
+                    payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                    initialFormat = "Converting..."
+                    initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                } else {
+                    payloadKind = "error"
+                    payloadData = Data()
+                    initialFormat = "Error"
+                    initialDetail = "StyleWriter job could not be converted to PDF."
+                    conversionError = initialDetail
+                }
+            default:
+                // AfterTalk never pretends to be one (``ClassicPrinterType/virtual``), so no job arrives.
+                payloadKind = "error"
+                payloadData = Data()
+                initialFormat = "Error"
+                initialDetail = "\(job.printerType.displayName) jobs can't be converted to PDF."
+                conversionError = initialDetail
             }
 
-            // Inside AppleTalk Ch. 10 pp. 10-4–10-20: bind each configured printer on a distinct
-            // SLS socket on `WASIVirtualEnvironment.node` and register its NBP entity on NIS socket 2.
-            let server = PAPMultiPrinterServer(
-                source: WASIVirtualEnvironment.node,
-                interface: "wasm0",
-                configurations: printers,
-                onJobReceived: jobCallback
+            let record = ReceivedPrintJobRecord(
+                id: job.id,
+                title: title,
+                fromAddress: from,
+                byteCount: job.data.count,
+                receivedAt: job.receivedAt,
+                format: initialFormat,
+                detail: initialDetail,
+                outputPath: nil,
+                transport: .pap,
+                printerType: job.printerType
             )
-            run.onStop { await server.stop() }
-            try await server.start()
-            try run.checkWanted()
-            hosted = server
-            showPrinters(printers) { await Self.snapshot(of: server) }
+
+            await MainActor.run { [weak self] in
+                self?.recordReceivedJob(record)
+                if conversionError == nil {
+                    let metaJSON = Self.encodeMetaJSON(PrintJobBridgeMeta(
+                        jobID: job.id.uuidString,
+                        printerName: job.printerName,
+                        printerType: job.printerType.rawValue,
+                        documentTitle: title,
+                        suggestedFilename: suggestedFilename,
+                        fromAddress: from,
+                        payloadKind: payloadKind
+                    ))
+                    WASIAssetRegistry.notifyPrintJobReceived(metaJSON: metaJSON, data: payloadData)
+                }
+            }
         }
 
-        showStarted()
-        guard let hosted else { return await run.untilStopped() }
-        await run.poll { await Self.snapshot(of: hosted) } show: { showNetworks($0) }
+        // Inside AppleTalk Ch. 10 pp. 10-4–10-20: each printer has a listening socket (SLS) of its own on
+        // `WASIVirtualEnvironment.node`, and its NBP entity is registered on NIS socket 2.
+        try await hostPrinters(run, configuration: configuration) { printer in
+            let server = PAPMultiPrinterServer(
+                source: WASIVirtualEnvironment.node, interface: "wasm0", configurations: [printer],
+                onJobReceived: jobCallback
+            )
+            return HostedPrinter {
+                try await server.start()
+            } stop: {
+                await server.stop()
+            } snapshot: {
+                await Self.snapshot(of: server)
+            }
+        }
     }
 
     private static func snapshot(of server: PAPMultiPrinterServer) async -> PrinterServers.Snapshot {
@@ -400,6 +394,8 @@ extension PrintSharingService {
             start(on: networks)
         }
     }
+
+    func finishAirPrintJobs() async {}
 
     func startAirPrintBridge(on networks: AppleTalkNetworks, allowEphemeralPort: Bool = false) {
         _ = (networks, allowEphemeralPort)

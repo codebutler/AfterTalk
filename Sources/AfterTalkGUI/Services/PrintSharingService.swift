@@ -82,6 +82,26 @@ enum PrintDestinationKind: Int32, CaseIterable {
     }
 }
 
+/// What the user types to add an AppleTalk printer to the list, or to change one.
+struct AirPrintPrinterDraft {
+    /// The printer in `airPrintPrinters` that is changed, `nil` for a new one.
+    var index: Int?
+    var name = ""
+    var target = ""
+    var type: ClassicPrinterType = .laserWriter
+    var color = AirPrintBridgedPrinterConfig.defaultColorSupport(for: .laserWriter)
+
+    var isComplete: Bool { target.contains { !$0.isWhitespace } }
+}
+
+/// How a virtual printer is started and stopped, and where it runs.
+struct HostedPrinter {
+    let start: @MainActor () async throws -> Void
+    /// Also ends a start that is going on. Can be called twice.
+    let stop: @MainActor () async -> Void
+    let snapshot: @MainActor () async -> PrinterServers.Snapshot
+}
+
 /// Runs the virtual printers and the AirPrint bridge, and keeps their settings.
 @MainActor
 final class PrintSharingService: Sendable {
@@ -97,14 +117,11 @@ final class PrintSharingService: Sendable {
             .value("cupsPrinterName", \.cupsPrinterName),
             .value("enableLPR", \.enableLPR),
             .value("lprPort", \.lprPort),
-            .value("enableLaserWriter", \.enableLaserWriter),
-            .value("enableImageWriterII", \.enableImageWriterII),
-            .value("enableImageWriterLQ", \.enableImageWriterLQ),
-            .value("enableDeskWriter", \.enableDeskWriter),
-            .value("enableStyleWriter", \.enableStyleWriter),
+            .value("virtualPrinters", get: { $0.enabledPrinterTypes.map(\.rawValue) }, set: {
+                $0.enabledPrinters = Set($1.compactMap(ClassicPrinterType.init(rawValue:)))
+            }),
             .value("imageWriterGreenBar", \.imageWriterGreenBar),
             .value("autoStart", \.autoStart),
-            .value("enableAirPrintBridge", \.enableAirPrintBridge),
             .value("airPrintBindHost", \.airPrintBindHost),
             .value("airPrintPort", \.airPrintPort),
             .value("airPrintEnableBonjour", \.airPrintEnableBonjour),
@@ -119,7 +136,7 @@ final class PrintSharingService: Sendable {
     private let runner = ServiceRunner()
     let airPrintRunner = ServiceRunner()
 
-    /// Active sub-tab in Settings -> Printing (`0` = Virtual Printers, `1` = AirPrint Bridge).
+    /// Tab in Settings > Printing: `0` = Printers, `1` = Settings.
     @State var selectedSettingsTab: Int32 = 0
 
     // MARK: - Virtual Classic AppleTalk Printers & LPR Config
@@ -128,11 +145,8 @@ final class PrintSharingService: Sendable {
     var computerName: () -> String = { ComputerName.system }
     /// The name that the printers were last started with. Each printer adds its type to it.
     @State var printerName: String = ""
-    @State var enableLaserWriter: Bool = true
-    @State var enableImageWriterII: Bool = false
-    @State var enableImageWriterLQ: Bool = false
-    @State var enableDeskWriter: Bool = false
-    @State var enableStyleWriter: Bool = false
+    /// The printers that are on. Any of ``ClassicPrinterType/hostable``.
+    @State var enabledPrinters: Set<ClassicPrinterType> = [.laserWriter]
     @State var imageWriterGreenBar: Bool = PrintServerServiceConfiguration.Defaults.greenBarPaper
     @State var enableLPR: Bool = PrintServerServiceConfiguration.Defaults.enableLPR
     @State var lprPort: String = "\(PrintServerServiceConfiguration.Defaults.lprPort)"
@@ -151,7 +165,6 @@ final class PrintSharingService: Sendable {
 
     // MARK: - AirPrint / IPP 2.0 Bridge Config
 
-    @State var enableAirPrintBridge: Bool = false
     @State var airPrintBindHost: String = AirPrintBridgeConfiguration.Defaults.bindHost
     @State var airPrintPort: String = "\(AirPrintBridgeConfiguration.Defaults.port)"
     @State var airPrintEnableBonjour: Bool = AirPrintBridgeConfiguration.Defaults.enableBonjour
@@ -160,9 +173,8 @@ final class PrintSharingService: Sendable {
     @State var airPrintZone: String = AirPrintBridgeConfiguration.Defaults.zone
     @State var airPrintPrinters: [AirPrintBridgedPrinterConfig] = []
     @State var selectedAirPrintPrinterIndex: Int32 = -1
-    @State var airPrintDraftName: String = ""
-    @State var airPrintDraftTarget: String = ""
-    @State var airPrintDraftTypeIndex: Int32 = 0
+    @State var showAirPrintModal: Bool = false
+    @State var airPrintDraft = AirPrintPrinterDraft()
     @State var autoStartAirPrint: Bool = false
 
     // MARK: - Virtual Printers Runtime State
@@ -198,8 +210,12 @@ final class PrintSharingService: Sendable {
     var platformRuntime: AnyObject?
     /// The AirPrint bridge, while it runs.
     var airPrintRuntime: AnyObject?
-    /// The virtual AppleTalk printers, while they run.
-    private(set) var livePrinters: (@Sendable () async -> PrinterServers.Snapshot)?
+    /// Waits for accepted AirPrint jobs, to start the bridge again with other printers.
+    private var airPrintChange: Task<Void, Never>?
+    /// The virtual AppleTalk printers that run. Each has its own servers, so that one can stop while others print.
+    private var hostedPrinters: [ClassicPrinterType: HostedPrinter] = [:]
+    /// The nodes that had our virtual printers since the app started. What was found earlier can still name them.
+    private var ownNodes: Set<AppleTalkAddress> = []
     var peerNameResolver: (@Sendable (AppleTalkAddress) async -> String?)?
 
     init() {
@@ -214,18 +230,14 @@ final class PrintSharingService: Sendable {
         }
     }
 
+    /// The printers that are on, in the order of the list.
     var enabledPrinterTypes: [ClassicPrinterType] {
-        var types: [ClassicPrinterType] = []
-        if enableLaserWriter { types.append(.laserWriter) }
-        if enableImageWriterII { types.append(.imageWriterII) }
-        if enableImageWriterLQ { types.append(.imageWriterLQ) }
-        if enableDeskWriter { types.append(.deskWriter) }
-        if enableStyleWriter { types.append(.styleWriter) }
-        return types
+        ClassicPrinterType.hostable.filter(enabledPrinters.contains)
     }
 
-    var hasImageWriterEnabled: Bool {
-        enableImageWriterII || enableImageWriterLQ
+    /// The name that a virtual printer has in the Chooser, or will have once it runs.
+    func chooserName(of printer: ClassicPrinterType) -> String {
+        printer.derivedPrinterName(fromBaseName: isRunning && !printerName.isEmpty ? printerName : computerName())
     }
 
     var sharedAirPrintPrinters: [AirPrintBridgedPrinterConfig] {
@@ -246,6 +258,11 @@ final class PrintSharingService: Sendable {
         isStarting || isAirPrintStarting
     }
 
+    /// The title of Settings > Printing and of Printing Activity.
+    var statusTitle: String {
+        isAnyRunning ? "Printing is on." : isAnyStarting ? "Starting Printing..." : "Printing is off."
+    }
+
     var hasAnyError: Bool {
         !errorMessage.isEmpty || !airPrintErrorMessage.isEmpty
     }
@@ -256,8 +273,7 @@ final class PrintSharingService: Sendable {
 
     var canStartAirPrintBridge: Bool {
         guard PlatformBridge.supportsAirPrintBridge else { return false }
-        return enableAirPrintBridge
-            && !sharedAirPrintPrinters.isEmpty
+        return !sharedAirPrintPrinters.isEmpty
             && parsedAirPrintPort != nil
     }
 
@@ -266,20 +282,19 @@ final class PrintSharingService: Sendable {
     }
 
     private func loadPersistedConfig() {
-        guard Self.settings.load(into: self) else { return }
-        if !airPrintPrinters.isEmpty {
-            selectedAirPrintPrinterIndex = 0
-        }
+        _ = Self.settings.load(into: self)
     }
 
     /// Merge live NBP-discovered AppleTalk printers into `airPrintPrinters`, updating their
-    /// cached network addresses while preserving user-chosen "Share via AirPrint" toggles.
-    func mergeDiscoveredPrinters(_ discovered: [DiscoveredServer]) {
+    /// cached network addresses while preserving which ones are on. Returns whether one that is on has moved.
+    @discardableResult
+    func mergeDiscoveredPrinters(_ discovered: [DiscoveredServer]) -> Bool {
         var updated = airPrintPrinters
+        var hasMoved = false
         var changed = false
 
         for item in discovered {
-            guard let kind = ClassicPrinterType.from(nbpType: item.type) else { continue }
+            guard let kind = ClassicPrinterType.from(nbpType: item.type), !isOwnPrinter(item, kind) else { continue }
             let target = "\(item.object):\(item.type)"
             let addr = "\(item.network).\(item.node).\(item.socket)"
             // Two networks can have printers with the same name.
@@ -307,6 +322,7 @@ final class PrintSharingService: Sendable {
                     updated[existingIdx].address = addr
                     updated[existingIdx].zone = item.zone
                     changed = true
+                    if known.enabled { hasMoved = true }
                 }
             } else {
                 updated.append(AirPrintBridgedPrinterConfig(
@@ -324,11 +340,62 @@ final class PrintSharingService: Sendable {
 
         if changed {
             airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs(updated)
-            if selectedAirPrintPrinterIndex < 0 && !airPrintPrinters.isEmpty {
-                selectedAirPrintPrinterIndex = 0
-            }
             persistConfig()
         }
+        return hasMoved
+    }
+
+    func togglePrinter(_ printer: ClassicPrinterType, enabled: Bool) {
+        if enabled { enabledPrinters.insert(printer) } else { enabledPrinters.remove(printer) }
+        persistConfig()
+    }
+
+    /// Makes a change in the list of virtual printers count at once. While they are on, `hostPrinters` starts or stops
+    /// only what has changed. Ones that are off start only if the user has `turnedOn` one while AirPrint is on.
+    func applyPrinterChange(on networks: AppleTalkNetworks, turnedOn: Bool) {
+        let isOn = isRunning || isStarting
+        guard !enabledPrinterTypes.isEmpty || enableLPR else {
+            if isOn { stop() }
+            return
+        }
+        if isOn {
+            errorMessage = ""
+            if !Self.startsAgainAtLaunch {
+                // The web demo saves nothing when it starts by itself, and now there are saved settings.
+                autoStart = true
+                persistConfig()
+            }
+        } else if turnedOn, isAirPrintRunning || isAirPrintStarting {
+            start(on: networks)
+        }
+    }
+
+    /// The same for the printers that are offered over AirPrint. The jobs that were accepted are printed first.
+    func applyAirPrintChange(on networks: AppleTalkNetworks, turnedOn: Bool = false) {
+        guard isAirPrintRunning || isAirPrintStarting else {
+            if turnedOn, isRunning || isStarting { startAirPrintBridge(on: networks) }
+            return
+        }
+        // The one that waits takes this change too.
+        guard airPrintChange == nil else { return }
+        let bridge = airPrintRuntime
+        airPrintChange = Task { @MainActor [weak self] in
+            await self?.finishAirPrintJobs()
+            guard let self else { return }
+            airPrintChange = nil
+            // Nothing to do if the user has stopped it meanwhile.
+            guard isAirPrintRunning || isAirPrintStarting, airPrintRuntime === bridge else { return }
+            guard !sharedAirPrintPrinters.isEmpty else { return stopAirPrintBridge() }
+            stopAirPrintBridge(persistStop: false)
+            startAirPrintBridge(on: networks, allowEphemeralPort: true)
+        }
+    }
+
+    /// Whether a printer that was found is one of our virtual ones, which are in the list already. Another computer
+    /// can have a printer with the same name.
+    private func isOwnPrinter(_ found: DiscoveredServer, _ type: ClassicPrinterType) -> Bool {
+        type.virtual != nil && found.object == chooserName(of: type)
+            && ownNodes.contains(AppleTalkAddress(network: found.network, node: found.node, socket: 0))
     }
 
     func toggleAirPrintPrinter(at index: Int, enabled: Bool) {
@@ -337,33 +404,52 @@ final class PrintSharingService: Sendable {
         persistConfig()
     }
 
-    func toggleAirPrintPrinterColor(at index: Int, color: Bool) {
-        guard index >= 0 && index < airPrintPrinters.count else { return }
-        airPrintPrinters[index].colorSupported = color
-        persistConfig()
+    func addAirPrintPrinter() {
+        airPrintDraft = AirPrintPrinterDraft()
+        showAirPrintModal = true
     }
 
-    func addManualAirPrintPrinter() {
-        let target = airPrintDraftTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty else { return }
-        let name = airPrintDraftName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let types = PrinterDrivers.supportedTypes
-        let idx = max(0, min(types.count - 1, Int(airPrintDraftTypeIndex)))
-        let pType = types[idx]
-        let isAddr = (try? AddressParser.parseAddress(target)) != nil
-        let entry = AirPrintBridgedPrinterConfig(
+    func editSelectedAirPrintPrinter() {
+        let index = Int(selectedAirPrintPrinterIndex)
+        guard airPrintPrinters.indices.contains(index) else { return }
+        let printer = airPrintPrinters[index]
+        airPrintDraft = AirPrintPrinterDraft(
+            index: index, name: printer.displayName, target: printer.appleTalkTarget, type: printer.printerType,
+            color: printer.colorSupported
+        )
+        showAirPrintModal = true
+    }
+
+    /// Puts what the user has typed in the list. Returns whether that printer is shared.
+    func saveAirPrintDraft() -> Bool {
+        let draft = airPrintDraft
+        guard draft.isComplete else { return false }
+        let target = draft.target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isAddress = (try? AddressParser.parseAddress(target)) != nil
+        let earlier = draft.index.flatMap { airPrintPrinters.indices.contains($0) ? airPrintPrinters[$0] : nil }
+        let isSamePlace = earlier?.appleTalkTarget == target
+        let printer = AirPrintBridgedPrinterConfig(
+            id: earlier?.id,
             displayName: name.isEmpty ? target : name,
             appleTalkTarget: target,
-            printerType: pType,
-            zone: airPrintZone,
-            address: isAddr ? target : "",
-            enabled: true
+            printerType: draft.type,
+            zone: isSamePlace ? earlier?.zone ?? airPrintZone : airPrintZone,
+            address: isSamePlace ? earlier?.address ?? "" : isAddress ? target : "",
+            interface: isSamePlace ? earlier?.interface ?? "" : "",
+            // Left as it was for the type, it depends on the model: a StyleWriter II prints in black only.
+            colorSupported: draft.color == AirPrintBridgedPrinterConfig.defaultColorSupport(for: draft.type)
+                ? nil : draft.color,
+            enabled: earlier?.enabled ?? true
         )
-        airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs(airPrintPrinters + [entry])
-        selectedAirPrintPrinterIndex = Int32(airPrintPrinters.count - 1)
-        airPrintDraftName = ""
-        airPrintDraftTarget = ""
+        if let index = draft.index, earlier != nil {
+            airPrintPrinters[index] = printer
+        } else {
+            airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs(airPrintPrinters + [printer])
+            selectedAirPrintPrinterIndex = Int32(airPrintPrinters.count - 1)
+        }
         persistConfig()
+        return printer.enabled
     }
 
     func removeSelectedAirPrintPrinter() {
@@ -433,7 +519,7 @@ final class PrintSharingService: Sendable {
         do {
             try prepareOutput()
             guard !enabledPrinterTypes.isEmpty || enableLPR else {
-                throw StartProblem("Enable at least one virtual AppleTalk printer type or LPR.")
+                throw StartProblem("Turn on at least one virtual printer or LPR.")
             }
             port = try lprPortForStart(allowEphemeralPort: allowEphemeralPort)
         } catch {
@@ -506,22 +592,89 @@ final class PrintSharingService: Sendable {
         boundLPRAddress = "\(host):\(port)"
     }
 
-    /// Called by `serve` when the AppleTalk printers are up.
-    func showPrinters(_ printers: [PAPServerConfiguration], live: @escaping @Sendable () async -> PrinterServers.Snapshot) {
-        livePrinters = live
-        activePrinterSummary = printers.map(\.printerType.displayName).joined(separator: ", ")
+    /// Called by `serve` after LPR is up. Runs the printers that are on, each by itself, until the service is stopped.
+    ///
+    /// Looks at the list again and again, so a printer that is turned on or off starts or stops, and a job that arrives
+    /// at another one goes on.
+    func hostPrinters(
+        _ run: ServiceRunner.Run,
+        configuration: PrintServerServiceConfiguration,
+        make: @escaping @MainActor (PAPServerConfiguration) -> HostedPrinter
+    ) async throws {
+        run.onStop { [self] in
+            while let (type, printer) = hostedPrinters.first {
+                await printer.stop()
+                hostedPrinters[type] = nil
+            }
+        }
+        try await updateHostedPrinters(run, configuration: configuration, make: make)
+        let printers = await livePrinters()
+        try run.checkWanted()
+        showPrinters(printers)
+        showStarted()
+        await run.poll {
+            do {
+                try await updateHostedPrinters(run, configuration: configuration, make: make)
+            } catch {
+                if run.isWanted { errorMessage = PlatinumForm.friendlyError(error) }
+            }
+            return await livePrinters()
+        } show: {
+            showPrinters($0)
+        }
     }
 
-    /// Called by `serve` again and again while the printers run.
-    func showNetworks(_ snapshot: PrinterServers.Snapshot) {
-        guard livePrinters != nil else { return }
-        networks = snapshot.networks
-        networkPrinters = snapshot.printers
-        showStatus()
+    private func updateHostedPrinters(
+        _ run: ServiceRunner.Run,
+        configuration: PrintServerServiceConfiguration,
+        make: @MainActor (PAPServerConfiguration) -> HostedPrinter
+    ) async throws {
+        var configuration = configuration
+        configuration.printerTypes = enabledPrinterTypes
+        configuration.lprOnly = false
+        for printer in configuration.buildPAPConfigurations() where hostedPrinters[printer.printerType] == nil {
+            let hosted = make(printer)
+            hostedPrinters[printer.printerType] = hosted
+            do {
+                try await hosted.start()
+                try run.checkWanted()
+            } catch {
+                await hosted.stop()
+                hostedPrinters[printer.printerType] = nil
+                // Otherwise it would be tried again at once, and the list would say that it is on.
+                if run.isWanted, isRunning { togglePrinter(printer.printerType, enabled: false) }
+                throw error
+            }
+        }
+        for (type, printer) in hostedPrinters where !enabledPrinters.contains(type) {
+            await printer.stop()
+            hostedPrinters[type] = nil
+            try run.checkWanted()
+        }
     }
 
-    /// Called by `serve` when everything that is enabled is up.
-    func showStarted() {
+    /// Where the virtual AppleTalk printers run now, or `nil` if none does.
+    func livePrinters() async -> PrinterServers.Snapshot? {
+        guard isRunning || isStarting, !hostedPrinters.isEmpty else { return nil }
+        var parts: [PrinterServers.Snapshot] = []
+        for type in ClassicPrinterType.hostable {
+            if let printer = hostedPrinters[type] { parts.append(await printer.snapshot()) }
+        }
+        return PrinterServers.Snapshot(merging: parts)
+    }
+
+    private func showPrinters(_ snapshot: PrinterServers.Snapshot?) {
+        networks = snapshot?.networks ?? []
+        networkPrinters = snapshot?.printers ?? []
+        ownNodes.formUnion(networkPrinters.map {
+            AppleTalkAddress(network: $0.address.network, node: $0.address.node, socket: 0)
+        })
+        activePrinterSummary = ClassicPrinterType.hostable.filter { hostedPrinters[$0] != nil }
+            .map(\.displayName).joined(separator: ", ")
+        if isRunning { showStatus() }
+    }
+
+    private func showStarted() {
         isStarting = false
         isRunning = true
         showStatus()
@@ -540,7 +693,6 @@ final class PrintSharingService: Sendable {
 
     private func showStopped() {
         platformRuntime = nil
-        livePrinters = nil
         networks = []
         networkPrinters = []
         isStarting = false

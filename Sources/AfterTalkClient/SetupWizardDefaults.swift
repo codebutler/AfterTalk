@@ -6,6 +6,7 @@
 
 import AppleTalkCore
 public import Foundation
+public import PAPProtocol
 
 /// Resolution result for the default local folder shared by AppleShare.
 public struct DefaultSharedFolderResolution: Sendable, Codable, Equatable {
@@ -51,11 +52,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
 
     // Virtual Classic AppleTalk Printers
     public var enablePrinting: Bool
-    public var enableLaserWriter: Bool
-    public var enableImageWriterII: Bool
-    public var enableImageWriterLQ: Bool
-    public var enableDeskWriter: Bool
-    public var enableStyleWriter: Bool
+    public var virtualPrinters: Set<ClassicPrinterType>
     public var enableLPR: Bool
     public var lprPort: String
     public var printOutputDirectory: String
@@ -108,11 +105,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         fileSharingReadOnly: Bool = false,
         fileSharingEnableTCP: Bool = true,
         enablePrinting: Bool = true,
-        enableLaserWriter: Bool = true,
-        enableImageWriterII: Bool = true,
-        enableImageWriterLQ: Bool = true,
-        enableDeskWriter: Bool = true,
-        enableStyleWriter: Bool = true,
+        virtualPrinters: Set<ClassicPrinterType> = Set(ClassicPrinterType.hostable),
         enableLPR: Bool = false,
         lprPort: String = "1515",
         printOutputDirectory: String = "",
@@ -150,11 +143,7 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         self.fileSharingReadOnly = fileSharingReadOnly
         self.fileSharingEnableTCP = fileSharingEnableTCP
         self.enablePrinting = enablePrinting
-        self.enableLaserWriter = enableLaserWriter
-        self.enableImageWriterII = enableImageWriterII
-        self.enableImageWriterLQ = enableImageWriterLQ
-        self.enableDeskWriter = enableDeskWriter
-        self.enableStyleWriter = enableStyleWriter
+        self.virtualPrinters = virtualPrinters
         self.enableLPR = enableLPR
         self.lprPort = lprPort
         self.printOutputDirectory = printOutputDirectory
@@ -175,13 +164,6 @@ public struct SetupWizardDraft: Sendable, Codable, Equatable {
         self.enableMacIPGateway = enableMacIPGateway
         self.enableARAPServer = enableARAPServer
         self.enableNetBootServer = enableNetBootServer
-    }
-
-    /// Number of classic AppleTalk virtual printers currently checked.
-    public var enabledVirtualPrinterCount: Int {
-        [enableLaserWriter, enableImageWriterII, enableImageWriterLQ, enableDeskWriter, enableStyleWriter]
-            .filter { $0 }
-            .count
     }
 }
 
@@ -293,11 +275,6 @@ public enum SetupWizardDefaults {
             fileSharingReadOnly: false,
             fileSharingEnableTCP: true,
             enablePrinting: true,
-            enableLaserWriter: true,
-            enableImageWriterII: true,
-            enableImageWriterLQ: true,
-            enableDeskWriter: true,
-            enableStyleWriter: true,
             enableLPR: false,
             lprPort: "1515",
             printOutputDirectory: printDir,

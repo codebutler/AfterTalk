@@ -101,13 +101,9 @@ struct ServiceTogglingTests {
         var computer = "Studio"
         printing.computerName = { computer }
         func names(_ laserWriter: Bool, _ styleWriter: Bool) -> [String] {
-            printing.enableLaserWriter = laserWriter
-            printing.enableStyleWriter = styleWriter
+            printing.enabledPrinters = Set((laserWriter ? [.laserWriter] : []) + (styleWriter ? [.styleWriter] : []))
             return printing.serverConfiguration(lprPort: 515).buildPAPConfigurations().map(\.printerName)
         }
-        printing.enableImageWriterII = false
-        printing.enableImageWriterLQ = false
-        printing.enableDeskWriter = false
         #expect(names(true, false) == ["Studio LaserWriter"])
         #expect(names(false, true) == ["Studio Color StyleWriter"])
         #expect(names(true, true) == ["Studio LaserWriter", "Studio Color StyleWriter"])
@@ -115,6 +111,85 @@ struct ServiceTogglingTests {
         // The types have different lengths, so a long name is cut in different places.
         computer = "The computer in the back room"
         #expect(names(true, false) + names(false, true) == names(true, true))
+    }
+
+    @Test("A printer that is turned on or off in the list counts at once while printing is on")
+    func togglingPrinters() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("printers-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try await keepingSettings {
+            let networks = AppleTalkNetworks(find: { [] }, make: { _ in throw CancellationError() })
+            let printing = PrintSharingService()
+            printing.enabledPrinters = [.laserWriter]
+            printing.enableLPR = false
+            printing.outputDirectory = folder.path
+            defer { printing.stop() }
+            @MainActor func toggle(_ printer: ClassicPrinterType, _ enabled: Bool) {
+                printing.togglePrinter(printer, enabled: enabled)
+                printing.applyPrinterChange(on: networks, turnedOn: enabled)
+            }
+
+            toggle(.deskWriter, true)
+            #expect(!printing.isStarting && !printing.isRunning, "a click in the list turned printing on")
+
+            printing.start(on: networks)
+            try await wait { printing.isRunning }
+            #expect(printing.activePrinterSummary == "LaserWriter, DeskWriter")
+            toggle(.laserWriter, false)
+            toggle(.imageWriterII, true)
+            #expect(printing.isRunning, "the other printers stopped too")
+            try await wait("\(printing.errorMessage)") { printing.activePrinterSummary == "ImageWriter II, DeskWriter" }
+            #expect(printing.autoStart)
+
+            toggle(.imageWriterII, false)
+            toggle(.deskWriter, false)
+            #expect(!printing.isStarting && !printing.isRunning && !printing.autoStart)
+            #expect(printing.errorMessage.isEmpty)
+        }
+    }
+
+    @Test("An AppleTalk printer can be added, changed and removed in the list of printers")
+    func editingAirPrintPrinters() async throws {
+        try await keepingSettings {
+            let printing = PrintSharingService()
+            printing.airPrintPrinters = []
+            printing.computerName = { "Studio" }
+            func found(_ name: String) -> AfterTalkGUI.DiscoveredServer {
+                AfterTalkGUI.DiscoveredServer(
+                    object: name, type: "LaserWriter", zone: "Upstairs", network: 1, node: 9, socket: 130, interface: "eth0"
+                )
+            }
+            printing.mergeDiscoveredPrinters([found("Office")])
+
+            printing.selectedAirPrintPrinterIndex = 0
+            printing.editSelectedAirPrintPrinter()
+            printing.airPrintDraft.name = "Downstairs"
+            printing.airPrintDraft.color = true
+            #expect(!printing.saveAirPrintDraft(), "it isn't shared")
+            let changed = try #require(printing.airPrintPrinters.first)
+            #expect(changed.displayName == "Downstairs" && changed.colorSupported && changed.address == "1.9.130")
+
+            printing.addAirPrintPrinter()
+            #expect(!printing.saveAirPrintDraft(), "an empty one was added")
+            printing.airPrintDraft.target = "2.7.128"
+            #expect(printing.saveAirPrintDraft())
+            #expect(printing.airPrintPrinters.map(\.address) == ["1.9.130", "2.7.128"])
+            #expect(printing.airPrintPrinters[1].colorSupported == ClassicPrinterType.laserWriter.offersColor)
+            #expect(printing.selectedAirPrintPrinterIndex == 1)
+            printing.removeSelectedAirPrintPrinter()
+            #expect(printing.airPrintPrinters.map(\.displayName) == ["Downstairs"])
+            #expect(printing.airPrintPrinters[0].zone == "Upstairs")
+
+            // Another printer can be in another zone.
+            printing.selectedAirPrintPrinterIndex = 0
+            printing.editSelectedAirPrintPrinter()
+            printing.airPrintDraft.target = "Proof:StyleWriterII"
+            printing.airPrintDraft.type = .styleWriter
+            printing.airPrintDraft.color = AirPrintBridgedPrinterConfig.defaultColorSupport(for: .styleWriter)
+            _ = printing.saveAirPrintDraft()
+            #expect(printing.airPrintPrinters[0].zone == printing.airPrintZone && printing.airPrintPrinters[0].address.isEmpty)
+            #expect(!printing.airPrintPrinters[0].colorSupported, "a StyleWriter II prints in black only")
+        }
     }
 
     @Test("Refreshing keeps printers with the same name on two networks apart, also while one is off")
@@ -175,11 +250,7 @@ struct ServiceTogglingTests {
             )
         case .printers:
             let printing = PrintSharingService()
-            printing.enableLaserWriter = false
-            printing.enableImageWriterII = false
-            printing.enableImageWriterLQ = false
-            printing.enableDeskWriter = false
-            printing.enableStyleWriter = false
+            printing.enabledPrinters = []
             printing.enableLPR = true
             printing.lprBindHost = "127.0.0.1"
             printing.lprPort = "\(try FreePort.tcp())"
