@@ -235,6 +235,7 @@ enum {
 typedef struct {
     unsigned long number, time;  // Seconds since 1904, as on the Mac's own clock
     unsigned char kind, flags;
+    Boolean isOld;               // It was there before we came, so nobody is to be told of it
     long from, to;               // `to` is 0 for the whole room
     Str63 name;
     const unsigned char *text;   // Not a Pascal string, and only there during the call
@@ -278,6 +279,8 @@ void TellLostMessage(void);
 ConstStringPtr RoomName(const Connection *connection);
 typedef enum { kRoomIsAsked, kRoomIsOpen, kRoomRefused } RoomState;
 RoomState GetRoomState(const Connection *connection);
+// Whether the room knows us by this nickname, in MacRoman. It keeps the old one if it does not allow another.
+Boolean HasNickname(const Connection *connection, ConstStringPtr nickname);
 // Whether the list of people is complete. It comes a moment after the room is open.
 Boolean KnowsPeople(const Connection *connection);
 // With the nickname of now, if the room refused us or knows us by another one. What waits to be sent stays.

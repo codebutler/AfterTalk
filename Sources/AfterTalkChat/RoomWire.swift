@@ -339,10 +339,12 @@ enum RoomAnswer {
         return data + string(name) + text(note)
     }
 
-    static func join(session: UInt32, me: UInt32, run: UInt32, start: UInt32, note: String) -> Data {
+    static func join(session: UInt32, me: UInt32, run: UInt32, start: UInt32, note: String, newest: UInt32) -> Data {
         var data = Data()
         for number in [session, me, run, start] { data.appendUInt32BE(number) }
-        return data + text(note)
+        data += text(note)
+        data.appendUInt32BE(newest)
+        return data
     }
 
     /// As many events as fit, the first ones first. The Mac gets the others with its next request.
