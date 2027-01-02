@@ -5,18 +5,10 @@
 
 import ArgumentParser
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
-import Logging
 import Utilities
 import AFPServer
-import AfterTalkChat
 import AppleTalkCore
 import AppleTalkP2P
-import AppleTalkRouter
 
 /// A peer that a command can be told about.
 protocol NamedPeer {
