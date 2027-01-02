@@ -4,7 +4,8 @@
 // Prints to a Canon BJC printer that a Mac shares.
 //
 // References:
-// - `BJ Backgrounder` 1.00B `CODE 3` and `6`, which answers, and `BJC-4550(Server)` 1.00B `PRNT -8173`, which asks
+// - `BJ Backgrounder` 1.00B `CODE 3` and `6`, which answers, and `BJC-4550(Server)` 1.00B `PRNT -8173`, which asks.
+//   `BJC-2100(Server)` 3.42 sends the same messages
 //   (`docs/reverse-engineering/05-printers.md` §4.6).
 // - Inside AppleTalk, Second Edition (1990), Chapter 12: ADSP.
 
@@ -13,24 +14,43 @@ import Foundation
 
 extension ClassicPrinterType {
     /// Canon BJC-4550 that a Mac shares with Canon's own driver.
-    public static let canonShared = ClassicPrinterType(
+    public static let canonBJC4550 = ClassicPrinterType(
         token: "bjc4550",
         displayName: "Shared Canon BJC-4550",
         nbpType: "BJC-4550.Backgrounder",
         kind: .inkjet, transport: "canonADSP",
-        jobFormat: .printFile(.canonShared)
+        jobFormat: .printFile(.canonBJC4550)
+    )
+
+    /// Canon BJC-2100 that a Mac shares with Canon's own driver.
+    public static let canonBJC2100 = ClassicPrinterType(
+        token: "bjc2100",
+        displayName: "Shared Canon BJC-2100",
+        nbpType: "BJC-2100.Backgrounder",
+        kind: .inkjet, transport: "canonADSP",
+        jobFormat: .printFile(.canonBJC2100)
     )
 }
 
 extension StyleWriterPrintFile.Model {
     /// The pages of `BJC-4550(Server)` 1.00B. The pictures are as Apple's, in another file (``CanonSpool``).
-    public static let canonShared = Self(
-        name: "Canon BJC-4550",
-        pageWidth: CanonSpool.dots.width / 5, pageHeight: CanonSpool.dots.height / 5,
-        paper: [-8, -9, 784, 603], paperDots: [-40, -45, 3920, 3015],
-        mark: .init(offset: 24, bytes: [0xB3, 0x02]), // wDev
-        printRecord: { _ in CanonSpool.printRecord() }
+    public static let canonBJC4550 = Self(
+        canon: .bjc4550, paper: [-8, -9, 784, 603], paperDots: [-40, -45, 3920, 3015], mark: [0xB3, 0x02]
     )
+
+    /// The pages of `BJC-2100(Server)` 3.42.
+    public static let canonBJC2100 = Self(
+        canon: .bjc2100, paper: [-8, -17, 784, 595], paperDots: [-40, -85, 3920, 2975], mark: [0xB4, 0x02]
+    )
+
+    /// - Parameter mark: `wDev`, which each driver has a number of its own for.
+    private init(canon format: CanonSpool.Format, paper: [Int], paperDots: [Int], mark: [UInt8]) {
+        self.init(
+            name: "Canon \(format.driverName)", pageWidth: format.dots.width / 5, pageHeight: format.dots.height / 5,
+            paper: paper, paperDots: paperDots, mark: .init(offset: 24, bytes: mark),
+            printRecord: { _ in format.printRecord }
+        )
+    }
 }
 
 /// Prints to Canon BJC printers that a Mac shares from Canon's own driver.
@@ -38,7 +58,7 @@ extension StyleWriterPrintFile.Model {
 /// The printer has no network port. `BJ Backgrounder` on the Mac takes a ``CanonSpool`` over ADSP, and the Mac prints
 /// it with Canon's driver, so this one never makes the printer's own data.
 struct CanonSharedPrinterDriver: PrinterDriver {
-    let printers = [ClassicPrinterType.canonShared]
+    let printers = [ClassicPrinterType.canonBJC4550, .canonBJC2100]
 
     /// How long the Mac may take to answer, or to report progress with the jobs before this one. Tests shorten it.
     var answerWait: Duration = .seconds(300)
@@ -77,7 +97,7 @@ struct CanonSharedPrinterDriver: PrinterDriver {
                 progress?(start + block.count, spool.data.count)
             }
             try await session.send(.endOfData)
-            for resources in [spool.names, spool.pages] {
+            for resources in spool.resources {
                 let body = CanonSpool.message(resources)
                 try await session.send(.resources, argument: UInt32(resources.count), body: body)
             }

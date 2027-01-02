@@ -16,7 +16,7 @@ extension ClassicPrinterType {
         otherTokens: ["csw4100", "colorstylewriter4100", "colorstylewriter4500", "colorstylewriter4000"],
         displayName: "Color StyleWriter 4100/4500",
         nbpType: "ColorStyleWriter4000",
-        // The 4100 may hold its black cartridge, the network doesn't say, and a page sent in three colors needs the other.
+        // The 4100 may hold its black cartridge, the network doesn't say, and a page in color needs the other.
         kind: .inkjet, offersColor: false,
         // 0.04 inches above and 0.46 below are out of reach, and 0.13 more below in color (`hpdj6xx_and_8xx_sizes` and
         // `hpdj680c_sizes`).
