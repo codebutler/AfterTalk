@@ -176,17 +176,6 @@ final class SystemIconTextures {
     private(set) var remoteActions16: ImTextureID = ImTextureID_Invalid
 
     // 16x16 50% checkerboard disabled icons (Classic Mac OS kTransformDisabled for compact toolbar)
-    private(set) var appleShare16Disabled: ImTextureID = ImTextureID_Invalid
-    private(set) var laserWriter16Disabled: ImTextureID = ImTextureID_Invalid
-    private(set) var peers16Disabled: ImTextureID = ImTextureID_Invalid
-    private(set) var proxy16Disabled: ImTextureID = ImTextureID_Invalid
-    private(set) var router16Disabled: ImTextureID = ImTextureID_Invalid
-    private(set) var macip16Disabled: ImTextureID = ImTextureID_Invalid
-    private(set) var time16Disabled: ImTextureID = ImTextureID_Invalid
-    private(set) var chat16Disabled: ImTextureID = ImTextureID_Invalid
-    private(set) var volume16Disabled: ImTextureID = ImTextureID_Invalid
-    private(set) var modem16Disabled: ImTextureID = ImTextureID_Invalid
-    private(set) var mcp16Disabled: ImTextureID = ImTextureID_Invalid
 
     // Classic Mac 2x2 Dither canvas tile textures (128x128 tile of 4x4 repeating 2x2px stipple)
     static let ditherTileSize: Int = 128
@@ -347,17 +336,6 @@ final class SystemIconTextures {
         remoteActions16 = loadIcon("remoteActions_16")
 
         // Classic Mac OS kTransformDisabled 50% checkerboard-masked 16x16 service icons
-        appleShare16Disabled = loadCheckerboardDisabledIcon("appleShare_16")
-        laserWriter16Disabled = loadCheckerboardDisabledIcon("laserWriter_16")
-        peers16Disabled = loadCheckerboardDisabledIcon("peers_16")
-        proxy16Disabled = loadCheckerboardDisabledIcon("proxy_16")
-        router16Disabled = loadCheckerboardDisabledIcon("router_16")
-        macip16Disabled = loadCheckerboardDisabledIcon("macip_16")
-        time16Disabled = loadCheckerboardDisabledIcon("time_16")
-        chat16Disabled = loadCheckerboardDisabledIcon("chat_16")
-        volume16Disabled = loadCheckerboardDisabledIcon("volume_16")
-        modem16Disabled = loadCheckerboardDisabledIcon("modem_16")
-        mcp16Disabled = loadCheckerboardDisabledIcon("mcp_16")
 
         // Open folder 16: apply ttOpen silhouette transform
         if let (rgba, w, h) = loadIconRGBA("folder_16") {
@@ -467,42 +445,6 @@ final class SystemIconTextures {
             if styleWriter32 != ImTextureID_Invalid { return styleWriter32 }
         }
         return large ? laserWriter32 : laserWriter16
-    }
-
-    /// Returns the 32x32 full-color icon when a toolbar service is running/starting,
-    /// or the Classic Mac OS `kTransformDisabled` 50% checkerboard icon when stopped.
-    func serviceIcon32(for service: ToolbarServiceButton, active: Bool) -> ImTextureID {
-        switch service {
-        case .appleShare: return active ? appleShare32 : appleShare32Disabled
-        case .printing: return active ? laserWriter32 : laserWriter32Disabled
-        case .peers: return active ? peers32 : peers32Disabled
-        case .proxy: return active ? proxy32 : proxy32Disabled
-        case .router: return active ? router32 : router32Disabled
-        case .macIP: return active ? macip32 : macip32Disabled
-        case .time: return active ? time32 : time32Disabled
-        case .chat: return active ? chat32 : chat32Disabled
-        case .netBoot: return active ? volume32 : volume32Disabled
-        case .dialIn: return active ? modem32 : modem32Disabled
-        case .mcp: return active ? mcp32 : mcp32Disabled
-        }
-    }
-
-    /// Returns the 16x16 full-color icon when a compact toolbar service is running/starting,
-    /// or the Classic Mac OS `kTransformDisabled` 50% checkerboard icon when stopped.
-    func serviceIcon16(for service: ToolbarServiceButton, active: Bool = true) -> ImTextureID {
-        switch service {
-        case .appleShare: return active ? appleShare16 : appleShare16Disabled
-        case .printing: return active ? laserWriter16 : laserWriter16Disabled
-        case .peers: return active ? peers16 : peers16Disabled
-        case .proxy: return active ? proxy16 : proxy16Disabled
-        case .router: return active ? router16 : router16Disabled
-        case .macIP: return active ? macip16 : macip16Disabled
-        case .time: return active ? time16 : time16Disabled
-        case .chat: return active ? chat16 : chat16Disabled
-        case .netBoot: return active ? volume16 : volume16Disabled
-        case .dialIn: return active ? modem16 : modem16Disabled
-        case .mcp: return active ? mcp16 : mcp16Disabled
-        }
     }
 
     /// Get the appropriate fallback icon for a file info entry

@@ -1,138 +1,45 @@
 // ToolbarAndMenuBarModel.swift
 // AfterTalkClient
 //
-// Pure Sendable/Codable models for the 1:1 customizable floating toolbar
-// (service buttons, default pins, Setup Assistant pinning, auto-show-while-active)
-// and the flat section-header menu bar builder.
+// The buttons of the services on the toolbar, and the menu of the menu bar icon, which has the same services.
 
 public import Foundation
 
-/// All 10 toggleable AfterTalk background services represented 1:1 on the
-/// floating toolbar and in the menu bar's Services section.
-public enum ToolbarServiceButton: String, CaseIterable, Codable, Sendable, Hashable {
-    case appleShare
-    case printing
-    case peers
-    case proxy
-    case router
-    case macIP
-    case time
-    case chat
-    case netBoot
-    case dialIn
-    case mcp
+/// The button of a background service on the toolbar. The menu of the menu bar icon has the same
+/// services. Each service of the app defines its own button.
+public struct ToolbarServiceButton: Sendable, Hashable, Identifiable {
+    /// Saved in the settings, so it must stay the same.
+    public let id: String
+    /// Short, for the toolbar and Customize Toolbar.
+    public let toolbarLabel: String
+    /// What the service is, for menus and alerts.
+    public let menuTitle: String
+    /// Whether it is on the toolbar before the user chose anything.
+    public let isPinnedByDefault: Bool
 
-    /// UserDefaults key storing the persisted array of pinned service raw values.
+    public init(id: String, toolbarLabel: String, menuTitle: String, isPinnedByDefault: Bool = false) {
+        self.id = id
+        self.toolbarLabel = toolbarLabel
+        self.menuTitle = menuTitle
+        self.isPinnedByDefault = isPinnedByDefault
+    }
+
+    /// UserDefaults key storing the persisted array of pinned service IDs.
     public static let userDefaultsKey = "AfterTalkGUI.PinnedToolbarServices.v1"
 
-    /// Default set of services pinned to the floating toolbar before customization
-    /// or Setup Assistant completion.
-    public static let defaultPinned: Set<ToolbarServiceButton> = [
-        .appleShare,
-        .printing,
-        .peers,
-    ]
-
-    /// Concise display name used in tooltips and Customize Toolbar.
-    public var displayName: String {
-        switch self {
-        case .appleShare: return "AppleShare"
-        case .printing: return "Printing"
-        case .peers: return "Peers"
-        case .proxy: return "Proxy"
-        case .router: return "Router"
-        case .macIP: return "MacIP"
-        case .time: return "Time"
-        case .chat: return "Chat"
-        case .netBoot: return "NetBoot"
-        case .dialIn: return "Dial-In"
-        case .mcp: return "MCP"
-        }
-    }
-
-    /// Host-oriented short label shown on the compact top Control-Strip toolbar buttons
-    /// (distinct from the Chooser's client-side AppleShare / Printers tiles directly below).
-    public var toolbarLabel: String {
-        switch self {
-        case .appleShare: return "AppleShare"
-        case .printing: return "Virtual Printers"
-        case .peers: return "Peers"
-        case .proxy: return "Proxy"
-        case .router: return "Router"
-        case .macIP: return "MacIP"
-        case .time: return "Time"
-        case .chat: return "Chat Room"
-        case .netBoot: return "NetBoot"
-        case .dialIn: return "Dial-In"
-        case .mcp: return "MCP"
-        }
-    }
-
-    /// Descriptive toggle label used in service popup menus and the menu bar.
-    public var menuTitle: String {
-        switch self {
-        case .appleShare: return "AppleShare"
-        case .printing: return "Virtual Printers"
-        case .peers: return "Peer Sharing"
-        case .proxy: return "Retro Proxy"
-        case .router: return "AppleTalk Router"
-        case .macIP: return "MacIP Gateway"
-        case .time: return "Time Server"
-        case .chat: return "Chat Room"
-        case .netBoot: return "NetBoot Server"
-        case .dialIn: return "Dial-In Server"
-        case .mcp: return "MCP Server"
-        }
-    }
-
-    /// Returns every service enabled in a completed Setup Assistant draft so they
-    /// are automatically pinned to the toolbar and stay visible even if later stopped.
-    public static func servicesEnabled(in draft: SetupWizardDraft) -> Set<ToolbarServiceButton> {
-        var enabled: Set<ToolbarServiceButton> = []
-        if draft.enableFileSharing { enabled.insert(.appleShare) }
-        if draft.enablePrinting { enabled.insert(.printing) }
-        if draft.enableP2P { enabled.insert(.peers) }
-        if draft.enableHTTPProxy || draft.enableTLSBridge { enabled.insert(.proxy) }
-        if draft.enableRouter { enabled.insert(.router) }
-        if draft.enableMacIPGateway { enabled.insert(.macIP) }
-        if draft.enableTimeServer { enabled.insert(.time) }
-        if draft.enableChatRoom { enabled.insert(.chat) }
-        if draft.enableNetBootServer { enabled.insert(.netBoot) }
-        if draft.enableARAPServer { enabled.insert(.dialIn) }
-        if draft.enableMCP { enabled.insert(.mcp) }
-        return enabled
-    }
-
-    /// Computes the ordered list of service buttons currently visible on the toolbar
-    /// and in the menu bar's Services section.
-    ///
-    /// A service is shown when it is pinned OR when it is currently running, starting,
-    /// has an active error, or has a pending badge count.
-    public static func visibleServices(
-        pinned: Set<ToolbarServiceButton>,
-        states: [ToolbarServiceButton: ToolbarServiceRuntimeState]
-    ) -> [ToolbarServiceButton] {
-        allCases.filter { service in
-            pinned.contains(service) || (states[service]?.shouldAutoShow ?? false)
-        }
-    }
-
-    /// Loads persisted pinned toolbar services from `UserDefaults`, falling back to
-    /// `defaultPinned` when no preference has been saved yet.
-    public static func loadPinned(from defaults: UserDefaults = .standard) -> Set<ToolbarServiceButton> {
+    /// The buttons of `all` that the user pinned, or those that are pinned by default if nothing was saved yet.
+    public static func loadPinned(
+        from defaults: UserDefaults = .standard, of all: [ToolbarServiceButton]
+    ) -> Set<ToolbarServiceButton> {
         guard let stored = defaults.strings(forKey: userDefaultsKey) else {
-            return defaultPinned
+            return Set(all.filter(\.isPinnedByDefault))
         }
-        return Set(stored.compactMap(ToolbarServiceButton.init(rawValue:)))
+        return Set(all.filter { stored.contains($0.id) })
     }
 
-    /// Persists pinned toolbar services in canonical order to `UserDefaults`.
-    public static func savePinned(
-        _ services: Set<ToolbarServiceButton>,
-        to defaults: UserDefaults = .standard
-    ) {
-        let ordered = allCases.filter { services.contains($0) }.map(\.rawValue)
-        defaults.setStrings(ordered, forKey: userDefaultsKey)
+    /// Saves the pinned buttons, in this order.
+    public static func savePinned(_ buttons: [ToolbarServiceButton], to defaults: UserDefaults = .standard) {
+        defaults.setStrings(buttons.map(\.id), forKey: userDefaultsKey)
     }
 }
 
@@ -143,14 +50,6 @@ public struct ToolbarServiceRuntimeState: Sendable, Equatable {
     public let hasError: Bool
     public let pendingBadgeCount: Int
     public let canToggle: Bool
-
-    public static let stopped = ToolbarServiceRuntimeState(
-        isRunning: false,
-        isStarting: false,
-        hasError: false,
-        pendingBadgeCount: 0,
-        canToggle: false
-    )
 
     public init(
         isRunning: Bool = false,
@@ -194,21 +93,28 @@ public struct StatusBarMenuItemRef: Sendable, Equatable {
 
 /// Pure snapshot of live GUI state needed to construct the menu bar icon menu.
 public struct StatusBarMenuSnapshot: Sendable, Equatable {
+    public struct Service: Sendable, Equatable {
+        public let button: ToolbarServiceButton
+        public let state: ToolbarServiceRuntimeState
+
+        public init(button: ToolbarServiceButton, state: ToolbarServiceRuntimeState) {
+            self.button = button
+            self.state = state
+        }
+    }
+
     public let isMainWindowVisible: Bool
     public let savedServers: [StatusBarMenuItemRef]
-    public let visibleServices: [ToolbarServiceButton]
-    public let serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState]
+    public let services: [Service]
 
     public init(
         isMainWindowVisible: Bool = true,
         savedServers: [StatusBarMenuItemRef] = [],
-        visibleServices: [ToolbarServiceButton] = Array(ToolbarServiceButton.allCases.filter { ToolbarServiceButton.defaultPinned.contains($0) }),
-        serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [:]
+        services: [Service] = []
     ) {
         self.isMainWindowVisible = isMainWindowVisible
         self.savedServers = savedServers
-        self.visibleServices = visibleServices
-        self.serviceStates = serviceStates
+        self.services = services
     }
 }
 
@@ -255,13 +161,13 @@ public enum StatusBarMenuBuilder {
         }
 
         // Services (exact same visible list as the floating toolbar)
-        if !snapshot.visibleServices.isEmpty {
+        if !snapshot.services.isEmpty {
             items.append(.sectionHeader(title: "Services"))
-            for service in snapshot.visibleServices {
-                let state = snapshot.serviceStates[service] ?? .stopped
-                let title = state.isStarting ? "\(service.menuTitle) (Starting...)" : service.menuTitle
+            for service in snapshot.services {
+                let (button, state) = (service.button, service.state)
+                let title = state.isStarting ? "\(button.menuTitle) (Starting...)" : button.menuTitle
                 items.append(.action(
-                    id: .toggleService(service),
+                    id: .toggleService(button),
                     title: title,
                     isChecked: state.isRunning,
                     isEnabled: state.canToggle

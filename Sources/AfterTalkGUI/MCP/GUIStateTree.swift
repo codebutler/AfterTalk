@@ -296,9 +296,9 @@ struct GUIStateTree {
             "scheme_index": .int(app.appearance.schemeIndex),
             "appearance_mode": .int(Int(app.appearance.mode)),
             "pinned_toolbar_services": .array(
-                ToolbarServiceButton.allCases
+                app.toolbarServices.map(\.button)
                     .filter { app.pinnedToolbarServices.contains($0) }
-                    .map { .string($0.rawValue) }
+                    .map { .string($0.id) }
             ),
         ])
     }

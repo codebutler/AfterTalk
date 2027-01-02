@@ -337,11 +337,6 @@ final class P2PService {
 
     // MARK: - Lifecycle
 
-    func startIfEnabled() {
-        guard isEnabled, !demoMode, !isStarting, !snapshot.isRunning else { return }
-        start()
-    }
-
     private func ensureNotificationListener(for mgr: P2PManager) {
         guard notificationTask == nil else { return }
         notificationTask = Task { @MainActor [weak self] in

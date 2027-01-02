@@ -27,11 +27,7 @@ struct MainWindowScreen: Screen {
         // Toolbar, map and Chooser control this computer, so a remote host gets its own view.
         let remoteSession = state.remoteHost.sessionMode.remoteSession
         let isCompact = state.isMainWindowCompact && remoteSession == nil
-        let serviceStates = state.allToolbarServiceStates
-        let visibleServices = ToolbarServiceButton.visibleServices(
-            pinned: state.pinnedToolbarServices,
-            states: serviceStates
-        )
+        let visibleServices = state.visibleToolbarServices
         // Reserve 20pt horizontal Platinum WDEF outer frame chrome alongside toolbar width so Map | Chooser never clips
         let toolbarMinW = MainToolbarStrip.minimumExpandedWidth(serviceCount: visibleServices.count) + 20
         let minExpandedW: Float = max(580, toolbarMinW)
@@ -115,8 +111,7 @@ struct MainWindowScreen: Screen {
                 MainToolbarStrip(
                     appState: state,
                     isCompact: isCompact,
-                    visibleServices: visibleServices,
-                    serviceStates: serviceStates
+                    visibleServices: visibleServices
                 )
                 offsetY += MainToolbarStrip.stripHeight
 
