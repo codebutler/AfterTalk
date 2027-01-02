@@ -273,6 +273,7 @@ final class AppState {
         anaService.computerName = { computerName.name }
         chatRoomService.computerName = { computerName.name }
         p2pService.computerName = { computerName.name }
+        routerService.computerName = { computerName.name }
         computerName.onChange = { [weak self] in self?.p2pService.updateName() }
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         macIPGatewayService.usesHelper = { [weak self] in self?.shouldUseHelper(forInterface: $0) ?? false }

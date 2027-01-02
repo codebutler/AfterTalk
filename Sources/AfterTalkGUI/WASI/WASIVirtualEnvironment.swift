@@ -695,12 +695,7 @@ final class WASIVirtualEnvironment {
         appState.refreshInterfaces()
         WASIWebSerialBridge.configureDefaults(appState: appState)
 
-        // In virtual LAN demo mode on a fresh profile, seed a unique per-browser AppleTalk
-        // zone name matching this peer's retro handle (<= 32 bytes) so two browser demos
-        // immediately show distinct remote zones in Classic Mac Chooser.
         if Self.isVirtualLANMode && !hadPersistedP2P {
-            let uniqueZone = NBPNameMatcher.fitted(appState.computerName.name, maxBytes: 32)
-            p2p.zoneName = uniqueZone.isEmpty ? "AfterTalk" : uniqueZone
             if let pubIdx = PeerVisibility.allCases.firstIndex(of: .publicOpen) {
                 p2p.visibilityIndex = Int32(pubIdx)
             }

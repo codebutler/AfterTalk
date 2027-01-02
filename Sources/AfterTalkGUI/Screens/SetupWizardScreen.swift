@@ -950,7 +950,7 @@ struct SetupWizardScreen: Screen {
         let d = wizard.draft
         let rows: [(service: String, status: String, details: String)] = {
             let rtrDetails = d.enableRouter
-                ? "Zone \"\(d.routerZoneName)\" (\(wizard.routerSeedModeLabel))"
+                ? "Zone \"\(d.routerZoneName.isEmpty ? ComputerName.zone(of: wizard.computerName) : d.routerZoneName)\" (\(wizard.routerSeedModeLabel))"
                 : "—"
             let fsDetails = d.enableFileSharing
                 ? "\"\(wizard.computerName)\", sharing \(abbreviateHome(d.sharedFolderPath))"

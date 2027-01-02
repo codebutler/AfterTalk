@@ -326,7 +326,7 @@ A signed message (§3.2) to everybody, with the sender's keys and proof of work,
 {
   "version": 4,
   "displayName": "Alice's Quadra",
-  "zoneName": "AfterTalk",
+  "zoneName": "Alice's Quadra",
   "note": "Retro games & System 7 files",
   "accessMode": "approval",
   "services": ["AppleShare"],
@@ -560,7 +560,7 @@ Sent immediately by both peers when `"ctrl"` opens. Announces the sender's ident
   "hello": {
     "peerID": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
     "displayName": "Alice's Quadra",
-    "zoneName": "AfterTalk",
+    "zoneName": "Alice's Quadra",
     "virtualNetwork": 44644,
     "localNode": 1
   }

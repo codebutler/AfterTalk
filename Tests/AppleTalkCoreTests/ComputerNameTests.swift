@@ -26,6 +26,13 @@ struct ComputerNameTests {
         #expect(ComputerName.fitted(String(repeating: "é", count: 40)).count == 31)
     }
 
+    @Test("A computer's zone has its name, except one that lookups take for other zones", arguments: [
+        ("Eric’s Mac", "Eric’s Mac"), (" ", "AfterTalk"), ("*", "AfterTalk"), ("=", "AfterTalk"), ("≈", "AfterTalk"),
+    ])
+    func zones(name: String, zone: String) {
+        #expect(ComputerName.zone(of: name) == zone)
+    }
+
     @Test("A word added to a long name stays whole")
     func adding() {
         #expect(ComputerName.adding("NetBoot", to: "Studio") == "Studio NetBoot")

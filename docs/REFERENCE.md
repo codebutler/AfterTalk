@@ -333,7 +333,7 @@ aft p2p directory
 
 # Run the P2P Trusted Peers daemon (optionally sharing local folders; real-time game DDP prioritization
 # and automatic safe soft-seed local AppleTalk LAN bridging for bridged peers are on by default)
-aft p2p run --visibility discoverable --name "Eric's Mac" --zone "Eric's Lab"
+aft p2p run --visibility discoverable --name "Eric's Mac" --zone "Eric's Lab"  # Without --zone, the zone is "Eric's Mac"
 aft p2p run --visibility public --name "Eric's Mac" --share "Public=~/Public"
 aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTalk interfaces (soft-seed)
 aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging

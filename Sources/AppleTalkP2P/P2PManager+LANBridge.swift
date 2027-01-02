@@ -19,11 +19,6 @@ extension P2PManager {
         userAttachedRouter ?? autoManagedRouter
     }
 
-    func resolvedLocalZoneName() -> String {
-        let trimmed = config.zoneName.trimmingASCIIWhitespace()
-        return trimmed.isEmpty ? RouterPortConfig.defaultZoneName : trimmed
-    }
-
     // MARK: - Attachment Hooks (Router + AFPServer + Auto-LAN Bridge)
 
     /// Tears down any P2P-auto-started `.softSeed` bridge BEFORE a user-configured
@@ -165,7 +160,7 @@ extension P2PManager {
         }
 
         let configuredZone = config.autoLANBridge.fallbackZoneName.trimmingASCIIWhitespace()
-        let fallbackZone = configuredZone.isEmpty ? resolvedLocalZoneName() : configuredZone
+        let fallbackZone = configuredZone.isEmpty ? config.zoneName : configuredZone
         let desiredSignature = "\(resolvedIfaces.map { $0.lowercased() }.joined(separator: ","))|\(fallbackZone.lowercased())|\(config.autoLANBridge.fallbackNetworkBase)"
 
         // 5. Already running with matching interfaces & fallback zone -> ensure bridged sessions attached.
@@ -324,7 +319,7 @@ extension P2PManager {
             serviceGate: service.serviceGates.gate(forPeer: peerKey),
             localPeerID: identity.peerID,
             localDisplayName: config.displayName,
-            localZoneName: resolvedLocalZoneName(),
+            localZoneName: config.zoneName,
             localVirtualNetwork: identity.defaultVirtualNetwork,
             closesLinkOnClose: false,
             aliasRegistry: aliasRegistry,
@@ -353,7 +348,7 @@ extension P2PManager {
     /// reliable `"ctrl"` channel so remote peers whose local AppleTalk LAN is bridged via
     /// `AppleTalkRouter` learn our zone and virtual network even when we do not bridge a LAN.
     func sendStandaloneControlAnnouncement(on fanout: PeerChannelLinkFanout) async {
-        let zone = resolvedLocalZoneName()
+        let zone = config.zoneName
         let hello = P2PControlMessage.hello(
             peerID: identity.peerID,
             displayName: config.displayName,

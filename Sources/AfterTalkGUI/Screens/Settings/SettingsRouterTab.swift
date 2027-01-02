@@ -168,7 +168,8 @@ extension SettingsScreen {
                             if let zs = live?.zones, !zs.isEmpty {
                                 return zs.joined(separator: ", ")
                             }
-                            return draft.zones.isEmpty ? "—" : draft.zones
+                            if draft.seedMode == .nonSeed { return "—" }
+                            return draft.zones.allSatisfy(\.isWhitespace) ? router.defaultZoneName : draft.zones
                         }()
                         Text(zoneText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
@@ -397,7 +398,7 @@ extension SettingsScreen {
                 SetNextItemWidth(fieldW)
                 InputTextWithHint(
                     "##srport_modal_zones",
-                    hint: isNonExtended ? RouterPortConfig.defaultZoneName : "\(RouterPortConfig.defaultZoneName), Media Lab",
+                    hint: router.defaultZoneName,
                     text: zonesBinding
                 )
             }
@@ -474,7 +475,7 @@ extension SettingsScreen {
                 .split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .first { !$0.isEmpty }
-            p.zones = firstZone ?? RouterPortConfig.defaultZoneName
+            p.zones = firstZone ?? ""
         case .tashTalk:
             appState.refreshSerialDevices()
             router.portModalUseCustomSerialPath = false
@@ -487,7 +488,7 @@ extension SettingsScreen {
                 .split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .first { !$0.isEmpty }
-            p.zones = firstZone ?? RouterPortConfig.defaultZoneName
+            p.zones = firstZone ?? ""
         case .aurp, .p2p:
             p.seedMode = .nonSeed
         case .arap:

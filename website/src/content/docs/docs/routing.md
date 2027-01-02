@@ -10,7 +10,7 @@ AfterTalk can connect AppleTalk networks with each other. For example, a Mac Plu
 An AppleTalk router needs to know three things about each network:
 
 - **Network number:** Every network needs a number between `1` and `65279` that no other network uses. A LocalTalk network has one number, such as `200`. An Ethernet network can have a range, such as `100–105`, with room for 253 devices per number.
-- **Zone:** A name that groups devices in the Chooser, such as `Studio` or `Workshop`.
+- **Zone:** A name that groups devices in the Chooser, such as `Studio` or `Workshop`. If you leave it empty, AfterTalk uses your [Computer Name](/AfterTalk/docs/transports/#computer-name).
 - **Mode:** Where the number and zone come from. Choose **Seed** if AfterTalk is the only router on that network, so it decides. Choose **Non-Seed** if there’s already a router to learn them from. **Soft-Seed** learns them if there is a router, and otherwise uses what you entered.
 
 ## Connect local networks
