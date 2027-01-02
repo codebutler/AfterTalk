@@ -110,6 +110,9 @@ struct AftComputer: Sendable {
             }
             return value
         } catch {
+            if server.hasExited, let result = try? await server.result(timeout: .seconds(1)) {
+                Issue.record("The server ended by itself. \(result.testDescription)")
+            }
             _ = try? await server.stop()
             throw error
         }
@@ -290,7 +293,13 @@ private func withLoopbackSocket(
     }
 }
 
+/// The ports that ``unusedPort()`` has given to tests of this process.
+private let givenPorts = Mutex(Set<UInt16>())
+
 /// A TCP or UDP port on this computer that nothing uses now.
+///
+/// No test gets a port that another one got before. That one's server may not have started yet, and then both would
+/// use the same port: the second server fails to start, and its test talks to the first.
 ///
 /// The range is below the ones that Linux and macOS take ports for outgoing connections from, so no
 /// other connection gets the port before the server does.
@@ -300,7 +309,7 @@ func unusedPort() throws -> UInt16 {
         let isFree = [streamSocket, datagramSocket].allSatisfy { kind in
             withLoopbackSocket(kind: kind, port: port) { bind($0, $1, $2) == 0 }
         }
-        if isFree { return port }
+        if isFree, givenPorts.withLock({ $0.insert(port).inserted }) { return port }
     }
     throw AftFailure("No unused port")
 }
