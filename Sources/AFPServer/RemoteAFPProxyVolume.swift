@@ -8,7 +8,7 @@
 // of data forks, resource forks, 32-byte FinderInfo, timestamps, and node IDs.
 
 #if os(WASI)
-public import FoundationEssentials
+import FoundationEssentials
 import Utilities
 #else
 import Foundation
