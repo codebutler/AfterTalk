@@ -237,7 +237,7 @@ extension StandaloneMCPBackend {
     func isANAUDP(target: String, transport: TransportSpec?) -> Bool {
         if let t = transport?.type?.lowercased() {
             if t == "udp" || t == "tcp" || t == "ip" { return true }
-            if t == "ethertalk" || t == "appletalk" || t == "ltoudp" || t == "aurp" || t == "tashtalk" { return false }
+            if AppleTalkLinks.kind(typeName: t) != nil { return false }
         }
         if let iface = transport?.interface, !iface.isEmpty { return false }
         if (try? AddressParser.parseAddress(target)) != nil { return false }

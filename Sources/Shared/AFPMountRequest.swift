@@ -5,6 +5,7 @@
 // tool `mount_volume` both use it.
 
 #if !os(WASI)
+import AppleTalkCore
 public import Foundation
 
 /// The address of a volume for the file system extension (`AFPFileSystem.loadResource`), and where the
@@ -61,15 +62,13 @@ public struct AFPMountRequest: Sendable, Equatable {
             if port != 548 { components.port = Int(port) }
             components.path = "/\(volumeName)"
             keychainKey = "\(host):\(port)"
-        case .etherTalk(let interface):
+        case .appleTalk(let link):
+            guard link.canUseHelper else { throw Failure.unsupportedNetwork(type(of: link).longName) }
             guard let address, !address.isEmpty else { throw Failure.missingAddress }
             components.scheme = "aft+at"
-            components.host = interface
+            components.host = link.interface
             components.path = "/\(address)/\(volumeName)"
             keychainKey = address
-        case .ltoUDP: throw Failure.unsupportedNetwork("LToUDP")
-        case .aurp: throw Failure.unsupportedNetwork("AURP tunnel")
-        case .tashTalk: throw Failure.unsupportedNetwork("TashTalk serial")
         }
         if let username, !username.isEmpty { components.user = username }
         if readOnly { components.queryItems = [URLQueryItem(name: "readonly", value: "1")] }

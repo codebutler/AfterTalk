@@ -36,7 +36,7 @@ extension TalkCommand {
             }
 
             let transport = try parent.resolveTransport()
-            if case .etherTalk(let interface) = transport {
+            if let interface = (transport.link as? EtherTalkLink)?.interface {
                 // Only the raw Ethernet connection can ask for a MAC address, so this never uses the helper.
                 try await runResolve(interface: interface)
             } else {
@@ -46,12 +46,7 @@ extension TalkCommand {
 
         private func runResolveNBPOnly(transport: NetworkTransport) async throws {
             if let address = AddressParser.parseNodeOrSocketAddress(target) {
-                let label = switch transport {
-                case .ltoUDP: "LToUDP"
-                case .aurp(let host, let port, _): "AURP \(host):\(port)"
-                case .tashTalk(let device): "TashTalk \(device)"
-                default: transport.appleTalkInterface ?? ""
-                }
+                let label = transport.link?.label ?? ""
                 print("\(address.network).\(address.node).\(address.socket) (\(label); no AARP MAC)")
                 return
             }

@@ -104,18 +104,7 @@ enum AppleTalkToolTransportSpec {
     }
 
     var networkTransport: NetworkTransport {
-        switch self {
-        case .etherTalk(let iface, _):
-            return .etherTalk(interface: iface)
-        case .ltoUDP(let group, let port):
-            return .ltoUDP(group: group, port: port)
-        case .aurp(let peerHost, let peerPort, let localPort):
-            return .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-        case .tashTalk(let device):
-            return .tashTalk(device: device)
-        case .peers(let interface):
-            return .etherTalk(interface: interface)
-        }
+        .appleTalk(AppleTalkLinks.link(interface: interfaceSpec) ?? EtherTalkLink(interface: interfaceSpec))
     }
 
     func makeDatagramIO(socket: UInt8, preferredNode: UInt8? = nil) -> any AppleTalkDatagramIO {

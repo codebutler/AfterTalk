@@ -89,15 +89,8 @@ extension TalkCommand {
                         timeFormatter: timeFormatter
                     )
                 } else {
-                    let modeDesc: String
-                    switch transport {
-                    case .etherTalk: modeDesc = "AppleTalk DDP"
-                    case .ltoUDP: modeDesc = "LocalTalk over UDP DDP"
-                    case .aurp: modeDesc = "AURP tunnel DDP"
-                    case .tashTalk: modeDesc = "TashTalk LocalTalk DDP"
-                    case .tcp: modeDesc = "AppleTalk DDP"
-                    }
-                    printHeader(interface: opened.interface, mode: modeDesc, filter: allowedProtocols)
+                    let network = transport.link.map { type(of: $0).longName } ?? "AppleTalk"
+                    printHeader(interface: opened.interface, mode: "\(network) DDP", filter: allowedProtocols)
                     try await runDatagramLoop(
                         io: opened.io,
                         interface: opened.interface,

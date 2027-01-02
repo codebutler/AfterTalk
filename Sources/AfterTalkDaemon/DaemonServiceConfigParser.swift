@@ -1409,7 +1409,7 @@ public enum DaemonServiceConfigParser {
     /// The one AppleTalk network that a service's `transport` or `interface` names, `nil` if neither does.
     private static func appleTalkTransport(_ transport: DaemonValue?, interface: String?) throws -> DaemonTransportSpec? {
         let spec = try DaemonTransportSpec.decodeChecked(from: transport)
-        guard let interface = AppleTalkDatagramOpener.given(interface) else { return spec }
+        guard let interface = AppleTalkLinkSettings.given(interface) else { return spec }
         var named = spec ?? DaemonTransportSpec()
         named.interface = named.interface ?? interface
         return named

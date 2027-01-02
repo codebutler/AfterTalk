@@ -78,7 +78,7 @@ struct NodeClient {
         let socket = try await node.openSocket()
         let transport = AppleTalkTransport(serverSLS: server, socket: socket, timing: timing)
         let client = NodeClient(
-            session: AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "node")), transport: transport),
+            session: AFPSession(config: AFPSessionConfig(transport: .appleTalk(EtherTalkLink(interface: "node"))), transport: transport),
             transport: transport, socket: socket
         )
         let probe = client.probe

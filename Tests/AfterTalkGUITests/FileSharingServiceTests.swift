@@ -187,7 +187,7 @@ struct FileSharingServiceTests {
             sharing.enableBonjour = false
             sharing.enableSLP = false
             sharing.allowGuest = true
-            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
+            let networks = try AppleTalkNetworks.only(.appleTalk(LToUDPLink(port: try FreePort.udp())))
             let result: Result<Void, any Error>
             do { result = .success(try await body(sharing, networks)) } catch { result = .failure(error) }
             _ = await sharing.stopAndWait()

@@ -280,21 +280,10 @@ extension GUIMCPBackend {
         if spec.interface == nil { spec.interface = config["interface"]?.stringValue }
         let usual = appState.links.defaultInterface.isEmpty
             ? appState.links.interfaces.first : appState.links.defaultInterface
-        switch try spec.resolveNetworkTransport(
+        return try spec.resolveNetworkTransport(
             defaultInterface: usual ?? NetworkInterfaces.defaultEthernetInterface()
-        ).transport {
-        case .etherTalk(let interface):
-            return AppleTalkToolTransportSpec(
-                interface: interface, useXPC: appState.shouldUseHelper(forInterface: interface)
-            )
-        case .ltoUDP(let group, let port):
-            return .ltoUDP(group: group, port: port)
-        case .aurp(let peerHost, let peerPort, let localPort):
-            return .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
-        case .tashTalk(let device):
-            return .tashTalk(device: device)
-        case .tcp:
-            return nil
+        ).transport.appleTalkInterface.map {
+            AppleTalkToolTransportSpec(interface: $0, useXPC: appState.shouldUseHelper(forInterface: $0))
         }
     }
 

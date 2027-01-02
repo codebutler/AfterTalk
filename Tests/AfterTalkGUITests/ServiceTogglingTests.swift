@@ -164,7 +164,7 @@ struct ServiceTogglingTests {
         case .time:
             let time = TimeServerService()
             time.enableTimeLord = false
-            let networks = try AppleTalkNetworks.only(.ltoUDP())
+            let networks = try AppleTalkNetworks.only(.appleTalk(LToUDPLink()))
             time.enableSNTP = true
             time.sntpHost = "127.0.0.1"
             time.sntpPortText = "\(try FreePort.udp())"
@@ -217,7 +217,7 @@ struct ServiceTogglingTests {
             sharing.enableBonjour = false
             sharing.enableSLP = false
             sharing.allowGuest = true
-            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
+            let networks = try AppleTalkNetworks.only(.appleTalk(LToUDPLink(port: try FreePort.udp())))
             return ToggledService(
                 start: { sharing.start(on: networks) },
                 stop: { sharing.stop() },
@@ -270,7 +270,7 @@ struct ServiceTogglingTests {
         #if os(Linux)
         case .macIP:
             let macIP = MacIPGatewayService()
-            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
+            let networks = try AppleTalkNetworks.only(.appleTalk(LToUDPLink(port: try FreePort.udp())))
             return ToggledService(
                 start: { macIP.start(on: networks) }, stop: { macIP.stop() },
                 isStarting: { macIP.isStarting }, isRunning: { macIP.isRunning },
@@ -278,7 +278,7 @@ struct ServiceTogglingTests {
             )
         case .chat:
             let chat = ChatRoomService()
-            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
+            let networks = try AppleTalkNetworks.only(.appleTalk(LToUDPLink(port: try FreePort.udp())))
             return ToggledService(
                 start: { chat.start(on: networks) }, stop: { chat.stop() },
                 isStarting: { chat.isStarting }, isRunning: { chat.isRunning },
@@ -286,7 +286,7 @@ struct ServiceTogglingTests {
             )
         case .airPrint:
             let printing = PrintSharingService()
-            let networks = try AppleTalkNetworks.only(.ltoUDP(port: try FreePort.udp()))
+            let networks = try AppleTalkNetworks.only(.appleTalk(LToUDPLink(port: try FreePort.udp())))
             printing.airPrintBindHost = "127.0.0.1"
             printing.airPrintPort = "\(try FreePort.tcp())"
             printing.airPrintEnableBonjour = false
