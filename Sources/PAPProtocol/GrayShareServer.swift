@@ -37,7 +37,7 @@
 public import Foundation
 public import AppleTalkCore
 import Logging
-import Utilities
+public import Utilities
 
 private let grayShareLogger = Logger(label: "com.codebutler.aftertalk.grayshare")
 
@@ -601,6 +601,8 @@ public struct GrayShareSessionHandler: Sendable {
     /// Non-zero spool-job handle issued by opcode `0x0A` (`Printer Share` `CODE 12` `FUN_00001398 @ 0x14b6`).
     private var activeSpoolToken: UInt32?
     private var isAuthenticated: Bool = false
+    /// Wrong passwords of each computer, over all its sessions.
+    private let loginThrottle: LoginThrottle
     private var username: String?
     private var dataFork = Data()
     private var resourceFork = Data()
@@ -615,10 +617,12 @@ public struct GrayShareSessionHandler: Sendable {
     public init(
         configuration: GrayShareServerConfiguration = GrayShareServerConfiguration(),
         sourceAddress: AppleTalkAddress = AppleTalkAddress(network: 0, node: 0, socket: 0),
-        initialJobToken: UInt32 = 0x4753_0001
+        initialJobToken: UInt32 = 0x4753_0001,
+        loginThrottle: LoginThrottle = LoginThrottle()
     ) {
         self.configuration = configuration
         self.sourceAddress = sourceAddress
+        self.loginThrottle = loginThrottle
         self.tokenGenerator = initialJobToken == 0 ? 1 : initialJobToken
     }
 
@@ -751,11 +755,15 @@ public struct GrayShareSessionHandler: Sendable {
         if let expectedPassword = configuration.password, !expectedPassword.isEmpty {
             let descrambled = GraySharePasswordCipher.transform(scrambled, seed: token)
             let candidate = decodePascalStr32(descrambled) ?? ""
+            // One computer has one node number, and any number of sockets.
+            let clientKey = "\(sourceAddress.network).\(sourceAddress.node)"
             // Classic Mac `EqualString(..., caseSens: false, diacSens: false)` (`0x05be`).
-            if candidate.caseInsensitiveCompare(expectedPassword) == .orderedSame {
+            if !loginThrottle.isLockedOut(clientKey),
+               candidate.caseInsensitiveCompare(expectedPassword) == .orderedSame {
                 isAuthenticated = true
                 return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.noError)
             } else {
+                loginThrottle.failed(clientKey)
                 isAuthenticated = false
                 return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.badPassword)
             }
@@ -875,6 +883,8 @@ public struct GrayShareSessionHandler: Sendable {
             let candidate = token ^ 0x0080_0000
             spoolToken = candidate == 0 ? 1 : candidate
         }
+        // A new spool file is empty, also if the session never finished the one before.
+        resetSpoolBuffers()
         activeSpoolToken = spoolToken
         var body = Data(capacity: 4)
         appendBE32(spoolToken, to: &body)
@@ -1164,6 +1174,7 @@ public actor GrayShareServer {
     private var acceptTask: Task<Void, Never>?
     private var sessionTasks: [UUID: Task<Void, Never>] = [:]
     private let deliveries = PrintJobDeliveries()
+    private let loginThrottle = LoginThrottle()
     private var isRunning = false
     private var nextTokenSeed: UInt32 = 0x4753_0001
 
@@ -1352,7 +1363,8 @@ public actor GrayShareServer {
         var handler = GrayShareSessionHandler(
             configuration: configuration,
             sourceAddress: peerAddr,
-            initialJobToken: initialToken
+            initialJobToken: initialToken,
+            loginThrottle: loginThrottle
         )
 
         do {

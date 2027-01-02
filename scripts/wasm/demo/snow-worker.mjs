@@ -9,6 +9,7 @@ import {
   releaseEmulLock,
 } from './basilisk-protocol.mjs';
 import { createEtherRingReader } from './basilisk-ether-ring.mjs';
+import { loadProgram } from './verified-program.mjs';
 
 let control;
 let frame;
@@ -296,7 +297,7 @@ async function boot({
     },
   };
 
-  const { default: emulator } = await import(engineUrl);
+  const emulator = await loadProgram(engineUrl);
   // emulator(module) runs Snow's blocking Emscripten loop; do not await.
   emulator(module).catch((err) => {
     // Tell the page, so the window shows an error instead of a frozen screen.

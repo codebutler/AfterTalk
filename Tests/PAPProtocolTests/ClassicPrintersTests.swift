@@ -717,6 +717,32 @@ struct ClassicPrintersTests {
         #expect(closeRes.shouldClose == true)
     }
 
+    @Test("A new job has nothing of one that was never finished")
+    func unfinishedStyleWriterJob() throws {
+        var session = GrayShareSessionHandler(
+            configuration: GrayShareServerConfiguration(printerName: "StyleWriter"),
+            sourceAddress: AppleTalkAddress(network: 1, node: 2, socket: 3)
+        )
+        func send(_ opcode: GrayShareOpcode, _ payload: Data) throws -> (Data, GrayShareSpoolJob?) {
+            let frame = GrayShareRequestHeader(opcode: opcode, txID: 1, payloadLength: UInt32(payload.count)).encode() + payload
+            let reply = session.handleMessage(frame)
+            let result = try #require(reply)
+            #expect(try #require(GrayShareReplyHeader.decode(result.replyFrame)).errorCode == 0)
+            return (Data(result.replyFrame.dropFirst(GrayShareConstants.replyHeaderSize)), result.committedJob)
+        }
+        func write(_ token: Data, fork: UInt8, _ text: String) throws {
+            _ = try send(.writeForkRequest, token + [fork, 0, 0, 0, 0, UInt8(text.utf8.count)] + Data(text.utf8))
+        }
+        let token = Data(try send(.openRequest, Data()).0[2..<6])
+        let first = try send(.createSpoolFileRequest, token).0
+        try write(first, fork: 0, "old")
+        try write(first, fork: 1, "old fork")
+        let second = try send(.createSpoolFileRequest, token).0
+        try write(second, fork: 0, "new")
+        let job = try #require(try send(.commitJobRequest, second + [0, 0]).1)
+        #expect(job.dataFork == Data("new".utf8) && job.resourceFork.isEmpty)
+    }
+
     // MARK: - 7. VintagePrinterEncoder -> Decoder Round-Trip Tests
 
     @Test("Encoder -> Decoder round-trip fidelity for ImageWriter II, ImageWriter LQ, and DeskWriter PCL3")

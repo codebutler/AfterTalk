@@ -19,7 +19,7 @@ import AFPProtocol
 ///
 /// *Inside AppleTalk, 2nd Ed.* Ch. 13 lets a server buffer writes: `FPFlushFork` (p. 13-78) and
 /// `FPCloseFork` (p. 13-62) write out what is left. Here that also happens before any other use of the
-/// fork, when the next write would exceed ``capacity``, and after ``idleTime`` without a write, so that other readers
+/// fork, before a byte range is unlocked, when the next write would exceed ``capacity``, and after ``idleTime`` without a write, so that other readers
 /// of the file soon see it. Only data whose request succeeded is collected, and it stays here until it
 /// was written: after a failure, the next call on the fork tries again first, and reports the error if
 /// there still is one. A request that was answered with an error is never written later.
@@ -109,8 +109,8 @@ public actor WriteCoalescingForkHandle: ForkHandle {
         if let failure { throw failure }
     }
 
-    /// Passes on what was collected so far, for a flush of the whole volume.
-    func writePending() async throws {
+    /// Passes on what was collected so far, for a flush of the whole volume and before a lock ends.
+    public func writePending() async throws {
         try await writeOut()
     }
 
