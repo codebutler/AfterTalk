@@ -399,14 +399,39 @@ final class P2PService {
     private func closeLobbyRoom() {
         lobbyWatch?.cancel()
         lobbyWatch = nil
+        #if os(WASI)
+        if let room = lobbyRoom { Task { await room.stop() } }
+        #endif
         lobbyRoom = nil
         lobbyPeople = nil
     }
 
+    #if os(WASI)
+    // Peer Sharing seeds the cable before AARP. Opening a socket earlier would start
+    // the node outside the cable range chosen by WASIVirtualEnvironment.
+    private var browserNodeReady = false
+
+    func browserNodeStarted() async {
+        browserNodeReady = true
+        if let manager, isEnabled, !isStarting, await manager.snapshot().isRunning {
+            await openLobbyRoom(of: manager)
+        }
+    }
+    #endif
+
     private func openLobbyRoom(of mgr: P2PManager) async {
-        #if !os(WASI)
+        #if os(WASI)
+        guard browserNodeReady, lobbyRoom == nil else { return }
+        let generation = lifecycleGeneration
+        let room = LobbyRoom(mgr.lobby) { configuration, onEvent in
+            ChatServer(node: WASIVirtualEnvironment.node, interface: "wasm0", configuration: configuration, onEvent: onEvent)
+        }
+        await room.start()
+        guard generation == lifecycleGeneration else { return await room.stop() }
+        #else
         guard let networks = lobbyNetworks() else { return }
         let room = await mgr.openLobbyRoom(on: networks)
+        #endif
         lobbyRoom = room
         lobbyWatch?.cancel()
         lobbyWatch = Task { [weak self] in
@@ -420,7 +445,6 @@ final class P2PService {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
-        #endif
     }
 
     private var lifecycleGeneration: UInt64 = 0
@@ -450,10 +474,8 @@ final class P2PService {
             guard let self, self.lifecycleGeneration == gen else { return }
             await mgr.updateConfig { $0 = cfg }
             guard self.lifecycleGeneration == gen else { return }
-            #if !os(WASI)
             await self.onLobbyMail(mgr.lobbyMail)
             guard self.lifecycleGeneration == gen else { return }
-            #endif
             await mgr.start()
             guard self.lifecycleGeneration == gen else {
                 await mgr.stop()

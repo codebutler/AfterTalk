@@ -247,6 +247,52 @@ struct ChatServerTests {
 
 @Suite("Chat client and server", .timeLimit(.minutes(1)))
 struct ChatClientTests {
+    @Test func directMessagesStayBetweenRoomVisits() async throws {
+        let ether = VirtualEthernet()
+        let nodes = [ether.node(1), ether.node(2), ether.node(3), ether.node(4)]
+        for node in nodes { try await node.start() }
+        let server = ChatServer(node: nodes[0], interface: "test", configuration: try ChatServerConfiguration(roomName: "Test"))
+        try await server.start()
+        try await server.enter(as: "Host", takesDirectMessages: true)
+        let address = try #require(await server.snapshot().places.first).address
+        var clients: [ChatClient] = []
+        var recipients: [UInt32] = []
+        for (node, name) in zip(nodes.dropFirst(), ["Ada", "Ben", "Ben"]) {
+            let socket = try await node.openSocket(nil)
+            let client = ChatClient(io: socket, socket: socket.number, room: address)
+            let joined = try await client.joinRoomIfSupported(as: name)
+            #expect(joined)
+            let news = try await client.pollRoom(idle: false)
+            recipients.append(try #require(news.people.first { $0.isMe }).id)
+            clients.append(client)
+        }
+        let people = try #require(await server.hostNews(after: 0)).people
+        let (ada, ben) = (recipients[0], recipients[1])
+        #expect(ben != recipients[2])
+        #expect(people.count { $0.name == "Ben" && $0.takesDirectMessages } == 2)
+        let host = try #require(people.first { $0.isMe }).id
+        try await clients[0].postRoom("Private", styles: .plain, to: ben, about: 0, reaction: false)
+        try await clients[1].postRoom("For Host", styles: .plain, to: host, about: 0, reaction: false)
+        try await server.sendDirect("For Ada", styles: .plain, to: ada, about: 0, reaction: false)
+        try await server.post("Public")
+        await clients[0].typeInRoom(true, to: ben)
+        let first = try await clients[0].pollRoom(idle: false)
+        #expect(first.letters[host]?.last?.text == "For Ada")
+        #expect(first.letters[ben]?.last?.text == "Private")
+        let second = try await clients[1].pollRoom(idle: false)
+        #expect(second.letters[ada]?.last?.text == "Private")
+        #expect(second.typing[ada] == true)
+        let third = try await clients[2].pollRoom(idle: false)
+        #expect(third.letters.isEmpty)
+        #expect(third.typing[ada] == nil)
+        #expect(third.lines.filter { $0.event == .message }.map(\.text) == ["Public"])
+        #expect(await server.hostNews(after: 0)?.letters[ben]?.last?.text == "For Host")
+        #expect(await server.snapshot().lines.filter { $0.event == .message }.map(\.text) == ["Public"])
+        for client in clients { await client.leave() }
+        await server.stop()
+        for node in nodes { node.close() }
+    }
+
     /// Three clients of the real client code, each on a node of its own.
     @Test func threePeopleTalk() async throws {
         let ether = VirtualEthernet()

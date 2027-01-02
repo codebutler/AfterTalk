@@ -2,6 +2,7 @@
 // Window-hosted WebGL2 + WebAssembly driver for `AfterTalkGUI.wasm` connected to
 // the shared in-browser L2EthernetSwitch via `aftertalk_eth_tx` / `aftertalk_eth_rx`.
 
+import { lobbyCrypto } from './crypto/hybrid.mjs';
 import { createYoreFSImports } from './yorefs.mjs';
 import { createWasiShim } from './wasi-shim.js';
 import { createKeyboardForwarder } from './keyboard.js';
@@ -564,7 +565,21 @@ export async function readBodyUpTo(response, limit) {
 }
 
 function createP2PImports({ p2pBridge, getMemory, readUTF8 }) {
+  let lobby;
   return {
+    aftertalk_lobby_crypto(op, ptr, len, key, keyLen, sig, sigLen, out, capacity) {
+      try {
+        if (!p2pBridge?.identity?.seed) return -1;
+        lobby ??= lobbyCrypto(p2pBridge.identity.seed);
+        const bytes = (p, n) => new Uint8Array(getMemory().buffer, p, n).slice();
+        const result = lobby(op, bytes(ptr, len), bytes(key, keyLen), bytes(sig, sigLen));
+        if (!result || result.length > capacity) return -1;
+        new Uint8Array(getMemory().buffer, out, result.length).set(result);
+        return result.length;
+      } catch {
+        return -1;
+      }
+    },
     aftertalk_p2p_start(cfgPtr, cfgLen) {
       if (!p2pBridge) return;
       const raw = readUTF8(cfgPtr, cfgLen);

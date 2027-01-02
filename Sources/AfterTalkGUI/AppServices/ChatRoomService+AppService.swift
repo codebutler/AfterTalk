@@ -34,6 +34,9 @@ extension ChatRoomService: ToolbarService, ActivityService {
         MenuItem("Open Chat Room", enabled: isRunning) {
             self.openOwnRoom()
         }
+        MenuItem("Open Lobby", enabled: app.hasLobby) {
+            self.openLobby()
+        }
         MenuItem("Chat Activity...") {
             app.openActivityWindow(of: self)
         }

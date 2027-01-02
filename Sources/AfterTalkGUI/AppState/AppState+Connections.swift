@@ -465,7 +465,7 @@ extension AppState: LoginHost {
         let backups = Task { [manager = backupService.manager] in await manager.shutDown() }
         let servers = Task(operation: closeServers())
         // It saves what was said since the last time, which nobody else may have. So it doesn't wait for a slow
-        // server. The browser has no Lobby.
+        // server.
         #if !os(WASI)
         let savedLobby = Task { await lobby?.stop() }
         #endif

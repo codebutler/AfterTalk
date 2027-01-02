@@ -34,7 +34,7 @@ public actor ATPRequestChannel {
         let server: AppleTalkAddress
         let isExactlyOnce: Bool
         var assembler = ATPResponseAssembler()
-        var waiter: CheckedContinuation<Data, any Error>?
+        var waiter: CheckedContinuation<ATPResponseAssembler, any Error>?
         var sender: Task<Void, Never>?
     }
 
@@ -61,6 +61,13 @@ public actor ATPRequestChannel {
     public func request(
         _ payload: Data, userBytes: UInt32, to server: AppleTalkAddress, exactlyOnce: Bool, retries: Retries
     ) async throws -> Data {
+        try await response(payload, userBytes: userBytes, to: server, exactlyOnce: exactlyOnce, retries: retries).payload
+    }
+
+    /// Includes the first packet's user bytes, for protocols that return a result code there.
+    public func response(
+        _ payload: Data, userBytes: UInt32, to server: AppleTalkAddress, exactlyOnce: Bool, retries: Retries
+    ) async throws -> ATPResponseAssembler {
         guard !isClosed else { throw AppleTalkIOError.deviceClosed }
         startReading()
         var id = transactionIDs.next()
@@ -104,7 +111,7 @@ public actor ATPRequestChannel {
         )
     }
 
-    private func finish(_ id: UInt16, _ result: Result<Data, any Error>) {
+    private func finish(_ id: UInt16, _ result: Result<ATPResponseAssembler, any Error>) {
         guard let transaction = pending.removeValue(forKey: id) else { return }
         transaction.sender?.cancel()
         transaction.waiter?.resume(with: result)
@@ -145,7 +152,7 @@ public actor ATPRequestChannel {
         )
         pending[packet.transactionID] = transaction
         guard progress == .complete else { return }
-        finish(packet.transactionID, .success(transaction.assembler.payload))
+        finish(packet.transactionID, .success(transaction.assembler))
         if transaction.isExactlyOnce {
             // The server can forget its answer now (Ch. 9 p. 9-23).
             try? await io.sendDDP(

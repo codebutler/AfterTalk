@@ -7,7 +7,7 @@
 // Every operation combines a post-quantum algorithm with a classical one, and both have to be
 // broken: X-Wing (ML-KEM-768 and X25519) for keys, ML-DSA-65 with Ed25519 for signatures.
 
-import { ed25519, expand, extract, hkdf, ml_dsa65, sha256, sha512, xwing } from './noble.mjs';
+import { gcm, ed25519, expand, extract, hkdf, ml_dsa65, sha256, sha512, xwing } from './noble.mjs';
 
 export { ed25519, hkdf, schnorr, sha256, sha512, xwing } from './noble.mjs';
 export { hmac } from './noble.mjs';
@@ -83,12 +83,17 @@ function signatureRepresentative(message, context) {
 }
 
 /** Signs with both keys of `keys`. Its `signEd25519` may return a promise, as WebCrypto does. */
-export async function hybridSign(message, context, keys) {
+function signatureParts(message, context, keys) {
   const representative = signatureRepresentative(message, context);
-  return concatBytes(
+  return [
     ml_dsa65.sign(representative, keys.mldsaSecretKey, { context: SIGNATURE_LABEL }),
-    await keys.signEd25519(representative),
-  );
+    keys.signEd25519(representative),
+  ];
+}
+
+export async function hybridSign(message, context, keys) {
+  const [pq, classical] = signatureParts(message, context, keys);
+  return concatBytes(pq, await classical);
 }
 
 export function hybridVerify(signature, message, context, publicKey) {
@@ -450,4 +455,39 @@ export class SecureChannel {
       return null;
     }
   }
+}
+
+
+// LobbyKeys is synchronous in the Swift mesh. Use the same frame format as sealFrame
+// (§3.2), with noble's synchronous AES-GCM and the seed-backed Ed25519 signer.
+export function lobbyCrypto(seed) {
+  const keys = nodeKeysFromSeed(deriveNodeSecret(seed, 'lobby'));
+  const context = 'aftertalk.lobby.v1';
+  const label = 'aftertalk.lobby-sealed.v1';
+  const cipher = (secret, ciphertext, recipient) =>
+    gcm(sealedKey(secret, ciphertext, label, recipient), new Uint8Array(12));
+
+  return (operation, data, bundle, signature) => {
+    switch (operation) {
+      case 0: return keys.publicKeys.bundle;
+      case 1: return sha256(data);
+      case 2: return new NodePublicKeys(bundle).id;
+      case 3: return concatBytes(...signatureParts(data, context, keys));
+      case 4: return Uint8Array.of(Number(hybridVerify(signature, data, context, new NodePublicKeys(bundle).signingKey)));
+      case 5: {
+        const recipient = new NodePublicKeys(bundle);
+        const { cipherText, sharedSecret } = xwing.encapsulate(recipient.encryptionKey);
+        const box = cipher(sharedSecret, cipherText, recipient).encrypt(data);
+        return concatBytes(Uint8Array.of(SEALED_FORMAT), cipherText, box);
+      }
+      case 6: {
+        const offset = 1 + XWING_CIPHERTEXT_BYTES;
+        if (data[0] !== SEALED_FORMAT || data.length < offset + 16) return null;
+        const ciphertext = data.slice(1, offset);
+        const secret = xwing.decapsulate(ciphertext, keys.xwingSecretKey);
+        return cipher(secret, ciphertext, keys.publicKeys).decrypt(data.slice(offset));
+      }
+      default: return null;
+    }
+  };
 }

@@ -3,18 +3,21 @@
 //
 // The chat Lobby on the links to trusted peers (`docs/P2P_PROTOCOL.md` section 11).
 
-#if !os(WASI)
-
 public import AfterTalkChat
 public import AppleTalkCore
+#if !os(WASI)
 import Crypto
+#endif
 public import Foundation
+#if !os(WASI)
 import HybridCrypto
+#endif
 import Logging
 import Utilities
 
 private let logger = Logger(label: "com.codebutler.aftertalk.lobby")
 
+#if !os(WASI)
 /// Why it is not clear who in the Lobby is meant.
 public enum LobbyAddressError: LocalizedError, Equatable {
     case notFound(String)
@@ -32,6 +35,7 @@ public enum LobbyAddressError: LocalizedError, Equatable {
         }
     }
 }
+#endif
 
 extension P2PManager {
     static func makeLobby(identity: NodeIdentity, trustStore: TrustStore, nodeName: String) -> LobbyService {
@@ -49,9 +53,15 @@ extension P2PManager {
                 load: { try? Data(contentsOf: file) },
                 // Only for the owner: the messages are as private as the links.
                 replace: { contents in
+                    #if os(WASI)
+                    // The browser's virtual filesystem is single-threaded.
+                    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try PrivateFile.write(contents(try? Data(contentsOf: file)), to: file)
+                    #else
                     try InterProcessFileLock.withExclusiveLock(for: file) {
                         try PrivateFile.write(contents(try? Data(contentsOf: file)), to: file)
                     }
+                    #endif
                 }
             )
         }
@@ -71,6 +81,9 @@ extension P2PManager {
     /// Turns the Lobby on or off, as the settings say.
     func applyLobbySettings() async {
         await lobby.setNodeName(config.displayName)
+        #if os(WASI)
+        guard !identity.lobbyKeys.author.isEmpty else { return }
+        #endif
         guard config.lobbyEnabled else { return await lobby.stop() }
         await lobbyMail.setPeers(lobbyPeers)
         await lobbyMail.load()
@@ -81,6 +94,7 @@ extension P2PManager {
     }
 
     // MARK: - Link requests
+    #if !os(WASI)
 
     /// Names the purpose of the signature of a link request.
     private static let linkContext = "aftertalk.lobby-link.v1"
@@ -140,6 +154,7 @@ extension P2PManager {
         return all.first { $0.id == node.id } ?? node
     }
 
+    #endif
     /// The Lobby IDs of the trusted peers. Only peers tell each other.
     private var lobbyPeers: Set<Data> { Self.lobbyPeers(trustStore) }
 
@@ -148,6 +163,7 @@ extension P2PManager {
     /// Whether a trusted peer has this Lobby ID.
     public func isLobbyPeer(_ node: Data) -> Bool { trustStore.trustedPeers.contains { $0.lobbyID == node } }
 
+    #if !os(WASI)
     /// The one computer with this Lobby ID (in hexadecimal, also in groups as the app shows it) or name.
     private static func only<Computer>(
         _ name: String, in computers: [Computer], id: (Computer) -> Data, name nameOf: (Computer) -> String,
@@ -282,6 +298,8 @@ extension P2PManager {
         }
     }
 
+    #endif
+
     /// Tells a linked peer that the user is writing a message to its user, or not any more. Nobody else hears of
     /// it: the message itself can go through other computers, this does not.
     public func sendLobbyTyping(_ isTyping: Bool, toNode node: Data) async {
@@ -324,6 +342,9 @@ extension P2PManager {
             await lobbyMail.setPeers(lobbyPeers)
             await lobbyMail.receive(sealed)
         case .linkRequest:
+            #if os(WASI)
+            return
+            #else
             let now = ContinuousClock.now
             if let last = lobbyRequestTimes[sealed.author], now - last < Self.lobbyRequestInterval { return }
             lobbyRequestTimes[sealed.author] = now
@@ -331,9 +352,11 @@ extension P2PManager {
                 lobbyRequestTimes = lobbyRequestTimes.filter { now - $0.value < Self.lobbyRequestInterval }
             }
             await takeLinkRequest(sealed.payload)
+            #endif
         }
     }
 
+    #if !os(WASI)
     private func takeLinkRequest(_ frame: Data) async {
         guard let verified = SignedMessage(frame)?.verify(
             label: Self.linkContext, recipientID: identity.lobbyKeys.author
@@ -359,12 +382,16 @@ extension P2PManager {
         await handle(outcome)
     }
 
+    #endif
     /// Connects the Lobby to the link of a trusted peer, which carries data now. Public Guests are
     /// strangers and take no part.
     func joinLobby(peerID key: String) async {
         guard let session = activeSessions[key], !session.isPublicGuest, session.lobbyLink == nil else { return }
         let upstream = session.linkFanout.upstream
-        let (lobby, files, link) = (lobby, files, UUID())
+        let (lobby, link) = (lobby, UUID())
+        #if !os(WASI)
+        let files = self.files
+        #endif
         // Before the first `await`, so that whoever ends the session finds the link.
         activeSessions[key]?.lobbyLink = link
         let early = session.linkFanout.setLobbyHandler { [weak self] message in
@@ -372,7 +399,9 @@ extension P2PManager {
             case .lobby(let message): await lobby.receive(message, from: link)
             case .lobbyID(let keys, let signature): await self?.takeLobbyID(keys, signature, from: key)
             case .lobbyTyping(let isTyping): await self?.takeTyping(isTyping, from: key)
+            #if !os(WASI)
             case .file(let message): await files.receive(message, from: link)
+            #endif
             default: break
             }
         }
@@ -384,10 +413,12 @@ extension P2PManager {
             let keys = identity.lobbyKeys
             let signature = try keys.sign(Self.lobbyOwnership(by: identity.peerID, for: key))
             try await upstream.sendControl(P2PControlMessage.lobbyID(keys: keys.publicKeys, signature: signature).encoded())
+            #if !os(WASI)
             if activeSessions[key]?.lobbyLink == link {
                 activeSessions[key]?.hasSentLobbyID = true
                 await files.resume(link)
             }
+            #endif
         } catch {
             logger.info("Could not tell a peer the Lobby ID: \(error.localizedDescription)")
         }
@@ -410,6 +441,7 @@ extension P2PManager {
         if trustStore.setLobbyID(author, of: peerID) { notifCont.yield(.snapshotChanged) }
         guard isLobbyPeer(author) else { return }
         await lobbyMail.addPeer(author, publicKeys: keys)
+    #if !os(WASI)
         guard let session = activeSessions[peerID], let link = session.lobbyLink else { return }
         let upstream = session.linkFanout.upstream
         await files.connect(link, to: author) { message in
@@ -418,7 +450,6 @@ extension P2PManager {
         // Before that, the peer would drop what it is asked for.
         if activeSessions[peerID]?.hasSentLobbyID == true { await files.resume(link) }
         if activeSessions[peerID]?.lobbyLink != link { await files.disconnect(link) }
+    #endif
     }
 }
-
-#endif

@@ -24,9 +24,9 @@ extension ChatServer {
 
     /// Tells the others in the room that the person at this computer is writing something, or is not any more.
     /// In a room that is shared with strangers nobody hears of it.
-    public func setTyping(_ isTyping: Bool) async {
+    public func setTyping(_ isTyping: Bool, to person: UInt32 = 0) async {
         guard let ownSession else { return }
-        await setTyping(isTyping, to: 0, in: ownSession)
+        await setTyping(isTyping, to: person, in: ownSession)
     }
 
     func setTyping(_ isTyping: Bool, to: UInt32, in session: UInt32) async {

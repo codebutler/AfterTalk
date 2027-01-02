@@ -5,3 +5,4 @@ export { schnorr } from '@noble/curves/secp256k1.js';
 export { sha256, sha512 } from '@noble/hashes/sha2.js';
 export { hmac } from '@noble/hashes/hmac.js';
 export { hkdf, extract, expand } from '@noble/hashes/hkdf.js';
+export { gcm } from '@noble/ciphers/aes.js';

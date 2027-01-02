@@ -357,6 +357,7 @@ async function boot() {
     aftertalk_vnet_macip_unregister() {},
     aftertalk_vnet_macip_tx() { return -1; },
     aftertalk_vnet_http_fetch() { return -1; },
+    aftertalk_lobby_crypto() { return -1; },
     aftertalk_p2p_start() {},
     aftertalk_p2p_update_config() {},
     aftertalk_p2p_stop() {},

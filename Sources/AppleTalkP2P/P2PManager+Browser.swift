@@ -4,6 +4,7 @@
 // `P2PManager` in the browser build. The page's JavaScript owns signaling and WebRTC.
 
 #if os(WASI)
+import AfterTalkChat
 import AFPServer
 public import AppleTalkCore
 import AppleTalkRouter
@@ -38,6 +39,8 @@ extension P2PManager {
         /// Trust when the session was attached. The service, the router port and AFP sessions keep
         /// what they were given then, so a change means attaching again.
         var isTrusted: Bool
+        var isPublicGuest: Bool { !isTrusted }
+        var lobbyLink: UUID?
         var serviceLink: (any PeerChannelLink)?
         var routerPort: P2PRouterPort?
         let remoteVirtualNetwork: UInt16
@@ -173,6 +176,7 @@ extension P2PManager {
     /// Passes every change on to the page, which announces it.
     func configChanged(from _: P2PNodeConfig, to _: P2PNodeConfig, announce _: Bool) async {
         guard isRunning else { return }
+        await applyLobbySettings()
         Self.browserHooks?.onUpdateConfig(
             config.displayName,
             config.zoneName,
@@ -186,6 +190,8 @@ extension P2PManager {
     public func start() async {
         guard !isRunning else { return }
         isRunning = true
+        await watchLobby()
+        await applyLobbySettings()
         disconnectedPeers.removeAll()
 
         let table = peerOriginTable
@@ -239,6 +245,12 @@ extension P2PManager {
     public func stop() async {
         guard isRunning else { return }
         isRunning = false
+        lobbyWatchTask?.cancel()
+        lobbyWatchTask = nil
+        await lobby.stop()
+        await lobbyMail.flush()
+        await lobbyRoom?.stop()
+        lobbyRoom = nil
         controlSnapshotRefreshTask?.cancel()
         controlSnapshotRefreshTask = nil
 
@@ -630,7 +642,8 @@ extension P2PManager {
             activeGuestPeerIDs: guestPeerIDs,
             peerPacketCounts: peerPackets,
             ddpPriorityStats: priorityStats,
-            autoLANBridgeStatus: autoBridgeStatus
+            autoLANBridgeStatus: autoBridgeStatus,
+            lobby: await lobby.status
         )
     }
 
@@ -698,6 +711,7 @@ extension P2PManager {
             remoteVirtualNetwork: remoteVNet
         )
         activeSessions[key] = session
+        await joinLobby(peerID: key)
 
         // Replay any early control/DDP frames received between DataChannel open and state push.
         if let earlyCtrl = preSessionControl.removeValue(forKey: key) {
@@ -736,7 +750,14 @@ extension P2PManager {
     private func reattachIfTrustChanged(peerID key: String) async {
         guard var session = activeSessions[key], session.isTrusted != trustStore.isTrusted(key) else { return }
         session.isTrusted.toggle()
+        let oldLink = session.lobbyLink
+        session.lobbyLink = nil
         activeSessions[key] = session
+        if let oldLink {
+            _ = session.linkFanout.setLobbyHandler { _ in }
+            await lobby.disconnect(oldLink)
+        }
+        await joinLobby(peerID: key)
         // A login from now on gets the new rights. Open AFP sessions keep the old ones, so they
         // end, and before the detach below: it releases the peer's networks, and without those
         // the server takes its sessions for local ones.
@@ -836,6 +857,7 @@ extension P2PManager {
     }
 
     func teardownBrowserSession(_ session: PeerSession) async {
+        if let link = session.lobbyLink { await lobby.disconnect(link) }
         peerOriginTable.remove(peerID: session.peerID)
         standaloneNetworkCache.removePeer(session.peerID)
         if let svc = session.serviceLink {

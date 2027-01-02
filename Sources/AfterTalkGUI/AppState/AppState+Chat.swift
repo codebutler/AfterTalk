@@ -19,13 +19,9 @@ extension AppState {
 
     // MARK: - The Lobby
 
-    /// Whether the Lobby is turned on. The browser has none yet.
+    /// Whether the Lobby is turned on.
     var hasLobby: Bool {
-        #if os(WASI)
-        false
-        #else
         p2pService.lobbyEnabled
-        #endif
     }
 
     /// The Lobby of this computer, or what to do to get into it.
@@ -57,9 +53,7 @@ extension AppState {
 
     /// Tells a linked peer that the user is writing to it, or not any more.
     func sendLobbyTyping(_ isTyping: Bool, to id: Data) async {
-        #if !os(WASI)
         await p2pService.manager?.sendLobbyTyping(isTyping, toNode: id)
-        #endif
     }
 
     /// Offers a file to a linked peer.
