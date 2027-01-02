@@ -474,15 +474,9 @@ extension StandaloneMCPBackend {
 
     /// Where a saved server is.
     static func transportSpec(of saved: SavedServer) -> TransportSpec {
-        if saved.transportType == "aurp", let peer = saved.interface {
-            // The app keeps the address of the AURP peer where other networks have an interface and a port.
-            return TransportSpec(
-                type: saved.transportType, host: saved.host, aurpPeer: "\(peer):\(saved.port)",
-                aurpLocalPort: saved.aurpLocalPort
-            )
-        }
         return TransportSpec(
-            type: saved.transportType, host: saved.host, port: saved.port, interface: saved.interface)
+            type: saved.transportType, host: saved.host,
+            port: saved.transportType == NetworkTransport.tcpTypeName ? saved.port : nil, interface: saved.interface)
     }
 
     /// Refuses a call that needs the login of a saved server but may not use stored passwords.

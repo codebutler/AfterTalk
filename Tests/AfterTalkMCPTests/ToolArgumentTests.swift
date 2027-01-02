@@ -5,6 +5,8 @@
 
 #if !os(WASI)
 
+import Shared
+import AppleTalkCore
 import AFPProtocol
 import AfterTalkClient
 import AfterTalkDaemon
@@ -191,14 +193,14 @@ struct MCPWrongArgumentTests {
     }
 
     @Test("A saved AURP server is looked for through its router")
-    func savedTunnel() {
+    func savedTunnel() throws {
         let spec = StandaloneMCPBackend.transportSpec(of: SavedServer(
-            name: "Quadra", transportType: "aurp", host: "5.10.250", port: 3870, interface: "192.0.2.1",
-            aurpLocalPort: 4387, isGuest: true, username: "", password: "", lastVolume: "", volumePassword: "",
+            name: "Quadra", transportType: "aurp", host: "5.10.250", port: 0,
+            interface: "aurp://192.0.2.1:3870?localPort=4387", isGuest: true, username: "", password: "", lastVolume: "", volumePassword: "",
             lastConnected: Date()))
-        #expect(spec.aurpPeer == "192.0.2.1:3870")
-        #expect(spec.aurpLocalPort == 4387)
-        #expect(spec.interface == nil)
+        let (network, address) = try spec.resolveNetworkTransport()
+        #expect(network == .appleTalk(AURPLink(peerHost: "192.0.2.1", peerPort: 3870, localPort: 4387)))
+        #expect(address == AppleTalkAddress(network: 5, node: 10, socket: 250))
     }
 }
 #endif

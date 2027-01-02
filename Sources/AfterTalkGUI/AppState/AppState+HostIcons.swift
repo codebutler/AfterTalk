@@ -70,7 +70,7 @@ extension AppState {
                 )
 
         case .saved(let saved):
-            let isAT = saved.transportType == "ethertalk"
+            let isAT = saved.transportType != "tcp"
             let identity = VintageHardwareHostIdentity(
                 appleTalkAddress: isAT ? saved.host : nil,
                 tcpHost: isAT ? nil : saved.host,

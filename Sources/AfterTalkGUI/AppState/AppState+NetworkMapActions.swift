@@ -367,7 +367,7 @@ extension AppState {
     /// Whether AppleTalk Tools can use the network that leads to `node`.
     func appleTalkToolsReach(_ node: NetworkMapNode) -> Bool {
         guard let interface = node.interfaceName, !interface.isEmpty, !isInteractiveMockMode else { return true }
-        guard case .etherTalk = AppleTalkToolTransportSpec(interface: interface, useXPC: false) else { return true }
+        guard AppleTalkLinks.link(interface: interface) is EtherTalkLink else { return true }
         return links.interfaces.contains(interface)
     }
 

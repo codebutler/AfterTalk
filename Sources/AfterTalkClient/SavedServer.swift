@@ -6,6 +6,7 @@
 // Passwords are in ``SavedPasswordStore``, not in servers.json. `password` and `volumePassword`
 // exist only in memory and are deliberately absent from the encoded JSON.
 
+public import AppleTalkCore
 public import Foundation
 
 /// A saved server connection with credentials
@@ -13,12 +14,12 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
     public var id: String { key }
 
     public let name: String              // Display name (server name or host)
-    public let transportType: String     // "tcp", "ethertalk"
+    public let transportType: String     // See NetworkTransport.typeName
     public let host: String              // TCP host or AppleTalk address string
     public let port: UInt16              // TCP port
-    public let interface: String?        // EtherTalk interface name
-    /// UDP port of this computer for an AURP tunnel, if it isn't the usual one. The peer is `interface` and `port`.
-    public var aurpLocalPort: UInt16?
+    public let interface: String?        // AppleTalkLink.interface
+    /// The AppleTalk zone it was found in, or `nil` when that is not known.
+    public var zone: String?
 
     public var isGuest: Bool
     public var username: String
@@ -27,14 +28,30 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
     public var volumePassword: String = "" // From SavedPasswordStore; never encoded to disk
     public var lastConnected: Date
 
-    /// Unique key for deduplication, and the prefix of the names its passwords are stored under.
-    /// The desktop app builds the same key. For AppleTalk it includes the interface, because the
-    /// same address can belong to different Macs on different networks.
+    /// Tells saved servers apart, and starts the names that their passwords are stored under.
     public var key: String {
-        if ["ethertalk", "ltoudp", "aurp"].contains(transportType), let interface, !interface.isEmpty {
-            return "\(transportType)://\(interface)@\(host):\(port)"
-        }
-        return "\(transportType)://\(host):\(port)"
+        Self.key(transportType: transportType, host: host, port: port, interface: interface, zone: zone, name: name)
+    }
+
+    /// The key of a saved server, for the desktop app and for `aft`.
+    ///
+    /// An AppleTalk server is known by its network, zone and name, since its address can be another one after
+    /// each start. The 0 is where other servers have a port; passwords are already stored under such keys.
+    public static func key(
+        transportType: String, host: String, port: UInt16, interface: String?, zone: String?, name: String
+    ) -> String {
+        guard AppleTalkLinks.kind(typeName: transportType) != nil else { return "\(transportType)://\(host):\(port)" }
+        let network = link(transportType: transportType, interface: interface)?.networkID ?? interface ?? ""
+        let place = zone.map { "\($0.lowercased()):" } ?? ""
+        return "\(transportType)://\(network):0/\(place)\(name.lowercased())"
+    }
+
+    /// The AppleTalk network that a saved server is on. `nil` for TCP, and when it isn't known.
+    public static func link(transportType: String, interface: String?) -> (any AppleTalkLink)? {
+        guard let interface, !interface.isEmpty, AppleTalkLinks.kind(typeName: transportType) != nil else { return nil }
+        return try? AppleTalkLinks.link(
+            options: AppleTalkLinkSettings(interface: interface, transport: transportType)
+        )
     }
 
     /// Human-readable connection description
@@ -66,7 +83,7 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
         host: String,
         port: UInt16,
         interface: String?,
-        aurpLocalPort: UInt16? = nil,
+        zone: String? = nil,
         isGuest: Bool,
         username: String,
         password: String,
@@ -79,7 +96,7 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
         self.host = host
         self.port = port
         self.interface = interface
-        self.aurpLocalPort = aurpLocalPort
+        self.zone = zone
         self.isGuest = isGuest
         self.username = username
         self.password = password
@@ -89,7 +106,7 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, transportType, host, port, interface, aurpLocalPort
+        case name, transportType, host, port, interface, zone
         case isGuest, username, lastVolume, lastConnected
         // `password` and `volumePassword` are left out on purpose: they are never written here.
     }

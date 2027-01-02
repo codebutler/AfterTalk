@@ -23,6 +23,16 @@ import TimbuktuProtocol
 import ClassicMacFormats
 import Utilities
 
+extension AURPLink {
+    /// The tunnel through the browser, which has no UDP sockets.
+    func makeBrowserIO() -> AURPTunnelService {
+        AURPTunnelService(
+            peerHost: peerHost, peerPort: peerPort, localPort: localPort,
+            link: WASIAURPUDPWireLink(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        )
+    }
+}
+
 // MARK: - PlatformBridge Transport Helpers (WASI)
 
 extension PlatformBridge {
@@ -39,40 +49,17 @@ extension PlatformBridge {
         useXPC: Bool
     ) -> (any AppleTalkDatagramIO)? {
         _ = useXPC
-        if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
-           let parsed = AURPConstants.parseSpec(interface) {
-            return AURPTunnelService(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort,
-                link: WASIAURPUDPWireLink(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                )
-            )
-        }
+        if let tunnel = AppleTalkLinks.link(interface: interface) as? AURPLink { return tunnel.makeBrowserIO() }
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
     }
 
     nonisolated static func makeAppleTalkToolDatagramIO(
-        spec: AppleTalkToolTransportSpec,
+        network: AppleTalkToolNetwork,
         socket: UInt8,
         preferredNode: UInt8? = nil
     ) -> any AppleTalkDatagramIO {
         _ = preferredNode
-        if case .aurp(let peerHost, let peerPort, let localPort) = spec {
-            return AURPTunnelService(
-                peerHost: peerHost,
-                peerPort: peerPort,
-                localPort: localPort,
-                link: WASIAURPUDPWireLink(
-                    peerHost: peerHost,
-                    peerPort: peerPort,
-                    localPort: localPort
-                )
-            )
-        }
+        if let tunnel = network.link as? AURPLink { return tunnel.makeBrowserIO() }
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: socket)
     }
 
@@ -265,27 +252,11 @@ extension PlatformBridge {
         localSocket: UInt8
     ) throws -> (io: any AppleTalkDatagramIO, openSpec: String, displayIface: String) {
         _ = useHelper
-        if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
-           let parsed = AURPConstants.parseSpec(interface) {
-            if let reason = WASINetworkAddressGuard.rejectionMessage(for: parsed.peerHost) {
+        if let tunnel = AppleTalkLinks.link(interface: interface) as? AURPLink {
+            if let reason = WASINetworkAddressGuard.rejectionMessage(for: tunnel.peerHost) {
                 throw ANAClientError.transportError(reason)
             }
-            let spec = AURPConstants.interfaceString(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort
-            )
-            let tunnel = AURPTunnelService(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort,
-                link: WASIAURPUDPWireLink(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                )
-            )
-            return (tunnel, spec, spec)
+            return (tunnel.makeBrowserIO(), tunnel.interface, tunnel.interface)
         }
         let effective = interface.isEmpty ? "wasm0" : interface
         guard effective == "wasm0" else {
@@ -401,22 +372,10 @@ extension PlatformBridge {
     ) async throws -> AppleTalkClient {
         _ = useXPC
         let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.lowercased().hasPrefix(AURPConstants.interfacePrefix) {
-            guard let parsed = AURPConstants.parseSpec(trimmed) else {
-                throw AURPError.resolutionFailed(trimmed)
-            }
-            try WASINetworkAddressGuard.validate(parsed.peerHost)
-            let tunnel = AURPTunnelService(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort,
-                link: WASIAURPUDPWireLink(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                )
-            )
-            return try await AppleTalkClient.open(tunnel, interface: trimmed, replySocket: replySocket, setup: setup)
+        if AURPLink.isNamed(by: trimmed) {
+            guard let tunnel = AURPLink(interface: trimmed) else { throw AURPError.resolutionFailed(trimmed) }
+            try WASINetworkAddressGuard.validate(tunnel.peerHost)
+            return try await AppleTalkClient.open(tunnel.makeBrowserIO(), interface: trimmed, replySocket: replySocket, setup: setup)
         }
         let effective = (trimmed.isEmpty || trimmed == "(none)") ? "wasm0" : trimmed
         guard effective == "wasm0" else {

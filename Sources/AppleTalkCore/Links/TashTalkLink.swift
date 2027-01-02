@@ -33,6 +33,7 @@ public struct TashTalkLink: AppleTalkLink {
 
     public var interface: String { TashTalkConstants.interfaceString(device: device) }
     public var detail: String? { TashTalkConstants.shortDeviceName(for: device) }
+    public var shortTitle: String { Self.name }
 
     #if !os(WASI)
     public func makeIO(socket: UInt8, isServerNode: Bool, preferredNode: UInt8?) -> any AppleTalkDatagramIO {

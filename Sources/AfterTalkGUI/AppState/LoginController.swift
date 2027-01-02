@@ -7,6 +7,8 @@
 import Foundation
 import SwiftImGui
 import AFPProtocol
+import AppleTalkCore
+import Shared
 
 /// Name and passwords saved for a server.
 struct SavedLogin {
@@ -248,7 +250,7 @@ final class LoginController {
     func connect(to selection: ServerSelection, onlyIfNamed savedName: String? = nil) {
         guard let host else { return }
         // A second tunnel to one remote router does not work while the first is open.
-        let probe: Task<Void, Never>? = if case .aurp = selection.transport { probeTask } else { nil }
+        let probe: Task<Void, Never>? = selection.transport.network.link?.isTunnel == true ? probeTask : nil
         probeTask?.cancel()
         probeTask = nil
         connectTask?.cancel()

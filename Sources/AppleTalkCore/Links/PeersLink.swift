@@ -27,6 +27,12 @@ public struct PeersLink: AppleTalkLink {
     public static func isNamed(by interface: String) -> Bool { PeerAppleTalkNode.isPeerInterface(interface) }
 
     public var detail: String? { nil }
+    public var title: String { "Peers" }
+
+    public func serverLabel(address: String) -> String { "\(EtherTalkLink.serverKind) \(address), \(Self.name)" }
+    public func shortServerLabel(address: String, interfaceName: String) -> String {
+        "\(EtherTalkLink.serverKind) (\(interfaceName))"
+    }
 
     #if !os(WASI)
     /// Opens a socket at once: the node is already running.

@@ -166,19 +166,7 @@ extension PlatformBridge {
 
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
         _ = useXPC
-        if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
-           let parsed = AURPConstants.parseSpec(interface) {
-            return AURPTunnelService(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort,
-                link: WASIAURPUDPWireLink(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                )
-            )
-        }
+        if let tunnel = AppleTalkLinks.link(interface: interface) as? AURPLink { return tunnel.makeBrowserIO() }
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
     }
 

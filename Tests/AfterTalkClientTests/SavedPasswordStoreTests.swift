@@ -64,7 +64,7 @@ import Testing
         try withFolder { dir, store in
             let url = dir.appendingPathComponent("servers.json")
             try Data(listJSON.utf8).write(to: url)
-            let key = "ethertalk://en0@65280.226.254:548"
+            let key = "ethertalk://en0:0/mac7"
             #expect(store.save("other", .login, account: SavedPasswordStore.account(serverKey: key, username: "ben")))
             #expect(SavedServer.loadList(from: url, passwords: store).map(\.password) == [""])
 
