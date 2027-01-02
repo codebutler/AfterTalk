@@ -1,0 +1,171 @@
+name: Chat picture (temporary)
+permissions:
+  contents: read
+'on':
+  push:
+    branches:
+    - claude/project-thread-guoryz
+    paths:
+    - .github/workflows/chat-picture.yml
+jobs:
+  build:
+    name: Build aft for the emulated Macs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Restore aft built from these sources
+      id: aft
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: aft-bin
+        key: aft-linux-swift-6.4.4-${{ hashFiles('Package.swift', 'Package.resolved',
+          'Packages/**', 'Sources/**') }}
+    - name: Build aft
+      if: steps.aft.outputs.cache-hit != 'true'
+      run: "docker run --rm -v \"$PWD:/src\" -w /src swift:6.4.4-noble \\\n  swift\
+        \ build --product aft --static-swift-stdlib --disable-index-store\nmkdir -p\
+        \ aft-bin\nsudo cp -rL .build/debug/aft aft-bin/\nsudo find .build/debug/\
+        \ -maxdepth 1 -name '*.resources' -exec cp -r {} aft-bin/ \\;\ndu -sh aft-bin\n"
+    - name: Save aft
+      if: github.ref == 'refs/heads/main' && steps.aft.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: aft-bin
+        key: ${{ steps.aft.outputs.cache-primary-key }}
+    - name: Restore SheepShaver
+      id: sheepshaver
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: sheepshaver
+        key: sheepshaver-1087827042c35d83b0098dd44c6bb04d92791519
+    - name: Build SheepShaver
+      if: steps.sheepshaver.outputs.cache-hit != 'true'
+      run: 'sudo apt-get update -qq
+
+        sudo apt-get install -y --no-install-recommends build-essential autoconf automake
+        libtool pkg-config libsdl2-dev
+
+        git init -q /tmp/macemu && cd /tmp/macemu
+
+        git fetch -q --depth 1 https://github.com/kanjitalk755/macemu 1087827042c35d83b0098dd44c6bb04d92791519
+
+        git checkout -q FETCH_HEAD
+
+        make -C SheepShaver links
+
+        cd SheepShaver/src/Unix
+
+        NO_CONFIGURE=1 ./autogen.sh
+
+        ./configure --enable-sdl-video --enable-sdl-audio --with-sdl2 --without-gtk
+        --without-esd --disable-vosf
+
+        make -j"$(nproc)"
+
+        mkdir "$GITHUB_WORKSPACE/sheepshaver"
+
+        cp SheepShaver "$GITHUB_WORKSPACE/sheepshaver/"
+
+        '
+    - name: Restore Snow
+      id: snow
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: snowemu
+        key: snowemu-1.6.0-inquiry-37
+    - name: Build Snow
+      if: steps.snow.outputs.cache-hit != 'true'
+      run: 'sudo apt-get update -qq
+
+        sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+
+        # Pin the exact commit of Snow v1.6.0 (0cf99602023b2546310b7d358eed83e8b4169756);
+        a tag can be
+
+        # moved, and GitHub''s auto-generated tarball checksums are not guaranteed
+        stable, so fetch by SHA.
+
+        mkdir snow && curl -fsSL https://codeload.github.com/twvd/snow/tar.gz/0cf99602023b2546310b7d358eed83e8b4169756
+        | tar xz -C snow --strip-components 1
+
+        sed -i ''s/vec!\[0; 36\]/vec![0; 37]/; s/cmd\[4\]\.min(36)/cmd[4].min(37)/''
+        snow/core/src/mac/scsi/ethernet.rs
+
+        test "$(grep -c 37 snow/core/src/mac/scsi/ethernet.rs)" -ge 2
+
+        cd snow && cargo build --release --bin snowemu && cp target/release/snowemu
+        ..
+
+        '
+    - name: Build our programs for classic Macs
+      run: "docker run --rm -v \"$PWD/classic:/src\" -w /src \\\n  ghcr.io/autc04/retro68@sha256:a7e05b23e227259da6f7eed99d54b39b4595fffe26a29ba91916350ca6d2dba3\
+        \ bash -c '\n    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \\\n     \
+        \ -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/m68k-apple-macos/cmake/retro68.toolchain.cmake\
+        \ &&\n    cmake --build build'\n"
+    - name: Pack the programs
+      run: "tar --zstd -cf live-bin.tar.zst aft-bin sheepshaver snowemu classic/build/ChatProbe.bin\
+        \ \\\n  classic/build/AfterTalkChat.bin classic/build/AfterTalkChat.dsk classic/build/AfterTalkChatStrip.bin\n"
+    - name: Upload the programs
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: live-bin
+        path: live-bin.tar.zst
+        compression-level: 0
+        overwrite: true
+        retention-days: 30
+  live:
+    name: Emulated Macs (${{ matrix.name }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: picture
+          id: picture
+          run: chat_picture.py --print-screenshots
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Download the programs
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: live-bin
+    - name: Unpack the programs
+      run: tar -xf live-bin.tar.zst
+    - name: Install emulator
+      run: "sudo apt-get update -qq\nsudo apt-get install -y --no-install-recommends\
+        \ \\\n  basilisk2 hfsutils xvfb xdotool imagemagick ghostscript socat \\\n\
+        \  fuse3 qemu-system-ppc openbios-ppc seabios genisoimage \\\n  nftables ethtool\
+        \ dnsmasq-base iputils-ping \\\n  libsdl2-2.0-0 \\\n  g++ make tcpdump libpcap-dev\
+        \ libxext-dev libx11-dev xfonts-base \\\n  gpsim-dev gputils pkg-config libglib2.0-dev\n"
+    - name: Install SheepShaver
+      run: 'sudo cp sheepshaver/SheepShaver /usr/local/bin/
+
+        sudo sysctl vm.mmap_min_addr=0  # It puts the Mac''s memory at address 0
+
+        '
+    - name: Install Snow
+      if: matrix.snow
+      run: "sudo apt-get install -y --no-install-recommends libasound2t64 libgl1 libglx-mesa0\
+        \ libegl1 libegl-mesa0 libgbm1 \\\n  libxcursor1 libxi6 libxrandr2 libxkbcommon0\
+        \ libxkbcommon-x11-0 libwayland-client0 libvulkan1 mesa-vulkan-drivers\nsudo\
+        \ cp snowemu /usr/local/bin/\n"
+    - name: Control a Mac through the MCP server
+      if: matrix.id == 'probe'
+      run: sudo python3 -u scripts/vm-lab/live_mcp_chat.py --aft aft-bin/aft --print-screenshots
+    - name: Mount a server on Linux
+      if: matrix.fuse
+      run: sudo python3 -u scripts/vm-lab/live_fuse_test.py --aft aft-bin/aft
+    - name: Run tests
+      if: success() || failure()
+      run: sudo python3 -u scripts/vm-lab/${{ matrix.run }} --aft aft-bin/aft
+    - name: Upload screenshots
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: classic-mac-screenshots-${{ matrix.id }}
+        path: /var/cache/aft-live/shots
+        overwrite: true
+        if-no-files-found: ignore

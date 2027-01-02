@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Takes the picture of AfterTalk Chat on Mac OS 9 for the website's home page: the conversation of the desktop
-app's own screenshot (`ChatRoomService.loadDemo`), typed by people on two emulated Macs.
+app's own screenshot (`ChatRoomService.seedDemo`), typed by people on two emulated Macs. One of them sends the
+picture of that screenshot, too.
 
     sudo python3 scripts/vm-lab/chat_picture.py --aft aft-bin/aft
 """
@@ -10,6 +11,8 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import struct
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -17,7 +20,8 @@ from typing import Dict, List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from live_chat_app import NAME, PROGRAM, ROOT, WHITE, install, join, named, say  # noqa: E402
+import live_chat_app  # noqa: E402
+from live_chat_app import NAME, PICTURE, PROGRAM, ROOT, WHITE, choose_picture, install, join, named, say  # noqa: E402
 from live_mac import Mac, Network, Server, print_screenshots, wait_until  # noqa: E402
 
 ROOM = "Lounge"
@@ -26,10 +30,37 @@ STARTUP_PANEL = (0xDD, 0xDD, 0xDD)
 MACS = {"Grace": "mac-os-9.0.4", "Alan": "mac-os-8.1"}
 
 
+SCREENSHOT = Path(__file__).resolve().parents[2] / "website/public/gui/light/chat-picture.png"
+SUNSET = "522x326+126+238"  # Where the picture is in the screenshot, which has two dots for each of the app's
+
+
+def sunset(file: Path) -> Path:
+    subprocess.run(["convert", str(SCREENSHOT), "-crop", SUNSET, "+repage", "-sample", "50%", str(file)], check=True)
+    return file
+
+
+def sunset_for_mac(work: Path) -> bytes:
+    """The sunset as a PICT file in MacBinary."""
+    picture = work / "sunset.pict"
+    subprocess.run(["convert", str(sunset(work / "sunset.png")), "-alpha", "off", "-type", "palette", "-colors", "250", str(picture)], check=True)
+    data = picture.read_bytes()
+    header = bytearray(128)
+    header[65:73] = b"PICTttxt"
+    struct.pack_into(">L", header, 83, len(data))
+    return named(bytes(header) + data.ljust((len(data) + 127) // 128 * 128, b"\0"), PICTURE)
+
+
 def wait_for_rooms(mac: Mac) -> None:
     """Wait for the window with the rooms. While the system starts, its panel is white there too, but also
     covers a place below that window."""
     wait_until(f"{mac.id} to start", lambda: mac.shows(200, 250, WHITE) and not mac.shows(140, 300, STARTUP_PANEL), 240)
+
+
+def show(macs: Dict[str, Mac], name: str) -> None:
+    for mac in macs.values():
+        mac.move(mac.width - 2, mac.height // 2)  # The pointer is not in the way there
+        time.sleep(1)
+        mac.screenshot(name)
 
 
 def main() -> int:
@@ -44,6 +75,8 @@ def main() -> int:
     work.mkdir(parents=True)
     program = work / "program.bin"
     program.write_bytes(named(args.program.read_bytes(), NAME))
+    picture = sunset_for_mac(work)
+    live_chat_app.picture_file = lambda: picture  # What `install` puts on the desktop
     os.environ["AFTERTALK_NO_TELEMETRY"] = "1"
     macs: Dict[str, Mac] = {}
     booted: List[Mac] = []
@@ -75,12 +108,14 @@ def main() -> int:
             time.sleep(50)
             say(alan, "Nice :thumbsup: I will copy it to the Quadra. :floppy_disk:", room, "Alan: Nice")
             time.sleep(50)
-            say(grace, f"@{HOST} can you print one for me too?", room, f"Grace: @{HOST}")
-            time.sleep(5)
-            for mac in macs.values():
-                mac.move(mac.width - 2, mac.height // 2)  # The pointer is not in the way there
-                time.sleep(1)
-                mac.screenshot("conversation")
+            grace.key("alt+y")  # Reply
+            say(grace, "It goes to the Quadra too.", room, "It goes to the Quadra too.")
+            time.sleep(40)
+            since = room.size()
+            choose_picture(alan)
+            room.wait_for("Alan: [Picture", 45, since)
+            time.sleep(25)
+            show(macs, "conversation")
         except Exception:
             for mac in booted:
                 mac.screenshot("failure")
