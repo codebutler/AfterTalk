@@ -13,6 +13,7 @@ import AppleTalkCore
 import AppleTalkP2P
 import ClassicMacArchives
 import CrashReporting
+import PAPProtocol
 #if os(macOS)
 import AppKit
 #endif
@@ -56,6 +57,7 @@ private func parseWidgetGalleryArgs(into appState: AppState) {
 MainActor.assumeIsolated {
     // Initialize privacy-preserving crash reporting as early as possible
     // (complete no-op when unconfigured, in DEBUG/CI/screenshot runs, or opted out).
+    CrashReportSanitizer.addNBPTypes(ClassicPrinterType.allKnownNBPTypes)
     CrashReportingService.shared.startIfAllowed(config: .forComponent(
         .gui, appVersion: AfterTalkVersionResolver.resolve(probe: .current()).versionString
     ))

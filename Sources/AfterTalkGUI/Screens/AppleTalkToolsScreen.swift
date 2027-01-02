@@ -18,6 +18,7 @@ import SwiftImGui
 import AppleTalkCore
 import AppleTalkRouter
 import MacIPGateway
+import PAPProtocol
 
 /// The AppleTalk Tools window, with a tab for each tool.
 @MainActor

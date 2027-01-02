@@ -221,15 +221,6 @@ struct NetworkMapModelTests {
     }
 
     @Test func imageWriterVsLaserWriterIconResolutionInSnapshotBuild() {
-        #expect(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter"))
-        #expect(NetworkMapSnapshot.isImageWriterNBPType("imagewriter"))
-        #expect(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter II"))
-        #expect(NetworkMapSnapshot.isImageWriterNBPType("LQ"))
-        #expect(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter LQ"))
-        #expect(!NetworkMapSnapshot.isImageWriterNBPType("LaserWriter"))
-        #expect(!NetworkMapSnapshot.isImageWriterNBPType("DeskWriter"))
-        #expect(!NetworkMapSnapshot.isImageWriterNBPType("ColorStyleWriter2400"))
-
         let input = NetworkMapInput(
             hubName: "AfterTalk",
             localPorts: [

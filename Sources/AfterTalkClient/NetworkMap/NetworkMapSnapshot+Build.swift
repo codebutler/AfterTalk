@@ -5,6 +5,7 @@
 // 3-level `NetworkMapSnapshot`.
 
 import Foundation
+import PAPProtocol
 import AppleTalkCore
 
 // MARK: - Topology Builder, OS-Era Icon Resolution & Multi-Service Deduplication
@@ -46,13 +47,10 @@ extension NetworkMapSnapshot {
         if isAFP || rawType.caseInsensitiveCompare("AFPServer") == .orderedSame {
             return .afp
         }
-        if isPrinter {
+        if isPrinter || ClassicPrinterType.from(nbpType: rawType) != nil {
             return .pap
         }
         switch rawType.lowercased() {
-        case "laserwriter", "imagewriter", "imagewriter ii", "lq", "imagewriter lq", "deskwriter", "epsonlq2", "epson stylus color 880", "colorstylewriter4000", "colorstylewriter6000", "lwselect300",
-             "color stylewriter", "color stylewriter pro", "colorstylewriter", "stylewriter", "grayshare":
-            return .pap
         case "mls 2.0", "network assistant":
             return .ana
         case "timbuktu", "timbuktu host", "timbuktu host windows":
@@ -72,17 +70,6 @@ extension NetworkMapSnapshot {
                 return .game
             }
             return .other
-        }
-    }
-
-    /// Returns `true` when an AppleTalk NBP type string identifies a dot-matrix ImageWriter
-    /// (`"ImageWriter"`, `"ImageWriter II"`, `"LQ"`, `"ImageWriter LQ"`).
-    public static func isImageWriterNBPType(_ rawType: String) -> Bool {
-        switch rawType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "imagewriter", "imagewriter ii", "lq", "imagewriter lq":
-            return true
-        default:
-            return false
         }
     }
 

@@ -790,6 +790,7 @@ targets:
       - target: AppleTalkRouter
       - target: AFPServer
       - target: ClassicMacFormats
+      - target: PAPProtocol
       - target: Utilities
       - package: swift-log
         product: Logging

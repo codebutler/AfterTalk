@@ -26,7 +26,7 @@ extension StandaloneMCPBackend {
     ) async throws -> Value {
         let effectiveZone = zone ?? "*"
 
-        // Resolve requested printer types to canonical + alias NBP types, defaulting to all 5 classic printer families.
+        // Resolve requested printer types to canonical + alias NBP types, defaulting to all printers.
         let nbpTypes: [String]
         if let requested = printerTypes, !requested.isEmpty {
             var resolvedTypes: [String] = []
@@ -72,7 +72,7 @@ extension StandaloneMCPBackend {
                         "type": .string(resolved.nbpType),
                         "family": family.map { .string($0.rawValue) } ?? .null,
                         "hardware_icon": .string(hwIcon.rawValue),
-                        "transport": .string(family?.transport.rawValue ?? "pap"),
+                        "transport": .string(family?.transport ?? "pap"),
                         "zone": .string(resolved.zone),
                         "address": .string("\(resolved.address.network).\(resolved.address.node).\(resolved.address.socket)"),
                         "status": status.map { .string($0) } ?? .null,
@@ -104,7 +104,7 @@ extension StandaloneMCPBackend {
                         "type": .string(tuple.type),
                         "family": family.map { .string($0.rawValue) } ?? .null,
                         "hardware_icon": .string(hwIcon.rawValue),
-                        "transport": .string(family?.transport.rawValue ?? "pap"),
+                        "transport": .string(family?.transport ?? "pap"),
                         "zone": .string(tuple.zone),
                         "address": .string("\(sls.network).\(sls.node).\(sls.socket)"),
                         "status": status.map { .string($0) } ?? .null,
@@ -163,7 +163,7 @@ extension StandaloneMCPBackend {
         let requestedFamily = try printerType.map { token in
             guard let family = ClassicPrinterType.from(cliToken: token) else {
                 throw AfterTalkMCPError.invalidArgument(
-                    "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, stylewriter, epson, sc880, bjc4550, csw4500, csw6500, or lw300."
+                    "Unknown printer type '\(token)'. Expected one of \(ClassicPrinterType.tokenList)."
                 )
             }
             return family

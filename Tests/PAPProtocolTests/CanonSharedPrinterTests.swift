@@ -12,7 +12,7 @@ import Testing
         let type = try #require(ClassicPrinterType.from(nbpType: "BJC-4550.Backgrounder"))
         #expect(type == .canonShared)
         #expect(ClassicPrinterType.from(cliToken: "bjc4550") == type)
-        #expect(!type.canBeHosted)
+        #expect(type.virtual == nil)
         #expect(try PrinterDrivers.driver(for: type) is CanonSharedPrinterDriver)
     }
 

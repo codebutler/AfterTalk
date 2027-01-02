@@ -739,12 +739,12 @@ public actor AirPrintIPPServer {
             : "AppleTalk \(printer.address) (Zone \(printer.zone))"
 
         let (supplyWire, supplyDesc): (String, String) = {
-            switch printer.printerType {
-            case .laserWriter, .laserWriter300:
+            switch printer.printerType.kind {
+            case .laser:
                 return ("type=toner;maxcapacity=100;level=100;colorantname=black;", "Black Toner")
-            case .imageWriterII, .imageWriterLQ:
+            case .dotMatrix:
                 return ("type=ribbon;maxcapacity=100;level=100;colorantname=black;", "Printer Ribbon")
-            case .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter4500, .colorStyleWriter6500:
+            case .inkjet:
                 return ("type=inkCartridge;maxcapacity=100;level=100;colorantname=black;", "Black Ink")
             }
         }()
@@ -781,17 +781,8 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "printer-config-change-date-time", value: .dateTime(makeIPPDateTime(from: startDate))),
             IPPAttribute(name: "printer-state-change-time", value: .integer(upTime)),
             IPPAttribute(name: "printer-state-change-date-time", value: .dateTime(makeIPPDateTime(from: lastStateChangeDate))),
-            IPPAttribute(name: "pages-per-minute", value: .integer(Self.pagesPerMinute(of: printer))),
+            IPPAttribute(name: "pages-per-minute", value: .integer(Int32(printer.printerType.pagesPerMinute))),
         ]
-    }
-
-    private static func pagesPerMinute(of printer: AirPrintBridgedPrinterConfig) -> Int32 {
-        switch printer.printerType {
-        case .laserWriter: return 8
-        case .laserWriter300: return 4
-        case .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter4500, .colorStyleWriter6500: return 4
-        case .imageWriterII, .imageWriterLQ: return 2
-        }
     }
 
     /// The operations and formats of this server (RFC 8011, PWG 5100.12 and PWG 5100.14 §5.1–§5.2), the same for every printer.
@@ -886,7 +877,7 @@ public actor AirPrintIPPServer {
         // 21590 x 27940 hundredths of mm).
         // StyleWriterPrintFile has the print record of US Letter only, with its own margins. Each is rounded up, so
         // that nothing inside them is cut off. The other printers have 12 points on every side.
-        let sheetMargins = StyleWriterPrintFile.Model(printer.printerType)?.sheetMargins
+        let sheetMargins = printer.printerType.printFile?.sheetMargins
         let letterOnly = sheetMargins != nil
         let margins: MediaMargins = sheetMargins.map {
             func hundredthsOfMM(_ points: Double) -> Int32 { Int32((points * 2540 / 72).rounded(.up)) }
@@ -956,8 +947,9 @@ public actor AirPrintIPPServer {
         ]
         // PWG 5100.12 §6.2: `pages-per-minute-color` MUST be included ONLY when `color-supported == true`.
         if printer.colorSupported {
-            let pagesPerMinute = Self.pagesPerMinute(of: printer)
-            attributes.append(IPPAttribute(name: "pages-per-minute-color", value: .integer(max(1, pagesPerMinute / 2))))
+            attributes.append(IPPAttribute(
+                name: "pages-per-minute-color", value: .integer(Int32(max(1, printer.printerType.pagesPerMinute / 2)))
+            ))
         }
         return attributes
     }
