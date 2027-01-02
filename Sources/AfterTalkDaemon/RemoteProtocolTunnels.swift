@@ -1249,7 +1249,7 @@ public final class DaemonProtocolTunnelHandler: Sendable {
 
 /// Passes on the datagrams of one host. The socket is open to the whole network, so datagrams from any
 /// other address are dropped. The port is not compared, because UDP leaves the reply's to the server.
-private final class TunnelUDPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class TunnelUDPInboundHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     private let host: String?
     private let continuation: AsyncStream<Data>.Continuation

@@ -299,6 +299,9 @@ public actor LANWebSocketServer {
 
 // MARK: - Server HTTP Handler (`/healthz`, static `/admin/`)
 
+/// Answers requests for the status and the management page, and hands over to WebSocket when a client asks.
+///
+/// `@unchecked`: SwiftNIO calls a handler only on its connection's event loop, which keeps its variables safe.
 private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
@@ -516,7 +519,7 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
 /// Adapts an upgraded RFC 6455 `NIOWebSocket` channel into ``AdminFrameTransport``
 /// so Plane 1 CBOR (`0x01`) and Plane 2 Binary Tunnel (`0x02`) run unchanged over
 /// LAN `ws://` / `wss://`.
-final class WebSocketAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
+final class WebSocketAdminFrameTransport: AdminFrameTransport, Sendable {
     var remoteAddress: String? { channel.remoteAddress?.adminClientAddress }
     private let channel: any Channel
     let incomingFrames: AsyncStream<Data>
@@ -569,7 +572,7 @@ final class WebSocketAdminFrameTransport: AdminFrameTransport, @unchecked Sendab
 
 /// Closes a connection that sends too much before it has authenticated. It stands before the
 /// WebSocket decoder, which collects a whole frame of up to 16 MiB before it passes it on.
-private final class UnauthenticatedByteLimit: ChannelInboundHandler, @unchecked Sendable {
+private final class UnauthenticatedByteLimit: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
 
     private let budget: AdminInboundBudget
@@ -587,6 +590,9 @@ private final class UnauthenticatedByteLimit: ChannelInboundHandler, @unchecked 
     }
 }
 
+/// Puts the messages of a WebSocket together from its frames and passes them on.
+///
+/// `@unchecked`: SwiftNIO calls a handler only on its connection's event loop, which keeps its variables safe.
 private final class LANWebSocketInboundHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = WebSocketFrame
     typealias OutboundOut = WebSocketFrame
@@ -996,7 +1002,8 @@ func isIPLiteral(_ host: String) -> Bool {
     return false
 }
 
-private final class LANWSClientUpgradeRequestHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+/// Sends the request that turns a client's HTTP connection into a WebSocket.
+private final class LANWSClientUpgradeRequestHandler: ChannelInboundHandler, RemovableChannelHandler, Sendable {
     typealias InboundIn = HTTPClientResponsePart
     typealias OutboundOut = HTTPClientRequestPart
 

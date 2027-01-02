@@ -1267,6 +1267,9 @@ public enum LocalAdminControlClientConnector {
 
 // MARK: - SwiftNIO 4-Byte Length-Prefixed Frame Handler
 
+/// Cuts what arrives into frames, each with its length in four bytes in front.
+///
+/// `@unchecked`: SwiftNIO calls a handler only on its connection's event loop, which keeps its variables safe.
 private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 
@@ -1319,7 +1322,8 @@ private final class LengthPrefixedFrameHandler: ChannelInboundHandler, @unchecke
     }
 }
 
-final class NIOAdminFrameTransport: AdminFrameTransport, @unchecked Sendable {
+/// Sends and receives the frames of remote management over a plain TCP connection.
+final class NIOAdminFrameTransport: AdminFrameTransport, Sendable {
     var remoteAddress: String? { channel.remoteAddress?.adminClientAddress }
     private let channel: any Channel
     let incomingFrames: AsyncStream<Data>

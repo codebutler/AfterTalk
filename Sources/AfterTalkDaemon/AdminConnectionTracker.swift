@@ -6,6 +6,7 @@
 import Foundation
 import NIOCore
 import NIOPosix
+import Utilities
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -50,7 +51,7 @@ extension ClientBootstrap {
 /// A listener must end them before it shuts its event loops down. A task that uses a channel
 /// afterwards waits forever, because its call never reaches the event loop, and SwiftNIO reports
 /// the lost promise as a fatal error in debug builds.
-final class AdminConnectionTracker: @unchecked Sendable {
+final class AdminConnectionTracker: Sendable {
     /// Longest wait for tasks in ``shutDown(_:)``. A request that itself stops the listener cannot
     /// finish before it.
     private static let shutdownTimeout: Duration = .seconds(5)
@@ -59,13 +60,16 @@ final class AdminConnectionTracker: @unchecked Sendable {
     /// socket and buffers.
     static let maximumConnections = 256
 
-    private let lock = NSLock()
-    private var channels: [ObjectIdentifier: any Channel] = [:]
-    /// Connections whose peer has not authenticated, oldest first, with the peer's address
-    /// (``AdminFrameTransport/remoteAddress``).
-    private var unauthenticated: [(id: ObjectIdentifier, address: String?)] = []
-    private var runningTasks = 0
-    private var isShutDown = false
+    private struct State {
+        var channels: [ObjectIdentifier: any Channel] = [:]
+        /// Connections whose peer has not authenticated, oldest first, with the peer's address
+        /// (``AdminFrameTransport/remoteAddress``).
+        var unauthenticated: [(id: ObjectIdentifier, address: String?)] = []
+        var runningTasks = 0
+        var isShutDown = false
+    }
+
+    private let state = Locked(State())
 
     /// Remembers an accepted connection until it closes. After ``shutDown(_:)`` it is closed at once.
     ///
@@ -74,22 +78,22 @@ final class AdminConnectionTracker: @unchecked Sendable {
     /// of the peer, as behind a reverse proxy, that is the oldest of all.
     func add(_ channel: any Channel) {
         let id = ObjectIdentifier(channel), address = channel.remoteAddress?.adminClientAddress
-        let surplus: (any Channel)? = lock.withLock {
-            channels[id] = channel
-            unauthenticated.append((id, address))
-            if isShutDown { return channel }
-            guard channels.count > Self.maximumConnections else { return nil }
-            let counts = Dictionary(grouping: unauthenticated, by: \.address).mapValues(\.count)
+        let surplus: (any Channel)? = state.withLock { state in
+            state.channels[id] = channel
+            state.unauthenticated.append((id, address))
+            if state.isShutDown { return channel }
+            guard state.channels.count > Self.maximumConnections else { return nil }
+            let counts = Dictionary(grouping: state.unauthenticated, by: \.address).mapValues(\.count)
             let most = counts.values.max()
-            guard let index = unauthenticated.firstIndex(where: { counts[$0.address] == most }) else { return channel }
+            guard let index = state.unauthenticated.firstIndex(where: { counts[$0.address] == most }) else { return channel }
             // Its place is free now, although it takes a moment to close.
-            return channels.removeValue(forKey: unauthenticated.remove(at: index).id)
+            return state.channels.removeValue(forKey: state.unauthenticated.remove(at: index).id)
         }
         surplus?.close(promise: nil)
         channel.closeFuture.whenComplete { [self] _ in
-            lock.withLock {
-                channels.removeValue(forKey: id)
-                unauthenticated.removeAll { $0.id == id }
+            state.withLock { state in
+                _ = state.channels.removeValue(forKey: id)
+                state.unauthenticated.removeAll { $0.id == id }
             }
         }
     }
@@ -97,15 +101,15 @@ final class AdminConnectionTracker: @unchecked Sendable {
     /// Keeps the connection when others need its place, because its peer has authenticated.
     func authenticated(_ channel: any Channel) {
         let id = ObjectIdentifier(channel)
-        lock.withLock { unauthenticated.removeAll { $0.id == id } }
+        state.withLock { state in state.unauthenticated.removeAll { $0.id == id } }
     }
 
     /// Runs `work` in a task that ``shutDown(_:)`` waits for.
     func run(_ work: @escaping @Sendable () async -> Void) {
-        lock.withLock { runningTasks += 1 }
+        state.withLock { $0.runningTasks += 1 }
         Task {
             await work()
-            lock.withLock { runningTasks -= 1 }
+            state.withLock { $0.runningTasks -= 1 }
         }
     }
 
@@ -117,15 +121,15 @@ final class AdminConnectionTracker: @unchecked Sendable {
         for loop in group.makeIterator() {
             try? await loop.submit {}.get()
         }
-        let open = lock.withLock {
-            isShutDown = true
-            return Array(channels.values)
+        let open = state.withLock { state in
+            state.isShutDown = true
+            return Array(state.channels.values)
         }
         for channel in open {
             try? await channel.close().get()
         }
         let deadline = ContinuousClock.now + Self.shutdownTimeout
-        while lock.withLock({ runningTasks > 0 }), ContinuousClock.now < deadline {
+        while state.withLock({ $0.runningTasks > 0 }), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
     }
