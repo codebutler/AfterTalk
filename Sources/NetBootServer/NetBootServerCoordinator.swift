@@ -3,7 +3,7 @@
 //
 // Starts and stops the servers that NetBoot needs, and keeps the accounts of its clients.
 
-public import Foundation
+import Foundation
 import Logging
 #if !os(WASI)
 import AFPServer
