@@ -428,7 +428,8 @@ struct ChatClientTests {
         try await nodes.host.start()
         try await nodes.guest.start()
         var configuration = try ChatServerConfiguration(roomName: "Test", nickname: "Host", socket: 205)
-        configuration.pollTimeout = .seconds(1)
+        // Not a divisor of the sweep's five seconds: with one, each sweep can come just after a request, and no session ends.
+        configuration.pollTimeout = .seconds(2)
         // The sweep after five seconds ends a session that waits for lines, but not one that has just begun: that would
         // end the login itself.
         configuration.limits.sessionTimeout = .milliseconds(300)
