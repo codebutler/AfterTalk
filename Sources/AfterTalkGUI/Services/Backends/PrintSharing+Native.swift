@@ -240,6 +240,9 @@ extension PrintSharingService {
         }
     }
 
+    /// Prints the jobs that the bridge has accepted, while it refuses new ones.
+    func finishAirPrintJobs() async { await airPrintBridge?.finishAcceptedJobs() }
+
     func refreshAirPrintPrinters(on networks: AppleTalkNetworks) {
         guard !isScanningAirPrintPrinters else { return }
         airPrintErrorMessage = ""
@@ -265,7 +268,7 @@ extension PrintSharingService {
                         interface: item.interface
                     )
                 }
-                self.mergeDiscoveredPrinters(servers)
+                if self.mergeDiscoveredPrinters(servers) { self.applyAirPrintChange(on: networks) }
             } catch is CancellationError {
                 // Cancelled
             } catch {

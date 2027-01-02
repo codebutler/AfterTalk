@@ -188,7 +188,7 @@ extension ScreenshotCapture {
             appState.appearance.applyMode()
             await waitFrames(250)
 
-            // 1. Settings -> Printing -> Virtual Printers tab
+            // 1. Settings -> Printing -> Printers tab
             appState.printSharingService.activityWindow.isOpen = false
             printing.selectedSettingsTab = 0
             appState.selectedSettingsPane = .printing
@@ -197,19 +197,13 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("printing.png", in: themeDir, focusedOnly: true)
 
-            // 2. Settings -> Printing -> AirPrint tab
+            // 2. Settings -> Printing -> Settings tab
             printing.selectedSettingsTab = 1
-            SetWindowFocus.now(AfterTalkWindowID.settings)
-            await waitFrames(300)
-            await snap("printing-airprint.png", in: themeDir, focusedOnly: true)
-
-            // 3. Settings -> Printing -> Settings tab
-            printing.selectedSettingsTab = 2
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
             await snap("printing-settings.png", in: themeDir, focusedOnly: true)
 
-            // 4. Printing Activity window showing Virtual Printers + AirPrint Bridge + jobs
+            // 3. Printing Activity window showing Virtual Printers + AirPrint Bridge + jobs
             appState.showSettings = false
             appState.printSharingService.activityWindow.isOpen = true
             SetWindowFocus.now(appState.printSharingService.activityWindow.id)

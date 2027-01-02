@@ -213,7 +213,6 @@
       "mode": "dual",
       "files": {
         "printing": "settings-printing",
-        "printing-airprint": "settings-printing-airprint",
         "printing-settings": "settings-printing-settings",
         "printing-activity": "activity-printing"
       }
@@ -732,7 +731,6 @@
       "packet-monitor.png": "appletalk-tools-packet-monitor",
       "peers-activity.png": "activity-peers-peers",
       "printing-activity.png": "activity-printing",
-      "printing-airprint.png": "settings-printing-airprint",
       "printing-settings.png": "settings-printing-settings",
       "printing.png": "settings-printing",
       "program-linking.png": "program-linking",
@@ -1928,15 +1926,7 @@
     "settings-printing": {
       "slug": "settings-printing",
       "category": "Settings",
-      "title": "Settings — Printing (Virtual Printers)",
-      "sources": [
-        "Sources/AfterTalkGUI/Screens/Settings/SettingsPrintingTab.swift"
-      ]
-    },
-    "settings-printing-airprint": {
-      "slug": "settings-printing-airprint",
-      "category": "Settings",
-      "title": "Settings — Printing (AirPrint Bridge)",
+      "title": "Settings — Printing (Printers)",
       "sources": [
         "Sources/AfterTalkGUI/Screens/Settings/SettingsPrintingTab.swift"
       ]

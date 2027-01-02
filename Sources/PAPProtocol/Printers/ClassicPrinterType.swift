@@ -20,15 +20,6 @@ public struct ClassicPrinterType: Sendable {
     /// What prints the dots. Decides the icon, and the supplies that AirPrint shows.
     public enum Kind: Sendable {
         case laser, dotMatrix, inkjet
-
-        /// The name that people read.
-        public var displayName: String {
-            switch self {
-            case .laser: "Laser"
-            case .dotMatrix: "Dot matrix"
-            case .inkjet: "Inkjet"
-            }
-        }
     }
 
     /// What a printer takes.

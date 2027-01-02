@@ -104,20 +104,10 @@ struct PrintingActivityScreen: Screen {
     @UIBuilder private func renderHeader(destination destKind: PrintDestinationKind) -> Void {
         // Consistent Activity window header: icon + status + Settings... + Start/Stop
         ContentRegion { [self] avail in
-            let headerTitle: String
             let headerSubtitle: String
             let headerControl: ServiceHeaderControl
 
             if printing.isAnyRunning {
-                if printing.isRunning && printing.isAirPrintRunning {
-                    headerTitle = "Virtual Printers & AirPrint are on."
-                } else if printing.isAirPrintRunning {
-                    headerTitle = "AirPrint Bridge is on."
-                } else {
-                    let activeCount = printing.enabledPrinterTypes.count + (printing.enableLPR ? 1 : 0)
-                    headerTitle = activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on."
-                }
-
                 var subtitleParts: [String] = []
                 if printing.isRunning {
                     let ifaceDetail: String = {
@@ -138,19 +128,15 @@ struct PrintingActivityScreen: Screen {
                 headerSubtitle = subtitleParts.joined(separator: ", ")
                 headerControl = .running { [self] in printing.stopAllPrintServices() }
             } else if printing.isAnyStarting {
-                headerTitle = printing.isAirPrintStarting && !printing.isStarting
-                    ? "Starting AirPrint Bridge..."
-                    : "Starting Virtual Printers and AirPrint..."
                 headerSubtitle = printing.isAirPrintStarting && !printing.isStarting
                     ? "Binding IPP 2.0 listener and advertising via Bonjour..."
                     : "Registering AppleTalk printers via NBP..."
                 headerControl = .starting { [self] in printing.stopAllPrintServices() }
             } else {
-                headerTitle = "Virtual Printers and AirPrint are off."
                 if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual Printers are off." {
                     headerSubtitle = printing.statusMessage
                 } else {
-                    headerSubtitle = "Start virtual printers or AirPrint Bridge here, or configure in Settings > Printing."
+                    headerSubtitle = "Choose the printers in Settings > Printing."
                 }
                 let canStart = printing.canStartVirtualPrinters
                     || printing.canStartAirPrintBridge
@@ -162,7 +148,7 @@ struct PrintingActivityScreen: Screen {
             ServiceHeaderBar(
                 id: "printing_act",
                 icon: SystemIconTextures.shared.laserWriter32,
-                title: headerTitle,
+                title: printing.statusTitle,
                 subtitle: headerSubtitle,
                 width: avail.x,
                 secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Printing Settings") { [self] in

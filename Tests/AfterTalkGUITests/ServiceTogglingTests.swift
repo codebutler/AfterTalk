@@ -126,7 +126,7 @@ struct ServiceTogglingTests {
             defer { printing.stop() }
             func toggle(_ printer: ClassicPrinterType, _ enabled: Bool) {
                 printing.togglePrinter(printer, enabled: enabled)
-                printing.applyPrinterChange(on: networks)
+                printing.applyPrinterChange(on: networks, turnedOn: enabled)
             }
 
             toggle(.deskWriter, true)
@@ -145,6 +145,43 @@ struct ServiceTogglingTests {
             toggle(.deskWriter, false)
             #expect(!printing.isStarting && !printing.isRunning && !printing.autoStart)
             #expect(printing.errorMessage.isEmpty)
+        }
+    }
+
+    @Test("An AppleTalk printer can be added, changed and removed in the list of printers")
+    func editingAirPrintPrinters() async throws {
+        try await keepingSettings {
+            let printing = PrintSharingService()
+            printing.airPrintPrinters = []
+            printing.computerName = { "Studio" }
+            func found(_ name: String) -> AfterTalkGUI.DiscoveredServer {
+                AfterTalkGUI.DiscoveredServer(
+                    object: name, type: "LaserWriter", zone: "*", network: 1, node: 9, socket: 130, interface: "eth0"
+                )
+            }
+            printing.mergeDiscoveredPrinters([found("Office"), found("Studio LaserWriter")])
+            #expect(printing.airPrintPrinters.map(\.displayName) == ["Office"], "our own virtual printer is listed twice")
+
+            printing.selectedPrinterRow = 0
+            printing.editSelectedAirPrintPrinter()
+            #expect(!printing.showAirPrintModal, "a virtual printer has nothing to edit")
+
+            printing.selectedAirPrintPrinterIndex = 0
+            printing.editSelectedAirPrintPrinter()
+            printing.airPrintDraft.name = "Downstairs"
+            printing.airPrintDraft.color = true
+            #expect(!printing.saveAirPrintDraft(), "it isn't shared")
+            let changed = try #require(printing.airPrintPrinters.first)
+            #expect(changed.displayName == "Downstairs" && changed.colorSupported && changed.address == "1.9.130")
+
+            printing.addAirPrintPrinter()
+            #expect(!printing.saveAirPrintDraft(), "an empty one was added")
+            printing.airPrintDraft.target = "2.7.128"
+            #expect(printing.saveAirPrintDraft())
+            #expect(printing.airPrintPrinters.map(\.address) == ["1.9.130", "2.7.128"])
+            #expect(printing.selectedAirPrintPrinterIndex == 1)
+            printing.removeSelectedAirPrintPrinter()
+            #expect(printing.airPrintPrinters.map(\.displayName) == ["Downstairs"])
         }
     }
 

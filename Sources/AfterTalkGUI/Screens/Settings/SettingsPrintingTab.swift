@@ -1,8 +1,7 @@
 // SettingsPrintingTab.swift
 // AfterTalkGUI
 //
-// Settings > Printing, in three tabs: the list of virtual printers, the list of AppleTalk printers that are shared
-// over AirPrint, and the settings for both.
+// Settings > Printing, in two tabs: one list of all printers, and the settings.
 
 import Foundation
 import AirPrintBridge
@@ -19,55 +18,20 @@ extension SettingsScreen {
     // MARK: - Pane 3: Printing
 
     @UIBuilder func renderPrintingHeader(width: Float) -> Void {
-        let title: String
         let subtitle: String
         let control: SettingsServiceControl
 
         if printing.isAnyRunning {
-            let jobSuffix = "\(PlatinumForm.plural(printing.receivedJobs.count, "print job"))."
-            if printing.isRunning && printing.isAirPrintRunning {
-                title = "Virtual Printers & AirPrint are on."
-                let virtualCount = max(printing.enabledPrinterTypes.count, printing.enableLPR ? 1 : 0)
-                let airPrintCount = printing.sharedAirPrintPrinters.count
-                let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
-                subtitle = "Virtual: \(PlatinumForm.plural(virtualCount, "printer")), AirPrint \(addr) (\(PlatinumForm.plural(airPrintCount, "printer"))), \(jobSuffix)"
-            } else if printing.isAirPrintRunning {
-                title = "AirPrint Bridge is on."
-                let count = printing.sharedAirPrintPrinters.count
-                let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
-                subtitle = "Listening on \(addr), \(PlatinumForm.plural(count, "printer")), \(jobSuffix)"
-            } else {
-                let activeCount = printing.enabledPrinterTypes.count
-                title = activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on."
-                let summary = printing.activePrinterSummary.isEmpty
-                    ? printing.enabledPrinterTypes.map(\.displayName).joined(separator: ", ")
-                    : printing.activePrinterSummary
-                subtitle = "Advertising \(summary.isEmpty ? "LPR" : summary), \(jobSuffix)"
-            }
+            subtitle = runningPrintersSummary
             control = .running { [self] in printing.stopAllPrintServices() }
         } else if printing.isAnyStarting {
-            title = printing.isAirPrintStarting && !printing.isStarting
-                ? "Starting AirPrint Bridge..."
-                : "Starting Virtual Printers and AirPrint..."
-            subtitle = printing.isAirPrintStarting && !printing.isStarting
-                ? "Binding IPP 2.0 listener and advertising via Bonjour..."
-                : "Registering AppleTalk printers via NBP..."
+            subtitle = runningPrintersSummary
             control = .starting { [self] in printing.stopAllPrintServices() }
         } else {
-            title = printing.selectedSettingsTab == 1
-                ? "AirPrint Bridge is off."
-                : "Virtual Printers are off."
-            if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual Printers are off." {
-                subtitle = printing.statusMessage
-            } else if printing.selectedSettingsTab == 1 {
-                subtitle = "Shares discovered Classic AppleTalk printers to iOS, iPadOS, and macOS over AirPrint/IPP 2.0."
-            } else if !printing.receivedJobs.isEmpty {
-                subtitle = "\(PlatinumForm.plural(printing.receivedJobs.count, "recent print job")), PAP, LPR & AirPrint ready."
-            } else {
-                subtitle = "Accepts print jobs of vintage Macs over PAP/LPR or shares AppleTalk printers via AirPrint."
-            }
-            let canStart = printing.canStartVirtualPrinters
-                || printing.canStartAirPrintBridge
+            subtitle = !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual Printers are off."
+                ? printing.statusMessage
+                : "Offers printers to vintage Macs, and AppleTalk printers to phones and computers."
+            let canStart = printing.canStartVirtualPrinters || printing.canStartAirPrintBridge
             control = .stopped(canStart: canStart) { [self] in
                 printing.startEnabledPrintServices(on: appState.serviceNetworks)
             }
@@ -76,7 +40,7 @@ extension SettingsScreen {
         renderPaneHeader(
             id: "printing",
             icon: SystemIconTextures.shared.laserWriter32,
-            title: title,
+            title: printing.statusTitle,
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Printing Activity") { [self] in
@@ -86,275 +50,272 @@ extension SettingsScreen {
         )
     }
 
+    private var runningPrintersSummary: String {
+        var parts: [String] = []
+        if printing.isRunning || printing.isStarting {
+            let count = printing.enabledPrinterTypes.count
+            if count > 0 { parts.append("\(PlatinumForm.plural(count, "printer")) for vintage Macs") }
+            if printing.enableLPR { parts.append("LPR") }
+        }
+        if printing.isAirPrintRunning || printing.isAirPrintStarting {
+            parts.append("\(PlatinumForm.plural(printing.sharedAirPrintPrinters.count, "printer")) over AirPrint")
+        }
+        parts.append(PlatinumForm.plural(printing.receivedJobs.count, "print job"))
+        return parts.joined(separator: ", ") + "."
+    }
+
     @UIBuilder func renderPrintingBody(width: Float) -> Void {
         let tabInnerWidth = max(320, width - 24)
 
         PlatinumTabView(
             "##settings_printing_tabs",
-            tabs: ["Virtual Printers", "AirPrint Bridge", "Settings"],
+            tabs: ["Printers", "Settings"],
             selection: printing.$selectedSettingsTab,
             width: width,
             height: -2
         ) { [self] in
             switch printing.selectedSettingsTab {
             case 0:
-                renderVirtualPrintersTab(width: tabInnerWidth)
-            case 1:
-                renderAirPrintBridgeTab(width: tabInnerWidth)
+                renderPrintersTab(width: tabInnerWidth)
             default:
                 renderPrintingSettingsTab(width: tabInnerWidth)
             }
         }
     }
 
-    // MARK: - Tab 0: Virtual Printers
+    // MARK: - Tab 0: Printers
 
-    @UIBuilder private func renderVirtualPrintersTab(width: Float) -> Void {
-        BottomDockedLayout("##printing_virtual_tab", spacing: 8, minContentHeight: 160) { [self] tableHeight in
-            ListTable("##virtual_printers_table", columns: 4, size: ImVec2(width, tableHeight)) { [self] in
-                renderVirtualPrinterTable()
+    @UIBuilder private func renderPrintersTab(width: Float) -> Void {
+        BottomDockedLayout("##printers_tab", spacing: 8, minContentHeight: 160) { [self] tableHeight in
+            ListTable("##printers_table", columns: 5, size: ImVec2(width, tableHeight)) { [self] in
+                renderPrinterTable()
             }
         } footer: { [self] in
+            if PlatformCapabilities.supportsAirPrintBridge {
+                renderPrinterButtons(width: width)
+                Spacing()
+            }
             renderPaneFooter(
-                error: virtualPrintersProblem,
+                error: printingProblem,
                 linksPrefix: "Vintage Mac software:",
                 links: [
                     ExternalLinkItem(label: "LaserWriter 8", url: "https://macintoshgarden.org/apps/laserwriter-driverssofts"),
                     ExternalLinkItem(label: "ImageWriter", url: "https://macintoshgarden.org/apps/appletalk-imagewriter-701"),
                 ]
             )
+            renderAirPrintPrinterModal()
         }
     }
 
-    private var virtualPrintersProblem: String {
-        printing.errorMessage.isEmpty ? printing.networkWarning : printing.errorMessage
+    /// What is wrong with the virtual printers or the AirPrint bridge, or "".
+    private var printingProblem: String {
+        [
+            printing.errorMessage, printing.airPrintErrorMessage, printing.networkWarning,
+            NetworkInterfaceDisplay.problems(of: printing.airPrintNetworks),
+        ].first { !$0.isEmpty } ?? ""
     }
 
-    @UIBuilder private func renderVirtualPrinterTable() -> Void {
-        TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
-        TableSetupColumn("Printer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
-        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
-        TableSetupColumn("Name in Chooser", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.60)
+    /// The virtual printers, then the AppleTalk printers that can be shared over AirPrint.
+    @UIBuilder private func renderPrinterTable() -> Void {
+        TableSetupColumn("On", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 36)
+        TableSetupColumn("Printer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.60)
+        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 120)
+        TableSetupColumn("Offered To", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 92)
+        TableSetupColumn("Prints To", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
         TableSetupScrollFreeze(cols: 0, rows: 1)
         TableHeadersRow()
 
-        let printers = ClassicPrinterType.hostable
-        ForEachIndex(printers.indices) { [self] i in
-            let printer = printers[i]
-            ListTableRow(selected: false)
-
-            TableNextColumn()
-            let onBinding = Binding<Bool>(
-                get: { printing.enabledPrinters.contains(printer) },
-                set: { [self] in
-                    printing.togglePrinter(printer, enabled: $0)
-                    printing.applyPrinterChange(on: appState.serviceNetworks)
-                }
+        let virtual = ClassicPrinterType.hostable
+        ForEachIndex(virtual.indices) { [self] i in
+            let printer = virtual[i]
+            renderPrinterRow(
+                i, name: printing.chooserName(of: printer), type: printer, offeredTo: "Vintage Macs",
+                printsTo: virtualPrinterOutput,
+                isOn: Binding(
+                    get: { printing.enabledPrinters.contains(printer) },
+                    set: { [self] in
+                        printing.togglePrinter(printer, enabled: $0)
+                        printing.applyPrinterChange(on: appState.serviceNetworks, turnedOn: $0)
+                    }
+                )
             )
-            Checkbox("##vp_on_\(printer.rawValue)", value: onBinding)
-
-            TableNextColumn()
-            let rowStartY = UI.cursorPos.y
-            SetCursorPosY(rowStartY + 2)
-            Image(textureID: SystemIconTextures.shared.printerIcon(for: printer, large: false), size: ImVec2(14, 14))
-            SameLine(spacing: 5)
-            SetCursorPosY(rowStartY)
-            Text(printer.displayName).alignTextToFramePadding()
-
-            TableNextColumn()
-            Text(printer.kind.displayName).alignTextToFramePadding()
-
-            TableNextColumn()
-            Text(printing.chooserName(of: printer)).alignTextToFramePadding()
         }
-    }
-
-    // MARK: - Tab 1: AirPrint / IPP 2.0 Bridge
-
-    @UIBuilder private func renderAirPrintBridgeTab(width: Float) -> Void {
-        let supported = PlatformCapabilities.supportsAirPrintBridge
-
-        BottomDockedLayout("##airprint_pane", spacing: 8, minContentHeight: 160) { [self] tableHeight in
-            BeginDisabled(!supported) { [self] in
-                ListTable("##airprint_printers_table", columns: 5, size: ImVec2(width, tableHeight)) { [self] in
-                    renderAirPrintPrinterTable()
-                }
-            }
-        } footer: { [self] in
-            BeginDisabled(!supported) { [self] in
-                renderAirPrintPrinterControls(width: width)
-            }
-            if !supported {
-                Caption("AirPrint Bridge requires the native macOS or Linux desktop app.", wrapped: true)
-            }
-            renderPaneError(airPrintProblem)
-        }
-    }
-
-    private var airPrintProblem: String {
-        printing.airPrintErrorMessage.isEmpty
-            ? NetworkInterfaceDisplay.problems(of: printing.airPrintNetworks)
-            : printing.airPrintErrorMessage
-    }
-
-    @UIBuilder private func renderAirPrintPrinterTable() -> Void {
-        TableSetupColumn("Share", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
-        TableSetupColumn("Printer Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
-        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
-        TableSetupColumn("AppleTalk Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
-        TableSetupColumn("Color", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 46)
-        TableSetupScrollFreeze(cols: 0, rows: 1)
-        TableHeadersRow()
-
-        if printing.airPrintPrinters.isEmpty {
-            TableNextRow()
-            TableNextColumn()
-            TableNextColumn()
-            TextDisabled("No printers listed. Click Refresh or add one below.")
-            TableNextColumn()
-            TableNextColumn()
-            TableNextColumn()
-        } else {
-            ForEachIndex(0..<printing.airPrintPrinters.count) { [self] i in
-                let item = printing.airPrintPrinters[i]
-                let isSelected = (printing.selectedAirPrintPrinterIndex == Int32(i))
-                let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
-
-                ListTableRow(selected: isSelected)
-
-                // Col 0: Share via AirPrint checkbox
-                TableNextColumn()
-                let shareBinding = Binding<Bool>(
-                    get: { i < printing.airPrintPrinters.count ? printing.airPrintPrinters[i].enabled : false },
-                    set: { [self] in
-                        printing.toggleAirPrintPrinter(at: i, enabled: $0)
-                        printing.applyAirPrintChange(on: appState.serviceNetworks)
-                    }
-                )
-                Checkbox("##ap_share_\(i)", value: shareBinding)
-
-                // Col 1: Printer Name + Classic icon
-                TableNextColumn()
-                let rowStartY = UI.cursorPos.y
-                SetCursorPosY(rowStartY + 2)
-                Image(
-                    textureID: SystemIconTextures.shared.printerIcon(for: item.printerType, large: false),
-                    size: ImVec2(14, 14)
-                )
-                SameLine(spacing: 5)
-                SetCursorPosY(rowStartY)
-                AlignTextToFramePadding()
-                Selectable(
-                    "\(item.displayName)##ap_row_\(i)",
-                    selected: .constant(isSelected),
-                    flags: ImGuiSelectableFlags(
-                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                        ImGuiSelectableFlags_AllowOverlap.rawValue
+        if PlatformCapabilities.supportsAirPrintBridge {
+            let found = printing.airPrintPrinters
+            ForEachIndex(found.indices) { [self] i in
+                let printer = found[i]
+                renderPrinterRow(
+                    virtual.count + i, name: printer.displayName, type: printer.printerType, offeredTo: "AirPrint",
+                    printsTo: printer.address.isEmpty ? printer.appleTalkTarget
+                        : printer.zone == "*" ? printer.address : "\(printer.address) (@\(printer.zone))",
+                    isOn: Binding(
+                        get: { printer.enabled },
+                        set: { [self] in
+                            printing.toggleAirPrintPrinter(at: i, enabled: $0)
+                            printing.applyAirPrintChange(on: appState.serviceNetworks, turnedOn: $0)
+                        }
                     )
-                ) {
-                    printing.selectedAirPrintPrinterIndex = Int32(i)
-                }
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-
-                // Col 2: Classic Printer Type
-                TableNextColumn()
-                Text(item.printerType.displayName)
-                    .alignTextToFramePadding()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                // Col 3: AppleTalk Address / Target
-                TableNextColumn()
-                let targetLabel: String = {
-                    if !item.address.isEmpty {
-                        return item.zone == "*" ? item.address : "\(item.address) (@\(item.zone))"
-                    }
-                    return item.appleTalkTarget
-                }()
-                Text(targetLabel)
-                    .alignTextToFramePadding()
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                    .tooltip("\(item.appleTalkTarget), IPP: /\(item.resourcePath)")
-
-                // Col 4: Color support checkbox
-                TableNextColumn()
-                let colorBinding = Binding<Bool>(
-                    get: { i < printing.airPrintPrinters.count ? printing.airPrintPrinters[i].colorSupported : false },
-                    set: { [self] in
-                        printing.toggleAirPrintPrinterColor(at: i, color: $0)
-                        if item.enabled { printing.applyAirPrintChange(on: appState.serviceNetworks) }
-                    }
                 )
-                Checkbox("##ap_color_\(i)", value: colorBinding)
             }
         }
     }
 
-    @UIBuilder private func renderAirPrintPrinterControls(width boxInnerWidth: Float) -> Void {
-        let nameBinding = Binding<String>(
-            get: { printing.airPrintDraftName },
-            set: { printing.airPrintDraftName = $0 }
-        )
-        let targetBinding = Binding<String>(
-            get: { printing.airPrintDraftTarget },
-            set: { printing.airPrintDraftTarget = $0 }
-        )
-        let typeBinding = Binding<Int32>(
-            get: { printing.airPrintDraftTypeIndex },
-            set: { printing.airPrintDraftTypeIndex = $0 }
-        )
-
-        let addW: Float = 52
-        let removeW: Float = 66
-        let refreshW: Float = 76
-        let typeW: Float = 114
-        let availInput = max(120, boxInnerWidth - addW - removeW - refreshW - typeW - 30)
-        let nameW = (availInput * 0.48).rounded(.down)
-        let targetW = max(60, availInput - nameW)
-
-        SetNextItemWidth(nameW)
-        InputTextWithHint("##ap_draft_name", hint: "Display Name", text: nameBinding)
-        SameLine(spacing: 6)
-        SetNextItemWidth(targetW)
-        InputTextWithHint("##ap_draft_target", hint: "NBP or net.node.sock", text: targetBinding)
-        SameLine(spacing: 6)
-        Combo(
-            "##ap_draft_type",
-            currentItem: typeBinding,
-            items: PrinterDrivers.supportedTypes.map(\.displayName)
-        )
-        .itemWidth(typeW)
-        SameLine(spacing: 6)
-        let canAdd = !printing.airPrintDraftTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        BeginDisabled(!canAdd) { [self] in
-            Button("Add", size: ImVec2(addW, 0)) { [self] in
-                printing.addManualAirPrintPrinter()
-                printing.applyAirPrintChange(on: appState.serviceNetworks)
-            }
+    /// Where the jobs of the virtual printers go, in a word or two.
+    private var virtualPrinterOutput: String {
+        switch PrintDestinationKind(rawValue: printing.destinationKind) ?? .savePDF {
+        case .savePDF: "PDF"
+        case .savePNG: "PNG"
+        case .savePostScript: "Raw / PostScript"
+        case .cupsPrinter: printing.cupsPrinterName.isEmpty ? "CUPS" : printing.cupsPrinterName
         }
-        SameLine(spacing: 6)
-        let canRemove = printing.selectedAirPrintPrinterIndex >= 0
-            && Int(printing.selectedAirPrintPrinterIndex) < printing.airPrintPrinters.count
-        BeginDisabled(!canRemove) { [self] in
-            Button("Remove", size: ImVec2(removeW, 0)) { [self] in
-                let wasShared = printing.airPrintPrinters[Int(printing.selectedAirPrintPrinterIndex)].enabled
+    }
+
+    @UIBuilder private func renderPrinterRow(
+        _ row: Int, name: String, type: ClassicPrinterType, offeredTo: String, printsTo: String, isOn: Binding<Bool>
+    ) -> Void {
+        let isSelected = printing.selectedPrinterRow == Int32(row)
+        let textColor = UI.platinumRowTextColor(selected: isSelected)
+        ListTableRow(selected: isSelected)
+
+        TableNextColumn()
+        Checkbox("##printer_on_\(row)", value: isOn)
+
+        TableNextColumn()
+        let rowStartY = UI.cursorPos.y
+        SetCursorPosY(rowStartY + 2)
+        Image(textureID: SystemIconTextures.shared.printerIcon(for: type, large: false), size: ImVec2(14, 14))
+        SameLine(spacing: 5)
+        SetCursorPosY(rowStartY)
+        AlignTextToFramePadding()
+        Selectable(
+            "\(name)##printer_row_\(row)",
+            selected: .constant(isSelected),
+            flags: ImGuiSelectableFlags(
+                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                ImGuiSelectableFlags_AllowOverlap.rawValue |
+                ImGuiSelectableFlags_AllowDoubleClick.rawValue
+            )
+        ) {
+            printing.selectedPrinterRow = Int32(row)
+        }
+        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textColor)
+        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+        .onDoubleClicked {
+            printing.selectedPrinterRow = Int32(row)
+            printing.editSelectedAirPrintPrinter()
+        }
+
+        let details = [type.displayName, offeredTo, printsTo]
+        ForEachIndex(details.indices) { i in
+            TableNextColumn()
+            Text(details[i])
+                .alignTextToFramePadding()
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textColor)
+        }
+    }
+
+    @UIBuilder private func renderPrinterButtons(width: Float) -> Void {
+        let selected = Int(printing.selectedAirPrintPrinterIndex)
+        let canChange = printing.airPrintPrinters.indices.contains(selected)
+        ListButtonBar(
+            id: "printers",
+            width: width,
+            add: .init(tooltip: "Add an AppleTalk printer to offer over AirPrint.") { [self] in
+                printing.addAirPrintPrinter()
+            },
+            edit: .init(enabled: canChange) { [self] in
+                printing.editSelectedAirPrintPrinter()
+            },
+            remove: .init(enabled: canChange) { [self] in
+                let wasShared = printing.airPrintPrinters[selected].enabled
                 printing.removeSelectedAirPrintPrinter()
                 if wasShared { printing.applyAirPrintChange(on: appState.serviceNetworks) }
-            }
-        }
-        SameLine(spacing: 6)
-        BeginDisabled(printing.isScanningAirPrintPrinters) { [self] in
-            let scanLabel = printing.isScanningAirPrintPrinters ? "Scanning..." : "Refresh"
-            Button("\(scanLabel)###ap_refresh", size: ImVec2(refreshW, 0)) { [self] in
-                printing.mergeDiscoveredPrinters(appState.chooserPrinters.printers)
-                printing.refreshAirPrintPrinters(on: appState.serviceNetworks)
-            }
+            },
+            others: [
+                .init(
+                    "Find Printers", enabled: !printing.isScanningAirPrintPrinters,
+                    tooltip: "Look for AppleTalk printers on your network to offer over AirPrint."
+                ) { [self] in
+                    if printing.mergeDiscoveredPrinters(appState.chooserPrinters.printers) {
+                        printing.applyAirPrintChange(on: appState.serviceNetworks)
+                    }
+                    printing.refreshAirPrintPrinters(on: appState.serviceNetworks)
+                },
+            ]
+        )
+    }
+
+    @UIBuilder private func renderAirPrintPrinterModal() -> Void {
+        let isEditing = printing.airPrintDraft.index != nil
+        let title = "\(isEditing ? "Edit" : "Add") AppleTalk Printer###airprint_printer_modal"
+        OpenPopupTrigger(title, trigger: printing.$showAirPrintModal)
+        PopupModal(title) { [self] in
+            let startX = UI.cursorPos.x
+            let modalWidth: Float = 416
+            let labelX = PlatinumForm.labelColumnX(labels: ["Name:", "Address:", "Type:", "Color:"], startX: startX, gap: 10)
+            let fieldWidth = max(180, startX + modalWidth - labelX)
+            let types = PrinterDrivers.supportedTypes
+
+            Text("Name:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelX)
+            SetNextItemWidth(fieldWidth)
+            InputText("##airprint_modal_name", text: Binding(
+                get: { printing.airPrintDraft.name }, set: { printing.airPrintDraft.name = $0 }
+            ))
+
+            Text("Address:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelX)
+            SetNextItemWidth(fieldWidth)
+            InputTextWithHint("##airprint_modal_target", hint: "name in the Chooser, or net.node.socket", text: Binding(
+                get: { printing.airPrintDraft.target }, set: { printing.airPrintDraft.target = $0 }
+            ))
+
+            Text("Type:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelX)
+            Combo(
+                "##airprint_modal_type",
+                currentItem: Binding<Int32>(
+                    get: { Int32(types.firstIndex(of: printing.airPrintDraft.type) ?? 0) },
+                    set: {
+                        let type = types[max(0, min(Int($0), types.count - 1))]
+                        guard type != printing.airPrintDraft.type else { return }
+                        printing.airPrintDraft.type = type
+                        printing.airPrintDraft.color = AirPrintBridgedPrinterConfig.defaultColorSupport(for: type)
+                    }
+                ),
+                items: types.map(\.displayName)
+            )
+            .itemWidth(fieldWidth)
+
+            Text("Color:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelX)
+            Checkbox("Prints in color", value: Binding(
+                get: { printing.airPrintDraft.color }, set: { printing.airPrintDraft.color = $0 }
+            ))
+
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 80) {
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton(
+                        isEditing ? "Save" : "Add", minWidth: 80, enabled: printing.airPrintDraft.isComplete, isDefault: true
+                    ) { [self] in
+                        let isNew = !isEditing
+                        if printing.saveAirPrintDraft() {
+                            printing.applyAirPrintChange(on: appState.serviceNetworks, turnedOn: isNew)
+                        }
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalWidth
+            )
         }
     }
 
-    // MARK: - Tab 2: Settings
+    // MARK: - Tab 1: Settings
 
     @UIBuilder private func renderPrintingSettingsTab(width: Float) -> Void {
         let labelColX = PlatinumForm.labelColumnX(
@@ -367,10 +328,12 @@ extension SettingsScreen {
         renderPrintOutputSettings(width: width, labelColX: labelColX, fieldWidth: fieldWidth)
         Spacing()
         renderLPRSettings(width: width)
-        Spacing()
-        renderAirPrintSettings(width: width, labelColX: labelColX, fieldWidth: fieldWidth)
+        if PlatformCapabilities.supportsAirPrintBridge {
+            Spacing()
+            renderAirPrintSettings(width: width, labelColX: labelColX, fieldWidth: fieldWidth)
+        }
 
-        renderPaneError(virtualPrintersProblem.isEmpty ? airPrintProblem : virtualPrintersProblem)
+        renderPaneError(printingProblem)
     }
 
     @UIBuilder private func renderPrintOutputSettings(width: Float, labelColX: Float, fieldWidth: Float) -> Void {
@@ -501,9 +464,8 @@ extension SettingsScreen {
     }
 
     @UIBuilder private func renderAirPrintSettings(width: Float, labelColX: Float, fieldWidth: Float) -> Void {
-        let supported = PlatformCapabilities.supportsAirPrintBridge
-        PlatinumGroupBox("AirPrint Bridge", width: width) { [self] in
-            BeginDisabled(printing.isAirPrintRunning || printing.isAirPrintStarting || !supported) { [self] in
+        PlatinumGroupBox("AirPrint", width: width) { [self] in
+            BeginDisabled(printing.isAirPrintRunning || printing.isAirPrintStarting) { [self] in
                 let hostBinding = Binding<String>(
                     get: { printing.airPrintBindHost },
                     set: { printing.airPrintBindHost = $0; printing.persistConfig() }
@@ -543,7 +505,7 @@ extension SettingsScreen {
                 InputText("##airprint_zone", text: zoneBinding)
             }
 
-            if supported, let port = printing.parsedAirPrintPort, port < 1024 {
+            if let port = printing.parsedAirPrintPort, port < 1024 {
                 Caption("Port \(port) requires elevated privileges; default 8631 works without root and advertises via Bonjour.", wrapped: true)
             }
         }

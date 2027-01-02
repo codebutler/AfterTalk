@@ -401,6 +401,8 @@ extension PrintSharingService {
         }
     }
 
+    func finishAirPrintJobs() async {}
+
     func startAirPrintBridge(on networks: AppleTalkNetworks, allowEphemeralPort: Bool = false) {
         _ = (networks, allowEphemeralPort)
         airPrintErrorMessage = "AirPrint Bridge requires the native macOS or Linux desktop app."
