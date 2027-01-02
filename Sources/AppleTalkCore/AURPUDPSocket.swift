@@ -12,47 +12,51 @@ import Glibc
 import Dispatch
 import Foundation
 import Logging
+import Utilities
 
 private let aurpSocketLogger = Logger(label: "com.codebutler.aftertalk.aurp.udp")
 
 /// One peer's place on an ``AURPUDPSocket``: who the peer is, and who gets its packets.
-final class AURPUDPEndpoint: @unchecked Sendable {
-    private let lock = NSLock()
+final class AURPUDPEndpoint: Sendable {
+    private struct State {
+        var configured: sockaddr_in?
+        var learnedPeer: sockaddr_in?
+    }
+
+    private let state: Locked<State>
     /// The configured peer, or `nil` for a passive link that takes the first one to introduce itself.
-    var configuredPeer: sockaddr_in? { lock.withLock { configured } }
-    private var configured: sockaddr_in?
-    private var learnedPeer: sockaddr_in?
+    var configuredPeer: sockaddr_in? { state.withLock { $0.configured } }
     let onPacket: @Sendable (Data) -> Void
 
     init(peer: sockaddr_in?, onPacket: @escaping @Sendable (Data) -> Void) {
-        self.configured = peer
+        state = Locked(State(configured: peer))
         self.onPacket = onPacket
     }
 
     /// Where to send; `nil` while no peer is configured and none has introduced itself.
     var currentPeer: sockaddr_in? {
-        lock.withLock { configured ?? learnedPeer }
+        state.withLock { $0.configured ?? $0.learnedPeer }
     }
 
     /// Takes a new address of the configured peer.
     /// - Returns: `false` if it has that one already.
     func movePeer(to address: in_addr) -> Bool {
-        lock.withLock {
-            guard let old = configured, old.sin_addr.s_addr != address.s_addr else { return false }
-            configured?.sin_addr = address
+        state.withLock { state in
+            guard let old = state.configured, old.sin_addr.s_addr != address.s_addr else { return false }
+            state.configured?.sin_addr = address
             return true
         }
     }
 
     /// Forgets a peer that introduced itself, so that another one can. A configured peer stays.
     func releaseLearnedPeer() {
-        lock.withLock { learnedPeer = nil }
+        state.withLock { $0.learnedPeer = nil }
     }
 
     /// Whether `sender` is the peer that introduced itself earlier.
     func hasLearned(_ sender: sockaddr_in) -> Bool {
-        lock.withLock {
-            learnedPeer.map { $0.sin_addr.s_addr == sender.sin_addr.s_addr && $0.sin_port == sender.sin_port } ?? false
+        state.withLock { state in
+            state.learnedPeer.map { $0.sin_addr.s_addr == sender.sin_addr.s_addr && $0.sin_port == sender.sin_port } ?? false
         }
     }
 
@@ -62,12 +66,12 @@ final class AURPUDPEndpoint: @unchecked Sendable {
     /// arbitrary datagram. Only a valid `Open-Req` (AIR 3.0.1 `CODE:3` `0x4ed0`) introduces a
     /// peer; from then on only its address and port are accepted until ``releaseLearnedPeer()``.
     func learn(_ sender: sockaddr_in, from data: Data) -> Bool {
-        lock.withLock {
-            guard configured == nil, learnedPeer == nil,
+        state.withLock { state in
+            guard state.configured == nil, state.learnedPeer == nil,
                   let packet = AURPPacket.decode(data), AURPPeerSession.isValidOpenRequest(packet) else {
                 return false
             }
-            learnedPeer = sender
+            state.learnedPeer = sender
             return true
         }
     }

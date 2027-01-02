@@ -22,7 +22,7 @@ private enum DatagramWaitOutcome {
 ///
 /// DDP is a best-effort service (*Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-3), so a full queue drops
 /// a datagram instead of holding up the link.
-public final class DatagramQueue: @unchecked Sendable {
+public final class DatagramQueue: Sendable {
     /// Which datagram a full queue gives up.
     public enum OverflowPolicy: Sendable {
         case dropOldest
@@ -43,17 +43,31 @@ public final class DatagramQueue: @unchecked Sendable {
         var timer: Task<Void, Never>?
     }
 
-    private let lock = PlatformLock()
+    private struct State {
+        var items: [AppleTalkDatagram] = []
+        var head = 0
+        var waiters: [Waiter] = []
+        var nextWaiter: UInt64 = 0
+        var cancelledBeforePark: Set<UInt64> = []
+        var closed = false
+        var droppedCount = 0
+
+        mutating func take() -> AppleTalkDatagram? {
+            guard head < items.count else { return nil }
+            let datagram = items[head]
+            head += 1
+            if head == items.count {
+                items.removeAll(keepingCapacity: true)
+                head = 0
+            }
+            return datagram
+        }
+    }
+
+    private let state = Locked(State())
     private let capacity: Int
     private let whenFull: OverflowPolicy
     private let sleep: @Sendable (Duration) async throws -> Void
-    private var items: [AppleTalkDatagram] = []
-    private var head = 0
-    private var waiters: [Waiter] = []
-    private var nextWaiter: UInt64 = 0
-    private var cancelledBeforePark: Set<UInt64> = []
-    private var closed = false
-    private var droppedCount = 0
 
     public convenience init(capacity: Int, whenFull: OverflowPolicy = .dropOldest) {
         self.init(capacity: capacity, whenFull: whenFull, sleep: { try await Task.sleep(for: $0) })
@@ -71,27 +85,27 @@ public final class DatagramQueue: @unchecked Sendable {
     }
 
     /// Datagrams given up because the queue was full.
-    public var dropped: Int { lock.withLock { droppedCount } }
-    public var isClosed: Bool { lock.withLock { closed } }
-    public var count: Int { lock.withLock { items.count - head } }
+    public var dropped: Int { state.withLock { $0.droppedCount } }
+    public var isClosed: Bool { state.withLock { $0.closed } }
+    public var count: Int { state.withLock { $0.items.count - $0.head } }
     /// Readers waiting now.
-    var waitingReaders: Int { lock.withLock { waiters.count } }
+    var waitingReaders: Int { state.withLock { $0.waiters.count } }
 
     public func push(_ datagram: AppleTalkDatagram) {
-        let reader: Waiter? = lock.withLock {
-            guard !closed else { return nil }
-            if !waiters.isEmpty {
-                return waiters.removeFirst()
+        let reader: Waiter? = state.withLock { state in
+            guard !state.closed else { return nil }
+            if !state.waiters.isEmpty {
+                return state.waiters.removeFirst()
             }
-            if items.count - head >= capacity {
-                droppedCount += 1
+            if state.items.count - state.head >= capacity {
+                state.droppedCount += 1
                 if whenFull == .dropNewest { return nil }
-                head += 1
+                state.head += 1
             }
-            items.append(datagram)
-            if head > 64, head * 2 > items.count {
-                items.removeFirst(head)
-                head = 0
+            state.items.append(datagram)
+            if state.head > 64, state.head * 2 > state.items.count {
+                state.items.removeFirst(state.head)
+                state.head = 0
             }
             return nil
         }
@@ -99,20 +113,9 @@ public final class DatagramQueue: @unchecked Sendable {
         reader?.continuation.resume(returning: datagram)
     }
 
-    private func takeLocked() -> AppleTalkDatagram? {
-        guard head < items.count else { return nil }
-        let datagram = items[head]
-        head += 1
-        if head == items.count {
-            items.removeAll(keepingCapacity: true)
-            head = 0
-        }
-        return datagram
-    }
-
     /// Take a queued datagram without waiting.
     public func popQueued() -> AppleTalkDatagram? {
-        lock.withLock { takeLocked() }
+        state.withLock { $0.take() }
     }
 
     /// Wait for a datagram until there is one, the task is cancelled or the queue is closed.
@@ -135,25 +138,25 @@ public final class DatagramQueue: @unchecked Sendable {
     }
 
     private func wait(atMost limit: Duration?) async throws -> AppleTalkDatagram? {
-        let id: UInt64 = try lock.withLock {
-            if closed, head == items.count { throw AppleTalkIOError.deviceClosed }
-            nextWaiter += 1
-            return nextWaiter
+        let id: UInt64 = try state.withLock { state in
+            if state.closed, state.head == state.items.count { throw AppleTalkIOError.deviceClosed }
+            state.nextWaiter += 1
+            return state.nextWaiter
         }
-        defer { lock.withLock { _ = cancelledBeforePark.remove(id) } }
+        defer { state.withLock { _ = $0.cancelledBeforePark.remove(id) } }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<AppleTalkDatagram?, any Error>) in
-                let outcome: DatagramWaitOutcome = lock.withLock {
-                    if let datagram = takeLocked() { return .ready(datagram) }
-                    if closed { return .closed }
-                    if cancelledBeforePark.contains(id) { return .cancelled }
+                let outcome: DatagramWaitOutcome = state.withLock { state in
+                    if let datagram = state.take() { return .ready(datagram) }
+                    if state.closed { return .closed }
+                    if state.cancelledBeforePark.contains(id) { return .cancelled }
                     let timer = limit.map { limit in
                         Task { [weak self, sleep] in
                             guard (try? await sleep(limit)) != nil else { return }
                             self?.removeWaiter(id)?.continuation.resume(returning: nil)
                         }
                     }
-                    waiters.append(Waiter(id: id, continuation: continuation, timer: timer))
+                    state.waiters.append(Waiter(id: id, continuation: continuation, timer: timer))
                     return .parked
                 }
                 switch outcome {
@@ -171,11 +174,11 @@ public final class DatagramQueue: @unchecked Sendable {
     }
 
     private func removeWaiter(_ id: UInt64, rememberIfUnparked: Bool = false) -> Waiter? {
-        lock.withLock {
-            if let index = waiters.firstIndex(where: { $0.id == id }) {
-                return waiters.remove(at: index)
+        state.withLock { state in
+            if let index = state.waiters.firstIndex(where: { $0.id == id }) {
+                return state.waiters.remove(at: index)
             }
-            if rememberIfUnparked { cancelledBeforePark.insert(id) }
+            if rememberIfUnparked { state.cancelledBeforePark.insert(id) }
             return nil
         }
     }
@@ -199,14 +202,14 @@ public final class DatagramQueue: @unchecked Sendable {
     }
 
     private func endWaits(closing: Bool, keepingQueued: Bool) -> [Waiter] {
-        lock.withLock {
-            if closing { closed = true }
+        state.withLock { state in
+            if closing { state.closed = true }
             if !keepingQueued {
-                items.removeAll()
-                head = 0
+                state.items.removeAll()
+                state.head = 0
             }
-            defer { waiters.removeAll() }
-            return waiters
+            defer { state.waiters.removeAll() }
+            return state.waiters
         }
     }
 }

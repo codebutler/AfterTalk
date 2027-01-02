@@ -105,18 +105,11 @@ public extension AURPWireLink {
 public enum AURPWireLinkRegistry {
     public typealias Factory = @Sendable (_ peerHost: String, _ peerPort: UInt16, _ localPort: UInt16) -> any AURPWireLink
 
-    private final class Storage: @unchecked Sendable {
-        let lock = PlatformLock()
-        var customFactory: Factory?
-    }
-
-    private static let storage = Storage()
+    private static let customFactory = Locked<Factory?>(nil)
 
     /// Register a platform-default ``AURPWireLink`` factory (e.g. `WASIAURPUDPWireLink` on WASI).
     public static func registerDefaultFactory(_ factory: Factory?) {
-        storage.lock.withLock {
-            storage.customFactory = factory
-        }
+        customFactory.withLock { $0 = factory }
     }
 
     /// Create the default ``AURPWireLink`` for `(peerHost, peerPort, localPort)`.
@@ -127,7 +120,7 @@ public enum AURPWireLinkRegistry {
         localPort: UInt16 = AURPConstants.defaultPort,
         onlyListens: Bool = false
     ) throws -> any AURPWireLink {
-        if let factory = storage.lock.withLock({ storage.customFactory }) {
+        if let factory = customFactory.withLock({ $0 }) {
             return factory(peerHost, peerPort, localPort)
         }
         #if !os(WASI)
@@ -139,14 +132,17 @@ public enum AURPWireLinkRegistry {
 }
 
 /// Deterministic in-memory bidirectional link pair for two-peer RFC 1504 testing.
-public final class AURPLoopbackWireLink: AURPWireLink, @unchecked Sendable {
-    private let lock = PlatformLock()
+public final class AURPLoopbackWireLink: AURPWireLink, Sendable {
+    private struct State {
+        weak var peer: AURPLoopbackWireLink?
+        var handler: (@Sendable (Data) -> Void)?
+        var pendingBeforeOpen: [Data] = []
+        var isClosed = false
+    }
+
+    private let state = Locked(State())
     private let localDI: AURPDomainIdentifier
     private let peerDI: AURPDomainIdentifier
-    private weak var peer: AURPLoopbackWireLink?
-    private var handler: (@Sendable (Data) -> Void)?
-    private var pendingBeforeOpen: [Data] = []
-    private var isClosed = false
 
     private init(localDI: AURPDomainIdentifier, peerDI: AURPDomainIdentifier) {
         self.localDI = localDI
@@ -159,8 +155,8 @@ public final class AURPLoopbackWireLink: AURPWireLink, @unchecked Sendable {
     ) -> (AURPLoopbackWireLink, AURPLoopbackWireLink) {
         let a = AURPLoopbackWireLink(localDI: diA, peerDI: diB)
         let b = AURPLoopbackWireLink(localDI: diB, peerDI: diA)
-        a.peer = b
-        b.peer = a
+        a.state.withLock { $0.peer = b }
+        b.state.withLock { $0.peer = a }
         return (a, b)
     }
 
@@ -168,11 +164,11 @@ public final class AURPLoopbackWireLink: AURPWireLink, @unchecked Sendable {
         localDI: AURPDomainIdentifier,
         peerDI: AURPDomainIdentifier
     ) {
-        let queued: [Data] = lock.withLock {
-            self.isClosed = false
-            self.handler = onPacket
-            let q = self.pendingBeforeOpen
-            self.pendingBeforeOpen.removeAll()
+        let queued: [Data] = state.withLock { state in
+            state.isClosed = false
+            state.handler = onPacket
+            let q = state.pendingBeforeOpen
+            state.pendingBeforeOpen.removeAll()
             return q
         }
         for pkt in queued {
@@ -182,29 +178,29 @@ public final class AURPLoopbackWireLink: AURPWireLink, @unchecked Sendable {
     }
 
     public func send(_ data: Data) async throws {
-        guard let target = lock.withLock({ isClosed ? nil : peer }) else {
+        guard let target = state.withLock({ $0.isClosed ? nil : $0.peer }) else {
             throw AURPError.notOpen
         }
         target.deliver(data)
     }
 
     private func deliver(_ data: Data) {
-        let h: (@Sendable (Data) -> Void)? = lock.withLock {
-            guard !isClosed else { return nil }
-            if let handler {
+        let h: (@Sendable (Data) -> Void)? = state.withLock { state in
+            guard !state.isClosed else { return nil }
+            if let handler = state.handler {
                 return handler
             }
-            pendingBeforeOpen.append(data)
+            state.pendingBeforeOpen.append(data)
             return nil
         }
         h?(data)
     }
 
     public func close() async {
-        lock.withLock {
-            isClosed = true
-            handler = nil
-            pendingBeforeOpen.removeAll()
+        state.withLock { state in
+            state.isClosed = true
+            state.handler = nil
+            state.pendingBeforeOpen.removeAll()
         }
     }
 }
@@ -214,14 +210,13 @@ public final class AURPLoopbackWireLink: AURPWireLink, @unchecked Sendable {
 ///
 /// All links of the process with the same local port share one ``AURPUDPSocket``, because a
 /// router talks to all its peers from the one well-known port.
-public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
+public final class AURPUDPWireLink: AURPWireLink, Sendable {
     private let peerHost: String
     private let peerPort: UInt16
     private let localPort: UInt16
     private let onlyListens: Bool
 
-    private let lock = NSLock()
-    private var connection: (socket: AURPUDPSocket, endpoint: AURPUDPEndpoint)?
+    private let connection = Locked<(socket: AURPUDPSocket, endpoint: AURPUDPEndpoint)?>(nil)
 
     /// - Parameter onlyListens: This side never contacts the peer, so it needs `localPort` itself.
     public init(
@@ -235,7 +230,7 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     }
 
     deinit {
-        if let connection { connection.socket.detach(connection.endpoint) }
+        if let connection = connection.withLock({ $0 }) { connection.socket.detach(connection.endpoint) }
     }
 
     public func open(onPacket: @escaping @Sendable (Data) -> Void) async throws -> (
@@ -257,7 +252,7 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         let localIP = Self.discoverOutboundIPv4(for: peer) ?? in_addr(s_addr: UInt32(0x7F00_0001).bigEndian)
         let endpoint = AURPUDPEndpoint(peer: isWildcardPassive ? nil : peer, onPacket: onPacket)
         let socket = try await AURPUDPSocket.attach(endpoint, localPort: localPort, needsPort: onlyListens)
-        lock.withLock { connection = (socket, endpoint) }
+        connection.withLock { $0 = (socket, endpoint) }
         return (
             Self.domainIdentifier(from: localIP),
             isWildcardPassive ? .null : Self.domainIdentifier(from: peerIP)
@@ -265,21 +260,21 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     }
 
     public func releaseLearnedPeer() async {
-        lock.withLock { connection }?.endpoint.releaseLearnedPeer()
+        connection.withLock { $0 }?.endpoint.releaseLearnedPeer()
     }
 
     public var looksUpPeer: Bool { !AURPConstants.isWildcardPeer(peerHost) && Self.literalIPv4(peerHost) == nil }
 
     /// A peer with a dynamic DNS name gets a new address now and then.
     public func lookUpPeerAgain() async -> AURPDomainIdentifier? {
-        guard looksUpPeer, let endpoint = lock.withLock({ connection })?.endpoint,
+        guard looksUpPeer, let endpoint = connection.withLock({ $0 })?.endpoint,
               let address = try? await Self.resolveIPv4Async(host: peerHost),
               endpoint.movePeer(to: address) else { return nil }
         return Self.domainIdentifier(from: address)
     }
 
     public func send(_ data: Data) async throws {
-        guard let connection = lock.withLock({ connection }) else { throw AURPError.notOpen }
+        guard let connection = connection.withLock({ $0 }) else { throw AURPError.notOpen }
         // Without a peer there is no destination; sending to 0.0.0.0 would reach this host.
         guard let peer = connection.endpoint.currentPeer else { return }
         try connection.socket.send(data, to: peer)
@@ -287,10 +282,9 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
 
     /// Stops the link. When it was the last one on its local port, the port is free on return.
     public func close() async {
-        let old = lock.withLock {
-            let old = connection
-            connection = nil
-            return old
+        let old = connection.withLock { connection in
+            defer { connection = nil }
+            return connection
         }
         guard let old else { return }
         if old.socket.detach(old.endpoint) {

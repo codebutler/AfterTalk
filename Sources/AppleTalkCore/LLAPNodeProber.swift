@@ -17,7 +17,7 @@ import Utilities
 /// station picks a candidate, sends `lapENQ` frames to it, and takes it unless another station
 /// objects. The owner sends the frames (``acquire(isolation:sendENQ:)``) and shows the prober what
 /// it receives (``isCollision(lapType:destination:source:)``).
-public final class LLAPNodeProber: @unchecked Sendable {
+public final class LLAPNodeProber: Sendable {
     /// Node IDs for user stations (*Inside AppleTalk, 2nd Ed.*, Ch. 1 p. 1-4).
     public static let userNodes: ClosedRange<UInt8> = 1...127
     /// Node IDs for servers and routers (*Inside AppleTalk, 2nd Ed.*, Ch. 1 p. 1-4).
@@ -31,15 +31,18 @@ public final class LLAPNodeProber: @unchecked Sendable {
     private let probeInterval: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
 
-    private let lock = PlatformLock()
-    /// Changes when a search starts or is cancelled, so that an older one notices.
-    private var search: UInt64 = 0
-    /// The node being probed.
-    private var candidate: UInt8?
-    private var collided = false
-    private var waiter: CheckedContinuation<Void, Never>?
-    /// Tells the timer of the current wait from an older one.
-    private var wait: UInt64 = 0
+    private struct State {
+        /// Changes when a search starts or is cancelled, so that an older one notices.
+        var search: UInt64 = 0
+        /// The node being probed.
+        var candidate: UInt8?
+        var collided = false
+        var waiter: CheckedContinuation<Void, Never>?
+        /// Tells the timer of the current wait from an older one.
+        var wait: UInt64 = 0
+    }
+
+    private let state = Locked(State())
 
     /// - Parameters:
     ///   - nodes: The class of node IDs to choose from.
@@ -73,22 +76,22 @@ public final class LLAPNodeProber: @unchecked Sendable {
         isolation: isolated (any Actor)? = #isolation,
         sendENQ: @Sendable (UInt8) async throws -> Void
     ) async throws -> UInt8 {
-        let mine = lock.withLock {
-            search &+= 1
-            return search
+        let mine = state.withLock { state in
+            state.search &+= 1
+            return state.search
         }
         defer {
-            lock.withLock { if search == mine { candidate = nil } }
+            state.withLock { state in if state.search == mine { state.candidate = nil } }
         }
 
         var tried = Set<UInt8>()
         var node = preferredNode ?? UInt8.random(in: nodes)
         for _ in 0..<Self.maxCandidates {
             tried.insert(node)
-            try lock.withLock {
-                guard search == mine else { throw CancellationError() }
-                candidate = node
-                collided = false
+            try state.withLock { state in
+                guard state.search == mine else { throw CancellationError() }
+                state.candidate = node
+                state.collided = false
             }
 
             var isTaken = false
@@ -96,9 +99,9 @@ public final class LLAPNodeProber: @unchecked Sendable {
                 try Task.checkCancellation()
                 try await sendENQ(node)
                 await waitForObjection()
-                isTaken = try lock.withLock {
-                    guard search == mine else { throw CancellationError() }
-                    return collided
+                isTaken = try state.withLock { state in
+                    guard state.search == mine else { throw CancellationError() }
+                    return state.collided
                 }
             }
             if !isTaken { return node }
@@ -117,15 +120,15 @@ public final class LLAPNodeProber: @unchecked Sendable {
     /// Ch. 1 pp. 1-10–1-12: the owner of the node answers with `lapACK`, and a station probing for
     /// the same node sends `lapENQ`. A directed frame that comes from the node is proof as well.
     public func isCollision(lapType: UInt8, destination: UInt8, source: UInt8) -> Bool {
-        let (isCollision, waiting) = lock.withLock { () -> (Bool, CheckedContinuation<Void, Never>?) in
-            guard let candidate else { return (false, nil) }
+        let (isCollision, waiting) = state.withLock { state -> (Bool, CheckedContinuation<Void, Never>?) in
+            guard let candidate = state.candidate else { return (false, nil) }
             let isACK = lapType == TashTalkConstants.lapACK && (destination == candidate || source == candidate)
             let isENQ = lapType == TashTalkConstants.lapENQ && destination == candidate
             let isDirectedFromNode = source == candidate && destination != 0xFF
             guard isACK || isENQ || isDirectedFromNode else { return (false, nil) }
-            collided = true
-            defer { waiter = nil }
-            return (true, waiter)
+            state.collided = true
+            defer { state.waiter = nil }
+            return (true, state.waiter)
         }
         waiting?.resume()
         return isCollision
@@ -133,11 +136,11 @@ public final class LLAPNodeProber: @unchecked Sendable {
 
     /// Stop a running search, because the link is closing. It throws `CancellationError`.
     public func cancel() {
-        let waiting = lock.withLock {
-            search &+= 1
-            candidate = nil
-            defer { waiter = nil }
-            return waiter
+        let waiting = state.withLock { state in
+            state.search &+= 1
+            state.candidate = nil
+            defer { state.waiter = nil }
+            return state.waiter
         }
         waiting?.resume()
     }
@@ -145,12 +148,12 @@ public final class LLAPNodeProber: @unchecked Sendable {
     /// Wait out the probe interval, or less if a collision or ``cancel()`` comes first.
     private func waitForObjection(isolation: isolated (any Actor)? = #isolation) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let id: UInt64? = lock.withLock {
+            let id: UInt64? = state.withLock { state in
                 // `candidate` is nil after `cancel()`.
-                guard candidate != nil, !collided else { return nil }
-                waiter = continuation
-                wait &+= 1
-                return wait
+                guard state.candidate != nil, !state.collided else { return nil }
+                state.waiter = continuation
+                state.wait &+= 1
+                return state.wait
             }
             guard let id else {
                 continuation.resume()
@@ -164,10 +167,10 @@ public final class LLAPNodeProber: @unchecked Sendable {
     }
 
     private func endWait(_ id: UInt64) {
-        let waiting = lock.withLock { () -> CheckedContinuation<Void, Never>? in
-            guard wait == id else { return nil }
-            defer { waiter = nil }
-            return waiter
+        let waiting = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            guard state.wait == id else { return nil }
+            defer { state.waiter = nil }
+            return state.waiter
         }
         waiting?.resume()
     }

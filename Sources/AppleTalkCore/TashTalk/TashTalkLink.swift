@@ -149,16 +149,15 @@ private actor SharedTashTalkAdapter {
         weak var adapter: SharedTashTalkAdapter?
     }
 
-    private static let lock = PlatformLock()
-    nonisolated(unsafe) private static var adapters: [String: Weak] = [:]
+    private static let adapters = Locked<[String: Weak]>([:])
 
     /// The adapter at `device`, which all links to it share.
     static func adapter(for device: String?, link: () -> TashTalkSerialLink) -> SharedTashTalkAdapter {
         let key = device ?? onlyDevicePath() ?? TashTalkConstants.autoDeviceToken
-        return lock.withLock {
-            if let known = unsafe adapters[key]?.adapter { return known }
+        return adapters.withLock { adapters in
+            if let known = adapters[key]?.adapter { return known }
             let adapter = SharedTashTalkAdapter(link: link())
-            unsafe adapters[key] = Weak(adapter: adapter)
+            adapters[key] = Weak(adapter: adapter)
             return adapter
         }
     }

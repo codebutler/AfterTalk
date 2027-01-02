@@ -79,7 +79,7 @@ public enum PacketFirewallRule: String, CaseIterable, Codable, Sendable {
 ///
 /// The checks of one datagram are `static` and keep nothing. An instance also counts new TCP
 /// connections, which takes more than one datagram.
-public final class PacketFirewall: @unchecked Sendable {
+public final class PacketFirewall: Sendable {
     /// New TCP connections to one Mac in a second. Browsing with several connections at once stays far
     /// below it, and a port scan, which crashes MacTCP, goes far above it.
     static let maxNewConnectionsPerSecond = 100
@@ -89,11 +89,14 @@ public final class PacketFirewall: @unchecked Sendable {
     /// cannot fill the memory. Further receivers share one count until the second is over.
     static let maxCounted = 4096
 
-    private let lock = PlatformLock()
-    /// New connections since `countStart` to each receiver, and from each sender to each receiver.
-    private var receiverCounts: [[UInt8]: Int] = [:]
-    private var senderCounts: [[UInt8]: Int] = [:]
-    private var countStart = ContinuousClock.now
+    private struct State {
+        /// New connections since `countStart` to each receiver, and from each sender to each receiver.
+        var receiverCounts: [[UInt8]: Int] = [:]
+        var senderCounts: [[UInt8]: Int] = [:]
+        var countStart = ContinuousClock.now
+    }
+
+    private let state = Locked(State())
 
     public init() {}
 
@@ -281,20 +284,20 @@ public final class PacketFirewall: @unchecked Sendable {
         let isFirstFragment = bytes[6] & 0x1F == 0 && bytes[7] == 0
         guard bytes[9] == 6, isFirstFragment, bytes[headerLength + 13] & 0x12 == 0x02 else { return false }
         let receiver = Array(bytes[16..<20]), pair = Array(bytes[12..<20])
-        return lock.withLock {
-            if now - countStart >= .seconds(1) {
-                receiverCounts.removeAll(keepingCapacity: true)
-                senderCounts.removeAll(keepingCapacity: true)
-                countStart = now
+        return state.withLock { state in
+            if now - state.countStart >= .seconds(1) {
+                state.receiverCounts.removeAll(keepingCapacity: true)
+                state.senderCounts.removeAll(keepingCapacity: true)
+                state.countStart = now
             }
             // What one sender sends above its part does not count against the others.
-            if senderCounts[pair] != nil || senderCounts.count < Self.maxCounted {
-                senderCounts[pair, default: 0] += 1
-                if senderCounts[pair, default: 0] > Self.maxNewConnectionsPerSender { return true }
+            if state.senderCounts[pair] != nil || state.senderCounts.count < Self.maxCounted {
+                state.senderCounts[pair, default: 0] += 1
+                if state.senderCounts[pair, default: 0] > Self.maxNewConnectionsPerSender { return true }
             }
-            let key = receiverCounts[receiver] != nil || receiverCounts.count < Self.maxCounted ? receiver : []
-            receiverCounts[key, default: 0] += 1
-            return receiverCounts[key, default: 0] > Self.maxNewConnectionsPerSecond
+            let key = state.receiverCounts[receiver] != nil || state.receiverCounts.count < Self.maxCounted ? receiver : []
+            state.receiverCounts[key, default: 0] += 1
+            return state.receiverCounts[key, default: 0] > Self.maxNewConnectionsPerSecond
         }
     }
 }
@@ -307,7 +310,7 @@ public final class PacketFirewall: @unchecked Sendable {
 /// where every computer has a public address, would leave a Mac without any protection. So packets that start
 /// something only pass from the local network, and from hosts that the Mac itself talked to lately. The latter
 /// keeps active FTP working, whose server opens the data connection (RFC 959 section 3.2).
-public final class InternetGuard: @unchecked Sendable {
+public final class InternetGuard: Sendable {
     /// How long a host that a Mac sent something to may start connections to it.
     static let contactLifetime: Duration = .seconds(600)
     static let maxContacts = 4096
@@ -317,8 +320,7 @@ public final class InternetGuard: @unchecked Sendable {
     }
 
     private let localNetwork: (address: UInt32, mask: UInt32)
-    private let lock = PlatformLock()
-    private var contacts: [Contact: ContinuousClock.Instant] = [:]
+    private let contacts = Locked<[Contact: ContinuousClock.Instant]>([:])
 
     /// - Parameter localNetwork: In host byte order.
     public init(localNetwork: (address: UInt32, mask: UInt32)) { self.localNetwork = localNetwork }
@@ -334,7 +336,7 @@ public final class InternetGuard: @unchecked Sendable {
     /// The Mac with the address `mac` sent something to `host`.
     public func noteContact(from mac: UInt32, to host: UInt32, now: ContinuousClock.Instant = .now) {
         guard !isLocal(host) else { return }
-        lock.withLock {
+        contacts.withLock { contacts in
             if contacts.count >= Self.maxContacts, contacts[Contact(mac: mac, host: host)] == nil {
                 contacts = contacts.filter { now - $0.value < Self.contactLifetime }
                 if contacts.count >= Self.maxContacts, let oldest = contacts.min(by: { $0.value < $1.value })?.key {
@@ -361,7 +363,7 @@ public final class InternetGuard: @unchecked Sendable {
         default: true
         }
         guard startsSomething else { return nil }
-        let last = lock.withLock { contacts[Contact(mac: address(16), host: host)] }
+        let last = contacts.withLock { $0[Contact(mac: address(16), host: host)] }
         if let last, now - last < Self.contactLifetime { return nil }
         return .unsolicitedFromInternet
     }
@@ -399,7 +401,7 @@ public struct BlockedTraffic: Identifiable, Equatable, Sendable {
 
 /// What the firewall blocked since this program started. Peers, the router, MacIP and dial-in all write to
 /// ``shared``, so that the app can show it in one place.
-public final class PacketFirewallLog: @unchecked Sendable {
+public final class PacketFirewallLog: Sendable {
     public static let shared = PacketFirewallLog()
 
     /// Rows kept. The sender of a flood can change its address each time, so the oldest row goes.
@@ -407,9 +409,21 @@ public final class PacketFirewallLog: @unchecked Sendable {
     /// Log lines for new rows in a minute. A flood with changing senders would otherwise hide everything else.
     static let maxNoticesPerMinute = 20
 
-    private let lock = PlatformLock()
-    private var entries: [String: BlockedTraffic] = [:]
-    private var notices: (start: ContinuousClock.Instant, count: Int)?
+    private struct State {
+        var entries: [String: BlockedTraffic] = [:]
+        var notices: (start: ContinuousClock.Instant, count: Int)?
+
+        /// The number of this new row within its minute.
+        mutating func nextNotice(now: ContinuousClock.Instant) -> Int {
+            var current = notices ?? (now, 0)
+            if now - current.start >= .seconds(60) { current = (now, 0) }
+            current.count += 1
+            notices = current
+            return current.count
+        }
+    }
+
+    private let state = Locked(State())
 
     public init() {}
 
@@ -420,20 +434,20 @@ public final class PacketFirewallLog: @unchecked Sendable {
         let new = BlockedTraffic(
             origin: origin, source: source, destination: destination, rule: rule, firstSeen: date, lastSeen: date
         )
-        let notice: Int? = lock.withLock {
-            if var old = entries[new.id] {
+        let notice: Int? = state.withLock { state in
+            if var old = state.entries[new.id] {
                 old.count += 1
                 old.lastSeen = date
                 old.destination = destination
-                entries[new.id] = old
+                state.entries[new.id] = old
                 return nil
             }
-            if entries.count >= Self.maxEntries,
-               let oldest = entries.min(by: { $0.value.lastSeen < $1.value.lastSeen })?.key {
-                entries[oldest] = nil
+            if state.entries.count >= Self.maxEntries,
+               let oldest = state.entries.min(by: { $0.value.lastSeen < $1.value.lastSeen })?.key {
+                state.entries[oldest] = nil
             }
-            entries[new.id] = new
-            return nextNotice(now: now)
+            state.entries[new.id] = new
+            return state.nextNotice(now: now)
         }
         // Once for each row, so that a flood does not fill the log.
         guard let notice, notice <= Self.maxNoticesPerMinute else { return }
@@ -441,14 +455,8 @@ public final class PacketFirewallLog: @unchecked Sendable {
         firewallLogger.notice("Blocked on \(origin): \(rule.displayName), from \(source) to \(destination)\(rest)")
     }
 
-    /// The number of this new row within its minute. The caller holds the lock.
-    func nextNotice(now: ContinuousClock.Instant) -> Int {
-        var current = notices ?? (now, 0)
-        if now - current.start >= .seconds(60) { current = (now, 0) }
-        current.count += 1
-        notices = current
-        return current.count
-    }
+    /// The number of a new row within its minute.
+    func nextNotice(now: ContinuousClock.Instant) -> Int { state.withLock { $0.nextNotice(now: now) } }
 
     public func record(_ rule: PacketFirewallRule, origin: String, datagram: DDPDatagram) {
         func name(_ address: AppleTalkAddress) -> String { "\(address.network).\(address.node).\(address.socket)" }
@@ -461,10 +469,10 @@ public final class PacketFirewallLog: @unchecked Sendable {
 
     /// The newest first.
     public func snapshot() -> [BlockedTraffic] {
-        lock.withLock { entries.values.sorted { ($0.lastSeen, $0.id) > ($1.lastSeen, $1.id) } }
+        state.withLock { state in state.entries.values.sorted { ($0.lastSeen, $0.id) > ($1.lastSeen, $1.id) } }
     }
 
     public func clear() {
-        lock.withLock { entries.removeAll() }
+        state.withLock { $0.entries.removeAll() }
     }
 }
