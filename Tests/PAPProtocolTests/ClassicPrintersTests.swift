@@ -952,7 +952,7 @@ struct ClassicPrintersTests {
                 try await gsClient.commitJob(jobToken: spoolToken, cancel: false)
                 await gsClient.close()
 
-            case .epsonStylus, .epsonShared, .colorStyleWriter6500, .laserWriter300:
+            case .epsonStylus, .epsonShared, .colorStyleWriter4500, .colorStyleWriter6500, .laserWriter300:
                 Issue.record("AfterTalk can't pretend to be one")
             }
         }

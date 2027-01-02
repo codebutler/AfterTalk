@@ -9,14 +9,14 @@ extension ClassicPrinterType {
     /// - ImageWriter II: `ESC n`, 72 dpi, 8 inches wide.
     /// - ImageWriter LQ: `ESC C`, 216 dpi, 6.67 inches wide.
     /// - DeskWriter: PCL 3 raster at 150 dpi, 8 inches wide.
-    /// - Color StyleWriter 6500: PCL 3 raster at 300 dpi, 8 inches wide.
+    /// - Color StyleWriter 4100, 4500 and 6500: PCL 3 raster at 300 dpi, 8 inches wide.
     /// - EPSON Stylus: ESC/P 2 raster at 360 dpi, 8 inches wide.
     public var printableArea: (width: Int, height: Int, dpi: Int) {
         switch self {
         case .imageWriterII: (576, 720, 72)
         case .imageWriterLQ: (1440, 2160, 216)
         case .deskWriter, .laserWriter, .styleWriter, .epsonShared, .laserWriter300: (1200, 1500, 150)
-        case .colorStyleWriter6500: (2400, 3000, 300)
+        case .colorStyleWriter4500, .colorStyleWriter6500: (2400, 3000, 300)
         case .epsonStylus: (ESCP2Encoder.printableWidth, 10 * ESCP2Encoder.dpi, ESCP2Encoder.dpi)
         }
     }
@@ -25,9 +25,12 @@ extension ClassicPrinterType {
     ///
     /// - EPSON Stylus: 9 points above and 40 below (`model_0.xml`, Stylus Color, Gutenprint 5.3.4).
     /// - Color StyleWriter 6500: 1 mm above and 11.7 mm below, together half an inch, as the DeskJet 850C (`pclcap.c`, `pcl3` 3.3).
-    public var sheetEdges: Int? {
+    /// - Color StyleWriter 4100 and 4500: 0.04 inches above and 0.46 below, and 0.13 more below in color, as the
+    ///   DeskJet 600 series (`hpdj6xx_and_8xx_sizes` and `hpdj680c_sizes`, same source).
+    public func sheetEdges(color: Bool) -> Int? {
         switch self {
         case .epsonStylus: ESCP2Encoder.dpi * (9 + 40) / 72
+        case .colorStyleWriter4500: 300 * (color ? 63 : 50) / 100
         case .colorStyleWriter6500: 300 / 2
         case .laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter, .epsonShared, .laserWriter300: nil
         }

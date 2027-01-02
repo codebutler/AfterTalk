@@ -396,6 +396,26 @@ public enum VintagePrinterEncoder {
             + Data("\u{1B}%-12345X".utf8)
     }
 
+    /// Encode a ``RasterPage`` of 300 dpi for a Color StyleWriter 4100 or 4500, renamed HP DeskJets of the 600 series.
+    ///
+    /// Apple's driver was never seen sending a page (`docs/reverse-engineering/05-printers.md` §3.5), so this is what
+    /// Martin Lottermoser's `pcl3` 3.3 (Ghostscript, `pclgen.c`) sends to a DeskJet 600 or 690C: no PJL, `ESC & l 0 L`
+    /// for no top margin, and `ESC * p 0 Y` to start at the top. A DeskJet 697C printed such jobs (`doc/reports.txt`).
+    ///
+    /// Color is made of cyan, magenta and yellow only. The 4100 holds one cartridge, black or color, so with color
+    /// it has no black (`ci_hpdj600` in `pclcap.c`). The 4500 holds both and takes three inks too, and nothing on the
+    /// network tells the two apart before a job.
+    ///
+    /// - Parameter paper: The sheet to print on, or `nil` for the size that the printer is set to.
+    public static func encodeImageForColorStyleWriter4500(
+        _ page: RasterPage, color: Bool, paper: PCLPaper? = nil
+    ) -> Data {
+        encodeImageForDeskWriter(
+            page, colorMode: color ? .cmy : .monochrome, compression: .tiffPackBits, dpi: 300,
+            setup: (paper.map { "\u{1B}&l\($0.rawValue)A" } ?? "") + "\u{1B}&l0L\u{1B}*p0Y"
+        )
+    }
+
     // MARK: - PCL3 Compression Encoders (HP PCL 5 Tech Ref Ch. 15)
 
     /// Compress a raster plane row using HP PCL3 Compression Method 1 (RLE: `[repeatCount, value]`).

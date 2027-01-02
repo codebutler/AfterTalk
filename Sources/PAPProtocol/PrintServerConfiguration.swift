@@ -28,7 +28,7 @@ public enum PrintServerConfigError: Error, CustomStringConvertible, Equatable, S
     public var description: String {
         switch self {
         case .unknownPrinterType(let token):
-            return "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, stylewriter, epson, csw6500, lw300, or all."
+            return "Unknown printer type '\(token)'. Expected laserwriter, imagewriter, lq, deskwriter, stylewriter, epson, csw4500, csw6500, lw300, or all."
         case .noPrintersSelected:
             return "Select at least one classic printer type or enable LPR."
         case .printerCannotBeHosted(let type):
