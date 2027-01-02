@@ -240,7 +240,9 @@ extension HTTPRequest {
     mutating func takeCookies(_ headers: [String], from endpoint: HTTPTargetEndpoint) {
         func trimmed(_ text: some StringProtocol) -> String { text.trimmingCharacters(in: .whitespaces) }
         func name(of pair: String) -> Substring { pair.prefix { $0 != "=" } }
-        var pairs = (headerValue(named: "Cookie") ?? "").split(separator: ";").map(trimmed)
+        var old = (headerValue(named: "Cookie") ?? "").split(separator: ";").map(trimmed)
+        // A site may have several cookies of one name, for different paths.
+        var new: [(pair: String, scope: [String])] = []
         let path = endpoint.pathAndQuery.prefix { $0 != "?" }
         let host = "." + endpoint.host.lowercased()
         for header in headers {
@@ -251,19 +253,58 @@ extension HTTPRequest {
                 let (key, value) = (name(of: part), part.drop { $0 != "=" }.dropFirst())
                 attributes[trimmed(key).lowercased()] = trimmed(value)
             }
-            if let cookiePath = attributes["path"], cookiePath.hasPrefix("/"), path != cookiePath,
-               !path.hasPrefix(cookiePath.hasSuffix("/") ? cookiePath : cookiePath + "/") { continue }
-            if let domain = attributes["domain"]?.lowercased(), !domain.isEmpty,
-               !host.hasSuffix(domain.hasPrefix(".") ? domain : "." + domain) { continue }
-            // The year is enough to tell a cookie that the site deletes, as it dates those far back.
-            let year = attributes["expires"]?.split { !$0.isNumber }.first { $0.count == 4 }.flatMap { Int($0) }
-            let isDeleted = attributes["max-age"].map { (Int($0) ?? 1) <= 0 }
-                ?? year.map { $0 < Calendar(identifier: .gregorian).component(.year, from: Date()) } ?? false
-            pairs.removeAll { name(of: $0) == name(of: pair) }
-            if !isDeleted { pairs.append(attributes["secure"] != nil ? SecureCookie.marked(pair) : pair) }
+            let cookiePath = attributes["path"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+                ?? path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
+            guard path == cookiePath || path.hasPrefix(cookiePath.hasSuffix("/") ? cookiePath : cookiePath + "/") else { continue }
+            let domain = attributes["domain"]?.lowercased() ?? ""
+            guard domain.isEmpty || host.hasSuffix(domain.hasPrefix(".") ? domain : "." + domain) else { continue }
+            let isDeleted = attributes["max-age"].flatMap { Int($0) }.map { $0 <= 0 }
+                ?? attributes["expires"].flatMap(Self.cookieDate).map { $0 <= Date() } ?? false
+            let scope = [String(name(of: pair)), domain, cookiePath]
+            old.removeAll { name(of: $0) == name(of: pair) }
+            new.removeAll { $0.scope == scope }
+            if !isDeleted { new.append((attributes["secure"] != nil ? SecureCookie.marked(pair) : pair, scope)) }
         }
+        // Those with longer paths come first. Sorting by the place too keeps the order of the others.
+        let sorted = new.enumerated().sorted { ($1.element.scope[2].count, $0.offset) < ($0.element.scope[2].count, $1.offset) }
+        let pairs = old + sorted.map(\.element.pair)
         self.headers.removeAll { $0.name.lowercased() == "cookie" }
         if !pairs.isEmpty { self.headers.append(("Cookie", pairs.joined(separator: "; "))) }
+    }
+
+    /// The date of a cookie's `Expires`, whose parts sites write in different ways (RFC 6265 §5.1.1).
+    static func cookieDate(_ text: String) -> Date? {
+        let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        var (day, month, year): (Int?, Int?, Int?) = (nil, nil, nil)
+        var time: [Int]?
+        for token in text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != ":" }) {
+            let numbers = token.split(separator: ":").map { Int($0) }
+            if time == nil, numbers.count == 3, !numbers.contains(nil) {
+                time = numbers.compactMap(\.self)
+            } else if let number = Int(token) {
+                if day == nil, token.count <= 2 { day = number } else if year == nil { year = number }
+            } else if month == nil {
+                month = months.firstIndex(of: String(token.prefix(3))).map { $0 + 1 }
+            }
+        }
+        guard let time, let day, let month, var year else { return nil }
+        if year < 70 { year += 2000 } else if year < 100 { year += 1900 }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar.date(from: DateComponents(
+            year: year, month: month, day: day, hour: time[0], minute: time[1], second: time[2]
+        ))
+    }
+}
+
+extension HTTPTargetEndpoint {
+    /// Whether a browser takes this `Set-Cookie` value from here. Over plain HTTP, where anyone on the way can have put
+    /// it in, no site may set a cookie that is for HTTPS only (RFC 6265bis §5.7, steps 8, 20 and 21).
+    func maySetCookie(_ header: String) -> Bool {
+        let lower = header.lowercased()
+        let isForHTTPS = lower.split(separator: ";").dropFirst().contains { $0.trimmingCharacters(in: .whitespaces) == "secure" }
+            || lower.hasPrefix("__host-") || lower.hasPrefix("__secure-")
+        return scheme == "https" || !isForHTTPS
     }
 }
 

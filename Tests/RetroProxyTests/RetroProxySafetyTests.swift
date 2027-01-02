@@ -411,6 +411,23 @@ struct RetroProxyAccessControlTests {
         }
     }
 
+    @Test("Cookies of a followed redirect go to the site as a browser would send them")
+    func cookiesForNextRequest() throws {
+        let plain = try #require(HTTPTargetEndpoint.parse(absoluteURL: "http://www.site.example/app/login?x=1"))
+        var request = HTTPRequest(method: "GET", target: "/", version: "HTTP/1.0", headers: [("Cookie", "k=1; sid=old; gone=1")])
+        let yesterday = Date().addingTimeInterval(-86_400).formatted(
+            .verbatim("\(day: .twoDigits)-\(month: .abbreviated)-\(year: .defaultDigits)", locale: Locale(identifier: "en_US_POSIX"), timeZone: .gmt, calendar: .init(identifier: .gregorian))
+        )
+        request.takeCookies([
+            "sid=site; Path=/; Domain=.site.example", "sid=app; Path=/app", "gone=; Expires=Fri, \(yesterday) 00:00:00 GMT",
+            "later=1; Expires=Fri, 01 Jan 2100 00:00:00 GMT", "other=1; Domain=elsewhere.example", "side=1; Path=/ap",
+        ], from: plain)
+        #expect(request.headerValue(named: "Cookie") == "k=1; sid=app; later=1; sid=site")
+        #expect(HTTPRequest.cookieDate("Sun, 06-Nov-94 08:49:37 GMT") == Date(timeIntervalSince1970: 784_111_777))
+
+        #expect(plain.maySetCookie("a=secure") && !plain.maySetCookie("a=1; Secure") && !plain.maySetCookie("__Host-a=1"))
+    }
+
     @Test("Cookies of a redirect that the proxy follows reach the browser")
     func cookiesOfFollowedRedirect() async throws {
         let sslContext = try LoopbackTestCerts.makeServerSSLContext()
@@ -421,7 +438,7 @@ struct RetroProxyAccessControlTests {
                         NIOSSLServerHandler(context: sslContext),
                         Scripted { request in
                             // The site wants its new cookie right away, and no old one of that name.
-                            #expect(request.contains("\r\nCookie: c=3; a=1; d=4\r\n"), "\(request)")
+                            #expect(request.contains("\r\nCookie: c=3; a=1\r\n"), "\(request)")
                             return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: b=2\r\nContent-Length: 2\r\n\r\nin"
                         },
                     ])
@@ -443,7 +460,7 @@ struct RetroProxyAccessControlTests {
         let answer = try await get("http://2130706433:\(plainPort)/", headers: "Cookie: a=0; c=3; old=1\r\n", through: port)
         #expect(answer.hasSuffix("\r\n\r\nin"), "\(answer)")
         let cookies = answer.split(separator: "\r\n").filter { $0.lowercased().hasPrefix("set-cookie:") }
-        #expect(cookies.count == 5 && cookies[0].contains("a=1") && cookies[4].contains("b=2"), "\(cookies)")
+        #expect(cookies.count == 4 && cookies[0].contains("a=1") && cookies[3].contains("b=2"), "\(cookies)")
         await proxy.stop()
         try await plain.close()
         try await secure.close()

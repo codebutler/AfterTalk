@@ -660,7 +660,9 @@ public actor RetroHTTPProxyServer {
             }
             if isReturnToHTTP { rememberPlainHTTP(originalEndpoint.absoluteURLString) }
             if !exchange.stripsCredentials {
-                let cookies = answer.response.headers.filter { $0.name.lowercased() == "set-cookie" }
+                let cookies = answer.response.headers.filter {
+                    $0.name.lowercased() == "set-cookie" && current.maySetCookie($0.value)
+                }
                 earlierCookies += cookies
                 answer.request.takeCookies(cookies.map(\.value), from: current)
             }
