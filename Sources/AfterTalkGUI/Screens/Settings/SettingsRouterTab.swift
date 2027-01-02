@@ -56,7 +56,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Router Activity") { [self] in
-                appState.openRouterActivityWindow()
+                appState.openActivityWindow(of: appState.routerService)
             },
             serviceControl: control
         )

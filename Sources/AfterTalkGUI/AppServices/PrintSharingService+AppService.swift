@@ -8,7 +8,7 @@ extension ToolbarServiceButton {
     static let printing = Self(id: "printing", toolbarLabel: "Virtual Printers", menuTitle: "Virtual Printers", isPinnedByDefault: true)
 }
 
-extension PrintSharingService: ToolbarService {
+extension PrintSharingService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .printing }
     var icon: ServiceIcon { ServiceIcon(small: \.laserWriter16, large: \.laserWriter32, largeOff: \.laserWriter32Disabled) }
     var hasError: Bool { !errorMessage.isEmpty }
@@ -23,7 +23,7 @@ extension PrintSharingService: ToolbarService {
 
     @UIBuilder func menuItems(in app: AppState) -> Void {
         MenuItem("Printing Activity...") {
-            app.openPrintersWindow()
+            app.openActivityWindow(of: self)
         }
         MenuItem("LaserWriter Utility...") {
             app.openLaserWriterUtilityWindow()
@@ -33,4 +33,10 @@ extension PrintSharingService: ToolbarService {
             app.openPrintingSettingsWindow()
         }
     }
+
+    func prepareActivityWindow(in app: AppState) {
+        if app.links.interfaces.isEmpty { app.refreshInterfaces() }
+    }
+
+    func activityScreen(in app: AppState) -> any Screen { PrintingActivityScreen(appState: app) }
 }

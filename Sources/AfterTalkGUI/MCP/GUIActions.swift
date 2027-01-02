@@ -126,6 +126,7 @@ struct GUIActions {
 
     func focusWindow(_ name: String) throws {
         if let window = try chatWindow(name) { return app.chatRoomService.focus(window) }
+        if let service = app.activityService(named: name.lowercased()) { return app.openActivityWindow(of: service) }
         switch name.lowercased() {
         case "main", "main_window", "aftertalk": app.openMainWindow()
         case "network_map", "map": app.openNetworkMapWindow()
@@ -136,30 +137,19 @@ struct GUIActions {
         case "about", "about_aftertalk": app.openAboutDialog()
         case "update", "software_update", "check_for_updates": app.openUpdateDialog()
         case "settings": app.openSettingsWindow()
-        case "appleshare_activity": app.openAppleShareActivityWindow()
-        case "backup_activity", "backups_activity": app.openBackupActivityWindow()
         case "backups", "backups_settings": app.openBackupsSettingsWindow()
-        case "printers", "printing_activity": app.openPrintersWindow()
         case "laserwriter_utility", "printer_utility": app.openLaserWriterUtilityWindow()
         case "mounted_volumes": app.openMountedVolumesWindow()
         case "appletalk_tools", "network_inspector": app.openNetworkInspectorWindow()
         case "packet_monitor": app.openPacketMonitorWindow()
-        case "appletalk_router", "router", "router_activity": app.openRouterActivityWindow()
         case "router_settings": app.openRouterSettingsWindow()
         case "program_linking", "ppc": app.openProgramLinkingWindow()
         case "script_editor", "applescript": app.openScriptEditorWindow()
         case "helper_monitor": app.openHelperMonitorWindow()
-        case "p2p_activity", "peers_activity": app.openP2PActivityWindow()
         case "peers", "p2p", "p2p_settings", "peers_settings": app.openP2PSettingsWindow()
-        case "retro_proxy_log", "proxy_activity": app.openRetroProxyLogWindow()
-        case "time_activity": app.openTimeActivityWindow()
-        case "chat_activity": app.openChatActivityWindow()
         case "chat_settings": app.openChatSettingsWindow()
         case "chat_room": app.chatRoomService.openOwnRoom()
         case "lobby": app.chatRoomService.openLobby()
-        case "netboot_activity": app.openNetBootActivityWindow()
-        case "arap_activity": app.openARAPActivityWindow()
-        case "mcp_activity": app.openMCPActivityWindow()
         case "mcp_agent_instructions", "agent_instructions": app.openMCPAgentInstructions()
         case "remote_control", "network_assistant", "ana": app.openRemoteControlWindow()
         default:
@@ -205,11 +195,7 @@ struct GUIActions {
         case "settings", "router_settings", "peers", "p2p", "p2p_settings", "peers_settings", "chat_settings",
              "backups", "backups_settings":
             app.showSettings = false
-        case "mcp_activity": app.showMCPActivity = false
         case "mcp_agent_instructions", "agent_instructions": app.closeMCPAgentInstructions()
-        case "appleshare_activity": app.showAppleShareActivity = false
-        case "backup_activity", "backups_activity": app.showBackupActivity = false
-        case "printers", "printing_activity": app.showPrinters = false
         case "laserwriter_utility", "printer_utility":
             app.showLaserWriterUtility = false
             app.laserWriterUtility.stop()
@@ -219,7 +205,6 @@ struct GUIActions {
             app.pingService.stop()
             app.networkInspector.stopAll()
             app.packetMonitor.stop()
-        case "appletalk_router", "router", "router_activity": app.showRouterActivity = false
         case "program_linking", "ppc":
             app.showProgramLinking = false
             app.ppcService.stop()
@@ -229,17 +214,13 @@ struct GUIActions {
         case "helper_monitor":
             app.showHelperMonitor = false
             app.helperMonitor.disconnect()
-        case "p2p_activity", "peers_activity": app.showP2PActivity = false
-        case "retro_proxy_log", "proxy_activity": app.showRetroProxyLog = false
-        case "time_activity": app.showTimeActivity = false
-        case "chat_activity": app.showChatActivity = false
         case "chat_room": app.chatRoomService.windows.first(where: \.isOwn)?.isOpen = false
         case "lobby": app.chatRoomService.windows.first(where: \.isLobby)?.isOpen = false
-        case "netboot_activity": app.showNetBootActivity = false
-        case "arap_activity": app.showARAPActivity = false
         case "network_map_inspector": app.closeNetworkMapInspector()
         case let name?:
-            if let browser = browser(named: name) {
+            if let service = app.activityService(named: name) {
+                service.activityWindow.isOpen = false
+            } else if let browser = browser(named: name) {
                 app.requestClose([browser])
             } else if let image = app.diskImageSessions.first(where: {
                 $0.isOpen && [$0.id.uuidString.lowercased(), "disk_image:\($0.id.uuidString.lowercased())"].contains(name)

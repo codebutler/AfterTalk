@@ -84,7 +84,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Printing Activity") { [self] in
-                appState.openPrintersWindow()
+                appState.openActivityWindow(of: appState.printSharingService)
             },
             serviceControl: control
         )

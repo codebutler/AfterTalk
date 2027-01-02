@@ -36,14 +36,14 @@ struct ProxyActivityScreen: Screen {
     }
 
     @UIBuilder var body: Void {
-        Window("Proxy Activity\(AfterTalkWindowID.retroProxyLog)",
+        Window(proxy.activityWindow.titleAndID,
                style: .utility,
-               open: appState.$showRetroProxyLog,
+               open: proxy.activityWindow.$isOpen,
                size: ImVec2(760, 380),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(560, 260),
                maxSize: ImVec2(1400, 1000)) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .retroProxyLog }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(proxy.activityWindow) }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
             ContentRegion { [self] avail in

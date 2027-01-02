@@ -41,14 +41,14 @@ struct NetBootActivityScreen: Screen {
     }
 
     @UIBuilder var body: Void {
-        Window("NetBoot Activity\(AfterTalkWindowID.netBootActivity)",
+        Window(netBoot.activityWindow.titleAndID,
                style: .utility,
-               open: appState.$showNetBootActivity,
+               open: netBoot.activityWindow.$isOpen,
                size: ImVec2(760, 360),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(560, 250),
                maxSize: ImVec2(1400, 1000)) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .netBootActivity }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(netBoot.activityWindow) }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
             ContentRegion { [self] avail in

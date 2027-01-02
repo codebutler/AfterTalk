@@ -29,14 +29,14 @@ struct P2PActivityScreen: Screen {
         let snap = p2p.snapshot
         let alignedHero = ProcessInfo.processInfo.environment["AFTERTALK_ALIGNED_HERO"] == "1"
 
-        Window("Peers Activity\(AfterTalkWindowID.p2pActivity)",
+        Window(p2p.activityWindow.titleAndID,
                style: .utility,
-               open: appState.$showP2PActivity,
+               open: p2p.activityWindow.$isOpen,
                size: alignedHero ? ImVec2(644, 360) : ImVec2(780, 460),
                sizeCondition: alignedHero ? .always : .firstUseEver,
                minSize: ImVec2(600, 360),
                maxSize: ImVec2(1400, 1000)) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .p2pActivity }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(p2p.activityWindow) }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
             ContentRegion { [self] avail in

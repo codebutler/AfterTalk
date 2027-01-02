@@ -408,36 +408,36 @@ extension ScreenshotCapture {
 
     /// The activity window of every service.
     private static func captureActivityWindows(appState: AppState, outputDir: URL) async {
-        appState.showAppleShareActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+        appState.fileSharingService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.fileSharingService.activityWindow.id)
         await waitFrames(300)
         await snap("16-activity-appleshare.png", in: outputDir, focusedOnly: true)
-        appState.showAppleShareActivity = false
+        appState.fileSharingService.activityWindow.isOpen = false
 
         appState.arapService.seedDemo(active: true)
-        appState.showARAPActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.arapActivity)
+        appState.arapService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.arapService.activityWindow.id)
         await waitFrames(300)
         await snap("17-activity-dialin.png", in: outputDir, focusedOnly: true)
-        appState.showARAPActivity = false
+        appState.arapService.activityWindow.isOpen = false
         appState.arapService.clearDemo()
 
-        appState.showMCPActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+        appState.mcpService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.mcpService.activityWindow.id)
         await waitFrames(300)
         await snap("18-activity-mcp.png", in: outputDir, focusedOnly: true)
-        appState.showMCPActivity = false
+        appState.mcpService.activityWindow.isOpen = false
 
-        appState.showNetBootActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+        appState.netBootService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.netBootService.activityWindow.id)
         await waitFrames(300)
         await snap("19-activity-netboot.png", in: outputDir, focusedOnly: true)
-        appState.showNetBootActivity = false
+        appState.netBootService.activityWindow.isOpen = false
 
         appState.p2pService.selectedActivityTab = 0
         appState.p2pService.selectedPeerID = appState.p2pService.snapshot.trustedPeers.first?.peerID
-        appState.showP2PActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
+        appState.p2pService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.p2pService.activityWindow.id)
         await waitFrames(300)
         await snap("20a-activity-peers-peers.png", in: outputDir, focusedOnly: true)
         appState.p2pService.selectedActivityTab = 1
@@ -447,27 +447,27 @@ extension ScreenshotCapture {
         await waitFrames(250)
         await snap("20c-activity-peers-log.png", in: outputDir, focusedOnly: true)
         appState.p2pService.selectedActivityTab = 0
-        appState.showP2PActivity = false
+        appState.p2pService.activityWindow.isOpen = false
 
         appState.printSharingService.isRunning = true
         appState.printSharingService.networks = Self.printingNetworks
-        appState.showPrinters = true
-        SetWindowFocus.now(AfterTalkWindowID.printers)
+        appState.printSharingService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.printSharingService.activityWindow.id)
         await waitFrames(300)
         await snap("21-activity-printing.png", in: outputDir, focusedOnly: true)
-        appState.showPrinters = false
+        appState.printSharingService.activityWindow.isOpen = false
         appState.printSharingService.isRunning = false
         appState.printSharingService.networks = []
 
-        appState.showRetroProxyLog = true
-        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+        appState.retroProxyService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.retroProxyService.activityWindow.id)
         await waitFrames(300)
         await snap("22-activity-proxy.png", in: outputDir, focusedOnly: true)
-        appState.showRetroProxyLog = false
+        appState.retroProxyService.activityWindow.isOpen = false
 
         appState.routerService.selectedTabIndex = 0
-        appState.showRouterActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
+        appState.routerService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.routerService.activityWindow.id)
         await waitFrames(300)
         await snap("23a-activity-router-ports.png", in: outputDir, focusedOnly: true)
         appState.routerService.selectedTabIndex = 1
@@ -483,13 +483,13 @@ extension ScreenshotCapture {
         await waitFrames(250)
         await snap("23e-activity-router-firewall.png", in: outputDir, focusedOnly: true)
         appState.routerService.selectedTabIndex = 0
-        appState.showRouterActivity = false
+        appState.routerService.activityWindow.isOpen = false
 
         appState.timeServerService.activityFilterIndex = 0
-        appState.showTimeActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.timeActivity)
+        appState.timeServerService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.timeServerService.activityWindow.id)
         await waitFrames(300)
         await snap("24-activity-time.png", in: outputDir, focusedOnly: true)
-        appState.showTimeActivity = false
+        appState.timeServerService.activityWindow.isOpen = false
     }
 }

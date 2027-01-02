@@ -11,6 +11,8 @@ import SwiftImGui
 /// Runs the web proxy and the TLS bridge, and keeps their settings.
 @MainActor
 final class RetroProxyService {
+    let activityWindow = ActivityWindow(name: "retro_proxy_log", title: "Proxy Activity", otherNames: ["proxy_activity"])
+
     static let settings = StoredSettings<RetroProxyService>(
         key: "AfterTalkGUI.RetroProxyConfig.v1",
         fields: [

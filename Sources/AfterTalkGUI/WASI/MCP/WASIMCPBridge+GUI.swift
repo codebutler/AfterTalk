@@ -78,7 +78,7 @@ extension WASIMCPBridge {
                 "network_map_orientation": .string(appState.networkMapState.orientation.rawValue),
                 "network_map_inspector": .bool(appState.networkMapState.isInspectorOpen),
                 "settings": .bool(appState.showSettings),
-                "mcp_activity": .bool(appState.showMCPActivity),
+                "mcp_activity": .bool(appState.mcpService.activityWindow.isOpen),
                 "appletalk_tools": .bool(appState.showAppleTalkTools),
                 "script_editor": .bool(appState.showScriptEditor),
             ]),
@@ -112,7 +112,7 @@ extension WASIMCPBridge {
             case "main": appState.openMainWindow()
             case "network_map", "map": appState.openNetworkMapWindow()
             case "chooser": appState.openChooserWindow()
-            case "mcp_activity": appState.openMCPActivityWindow()
+            case "mcp_activity": appState.openActivityWindow(of: appState.mcpService)
             case "settings": appState.openSettingsWindow()
             case "mcp_settings": appState.openMCPSettingsWindow()
             case "appletalk_tools": appState.openAppleTalkToolsWindow()
@@ -128,7 +128,7 @@ extension WASIMCPBridge {
             let win = (try reqString(args, "window")).lowercased()
             switch win {
             case "chooser", "main": appState.showMainWindow = false
-            case "mcp_activity": appState.showMCPActivity = false
+            case "mcp_activity": appState.mcpService.activityWindow.isOpen = false
             case "settings": appState.showSettings = false
             case "appletalk_tools": appState.showAppleTalkTools = false
             case "script_editor": appState.showScriptEditor = false

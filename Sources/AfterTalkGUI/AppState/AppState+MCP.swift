@@ -12,12 +12,6 @@ extension AppState {
         openSettingsWindow(tab: 10)
     }
 
-    func openMCPActivityWindow() {
-        showMCPActivity = true
-        Task { await mcpService.refreshApprovalSnapshot() }
-        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
-    }
-
     /// Show (or bring to front) the Platinum "Agent Setup Instructions" window.
     /// - Parameter commandPath: Full path to `aft` shown in every snippet (resolved automatically when `nil`).
     func openMCPAgentInstructions(commandPath: String? = nil) {

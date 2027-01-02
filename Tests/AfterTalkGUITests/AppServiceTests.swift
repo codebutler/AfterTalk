@@ -83,4 +83,27 @@ struct AppServiceTests {
             #expect(app.timeServerService.autoStart && app.netBootService.autoStart)
         }
     }
+
+    @Test("Every activity window opens, closes and has its own name")
+    func activityWindows() async throws {
+        try await keepingSettings {
+            let app = AppState(isInteractiveMockMode: true)
+            let windows = app.activityServices.map(\.activityWindow)
+            #expect(windows.map(\.name) == [
+                "appleshare_activity", "backup_activity", "printers", "p2p_activity", "retro_proxy_log", "router_activity",
+                "time_activity", "chat_activity", "netboot_activity", "arap_activity", "mcp_activity",
+            ])
+            let names = windows.flatMap { [$0.name] + $0.otherNames }
+            #expect(Set(names).count == names.count)
+            for service in app.activityServices {
+                let window = service.activityWindow
+                app.openActivityWindow(of: service)
+                app._focusedWindow = .activity(window)
+                #expect(app.openWindows.contains { $0.title == window.title && $0.id == app.focusedWindowID })
+                #expect(app.hasAnyUtilityWindowOpen)
+                app.closeCurrentWindow()
+                #expect(!window.isOpen && app._focusedWindow == nil)
+            }
+        }
+    }
 }

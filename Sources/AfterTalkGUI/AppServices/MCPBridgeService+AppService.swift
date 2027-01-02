@@ -8,7 +8,7 @@ extension ToolbarServiceButton {
     static let mcp = Self(id: "mcp", toolbarLabel: "MCP", menuTitle: "MCP Server")
 }
 
-extension MCPBridgeService: ToolbarService {
+extension MCPBridgeService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .mcp }
     var icon: ServiceIcon { ServiceIcon(small: \.mcp16, large: \.mcp32, largeOff: \.mcp32Disabled) }
     /// Assistants connect again by themselves, so quitting doesn't ask.
@@ -25,7 +25,7 @@ extension MCPBridgeService: ToolbarService {
 
     @UIBuilder func menuItems(in app: AppState) -> Void {
         MenuItem("MCP Activity...") {
-            app.openMCPActivityWindow()
+            app.openActivityWindow(of: self)
         }
         if pendingCount > 0 {
             MenuItem("Pending Approvals (\(pendingCount))...") {
@@ -37,4 +37,10 @@ extension MCPBridgeService: ToolbarService {
             app.openMCPSettingsWindow()
         }
     }
+
+    func prepareActivityWindow(in app: AppState) {
+        Task { await refreshApprovalSnapshot() }
+    }
+
+    func activityScreen(in app: AppState) -> any Screen { MCPActivityScreen(appState: app) }
 }

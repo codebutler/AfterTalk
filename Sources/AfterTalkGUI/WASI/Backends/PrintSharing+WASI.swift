@@ -41,7 +41,7 @@ func aftertalk_print_job_open(
 func aftertalk_open_printers() {
     guard wasiRuntimeReady else { return }
     MainActor.assumeIsolated {
-        wasiAppState?.openPrintersWindow()
+        if let app = wasiAppState { app.openActivityWindow(of: app.printSharingService) }
     }
     _ = ReactorExecutor.shared.poll(budget: 1_000)
 }

@@ -24,12 +24,12 @@ struct BackupActivityScreen: Screen {
     private var boxInnerWidth: Float { contentWidth - 20 }
 
     @UIBuilder var body: Void {
-        Window("Backup Activity\(AfterTalkWindowID.backupActivity)",
+        Window(backups.activityWindow.titleAndID,
                style: .fitted,
-               open: appState.$showBackupActivity,
+               open: backups.activityWindow.$isOpen,
                size: ImVec2(panelWidth, 0),
                sizeCondition: .always) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .backupActivity }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(backups.activityWindow) }
 
             renderHeader()
             renderTargets()

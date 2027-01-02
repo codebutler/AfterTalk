@@ -72,19 +72,19 @@ extension ScreenshotCapture {
 
         // 5. MCP Activity window (Dark Platinum, then Light Platinum)
         appState.showSettings = false
-        appState.showMCPActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+        appState.mcpService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.mcpService.activityWindow.id)
         await waitFrames(350)
         await snap("mcp-activity-dark.png", in: outputDir, focusedOnly: true)
 
         appState.appearance.modeOverride = .light
         appState.appearance.applyMode()
-        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+        SetWindowFocus.now(appState.mcpService.activityWindow.id)
         await waitFrames(350)
         await snap("mcp-activity-light.png", in: outputDir, focusedOnly: true)
 
         appState.mcpService.clearDemo()
-        appState.showMCPActivity = false
+        appState.mcpService.activityWindow.isOpen = false
         appState.appearance.modeOverride = initialAppearance
         appState.appearance.applyMode()
         await waitFrames(150)

@@ -193,7 +193,7 @@ extension ScreenshotCapture {
             await waitFrames(250)
 
             // 1. Settings -> Printing -> Virtual Printers tab
-            appState.showPrinters = false
+            appState.printSharingService.activityWindow.isOpen = false
             printing.selectedSettingsTab = 0
             appState.selectedSettingsTab = 3
             appState.showSettings = true
@@ -209,13 +209,13 @@ extension ScreenshotCapture {
 
             // 3. Printing Activity window showing Virtual Printers + AirPrint Bridge + jobs
             appState.showSettings = false
-            appState.showPrinters = true
-            SetWindowFocus.now(AfterTalkWindowID.printers)
+            appState.printSharingService.activityWindow.isOpen = true
+            SetWindowFocus.now(appState.printSharingService.activityWindow.id)
             await waitFrames(300)
             await snap("printing-activity.png", in: themeDir, focusedOnly: true)
         }
 
-        appState.showPrinters = false
+        appState.printSharingService.activityWindow.isOpen = false
         appState.showSettings = false
         await waitFrames(150)
         Application.quit()
@@ -341,11 +341,11 @@ extension ScreenshotCapture {
         appState.showMainWindow = false
 
         // 2. Dedicated Printers window populated with sample print jobs
-        appState.showPrinters = true
-        SetWindowFocus.now(AfterTalkWindowID.printers)
+        appState.printSharingService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.printSharingService.activityWindow.id)
         await waitFrames(350)
         await snap("02-printers-window.png", in: outputDir, focusedOnly: true)
-        appState.showPrinters = false
+        appState.printSharingService.activityWindow.isOpen = false
 
         // 3. Cleaned-up Settings -> Printing (with Show Printers... button)
         appState.selectedSettingsTab = 3
@@ -614,11 +614,11 @@ extension ScreenshotCapture {
         appState.showSettings = false
         appState.retroProxyService.seedDemo(mode: .retro)
         appState.retroProxyService.logFilterIndex = 0
-        appState.showRetroProxyLog = true
-        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+        appState.retroProxyService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.retroProxyService.activityWindow.id)
         await waitFrames(400)
         await snap("proxy-connection-log.png", in: outputDir, focusedOnly: true)
-        appState.showRetroProxyLog = false
+        appState.retroProxyService.activityWindow.isOpen = false
 
         // 3b. Dedicated Retro TLS Bridge view (HTTP proxy off, TLS bridge active with 5 rules)
         let savedEnableHTTP = appState.retroProxyService.enableHTTPProxy
@@ -689,11 +689,11 @@ extension ScreenshotCapture {
             ),
         ]
         appState.retroProxyService.logFilterIndex = 2
-        appState.showRetroProxyLog = true
-        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+        appState.retroProxyService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.retroProxyService.activityWindow.id)
         await waitFrames(400)
         await snap("proxy-tls-activity.png", in: outputDir, focusedOnly: true)
-        appState.showRetroProxyLog = false
+        appState.retroProxyService.activityWindow.isOpen = false
         appState.retroProxyService.logFilterIndex = 0
         appState.retroProxyService.enableHTTPProxy = savedEnableHTTP
 
@@ -770,11 +770,11 @@ extension ScreenshotCapture {
         // Dedicated Time Activity monitor window
         appState.showSettings = false
         appState.timeServerService.activityFilterIndex = 0
-        appState.showTimeActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.timeActivity)
+        appState.timeServerService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.timeServerService.activityWindow.id)
         await waitFrames(350)
         await snap("time-activity.png", in: outputDir, focusedOnly: true)
-        appState.showTimeActivity = false
+        appState.timeServerService.activityWindow.isOpen = false
 
         appState.timeServerService.clearDemo()
         appState.timeServerService.sntpPortText = "123"
@@ -805,8 +805,8 @@ extension ScreenshotCapture {
 
         // 1. Router Activity — Ports tab
         appState.routerService.selectedTabIndex = 0
-        appState.showRouterActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
+        appState.routerService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.routerService.activityWindow.id)
         await waitFrames(450)
         await snap("router-ports.png", in: outputDir, focusedOnly: true)
 
@@ -827,7 +827,7 @@ extension ScreenshotCapture {
         appState.routerService.selectedTabIndex = 4
         await waitFrames(300)
         await snap("router-firewall.png", in: outputDir, focusedOnly: true)
-        appState.showRouterActivity = false
+        appState.routerService.activityWindow.isOpen = false
 
         // 4. Settings — Router pane showing port configuration (with UDP Ethernet QEMU port selected)
         appState.routerService.selectedPortIndex = 1

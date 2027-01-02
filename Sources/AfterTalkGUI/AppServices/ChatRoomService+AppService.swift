@@ -8,7 +8,7 @@ extension ToolbarServiceButton {
     static let chat = Self(id: "chat", toolbarLabel: "Chat Room", menuTitle: "Chat Room")
 }
 
-extension ChatRoomService: ToolbarService {
+extension ChatRoomService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .chat }
     var icon: ServiceIcon { ServiceIcon(small: \.chat16, large: \.chat32, largeOff: \.chat32Disabled) }
     var hasError: Bool { !errorMessage.isEmpty }
@@ -31,11 +31,13 @@ extension ChatRoomService: ToolbarService {
             self.openOwnRoom()
         }
         MenuItem("Chat Activity...") {
-            app.openChatActivityWindow()
+            app.openActivityWindow(of: self)
         }
         Separator()
         MenuItem("Chat Settings...") {
             app.openChatSettingsWindow()
         }
     }
+
+    func activityScreen(in app: AppState) -> any Screen { ChatActivityScreen(appState: app) }
 }

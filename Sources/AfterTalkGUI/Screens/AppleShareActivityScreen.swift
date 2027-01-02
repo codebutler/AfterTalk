@@ -24,12 +24,12 @@ struct AppleShareActivityScreen: Screen {
     private let contentWidth: Float = 571
 
     @UIBuilder var body: Void {
-        Window("AppleShare Activity\(AfterTalkWindowID.appleShareActivity)",
+        Window(sharing.activityWindow.titleAndID,
                style: .fitted,
-               open: appState.$showAppleShareActivity,
+               open: sharing.activityWindow.$isOpen,
                size: ImVec2(panelWidth, 0),
                sizeCondition: .always) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .appleShareActivity }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(sharing.activityWindow) }
 
             let headerTitle: String
             let headerSubtitle: String

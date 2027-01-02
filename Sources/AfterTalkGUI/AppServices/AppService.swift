@@ -1,8 +1,9 @@
 // AppService.swift
 // AfterTalkGUI
 //
-// What every service of the app has in common. To add a service, let its class conform to `AppService`
-// or `ToolbarService` in a file of this folder and add it to `AppState.makeServices()`.
+// What every service of the app has in common. To add a service, let its class conform to `AppService`,
+// `ToolbarService` and `ActivityService`, as they apply, in a file of this folder and add it to
+// `AppState.makeServices()`.
 
 import AfterTalkClient
 import CImGui
@@ -29,18 +30,12 @@ protocol AppService: AnyObject {
     /// Starts the service if it ran when the app was last used.
     func startAtLaunch(in app: AppState)
 
-    /// Stops the service, also while it is starting.
-    ///
-    /// - Parameter persistStop: Whether it stays off when the app is opened the next time.
-    func stop(persistStop: Bool)
-
     /// Stops the service because the app quits. It is on again when the app is opened the next time.
     func stopForQuitting()
 }
 
 extension AppService {
     var isUsedByOthers: Bool { false }
-    func stopForQuitting() { stop(persistStop: false) }
 }
 
 /// A service with a button on the toolbar and a line in the menu of the menu bar icon.
@@ -58,6 +53,11 @@ protocol ToolbarService: AppService {
 
     func start(in app: AppState)
 
+    /// Stops the service, also while it is starting.
+    ///
+    /// - Parameter persistStop: Whether it stays off when the app is opened the next time.
+    func stop(persistStop: Bool)
+
     /// What its menu on the toolbar has below the line that turns it on and off.
     @UIBuilder func menuItems(in app: AppState) -> Void
 
@@ -68,6 +68,7 @@ protocol ToolbarService: AppService {
 extension ToolbarService {
     var nameInQuitAlert: String? { button.menuTitle }
     var pendingCount: Int { 0 }
+    func stopForQuitting() { stop(persistStop: false) }
 
     /// Starts the service, or stops it if it runs or is starting.
     func toggle(in app: AppState) {
@@ -102,10 +103,11 @@ struct ServiceIcon {
 }
 
 extension AppState {
-    /// Every service of the app, in the order of the toolbar.
+    /// Every service of the app. Those with a button on the toolbar are there in this order.
     func makeServices() -> [any AppService] {
         [
             fileSharingService,
+            backupService,
             printSharingService,
             AirPrintAppService(printing: printSharingService),
             p2pService,

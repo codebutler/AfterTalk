@@ -849,7 +849,7 @@ struct NetworkMapInspectorDialog: Screen {
                 },
                 ActionItem(label: "Printing Activity...") {
                     state.closeNetworkMapInspector()
-                    state.openPrintersWindow()
+                    state.openActivityWindow(of: state.printSharingService)
                 },
                 ActionItem(label: "Router Settings...") {
                     state.closeNetworkMapInspector()

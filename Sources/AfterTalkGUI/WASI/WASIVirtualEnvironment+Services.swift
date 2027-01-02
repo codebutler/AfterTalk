@@ -68,7 +68,7 @@ func aftertalk_demo_service_action(
             if openWindow == 1 {
                 appState.openRetroProxySettingsWindow()
             } else if openWindow == 2 {
-                appState.openRetroProxyLogWindow()
+                appState.openActivityWindow(of: appState.retroProxyService)
             }
             return true
         case "macip":
@@ -94,7 +94,7 @@ func aftertalk_demo_service_action(
             if openWindow == 1 {
                 appState.openP2PSettingsWindow(tab: 0)
             } else if openWindow == 2 {
-                appState.openP2PActivityWindow()
+                appState.openActivityWindow(of: appState.p2pService)
             } else if openWindow == 3 {
                 appState.openP2PSettingsWindow(tab: 2)
             }
@@ -130,7 +130,7 @@ func aftertalk_demo_service_action(
             if openWindow == 1 {
                 appState.openSettingsWindow(tab: 3)
             } else if openWindow == 2 {
-                appState.openPrintersWindow()
+                appState.openActivityWindow(of: appState.printSharingService)
             }
             return true
         case "arap-tcp":
@@ -146,7 +146,7 @@ func aftertalk_demo_service_action(
             if openWindow == 1 {
                 appState.openSettingsWindow(tab: 8)
             } else if openWindow == 2 {
-                appState.openARAPActivityWindow()
+                appState.openActivityWindow(of: appState.arapService)
             }
             return true
         default:

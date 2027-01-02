@@ -697,7 +697,7 @@ struct ChooserBodyView: Screen {
             case .lobby:
                 MenuItem("Chat Settings...") { [self] in state.openChatSettingsWindow() }
             case .network(let found) where state.chatRoomService.isOwn(found):
-                MenuItem("Chat Activity...") { [self] in state.openChatActivityWindow() }
+                MenuItem("Chat Activity...") { [self] in state.openActivityWindow(of: state.chatRoomService) }
                 MenuItem("Chat Settings...") { [self] in state.openChatSettingsWindow() }
             case .network:
                 let _ = ()

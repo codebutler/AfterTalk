@@ -53,7 +53,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Peers Activity") { [self] in
-                appState.openP2PActivityWindow()
+                appState.openActivityWindow(of: appState.p2pService)
             },
             serviceControl: control
         )

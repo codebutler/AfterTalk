@@ -49,7 +49,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open AppleShare Activity") { [self] in
-                appState.openAppleShareActivityWindow()
+                appState.openActivityWindow(of: appState.fileSharingService)
             },
             serviceControl: control
         )

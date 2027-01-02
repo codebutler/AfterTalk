@@ -409,16 +409,16 @@ struct AppMenuBar {
                 appState.openMountedVolumesWindow()
             }
             MenuBarItem("AppleShare Activity...") {
-                appState.openAppleShareActivityWindow()
+                appState.openActivityWindow(of: appState.fileSharingService)
             }
             MenuBarItem("Backups Settings...") {
                 appState.openBackupsSettingsWindow()
             }
             MenuBarItem("Backup Activity...") {
-                appState.openBackupActivityWindow()
+                appState.openActivityWindow(of: appState.backupService)
             }
             MenuBarItem("Printing Activity...") {
-                appState.openPrintersWindow()
+                appState.openActivityWindow(of: appState.printSharingService)
             }
             MenuBarItem("LaserWriter Utility...") {
                 appState.openLaserWriterUtilityWindow()
@@ -433,7 +433,7 @@ struct AppMenuBar {
                 appState.openTimeSettingsWindow()
             }
             MenuBarItem("Time Activity...") {
-                appState.openTimeActivityWindow()
+                appState.openActivityWindow(of: appState.timeServerService)
             }
             MenuBarItem("Lobby", isEnabled: { appState.hasLobby }) {
                 appState.chatRoomService.openLobby()
@@ -442,7 +442,7 @@ struct AppMenuBar {
                 appState.chatRoomService.openOwnRoom()
             }
             MenuBarItem("Chat Activity...") {
-                appState.openChatActivityWindow()
+                appState.openActivityWindow(of: appState.chatRoomService)
             }
             MenuBarItem("Chat Settings...") {
                 appState.openChatSettingsWindow()
@@ -451,25 +451,25 @@ struct AppMenuBar {
                 appState.openRetroProxySettingsWindow()
             }
             MenuBarItem("Proxy Activity...") {
-                appState.openRetroProxyLogWindow()
+                appState.openActivityWindow(of: appState.retroProxyService)
             }
             MenuBarItem("NetBoot Settings...") {
                 appState.openNetBootSettingsWindow()
             }
             MenuBarItem("NetBoot Activity...") {
-                appState.openNetBootActivityWindow()
+                appState.openActivityWindow(of: appState.netBootService)
             }
             MenuBarItem("Dial-In Settings...") {
                 appState.openARAPSettingsWindow()
             }
             MenuBarItem("Dial-In Activity...") {
-                appState.openARAPActivityWindow()
+                appState.openActivityWindow(of: appState.arapService)
             }
             MenuBarItem("Peers Settings...") {
                 appState.openP2PSettingsWindow()
             }
             MenuBarItem("Peers Activity...") {
-                appState.openP2PActivityWindow()
+                appState.openActivityWindow(of: appState.p2pService)
             }
             MenuBarItem("Remote Management Settings...") {
                 appState.openRemoteManagementSettingsWindow()
@@ -478,13 +478,13 @@ struct AppMenuBar {
                 appState.openMCPSettingsWindow()
             }
             MenuBarItem("MCP Activity...") {
-                appState.openMCPActivityWindow()
+                appState.openActivityWindow(of: appState.mcpService)
             }
             MenuBarItem("Router Settings...") {
                 appState.openRouterSettingsWindow()
             }
             MenuBarItem("Router Activity...") {
-                appState.openRouterActivityWindow()
+                appState.openActivityWindow(of: appState.routerService)
             }
             MenuBarSeparator()
             MenuBarItem("Network Inspector...") {

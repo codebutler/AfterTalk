@@ -8,7 +8,7 @@ extension ToolbarServiceButton {
     static let router = Self(id: "router", toolbarLabel: "Router", menuTitle: "AppleTalk Router")
 }
 
-extension AppleTalkRouterService: ToolbarService {
+extension AppleTalkRouterService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .router }
     var icon: ServiceIcon { ServiceIcon(small: \.router16, large: \.router32, largeOff: \.router32Disabled) }
     var hasError: Bool { !errorMessage.isEmpty }
@@ -30,11 +30,18 @@ extension AppleTalkRouterService: ToolbarService {
 
     @UIBuilder func menuItems(in app: AppState) -> Void {
         MenuItem("Router Activity...") {
-            app.openRouterActivityWindow()
+            app.openActivityWindow(of: self)
         }
         Separator()
         MenuItem("Router Settings...") {
             app.openRouterSettingsWindow()
         }
     }
+
+    func prepareActivityWindow(in app: AppState) {
+        if app.links.interfaces.isEmpty { app.refreshInterfaces() }
+        ensureDefaultPorts(defaultInterface: app.links.defaultInterface)
+    }
+
+    func activityScreen(in app: AppState) -> any Screen { RouterActivityScreen(appState: app) }
 }

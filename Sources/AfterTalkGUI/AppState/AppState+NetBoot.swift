@@ -13,12 +13,6 @@ extension AppState {
         openSettingsWindow(tab: 7)
     }
 
-    /// Open (or focus) the dedicated Classic Mac NetBoot Activity monitor window.
-    func openNetBootActivityWindow() {
-        showNetBootActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
-    }
-
     /// Present the native OS directory picker to choose the NetBoot images root folder.
     func chooseNetBootImagesDirectory() {
         PlatformBridge.chooseOpenURLsAsync(

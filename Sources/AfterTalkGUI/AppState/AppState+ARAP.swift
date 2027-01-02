@@ -12,10 +12,4 @@ extension AppState {
         refreshSerialDevices()
         openSettingsWindow(tab: 8)
     }
-
-    /// Open (or focus) the dedicated ARAP Activity monitor window (live clients + session log).
-    func openARAPActivityWindow() {
-        showARAPActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.arapActivity)
-    }
 }

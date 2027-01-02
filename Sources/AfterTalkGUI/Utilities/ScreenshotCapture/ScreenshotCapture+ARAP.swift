@@ -42,11 +42,11 @@ extension ScreenshotCapture {
 
         // 2. Dedicated ARAP Activity monitor window (live connected dial-in clients + session log)
         appState.showSettings = false
-        appState.showARAPActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.arapActivity)
+        appState.arapService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.arapService.activityWindow.id)
         await waitFrames(400)
         await snap("arap-activity.png", in: outputDir, focusedOnly: true)
-        appState.showARAPActivity = false
+        appState.arapService.activityWindow.isOpen = false
 
         // 3. Settings -> Dial-In (Idle / Off configuration state, detected port -> Device Path hidden)
         appState.arapService.seedDemo(active: false)

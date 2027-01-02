@@ -291,6 +291,8 @@ struct RouterActivityLogEntry: Identifiable, Sendable {
 /// Runs the AppleTalk router and keeps its settings.
 @MainActor
 final class AppleTalkRouterService {
+    let activityWindow = ActivityWindow(name: "router_activity", title: "Router Activity", otherNames: ["appletalk_router", "router"])
+
     private static let defaultsKey = "AfterTalkGUI.RouterPorts.v1"
     private static let autoStartDefaultsKey = "AfterTalkGUI.RouterAutoStart.v1"
     private static let phase1TransitionDefaultsKey = "AfterTalkGUI.RouterPhase1Transition.v1"

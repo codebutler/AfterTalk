@@ -20,6 +20,8 @@ typealias SharedVolumeConfig = AFPSharedVolumeConfig
 /// Runs the AppleShare file server and keeps its settings.
 @MainActor
 final class FileSharingService {
+    let activityWindow = ActivityWindow(name: "appleshare_activity", title: "AppleShare Activity")
+
     static let settings = StoredSettings<FileSharingService>(
         key: "AfterTalkGUI.FileSharingConfig.v1",
         fields: [

@@ -104,11 +104,11 @@ extension ScreenshotCapture {
             appState.showSettings = false
             nb.seedDemo(withNetBoot1: true, withApple2: true)
             nb.activityFilterIndex = 0
-            appState.showNetBootActivity = true
-            SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+            appState.netBootService.activityWindow.isOpen = true
+            SetWindowFocus.now(appState.netBootService.activityWindow.id)
             await waitFrames(350)
             await snap("netboot-activity.png", in: themeDir, focusedOnly: true)
-            appState.showNetBootActivity = false
+            appState.netBootService.activityWindow.isOpen = false
 
             // 5. Settings -> NetBoot (Idle / Stopped state)
             nb.clearDemo()

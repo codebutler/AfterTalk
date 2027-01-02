@@ -8,7 +8,7 @@ extension ToolbarServiceButton {
     static let dialIn = Self(id: "dialIn", toolbarLabel: "Dial-In", menuTitle: "Dial-In Server")
 }
 
-extension ARAPSharingService: ToolbarService {
+extension ARAPSharingService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .dialIn }
     var icon: ServiceIcon { ServiceIcon(small: \.modem16, large: \.modem32, largeOff: \.modem32Disabled) }
     var hasError: Bool { !errorMessage.isEmpty }
@@ -23,11 +23,13 @@ extension ARAPSharingService: ToolbarService {
 
     @UIBuilder func menuItems(in app: AppState) -> Void {
         MenuItem("Dial-In Activity...") {
-            app.openARAPActivityWindow()
+            app.openActivityWindow(of: self)
         }
         Separator()
         MenuItem("Dial-In Settings...") {
             app.openARAPSettingsWindow()
         }
     }
+
+    func activityScreen(in app: AppState) -> any Screen { ARAPActivityScreen(appState: app) }
 }

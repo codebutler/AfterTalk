@@ -128,19 +128,19 @@ extension ScreenshotCapture {
 
         // 3. AppleShare Activity
         appState.fileSharingService.showServerInfo = true
-        appState.showAppleShareActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+        appState.fileSharingService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.fileSharingService.activityWindow.id)
         await waitFrames(350)
         await snap("appleshare-activity.png", in: themeDir, focusedOnly: true)
-        appState.showAppleShareActivity = false
+        appState.fileSharingService.activityWindow.isOpen = false
         await waitFrames(150)
 
         // 4. MCP Activity
-        appState.showMCPActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+        appState.mcpService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.mcpService.activityWindow.id)
         await waitFrames(350)
         await snap("mcp-activity.png", in: themeDir, focusedOnly: true)
-        appState.showMCPActivity = false
+        appState.mcpService.activityWindow.isOpen = false
         await waitFrames(150)
 
         // 4b. Scheduled Backups (Settings & Activity)
@@ -153,30 +153,30 @@ extension ScreenshotCapture {
         appState.showSettings = false
         await waitFrames(150)
 
-        appState.showBackupActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.backupActivity)
+        appState.backupService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.backupService.activityWindow.id)
         await waitFrames(350)
         await snap("backup-activity.png", in: themeDir, focusedOnly: true)
-        appState.showBackupActivity = false
+        appState.backupService.activityWindow.isOpen = false
         await waitFrames(150)
 
         // 5. NetBoot Activity (re-seed after startup rescan so discoveredImages stays populated)
         appState.netBootService.seedDemo(withNetBoot1: true, withApple2: true)
         appState.netBootService.activityFilterIndex = 0
-        appState.showNetBootActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+        appState.netBootService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.netBootService.activityWindow.id)
         await waitFrames(350)
         await snap("netboot-activity.png", in: themeDir, focusedOnly: true)
-        appState.showNetBootActivity = false
+        appState.netBootService.activityWindow.isOpen = false
         await waitFrames(150)
 
         // 6. Router Activity (Ports tab with Ports / Routing Table / Zones / Log tabs)
         appState.routerService.selectedTabIndex = 0
-        appState.showRouterActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
+        appState.routerService.activityWindow.isOpen = true
+        SetWindowFocus.now(appState.routerService.activityWindow.id)
         await waitFrames(350)
         await snap("router-activity.png", in: themeDir, focusedOnly: true)
-        appState.showRouterActivity = false
+        appState.routerService.activityWindow.isOpen = false
         await waitFrames(150)
 
         // 7. Program Linking (Hosts, Running Applications / Ports, Remote Actions, Event Log)
@@ -387,7 +387,7 @@ extension ScreenshotCapture {
         appState.discovery.errorMessage = ""
         appState.showMainWindow = false
         appState.showSettings = false
-        appState.showBackupActivity = false
+        appState.backupService.activityWindow.isOpen = false
         appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.savedServerStore.seedDemo([
             SavedServer(
@@ -435,11 +435,11 @@ extension ScreenshotCapture {
 
             // 2. Backup Activity monitor window
             appState.backupService.seedDemo()
-            appState.showBackupActivity = true
-            SetWindowFocus.now(AfterTalkWindowID.backupActivity)
+            appState.backupService.activityWindow.isOpen = true
+            SetWindowFocus.now(appState.backupService.activityWindow.id)
             await waitFrames(350)
             await snap("backup-activity.png", in: themeDir, focusedOnly: true)
-            appState.showBackupActivity = false
+            appState.backupService.activityWindow.isOpen = false
             await waitFrames(150)
         }
 

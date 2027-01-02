@@ -8,7 +8,7 @@ extension ToolbarServiceButton {
     static let appleShare = Self(id: "appleShare", toolbarLabel: "AppleShare", menuTitle: "AppleShare", isPinnedByDefault: true)
 }
 
-extension FileSharingService: ToolbarService {
+extension FileSharingService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .appleShare }
     var icon: ServiceIcon { ServiceIcon(small: \.appleShare16, large: \.appleShare32, largeOff: \.appleShare32Disabled) }
     var hasError: Bool { !errorMessage.isEmpty }
@@ -23,11 +23,13 @@ extension FileSharingService: ToolbarService {
 
     @UIBuilder func menuItems(in app: AppState) -> Void {
         MenuItem("AppleShare Activity...") {
-            app.openAppleShareActivityWindow()
+            app.openActivityWindow(of: self)
         }
         Separator()
         MenuItem("AppleShare Settings...") {
             app.openAppleShareSettingsWindow()
         }
     }
+
+    func activityScreen(in app: AppState) -> any Screen { AppleShareActivityScreen(appState: app) }
 }

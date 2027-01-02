@@ -8,7 +8,7 @@ extension ToolbarServiceButton {
     static let proxy = Self(id: "proxy", toolbarLabel: "Proxy", menuTitle: "Retro Proxy")
 }
 
-extension RetroProxyService: ToolbarService {
+extension RetroProxyService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .proxy }
     var icon: ServiceIcon { ServiceIcon(small: \.proxy16, large: \.proxy32, largeOff: \.proxy32Disabled) }
     var isRunning: Bool { isAnyRunning }
@@ -23,11 +23,13 @@ extension RetroProxyService: ToolbarService {
 
     @UIBuilder func menuItems(in app: AppState) -> Void {
         MenuItem("Proxy Activity...") {
-            app.openRetroProxyLogWindow()
+            app.openActivityWindow(of: self)
         }
         Separator()
         MenuItem("Retro Proxy Settings...") {
             app.openRetroProxySettingsWindow()
         }
     }
+
+    func activityScreen(in app: AppState) -> any Screen { ProxyActivityScreen(appState: app) }
 }

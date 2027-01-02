@@ -116,7 +116,7 @@ extension AppState {
                 return
             }
         }
-        openPrintersWindow()
+        openActivityWindow(of: printSharingService)
     }
 
     /// The type of the printer that a Network Map node stands for, also when the Chooser doesn't list it.
@@ -437,7 +437,7 @@ extension AppState {
         }) {
             pingNetworkMapNode(childWithAddr)
         } else {
-            openP2PActivityWindow()
+            openActivityWindow(of: p2pService)
         }
     }
 
@@ -513,17 +513,17 @@ extension AppState {
     func triggerPrimaryActionForNetworkMapNode(_ node: NetworkMapNode) {
         switch node.kind {
         case .hub:
-            openAppleShareActivityWindow()
+            openActivityWindow(of: fileSharingService)
         case .localPort:
             openAppleTalkToolsWindow(tab: 0)
         case .p2pPeer:
-            openP2PActivityWindow()
+            openActivityWindow(of: p2pService)
         case .routerGateway:
-            openRouterActivityWindow()
+            openActivityWindow(of: routerService)
         case .tunnelGroup, .zone:
             if let isOpen = node.isOpen { setNetworkMapNode(node.id, open: !isOpen) }
         case .arapGateway, .arapClient:
-            openARAPActivityWindow()
+            openActivityWindow(of: arapService)
         case .localDevice, .remoteDevice:
             if node.supportsAFP {
                 connectNetworkMapNodeAFP(node)
@@ -534,9 +534,9 @@ extension AppState {
             } else if node.supportsPing, appleTalkToolsReach(node) {
                 pingNetworkMapNode(node)
             } else if node.p2pPeerID != nil {
-                openP2PActivityWindow()
+                openActivityWindow(of: p2pService)
             } else if node.routerPortID != nil {
-                openRouterActivityWindow()
+                openActivityWindow(of: routerService)
             } else {
                 openNetworkMapInspector(for: node)
             }

@@ -681,7 +681,7 @@ struct NetworkMapView: Screen {
                         state.openAppleShareSettingsWindow()
                     }
                     MenuItem("Printing Activity...") {
-                        state.openPrintersWindow()
+                        state.openActivityWindow(of: state.printSharingService)
                     }
                     MenuItem("Router Settings...") {
                         state.openRouterSettingsWindow()
@@ -1327,7 +1327,7 @@ struct NetworkMapView: Screen {
         if node.kind == .hub {
             switch capability {
             case .afp: state.openAppleShareSettingsWindow()
-            case .pap: state.openPrintersWindow()
+            case .pap: state.openActivityWindow(of: state.printSharingService)
             case .macIP: state.openMacIPSettingsWindow()
             case .time: state.openTimeSettingsWindow()
             case .chat: state.chatRoomService.openOwnRoom()

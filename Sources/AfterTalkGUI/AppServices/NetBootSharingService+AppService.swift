@@ -8,7 +8,7 @@ extension ToolbarServiceButton {
     static let netBoot = Self(id: "netBoot", toolbarLabel: "NetBoot", menuTitle: "NetBoot Server")
 }
 
-extension NetBootSharingService: ToolbarService {
+extension NetBootSharingService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .netBoot }
     var icon: ServiceIcon { ServiceIcon(small: \.volume16, large: \.volume32, largeOff: \.volume32Disabled) }
     var hasError: Bool { !errorMessage.isEmpty }
@@ -23,11 +23,13 @@ extension NetBootSharingService: ToolbarService {
 
     @UIBuilder func menuItems(in app: AppState) -> Void {
         MenuItem("NetBoot Activity...") {
-            app.openNetBootActivityWindow()
+            app.openActivityWindow(of: self)
         }
         Separator()
         MenuItem("NetBoot Settings...") {
             app.openNetBootSettingsWindow()
         }
     }
+
+    func activityScreen(in app: AppState) -> any Screen { NetBootActivityScreen(appState: app) }
 }

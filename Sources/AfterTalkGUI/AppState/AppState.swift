@@ -86,25 +86,14 @@ final class AppState {
     var isNetworkMapVisible: Bool {
         showMainWindow && !isMainWindowCompact && mainWindowViewMode == .map
     }
-    @State var showAppleShareActivity: Bool = false
-    @State var showBackupActivity: Bool = false
-    @State var showPrinters: Bool = false
     @State var showLaserWriterUtility: Bool = false
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
-    @State var showRouterActivity: Bool = false
     @State var showProgramLinking: Bool = false
     @State var showScriptEditor: Bool = false
     @State var showHelperMonitor: Bool = false
-    @State var showP2PActivity: Bool = false
-    @State var showRetroProxyLog: Bool = false
-    @State var showTimeActivity: Bool = false
-    @State var showChatActivity: Bool = false
     /// The room that is selected in the Chooser.
     @State var selectedChatRoomID: String?
-    @State var showNetBootActivity: Bool = false
-    @State var showARAPActivity: Bool = false
-    @State var showMCPActivity: Bool = false
     @State var showMCPAgentInstructions: Bool = false
     let mcpAgentInstructions = MCPAgentInstructionsState()
 
@@ -129,6 +118,7 @@ final class AppState {
     /// Every service, in the order of the toolbar.
     private(set) lazy var services = makeServices()
     /// Those with a button on the toolbar.
+    private(set) lazy var activityServices = services.compactMap { $0 as? any ActivityService }
     private(set) lazy var toolbarServices = services.compactMap { $0 as? any ToolbarService }
 
     /// The name of this computer in all services.
