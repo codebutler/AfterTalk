@@ -170,7 +170,7 @@ public actor PeerFiles {
     }
 
     func disconnect(_ link: UUID) async {
-        links[link] = nil
+        let node = links.removeValue(forKey: link)?.node
         // All files leave the lists before the first `await`: a new link can come during it, and goes on only with
         // files that are not in them.
         let handles = incoming.filter { $0.value.link == link }.mapValues(\.handle)
@@ -180,6 +180,8 @@ public actor PeerFiles {
         opening = opening.filter { $0.value.link != link }
         for handle in handles.values { try? handle.close() }
         for id in handles.keys where incoming[id] == nil && outgoing[id] == nil { await mail.setProgress(nil, of: id) }
+        // The next link may even have come before this one ended, and left out its files.
+        for next in links.filter({ $0.value.node == node }).keys { await beginWaiting(on: next) }
     }
 
     private func tell(_ node: Data, _ message: PeerFileMessage) async {
