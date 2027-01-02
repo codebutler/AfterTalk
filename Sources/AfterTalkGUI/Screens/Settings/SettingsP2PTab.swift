@@ -455,7 +455,7 @@ extension SettingsScreen {
                 } else {
                     ForEachIndex(0..<filtered.count) { i in
                         let card = filtered[i]
-                        let isSel = (p2p.selectedDirectoryIndex == Int32(i))
+                        let isSel = (p2p.selectedDirectoryPeerID == card.peerID)
                         let textCol = UI.platinumRowTextColor(selected: isSel)
                         ListTableRow(selected: isSel)
 
@@ -463,7 +463,7 @@ extension SettingsScreen {
                         Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
                         SameLine(spacing: 5)
                         Selectable(
-                            "\(card.displayName)##dir_\(i)",
+                            "\(card.displayName)##dir_\(card.peerID)",
                             selected: .constant(isSel),
                             flags: ImGuiSelectableFlags(
                                 ImGuiSelectableFlags_SpanAllColumns.rawValue |
@@ -471,11 +471,11 @@ extension SettingsScreen {
                                 ImGuiSelectableFlags_AllowDoubleClick.rawValue
                             )
                         ) {
-                            p2p.selectedDirectoryIndex = Int32(i)
+                            p2p.selectedDirectoryPeerID = card.peerID
                         }
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         .onDoubleClicked { [self] in
-                            p2p.selectedDirectoryIndex = Int32(i)
+                            p2p.selectedDirectoryPeerID = card.peerID
                             openDirectoryPeer(card)
                         }
 
@@ -501,8 +501,7 @@ extension SettingsScreen {
             }
 
         } footer: { [self] in
-            let selectedCard = filtered.indices.contains(Int(p2p.selectedDirectoryIndex))
-                ? filtered[Int(p2p.selectedDirectoryIndex)] : nil
+            let selectedCard = filtered.first { $0.peerID == p2p.selectedDirectoryPeerID }
             ListButtonBar(
                 id: "p2p_directory",
                 width: innerWidth,

@@ -547,7 +547,7 @@ var packageTargets: [Target] = [
     .target(
         name: "TestSupport",
         dependencies: [
-            "AFPServer", "AppleTalkCore", "AppleNetworkAssistant", "ClassicMacArchives", "TimbuktuProtocol",
+            "AFPProtocol", "AFPServer", "AppleTalkCore", "AppleNetworkAssistant", "ClassicMacArchives", "TimbuktuProtocol",
             "ClassicMacFormats",
             "Utilities",
         ],

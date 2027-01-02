@@ -75,7 +75,7 @@ public enum MacRomanCodec {
     // MARK: - Filename Handling
 
     /// Sanitize a filename for use on Classic Mac OS
-    /// - Removes characters not valid in HFS filenames
+    /// - Turns colons into slashes, and removes control characters
     /// - Truncates to 31 MacRoman bytes (HFS limit) or 255 UTF-16 code units (HFS+ limit)
     /// - Handles empty strings and reserved dot names
     public static func sanitizeFilename(_ name: String, forHFSPlus: Bool = true) -> String {
@@ -92,8 +92,9 @@ public enum MacRomanCodec {
         for char in normalized {
             // Skip characters composed solely of control characters / DEL
             let filteredScalars = char.unicodeScalars.compactMap { scalar -> UnicodeScalar? in
-                if scalar == ":" { return "-" }
-                if scalar == "/" { return "-" }
+                // Separates folders on a Mac, where a slash is a character like others. Linux and macOS
+                // store that slash as a colon.
+                if scalar == ":" { return "/" }
                 if scalar.value < 32 || scalar.value == 127 { return nil }
                 return scalar
             }

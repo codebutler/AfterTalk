@@ -23,8 +23,8 @@ extension BrowserSession {
     private func forkData(of item: AFPFileInfo, resourceFork: Bool, maxLength: Int) async throws -> Data {
         let forkLen = resourceFork ? item.resourceForkLength : item.dataForkLength
         let dirID = directoryID(for: item)
-        let forkRef = try await Self.openFork(
-            client: client, volumeID: volumeID,
+        let forkRef = try await client.openFork(
+            volumeID: volumeID,
             directoryID: dirID,
             path: item.name,
             resourceFork: resourceFork,

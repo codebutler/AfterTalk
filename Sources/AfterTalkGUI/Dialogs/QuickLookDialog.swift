@@ -96,22 +96,22 @@ struct QuickLookDialog: Screen {
                 : (8 + CompactButton.rowWidth(headerActions.map(\.title)) + 5)
 
             let fitKey = contentFitKey()
-            let preferredSize = preferredWindowSize(
-                leftExclude: leftExclude,
-                rightExclude: rightExclude
-            )
             // While the next item loads, keep the size of the item before it. Otherwise each step
             // through the files shrinks the window and grows it again.
             let isLoadingNext = controller.isLoading && !controller.lastAppliedFitKey.isEmpty
             let shouldAutoFit = !isLoadingNext && fitKey != controller.lastAppliedFitKey
             if shouldAutoFit {
-                let _ = { controller.lastAppliedFitKey = fitKey }()
+                // Measured only now, because a text can have megabytes.
+                let _ = {
+                    controller.lastAppliedFitKey = fitKey
+                    controller.fittedSize = preferredWindowSize(leftExclude: leftExclude, rightExclude: rightExclude)
+                }()
             }
 
             Window("\(title)\(windowID)",
                    style: .panel,
                    open: controller.$isOpen,
-                   size: preferredSize,
+                   size: controller.fittedSize,
                    sizeCondition: shouldAutoFit ? .always : .firstUseEver,
                    position: viewerPos,
                    positionCondition: .firstUseEver,
@@ -275,8 +275,8 @@ struct QuickLookDialog: Screen {
         let font = (isStyled && doc.styledDocument != nil && controller.showStyledText)
             ? AppFonts.geneva
             : (AppFonts.monospace ?? AppFonts.geneva)
-        // Measure natural longest line width (sampled over first 120 lines to stay O(1) on large files)
-        let lines = doc.text.split(separator: "\n", omittingEmptySubsequences: false)
+        // The first 120 lines are enough to fill the largest window. What follows them stays in one piece.
+        let lines = doc.text.split(separator: "\n", maxSplits: 120, omittingEmptySubsequences: false)
         var maxLineW: Float = 0
         for line in lines.prefix(120) {
             let w = UI.calcTextSize(String(line), font: font).x

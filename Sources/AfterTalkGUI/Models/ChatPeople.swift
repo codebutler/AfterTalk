@@ -66,6 +66,17 @@ struct ChatPersonRow: Equatable {
     /// Who this is, with the model of a vintage Mac. `nil` for computers and the user.
     var person: LobbyPerson?
 
+    /// An ID for each row that stays the same while others come and go, and while its person is idle.
+    static func ids(of rows: [ChatPersonRow]) -> [String] {
+        var seen: [String: Int] = [:]
+        return rows.map { row in
+            let node = row.isThisComputer ? "this" : row.computer.map { $0.id.base64EncodedString() } ?? ""
+            let id = [node, row.kind == .computer ? "computer" : row.title, row.device ?? ""].joined(separator: "\n")
+            seen[id, default: 0] += 1
+            return "\(id)\n\(seen[id] ?? 0)"
+        }
+    }
+
     /// The whole row as one line of text.
     var name: String {
         let end = switch presence {

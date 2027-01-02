@@ -385,6 +385,12 @@ extension PlatformBridge {
         process.arguments = AppleScriptCommand.notification(title: title, body: body)
         try? process.run()
         #else
+        notifySend(title: title, body: body)
+        #endif
+    }
+
+    #if !os(macOS)
+    private static func notifySend(title: String, body: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         // Most Linux notification servers render the body as Pango markup, so a peer-supplied name
@@ -392,11 +398,11 @@ extension PlatformBridge {
         // or `<`/`&` in an untrusted name would corrupt the notification or inject markup. `--` only
         // stops notify-send option parsing; the summary (title) is plain text, not markup.
         process.arguments = ["notify-send", "--app-name=AfterTalk", "--", title, Self.markupEscaped(body)]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         try? process.run()
-        #endif
     }
 
-    #if !os(macOS)
     /// Escape the predefined XML/Pango entities so untrusted text shown in a Linux notification
     /// body (Pango markup) renders literally and cannot inject markup. Mirrors `g_markup_escape_text`
     /// (quotes as numeric references, matching GLib). Not a grammar parse — a fixed per-character map.
@@ -749,12 +755,7 @@ extension PlatformBridge {
             try? await center.add(request)
         }
         #else
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["notify-send", "--app-name=AfterTalk", "--", title, body]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try? process.run()
+        notifySend(title: title, body: body)
         #endif
     }
 

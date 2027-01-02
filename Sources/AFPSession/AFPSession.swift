@@ -131,10 +131,16 @@ public actor AFPSession {
         _isLoggedIn = false
         _loggedInUsername = nil
 
-        // Best-effort close all previously open volumes before tearing down transport
+        // Close the volumes if the server still answers. Closing the connection ends the wait for one that does not.
+        let limit = Task { [client] in
+            do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            await client.disconnect()
+        }
         for volume in volumesToClose {
             try? await client.closeVolume(volume.volumeID)
         }
+        limit.cancel()
+        await limit.value
 
         await client.disconnect()
         logger.info("Disconnected")

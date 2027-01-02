@@ -291,7 +291,7 @@ extension ScreenshotCapture {
     private static func capturePeerDirectoryAndActivity(appState: AppState, outputDir: URL) async {
         // 4. Peers — Directory (4) tab (clean list, no embedded buttons) + Directory Peer detail modal
         appState.p2pService.selectedPeersTab = 3
-        appState.p2pService.selectedDirectoryIndex = 1
+        appState.p2pService.selectedDirectoryPeerID = appState.p2pService.snapshot.directoryPeers.dropFirst().first?.peerID
         await waitFrames(350)
         await snap("04-peers-directory.png", in: outputDir, focusedOnly: true)
 

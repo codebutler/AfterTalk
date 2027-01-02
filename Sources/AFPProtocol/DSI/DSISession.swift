@@ -79,7 +79,8 @@ public actor DSISession: AFPTransport {
 
     // Request serialization - Mac OS 9 AFP server doesn't handle pipelining well
     private var requestInFlight = false
-    private var waitingRequests: [CheckedContinuation<Void, Never>] = []
+    private var waitingRequests: [(id: UInt64, continuation: CheckedContinuation<Void, any Error>)] = []
+    private var lastWaitingID: UInt64 = 0
 
     /// Response from a DSI command
     struct DSIResponse: Sendable {
@@ -305,21 +306,31 @@ public actor DSISession: AFPTransport {
     // MARK: - Request Serialization
 
     /// Wait until no other request is in flight (baton-passing prevents concurrent wakeups)
-    private func acquireRequestSlot() async {
-        if requestInFlight {
-            await withCheckedContinuation { continuation in
-                waitingRequests.append(continuation)
-            }
-        } else {
+    private func acquireRequestSlot() async throws {
+        guard requestInFlight else {
             requestInFlight = true
+            return
         }
+        lastWaitingID += 1
+        let id = lastWaitingID
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { waitingRequests.append((id, $0)) }
+        } onCancel: {
+            Task { await self.stopWaiting(id) }
+        }
+    }
+
+    /// Ends the wait of a cancelled request. The one in flight may belong to another task and take its whole time limit.
+    private func stopWaiting(_ id: UInt64) {
+        guard let index = waitingRequests.firstIndex(where: { $0.id == id }) else { return }
+        waitingRequests.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
     /// Signal that the current request is complete (passes baton directly to next waiter)
     private func releaseRequestSlot() {
         if !waitingRequests.isEmpty {
             let next = waitingRequests.removeFirst()
-            next.resume()
+            next.continuation.resume()
         } else {
             requestInFlight = false
         }
@@ -333,7 +344,7 @@ public actor DSISession: AFPTransport {
         writeOffset: UInt32 = 0
     ) async throws -> DSIResponse {
         // Serialize requests - Mac OS 9 AFP server doesn't handle pipelining
-        await acquireRequestSlot()
+        try await acquireRequestSlot()
         do {
             let response = try await sendCommandInternal(command, payload: payload, writeOffset: writeOffset)
             releaseRequestSlot()

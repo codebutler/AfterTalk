@@ -708,7 +708,7 @@ extension BrowserSession {
 
     /// Download remote `.dsk`/`.img`/`.smi` disk images and open each in a read-only Platinum Disk Image browser window.
     func openDiskImages(_ items: [AFPFileInfo], appState: AppState) {
-        guard !isTransferring else { return }
+        guard !refuseIfTransferring() else { return }
         let maxBytes: Int64 = 128 * 1024 * 1024
         let images = items.filter {
             $0.dataForkLength > 0 && $0.dataForkLength <= maxBytes && $0.resourceForkLength <= maxBytes

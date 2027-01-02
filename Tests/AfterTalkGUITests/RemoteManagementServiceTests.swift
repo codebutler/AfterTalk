@@ -149,6 +149,43 @@ struct RemoteManagementServiceTests {
         #expect(service.lanPort == "9")
     }
 
+    @Test("Text that is no port is not saved, and says so", arguments: ["70000", "abc", "0", ""])
+    func invalidPort(text: String) async throws {
+        var config = DaemonConfig()
+        config.remoteManagement.lanFallback.enabled = true
+        config.remoteManagement.lanFallback.port = 9000
+        let url = try makeConfigURL(config)
+        let service = RemoteManagementService(configURL: url)
+        #expect(service.lanPortError == "")
+        service.lanPort = "9001"
+        service.persistConfig()
+        service.lanPort = text
+        service.allowMCPTunneling.toggle()
+        service.persistConfig()
+        await service.lastSave?.value
+        let saved = try DaemonConfigStore.load(from: url).remoteManagement
+        #expect(saved.lanFallback.port == 9001)
+        #expect(saved.allowMCPTunneling == service.allowMCPTunneling)
+        #expect(service.lanPort == text)
+        #expect(service.lanPortError.contains("stays 9001"))
+        service.lanPort = "9002"
+        service.persistConfig()
+        await service.lastSave?.value
+        #expect(try DaemonConfigStore.load(from: url).remoteManagement.lanFallback.port == 9002)
+        #expect(service.lanPortError == "")
+    }
+
+    @Test("A click on a backup target leaves the values of an open dialog alone")
+    func selectDuringDialog() {
+        let service = BackupService()
+        service.openAddTargetModal(savedServers: [], defaultInterface: "")
+        service.draftName = "Quadra"
+        let id = service.draftJobID
+        service.selectJob(at: 0)
+        service.selectJob(at: -1)
+        #expect(service.draftName == "Quadra" && service.draftJobID == id && service.showTargetModal)
+    }
+
     @Test("A switch that is clicked while the file is read keeps its new position")
     func clickDuringRefresh() async throws {
         let url = try makeConfigURL()

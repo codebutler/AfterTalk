@@ -1612,9 +1612,12 @@ public actor AFPClient {
         )
 
         try Task.checkCancellation()
-        // In a task of its own: once the request is out, only the reply names the fork to close.
-        let response = try await Task { [transport] in try await transport.sendAFPCommand(cmd) }.value
-        let result = try AFPCommandBuilder.parseOpenFork(data: response)
+        // To its end: once the request is out, only the reply names the fork to close.
+        let result = try await finishAfterCancel { [transport] in
+            try AFPCommandBuilder.parseOpenFork(data: try await transport.sendAFPCommand(cmd))
+        } late: { [weak self] in
+            try? await self?.closeFork($0.forkRefNum)
+        }
         if Task.isCancelled {
             try? await closeFork(result.forkRefNum)
             throw CancellationError()
@@ -1640,7 +1643,7 @@ public actor AFPClient {
     /// fork that stays open keeps the file busy (`kFPFileBusy`, -5010) until the session ends.
     public func closeFork(_ forkRefNum: UInt16) async throws {
         let cmd = AFPCommandBuilder.closeFork(forkRefNum: forkRefNum)
-        _ = try await Task { [transport] in try await transport.sendAFPCommand(cmd) }.value
+        _ = try await finishAfterCancel { [transport] in try await transport.sendAFPCommand(cmd) }
 
         openForks.removeValue(forKey: forkRefNum)
         logger.debug("Closed fork \(forkRefNum)")
