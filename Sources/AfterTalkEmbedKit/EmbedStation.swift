@@ -441,58 +441,8 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     // MARK: - Server
 
     private func startServer(_ input: inout RecordReader, into output: inout RecordWriter) async throws {
-        // Accepted as before; names are truncated downstream (NBP 32 bytes,
-        // the AFP status block 31).
-        let name = try input.string()
-        let count = Int(try input.u16())
-        var volumes: [any AFPServerVolume] = []
-        for _ in 0..<count {
-            let volumeID = try input.u16()
-            let flags = try input.u8()
-            volumes.append(HostVolume(
-                name: try input.string(), volumeID: volumeID, isReadOnly: flags & 0x01 != 0,
-                hostsDesktop: flags & 0x02 != 0, canMove: flags & 0x04 != 0, host: self
-            ))
-        }
-        // The record as first released ends here: guests allowed, no users.
-        // Any longer record says everything: guests only if bit 0 is set.
-        var allowGuest = true
-        var users: [AFPServerUser] = []
-        var access: [UInt16: AFPVolumeAccess] = [:]
-        var timing = options.serverTiming
-        if input.remaining > 0 {
-            let options = try input.u16()
-            allowGuest = options & 0x0001 != 0
-            for _ in 0..<Int(try input.u16()) {
-                let user = try input.string()
-                let password = try input.bytes(Int(try input.u8()))
-                guard !user.isEmpty, user.utf8.count <= 31, password.count <= 8 else {
-                    throw EmbedFailure(status: .malformed, message: "a user name is 1-31 bytes, a password at most 8")
-                }
-                users.append(AFPServerUser(username: user, passwordBytes: password))
-            }
-            if input.remaining > 0 {
-                for _ in 0..<Int(try input.u16()) {
-                    let volumeID = try input.u16()
-                    let flags = try input.u8()
-                    let password = try input.bytes(Int(try input.u8()))
-                    guard password.count <= 8 else { throw EmbedFailure(status: .malformed, message: "a volume password is at most 8 bytes") }
-                    access[volumeID] = AFPVolumeAccess(
-                        guestAllowed: flags & 0x01 == 0, guestReadOnly: flags & 0x02 != 0,
-                        password: password.isEmpty ? nil : password
-                    )
-                }
-            }
-            // Optional: u32 tickle interval ms, u32 session timeout ms
-            // (each at least 1000; the timeout at least twice the interval).
-            if input.remaining >= 8 {
-                let tickle = Int64(max(1000, try input.u32())), timeout = Int64(try input.u32())
-                timing = ASPServerTiming(
-                    tickleInterval: .milliseconds(tickle),
-                    maintenanceTimeout: .milliseconds(max(timeout, 2 * tickle))
-                )
-            }
-        }
+        let request = try ServerStartRequest(&input, host: self, defaultTiming: options.serverTiming)
+        let volumes = request.volumes
         try lock.withLock {
             guard case .stopped = server, !closed else {
                 throw EmbedFailure(status: .badState, message: "the server is already running")
@@ -510,10 +460,11 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
                 socket = try await node.openSocket(nil, capacity: 256)
             }
             var config = AFPServerConfig(
-                serverName: name, interface: "embed", localNode: address.node, network: address.network,
-                supportedUAMs: AFPServerUAM.allNames, allowGuest: allowGuest, users: users,
-                sessionTiming: timing
+                serverName: request.name, interface: "embed", localNode: address.node, network: address.network,
+                supportedUAMs: AFPServerUAM.allNames, allowGuest: request.allowGuest, users: request.users,
+                sessionTiming: request.timing
             )
+            var access = request.access
             // The volume record's own read-only bit decides for volumes without an access record.
             for volume in volumes where access[volume.volumeID] == nil {
                 access[volume.volumeID] = AFPVolumeAccess(guestReadOnly: false)
@@ -522,19 +473,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             let core: AFPServerCore
             do {
                 core = try await AFPServerCore(config: config, volumes: volumes, ioFactory: { socket })
-                let host = self.host
-                await core.setSessionObserver { event in
-                    var payload = RecordWriter()
-                    switch event {
-                    case .opened(let info):
-                        Self.write(info, into: &payload)
-                        host.event(EmbedRecord(op: .serverSessionOpened, payload: payload.buffer).encoded())
-                    case .closed(let id, let reason):
-                        payload.u32(id)
-                        payload.u8(reason.rawValue)
-                        host.event(EmbedRecord(op: .serverSessionClosed, payload: payload.buffer).encoded())
-                    }
-                }
+                await reportSessions(of: core)
             } catch {
                 socket.closeNow()
                 throw error
@@ -542,7 +481,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             // Advertise before answering, so a lookup made right after
             // serverStart finds the server (the core registers the same name
             // again as it starts listening; that is a no-op).
-            let advertised = NBPNameMatcher.fitted(name)
+            let advertised = NBPNameMatcher.fitted(request.name)
             if !advertised.isEmpty {
                 do {
                     try socket.registerNBPName(object: advertised, type: "AFPServer", zone: "*")
@@ -567,6 +506,23 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         } catch {
             lock.withLock { if case .starting = server { server = .stopped } }
             throw error
+        }
+    }
+
+    /// Tells the host program when a Mac connects to the server or leaves it.
+    private func reportSessions(of core: AFPServerCore) async {
+        let host = self.host
+        await core.setSessionObserver { event in
+            var payload = RecordWriter()
+            switch event {
+            case .opened(let info):
+                Self.write(info, into: &payload)
+                host.event(EmbedRecord(op: .serverSessionOpened, payload: payload.buffer).encoded())
+            case .closed(let id, let reason):
+                payload.u32(id)
+                payload.u8(reason.rawValue)
+                host.event(EmbedRecord(op: .serverSessionClosed, payload: payload.buffer).encoded())
+            }
         }
     }
 
@@ -939,5 +895,67 @@ final class PendingRequest: @unchecked Sendable {
             return continuation
         }
         waiting?.resume(returning: result)
+    }
+}
+
+/// The record that starts the file server: its name and volumes, and optionally its users, volume
+/// passwords and timing.
+private struct ServerStartRequest {
+    let name: String
+    var volumes: [any AFPServerVolume] = []
+    var allowGuest = true
+    var users: [AFPServerUser] = []
+    var access: [UInt16: AFPVolumeAccess] = [:]
+    var timing: ASPServerTiming
+
+    init(_ input: inout RecordReader, host: EmbedStation, defaultTiming: ASPServerTiming) throws {
+        // Accepted as before; names are truncated downstream (NBP 32 bytes,
+        // the AFP status block 31).
+        name = try input.string()
+        let count = Int(try input.u16())
+        for _ in 0..<count {
+            let volumeID = try input.u16()
+            let flags = try input.u8()
+            volumes.append(HostVolume(
+                name: try input.string(), volumeID: volumeID, isReadOnly: flags & 0x01 != 0,
+                hostsDesktop: flags & 0x02 != 0, canMove: flags & 0x04 != 0, host: host
+            ))
+        }
+        // The record as first released ends here: guests allowed, no users.
+        // Any longer record says everything: guests only if bit 0 is set.
+        timing = defaultTiming
+        if input.remaining > 0 {
+            let options = try input.u16()
+            allowGuest = options & 0x0001 != 0
+            for _ in 0..<Int(try input.u16()) {
+                let user = try input.string()
+                let password = try input.bytes(Int(try input.u8()))
+                guard !user.isEmpty, user.utf8.count <= 31, password.count <= 8 else {
+                    throw EmbedFailure(status: .malformed, message: "a user name is 1-31 bytes, a password at most 8")
+                }
+                users.append(AFPServerUser(username: user, passwordBytes: password))
+            }
+            if input.remaining > 0 {
+                for _ in 0..<Int(try input.u16()) {
+                    let volumeID = try input.u16()
+                    let flags = try input.u8()
+                    let password = try input.bytes(Int(try input.u8()))
+                    guard password.count <= 8 else { throw EmbedFailure(status: .malformed, message: "a volume password is at most 8 bytes") }
+                    access[volumeID] = AFPVolumeAccess(
+                        guestAllowed: flags & 0x01 == 0, guestReadOnly: flags & 0x02 != 0,
+                        password: password.isEmpty ? nil : password
+                    )
+                }
+            }
+            // Optional: u32 tickle interval ms, u32 session timeout ms
+            // (each at least 1000; the timeout at least twice the interval).
+            if input.remaining >= 8 {
+                let tickle = Int64(max(1000, try input.u32())), timeout = Int64(try input.u32())
+                timing = ASPServerTiming(
+                    tickleInterval: .milliseconds(tickle),
+                    maintenanceTimeout: .milliseconds(max(timeout, 2 * tickle))
+                )
+            }
+        }
     }
 }
