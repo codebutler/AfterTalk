@@ -21,6 +21,7 @@ public actor FakeLink: AppleTalkSelfAddressingIO, AppleTalkSocketDirectReplying 
     private var address: AppleTalkAddress?
     private var zone: String?
     private var readErrors: [any Error] = []
+    private var isReading = false
     private var openGate: CheckedContinuation<Void, Never>?
     private var holdsOpen = false
     /// Nodes that do not answer, so that sending to them takes until the sender gives up.
@@ -47,9 +48,14 @@ public actor FakeLink: AppleTalkSelfAddressingIO, AppleTalkSocketDirectReplying 
         openGate?.resume()
         openGate = nil
     }
-    public func failReads(with errors: [any Error]) {
+    /// Lets the next reads fail. The one that waits now gets the first error.
+    public func failReads(with errors: [any Error]) async {
         readErrors = errors
-        queue.reset() // Ends the read that waits now.
+        // A read that has only just begun may not wait yet, and then there is nothing to end.
+        while isReading, readErrors.count == errors.count, !errors.isEmpty {
+            queue.reset()
+            try? await Task.sleep(for: .milliseconds(1))
+        }
     }
     public nonisolated func deliver(_ datagram: AppleTalkDatagram) { queue.push(datagram) }
     public func sent(type: UInt8) -> [Sent] { sent.filter { $0.type == type } }
@@ -84,6 +90,8 @@ public actor FakeLink: AppleTalkSelfAddressingIO, AppleTalkSocketDirectReplying 
     public func readDDP() async throws -> AppleTalkDatagram? {
         reads += 1
         if !readErrors.isEmpty { throw readErrors.removeFirst() }
+        isReading = true
+        defer { isReading = false }
         do {
             return try await queue.pop()
         } catch AppleTalkIOError.deviceClosed where !readErrors.isEmpty {
