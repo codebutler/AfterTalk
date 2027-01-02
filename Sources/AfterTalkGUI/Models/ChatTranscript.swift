@@ -53,6 +53,8 @@ struct ChatTranscript: Equatable {
                     pictures[lineOfParagraph.count] = SelectableTextPicture(id: line.id, size: Self.shownSize(size))
                 } else {
                     runs.append(Self.run(line.text, color: Self.gray))
+                    // Strangers can send anything.
+                    if line.isClosed { runs.append(Self.run("  (right-click to show it)", color: Self.gray)) }
                 }
             case .presence:
                 runs.append(Self.run(line.summary, color: Self.gray))

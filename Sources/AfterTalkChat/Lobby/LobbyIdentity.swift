@@ -5,6 +5,7 @@
 
 #if !os(WASI)
 
+import Crypto
 public import Foundation
 public import HybridCrypto
 
@@ -31,6 +32,8 @@ public struct LobbyIdentity: LobbyKeys {
     }
 
     public func sign(_ content: Data) throws -> Data { try keys.sign(content, context: Self.context) }
+
+    public func hash(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
 
     public func author(of publicKeys: Data) -> Data? { NodePublicKeys(bundle: publicKeys)?.id }
 

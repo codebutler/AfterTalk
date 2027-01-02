@@ -598,7 +598,6 @@ public actor ChatServer {
     /// - Parameter about: The number of the line that it answers, or 0.
     public func visit(showing picture: ChatPicture, about: UInt32 = 0) async throws {
         guard startedAt != nil else { throw ChatServerError.notRunning }
-        guard !room.isShared else { throw ChatServerError.noPictures }
         func add(in session: UInt32) throws {
             do throws(ChatRoom.Problem) {
                 try room.post(picture, about: about, in: session, now: now(), date: clock())
@@ -650,6 +649,14 @@ public actor ChatServer {
         for line in lines { room.relay(line) }
         await publish()
     }
+
+    /// Adds the picture of a line that came without it.
+    func show(_ picture: ChatPicture, of line: UInt32) async {
+        room.show(picture, of: line)
+        await publish()
+    }
+
+    func picture(of line: UInt32) -> ChatPicture? { room.album[line] }
 
     /// Notes where a line of this room is in the Lobby.
     func setStamp(_ stamp: LobbyStamp, of line: UInt32) { room.setStamp(stamp, of: line) }

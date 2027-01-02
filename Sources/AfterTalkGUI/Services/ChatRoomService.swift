@@ -403,6 +403,7 @@ final class ChatRoomService {
                             window.phase = .joined
                             window.computerName = nodes.first(where: \.isSelf)?.name
                             window.snapshot = now
+                            window.pictures = now.pictures
                             window.show(LobbyRoom.shownLines(of: now), people: ChatPersonRow.tree(
                                 nodes, known: knownCorrespondents, writers: recent(writers)
                             ))
@@ -592,7 +593,7 @@ final class ChatRoomService {
     }
 
     /// Opens the window of the Lobby with people at three computers in it.
-    func openDemoLobby() {
+    func openDemoLobby(hasPictures: Bool = false) {
         func node(_ id: Int, _ name: String, _ people: [LobbyPerson], idle: Set<LobbyPerson> = []) -> LobbyNode {
             LobbyNode(id: Self.demoID(id), name: name, isSelf: id == 0, people: people, idle: idle)
         }
@@ -619,7 +620,17 @@ final class ChatRoomService {
         _ = try? room.post("Hello from System 7.5!", in: grace, date: now - 540)
         say("Basement/Joan", "waves from a Quadra", isAction: true, minutesAgo: 8)
         say("Studio", "I only know Basement, but I can read all of you.", minutesAgo: 6)
+        func show(_ name: String, isOpen: Bool, secondsAgo: Double) {
+            guard hasPictures else { return }
+            let sunset = Self.demoPicture.inLobby
+            room.relay(ChatRelayedLine(
+                author: .guest(guest(name)), text: ChatPicture.text(for: sunset.size), size: sunset.size, picture: isOpen ? sunset : nil,
+                date: now - secondsAgo
+            ))
+        }
+        show("Basement", isOpen: true, secondsAgo: 300)
         _ = try? room.post("That is the idea. Welcome!", in: workshop, date: now - 240)
+        show("Studio", isOpen: false, secondsAgo: 120)
         let window = ChatWindow(title: LobbyRoom.name, place: .lobby)
         window.nickname = "Workshop"
         window.phase = .joined
@@ -630,6 +641,8 @@ final class ChatRoomService {
         window.snapshot = (try? ChatServerConfiguration(roomName: LobbyRoom.name, nickname: "Workshop")).map {
             ChatServerSnapshot(configuration: $0, room: room, nickname: "Workshop", networks: [], startedAt: now - 900, messageCount: 0)
         }
+        window.pictures = window.snapshot?.pictures ?? [:]
+        window.show(room.lines, people: window.people)
         windows = [window]
         focus(window)
     }
@@ -782,6 +795,7 @@ final class ChatWindow: Identifiable {
 
     let transcriptState = SelectableTextState()
     private(set) var transcript: ChatTranscript = ChatTranscript([])
+    private var shownPictures: Set<UInt32> = []
     /// The pictures of the lines that have one.
     var pictures: [UInt32: ChatPicture] = [:] {
         didSet {
@@ -819,6 +833,8 @@ final class ChatWindow: Identifiable {
     }
 
     var isOwn: Bool { if case .own = place { true } else { false } }
+    /// The Lobby that the user is in.
+    var lobby: LobbyRoom? { chat as? LobbyRoom }
     var isLobby: Bool { if case .lobby = place { true } else { false } }
     var correspondent: ChatCorrespondent? { if case .person(let person) = place { person } else { nil } }
     /// Where the room was found.
@@ -879,14 +895,22 @@ final class ChatWindow: Identifiable {
 
     func show(_ lines: [ChatLine], people: [ChatPersonRow]) {
         if self.people != people { self.people = people }
-        guard lines != self.lines else { return }
+        let isNew = lines != self.lines
+        // A picture can come after its line.
+        guard isNew || shownPictures != Set(pictures.keys) else { return }
         self.lines = lines
         makeTranscript()
-        scrollsToEnd = true
+        if isNew { scrollsToEnd = true }
+    }
+
+    /// Whether the picture of a line is from a stranger, and was not shown yet.
+    func hasClosedPicture(_ line: UInt32) -> Bool {
+        pictures[line] == nil && lines.contains { $0.id == line && $0.isClosed }
     }
 
     private func makeTranscript() {
         shownNote = lastLine
+        shownPictures = Set(pictures.keys)
         transcript = ChatTranscript(lines, hasPicture: { pictures[$0] != nil }, fileState: { files[$0]?.state }, note: lastLine, nickname: nickname, computer: computerName)
     }
 

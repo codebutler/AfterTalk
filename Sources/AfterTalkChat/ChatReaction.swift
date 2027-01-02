@@ -92,13 +92,13 @@ public enum ChatPostKind: String, Sendable, Hashable, Codable {
 
     public var isReaction: Bool { self == .react || self == .unreact }
 
-    /// `nil` for someone who came or went, which the Lobby tells in another way, and for pictures, which it doesn't take.
+    /// `nil` for someone who came or went, which the Lobby tells in another way.
     init?(_ event: ChatLine.Event) {
         switch event {
-        case .message: self = .say
+        case .message, .picture: self = .say
         case .action: self = .do
         case .reaction(let isOn): self = isOn ? .react : .unreact
-        case .presence, .picture: return nil
+        case .presence: return nil
         }
     }
 }

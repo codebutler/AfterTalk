@@ -43,7 +43,7 @@ To send a picture, click the button with the document next to the text field, or
 
 *A picture in the room*
 
-Pictures work in the rooms you host with AfterTalk, but not in the Lobby yet. On vintage Macs, they appear in AfterTalk Chat. People who use GlobalTalk Chat see only that there is a picture.
+Pictures work in the rooms you host with AfterTalk and in the Lobby. On vintage Macs, they appear in AfterTalk Chat. People who use GlobalTalk Chat see only that there is a picture.
 
 While someone is typing, you see it below the messages. Anyone who hasn’t touched their mouse or keyboard for five minutes is marked “idle” in the list. Neither is saved, and people who use GlobalTalk Chat don’t take part in either.
 
@@ -146,6 +146,19 @@ Others see you only while the window is open. The list on the right shows each c
 
 Expect to meet people you don’t know. Everyone in the Lobby can see your computer’s name and what you write. If you don’t want strangers to know your own name, leave it out of your [Computer Name](/AfterTalk/docs/transports/#computer-name). They can’t see your peer code, and being in the Lobby together doesn’t give them access to your folders, printers or Macs.
 
+### Pictures in the Lobby
+
+You send pictures the same way as in [your own room](#open-a-room). In the Lobby they are small, and in the colors of a vintage Mac.
+
+Pictures from your trusted peers show up right away. Because anyone can be in the Lobby, AfterTalk doesn’t show you pictures from other people until you ask for them: right-click the message and choose **Show Picture**. Until then, your computer doesn’t even download them.
+
+![The Lobby in AfterTalk with a picture from a trusted peer and one from someone else](/AfterTalk/gui/light/chat-lobby-picture.png)
+![The Lobby in AfterTalk with a picture from a trusted peer and one from someone else](/AfterTalk/gui/dark/chat-lobby-picture.png)
+
+*A picture from a trusted peer, and one from someone else*
+
+You can open the last ten pictures from each computer, as long as somebody who has the picture is still running AfterTalk. If you’d rather not see anything from a computer, [block it](#write-to-one-person).
+
 ### Trust someone you meet
 
 To share files and printers with someone, right-click their computer, choose **Trust…**, then click **Trust**. They have to agree first: only they see your request, in **Settings → Peers → Requests**, and click **Trust** there. This works even if neither of you is listed in the Directory.
@@ -204,7 +217,7 @@ To hide everything from a computer, click **Block** in the conversation, or righ
 
 ### Vintage Macs in the Lobby
 
-While Peer Sharing is on, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat shows the same list of computers as AfterTalk. In GlobalTalk Chat, someone on a vintage Mac called Ben, connected through the computer Studio, appears as “Studio/Ben”, and the person at Studio itself as “Studio/AfterTalk”. Only Macs on the same network as your computer see your Lobby, not those behind a router.
+While Peer Sharing is on, vintage Macs on your network can join too: the room **Lobby** shows up in AfterTalk Chat and GlobalTalk Chat. AfterTalk Chat shows the same list of computers as AfterTalk. In GlobalTalk Chat, someone on a vintage Mac called Ben, connected through the computer Studio, appears as “Studio/Ben”, and the person at Studio itself as “Studio/AfterTalk”. AfterTalk Chat can send pictures here too, and shows those from your trusted peers. Of other pictures it says only that there is one. Only Macs on the same network as your computer see your Lobby, not those behind a router.
 
 ### Use the Lobby from Terminal
 
@@ -214,7 +227,7 @@ aft p2p run --join-lobby
 
 Others see the name of your computer; add `--name Attic` to use another one. Type `/trust Studio` to make the computer Studio a trusted peer. The person there has to agree first.
 
-To write to one person, type their computer’s name after `/msg`. To send a file to a trusted peer, use `/send`. When somebody offers you one, `/save` puts it in your Downloads folder, or in another one that you name, and `/stop` declines it. `/block` and `/unblock` hide and show what comes from a computer. Put names with spaces in quotes:
+To send a picture to everyone, type `/picture` and the path of the file. To write to one person, type their computer’s name after `/msg`. To send a file to a trusted peer, use `/send`. When somebody offers you one, `/save` puts it in your Downloads folder, or in another one that you name, and `/stop` declines it. `/block` and `/unblock` hide and show what comes from a computer. Put names with spaces in quotes:
 
 ```text
 /msg Studio Are you there?

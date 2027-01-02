@@ -1123,6 +1123,7 @@ Two nodes speak over an ordered, reliable channel. Messages are the JSON encodin
 | `records` | records, and the keys of their authors where they are new on this link | |
 | `received` | how many records arrived in this session | After `records` |
 | `leave` | | The Lobby was turned off |
+| `picture` | `find`, `found`, `get` or `piece` (§11.10) | Somebody looks at a picture |
 
 - **Order:** a node sends the lines that the peer lacks in the order in which it received them itself, old ones and new ones alike. So whoever gets a line has got what its author had seen, or gets it first, unless the sender has dropped that to make room. When a message could not be sent, nothing more goes out on that link until the exchange starts again with a new hello.
 - **Flow control:** once 256 KiB of records are on the way, no more are added until `received` comes. A node delays it for a peer that sends more than 20 records a second after the first 4,000, and takes nothing more from one that doesn't wait. A line that pushes out another one counts as 4 records, a new session or a `have` as 200. Until the peer has waited, a node doesn't answer a new session and ignores further `have`.
@@ -1212,3 +1213,19 @@ Two Trusted Peers can send each other files in their messages. The offer is a me
 - The sender answers `get` only for its own offer to the node at the other end of the link, and only while its file has the size, date and digest that it had. It checks that before the first piece of each connection, so nobody gets another file that took its place.
 - What has arrived is in a file with the ending `.part`, in the folder where it will stay. When the link breaks or a program ends, the recipient goes on from the end of that file at the next connection, once each side has sent its `lobbyID`. Both then also repeat how files ended (`arrived` or `ended`), which the other may have missed.
 - At the end the recipient compares the digest. Only then the file gets its name, both forks, type, creator and dates. The name can't leave the folder, start with a dot or replace another file. macOS gets the mark of a download, so it checks a program before it is opened the first time. AfterTalk never opens a file by itself.
+
+### 11.10 Pictures
+
+A line can have a picture. Everybody gets the line, and only who looks at the picture gets that too:
+
+```json
+{"kind": "say", "node": "Attic", "person": {"name": "Attic"}, "text": "[Picture, 320 x 240]",
+ "picture": {"hash": "...", "width": 320, "height": 240}}
+```
+
+- **Dots:** a picture has at most 320 by 240 dots. What travels is a byte for each, an entry in the 256 colors of the Mac's system (docs/CLASSIC_CHAT_PROTOCOL.md section 6, depth 8), 76,800 bytes at most. So no node opens a picture file that a stranger made. `hash` is the SHA-256 of these bytes. Nodes that show the text make it from the size.
+- **Finding:** a node that wants a picture sends `find` to all its peers. Who has it, or knows a peer that can get it, answers `found`. Who doesn't passes `find` on to its other peers, once. A search ends after 30 seconds.
+- **Getting:** the node sends `get` with an offset to the first peer that answered `found`, and gets a `piece` of up to 32 KiB. The next `get` goes out when that has arrived. A peer that is silent for 15 seconds, sends more than the size allows or bytes with another hash is given up for the next one. A node in between gets the whole picture and checks it before it passes it on.
+- **Strangers:** a node shows a picture without a question only if the line is from a Trusted Peer. Others stay closed until the user chooses to see them. Of somebody who is blocked, nothing is shown or passed on.
+- **Limits:** only the newest 10 pictures of an author can be had at all. A node looks for 30 at once at most, answers a peer 200 requests and then 4 a second, and passes on only pictures that a line names which it has. It keeps the last 100 pictures in memory, and none in a file.
+- So a picture is there as long as its author, or somebody who has seen it or passed it on, still runs AfterTalk. Peers can tell that somebody near them looks at a picture, but not who.

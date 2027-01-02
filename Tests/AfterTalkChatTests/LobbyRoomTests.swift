@@ -42,8 +42,9 @@ private struct Computer {
     let lobby: LobbyService
     let room: LobbyRoom
 
-    init(_ number: Int, name: String) {
-        lobby = LobbyService(keys: SimulatedKeys(number), nodeName: name)
+    init(_ number: Int, name: String, friends: [Int] = []) {
+        let friends = Set(friends.map { SimulatedKeys($0).author })
+        lobby = LobbyService(keys: SimulatedKeys(number), nodeName: name, isFriend: { friends.contains($0) })
         let ether = ether
         room = LobbyRoom(lobby, on: AppleTalkNetworks(find: { ["a"] }, make: { interface in
             let mac: [UInt8] = [2, 0, 0, 0, 0, UInt8(number)]
@@ -150,6 +151,37 @@ struct LobbyRoomTests {
         await bob.leave()
         await eric.stop()
         await dana.stop()
+    }
+
+    @Test("A picture of a trusted peer shows by itself, and one of a stranger when the user asks for it")
+    func pictures() async throws {
+        let (eric, dana, zoe) = (
+            Computer(1, name: "Eric"), Computer(2, name: "Dana", friends: [1]), Computer(3, name: "Zoe", friends: [2])
+        )
+        for computer in [eric, dana, zoe] { await computer.start() }
+        await Computer.link(eric, dana)
+        await Computer.link(dana, zoe)
+        try await eric.room.enter()
+        let mac = try await Mac("Bob", on: zoe.ether, node: 9, room: zoe.address())
+        let picture = try #require(samplePicture(width: 64, height: 48))
+        try await eric.room.post(picture)
+        try await eric.room.post("My cat")
+        for computer in [eric, dana, zoe] { #expect(await eventually { await computer.room.snapshot?.lines.contains { $0.text == "My cat" } == true }) }
+
+        #expect(await eric.room.snapshot?.pictures.values.first == picture.inLobby)
+        let atDana = try #require(await dana.room.snapshot)
+        #expect(atDana.pictures.values.first == picture.inLobby)
+        #expect(atDana.lines.contains { $0.event == .picture(picture.size) && !$0.isClosed })
+
+        let atZoe = try #require(await zoe.room.snapshot)
+        let line = try #require(atZoe.lines.first { $0.event == .picture(picture.size) })
+        #expect(line.isClosed && atZoe.pictures.isEmpty)
+        try await zoe.room.showPicture(of: line.id)
+        #expect(await zoe.room.snapshot?.pictures == [line.id: picture.inLobby])
+        #expect(await mac.messages.contains("Eric/AfterTalk: [Picture, 64 x 48]"))
+        await #expect(throws: LobbyService.Problem.noPicture) { try await zoe.room.showPicture(of: line.id + 1) }
+        await mac.leave()
+        for computer in [eric, dana, zoe] { await computer.stop() }
     }
 
     @Test("Someone who comes later reads the note and then what was said")

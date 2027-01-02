@@ -59,8 +59,10 @@ public struct LobbyLine: Sendable, Hashable, Identifiable {
     /// The name of the node at which it was written.
     public let node: String
     public let person: LobbyPerson
+    /// Of a picture, what ``ChatPicture/text(for:)`` says.
     public let text: String
     public let styles: ChatStyles
+    public let picture: LobbyPictureName?
     /// The text of a reaction is its emoji.
     public let kind: ChatPostKind
     /// What a reply answers, or a reaction is about.
@@ -79,8 +81,11 @@ public struct LobbyLine: Sendable, Hashable, Identifiable {
         isOwn = record.stamp.run.author == own
         about = content.about?.cleaned
         if kind.isReaction, about == nil || ChatReaction.emoji(text) == nil { return nil }
-        (self.node, self.person, self.text, self.kind) = (node, person, text, kind)
-        styles = content.styles?.moved(from: content.text, to: text) ?? .plain
+        let picture = content.picture.flatMap { $0.isValid && kind == .say ? $0 : nil }
+        self.picture = picture
+        (self.node, self.person, self.kind) = (node, person, kind)
+        self.text = picture.map { ChatPicture.text(for: $0.size) } ?? text
+        styles = picture != nil ? .plain : content.styles?.moved(from: content.text, to: text) ?? .plain
     }
 
     /// The line without words of blocked nodes, or `nil` if nothing is left: who quotes one would show them otherwise.
@@ -122,6 +127,8 @@ struct LobbyTextContent: Codable {
     let styles: ChatStyles?
     /// Of a reply or a reaction.
     let about: LobbyQuote?
+    /// The picture that the text stands for.
+    var picture: LobbyPictureName?
 }
 
 /// The body of a presence, as JSON.

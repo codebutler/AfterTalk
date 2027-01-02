@@ -30,6 +30,11 @@ struct SimulatedKeys: LobbyKeys {
     }
     var author: Data { publicKeys }
     func sign(_ content: Data) -> Data { publicKeys + Data(content.suffix(8)) }
+    func hash(_ data: Data) -> Data {
+        // FNV-1a, four times.
+        let hash = data.reduce(0xCBF2_9CE4_8422_2325 as UInt64) { ($0 ^ UInt64($1)) &* 0x100_0000_01B3 }
+        return Data((0..<32).map { UInt8(truncatingIfNeeded: hash >> UInt64($0 % 8 * 8)) })
+    }
     func author(of publicKeys: Data) -> Data? { publicKeys.count == 32 ? publicKeys : nil }
     func isValid(_ signature: Data, for content: Data, publicKeys: Data) -> Bool {
         signature == publicKeys + Data(content.suffix(8))

@@ -1229,11 +1229,13 @@ struct P2PCommand: AsyncParsableCommand {
                     ["event": "lobby_blocked", "node": name, "isBlocked": isBlocked],
                     isBlocked ? "You no longer see what comes from \(name)." : "You see what comes from \(name) again."
                 )
+            case "picture":
+                try await room.post(ChatPicture(path: NSString(string: words.computer).expandingTildeInPath))
             case "", "me":
                 try await room.post(line.trimmingCharacters(in: .whitespaces))
             default:
                 // A mistyped "/msg" must not go to everybody.
-                throw ValidationError("There is no command \"/\(words.name)\" in the Lobby. Use /me, /msg, /send, /save, /stop, /trust, /block or /unblock.")
+                throw ValidationError("There is no command \"/\(words.name)\" in the Lobby. Use /me, /picture, /msg, /send, /save, /stop, /trust, /block or /unblock.")
             }
         }
     }

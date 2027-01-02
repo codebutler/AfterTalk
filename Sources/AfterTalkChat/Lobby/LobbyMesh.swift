@@ -434,6 +434,9 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
             state.peerLines = known
             state.peerFloor = holdings.floor
             state.next = 0
+        case .picture:
+            // `LobbyService` takes these.
+            return news
         case .received(let count):
             while state.acknowledged < count, !state.underway.isEmpty {
                 state.underwaySize -= state.underway.removeFirst().size

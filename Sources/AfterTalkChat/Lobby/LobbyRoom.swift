@@ -41,6 +41,12 @@ public actor LobbyRoom {
     private var people: [UInt32: LobbyPerson] = [:]
     /// Whether ``Event/lobby(_:)`` with `.people` waits already. Several changes need only one look.
     private var willLookAtPeople = false
+    /// Pictures in the room that came without them.
+    private var closed: [LobbyStamp: LobbyPictureName] = [:]
+    /// How long a picture of a trusted peer holds up what comes after it. Macs get a picture with its line or never.
+    private static let pictureTime: Duration = .seconds(5)
+    /// Trusted peers whose last picture took longer. The room doesn't wait for them for a while.
+    private var slowPeers: [Data: ContinuousClock.Instant] = [:]
     /// Lines that are in the room already.
     private var shown: Set<LobbyStamp> = []
 
@@ -119,7 +125,8 @@ public actor LobbyRoom {
         let lines = await lobby.lines.suffix(Self.history)
         guard self.server === server else { return }
         shown = Set(lines.map(\.id))
-        await server.relay(lines.map(Self.relayed))
+        for line in lines { closed[line.id] = line.picture }
+        await server.relay(lines.map { Self.relayed($0) })
         if isVisited { try? await server.enter(as: server.computerNickname) }
         await showGuests()
     }
@@ -129,6 +136,7 @@ public actor LobbyRoom {
         self.server = nil
         people = [:]
         shown = []
+        closed = [:]
         await server.stop()
         await lobby.setPeople([])
     }
@@ -160,6 +168,42 @@ public actor LobbyRoom {
     public func post(_ text: String, styles: ChatStyles = .plain, about: UInt32 = 0) async throws {
         guard let server else { throw LobbyService.Problem.isOff }
         try await server.post(text, styles: styles, about: about)
+    }
+
+    /// Shows a picture to everybody as the person at this computer.
+    ///
+    /// - Parameter about: The number of the line that it answers, or 0.
+    public func post(_ picture: ChatPicture, about: UInt32 = 0) async throws {
+        guard let server else { throw LobbyService.Problem.isOff }
+        try await server.visit(showing: picture, about: about)
+    }
+
+    /// Whether the picture of a line can be had at all: it is one of the newest of its author.
+    public func showPicture(of line: UInt32) async throws {
+        guard let server, let stamp = await server.stamp(of: line), let name = closed[stamp],
+              let picture = await lobby.picture(name, of: stamp) else { throw LobbyService.Problem.noPicture }
+        guard self.server === server else { return }
+        await server.show(picture, of: line)
+    }
+
+    /// The picture of a trusted peer, if it comes soon.
+    private func friendsPicture(of line: LobbyLine) async -> ChatPicture? {
+        guard let name = line.picture, await lobby.showsByItself(line) else { return nil }
+        let author = line.id.run.author, lobby = lobby
+        if let last = slowPeers[author], .now - last < .seconds(600) { return nil }
+        let (answers, answer) = AsyncStream.makeStream(of: ChatPicture?.self)
+        let search = Task { answer.yield(await lobby.picture(name, of: line.id)) }
+        let limit = Task {
+            try? await Task.sleep(for: Self.pictureTime)
+            answer.yield(nil)
+        }
+        defer { limit.cancel(); answer.finish() }
+        for await picture in answers {
+            slowPeers[author] = picture == nil && !line.isOwn ? .now : nil
+            _ = search
+            return picture
+        }
+        return nil
     }
 
     /// Chooses an emoji for a line as the person at this computer, or takes it back.
@@ -194,8 +238,14 @@ public actor LobbyRoom {
             await followName()
         case .lobby(.line(let line)):
             guard let server, shown.insert(line.id).inserted else { return }
-            await server.relay([Self.relayed(line)])
-            if shown.count > 5_000 { shown = Set(await lobby.lines.map(\.id)) }
+            let picture = await friendsPicture(of: line)
+            guard self.server === server else { return }
+            if picture == nil { closed[line.id] = line.picture }
+            await server.relay([Self.relayed(line, picture)])
+            if shown.count > 5_000 {
+                shown = Set(await lobby.lines.map(\.id))
+                closed = closed.filter { shown.contains($0.key) }
+            }
         case .lobby(.sealed):
             // For the computer, not for the room.
             break
@@ -211,7 +261,13 @@ public actor LobbyRoom {
             // Who came only to write this is gone again.
             let person = people[line.user] ?? LobbyPerson(name: line.nickname)
             do {
-                let stamp = try await lobby.post(line.text, styles: line.styles, as: person, kind: kind, about: about)
+                let stamp: LobbyStamp
+                if case .picture = line.event {
+                    guard let picture = await server?.picture(of: line.id) else { return }
+                    stamp = try await lobby.post(picture, as: person, about: about)
+                } else {
+                    stamp = try await lobby.post(line.text, styles: line.styles, as: person, kind: kind, about: about)
+                }
                 shown.insert(stamp)
                 await server?.setStamp(stamp, of: line.id)
             } catch {
@@ -276,10 +332,11 @@ public actor LobbyRoom {
         }
     }
 
-    private static func relayed(_ line: LobbyLine) -> ChatRelayedLine {
+    private static func relayed(_ line: LobbyLine, _ picture: ChatPicture? = nil) -> ChatRelayedLine {
         ChatRelayedLine(
             author: line.isOwn ? .member(line.person.name) : .guest(guest(line.person, at: line.node, line.id.run.author)),
-            text: line.text, styles: line.styles, kind: line.kind, stamp: line.id, about: line.about, date: line.date
+            text: line.text, styles: line.styles, kind: line.kind, stamp: line.id, about: line.about, size: line.picture?.size, picture: picture,
+            date: line.date
         )
     }
 

@@ -168,9 +168,10 @@ struct ChatPictureTests {
         #expect(answer.data.readUInt32(at: 0) == 200 * 150)
     }
 
-    @Test func nothingInARoomThatPeersShare() throws {
+    @Test func smallInARoomThatPeersShare() throws {
         var room = ChatRoom(shared: (name: "Lobby", note: ""))
         let session = try room.logIn(ChatLogin(nickname: "Ada"), from: nil, date: .now).session.id
-        #expect(throws: ChatRoom.Problem.picture) { try room.post(#require(Self.plain(1, 1)), in: session, date: .now) }
+        try room.post(#require(Self.plain(640, 480)), in: session, date: .now)
+        #expect(room.lines.last?.text == "[Picture, 320 x 240]" && room.album.pictures.values.first?.size.width == 320)
     }
 }
