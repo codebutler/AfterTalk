@@ -22,6 +22,12 @@ ARCH_REPO_URL="${R2_BASE_URL}/arch/\$arch"
 RELEASES_URL="https://github.com/codebutler/AfterTalk/releases/latest"
 INSTALL_DOCS_URL="https://codebutler.github.io/AfterTalk/docs/install/"
 
+# Expected full fingerprint of the AfterTalk repository signing key, uppercase hex, no spaces.
+# When set, the downloaded keyring must match it or the install aborts, so a swapped key on the
+# download host is caught instead of trusted on first use. Leave empty only until the release key is
+# published; an empty value keeps the install working but warns that the key is unpinned.
+EXPECTED_KEY_FPR=""
+
 CLI_ONLY=0
 DRY_RUN=0
 SUDO=""
@@ -186,6 +192,37 @@ download_file() {
   esac
 }
 
+# Read the primary key fingerprint from a downloaded keyring file and, when EXPECTED_KEY_FPR is set,
+# abort unless it matches. Echoes the fingerprint on success. Requires gpg when a fingerprint is pinned.
+verify_key_fingerprint() {
+  keyring_file="$1"
+  if ! command -v gpg >/dev/null 2>&1; then
+    if [ -n "$EXPECTED_KEY_FPR" ]; then
+      err "'gpg' is required to verify the repository signing key against the pinned fingerprint."
+      exit 1
+    fi
+    return 0
+  fi
+  _vkf_gnupg="${TMP_DIR}/gnupg-verify"
+  mkdir -p "$_vkf_gnupg"
+  chmod 700 "$_vkf_gnupg"
+  _vkf_fpr="$(GNUPGHOME="$_vkf_gnupg" gpg --quiet --batch --no-tty --show-keys --with-colons "$keyring_file" 2>/dev/null | awk -F: '/^fpr/ { print $10; exit }')"
+  if [ -z "$_vkf_fpr" ]; then
+    err "Could not read the signing key fingerprint from the downloaded keyring."
+    exit 1
+  fi
+  if [ -n "$EXPECTED_KEY_FPR" ]; then
+    # Compare case-insensitively; gpg prints uppercase hex.
+    if [ "$(printf '%s' "$_vkf_fpr" | tr 'a-f' 'A-F')" != "$(printf '%s' "$EXPECTED_KEY_FPR" | tr 'a-f' 'A-F')" ]; then
+      err "Signing key fingerprint ${_vkf_fpr} does not match the expected ${EXPECTED_KEY_FPR}; aborting."
+      exit 1
+    fi
+  else
+    warn "Repository signing key is not pinned; trusting the downloaded key (${_vkf_fpr}) on first use."
+  fi
+  printf '%s' "$_vkf_fpr"
+}
+
 detect_arch() {
   raw_arch="$(uname -m)"
   # 32-bit Raspberry Pi OS often runs on a 64-bit kernel, and apt installs for the system, not the kernel.
@@ -308,6 +345,7 @@ install_apt() {
     err "Downloaded APT keyring is empty."
     exit 1
   fi
+  verify_key_fingerprint "$keyring_tmp" >/dev/null
   run_root install -d -m 0755 /etc/apt/keyrings
   run_root install -m 0644 "$keyring_tmp" "$APT_KEYRING_PATH"
 
@@ -342,8 +380,10 @@ install_arch() {
   info "Detected ${OS_PRETTY_NAME:-Arch Linux} (${ARCH})."
 
   pacman_flags="--needed"
+  noconfirm=""
   if [ ! -t 0 ]; then
     pacman_flags="--needed --noconfirm"
+    noconfirm=" --noconfirm"
   fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -372,10 +412,10 @@ install_arch() {
       info "EOF"
     fi
     if [ "$CLI_ONLY" -eq 1 ]; then
-      info "  $(format_root_cmd pacman -Sy)"
+      info "  $(format_root_cmd pacman -Syu${noconfirm})"
       info "  $(format_root_cmd pacman -S "${pacman_flags}" aftertalk-cli)  # falls back to 'aftertalk' if 'aftertalk-cli' is not in [aftertalk]"
     else
-      info "  $(format_root_cmd pacman -Sy "${pacman_flags}" aftertalk)"
+      info "  $(format_root_cmd pacman -Syu "${pacman_flags}" aftertalk)"
     fi
     return 0
   fi
@@ -391,9 +431,6 @@ install_arch() {
 
   setup_tmp_dir
   keyring_tmp="${TMP_DIR}/aftertalk-archive-keyring.gpg"
-  gnupg_tmp="${TMP_DIR}/gnupg"
-  mkdir -p "$gnupg_tmp"
-  chmod 700 "$gnupg_tmp"
 
   info "Downloading AfterTalk Pacman signing key..."
   download_file "$ARCH_KEYRING_URL" "$keyring_tmp"
@@ -402,11 +439,7 @@ install_arch() {
     exit 1
   fi
 
-  key_fpr="$(GNUPGHOME="$gnupg_tmp" gpg --quiet --batch --no-tty --show-keys --with-colons "$keyring_tmp" 2>/dev/null | awk -F: '/^fpr/ { print $10; exit }')"
-  if [ -z "$key_fpr" ]; then
-    err "Could not read GPG key fingerprint from downloaded keyring."
-    exit 1
-  fi
+  key_fpr="$(verify_key_fingerprint "$keyring_tmp")"
 
   info "Importing and trusting signing key (${key_fpr})..."
   run_root pacman-key --add "$keyring_tmp"
@@ -424,9 +457,11 @@ Server = ${ARCH_REPO_URL}
 EOF
   fi
 
+  # -Syu, never -Sy alone: Arch does not support new packages on a system that is not up to date.
+  info "Updating the system, as Arch requires before it installs new packages..."
   if [ "$CLI_ONLY" -eq 1 ]; then
-    info "Syncing Pacman repositories..."
-    run_root pacman -Sy
+    # shellcheck disable=SC2086 # no argument at all when it is empty
+    run_root pacman -Syu $noconfirm
     if pacman -Si aftertalk-cli >/dev/null 2>&1; then
       pkg="aftertalk-cli"
     else
@@ -444,9 +479,9 @@ EOF
     pkg="aftertalk"
     info "Installing ${pkg}..."
     if [ ! -t 0 ]; then
-      run_root pacman -Sy --needed --noconfirm "$pkg"
+      run_root pacman -Syu --needed --noconfirm "$pkg"
     else
-      run_root pacman -Sy --needed "$pkg"
+      run_root pacman -Syu --needed "$pkg"
     fi
   fi
 
