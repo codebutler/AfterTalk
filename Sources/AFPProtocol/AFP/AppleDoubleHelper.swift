@@ -26,6 +26,8 @@ public actor AppleDoubleHelper {
     private let maxCacheEntries = 256
     private let maxCacheBytes = 16 * 1024 * 1024
     private var totalCachedBytes = 0
+    /// Counts the calls that say that a file has changed. What was read before such a call is not stored after it.
+    private var changeCount = 0
 
     /// An AppleDouble file that was built, with what tells whether the original has changed since.
     private struct CacheEntry {
@@ -79,6 +81,7 @@ public actor AppleDoubleHelper {
         filename: String
     ) async throws -> Data? {
         let cacheKey = makeCacheKey(volumeID: volumeID, directoryID: directoryID, filename: filename)
+        let changesBefore = changeCount
 
         // Check cache - if within TTL, return immediately without any AFP call
         if let cached = cache[cacheKey], !cached.isExpired(ttl: cacheTTL) {
@@ -100,6 +103,7 @@ public actor AppleDoubleHelper {
             logger.debug("AppleDouble cache HIT (unchanged): \(cacheKey)")
             storeCacheEntry(
                 key: cacheKey,
+                ifUnchangedSince: changesBefore,
                 entry: CacheEntry(
                     data: cached.data,
                     timestamp: Date(),
@@ -129,6 +133,7 @@ public actor AppleDoubleHelper {
             logger.debug("AppleDouble: file '\(filename)' has no metadata (caching negative)")
             storeCacheEntry(
                 key: cacheKey,
+                ifUnchangedSince: changesBefore,
                 entry: CacheEntry(
                     data: nil,
                     timestamp: Date(),
@@ -162,6 +167,7 @@ public actor AppleDoubleHelper {
         // Cache result (bounded)
         storeCacheEntry(
             key: cacheKey,
+            ifUnchangedSince: changesBefore,
             entry: CacheEntry(
                 data: appleDouble,
                 timestamp: Date(),
@@ -198,6 +204,7 @@ public actor AppleDoubleHelper {
         filename: String
     ) async throws -> AppleDoubleFileInfo? {
         let cacheKey = makeCacheKey(volumeID: volumeID, directoryID: directoryID, filename: filename)
+        let changesBefore = changeCount
 
         // Check cache - if within TTL, return info from cache
         if let cached = cache[cacheKey], !cached.isExpired(ttl: cacheTTL) {
@@ -227,7 +234,7 @@ public actor AppleDoubleHelper {
         if let cached = cache[cacheKey], cached.isCurrent(info) {
             logger.debug("AppleDouble info cache HIT (unchanged): \(cacheKey)")
             // Refresh TTL
-            storeCacheEntry(key: cacheKey, entry: CacheEntry(
+            storeCacheEntry(key: cacheKey, ifUnchangedSince: changesBefore, entry: CacheEntry(
                 data: cached.data,
                 timestamp: Date(),
                 modificationDate: cached.modificationDate,
@@ -254,7 +261,7 @@ public actor AppleDoubleHelper {
         ) else {
             // Cache negative result
             logger.debug("AppleDouble info: file '\(filename)' has no metadata (caching negative)")
-            storeCacheEntry(key: cacheKey, entry: CacheEntry(
+            storeCacheEntry(key: cacheKey, ifUnchangedSince: changesBefore, entry: CacheEntry(
                 data: nil,
                 timestamp: Date(),
                 modificationDate: currentMtime,
@@ -288,6 +295,7 @@ public actor AppleDoubleHelper {
 
     /// Invalidate cache for a specific file (call after writes)
     public func invalidateCache(volumeID: UInt16, directoryID: UInt32, filename: String) {
+        changeCount += 1
         let cacheKey = makeCacheKey(volumeID: volumeID, directoryID: directoryID, filename: filename)
         removeCacheEntry(forKey: cacheKey)
     }
@@ -295,6 +303,7 @@ public actor AppleDoubleHelper {
     /// Invalidate cache for a path string (convenience for backends)
     /// Matches either an exact cache key or entries whose filename component matches the path's basename
     public func invalidateCache(path: String) {
+        changeCount += 1
         removeCacheEntry(forKey: path)
         let basename = path.split(separator: "/").last.map(String.init) ?? ""
         guard !basename.isEmpty else { return }
@@ -307,6 +316,7 @@ public actor AppleDoubleHelper {
 
     /// Clear all cached data
     public func clearCache() {
+        changeCount += 1
         cache.removeAll()
         totalCachedBytes = 0
     }
@@ -418,7 +428,8 @@ public actor AppleDoubleHelper {
         }
     }
 
-    private func storeCacheEntry(key: String, entry: CacheEntry) {
+    private func storeCacheEntry(key: String, ifUnchangedSince changesBefore: Int, entry: CacheEntry) {
+        guard changeCount == changesBefore else { return }
         let newBytes = entry.data?.count ?? 0
         // Do not cache single entries larger than half the total cache budget
         guard newBytes <= maxCacheBytes / 2 else {

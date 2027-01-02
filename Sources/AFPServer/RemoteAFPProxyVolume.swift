@@ -438,8 +438,9 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     /// a file that has exactly this name comes first, as in ``LocalFilesystemVolume``.
     private func realName(of name: String, in directoryID: UInt32) async throws -> String {
         guard let nodeID = AFPLongNameMangler.mangledCNID(from: name, encoding: macEncoding) else { return name }
-        if realNames[nodeID] == nil {
-            // The client can know the name from before a restart. Listing the folder finds it again.
+        if realNames[nodeID]?.directoryID != directoryID {
+            // The client can know the name from before a restart, and a file that was moved is still noted in its old
+            // folder. Listing the folder finds it again.
             _ = try await enumerate(directoryID: directoryID, path: "")
         }
         guard let known = realNames[nodeID], known.directoryID == directoryID,

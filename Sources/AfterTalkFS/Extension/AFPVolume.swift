@@ -1419,6 +1419,8 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
             let closing = withStateLock {
                 _openForks.removeValue(forKey: afpItem.nodeID)
             }
+            // Before waiting for the server: a program can open the file again meanwhile, with modes of its own.
+            afpItem.openModes = []
 
             if let closing {
                 let sendableReply = unsafeBitCast(reply, to: (@Sendable ((any Error)?) -> Void).self)
@@ -1428,15 +1430,12 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
                         try await self?.client.closeFork(closing.forkRef)
                         await self?.restoreDates(of: afpItem)
                         self?.refreshSpaceIfStale()
-                        afpItem.openModes = []
                         sendableReply(lostWrites ? POSIXError(.EIO) : nil)
                     } catch {
-                        afpItem.openModes = []
                         sendableReply(self?.mapErrorToPOSIX(error) ?? POSIXError(.EIO))
                     }
                 }
             } else {
-                afpItem.openModes = []
                 reply(lostWrites ? POSIXError(.EIO) : nil)
             }
         } else {
@@ -1743,6 +1742,15 @@ extension AFPVolume: FSVolume.XattrOperations {
         16 * 1024 * 1024  // 16 MB
     }
 
+    /// Like ``refreshItemIfStale(_:maximumAge:)``, with the error that a program understands, such as "no such file".
+    private func refreshForXattrs(_ afpItem: AFPItem) async throws {
+        do {
+            try await refreshItemIfStale(afpItem)
+        } catch {
+            throw mapErrorToPOSIX(error)
+        }
+    }
+
     func xattrs(of item: FSItem) async throws -> [FSFileName] {
         guard let afpItem = item as? AFPItem else {
             throw POSIXError(.EINVAL)
@@ -1752,7 +1760,7 @@ extension AFPVolume: FSVolume.XattrOperations {
             return []
         }
 
-        try await refreshItemIfStale(afpItem)
+        try await refreshForXattrs(afpItem)
 
         var names: [FSFileName] = []
         if afpItem.hasNonZeroFinderInfo {
@@ -1775,7 +1783,7 @@ extension AFPVolume: FSVolume.XattrOperations {
             throw POSIXError(.ENOATTR)
         }
 
-        try await refreshItemIfStale(afpItem)
+        try await refreshForXattrs(afpItem)
 
         switch xattrName {
         case "com.apple.FinderInfo":

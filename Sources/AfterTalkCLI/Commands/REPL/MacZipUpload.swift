@@ -40,9 +40,8 @@ final class MacZipUpload {
         let baseDirID: UInt32
         if rootName.isEmpty {
             baseDirID = directoryID
-        } else if let existing = try? await client.getFileDirParams(volumeID: volumeID, directoryID: directoryID, path: rootName),
-                  existing.isDirectory {
-            baseDirID = existing.nodeID
+        } else if let existing = await Self.folder(named: rootName, in: directoryID, volumeID: volumeID, client: client) {
+            baseDirID = existing
         } else {
             baseDirID = try await client.createDirectory(volumeID: volumeID, directoryID: directoryID, name: rootName)
         }
@@ -57,6 +56,7 @@ final class MacZipUpload {
     }
 
     func add(_ entry: MacZipEntry) async throws {
+        try Task.checkCancellation()
         if entry.isDirectory {
             _ = try await ensureRemoteDir(entry.pathComponents)
             folderCount += 1
@@ -80,9 +80,13 @@ final class MacZipUpload {
         var used = try await namesInUse(in: parentID)
         let remoteFileName = ClassicMacAFPUnpackUploader.uniqueRemoteName(base: entry.name, usedLowercased: &used)
         usedNames[parentID] = used
-        try await client.createFile(volumeID: volumeID, directoryID: parentID, name: remoteFileName)
+        // Not stopped halfway: whether the server has made the file would be unknown.
+        try await Task { [client, volumeID] in
+            try await client.createFile(volumeID: volumeID, directoryID: parentID, name: remoteFileName)
+        }.value
 
         do {
+            try Task.checkCancellation()
             for (isRes, forkData) in [(false, entry.dataFork), (true, entry.resourceFork)] where !forkData.isEmpty {
                 try await write(forkData, toResourceFork: isRes, of: remoteFileName, in: parentID)
             }
@@ -144,6 +148,18 @@ final class MacZipUpload {
         return Set(items.map { $0.name.lowercased() })
     }
 
+    /// The ID of a folder that is already on the server.
+    ///
+    /// A server may answer with the whole volume when it is asked for the volume's name in the top folder. That isn't a
+    /// folder of this name.
+    private static func folder(
+        named name: String, in parentID: UInt32, volumeID: UInt16, client: AFPClient
+    ) async -> UInt32? {
+        guard let info = try? await client.getFileDirParams(volumeID: volumeID, directoryID: parentID, path: name),
+              info.isDirectory, info.nodeID != parentID else { return nil }
+        return info.nodeID
+    }
+
     /// Finds the folder that an entry belongs in, and makes it and those around it when needed.
     private func ensureRemoteDir(_ components: [String]) async throws -> UInt32 {
         if let existing = dirIDMap[components] { return existing }
@@ -157,9 +173,9 @@ final class MacZipUpload {
         }
         let resolvedID: UInt32
         // A folder that was there before the upload is filled; one made for another entry is not.
-        if !isFromThisArchive, let info = try? await client.getFileDirParams(volumeID: volumeID, directoryID: parentID, path: cleanName),
-           info.isDirectory {
-            resolvedID = info.nodeID
+        if !isFromThisArchive,
+           let existing = await Self.folder(named: cleanName, in: parentID, volumeID: volumeID, client: client) {
+            resolvedID = existing
         } else {
             cleanName = ClassicMacAFPUnpackUploader.uniqueRemoteName(base: rawSeg, usedLowercased: &used)
             resolvedID = try await client.createDirectory(volumeID: volumeID, directoryID: parentID, name: cleanName)

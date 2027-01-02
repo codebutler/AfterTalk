@@ -14,7 +14,7 @@ import ClassicMacFormats
 @testable import AFPSession
 
 /// Client transport that passes each command to a server session in this process.
-private actor DirectTransport: AFPTransport {
+actor DirectTransport: AFPTransport {
     private let session = ScriptedSession()
     private let handler: AFPSessionHandler
 

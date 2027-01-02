@@ -175,6 +175,24 @@ extension AFPSessionHandler {
         }
     }
 
+    /// The `index`th application of `creator` that is still on the volume.
+    ///
+    /// The ones that are gone don't count: a deleted copy would hide the others from a client that asks only for
+    /// the first.
+    private func application(
+        of creator: UInt32, index: UInt16, on volume: any AFPServerVolume
+    ) async throws -> (mapping: AFPApplMapping, file: ServerFileInfo)? {
+        var remaining = index
+        for stored in 1...UInt16(InMemoryDesktopDatabase.Limits().maxAppls) {
+            guard let mapping = try await withDesktop(volume, { try await $0.appl(creator: creator, index: stored) }) else { return nil }
+            guard let file = try? await volume.getFileDirParams(directoryID: mapping.directoryID, path: mapping.name),
+                  !file.isDirectory else { continue }
+            remaining -= 1
+            if remaining == 0 { return (mapping, file) }
+        }
+        return nil
+    }
+
     /// FPGetAPPL: index 0 returns the first/most-recent mapping; index >= 1 enumerates;
     /// signed negative `(short)index < 0` (i.e. `index > 32767`) returns `kFPItemNotFound (-5012)`
     /// (`ASIP 6.2.0 GetAPPL @ 1007d6fc`).
@@ -189,11 +207,7 @@ extension AFPSessionHandler {
         // ASIP 6.2.0 GetAPPL @ 1007d6fc: rejects signed negative (short)index < 0 with kFPItemNotFound
         guard Int16(bitPattern: index) >= 0 else { return r(.itemNotFound) }
         do {
-            guard let mapping = try await withDesktop(entry.volume, { try await $0.appl(creator: creator, index: max(1, index)) }) else {
-                return r(.itemNotFound)
-            }
-            guard let file = try? await entry.volume.getFileDirParams(directoryID: mapping.directoryID, path: mapping.name),
-                  !file.isDirectory else {
+            guard let (mapping, file) = try await application(of: creator, index: max(1, index), on: entry.volume) else {
                 return r(.itemNotFound)
             }
             var response = Data(bitmap.bigEndianBytes)

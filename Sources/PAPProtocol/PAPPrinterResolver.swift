@@ -110,31 +110,30 @@ public enum PAPPrinterResolver {
             typesToTry = nbpTypes.isEmpty ? [PAPConstants.nbpType] : nbpTypes
         }
 
-        for nbpType in typesToTry {
-            let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                io: io,
-                localAddress: localAddress,
-                replySocket: replySocket,
-                router: router,
-                object: parsed.object,
-                type: nbpType,
-                zone: effectiveZone,
-                timeout: .seconds(3),
-                retryInterval: .seconds(1),
-                // A full name belongs to one printer (Ch. 7, p. 7-6), so there is nothing more to wait for.
-                stopsAtFirstMatch: !parsed.object.contains { $0 == "=" || $0 == "\u{2248}" }
-            )
-            if let match = tuples.first {
-                return ResolvedPAPPrinter(
-                    name: match.object,
-                    nbpType: match.type,
-                    zone: match.zone,
-                    address: AppleTalkAddress(network: match.network, node: match.node, socket: match.socket)
-                )
-            }
-        }
-
-        throw PAPPrinterResolutionError.notFound(target: target, zone: effectiveZone)
+        let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
+            io: io,
+            localAddress: localAddress,
+            replySocket: replySocket,
+            router: router,
+            object: parsed.object,
+            types: typesToTry,
+            zone: effectiveZone,
+            timeout: .seconds(3),
+            retryInterval: .seconds(1),
+            // A full name belongs to one printer (Ch. 7, p. 7-6), so there is nothing more to wait for.
+            stopsAtFirstMatch: !parsed.object.contains { $0 == "=" || $0 == "\u{2248}" }
+        )
+        // One printer can have its name under several types. The one that was asked for first counts.
+        let match = typesToTry.lazy.compactMap { type in
+            tuples.first { NBPNameMatcher.matches(type, $0.type) }
+        }.first
+        guard let match else { throw PAPPrinterResolutionError.notFound(target: target, zone: effectiveZone) }
+        return ResolvedPAPPrinter(
+            name: match.object,
+            nbpType: match.type,
+            zone: match.zone,
+            address: AppleTalkAddress(network: match.network, node: match.node, socket: match.socket)
+        )
     }
 }
 #endif

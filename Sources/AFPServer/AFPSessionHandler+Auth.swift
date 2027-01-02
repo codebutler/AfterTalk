@@ -417,8 +417,6 @@ extension AFPSessionHandler {
         pendingLogin = nil
         pendingPasswordChange?.zeroFill()
         pendingPasswordChange = nil
-        shared.removeSessionTokens(for: id)
-        sessionToken = nil
         return .success()
     }
 

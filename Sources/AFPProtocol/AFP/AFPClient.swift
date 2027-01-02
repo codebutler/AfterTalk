@@ -63,6 +63,8 @@ public actor AFPClient {
 
     // Reentrancy guard for reconnect
     private var reconnectTask: Task<Void, any Error>?
+    /// Counts the calls of ``disconnect()``, so that a running reconnect notices them.
+    private var disconnectCount = 0
 
     /// What is needed to open a fork again after the connection was lost.
     struct OpenForkInfo {
@@ -175,6 +177,7 @@ public actor AFPClient {
 
     /// Disconnect from the server
     public func disconnect() async {
+        disconnectCount += 1
         await disconnectInternal(keepEventStreams: false)
     }
 
@@ -220,18 +223,29 @@ public actor AFPClient {
 
         let task = Task<Void, any Error> {
             logger.info("AFPClient.reconnect: starting")
+            let disconnectsBefore = self.disconnectCount
             await self.disconnectInternal(keepEventStreams: true)
+            try await self.checkStillWanted(since: disconnectsBefore)
             try await self.connect()
+            try await self.checkStillWanted(since: disconnectsBefore)
             if isGuest {
                 try await self.loginGuest()
             } else {
                 try await self.login(username: username, password: password, allowCleartext: self.cleartextAllowed)
             }
+            try await self.checkStillWanted(since: disconnectsBefore)
             logger.info("AFPClient.reconnect: complete")
         }
         reconnectTask = task
         defer { reconnectTask = nil }
         try await task.value
+    }
+
+    /// Ends a reconnect that ``disconnect()`` overtook. Otherwise it would leave a session open that nobody uses.
+    private func checkStillWanted(since disconnectsBefore: Int) async throws {
+        guard disconnectCount != disconnectsBefore else { return }
+        await disconnectInternal(keepEventStreams: false)
+        throw AFPError.notConnected
     }
 
     /// Set read-only mode (blocks write operations)

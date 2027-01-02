@@ -740,6 +740,7 @@ public struct HFSVolume: Sendable {
                 if let apmSlice = try findAPMHFSPartition(in: payload) {
                     return (apmSlice, .diskCopy42, checksumValid)
                 }
+                try refuseOtherFileSystems(payload)
             }
         }
 
@@ -768,21 +769,24 @@ public struct HFSVolume: Sendable {
         }
 
         // 5. Explicit diagnostics for HFS+/HFSX/MFS volumes at offset 1024.
-        if data.count >= 1536 {
-            let sig = data.readUInt16(at: 1024)
-            if sig == hfsPlusSignature || sig == hfsXSignature {
-                throw ClassicMacArchiveError.unsupportedDiskImageFormat(
-                    "HFS+ / HFSX volumes are not supported; only Classic HFS ('BD') volumes are supported"
-                )
-            }
-            if sig == mfsSignature {
-                throw ClassicMacArchiveError.unsupportedDiskImageFormat(
-                    "MFS (400K Macintosh File System) disk images are not supported"
-                )
-            }
-        }
-
+        try refuseOtherFileSystems(data)
         return nil
+    }
+
+    /// Throws an error that names the file system if `volume` has one that can't be read.
+    private static func refuseOtherFileSystems(_ volume: Data) throws {
+        guard volume.count >= 1536 else { return }
+        let sig = volume.readUInt16(at: 1024)
+        if sig == hfsPlusSignature || sig == hfsXSignature {
+            throw ClassicMacArchiveError.unsupportedDiskImageFormat(
+                "HFS+ / HFSX volumes are not supported; only Classic HFS ('BD') volumes are supported"
+            )
+        }
+        if sig == mfsSignature {
+            throw ClassicMacArchiveError.unsupportedDiskImageFormat(
+                "MFS (400K Macintosh File System) disk images are not supported"
+            )
+        }
     }
 
     /// Whether an HFS volume only surrounds an HFS Plus volume, as Mac OS 8.1 to 9.2 make them.

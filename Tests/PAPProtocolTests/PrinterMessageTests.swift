@@ -93,6 +93,10 @@ struct PrinterMessageTests {
             #expect(local.name == found.name && local.address == address)
             // The name that is asked for need not be the one that the printer uses.
             #expect(try await resolve(["LaserWriter", "imagewriter lq"]).address == address)
+            // All kinds are asked for at once. One after the other took 3 seconds for each kind that isn't there.
+            let start = ContinuousClock.now
+            #expect(try await resolve(ClassicPrinterType.allSupportedNBPTypes, at: "Lab LQ").address == address)
+            #expect(ContinuousClock.now - start < .seconds(2.5))
             // A caller that asked for other kinds of printers doesn't get this one.
             await #expect(throws: PAPPrinterResolutionError.self) { try await resolve(["LaserWriter", "DeskWriter"]) }
             // One kind needs no lookup.

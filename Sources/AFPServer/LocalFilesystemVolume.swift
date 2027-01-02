@@ -564,7 +564,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let descriptor = unsafe open(fullPath.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
         guard descriptor >= 0 else { throw AFPVolumeError(hostErrno: errno, "Failed to create file") }
         close(descriptor)
-        await forgetReplaced(join(dirPath, hostLeaf))
+        await forgetReplaced(join(dirPath, hostLeaf), isDirectory: false)
 
         catalogMutationCount &+= 1
         logger.debug("Created file: \(fullPath.path)")
@@ -587,7 +587,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         } catch {
             throw AFPVolumeError(hostError: error, "Failed to create directory")
         }
-        await forgetReplaced(join(dirPath, hostLeaf))
+        await forgetReplaced(join(dirPath, hostLeaf), isDirectory: true)
 
         let relativePath = dirPath.isEmpty ? hostLeaf : dirPath + "/" + hostLeaf
         let nodeID = try getOrCreateNodeID(for: relativePath)
@@ -891,8 +891,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     /// After creating an object: whatever had this name before was removed by a host program, and
     /// its ID must not mean the new object.
-    private func forgetReplaced(_ relativePath: String) async {
-        var gone = forgetSubtree(relativePath)
+    ///
+    /// What is known below a new file can wait until there is a folder of that name, which ends it. So nobody waits for
+    /// each new file until everything that the volume knows has been looked through.
+    private func forgetReplaced(_ relativePath: String, isDirectory: Bool) async {
+        let isKnown = pathToNodeID[pathKey(relativePath)] != nil
+        var gone = isDirectory || isKnown ? forgetSubtree(relativePath) : forgetFile(relativePath)
         // The name was free in every spelling.
         if let nodeID = siblingIDs[siblingKey(relativePath)], let other = nodeIDToPath[nodeID] {
             gone.formUnion(forgetSubtree(other))

@@ -16,6 +16,7 @@ import AFPProtocol
 import AFPSession
 import AppleTalkCore
 import AppleTalkP2P
+import RetroProxy
 import Utilities
 #if canImport(Darwin)
 import Darwin
@@ -1333,14 +1334,15 @@ private func resolveIdentityURL(explicit: String?, configURL: URL) -> URL {
 }
 
 private func parseHostPort(_ spec: String) throws -> (String, UInt16) {
-    let parts = spec.split(separator: ":")
-    guard parts.count == 2, let port = UInt16(parts[1]) else {
-        throw ValidationError("Expected host:port endpoint, got '\(spec)'.")
+    // An IPv6 address is in brackets, `[::1]:8749` (RFC 3986, section 3.2.2).
+    let (host, port) = HTTPTargetEndpoint.parseHostPort(spec)
+    guard !host.isEmpty, let port else {
+        throw ValidationError("Expected host:port endpoint, got '\(spec)'. Write an IPv6 address in brackets, such as [::1]:\(port ?? 8749).")
     }
-    return (String(parts[0]), port)
+    return (host, port)
 }
 
-private func parseHostPortAllowZero(_ spec: String) throws -> (String, UInt16) {
+func parseHostPortAllowZero(_ spec: String) throws -> (String, UInt16) {
     let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.hasPrefix(":"), let port = UInt16(trimmed.dropFirst()) {
         return ("0.0.0.0", port)
