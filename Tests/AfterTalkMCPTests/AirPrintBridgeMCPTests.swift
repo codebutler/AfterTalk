@@ -38,6 +38,7 @@ struct AirPrintBridgeMCPTests {
                 ]),
                 .object(["name": .string("Upstairs"), "address": .string("65280.50.251")]),
                 .object(["name": .string("Downstairs"), "address": .string(" ")]),
+                .object(["name": .string("Shared Stylus COLOR 880"), "type": .string("sc880")]),
             ]),
         ]
 
@@ -46,7 +47,8 @@ struct AirPrintBridgeMCPTests {
         #expect(parsed.config.port == 0)
         #expect(parsed.config.enableBonjour == false)
         #expect(parsed.config.zone == "Design")
-        #expect(parsed.config.activePrinters.count == 4)
+        #expect(parsed.config.activePrinters.count == 5)
+        #expect(parsed.config.activePrinters[4].printerType == .epsonShared)
         #expect(parsed.config.activePrinters[0].id == "studio-laserwriter")
         #expect(parsed.config.activePrinters[1].printerType == .imageWriterII)
         #expect(parsed.config.activePrinters[1].colorSupported == true)

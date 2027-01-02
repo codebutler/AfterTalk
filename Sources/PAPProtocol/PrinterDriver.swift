@@ -18,13 +18,17 @@ public struct PrinterLink: Sendable {
     /// This computer's address, with the socket at which replies arrive.
     public let localAddress: AppleTalkAddress
 
-    public init(io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
+    /// Resolved NBP object for protocols that address the queue by name (§4.7).
+    public let object: String?
+
+    public init(io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress, object: String? = nil) {
+        self.object = object
         self.io = io
         self.localAddress = localAddress
     }
 
-    public init(_ client: AppleTalkClient) {
-        self.init(io: client.io, localAddress: client.address)
+    public init(_ client: AppleTalkClient, object: String? = nil) {
+        self.init(io: client.io, localAddress: client.address, object: object)
     }
 }
 
@@ -75,7 +79,7 @@ public enum PrinterDrivers {
     ///
     /// Tests can give a task a list of their own.
     @TaskLocal public static var registered: [any PrinterDriver] = [
-        PAPPrinterDriver(), RasterPAPPrinterDriver(), StyleWriterPrinterDriver(),
+        PAPPrinterDriver(), RasterPAPPrinterDriver(), StyleWriterPrinterDriver(), EpsonSharedPrinterDriver(),
     ]
 
     /// The driver for printers of this NBP type, or `nil` if AfterTalk can't print to them.

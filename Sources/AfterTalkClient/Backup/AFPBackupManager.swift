@@ -44,7 +44,8 @@ public actor AFPBackupManager {
 
     private var jobs: [AFPBackupJobConfig] = []
     private var jobsRevision: UInt64 = 0
-    private let savedRevision = SavedRevision()
+    /// Which version of the job list is on disk.
+    private let savedRevision = Locked<UInt64>(0)
     private var snapshotCache: [String: [AFPBackupSnapshotManifest]] = [:]
     private var lastErrors: [String: String] = [:]
     private var activeProgress: [String: AFPBackupProgress] = [:]
@@ -617,11 +618,6 @@ public actor AFPBackupManager {
         return AFPBackupCredentials(password: loginPW, volumePassword: volPW)
     }
 
-    /// Remembers which version of the job list is on disk. Only used on `AFPBackupDiskIO`'s serial queue.
-    private final class SavedRevision: @unchecked Sendable {
-        var number: UInt64 = 0
-    }
-
     /// Write the job list. Two quick edits may reach the disk queue in either order, so an older list never
     /// replaces a newer one.
     private func persistJobs() async throws {
@@ -631,7 +627,7 @@ public actor AFPBackupManager {
         let revision = jobsRevision
         let saved = savedRevision
         try await AFPBackupDiskIO.run {
-            guard revision > saved.number else { return }
+            guard revision > saved.withLock({ $0 }) else { return }
             let dir = configURL.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
@@ -643,7 +639,7 @@ public actor AFPBackupManager {
                 [.posixPermissions: 0o600],
                 ofItemAtPath: configURL.path
             )
-            saved.number = revision
+            saved.withLock { $0 = revision }
         }
     }
 

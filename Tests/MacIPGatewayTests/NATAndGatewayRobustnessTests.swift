@@ -332,9 +332,10 @@ struct NATAndGatewayRobustnessTests {
     @Test("A UDP connection ends when the system refuses to send, so that the next packet gets a new one")
     func refusedUDP() async throws {
         let harness = await Harness(ports: [])
-        // Sending to everyone needs a socket option that the engine doesn't set.
+        // No system sends to port 0. After "no route to host", which macOS answers for 255.255.255.255, SwiftNIO
+        // leaves the socket open, and it goes on working.
         for _ in 0..<3 {
-            await harness.sendUDP(to: 9999, at: IPv4Address(255, 255, 255, 255), "hi")
+            await harness.sendUDP(to: 0, at: IPv4Address(192, 0, 2, 1), "hi")
             #expect(await harness.nat.snapshot().udpPacketsForwarded > 0)
             #expect(await eventually(within: .seconds(60)) { await harness.nat.snapshot().activeUDPFlows == 0 })
         }

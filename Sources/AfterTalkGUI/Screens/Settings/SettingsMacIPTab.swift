@@ -68,34 +68,34 @@ extension SettingsScreen {
 
         BottomDockedLayout("##settings_macip_pane", spacing: 8) { [self] _ in
             PlatinumGroupBox("Gateway Configuration", width: width) { [self] in
-            BeginDisabled(macip.isRunning || macip.isStarting) { [self] in
-                renderMacIPConnectionChoice(labelColX: labelColX)
-                if macip.connectsDirectly {
-                    let rangeBinding = Binding<String>(
-                        get: { macip.directRange },
-                        set: { macip.directRange = $0; macip.persistConfig() }
-                    )
-                    Text("Addresses:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##macip_range", hint: "Automatic (DHCP)", text: rangeBinding)
-                        .tooltip(
-                            "Empty: your network's DHCP server gives each Mac an address. Or give a range that nothing else uses, such as 192.168.1.200-192.168.1.220.",
-                            allowWhenDisabled: true
+                BeginDisabled(macip.isRunning || macip.isStarting) { [self] in
+                    renderMacIPConnectionChoice(labelColX: labelColX)
+                    if macip.connectsDirectly {
+                        let rangeBinding = Binding<String>(
+                            get: { macip.directRange },
+                            set: { macip.directRange = $0; macip.persistConfig() }
                         )
+                        Text("Addresses:").alignTextToFramePadding()
+                        SameLine(offsetFromStartX: labelColX)
+                        SetNextItemWidth(fieldWidth)
+                        InputTextWithHint("##macip_range", hint: "Automatic (DHCP)", text: rangeBinding)
+                            .tooltip(
+                                "Empty: your network's DHCP server gives each Mac an address. Or give a range that nothing else uses, such as 192.168.1.200-192.168.1.220.",
+                                allowWhenDisabled: true
+                            )
+                    } else {
+                        renderMacIPSharedFields(labelColX: labelColX, fieldWidth: fieldWidth)
+                    }
+                }
+
+                Spacing()
+                if macip.connectsDirectly {
+                    Caption("Each Mac gets an address of your network, where other computers can reach it. Some Wi-Fi networks don't allow this.")
                 } else {
-                    renderMacIPSharedFields(labelColX: labelColX, fieldWidth: fieldWidth)
+                    let gwIP = macip.gatewayIPDisplay
+                    Caption("Gateway \(gwIP) routes to this host (Retro Proxy \(gwIP):\(proxy.effectiveHTTPPort), AFP :548, LPR :515).")
                 }
             }
-
-            Spacing()
-            if macip.connectsDirectly {
-                Caption("Each Mac gets an address of your network, where other computers can reach it. Some Wi-Fi networks don't allow this.")
-            } else {
-                let gwIP = macip.gatewayIPDisplay
-                Caption("Gateway \(gwIP) routes to this host (Retro Proxy \(gwIP):\(proxy.effectiveHTTPPort), AFP :548, LPR :515).")
-            }
-        }
 
             renderPaneError(macip.errorMessage.isEmpty ? macip.networkWarning : macip.errorMessage)
         } footer: { [self] in

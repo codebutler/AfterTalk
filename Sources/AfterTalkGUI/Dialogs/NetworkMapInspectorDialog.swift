@@ -58,15 +58,11 @@ struct NetworkMapInspectorDialog: Screen {
 
     @UIBuilder var body: Void {
         let snapshot = state.buildNetworkMapSnapshot()
-        let node = state.activeInspectorNode(in: snapshot)
         let inspector = state.networkMapState.remoteHostInspector
         let liveInfo = inspector.info
 
-        if let node {
+        if let node = state.activeInspectorNode(in: snapshot) {
             let layout = state.networkMapState.builds.layout(state.networkMapState.orientation)
-            let isDark = UI.isDarkMode
-            let labelFont = FieldLabel.font
-            let valueFont = AppFonts.genevaList ?? AppFonts.geneva
             let openBinding = Binding<Bool>(
                 get: { state.networkMapState.isInspectorOpen },
                 set: { newValue in
@@ -85,275 +81,306 @@ struct NetworkMapInspectorDialog: Screen {
                 OnWindowFocused { [self] in
                     state._focusedWindow = .networkMapInspector
                 }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                    if !inspector.showDeepProbeModal {
-                        state.closeNetworkMapInspector()
-                    }
-                }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: .command) { [self] in
-                    state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                    state.closeNetworkMapInspector()
-                    state.triggerPrimaryActionForNetworkMapNode(node)
-                }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_R.rawValue), modifiers: .command) { [self] in
-                    state.refreshRemoteHostInspector()
-                }
+                renderShortcuts(for: node, layout: layout)
 
                 Dummy(size: ImVec2(0, 2))
-
-                // 1. Classic Mac OS 9 Get Info header: 32x32 host icon (clickable for devices) +
-                //    vertically centered title/subtitle + top-right `Actions ▾` popup menu
-                let groupBoxW = contentWidth - 4
-                let headerStartX = UI.cursorPos.x
-                let headerRightX = headerStartX + groupBoxW
-                let headerTopY = UI.cursorPos.y
-                let iconDim: Float = node.supportsCustomHardwareIcon ? 40 : 32
-                let customTex = inspector.customIconTextureID
-                let iconTex = (!node.isManualIconOverride && customTex != ImTextureID_Invalid)
-                    ? customTex
-                    : NetworkMapView.iconTexture(for: node.icon, dark: isDark)
-                let hasIcon = iconTex != ImTextureID_Invalid
-                let subtitle = headerSubtitle(for: node)
-                let showDeepProbeButton = shouldOfferDeepProbe(for: node, info: liveInfo)
-                let actions = parityActions(for: node, info: liveInfo, layout: layout)
-                let isProbing = liveInfo?.isProbing == true
-
-                if hasIcon {
-                    SetCursorPos(ImVec2(headerStartX, headerTopY))
-                    if node.supportsCustomHardwareIcon {
-                        renderClickableHostIcon(iconTex: iconTex, node: node, isDark: isDark)
-                    } else {
-                        Image(textureID: iconTex, size: ImVec2(32, 32))
-                    }
-                }
-
-                let textX = hasIcon ? (headerStartX + iconDim + 12) : headerStartX
-                let titleH = UI.calcTextSize(node.title).y
-                if let subtitle, !subtitle.isEmpty {
-                    let subH = UI.calcTextSize(subtitle, font: AppFonts.geneva).y
-                    let textGap: Float = 2
-                    let textBlockH = titleH + textGap + subH
-                    let titleY = headerTopY + floor((iconDim - textBlockH) * 0.5)
-                    SetCursorPos(ImVec2(textX, titleY))
-                    Text(node.title)
-                    SetCursorPos(ImVec2(textX, titleY + titleH + textGap))
-                    Caption(subtitle)
-                } else {
-                    let titleY = headerTopY + floor((iconDim - titleH) * 0.5)
-                    SetCursorPos(ImVec2(textX, titleY))
-                    Text(node.title)
-                }
-
-                // Right-aligned clean Platinum `Actions ▾` menu button (vertically centered in header)
-                let actionBtnFont = AppFonts.charcoalToolbar ?? AppFonts.charcoal
-                let actionBtnH = max(24, UI.frameHeight)
-                let actionsW = PlatinumBevelButton.compactWidth(label: "Actions", iconSize: 0, font: actionBtnFont)
-                let actionsX = max(textX + 120, headerRightX - actionsW)
-                let actionsY = headerTopY + floor((iconDim - actionBtnH) * 0.5)
-                SetCursorPos(ImVec2(actionsX, actionsY))
-                PlatinumBevelButton(
-                    "##nm_insp_actions_btn",
-                    label: "Actions",
-                    labelFont: actionBtnFont,
-                    size: ImVec2(actionsW, actionBtnH),
-                    menuAlignment: .trailing
-                ) { [self] in
-                    ForEachIndex(actions.indices) { i in
-                        let item = actions[i]
-                        if item.startsGroup && i > 0 {
-                            Separator()
-                        }
-                        MenuItem(item.label, shortcut: item.shortcut) {
-                            item.action()
-                        }
-                    }
-                    if node.kind.isDevice {
-                        if !actions.isEmpty { Separator() }
-                        BeginDisabled(isProbing) {
-                            MenuItem(isProbing ? "Refreshing..." : "Refresh", shortcut: "Cmd+R") {
-                                state.refreshRemoteHostInspector()
-                            }
-                        }
-                        if showDeepProbeButton {
-                            let isProbingDeep = liveInfo?.stage == .probingDeep
-                            MenuItem(isProbingDeep ? "Probing System..." : "Deep Probe...", enabled: !isProbingDeep) {
-                                state.promptOrRunDeepProbeForInspector(for: node)
-                            }
-                        }
-                    }
-                    Separator()
-                    MenuItem("Copy Info") {
-                        state.copyNetworkMapNodeInfo(node)
-                    }
-                }
-
-                // Classic Mac Platinum "Choose Icon" modal triggered when clicking the 32x32 host icon
-                if node.supportsCustomHardwareIcon {
-                    OpenPopupTrigger(Self.iconPickerModalName, trigger: state.networkMapState.$pendingOpenIconPicker)
-                    renderChooseIconModal(for: node, isDark: isDark)
-                }
-                SetCursorPos(ImVec2(headerStartX, headerTopY + iconDim + 8))
-
-                // 2. Identity & Network metadata group box
-                let netRows = identityNetworkRows(for: node, info: liveInfo, snapshot: snapshot)
-                let sysRows = systemSoftwareRows(for: node, info: liveInfo)
-                let allLabels = netRows.map(\.0) + sysRows.map(\.0)
-                let widestLabel = allLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 96
-
-                PlatinumGroupBox("Identity & Network", width: groupBoxW) {
-                    let innerLeftX = UI.cursorPos.x
-                    let labelRightX = innerLeftX + widestLabel + 4
-                    ForEachIndex(netRows.indices) { i in
-                        let row = netRows[i]
-                        LabelValueRow(row.0, row.1, labelRightX: labelRightX)
-                    }
-                }
-
-                // 3. System & Software progressive group box (Mac/workstation devices)
-                if node.kind.isDevice && !node.isDedicatedPrinter && (!sysRows.isEmpty || showDeepProbeButton) {
-                    Dummy(size: ImVec2(0, 4))
-                    PlatinumGroupBox("System & Software", width: contentWidth - 4) {
-                        let innerLeftX = UI.cursorPos.x
-                        let labelRightX = innerLeftX + widestLabel + 4
-                        if !sysRows.isEmpty {
-                            ForEachIndex(sysRows.indices) { i in
-                                let row = sysRows[i]
-                                LabelValueRow(row.0, row.1, labelRightX: labelRightX)
-                            }
-                        } else {
-                            WithFont(valueFont) {
-                                TextDisabled("Choose Deep Probe from the Actions menu to see the system, hardware, volumes and running apps.")
-                            }
-                        }
-                        if !inspector.deepError.isEmpty {
-                            ErrorText(inspector.deepError)
-                        }
-                    }
-                }
-
-                // 4. Services & Capabilities — authentic Classic Mac OS 9 multi-column Geneva list
-                let serviceRows = buildServiceRows(for: node, info: liveInfo, snapshot: snapshot)
-                if !serviceRows.isEmpty {
-                    Dummy(size: ImVec2(0, 4))
-                    PlatinumGroupBox("Services & Capabilities", width: contentWidth - 4) {
-                        let tableW = contentWidth - 28
-                        let detailsColW = max(160, tableW - 156 - 16)
-                        let estimatedContentH: Float = serviceRows.reduce(26) { acc, row in
-                            let textW = UI.calcTextSize(row.details, font: valueFont).x
-                            let lines = max(1, Int((textW / detailsColW).rounded(.up)))
-                            return acc + Float(lines) * 18 + 6
-                        }
-                        let tableH = min(148, max(64, estimatedContentH))
-                        ListTable(
-                            "##nm_inspector_services_table",
-                            columns: 2,
-                            size: ImVec2(tableW, tableH)
-                        ) {
-                            TableSetupColumn(
-                                "Service",
-                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                                initWidthOrWeight: 156
-                            )
-                            TableSetupColumn(
-                                "Details",
-                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                                initWidthOrWeight: 1.0
-                            )
-                            TableSetupScrollFreeze(cols: 0, rows: 1)
-                            TableHeadersRow()
-
-                            ForEachIndex(serviceRows.indices) { i in
-                                let row = serviceRows[i]
-                                TableNextRow()
-                                TableSetColumnIndex(0)
-                                if row.icon != ImTextureID_Invalid {
-                                    Image(textureID: row.icon, size: ImVec2(16, 16))
-                                    SameLine(spacing: 6)
-                                }
-                                Text(row.title)
-                                TableSetColumnIndex(1)
-                                if row.fullTooltip != row.details && !row.fullTooltip.isEmpty {
-                                    TextWrapped(row.details).tooltip(row.fullTooltip)
-                                } else {
-                                    TextWrapped(row.details)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 4b. Active LAN Game Lobbies table (when this host or gateway carries active AppleTalk games)
-                let activeLobbies = (node.kind == .p2pPeer || node.kind == .routerGateway)
-                    ? snapshot.activeGameLobbies(forGatewayID: node.id)
-                    : node.gameLobbies
-                if !activeLobbies.isEmpty {
-                    Dummy(size: ImVec2(0, 4))
-                    PlatinumGroupBox("Active Game Lobbies", width: contentWidth - 4) {
-                        let tableW = contentWidth - 28
-                        let rowH: Float = 21
-                        let tableH = min(116, max(58, 22 + Float(activeLobbies.count) * rowH + 4))
-                        ListTable(
-                            "##nm_inspector_game_lobbies_table",
-                            columns: 3,
-                            size: ImVec2(tableW, tableH)
-                        ) {
-                            TableSetupColumn(
-                                "Game",
-                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                                initWidthOrWeight: 152
-                            )
-                            TableSetupColumn(
-                                "Zone / Address",
-                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                                initWidthOrWeight: 118
-                            )
-                            TableSetupColumn(
-                                "AEP Latency",
-                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                                initWidthOrWeight: 1.0
-                            )
-                            TableSetupScrollFreeze(cols: 0, rows: 1)
-                            TableHeadersRow()
-
-                            ForEachIndex(activeLobbies.indices) { i in
-                                let lobby = activeLobbies[i]
-                                let gameTex = SystemIconTextures.shared.gameLobby16
-                                let effectiveLat = lobby.latency ?? node.gameLatency
-                                TableNextRow()
-                                TableSetColumnIndex(0)
-                                if gameTex != ImTextureID_Invalid {
-                                    Image(textureID: gameTex, size: ImVec2(16, 16))
-                                    SameLine(spacing: 6)
-                                }
-                                Text(lobby.gameTitle)
-                                TableSetColumnIndex(1)
-                                let zLabel = lobby.zone == "*" ? lobby.nodeAddressKey : "\(lobby.zone) (\(lobby.nodeAddressKey))"
-                                Text(zLabel)
-                                TableSetColumnIndex(2)
-                                if let lat = effectiveLat {
-                                    let risk = lat.isLockstepStallRisk ? " (Caution: Stall risk)" : ""
-                                    Text("\(lat.compactSummary)\(risk)")
-                                } else {
-                                    Text("Measuring...")
-                                }
-                            }
-                        }
-                    }
-                }
+                let startX = UI.cursorPos.x
+                renderHeader(for: node, layout: layout)
+                renderIdentityAndSystem(of: node, info: liveInfo, snapshot: snapshot)
+                renderServices(of: node, info: liveInfo, snapshot: snapshot)
+                renderGameLobbies(of: node, snapshot: snapshot)
 
                 if !state.networkMapState.clipboardStatusText.isEmpty {
                     Dummy(size: ImVec2(0, 4))
-                    SetCursorPosX(headerStartX)
+                    SetCursorPosX(startX)
                     Caption(state.networkMapState.clipboardStatusText)
                 }
                 Dummy(size: ImVec2(0, 2))
 
-                // On-demand Deep Probe credential modal
                 renderDeepProbeModal(for: node, inspector: inspector, info: liveInfo)
             }
         } else {
             // Node went offline / removed while inspector was open -> close cleanly
             let _ = { state.closeNetworkMapInspector() }()
+        }
+    }
+
+    @UIBuilder private func renderShortcuts(for node: NetworkMapNode, layout: NetworkMapLayout) -> Void {
+        let inspector = state.networkMapState.remoteHostInspector
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+            if !inspector.showDeepProbeModal {
+                state.closeNetworkMapInspector()
+            }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: .command) { [self] in
+            state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+            state.closeNetworkMapInspector()
+            state.triggerPrimaryActionForNetworkMapNode(node)
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_R.rawValue), modifiers: .command) { [self] in
+            state.refreshRemoteHostInspector()
+        }
+    }
+
+    /// The icon, which opens the icon picker on a device, the name, and the Actions menu at the right.
+    @UIBuilder private func renderHeader(for node: NetworkMapNode, layout: NetworkMapLayout) -> Void {
+        let isDark = UI.isDarkMode
+        let headerStartX = UI.cursorPos.x
+        let headerRightX = headerStartX + contentWidth - 4
+        let headerTopY = UI.cursorPos.y
+        let iconDim: Float = node.supportsCustomHardwareIcon ? 40 : 32
+        let customTex = state.networkMapState.remoteHostInspector.customIconTextureID
+        let iconTex = (!node.isManualIconOverride && customTex != ImTextureID_Invalid)
+            ? customTex
+            : NetworkMapView.iconTexture(for: node.icon, dark: isDark)
+        let hasIcon = iconTex != ImTextureID_Invalid
+        let subtitle = headerSubtitle(for: node)
+
+        if hasIcon {
+            SetCursorPos(ImVec2(headerStartX, headerTopY))
+            if node.supportsCustomHardwareIcon {
+                renderClickableHostIcon(iconTex: iconTex, node: node, isDark: isDark)
+            } else {
+                Image(textureID: iconTex, size: ImVec2(32, 32))
+            }
+        }
+
+        let textX = hasIcon ? (headerStartX + iconDim + 12) : headerStartX
+        let titleH = UI.calcTextSize(node.title).y
+        if let subtitle, !subtitle.isEmpty {
+            let subH = UI.calcTextSize(subtitle, font: AppFonts.geneva).y
+            let textGap: Float = 2
+            let textBlockH = titleH + textGap + subH
+            let titleY = headerTopY + floor((iconDim - textBlockH) * 0.5)
+            SetCursorPos(ImVec2(textX, titleY))
+            Text(node.title)
+            SetCursorPos(ImVec2(textX, titleY + titleH + textGap))
+            Caption(subtitle)
+        } else {
+            let titleY = headerTopY + floor((iconDim - titleH) * 0.5)
+            SetCursorPos(ImVec2(textX, titleY))
+            Text(node.title)
+        }
+
+        // Right-aligned clean Platinum `Actions ▾` menu button (vertically centered in header)
+        let actionBtnFont = AppFonts.charcoalToolbar ?? AppFonts.charcoal
+        let actionBtnH = max(24, UI.frameHeight)
+        let actionsW = PlatinumBevelButton.compactWidth(label: "Actions", iconSize: 0, font: actionBtnFont)
+        let actionsX = max(textX + 120, headerRightX - actionsW)
+        let actionsY = headerTopY + floor((iconDim - actionBtnH) * 0.5)
+        SetCursorPos(ImVec2(actionsX, actionsY))
+        renderActionsButton(for: node, layout: layout, font: actionBtnFont, size: ImVec2(actionsW, actionBtnH))
+
+        // Classic Mac Platinum "Choose Icon" modal triggered when clicking the 32x32 host icon
+        if node.supportsCustomHardwareIcon {
+            OpenPopupTrigger(Self.iconPickerModalName, trigger: state.networkMapState.$pendingOpenIconPicker)
+            renderChooseIconModal(for: node, isDark: isDark)
+        }
+        SetCursorPos(ImVec2(headerStartX, headerTopY + iconDim + 8))
+    }
+
+    @UIBuilder private func renderActionsButton(
+        for node: NetworkMapNode, layout: NetworkMapLayout, font: UnsafeMutablePointer<ImFont>?, size: ImVec2
+    ) -> Void {
+        let liveInfo = state.networkMapState.remoteHostInspector.info
+        let actions = parityActions(for: node, info: liveInfo, layout: layout)
+        let isProbing = liveInfo?.isProbing == true
+        PlatinumBevelButton(
+            "##nm_insp_actions_btn",
+            label: "Actions",
+            labelFont: font,
+            size: size,
+            menuAlignment: .trailing
+        ) { [self] in
+            ForEachIndex(actions.indices) { i in
+                let item = actions[i]
+                if item.startsGroup && i > 0 {
+                    Separator()
+                }
+                MenuItem(item.label, shortcut: item.shortcut) {
+                    item.action()
+                }
+            }
+            if node.kind.isDevice {
+                if !actions.isEmpty { Separator() }
+                BeginDisabled(isProbing) {
+                    MenuItem(isProbing ? "Refreshing..." : "Refresh", shortcut: "Cmd+R") {
+                        state.refreshRemoteHostInspector()
+                    }
+                }
+                if shouldOfferDeepProbe(for: node, info: liveInfo) {
+                    let isProbingDeep = liveInfo?.stage == .probingDeep
+                    MenuItem(isProbingDeep ? "Probing System..." : "Deep Probe...", enabled: !isProbingDeep) {
+                        state.promptOrRunDeepProbeForInspector(for: node)
+                    }
+                }
+            }
+            Separator()
+            MenuItem("Copy Info") {
+                state.copyNetworkMapNodeInfo(node)
+            }
+        }
+    }
+
+    /// The "Identity & Network" and "System & Software" boxes, whose labels line up with each other.
+    @UIBuilder private func renderIdentityAndSystem(of node: NetworkMapNode, info liveInfo: RemoteHostInfo?, snapshot: NetworkMapSnapshot) -> Void {
+        let labelFont = FieldLabel.font
+        let showDeepProbeButton = shouldOfferDeepProbe(for: node, info: liveInfo)
+        let netRows = identityNetworkRows(for: node, info: liveInfo, snapshot: snapshot)
+        let sysRows = systemSoftwareRows(for: node, info: liveInfo)
+        let allLabels = netRows.map(\.0) + sysRows.map(\.0)
+        let widestLabel = allLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 96
+
+        PlatinumGroupBox("Identity & Network", width: contentWidth - 4) {
+            let innerLeftX = UI.cursorPos.x
+            let labelRightX = innerLeftX + widestLabel + 4
+            ForEachIndex(netRows.indices) { i in
+                let row = netRows[i]
+                LabelValueRow(row.0, row.1, labelRightX: labelRightX)
+            }
+        }
+
+        if node.kind.isDevice && !node.isDedicatedPrinter && (!sysRows.isEmpty || showDeepProbeButton) {
+            Dummy(size: ImVec2(0, 4))
+            PlatinumGroupBox("System & Software", width: contentWidth - 4) {
+                let innerLeftX = UI.cursorPos.x
+                let labelRightX = innerLeftX + widestLabel + 4
+                if !sysRows.isEmpty {
+                    ForEachIndex(sysRows.indices) { i in
+                        let row = sysRows[i]
+                        LabelValueRow(row.0, row.1, labelRightX: labelRightX)
+                    }
+                } else {
+                    WithFont(AppFonts.genevaList ?? AppFonts.geneva) {
+                        TextDisabled("Choose Deep Probe from the Actions menu to see the system, hardware, volumes and running apps.")
+                    }
+                }
+                if !state.networkMapState.remoteHostInspector.deepError.isEmpty {
+                    ErrorText(state.networkMapState.remoteHostInspector.deepError)
+                }
+            }
+        }
+    }
+
+    @UIBuilder private func renderServices(of node: NetworkMapNode, info liveInfo: RemoteHostInfo?, snapshot: NetworkMapSnapshot) -> Void {
+        let valueFont = AppFonts.genevaList ?? AppFonts.geneva
+        let serviceRows = buildServiceRows(for: node, info: liveInfo, snapshot: snapshot)
+        if !serviceRows.isEmpty {
+            Dummy(size: ImVec2(0, 4))
+            PlatinumGroupBox("Services & Capabilities", width: contentWidth - 4) {
+                let tableW = contentWidth - 28
+                let detailsColW = max(160, tableW - 156 - 16)
+                let estimatedContentH: Float = serviceRows.reduce(26) { acc, row in
+                    let textW = UI.calcTextSize(row.details, font: valueFont).x
+                    let lines = max(1, Int((textW / detailsColW).rounded(.up)))
+                    return acc + Float(lines) * 18 + 6
+                }
+                let tableH = min(148, max(64, estimatedContentH))
+                ListTable(
+                    "##nm_inspector_services_table",
+                    columns: 2,
+                    size: ImVec2(tableW, tableH)
+                ) {
+                    renderServiceRows(serviceRows)
+                }
+            }
+        }
+    }
+
+    @UIBuilder private func renderServiceRows(_ serviceRows: [ServiceDisplayRow]) -> Void {
+        TableSetupColumn(
+            "Service",
+            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+            initWidthOrWeight: 156
+        )
+        TableSetupColumn(
+            "Details",
+            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+            initWidthOrWeight: 1.0
+        )
+        TableSetupScrollFreeze(cols: 0, rows: 1)
+        TableHeadersRow()
+
+        ForEachIndex(serviceRows.indices) { i in
+            let row = serviceRows[i]
+            TableNextRow()
+            TableSetColumnIndex(0)
+            if row.icon != ImTextureID_Invalid {
+                Image(textureID: row.icon, size: ImVec2(16, 16))
+                SameLine(spacing: 6)
+            }
+            Text(row.title)
+            TableSetColumnIndex(1)
+            if row.fullTooltip != row.details && !row.fullTooltip.isEmpty {
+                TextWrapped(row.details).tooltip(row.fullTooltip)
+            } else {
+                TextWrapped(row.details)
+            }
+        }
+    }
+
+    /// The AppleTalk games on this computer, or behind it if it is a gateway.
+    @UIBuilder private func renderGameLobbies(of node: NetworkMapNode, snapshot: NetworkMapSnapshot) -> Void {
+        let activeLobbies = (node.kind == .p2pPeer || node.kind == .routerGateway)
+            ? snapshot.activeGameLobbies(forGatewayID: node.id)
+            : node.gameLobbies
+        if !activeLobbies.isEmpty {
+            Dummy(size: ImVec2(0, 4))
+            PlatinumGroupBox("Active Game Lobbies", width: contentWidth - 4) {
+                let tableW = contentWidth - 28
+                let rowH: Float = 21
+                let tableH = min(116, max(58, 22 + Float(activeLobbies.count) * rowH + 4))
+                ListTable(
+                    "##nm_inspector_game_lobbies_table",
+                    columns: 3,
+                    size: ImVec2(tableW, tableH)
+                ) {
+                    renderGameLobbyRows(activeLobbies, latencyOfNode: node.gameLatency)
+                }
+            }
+        }
+    }
+
+    @UIBuilder private func renderGameLobbyRows(_ activeLobbies: [NetworkMapGameLobby], latencyOfNode: NetworkMapGameLatencyMetrics?) -> Void {
+        TableSetupColumn(
+            "Game",
+            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+            initWidthOrWeight: 152
+        )
+        TableSetupColumn(
+            "Zone / Address",
+            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+            initWidthOrWeight: 118
+        )
+        TableSetupColumn(
+            "AEP Latency",
+            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+            initWidthOrWeight: 1.0
+        )
+        TableSetupScrollFreeze(cols: 0, rows: 1)
+        TableHeadersRow()
+
+        ForEachIndex(activeLobbies.indices) { i in
+            let lobby = activeLobbies[i]
+            let gameTex = SystemIconTextures.shared.gameLobby16
+            let effectiveLat = lobby.latency ?? latencyOfNode
+            TableNextRow()
+            TableSetColumnIndex(0)
+            if gameTex != ImTextureID_Invalid {
+                Image(textureID: gameTex, size: ImVec2(16, 16))
+                SameLine(spacing: 6)
+            }
+            Text(lobby.gameTitle)
+            TableSetColumnIndex(1)
+            let zLabel = lobby.zone == "*" ? lobby.nodeAddressKey : "\(lobby.zone) (\(lobby.nodeAddressKey))"
+            Text(zLabel)
+            TableSetColumnIndex(2)
+            if let lat = effectiveLat {
+                let risk = lat.isLockstepStallRisk ? " (Caution: Stall risk)" : ""
+                Text("\(lat.compactSummary)\(risk)")
+            } else {
+                Text("Measuring...")
+            }
         }
     }
 
@@ -724,7 +751,7 @@ struct NetworkMapInspectorDialog: Screen {
         if let nbpList = info?.nbpEntities {
             let knownTypes: Set<String> = [
                 "afpserver", "mls 2.0", "mls 1.0", "ppctoolbox", "workstation",
-                "laserwriter", "imagewriter", "lq", "deskwriter", "epsonlq2", "colorstylewriter6000", "lwselect300", "timelord",
+                "laserwriter", "imagewriter", "lq", "deskwriter", "epsonlq2", "epson stylus color 880", "colorstylewriter6000", "lwselect300", "timelord",
                 "ipgateway", "ipaddress", "timbuktu host", "timbuktu host windows", "timbuktu",
             ]
             let gameTypes = Set(node.gameLobbies.map { $0.nbpType.lowercased() })

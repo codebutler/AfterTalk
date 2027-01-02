@@ -105,7 +105,7 @@ enum WASIWebSerialBridge {
         aftertalk_serial_is_supported() != 0
     }
 
-    // Live runtime flags & counters (single-threaded WASI reactor).
+    // Live runtime flags and counters. They need no lock: the browser module has one thread.
     nonisolated(unsafe) static var arapPortOpen: Bool = false
     nonisolated(unsafe) static var arapPortLabel: String = ""
     nonisolated(unsafe) static var arapRxBytes: UInt64 = 0
@@ -289,7 +289,7 @@ enum WASIWebSerialBridge {
 /// `AppleTalkCore.SerialByteStream` implementation streaming raw bytes between
 /// AfterTalk's `ARAPSession` / `DialInAutoSession` and the browser's WebSerial API
 /// (`aftertalk_serial_tx` / `aftertalk_serial_rx`).
-final class WASIWebSerialByteStream: SerialByteStream, @unchecked Sendable {
+final class WASIWebSerialByteStream: SerialByteStream, @unchecked Sendable { // The browser module has one thread.
     let baudRate: UInt32
     let hardwareFlowControl: Bool
 
@@ -412,7 +412,7 @@ final class WASIWebSerialByteStream: SerialByteStream, @unchecked Sendable {
 /// `AppleTalkCore.SerialByteStream` implementation wrapping an accepted ``WASIVNetTCPConnection``
 /// so `ARAPSession` and `DialInAutoSession` accept ARAP dial-in connections over virtual TCP
 /// (`10.0.2.1:<port>`, default `2323`) from Classic Mac emulators, WiModem232 bridges, or Wisp peers.
-final class WASIVNetTCPByteStream: SerialByteStream, @unchecked Sendable {
+final class WASIVNetTCPByteStream: SerialByteStream, @unchecked Sendable { // The browser module has one thread.
     let deviceDescription: String
 
     private let connection: WASIVNetTCPConnection

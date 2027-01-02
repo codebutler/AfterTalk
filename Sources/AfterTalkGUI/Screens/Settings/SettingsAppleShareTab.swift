@@ -63,6 +63,49 @@ extension SettingsScreen {
             gap: 10
         )
 
+        renderAppleShareNetwork(width: width)
+
+        Spacing()
+
+        renderAppleShareAccess(width: width, labelColX: labelColX)
+
+        Spacing()
+
+        BottomDockedLayout("##appleshare_pane", spacing: 8, minContentHeight: 140) { [self] boxAvailH in
+            PlatinumGroupBox("Shared Volumes", width: width, height: boxAvailH) { [self] in
+                BottomDockedLayout(
+                    "##appleshare_volumes",
+                    spacing: 8,
+                    minContentHeight: 84,
+                    anchorFooterToBottom: false
+                ) { [self] foldersTableH in
+                    ListTable(
+                        "##shared_folders_table",
+                        columns: 4,
+                        size: ImVec2(boxInnerWidth, foldersTableH)
+                    ) { [self] in
+                        renderVolumeTable()
+                    }
+
+                } footer: { [self] in
+                    renderVolumeButtons()
+                }
+
+                renderFolderEditModal()
+                renderProxyVolumeModal()
+            }
+        } footer: { [self] in
+            renderPaneFooter(
+                error: sharing.errorMessage.isEmpty ? sharing.warning : sharing.errorMessage,
+                linksPrefix: "Vintage Mac software:",
+                links: [
+                    ExternalLinkItem(label: "AppleShare Client 3.x", url: "https://macintoshgarden.org/apps/appleshare-client-372"),
+                ]
+            )
+        }
+    }
+
+    @UIBuilder private func renderAppleShareNetwork(width: Float) -> Void {
         PlatinumGroupBox("Network", width: width) { [self] in
             BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
                 let tcpBinding = Binding<Bool>(
@@ -97,9 +140,10 @@ extension SettingsScreen {
                 }
             }
         }
+    }
 
-        Spacing()
-
+    @UIBuilder private func renderAppleShareAccess(width: Float, labelColX: Float) -> Void {
+        let boxInnerWidth: Float = width - 20
         PlatinumGroupBox("Access", width: width) { [self] in
             BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
                 let guestBinding = Binding<Bool>(
@@ -139,250 +183,232 @@ extension SettingsScreen {
                     .onDeactivatedAfterEdit { sharing.persistConfig() }
             }
         }
+    }
 
-        Spacing()
+    @UIBuilder private func renderVolumeTable() -> Void {
+        TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
+        TableSetupColumn("Source / Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.33)
+        TableSetupColumn("Status / Backup", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
+        TableSetupColumn("Peer Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
+        TableSetupScrollFreeze(cols: 0, rows: 1)
+        TableHeadersRow()
 
-        BottomDockedLayout("##appleshare_pane", spacing: 8, minContentHeight: 140) { [self] boxAvailH in
-            PlatinumGroupBox("Shared Volumes", width: width, height: boxAvailH) { [self] in
-                BottomDockedLayout(
-                    "##appleshare_volumes",
-                    spacing: 8,
-                    minContentHeight: 84,
-                    anchorFooterToBottom: false
-                ) { [self] foldersTableH in
-                    ListTable(
-                        "##shared_folders_table",
-                        columns: 4,
-                        size: ImVec2(boxInnerWidth, foldersTableH)
-                    ) { [self] in
-                TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
-                TableSetupColumn("Source / Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.33)
-                TableSetupColumn("Status / Backup", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
-                TableSetupColumn("Peer Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
-                TableSetupScrollFreeze(cols: 0, rows: 1)
-                TableHeadersRow()
+        if sharing.volumes.isEmpty {
+            TableNextRow()
+            TableNextColumn()
+            TextDisabled("No volumes added. Click Add... or drop a folder or disk image here.")
+            TableNextColumn()
+            TableNextColumn()
+            TableNextColumn()
+        } else {
+            ForEachIndex(0..<sharing.volumes.count) { i in
+                let v = sharing.volumes[i]
+                let isSel = (sharing.selectedVolumeIndex == Int32(i))
+                let textCol = UI.platinumRowTextColor(selected: isSel)
+                let overrideCount = appState.p2pService.snapshot.trustedPeers.filter { $0.shareOverrides[v.name] != nil }.count
+                let isDiskImg = v.isDiskImage
+                let isRemoteAFP = v.isRemoteAFP
+                let tmDisplay = storageText(of: v)
+                let audienceDisplay = audienceText(of: v)
+                let p2pSummary = overrideCount > 0
+                    ? "\(audienceDisplay.label), +\(overrideCount)"
+                    : audienceDisplay.label
 
-                if sharing.volumes.isEmpty {
-                    TableNextRow()
-                    TableNextColumn()
-                    TextDisabled("No volumes added. Click Add... or drop a folder or disk image here.")
-                    TableNextColumn()
-                    TableNextColumn()
-                    TableNextColumn()
+                ListTableRow(selected: isSel)
+                TableNextColumn()
+                let rowIcon: ImTextureID
+                if isRemoteAFP {
+                    rowIcon = SystemIconTextures.shared.appleShare16
+                } else if isDiskImg {
+                    rowIcon = SystemIconTextures.shared.volume16
                 } else {
-                    ForEachIndex(0..<sharing.volumes.count) { i in
-                        let v = sharing.volumes[i]
-                        let isSel = (sharing.selectedVolumeIndex == Int32(i))
-                        let textCol = UI.platinumRowTextColor(selected: isSel)
-                        let overrideCount = appState.p2pService.snapshot.trustedPeers.filter { $0.shareOverrides[v.name] != nil }.count
-                        let isGlobalRO = sharing.readOnly
-                        let isDiskImg = v.isDiskImage
-                        let isRemoteAFP = v.isRemoteAFP
-                        let isFolderRO = v.isReadOnly || isDiskImg
-                        let effectiveRO = isGlobalRO || isFolderRO
-                        let tmDisplay: (label: String, tooltip: String?) = {
-                            if isDiskImg {
-                                return (
-                                    "Read-only",
-                                    "Classic Mac disk image served read-only (CNIDs, data/resource forks, and FinderInfo preserved)."
-                                )
-                            }
-                            if isRemoteAFP {
-                                return (
-                                    effectiveRO ? "TCP Bridge, RO" : "TCP Bridge, R/W",
-                                    "Bridges an upstream AFP-over-TCP server with zero host mounting (preserves data/resource forks and FinderInfo)."
-                                )
-                            }
-                            if v.isTimeMachineTarget {
-                                if effectiveRO {
-                                    return ("Off (RO)", "Time Machine targets require read-write access.")
-                                }
-                                if let cap = v.quotaDisplayLabel {
-                                    return ("TM (\(cap))", "Advertised via Bonjour _adisk._tcp with a \(cap) size cap.")
-                                }
-                                return ("Time Machine", "Advertised via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine.")
-                            }
-                            if let cap = v.quotaDisplayLabel {
-                                return ("Cap: \(cap)", "Maximum volume size cap of \(cap) enforced on writes.")
-                            }
-                            return (isFolderRO ? "Read-only" : "Read & Write", nil)
-                        }()
-                        let audienceDisplay: (label: String, tooltip: String?) = {
-                            switch v.p2pAudience {
-                            case .localLANOnly:
-                                if isDiskImg {
-                                    return ("LAN Only (RO)", "Disk image volumes are always served read-only.")
-                                } else if isGlobalRO {
-                                    return ("LAN Only (RO)", "Global Read-only access is enabled for all shared volumes.")
-                                } else if isFolderRO {
-                                    return ("LAN Only (RO)", "This volume is set to read-only.")
-                                }
-                                return ("LAN Only", nil)
-                            case .trustedReadOnly:
-                                return (
-                                    "Read-only",
-                                    isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
-                                )
-                            case .trustedReadWrite:
-                                if isDiskImg {
-                                    return (
-                                        "Read-only (image)",
-                                        "Disk image volumes are always read-only."
-                                    )
-                                } else if isGlobalRO {
-                                    return (
-                                        "Read-only (global)",
-                                        "Peer Access is set to Read & Write, but global Read-only access clamps all shared volumes to read-only."
-                                    )
-                                } else if isFolderRO {
-                                    return (
-                                        "Read-only (volume)",
-                                        "Peer Access is set to Read & Write, but this volume is set to read-only."
-                                    )
-                                }
-                                return ("Read & Write", nil)
-                            case .publicReadOnly:
-                                return (
-                                    "Public",
-                                    isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
-                                )
-                            }
-                        }()
-                        let p2pSummary = overrideCount > 0
-                            ? "\(audienceDisplay.label), +\(overrideCount)"
-                            : audienceDisplay.label
-
-                        ListTableRow(selected: isSel)
-                        TableNextColumn()
-                        let rowIcon: ImTextureID
-                        if isRemoteAFP {
-                            rowIcon = SystemIconTextures.shared.appleShare16
-                        } else if isDiskImg {
-                            rowIcon = SystemIconTextures.shared.volume16
-                        } else {
-                            rowIcon = SystemIconTextures.shared.folder16
-                        }
-                        Image(textureID: rowIcon, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Selectable(
-                            "\(v.name)##share_vol_\(i)",
-                            selected: .constant(isSel),
-                            flags: ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue |
-                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                            )
-                        ) {
-                            sharing.selectedVolumeIndex = Int32(i)
-                        }
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        .onDoubleClicked {
-                            guard !sharing.isStarting else { return }
-                            sharing.selectedVolumeIndex = Int32(i)
-                            if v.isRemoteAFP {
-                                sharing.openEditProxyVolumeModal(at: i, compatibleServers: compatibleTCPSavedServers)
-                            } else {
-                                sharing.volumeNameDraft = nil
-                                appState.p2pService.showFolderEditModal = true
-                            }
-                        }
-
-                        TableNextColumn()
-                        Text(v.path)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        if let tmTip = tmDisplay.tooltip {
-                            Text(tmDisplay.label)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .tooltip(tmTip)
-                        } else {
-                            Text(tmDisplay.label)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        }
-
-                        TableNextColumn()
-                        if let tip = audienceDisplay.tooltip {
-                            Text(p2pSummary)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .tooltip(tip)
-                        } else {
-                            Text(p2pSummary)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        }
-                    }
+                    rowIcon = SystemIconTextures.shared.folder16
                 }
-            }
-
-                } footer: { [self] in
-                    let canRemoveSelected = hasSelectedVolume && (!sharing.isRunning || sharing.volumes.count > 1)
-                    let canAddFolder = PlatformBridge.supportsSharedFolderPicker
-                    let canAddImage = PlatformBridge.supportsDiskImagePicker
-                    #if os(WASI)
-                    let canAddRemoteAFP = false
-                    #else
-                    let canAddRemoteAFP = true
-                    #endif
-                    let canAddAny = canAddFolder || canAddImage || canAddRemoteAFP
-                    ListButtonBar(
-                        id: "fs",
-                        add: .init(
-                            enabled: canAddAny && !sharing.isStarting,
-                            tooltip: "Add a local folder, classic disk image, or bridged remote AFP-over-TCP server."
-                        ),
-                        edit: .init(enabled: hasSelectedVolume && !sharing.isStarting) { [self] in
-                            let idx = Int(sharing.selectedVolumeIndex)
-                            if idx >= 0, idx < sharing.volumes.count, sharing.volumes[idx].isRemoteAFP {
-                                sharing.openEditProxyVolumeModal(at: idx, compatibleServers: compatibleTCPSavedServers)
-                            } else {
-                                sharing.volumeNameDraft = nil
-                                appState.p2pService.showFolderEditModal = true
-                            }
-                        },
-                        remove: .init(
-                            enabled: canRemoveSelected && !sharing.isStarting,
-                            tooltip: sharing.isRunning && hasSelectedVolume && sharing.volumes.count <= 1
-                                ? "AppleShare requires at least one shared volume while running." : nil
-                        ) { [self] in
-                            sharing.removeSelectedVolume()
-                        }
+                Image(textureID: rowIcon, size: ImVec2(14, 14))
+                SameLine(spacing: 5)
+                Selectable(
+                    "\(v.name)##share_vol_\(i)",
+                    selected: .constant(isSel),
+                    flags: ImGuiSelectableFlags(
+                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                        ImGuiSelectableFlags_AllowOverlap.rawValue |
+                        ImGuiSelectableFlags_AllowDoubleClick.rawValue
                     )
-                    .addMenu { [self] in
-                        MenuItem("Folder...", enabled: canAddFolder) { [self] in
-                            PlatformBridge.pickSharedFolders(readOnly: sharing.readOnly) { picked in
-                                for folder in picked {
-                                    sharing.addVolume(
-                                        name: folder.name,
-                                        path: folder.path,
-                                        isReadOnly: folder.readOnly
-                                    )
-                                }
-                            }
-                        }
-                        MenuItem("Disk Image...", enabled: canAddImage) { [self] in
-                            PlatformBridge.pickDiskImages { urls in
-                                for url in urls {
-                                    _ = sharing.addDiskImage(url: url)
-                                }
-                            }
-                        }
-                        MenuItem("Remote AFP Server...", enabled: canAddRemoteAFP) { [self] in
-                            sharing.openAddProxyVolumeModal(compatibleServers: compatibleTCPSavedServers)
-                        }
+                ) {
+                    sharing.selectedVolumeIndex = Int32(i)
+                }
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                .onDoubleClicked {
+                    guard !sharing.isStarting else { return }
+                    sharing.selectedVolumeIndex = Int32(i)
+                    if v.isRemoteAFP {
+                        sharing.openEditProxyVolumeModal(at: i, compatibleServers: compatibleTCPSavedServers)
+                    } else {
+                        sharing.volumeNameDraft = nil
+                        appState.p2pService.showFolderEditModal = true
                     }
                 }
 
-                renderFolderEditModal()
-                renderProxyVolumeModal()
+                TableNextColumn()
+                Text(v.path)
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                TableNextColumn()
+                if let tmTip = tmDisplay.tooltip {
+                    Text(tmDisplay.label)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .tooltip(tmTip)
+                } else {
+                    Text(tmDisplay.label)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                }
+
+                TableNextColumn()
+                if let tip = audienceDisplay.tooltip {
+                    Text(p2pSummary)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .tooltip(tip)
+                } else {
+                    Text(p2pSummary)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                }
             }
-        } footer: { [self] in
-            renderPaneFooter(
-                error: sharing.errorMessage.isEmpty ? sharing.warning : sharing.errorMessage,
-                linksPrefix: "Vintage Mac software:",
-                links: [
-                    ExternalLinkItem(label: "AppleShare Client 3.x", url: "https://macintoshgarden.org/apps/appleshare-client-372"),
-                ]
+        }
+    }
+
+    /// What the "Status / Backup" column says about a volume.
+    private func storageText(of v: SharedVolumeConfig) -> (label: String, tooltip: String?) {
+        let isDiskImg = v.isDiskImage
+        let isFolderRO = v.isReadOnly || isDiskImg
+        let effectiveRO = sharing.readOnly || isFolderRO
+        if isDiskImg {
+            return (
+                "Read-only",
+                "Classic Mac disk image served read-only (CNIDs, data/resource forks, and FinderInfo preserved)."
             )
+        }
+        if v.isRemoteAFP {
+            return (
+                effectiveRO ? "TCP Bridge, RO" : "TCP Bridge, R/W",
+                "Bridges an upstream AFP-over-TCP server with zero host mounting (preserves data/resource forks and FinderInfo)."
+            )
+        }
+        if v.isTimeMachineTarget {
+            if effectiveRO {
+                return ("Off (RO)", "Time Machine targets require read-write access.")
+            }
+            if let cap = v.quotaDisplayLabel {
+                return ("TM (\(cap))", "Advertised via Bonjour _adisk._tcp with a \(cap) size cap.")
+            }
+            return ("Time Machine", "Advertised via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine.")
+        }
+        if let cap = v.quotaDisplayLabel {
+            return ("Cap: \(cap)", "Maximum volume size cap of \(cap) enforced on writes.")
+        }
+        return (isFolderRO ? "Read-only" : "Read & Write", nil)
+    }
+
+    /// What the "Peer Access" column says about a volume.
+    private func audienceText(of v: SharedVolumeConfig) -> (label: String, tooltip: String?) {
+        let isGlobalRO = sharing.readOnly
+        let isDiskImg = v.isDiskImage
+        let isFolderRO = v.isReadOnly || isDiskImg
+        switch v.p2pAudience {
+        case .localLANOnly:
+            if isDiskImg {
+                return ("LAN Only (RO)", "Disk image volumes are always served read-only.")
+            } else if isGlobalRO {
+                return ("LAN Only (RO)", "Global Read-only access is enabled for all shared volumes.")
+            } else if isFolderRO {
+                return ("LAN Only (RO)", "This volume is set to read-only.")
+            }
+            return ("LAN Only", nil)
+        case .trustedReadOnly:
+            return (
+                "Read-only",
+                isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
+            )
+        case .trustedReadWrite:
+            if isDiskImg {
+                return (
+                    "Read-only (image)",
+                    "Disk image volumes are always read-only."
+                )
+            } else if isGlobalRO {
+                return (
+                    "Read-only (global)",
+                    "Peer Access is set to Read & Write, but global Read-only access clamps all shared volumes to read-only."
+                )
+            } else if isFolderRO {
+                return (
+                    "Read-only (volume)",
+                    "Peer Access is set to Read & Write, but this volume is set to read-only."
+                )
+            }
+            return ("Read & Write", nil)
+        case .publicReadOnly:
+            return (
+                "Public",
+                isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
+            )
+        }
+    }
+
+    @UIBuilder private func renderVolumeButtons() -> Void {
+        let canRemoveSelected = hasSelectedVolume && (!sharing.isRunning || sharing.volumes.count > 1)
+        let canAddFolder = PlatformBridge.supportsSharedFolderPicker
+        let canAddImage = PlatformBridge.supportsDiskImagePicker
+        #if os(WASI)
+        let canAddRemoteAFP = false
+        #else
+        let canAddRemoteAFP = true
+        #endif
+        let canAddAny = canAddFolder || canAddImage || canAddRemoteAFP
+        ListButtonBar(
+            id: "fs",
+            add: .init(
+                enabled: canAddAny && !sharing.isStarting,
+                tooltip: "Add a local folder, classic disk image, or bridged remote AFP-over-TCP server."
+            ),
+            edit: .init(enabled: hasSelectedVolume && !sharing.isStarting) { [self] in
+                let idx = Int(sharing.selectedVolumeIndex)
+                if idx >= 0, idx < sharing.volumes.count, sharing.volumes[idx].isRemoteAFP {
+                    sharing.openEditProxyVolumeModal(at: idx, compatibleServers: compatibleTCPSavedServers)
+                } else {
+                    sharing.volumeNameDraft = nil
+                    appState.p2pService.showFolderEditModal = true
+                }
+            },
+            remove: .init(
+                enabled: canRemoveSelected && !sharing.isStarting,
+                tooltip: sharing.isRunning && hasSelectedVolume && sharing.volumes.count <= 1
+                    ? "AppleShare requires at least one shared volume while running." : nil
+            ) { [self] in
+                sharing.removeSelectedVolume()
+            }
+        )
+        .addMenu { [self] in
+            MenuItem("Folder...", enabled: canAddFolder) { [self] in
+                PlatformBridge.pickSharedFolders(readOnly: sharing.readOnly) { picked in
+                    for folder in picked {
+                        sharing.addVolume(
+                            name: folder.name,
+                            path: folder.path,
+                            isReadOnly: folder.readOnly
+                        )
+                    }
+                }
+            }
+            MenuItem("Disk Image...", enabled: canAddImage) { [self] in
+                PlatformBridge.pickDiskImages { urls in
+                    for url in urls {
+                        _ = sharing.addDiskImage(url: url)
+                    }
+                }
+            }
+            MenuItem("Remote AFP Server...", enabled: canAddRemoteAFP) { [self] in
+                sharing.openAddProxyVolumeModal(compatibleServers: compatibleTCPSavedServers)
+            }
         }
     }
 
@@ -425,24 +451,6 @@ extension SettingsScreen {
                     set: { val in
                         guard val == sharing.volumes[idx].guestReadOnly else { return }
                         sharing.updateVolume(at: idx, guestReadOnly: !val)
-                    }
-                )
-                let folderTMBinding = Binding<Bool>(
-                    get: { !modalEffectiveRO && sharing.volumes[idx].isTimeMachineTarget },
-                    set: { val in
-                        guard !isDiskImg, val != sharing.volumes[idx].isTimeMachineTarget else { return }
-                        sharing.updateVolume(at: idx, isTimeMachineTarget: val)
-                    }
-                )
-                let folderQuotaGBBinding = Binding<String>(
-                    get: { isDiskImg ? "" : sharing.volumes[idx].quotaGigabytesText },
-                    set: { raw in
-                        guard !isDiskImg else { return }
-                        let filtered = String(raw.filter(\.isNumber).prefix(6))
-                        let mb = SharedVolumeConfig.quotaMegabytes(fromGigabytesText: filtered)
-                        if mb != sharing.volumes[idx].quotaMegabytes {
-                            sharing.updateVolume(at: idx, quotaMegabytes: .some(mb))
-                        }
                     }
                 )
                 let audienceBinding = Binding<Int32>(
@@ -490,34 +498,7 @@ extension SettingsScreen {
                         .tooltip(guestWriteTooltip(isReadOnly: modalEffectiveRO), allowWhenDisabled: true)
                 }
 
-                Text("Time Machine:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: lblX)
-                BeginDisabled(sharing.isStarting || modalEffectiveRO) {
-                    Checkbox("Time Machine Target (_adisk._tcp)", value: folderTMBinding)
-                        .tooltip(
-                            isDiskImg
-                                ? "Disk image volumes are read-only and cannot be Time Machine targets."
-                                : (modalEffectiveRO
-                                    ? "Time Machine targets require read-write access."
-                                    : "Advertise this volume via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine."),
-                            allowWhenDisabled: true
-                        )
-                }
-
-                BeginDisabled(sharing.isStarting || isDiskImg) {
-                    Text("Max Size (GB):").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: lblX)
-                    SetNextItemWidth(88)
-                    InputTextWithHint("##fs_modal_quota_gb", hint: isDiskImg ? "Fixed" : "Unlimited", text: folderQuotaGBBinding)
-                        .tooltip(
-                            isDiskImg
-                                ? "Disk image volumes report their exact HFS image size."
-                                : "Optional maximum volume size cap in GB reported to clients and Time Machine (blank = unlimited).",
-                            allowWhenDisabled: true
-                        )
-                    SameLine(spacing: 8)
-                    Caption(isDiskImg ? "Fixed image size" : "Time Machine quota (GB, blank = unlimited)").alignTextToFramePadding()
-                }
+                renderTimeMachineFields(volumeAt: idx, isReadOnly: modalEffectiveRO, labelColX: lblX)
 
                 BeginDisabled(sharing.isStarting) {
                     Text("Peer Access:").alignTextToFramePadding()
@@ -541,48 +522,7 @@ extension SettingsScreen {
                 }
 
                 Spacing()
-                let peers = p2p.snapshot.trustedPeers
-                PlatinumGroupBox("Peer Overrides", width: modalW) {
-                    if peers.isEmpty {
-                        TextDisabled("No trusted peers yet. Add peers in Settings > Peers.")
-                    } else {
-                        let innerW = modalW - 20
-                        let comboW: Float = 144
-                        let comboX = innerW - comboW
-                        ForEachIndex(0..<peers.count) { pi in
-                            let peer = peers[pi]
-                            let current = peer.shareOverrides[vol.name]
-                            let preview = current?.displayLabel ?? "Default"
-                            let peerIcon = SystemIconTextures.shared.peer16
-                            Canvas(width: 14, height: 22) { dl, rect in
-                                dl.pointee.AddImage(
-                                    ImTextureRef(peerIcon),
-                                    ImVec2(rect.minX, rect.minY + 4),
-                                    ImVec2(rect.minX + 14, rect.minY + 18),
-                                    ImVec2(0, 0),
-                                    ImVec2(1, 1),
-                                    0xFFFFFFFF
-                                )
-                            }
-                            SameLine(spacing: 6)
-                            Text(peer.displayName).alignTextToFramePadding()
-                            SameLine(offsetFromStartX: comboX)
-                            SetNextItemWidth(comboW)
-                            Combo("##fs_peer_ov_\(pi)", previewValue: preview) {
-                                Selectable("Default", selected: .constant(current == nil)) {
-                                    p2p.setShareOverride(peerID: peer.peerID, shareName: vol.name, level: nil)
-                                }
-                                Separator()
-                                ForEachIndex(AFPShareAccessLevel.allCases.indices) { li in
-                                    let lvl = AFPShareAccessLevel.allCases[li]
-                                    Selectable(lvl.displayLabel, selected: .constant(current == lvl)) {
-                                        p2p.setShareOverride(peerID: peer.peerID, shareName: vol.name, level: lvl)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                renderPeerOverrides(of: vol, width: modalW)
 
                 DialogButtonBar(
                     trailing: [
@@ -608,6 +548,102 @@ extension SettingsScreen {
         }
     }
 
+    @UIBuilder private func renderTimeMachineFields(volumeAt idx: Int, isReadOnly modalEffectiveRO: Bool, labelColX lblX: Float) -> Void {
+        let isDiskImg = sharing.volumes[idx].isDiskImage
+        let folderTMBinding = Binding<Bool>(
+            get: { !modalEffectiveRO && sharing.volumes[idx].isTimeMachineTarget },
+            set: { val in
+                guard !isDiskImg, val != sharing.volumes[idx].isTimeMachineTarget else { return }
+                sharing.updateVolume(at: idx, isTimeMachineTarget: val)
+            }
+        )
+        let folderQuotaGBBinding = Binding<String>(
+            get: { isDiskImg ? "" : sharing.volumes[idx].quotaGigabytesText },
+            set: { raw in
+                guard !isDiskImg else { return }
+                let filtered = String(raw.filter(\.isNumber).prefix(6))
+                let mb = SharedVolumeConfig.quotaMegabytes(fromGigabytesText: filtered)
+                if mb != sharing.volumes[idx].quotaMegabytes {
+                    sharing.updateVolume(at: idx, quotaMegabytes: .some(mb))
+                }
+            }
+        )
+        Text("Time Machine:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: lblX)
+        BeginDisabled(sharing.isStarting || modalEffectiveRO) {
+            Checkbox("Time Machine Target (_adisk._tcp)", value: folderTMBinding)
+                .tooltip(
+                    isDiskImg
+                        ? "Disk image volumes are read-only and cannot be Time Machine targets."
+                        : (modalEffectiveRO
+                            ? "Time Machine targets require read-write access."
+                            : "Advertise this volume via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine."),
+                    allowWhenDisabled: true
+                )
+        }
+
+        BeginDisabled(sharing.isStarting || isDiskImg) {
+            Text("Max Size (GB):").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            SetNextItemWidth(88)
+            InputTextWithHint("##fs_modal_quota_gb", hint: isDiskImg ? "Fixed" : "Unlimited", text: folderQuotaGBBinding)
+                .tooltip(
+                    isDiskImg
+                        ? "Disk image volumes report their exact HFS image size."
+                        : "Optional maximum volume size cap in GB reported to clients and Time Machine (blank = unlimited).",
+                    allowWhenDisabled: true
+                )
+            SameLine(spacing: 8)
+            Caption(isDiskImg ? "Fixed image size" : "Time Machine quota (GB, blank = unlimited)").alignTextToFramePadding()
+        }
+    }
+
+    @UIBuilder private func renderPeerOverrides(of vol: SharedVolumeConfig, width modalW: Float) -> Void {
+        let p2p = appState.p2pService
+        let peers = p2p.snapshot.trustedPeers
+        PlatinumGroupBox("Peer Overrides", width: modalW) {
+            if peers.isEmpty {
+                TextDisabled("No trusted peers yet. Add peers in Settings > Peers.")
+            } else {
+                let innerW = modalW - 20
+                let comboW: Float = 144
+                let comboX = innerW - comboW
+                ForEachIndex(0..<peers.count) { pi in
+                    let peer = peers[pi]
+                    let current = peer.shareOverrides[vol.name]
+                    let preview = current?.displayLabel ?? "Default"
+                    let peerIcon = SystemIconTextures.shared.peer16
+                    Canvas(width: 14, height: 22) { dl, rect in
+                        dl.pointee.AddImage(
+                            ImTextureRef(peerIcon),
+                            ImVec2(rect.minX, rect.minY + 4),
+                            ImVec2(rect.minX + 14, rect.minY + 18),
+                            ImVec2(0, 0),
+                            ImVec2(1, 1),
+                            0xFFFFFFFF
+                        )
+                    }
+                    SameLine(spacing: 6)
+                    Text(peer.displayName).alignTextToFramePadding()
+                    SameLine(offsetFromStartX: comboX)
+                    SetNextItemWidth(comboW)
+                    Combo("##fs_peer_ov_\(pi)", previewValue: preview) {
+                        Selectable("Default", selected: .constant(current == nil)) {
+                            p2p.setShareOverride(peerID: peer.peerID, shareName: vol.name, level: nil)
+                        }
+                        Separator()
+                        ForEachIndex(AFPShareAccessLevel.allCases.indices) { li in
+                            let lvl = AFPShareAccessLevel.allCases[li]
+                            Selectable(lvl.displayLabel, selected: .constant(current == lvl)) {
+                                p2p.setShareOverride(peerID: peer.peerID, shareName: vol.name, level: lvl)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Saved servers compatible with AFP-over-TCP (DSI) proxying (`transportType == "tcp"`).
     /// Excludes AppleTalk-only saved servers (`ethertalk`, `ltoudp`, `aurp`).
     private var compatibleTCPSavedServers: [SavedServer] {
@@ -623,7 +659,6 @@ extension SettingsScreen {
             let selectedSavedServer: SavedServer? = sharing.proxySelectedSavedServerKey.flatMap { key in
                 compatibleServers.first(where: { $0.key == key })
             }
-            let usingSavedServer = selectedSavedServer != nil
 
             let padX: Float = UI.cursorPos.x
             let modalW: Float = 456
@@ -648,28 +683,7 @@ extension SettingsScreen {
 
             // Saved Server picker (shown whenever at least one compatible TCP AFP saved server exists)
             if !compatibleServers.isEmpty {
-                let serverPreview: String
-                if let srv = selectedSavedServer {
-                    serverPreview = "\(srv.name) (\(srv.connectionDescription))"
-                } else {
-                    serverPreview = "Custom Server..."
-                }
-                Text("Server:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: lblX)
-                SetNextItemWidth(fldW)
-                Combo("##fs_proxy_saved_server", previewValue: serverPreview) {
-                    ForEachIndex(0..<compatibleServers.count) { si in
-                        let srv = compatibleServers[si]
-                        let isSel = (selectedSavedServer?.key == srv.key)
-                        Selectable("\(srv.name) (\(srv.connectionDescription))##fs_proxy_srv_\(si)", selected: .constant(isSel)) {
-                            sharing.applySavedServerToProxyModal(srv)
-                        }
-                    }
-                    Separator()
-                    Selectable("Custom Server...##fs_proxy_srv_new", selected: .constant(!usingSavedServer)) {
-                        sharing.selectAddNewServerInProxyModal()
-                    }
-                }
+                renderSavedServerPicker(compatibleServers, selected: selectedSavedServer, labelColX: lblX, fieldWidth: fldW)
             }
 
             if selectedSavedServer != nil {
@@ -687,58 +701,7 @@ extension SettingsScreen {
                 SameLine(offsetFromStartX: lblX)
                 Checkbox("Read-only", value: sharing.$proxyIsReadOnly)
             } else {
-                // Manual "Add New Server..." form (full Host, Port, Guest/Username/Password inputs)
-                let portLabelW = UI.calcTextSize("Port:").x
-                let portFieldW: Float = 60
-                let hostFieldW = max(120, fldW - portLabelW - portFieldW - 18)
-
-                let portBinding = Binding<String>(
-                    get: { sharing.proxyPort },
-                    set: { sharing.proxyPort = String($0.filter(\.isNumber).prefix(5)) }
-                )
-
-                Text("Server Host:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: lblX)
-                SetNextItemWidth(hostFieldW)
-                InputTextWithHint("##fs_proxy_host", hint: "192.168.1.50 or mac.local", text: sharing.$proxyHost)
-                SameLine(spacing: 10)
-                Text("Port:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(portFieldW)
-                InputText("##fs_proxy_port", text: portBinding)
-
-                Text("Remote Volume:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: lblX)
-                SetNextItemWidth(fldW)
-                InputTextWithHint("##fs_proxy_remote_vol", hint: "Snow Leopard HD", text: sharing.$proxyRemoteVolume)
-
-                Text("Display Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: lblX)
-                SetNextItemWidth(fldW)
-                InputTextWithHint("##fs_proxy_display_name", hint: "Same as remote volume", text: sharing.$proxyDisplayName)
-
-                Text("Access:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: lblX)
-                Checkbox("Guest access", value: sharing.$proxyIsGuest)
-                SameLine(spacing: 20)
-                Checkbox("Read-only", value: sharing.$proxyIsReadOnly)
-
-                if !sharing.proxyIsGuest {
-                    Text("User Name:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: lblX)
-                    SetNextItemWidth(fldW)
-                    InputTextWithHint("##fs_proxy_user", hint: "Registered user", text: sharing.$proxyUsername)
-
-                    Text("Password:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: lblX)
-                    SetNextItemWidth(fldW)
-                    InputTextWithHint(
-                        "##fs_proxy_pass",
-                        hint: appState.mountLabels.storedPasswordHint(hasSavedPassword: sharing.proxyHasSavedPassword),
-                        text: sharing.$proxyPassword
-                    )
-                    .flags(ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue))
-                }
+                renderCustomServerFields(labelColX: lblX, fieldWidth: fldW)
             }
 
             Text("Guests:").alignTextToFramePadding()
@@ -790,15 +753,7 @@ extension SettingsScreen {
                         let audience = (audienceIdx >= 0 && audienceIdx < audienceCases.count)
                             ? audienceCases[audienceIdx]
                             : .localLANOnly
-                        let resolvedPassword: String?
-                        if let srv = selectedSavedServer {
-                            resolvedPassword = srv.isGuest ? nil : (
-                                PasswordSlots.login.password(for: srv)
-                                ?? (sharing.proxyPassword.isEmpty ? nil : sharing.proxyPassword)
-                            )
-                        } else {
-                            resolvedPassword = sharing.proxyIsGuest ? nil : sharing.proxyPassword
-                        }
+                        let resolvedPassword = remoteVolumePassword(savedServer: selectedSavedServer)
                         let cfg = RemoteAFPProxyConfig(
                             host: effectiveHost,
                             port: effectivePort,
@@ -835,6 +790,96 @@ extension SettingsScreen {
                 width: modalW
             )
         }
+    }
+
+    @UIBuilder private func renderSavedServerPicker(
+        _ compatibleServers: [SavedServer], selected selectedSavedServer: SavedServer?, labelColX lblX: Float, fieldWidth fldW: Float
+    ) -> Void {
+        let serverPreview: String
+        if let srv = selectedSavedServer {
+            serverPreview = "\(srv.name) (\(srv.connectionDescription))"
+        } else {
+            serverPreview = "Custom Server..."
+        }
+        Text("Server:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: lblX)
+        SetNextItemWidth(fldW)
+        Combo("##fs_proxy_saved_server", previewValue: serverPreview) {
+            ForEachIndex(0..<compatibleServers.count) { si in
+                let srv = compatibleServers[si]
+                let isSel = (selectedSavedServer?.key == srv.key)
+                Selectable("\(srv.name) (\(srv.connectionDescription))##fs_proxy_srv_\(si)", selected: .constant(isSel)) {
+                    sharing.applySavedServerToProxyModal(srv)
+                }
+            }
+            Separator()
+            Selectable("Custom Server...##fs_proxy_srv_new", selected: .constant(selectedSavedServer == nil)) {
+                sharing.selectAddNewServerInProxyModal()
+            }
+        }
+    }
+
+    @UIBuilder private func renderCustomServerFields(labelColX lblX: Float, fieldWidth fldW: Float) -> Void {
+        // Manual "Add New Server..." form (full Host, Port, Guest/Username/Password inputs)
+        let portLabelW = UI.calcTextSize("Port:").x
+        let portFieldW: Float = 60
+        let hostFieldW = max(120, fldW - portLabelW - portFieldW - 18)
+
+        let portBinding = Binding<String>(
+            get: { sharing.proxyPort },
+            set: { sharing.proxyPort = String($0.filter(\.isNumber).prefix(5)) }
+        )
+
+        Text("Server Host:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: lblX)
+        SetNextItemWidth(hostFieldW)
+        InputTextWithHint("##fs_proxy_host", hint: "192.168.1.50 or mac.local", text: sharing.$proxyHost)
+        SameLine(spacing: 10)
+        Text("Port:").alignTextToFramePadding()
+        SameLine(spacing: 6)
+        SetNextItemWidth(portFieldW)
+        InputText("##fs_proxy_port", text: portBinding)
+
+        Text("Remote Volume:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: lblX)
+        SetNextItemWidth(fldW)
+        InputTextWithHint("##fs_proxy_remote_vol", hint: "Snow Leopard HD", text: sharing.$proxyRemoteVolume)
+
+        Text("Display Name:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: lblX)
+        SetNextItemWidth(fldW)
+        InputTextWithHint("##fs_proxy_display_name", hint: "Same as remote volume", text: sharing.$proxyDisplayName)
+
+        Text("Access:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: lblX)
+        Checkbox("Guest access", value: sharing.$proxyIsGuest)
+        SameLine(spacing: 20)
+        Checkbox("Read-only", value: sharing.$proxyIsReadOnly)
+
+        if !sharing.proxyIsGuest {
+            Text("User Name:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            SetNextItemWidth(fldW)
+            InputTextWithHint("##fs_proxy_user", hint: "Registered user", text: sharing.$proxyUsername)
+
+            Text("Password:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            SetNextItemWidth(fldW)
+            InputTextWithHint(
+                "##fs_proxy_pass",
+                hint: appState.mountLabels.storedPasswordHint(hasSavedPassword: sharing.proxyHasSavedPassword),
+                text: sharing.$proxyPassword
+            )
+            .flags(ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue))
+        }
+    }
+
+    /// The password for the volume in the dialog: the saved server's own, or the one typed in the dialog. Guests have none.
+    private func remoteVolumePassword(savedServer: SavedServer?) -> String? {
+        guard let savedServer else { return sharing.proxyIsGuest ? nil : sharing.proxyPassword }
+        if savedServer.isGuest { return nil }
+        return PasswordSlots.login.password(for: savedServer)
+            ?? (sharing.proxyPassword.isEmpty ? nil : sharing.proxyPassword)
     }
 
     private func guestWriteTooltip(isReadOnly: Bool) -> String {

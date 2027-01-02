@@ -10,6 +10,7 @@
 // backtracking or mangling legitimate OS/app versions.
 
 import Foundation
+import Utilities
 #if os(macOS) && canImport(SentryWithoutUIKit)
 public import SentryWithoutUIKit
 #elseif os(macOS) && canImport(Sentry)
@@ -56,7 +57,7 @@ public enum CrashReportSanitizer {
         "imagewriter",
         "deskwriter",
         "stylewriter",
-        "epsonlq2",
+        "epsonlq2", "epson stylus color 880",
         "colorstylewriter6000",
         "lwselect300",
         "workstation",
@@ -797,16 +798,7 @@ public enum CrashReportSanitizer {
             guard let port = Int(portStr), (1...65535).contains(port) else { return false }
             ipPart = String(ipPart[..<colonIdx])
         }
-
-        let parts = ipPart.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return false }
-        for part in parts {
-            guard !part.isEmpty, part.count <= 3, part.allSatisfy(\.isASCII),
-                  part.allSatisfy(\.isNumber), let value = Int(part), (0...255).contains(value) else {
-                return false
-            }
-        }
-        return true
+        return IPv4Text.parse(ipPart) != nil
     }
 
     /// Returns `true` for valid IPv6 addresses (full, compressed `::`, IPv4-mapped, optional `%zone` / `/prefix`).

@@ -182,46 +182,9 @@ struct AppleTalkToolsScreen: Screen {
     @UIBuilder private func renderZonesAndNBPTab(ifaceName: String) -> Void {
         let filtered = inspector.filteredEntities
         let totalCount = inspector.inspection.entities.count
-        let typeChoices = inspector.typeFilterChoices
 
         // Top control row: Refresh/Stop, Watch, Type filter combo, Search filter
-        ContentRegion { [self] avail in
-            let originX = UI.cursorPos.x
-            if inspector.isScanning {
-                Button("Stop", size: ImVec2(76, 0)) { [self] in
-                    inspector.stopScan()
-                }
-            } else {
-                Button("Refresh", size: ImVec2(76, 0)) { [self] in
-                    startInspectorScan(ifaceName: ifaceName)
-                }
-            }
-
-            SameLine(spacing: 10)
-            Checkbox("Watch", value: inspector.$watchMode)
-
-            SameLine(spacing: 14)
-            Text("Type:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            let typeIndexBinding = Binding<Int32>(
-                get: { inspector.selectedTypeFilterIndex },
-                set: { newIdx in inspector.selectTypeFilter(at: newIdx) }
-            )
-            Combo(
-                "##nbp_type_filter",
-                currentItem: typeIndexBinding,
-                items: typeChoices
-            )
-            .itemWidth(148)
-
-            let searchW: Float = max(130, min(220, avail.x - 420))
-            if avail.x >= 540 {
-                SameLine(spacing: 0)
-                SetCursorPosX(max(UI.cursorPos.x + 10, originX + avail.x - searchW))
-            }
-            SetNextItemWidth(searchW)
-            InputTextWithHint("##nbp_search", hint: "Filter name, type, address...", text: inspector.$searchText)
-        }
+        renderZonesAndNBPControls(ifaceName: ifaceName)
 
         // Status / Error line
         if !inspector.errorMessage.isEmpty {
@@ -300,80 +263,7 @@ struct AppleTalkToolsScreen: Screen {
                         size: ImVec2(entityPaneW, tableH),
                         isSortable: true
                     ) { [self] in
-                        TableSetupColumn(
-                            "Name",
-                            flags: ImGuiTableColumnFlags(
-                                ImGuiTableColumnFlags_WidthStretch.rawValue |
-                                ImGuiTableColumnFlags_DefaultSort.rawValue |
-                                ImGuiTableColumnFlags_PreferSortAscending.rawValue
-                            ),
-                            initWidthOrWeight: 0.34,
-                            userId: UInt32(NBPEntitySortField.name.rawValue)
-                        )
-                        TableSetupColumn(
-                            "Type",
-                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                            initWidthOrWeight: 0.25,
-                            userId: UInt32(NBPEntitySortField.type.rawValue)
-                        )
-                        TableSetupColumn(
-                            "Zone",
-                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
-                            initWidthOrWeight: 0.21,
-                            userId: UInt32(NBPEntitySortField.zone.rawValue)
-                        )
-                        TableSetupColumn(
-                            "Address",
-                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
-                            initWidthOrWeight: 98,
-                            userId: UInt32(NBPEntitySortField.address.rawValue)
-                        )
-                        TableSetupScrollFreeze(cols: 0, rows: 1)
-                        TableHeadersRow()
-
-                        OnTableSortSpecs { [self] colID, ascending in
-                            let newField = NBPEntitySortField(rawValue: Int(colID)) ?? .name
-                            if newField != inspector.sortField || ascending != inspector.sortAscending {
-                                inspector.sortField = newField
-                                inspector.sortAscending = ascending
-                            }
-                        }
-
-                        ForEachIndex(0..<filtered.count) { [self] i in
-                            let entity = filtered[i]
-                            let isSelected = inspector.selectedEntityID == entity.id
-                            let textCol = UI.platinumRowTextColor(selected: isSelected)
-
-                            ListTableRow(selected: isSelected)
-
-                            TableNextColumn()
-                            Image(textureID: iconTexture(for: entity), size: ImVec2(14, 14))
-                            SameLine(spacing: 5)
-                            let selFlags = ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
-                            )
-                            let selBinding = Binding<Bool>(
-                                get: { isSelected },
-                                set: { if $0 { inspector.selectedEntityID = entity.id } }
-                            )
-                            Selectable("\(entity.object)##insp_\(i)", selected: selBinding, flags: selFlags)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                                .onDoubleClicked { [self] in
-                                    if AppleTalkNameCodec.equalsCaseInsensitive(entity.type, "AFPServer") {
-                                        connectToEntity(entity, fallbackInterface: ifaceName)
-                                    }
-                                }
-
-                            TableNextColumn()
-                            Text(entity.type).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                            TableNextColumn()
-                            Text(entity.zone).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                            TableNextColumn()
-                            Text(entity.addressString).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        }
+                        renderEntityTable(filtered, ifaceName: ifaceName)
                     }
                 }
             }
@@ -382,6 +272,123 @@ struct AppleTalkToolsScreen: Screen {
 
             // Bottom panel: Live AEP Echo / Ping Test for selected node
             renderAEPEchoPanel(width: avail.x, ifaceName: ifaceName)
+        }
+    }
+
+    @UIBuilder private func renderZonesAndNBPControls(ifaceName: String) -> Void {
+        ContentRegion { [self] avail in
+            let originX = UI.cursorPos.x
+            if inspector.isScanning {
+                Button("Stop", size: ImVec2(76, 0)) { [self] in
+                    inspector.stopScan()
+                }
+            } else {
+                Button("Refresh", size: ImVec2(76, 0)) { [self] in
+                    startInspectorScan(ifaceName: ifaceName)
+                }
+            }
+
+            SameLine(spacing: 10)
+            Checkbox("Watch", value: inspector.$watchMode)
+
+            SameLine(spacing: 14)
+            Text("Type:").alignTextToFramePadding()
+            SameLine(spacing: 6)
+            let typeIndexBinding = Binding<Int32>(
+                get: { inspector.selectedTypeFilterIndex },
+                set: { newIdx in inspector.selectTypeFilter(at: newIdx) }
+            )
+            Combo(
+                "##nbp_type_filter",
+                currentItem: typeIndexBinding,
+                items: inspector.typeFilterChoices
+            )
+            .itemWidth(148)
+
+            let searchW: Float = max(130, min(220, avail.x - 420))
+            if avail.x >= 540 {
+                SameLine(spacing: 0)
+                SetCursorPosX(max(UI.cursorPos.x + 10, originX + avail.x - searchW))
+            }
+            SetNextItemWidth(searchW)
+            InputTextWithHint("##nbp_search", hint: "Filter name, type, address...", text: inspector.$searchText)
+        }
+    }
+
+    @UIBuilder private func renderEntityTable(_ filtered: [NBPZoneEntity], ifaceName: String) -> Void {
+        TableSetupColumn(
+            "Name",
+            flags: ImGuiTableColumnFlags(
+                ImGuiTableColumnFlags_WidthStretch.rawValue |
+                ImGuiTableColumnFlags_DefaultSort.rawValue |
+                ImGuiTableColumnFlags_PreferSortAscending.rawValue
+            ),
+            initWidthOrWeight: 0.34,
+            userId: UInt32(NBPEntitySortField.name.rawValue)
+        )
+        TableSetupColumn(
+            "Type",
+            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+            initWidthOrWeight: 0.25,
+            userId: UInt32(NBPEntitySortField.type.rawValue)
+        )
+        TableSetupColumn(
+            "Zone",
+            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+            initWidthOrWeight: 0.21,
+            userId: UInt32(NBPEntitySortField.zone.rawValue)
+        )
+        TableSetupColumn(
+            "Address",
+            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+            initWidthOrWeight: 98,
+            userId: UInt32(NBPEntitySortField.address.rawValue)
+        )
+        TableSetupScrollFreeze(cols: 0, rows: 1)
+        TableHeadersRow()
+
+        OnTableSortSpecs { [self] colID, ascending in
+            let newField = NBPEntitySortField(rawValue: Int(colID)) ?? .name
+            if newField != inspector.sortField || ascending != inspector.sortAscending {
+                inspector.sortField = newField
+                inspector.sortAscending = ascending
+            }
+        }
+
+        ForEachIndex(0..<filtered.count) { [self] i in
+            let entity = filtered[i]
+            let isSelected = inspector.selectedEntityID == entity.id
+            let textCol = UI.platinumRowTextColor(selected: isSelected)
+
+            ListTableRow(selected: isSelected)
+
+            TableNextColumn()
+            Image(textureID: iconTexture(for: entity), size: ImVec2(14, 14))
+            SameLine(spacing: 5)
+            let selFlags = ImGuiSelectableFlags(
+                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                ImGuiSelectableFlags_AllowOverlap.rawValue
+            )
+            let selBinding = Binding<Bool>(
+                get: { isSelected },
+                set: { if $0 { inspector.selectedEntityID = entity.id } }
+            )
+            Selectable("\(entity.object)##insp_\(i)", selected: selBinding, flags: selFlags)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                .onDoubleClicked { [self] in
+                    if AppleTalkNameCodec.equalsCaseInsensitive(entity.type, "AFPServer") {
+                        connectToEntity(entity, fallbackInterface: ifaceName)
+                    }
+                }
+
+            TableNextColumn()
+            Text(entity.type).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+            TableNextColumn()
+            Text(entity.zone).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+            TableNextColumn()
+            Text(entity.addressString).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
         }
     }
 
@@ -985,57 +992,10 @@ struct AppleTalkToolsScreen: Screen {
         }()
 
         // Top controls row: Start/Stop, Clear, Auto-scroll, live count, search box
-        ContentRegion { avail in
-            let originX = UI.cursorPos.x
-            if monitor.isCapturing {
-                Button("Stop", size: ImVec2(72, 0)) { [self] in
-                    monitor.stop()
-                }
-            } else {
-                Button("Start", size: ImVec2(72, 0)) { [self] in
-                    startPacketMonitor(ifaceName: ifaceName)
-                }
-            }
-            SameLine(spacing: 8)
-            Button("Clear", size: ImVec2(62, 0)) { [self] in
-                monitor.clear()
-            }
-            SameLine(spacing: 10)
-            Checkbox("Auto-scroll", value: monitor.$autoScroll)
-            SameLine(spacing: 10)
-            Caption(countText).alignTextToFramePadding()
-
-            let searchW: Float = max(130, min(200, avail.x - 360))
-            if avail.x >= 490 {
-                SameLine(spacing: 0)
-                SetCursorPosX(max(UI.cursorPos.x + 10, originX + avail.x - searchW))
-            }
-            SetNextItemWidth(searchW)
-            InputTextWithHint("##pkt_search", hint: "Filter text...", text: monitor.$searchText)
-        }
+        renderPacketMonitorControls(countText: countText, ifaceName: ifaceName)
 
         // Compact protocol filter bar
-        GenevaScope { [self] in
-            Text("Protocols:").alignTextToFramePadding()
-            SameLine(spacing: 8)
-            Checkbox("AARP", value: monitor.$filterAARP)
-            SameLine(spacing: 8)
-            Checkbox("RTMP", value: monitor.$filterRTMP)
-            SameLine(spacing: 8)
-            Checkbox("ZIP", value: monitor.$filterZIP)
-            SameLine(spacing: 8)
-            Checkbox("NBP", value: monitor.$filterNBP)
-            SameLine(spacing: 8)
-            Checkbox("ASP", value: monitor.$filterASP)
-            SameLine(spacing: 8)
-            Checkbox("PAP", value: monitor.$filterPAP)
-            SameLine(spacing: 8)
-            Checkbox("AEP", value: monitor.$filterAEP)
-            SameLine(spacing: 8)
-            Checkbox("ADSP", value: monitor.$filterADSP)
-            SameLine(spacing: 8)
-            Checkbox("DDP", value: monitor.$filterDDP)
-        }
+        renderProtocolFilters()
 
         if !monitor.errorMessage.isEmpty {
             ErrorText(monitor.errorMessage)
@@ -1066,104 +1026,13 @@ struct AppleTalkToolsScreen: Screen {
                     columns: 7,
                     size: ImVec2(pktAvailW, tableH)
                 ) { [self] in
-                    TableSetupColumn("#", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 28)
-                    TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                    TableSetupColumn("Proto", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
-                    TableSetupColumn("Source", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 86)
-                    TableSetupColumn("Destination", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 96)
-                    TableSetupColumn("Len", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 34)
-                    TableSetupColumn("Summary", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
-
-                    ForEachIndex(0..<filtered.count) { [self] i in
-                        let pkt = filtered[i]
-                        let isSelected = monitor.selectedPacketID == pkt.id
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
-
-                        ListTableRow(selected: isSelected)
-
-                        TableNextColumn()
-                        let selFlags = ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue
-                        )
-                        let selBinding = Binding<Bool>(
-                            get: { isSelected },
-                            set: { if $0 { monitor.selectedPacketID = pkt.id } }
-                        )
-                        Selectable("\(pkt.id)##pkt_\(pkt.id)", selected: selBinding, flags: selFlags)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text(monitor.formatTimestamp(pkt.timestamp))
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text(pkt.protocolKind.displayLabel)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text(pkt.sourceAddress)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text(pkt.destinationAddress)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text("\(pkt.length)")
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                        TableNextColumn()
-                        Text(pkt.summary)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                    }
-
-                    if monitor.autoScroll && monitor.needsScrollToBottom {
-                        ScrollHereY(1.0)
-                        let _ = { monitor.needsScrollToBottom = false }()
-                    }
+                    renderPacketTable(filtered)
                 }
             }
 
             Spacing()
 
-            // Side-by-side inspector panes: decoded fields (left) + hex/ASCII dump (right)
-            let detailW = floor((pktAvailW - 6) * 0.46)
-            let hexW = max(140, pktAvailW - detailW - 6)
-
-            ListWell("##pkt_details", size: ImVec2(detailW, inspectorH)) {
-                if let pkt = selected {
-                    GenevaScope {
-                        Text("#\(pkt.id) \(pkt.protocolKind.displayLabel) — \(pkt.summary)").wrapped()
-                        Separator()
-                        ForEachIndex(0..<pkt.details.count) { idx in
-                            let item = pkt.details[idx]
-                            Text("\(item.field): \(item.value)").wrapped()
-                        }
-                    }
-                } else {
-                    TextDisabled("Select a packet above to inspect its decoded protocol fields.")
-                }
-            }
-
-            SameLine(spacing: 6)
-
-            ListWell("##pkt_hex", size: ImVec2(hexW, inspectorH), scrollsHorizontally: true) {
-                if let pkt = selected {
-                    let bytesPerLine = hexW >= 500 ? 16 : 8
-                    let lines = pkt.formattedHexDump(bytesPerLine: bytesPerLine)
-                        .split(separator: "\n", omittingEmptySubsequences: false)
-                    MonospaceScope {
-                        ForEachIndex(0..<lines.count) { idx in
-                            Text(String(lines[idx]))
-                        }
-                    }
-                } else {
-                    TextDisabled("Hex / ASCII payload dump appears here.")
-                }
-            }
+            renderPacketDetails(width: pktAvailW, height: inspectorH)
         } footer: { [self] in
             // Bottom copy / export bar
             BeginDisabled(selected == nil) { [self] in
@@ -1188,6 +1057,161 @@ struct AppleTalkToolsScreen: Screen {
             if !monitor.statusMessage.isEmpty {
                 SameLine(spacing: 12)
                 Caption(monitor.statusMessage).alignTextToFramePadding()
+            }
+        }
+    }
+
+    @UIBuilder private func renderPacketMonitorControls(countText: String, ifaceName: String) -> Void {
+        ContentRegion { avail in
+            let originX = UI.cursorPos.x
+            if monitor.isCapturing {
+                Button("Stop", size: ImVec2(72, 0)) { [self] in
+                    monitor.stop()
+                }
+            } else {
+                Button("Start", size: ImVec2(72, 0)) { [self] in
+                    startPacketMonitor(ifaceName: ifaceName)
+                }
+            }
+            SameLine(spacing: 8)
+            Button("Clear", size: ImVec2(62, 0)) { [self] in
+                monitor.clear()
+            }
+            SameLine(spacing: 10)
+            Checkbox("Auto-scroll", value: monitor.$autoScroll)
+            SameLine(spacing: 10)
+            Caption(countText).alignTextToFramePadding()
+
+            let searchW: Float = max(130, min(200, avail.x - 360))
+            if avail.x >= 490 {
+                SameLine(spacing: 0)
+                SetCursorPosX(max(UI.cursorPos.x + 10, originX + avail.x - searchW))
+            }
+            SetNextItemWidth(searchW)
+            InputTextWithHint("##pkt_search", hint: "Filter text...", text: monitor.$searchText)
+        }
+    }
+
+    @UIBuilder private func renderProtocolFilters() -> Void {
+        GenevaScope { [self] in
+            Text("Protocols:").alignTextToFramePadding()
+            SameLine(spacing: 8)
+            Checkbox("AARP", value: monitor.$filterAARP)
+            SameLine(spacing: 8)
+            Checkbox("RTMP", value: monitor.$filterRTMP)
+            SameLine(spacing: 8)
+            Checkbox("ZIP", value: monitor.$filterZIP)
+            SameLine(spacing: 8)
+            Checkbox("NBP", value: monitor.$filterNBP)
+            SameLine(spacing: 8)
+            Checkbox("ASP", value: monitor.$filterASP)
+            SameLine(spacing: 8)
+            Checkbox("PAP", value: monitor.$filterPAP)
+            SameLine(spacing: 8)
+            Checkbox("AEP", value: monitor.$filterAEP)
+            SameLine(spacing: 8)
+            Checkbox("ADSP", value: monitor.$filterADSP)
+            SameLine(spacing: 8)
+            Checkbox("DDP", value: monitor.$filterDDP)
+        }
+    }
+
+    @UIBuilder private func renderPacketTable(_ filtered: [DecodedAppleTalkPacket]) -> Void {
+        TableSetupColumn("#", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 28)
+        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+        TableSetupColumn("Proto", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
+        TableSetupColumn("Source", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 86)
+        TableSetupColumn("Destination", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 96)
+        TableSetupColumn("Len", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 34)
+        TableSetupColumn("Summary", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+        TableSetupScrollFreeze(cols: 0, rows: 1)
+        TableHeadersRow()
+
+        ForEachIndex(0..<filtered.count) { [self] i in
+            let pkt = filtered[i]
+            let isSelected = monitor.selectedPacketID == pkt.id
+            let textCol = UI.platinumRowTextColor(selected: isSelected)
+
+            ListTableRow(selected: isSelected)
+
+            TableNextColumn()
+            let selFlags = ImGuiSelectableFlags(
+                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                ImGuiSelectableFlags_AllowOverlap.rawValue
+            )
+            let selBinding = Binding<Bool>(
+                get: { isSelected },
+                set: { if $0 { monitor.selectedPacketID = pkt.id } }
+            )
+            Selectable("\(pkt.id)##pkt_\(pkt.id)", selected: selBinding, flags: selFlags)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+            TableNextColumn()
+            Text(monitor.formatTimestamp(pkt.timestamp))
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+            TableNextColumn()
+            Text(pkt.protocolKind.displayLabel)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+            TableNextColumn()
+            Text(pkt.sourceAddress)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+            TableNextColumn()
+            Text(pkt.destinationAddress)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+            TableNextColumn()
+            Text("\(pkt.length)")
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+            TableNextColumn()
+            Text(pkt.summary)
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+        }
+
+        if monitor.autoScroll && monitor.needsScrollToBottom {
+            ScrollHereY(1.0)
+            let _ = { monitor.needsScrollToBottom = false }()
+        }
+    }
+
+    @UIBuilder private func renderPacketDetails(width pktAvailW: Float, height inspectorH: Float) -> Void {
+        let selected = monitor.selectedPacket
+        // Side-by-side inspector panes: decoded fields (left) + hex/ASCII dump (right)
+        let detailW = floor((pktAvailW - 6) * 0.46)
+        let hexW = max(140, pktAvailW - detailW - 6)
+
+        ListWell("##pkt_details", size: ImVec2(detailW, inspectorH)) {
+            if let pkt = selected {
+                GenevaScope {
+                    Text("#\(pkt.id) \(pkt.protocolKind.displayLabel) — \(pkt.summary)").wrapped()
+                    Separator()
+                    ForEachIndex(0..<pkt.details.count) { idx in
+                        let item = pkt.details[idx]
+                        Text("\(item.field): \(item.value)").wrapped()
+                    }
+                }
+            } else {
+                TextDisabled("Select a packet above to inspect its decoded protocol fields.")
+            }
+        }
+
+        SameLine(spacing: 6)
+
+        ListWell("##pkt_hex", size: ImVec2(hexW, inspectorH), scrollsHorizontally: true) {
+            if let pkt = selected {
+                let bytesPerLine = hexW >= 500 ? 16 : 8
+                let lines = pkt.formattedHexDump(bytesPerLine: bytesPerLine)
+                    .split(separator: "\n", omittingEmptySubsequences: false)
+                MonospaceScope {
+                    ForEachIndex(0..<lines.count) { idx in
+                        Text(String(lines[idx]))
+                    }
+                }
+            } else {
+                TextDisabled("Hex / ASCII payload dump appears here.")
             }
         }
     }
@@ -1231,7 +1255,7 @@ struct AppleTalkToolsScreen: Screen {
 
     private func startInspectorScan(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
-        case .success(let transport):
+            case .success(let transport):
             let spec = transport.interfaceSpec
             let useXPC: Bool
             if case .etherTalk(_, let xpc) = transport {
@@ -1244,7 +1268,7 @@ struct AppleTalkToolsScreen: Screen {
                 availableInterfaces: [spec],
                 useXPC: useXPC
             )
-        case .failure(let error):
+            case .failure(let error):
             inspector.errorMessage = error.message
         }
     }
@@ -1257,14 +1281,14 @@ struct AppleTalkToolsScreen: Screen {
             useXPC = appState.shouldUseHelper(forInterface: entity.interface)
         } else {
             switch resolvedTransport(ifaceName: fallbackInterface) {
-            case .success(let transport):
+                case .success(let transport):
                 targetIface = transport.interfaceSpec
                 if case .etherTalk(_, let xpc) = transport {
                     useXPC = xpc
                 } else {
                     useXPC = false
                 }
-            case .failure(let error):
+                case .failure(let error):
                 inspector.pingError = error.message
                 return
             }
@@ -1279,27 +1303,27 @@ struct AppleTalkToolsScreen: Screen {
 
     private func startResolve(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
-        case .success(let transport):
+            case .success(let transport):
             resolver.resolve(transport: transport, localNode: appState.links.localNodeNumber)
-        case .failure(let error):
+            case .failure(let error):
             resolver.refuse(error.message)
         }
     }
 
     private func startPingTab(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
-        case .success(let transport):
+            case .success(let transport):
             pingService.start(transport: transport, localNode: appState.links.localNodeNumber)
-        case .failure(let error):
+            case .failure(let error):
             pingService.errorMessage = error.message
         }
     }
 
     private func startPacketMonitor(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
-        case .success(let transport):
+            case .success(let transport):
             monitor.start(transport: transport, localNode: appState.links.localNodeNumber)
-        case .failure(let error):
+            case .failure(let error):
             monitor.errorMessage = error.message
         }
     }

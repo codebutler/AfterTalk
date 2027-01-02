@@ -659,6 +659,7 @@ extension TelemetryPreferencesStore {
 }
 
 /// `UserDefaults`-backed telemetry preference store shared across macOS and Linux.
+/// Safe to share: `UserDefaults` may be used from any thread, but is not marked `Sendable`.
 public struct UserDefaultsTelemetryPreferencesStore: TelemetryPreferencesStore, @unchecked Sendable {
     /// Default `UserDefaults` key for the opt-out boolean toggle (`true` by default).
     public static let enabledDefaultsKey = "AfterTalkGUI.TelemetryEnabled"

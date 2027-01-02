@@ -101,79 +101,79 @@ extension SettingsScreen {
                 columns: 5,
                 size: ImVec2(innerWidth, tableHeight)
             ) { [self] in
-            TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-            TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
-            TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-            TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
-            TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-            TableSetupScrollFreeze(cols: 0, rows: 1)
-            TableHeadersRow()
+                TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
+                TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
+                TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-            if localIndices.isEmpty {
-                TableNextRow()
-                TableNextColumn()
-                TextDisabled("No local ports configured. Click Add Port... to begin.")
-                TableNextColumn()
-                TableNextColumn()
-                TableNextColumn()
-                TableNextColumn()
-            } else {
-                ForEachIndex(0..<localIndices.count) { [self] rowIdx in
-                    let portIdx = localIndices[rowIdx]
-                    let draft = router.ports[portIdx]
-                    let live: RouterPortSnapshot? = portIdx < snapPorts.count ? snapPorts[portIdx] : nil
-                    let isSelected = selIdx == portIdx
-                    let textCol = UI.platinumRowTextColor(selected: isSelected)
-
-                    ListTableRow(selected: isSelected)
-
+                if localIndices.isEmpty {
+                    TableNextRow()
                     TableNextColumn()
-                    let selFlags = ImGuiSelectableFlags(
-                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                        ImGuiSelectableFlags_AllowOverlap.rawValue |
-                        ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                    )
-                    let selBinding = Binding<Bool>(
-                        get: { isSelected },
-                        set: { if $0 { router.selectedPortIndex = Int32(portIdx) } }
-                    )
-                    Selectable("\(draft.displayPortName)##srport_\(portIdx)", selected: selBinding, flags: selFlags)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
-                        .onDoubleClicked { [self] in
-                            guard canEdit else { return }
-                            router.openEditPortModal(at: portIdx)
-                        }
-
+                    TextDisabled("No local ports configured. Click Add Port... to begin.")
                     TableNextColumn()
-                    Text(draft.kind.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
                     TableNextColumn()
-                    Text(draft.kind.isExterior ? "Peer" : draft.seedMode.displayName)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
                     TableNextColumn()
-                    let netText: String = {
-                        if let r = live?.networkRange {
-                            return r.start == r.end ? "\(r.start)" : "\(r.start)–\(r.end)"
-                        }
-                        return draft.displayRange
-                    }()
-                    Text(netText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
                     TableNextColumn()
-                    let zoneText: String = {
-                        if let zs = live?.zones, !zs.isEmpty {
-                            return zs.joined(separator: ", ")
-                        }
-                        return draft.zones.isEmpty ? "—" : draft.zones
-                    }()
-                    Text(zoneText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                } else {
+                    ForEachIndex(0..<localIndices.count) { [self] rowIdx in
+                        let portIdx = localIndices[rowIdx]
+                        let draft = router.ports[portIdx]
+                        let live: RouterPortSnapshot? = portIdx < snapPorts.count ? snapPorts[portIdx] : nil
+                        let isSelected = selIdx == portIdx
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
+
+                        ListTableRow(selected: isSelected)
+
+                        TableNextColumn()
+                        let selFlags = ImGuiSelectableFlags(
+                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                            ImGuiSelectableFlags_AllowOverlap.rawValue |
+                            ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                        )
+                        let selBinding = Binding<Bool>(
+                            get: { isSelected },
+                            set: { if $0 { router.selectedPortIndex = Int32(portIdx) } }
+                        )
+                        Selectable("\(draft.displayPortName)##srport_\(portIdx)", selected: selBinding, flags: selFlags)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                            .onDoubleClicked { [self] in
+                                guard canEdit else { return }
+                                router.openEditPortModal(at: portIdx)
+                            }
+
+                        TableNextColumn()
+                        Text(draft.kind.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(draft.kind.isExterior ? "Peer" : draft.seedMode.displayName)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        let netText: String = {
+                            if let r = live?.networkRange {
+                                return r.start == r.end ? "\(r.start)" : "\(r.start)–\(r.end)"
+                            }
+                            return draft.displayRange
+                        }()
+                        Text(netText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        let zoneText: String = {
+                            if let zs = live?.zones, !zs.isEmpty {
+                                return zs.joined(separator: ", ")
+                            }
+                            return draft.zones.isEmpty ? "—" : draft.zones
+                        }()
+                        Text(zoneText).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    }
                 }
             }
-        }
 
         } footer: { [self] in
             let hasSelection = selIdx >= 0 && selIdx < router.ports.count
@@ -333,68 +333,7 @@ extension SettingsScreen {
             let draft = router.portModalDraft
 
             // Row 1: Type + Mode
-            let editableKinds = router.platformLabels.routerPortKinds
-            let kindIndex = Binding<Int32>(
-                get: { Int32(editableKinds.firstIndex(of: router.portModalDraft.kind) ?? 0) },
-                set: { newVal in
-                    let picked = editableKinds[max(0, min(Int(newVal), editableKinds.count - 1))]
-                    guard picked != router.portModalDraft.kind else { return }
-                    var p = router.portModalDraft
-                    p.kind = picked
-                    switch picked {
-                    case .etherTalk:
-                        if p.interface.isEmpty || p.interface.contains(":") || p.interface.hasPrefix("/") {
-                            p.interface = appState.links.defaultInterface
-                        }
-                    case .udpEthernet:
-                        if !UDPEthernetSpec.isUDPEthernetInterface(p.interface) {
-                            p.interface = "udp://127.0.0.1:15000"
-                        }
-                        if p.rangeEnd.trimmingCharacters(in: .whitespaces).isEmpty || p.rangeEnd == p.rangeStart,
-                           let startNum = Int(p.rangeStart), startNum >= 1, startNum <= 65274 {
-                            p.rangeEnd = "\(startNum + 5)"
-                        }
-                    case .ltoUDP:
-                        p.interface = "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
-                        p.rangeEnd = p.rangeStart
-                        let firstZone = p.zones
-                            .split(separator: ",")
-                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            .first { !$0.isEmpty }
-                        p.zones = firstZone ?? RouterPortConfig.defaultZoneName
-                    case .tashTalk:
-                        appState.refreshSerialDevices()
-                        router.portModalUseCustomSerialPath = false
-                        if !p.interface.hasPrefix("/") {
-                            p.interface = appState.links.serialDevices.first?.path
-                                ?? appState.links.tashTalkDevice
-                        }
-                        p.rangeEnd = p.rangeStart
-                        let firstZone = p.zones
-                            .split(separator: ",")
-                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            .first { !$0.isEmpty }
-                        p.zones = firstZone ?? RouterPortConfig.defaultZoneName
-                    case .aurp, .p2p:
-                        p.seedMode = .nonSeed
-                    case .arap:
-                        p.seedMode = .seed
-                    }
-                    router.portModalDraft = p
-                }
-            )
-            Text("Type:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: labelColX)
-            if !editableKinds.contains(draft.kind) {
-                Text(draft.kind.displayName).alignTextToFramePadding()
-            } else {
-                Combo(
-                    "##srport_modal_kind",
-                    currentItem: kindIndex,
-                    items: editableKinds.map(\.displayName)
-                )
-                .itemWidth(fieldW)
-            }
+            renderRouterPortKind(labelColX: labelColX, fieldWidth: fieldW)
 
             if !draft.kind.isExterior {
                 Text("Mode:").alignTextToFramePadding()
@@ -416,76 +355,7 @@ extension SettingsScreen {
             }
 
             // Endpoint / Interface row
-            let ifaceBinding = Binding<String>(
-                get: { router.portModalDraft.interface },
-                set: { router.portModalDraft.interface = $0 }
-            )
-            switch draft.kind {
-            case .etherTalk:
-                Text("Interface:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                if !appState.links.interfaceItems.isEmpty {
-                    NetworkInterfacePicker(
-                        "##srport_modal_iface",
-                        items: appState.links.interfaceItems,
-                        selectedBSDName: ifaceBinding,
-                        width: fieldW
-                    )
-                } else {
-                    SetNextItemWidth(fieldW)
-                    InputTextWithHint("##srport_modal_iface_txt", hint: "en0", text: ifaceBinding)
-                }
-
-            case .udpEthernet:
-                Text("UDP Endpoint:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(fieldW)
-                InputTextWithHint("##srport_modal_udpeth", hint: "udp://127.0.0.1:15000", text: ifaceBinding)
-                    .tooltip("Zero-root QEMU -netdev dgram / l2_hub.py endpoint: udp://<host>:<port> or udp://<localHost>:<localPort>@<remoteHost>:<remotePort>.")
-
-            case .ltoUDP:
-                Text("Multicast:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(fieldW)
-                InputTextWithHint("##srport_modal_ltoudp", hint: "239.192.76.84:1954", text: ifaceBinding)
-
-            case .tashTalk:
-                let refreshW: Float = 72
-                let pickerW = max(140, fieldW - refreshW - 8)
-                SerialDevicePicker(
-                    id: "srport_modal_tashtalk",
-                    fieldLabel: "USB Device:",
-                    emptyPlaceholder: "No USB serial devices detected",
-                    unselectedPlaceholder: "Select USB serial device...",
-                    devices: appState.links.serialDevices,
-                    devicePath: ifaceBinding,
-                    useCustomPath: router.$portModalUseCustomSerialPath,
-                    labelColX: labelColX,
-                    fieldWidth: fieldW,
-                    pickerWidth: pickerW,
-                    pathFieldWidth: fieldW,
-                    refreshWidth: refreshW,
-                    onRefresh: { [self] in
-                        appState.refreshSerialDevices()
-                        return appState.links.serialDevices
-                    }
-                )
-
-            case .aurp:
-                Text("Peer:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                Text("Managed in the AURP Tunnels tab.").alignTextToFramePadding()
-
-            case .p2p:
-                Text("Peer:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                Text("Managed automatically by Peer Sharing.").alignTextToFramePadding()
-
-            case .arap:
-                Text("Dial-In:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                Text("Managed automatically by ARAP Dial-In Server.").alignTextToFramePadding()
-            }
+            renderRouterPortInterface(labelColX: labelColX, fieldWidth: fieldW)
 
             // Network Range & Zones (when seeding/soft-seeding)
             if !draft.kind.isExterior && draft.seedMode != .nonSeed {
@@ -552,6 +422,151 @@ extension SettingsScreen {
                 ],
                 width: modalW
             )
+        }
+    }
+
+    @UIBuilder private func renderRouterPortKind(labelColX: Float, fieldWidth fieldW: Float) -> Void {
+        let draft = router.portModalDraft
+        let editableKinds = router.platformLabels.routerPortKinds
+        let kindIndex = Binding<Int32>(
+            get: { Int32(editableKinds.firstIndex(of: router.portModalDraft.kind) ?? 0) },
+            set: { newVal in
+                let picked = editableKinds[max(0, min(Int(newVal), editableKinds.count - 1))]
+                guard picked != router.portModalDraft.kind else { return }
+                changePortKind(to: picked)
+            }
+        )
+        Text("Type:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: labelColX)
+        if !editableKinds.contains(draft.kind) {
+            Text(draft.kind.displayName).alignTextToFramePadding()
+        } else {
+            Combo(
+                "##srport_modal_kind",
+                currentItem: kindIndex,
+                items: editableKinds.map(\.displayName)
+            )
+            .itemWidth(fieldW)
+        }
+    }
+
+    /// Changes the kind of the port in the dialog, and the fields that do not fit the new kind.
+    private func changePortKind(to picked: RouterPortKind) {
+        var p = router.portModalDraft
+        p.kind = picked
+        switch picked {
+        case .etherTalk:
+            if p.interface.isEmpty || p.interface.contains(":") || p.interface.hasPrefix("/") {
+                p.interface = appState.links.defaultInterface
+            }
+        case .udpEthernet:
+            if !UDPEthernetSpec.isUDPEthernetInterface(p.interface) {
+                p.interface = "udp://127.0.0.1:15000"
+            }
+            if p.rangeEnd.trimmingCharacters(in: .whitespaces).isEmpty || p.rangeEnd == p.rangeStart,
+               let startNum = Int(p.rangeStart), startNum >= 1, startNum <= 65274 {
+                p.rangeEnd = "\(startNum + 5)"
+            }
+        case .ltoUDP:
+            p.interface = "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
+            p.rangeEnd = p.rangeStart
+            let firstZone = p.zones
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            p.zones = firstZone ?? RouterPortConfig.defaultZoneName
+        case .tashTalk:
+            appState.refreshSerialDevices()
+            router.portModalUseCustomSerialPath = false
+            if !p.interface.hasPrefix("/") {
+                p.interface = appState.links.serialDevices.first?.path
+                    ?? appState.links.tashTalkDevice
+            }
+            p.rangeEnd = p.rangeStart
+            let firstZone = p.zones
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            p.zones = firstZone ?? RouterPortConfig.defaultZoneName
+        case .aurp, .p2p:
+            p.seedMode = .nonSeed
+        case .arap:
+            p.seedMode = .seed
+        }
+        router.portModalDraft = p
+    }
+
+    @UIBuilder private func renderRouterPortInterface(labelColX: Float, fieldWidth fieldW: Float) -> Void {
+        let draft = router.portModalDraft
+        let ifaceBinding = Binding<String>(
+            get: { router.portModalDraft.interface },
+            set: { router.portModalDraft.interface = $0 }
+        )
+        switch draft.kind {
+        case .etherTalk:
+            Text("Interface:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            if !appState.links.interfaceItems.isEmpty {
+                NetworkInterfacePicker(
+                    "##srport_modal_iface",
+                    items: appState.links.interfaceItems,
+                    selectedBSDName: ifaceBinding,
+                    width: fieldW
+                )
+            } else {
+                SetNextItemWidth(fieldW)
+                InputTextWithHint("##srport_modal_iface_txt", hint: "en0", text: ifaceBinding)
+            }
+
+        case .udpEthernet:
+            Text("UDP Endpoint:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            SetNextItemWidth(fieldW)
+            InputTextWithHint("##srport_modal_udpeth", hint: "udp://127.0.0.1:15000", text: ifaceBinding)
+                .tooltip("Zero-root QEMU -netdev dgram / l2_hub.py endpoint: udp://<host>:<port> or udp://<localHost>:<localPort>@<remoteHost>:<remotePort>.")
+
+        case .ltoUDP:
+            Text("Multicast:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            SetNextItemWidth(fieldW)
+            InputTextWithHint("##srport_modal_ltoudp", hint: "239.192.76.84:1954", text: ifaceBinding)
+
+        case .tashTalk:
+            let refreshW: Float = 72
+            let pickerW = max(140, fieldW - refreshW - 8)
+            SerialDevicePicker(
+                id: "srport_modal_tashtalk",
+                fieldLabel: "USB Device:",
+                emptyPlaceholder: "No USB serial devices detected",
+                unselectedPlaceholder: "Select USB serial device...",
+                devices: appState.links.serialDevices,
+                devicePath: ifaceBinding,
+                useCustomPath: router.$portModalUseCustomSerialPath,
+                labelColX: labelColX,
+                fieldWidth: fieldW,
+                pickerWidth: pickerW,
+                pathFieldWidth: fieldW,
+                refreshWidth: refreshW,
+                onRefresh: { [self] in
+                    appState.refreshSerialDevices()
+                    return appState.links.serialDevices
+                }
+            )
+
+        case .aurp:
+            Text("Peer:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            Text("Managed in the AURP Tunnels tab.").alignTextToFramePadding()
+
+        case .p2p:
+            Text("Peer:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            Text("Managed automatically by Peer Sharing.").alignTextToFramePadding()
+
+        case .arap:
+            Text("Dial-In:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            Text("Managed automatically by ARAP Dial-In Server.").alignTextToFramePadding()
         }
     }
 

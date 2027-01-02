@@ -193,7 +193,7 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
             return .fileServer
         case "workstation", "ppctoolbox", "macintosh", "a/ux":
             return .workstation
-        case "laserwriter", "imagewriter", "deskjet", "stylewriter", "lq", "epsonlq2", "colorstylewriter6000", "lwselect300":
+        case "laserwriter", "imagewriter", "deskjet", "stylewriter", "lq", "epsonlq2", "epson stylus color 880", "colorstylewriter6000", "lwselect300":
             return .printer
         case "timbuktu", "timbuktu host", "timbuktu host windows", "timbuktu pro", "mls 2.0", "network assistant", "apple network assistant", "snmp agent", "appleevent":
             return .remoteAdmin

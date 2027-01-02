@@ -25,9 +25,9 @@ import Utilities
 
 // MARK: - Live Volume Metadata Box
 
-/// Thread-safe mutable volume metadata box allowing `AFPServerCore.updateVolume`
-/// to rename or toggle read-only mode on `WASIVFSVolume` without recreating the actor.
-private final class WASIVFSVolumeMetadata: @unchecked Sendable {
+/// The name and write protection of a volume, apart from its actor so that
+/// `AFPServerCore.updateVolume` can change them while it is shared.
+private final class WASIVFSVolumeMetadata: @unchecked Sendable { // The browser module has one thread.
     var name: String
     var isReadOnly: Bool
 
@@ -44,7 +44,7 @@ private final class WASIVFSVolumeMetadata: @unchecked Sendable {
 /// Fork handle for `WASIVFSVolume` routing data-fork I/O directly to POSIX files in
 /// the WASI VFS and resource-fork I/O to the file's `com.apple.ResourceFork` xattr
 /// (*Inside AppleTalk, 2nd Ed.* Ch. 13, pp. 13-118–13-128).
-private final class WASIVFSForkHandle: ForkHandle, @unchecked Sendable {
+private final class WASIVFSForkHandle: ForkHandle, @unchecked Sendable { // The browser module has one thread.
     private let volume: WASIVFSVolume
     private let openID: UInt32
     private let isResourceFork: Bool

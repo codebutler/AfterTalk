@@ -122,164 +122,164 @@ extension SettingsScreen {
 
         BottomDockedLayout("##printing_virtual_tab", spacing: 8) { [self] _ in
 
-        PlatinumGroupBox("Virtual Printers", width: width) { [self] in
-            BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
-                let col2X: Float = boxInnerWidth * 0.50
+            PlatinumGroupBox("Virtual Printers", width: width) { [self] in
+                BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
+                    let col2X: Float = boxInnerWidth * 0.50
 
-                let lwBinding = Binding<Bool>(
-                    get: { printing.enableLaserWriter },
-                    set: { printing.enableLaserWriter = $0; printing.persistConfig() }
-                )
-                let iw2Binding = Binding<Bool>(
-                    get: { printing.enableImageWriterII },
-                    set: { printing.enableImageWriterII = $0; printing.persistConfig() }
-                )
-                let iwlqBinding = Binding<Bool>(
-                    get: { printing.enableImageWriterLQ },
-                    set: { printing.enableImageWriterLQ = $0; printing.persistConfig() }
-                )
-                let dwBinding = Binding<Bool>(
-                    get: { printing.enableDeskWriter },
-                    set: { printing.enableDeskWriter = $0; printing.persistConfig() }
-                )
-                let swBinding = Binding<Bool>(
-                    get: { printing.enableStyleWriter },
-                    set: { printing.enableStyleWriter = $0; printing.persistConfig() }
-                )
-                let greenBarBinding = Binding<Bool>(
-                    get: { printing.imageWriterGreenBar },
-                    set: { printing.imageWriterGreenBar = $0; printing.persistConfig() }
-                )
-                let lprBinding = Binding<Bool>(
-                    get: { printing.enableLPR },
-                    set: { printing.enableLPR = $0; printing.persistConfig() }
-                )
-                let lprPortBinding = Binding<String>(
-                    get: { printing.lprPort },
-                    set: { printing.lprPort = String($0.filter(\.isNumber).prefix(5)); printing.persistConfig() }
-                )
+                    let lwBinding = Binding<Bool>(
+                        get: { printing.enableLaserWriter },
+                        set: { printing.enableLaserWriter = $0; printing.persistConfig() }
+                    )
+                    let iw2Binding = Binding<Bool>(
+                        get: { printing.enableImageWriterII },
+                        set: { printing.enableImageWriterII = $0; printing.persistConfig() }
+                    )
+                    let iwlqBinding = Binding<Bool>(
+                        get: { printing.enableImageWriterLQ },
+                        set: { printing.enableImageWriterLQ = $0; printing.persistConfig() }
+                    )
+                    let dwBinding = Binding<Bool>(
+                        get: { printing.enableDeskWriter },
+                        set: { printing.enableDeskWriter = $0; printing.persistConfig() }
+                    )
+                    let swBinding = Binding<Bool>(
+                        get: { printing.enableStyleWriter },
+                        set: { printing.enableStyleWriter = $0; printing.persistConfig() }
+                    )
+                    let greenBarBinding = Binding<Bool>(
+                        get: { printing.imageWriterGreenBar },
+                        set: { printing.imageWriterGreenBar = $0; printing.persistConfig() }
+                    )
+                    let lprBinding = Binding<Bool>(
+                        get: { printing.enableLPR },
+                        set: { printing.enableLPR = $0; printing.persistConfig() }
+                    )
+                    let lprPortBinding = Binding<String>(
+                        get: { printing.lprPort },
+                        set: { printing.lprPort = String($0.filter(\.isNumber).prefix(5)); printing.persistConfig() }
+                    )
 
-                Checkbox("LaserWriter (PostScript)", value: lwBinding)
-                SameLine(offsetFromStartX: col2X)
-                Checkbox("ImageWriter II (8-pin)", value: iw2Binding)
+                    Checkbox("LaserWriter (PostScript)", value: lwBinding)
+                    SameLine(offsetFromStartX: col2X)
+                    Checkbox("ImageWriter II (8-pin)", value: iw2Binding)
 
-                Checkbox("ImageWriter LQ (24-pin)", value: iwlqBinding)
-                SameLine(offsetFromStartX: col2X)
-                Checkbox("HP DeskWriter (PCL3)", value: dwBinding)
+                    Checkbox("ImageWriter LQ (24-pin)", value: iwlqBinding)
+                    SameLine(offsetFromStartX: col2X)
+                    Checkbox("HP DeskWriter (PCL3)", value: dwBinding)
 
-                Checkbox("Color StyleWriter (GrayShare)", value: swBinding)
-                SameLine(offsetFromStartX: col2X)
-                Checkbox("LPR (TCP/IP)", value: lprBinding)
-                if printing.enableLPR {
-                    SameLine(spacing: 8)
-                    Text("Port:").alignTextToFramePadding()
-                    SameLine(spacing: 4)
-                    SetNextItemWidth(54)
-                    InputText("##pap_lpr_port", text: lprPortBinding)
-                }
-
-                if printing.hasImageWriterEnabled {
-                    Spacing()
-                    Checkbox("Use classic green-bar tractor-feed paper for ImageWriter output", value: greenBarBinding)
-                }
-            }
-
-            if printing.enableLPR {
-                if PlatformCapabilities.isBrowserHosted, let port = printing.parsedLPRPort {
-                    Caption("LPR listens on virtual TCP 10.0.2.1:\(port) (Mac OS 8.1–9 Desktop Printer Utility).", wrapped: true)
-                } else if let port = printing.parsedLPRPort, port < 1024 {
-                    Caption("LPR port \(port) requires elevated privileges; use e.g. 1515 without root.", wrapped: true)
-                }
-            }
-        }
-
-        Spacing()
-
-        let destKind = PrintDestinationKind(rawValue: printing.destinationKind) ?? .savePDF
-        let destBinding = Binding<Int32>(
-            get: { printing.destinationKind },
-            set: { newValue in
-                guard newValue != printing.destinationKind else { return }
-                printing.destinationKind = newValue
-                printing.persistConfig()
-                if newValue == PrintDestinationKind.cupsPrinter.rawValue {
-                    printing.refreshCUPSPrinters()
-                }
-            }
-        )
-
-        PlatinumGroupBox("Output Destination", width: width) { [self] in
-            BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
-                Text("Destination:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                Combo(
-                    "##pap_dest",
-                    currentItem: destBinding,
-                    items: PrintDestinationKind.allCases.map(\.label)
-                )
-                .itemWidth(fieldWidth)
-
-                if destKind == .cupsPrinter {
-                    let refreshW: Float = 74
-                    let comboW = max(100, fieldWidth - refreshW - 8)
-                    let printers = printing.availableCUPSPrinters
-                    let preview = printing.cupsPrinterName.isEmpty
-                        ? (printers.isEmpty ? "(No CUPS printers found)" : printers[0])
-                        : printing.cupsPrinterName + (printers.contains(printing.cupsPrinterName) ? "" : " (unavailable)")
-
-                    Text("CUPS Printer:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(comboW)
-                    Combo("##pap_cups_printer", previewValue: preview) { [self] in
-                        if printers.isEmpty {
-                            TextDisabled("No local CUPS printers detected")
-                        } else {
-                            ForEachIndex(printers.indices) { i in
-                                let name = printers[i]
-                                let selected = (printing.cupsPrinterName == name)
-                                Selectable(name, selected: .constant(selected)) {
-                                    printing.cupsPrinterName = name
-                                    printing.persistConfig()
-                                }
-                            }
-                        }
+                    Checkbox("Color StyleWriter (GrayShare)", value: swBinding)
+                    SameLine(offsetFromStartX: col2X)
+                    Checkbox("LPR (TCP/IP)", value: lprBinding)
+                    if printing.enableLPR {
+                        SameLine(spacing: 8)
+                        Text("Port:").alignTextToFramePadding()
+                        SameLine(spacing: 4)
+                        SetNextItemWidth(54)
+                        InputText("##pap_lpr_port", text: lprPortBinding)
                     }
-                    SameLine(spacing: 8)
-                    Button("Refresh", size: ImVec2(refreshW, 0)) { [self] in
+
+                    if printing.hasImageWriterEnabled {
+                        Spacing()
+                        Checkbox("Use classic green-bar tractor-feed paper for ImageWriter output", value: greenBarBinding)
+                    }
+                }
+
+                if printing.enableLPR {
+                    if PlatformCapabilities.isBrowserHosted, let port = printing.parsedLPRPort {
+                        Caption("LPR listens on virtual TCP 10.0.2.1:\(port) (Mac OS 8.1–9 Desktop Printer Utility).", wrapped: true)
+                    } else if let port = printing.parsedLPRPort, port < 1024 {
+                        Caption("LPR port \(port) requires elevated privileges; use e.g. 1515 without root.", wrapped: true)
+                    }
+                }
+            }
+
+            Spacing()
+
+            let destKind = PrintDestinationKind(rawValue: printing.destinationKind) ?? .savePDF
+            let destBinding = Binding<Int32>(
+                get: { printing.destinationKind },
+                set: { newValue in
+                    guard newValue != printing.destinationKind else { return }
+                    printing.destinationKind = newValue
+                    printing.persistConfig()
+                    if newValue == PrintDestinationKind.cupsPrinter.rawValue {
                         printing.refreshCUPSPrinters()
                     }
-                } else {
-                    let chooseW: Float = 80
-                    let pathW = max(100, fieldWidth - chooseW - 8)
-                    let dirBinding = Binding<String>(
-                        get: { printing.outputDirectory },
-                        set: { printing.outputDirectory = $0; printing.persistConfig() }
-                    )
-                    Text("Output Folder:").alignTextToFramePadding()
+                }
+            )
+
+            PlatinumGroupBox("Output Destination", width: width) { [self] in
+                BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
+                    Text("Destination:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(pathW)
-                    InputText("##pap_out_dir", text: dirBinding)
-                    SameLine(spacing: 8)
-                    BeginDisabled(!PlatformBridge.supportsFolderPaths) { [self] in
-                        Button("Choose...", size: ImVec2(chooseW, 0)) { [self] in
-                            let printing = self.printing
-                            PlatformBridge.chooseOpenURLsAsync(
-                                title: "Choose Print Output Folder",
-                                prompt: "Select Folder",
-                                canChooseFiles: false,
-                                canChooseDirectories: true,
-                                allowsMultipleSelection: false
-                            ) { urls in
-                                if let url = urls.first {
-                                    printing.outputDirectory = url.path
-                                    printing.persistConfig()
+                    Combo(
+                        "##pap_dest",
+                        currentItem: destBinding,
+                        items: PrintDestinationKind.allCases.map(\.label)
+                    )
+                    .itemWidth(fieldWidth)
+
+                    if destKind == .cupsPrinter {
+                        let refreshW: Float = 74
+                        let comboW = max(100, fieldWidth - refreshW - 8)
+                        let printers = printing.availableCUPSPrinters
+                        let preview = printing.cupsPrinterName.isEmpty
+                            ? (printers.isEmpty ? "(No CUPS printers found)" : printers[0])
+                            : printing.cupsPrinterName + (printers.contains(printing.cupsPrinterName) ? "" : " (unavailable)")
+
+                        Text("CUPS Printer:").alignTextToFramePadding()
+                        SameLine(offsetFromStartX: labelColX)
+                        SetNextItemWidth(comboW)
+                        Combo("##pap_cups_printer", previewValue: preview) { [self] in
+                            if printers.isEmpty {
+                                TextDisabled("No local CUPS printers detected")
+                            } else {
+                                ForEachIndex(printers.indices) { i in
+                                    let name = printers[i]
+                                    let selected = (printing.cupsPrinterName == name)
+                                    Selectable(name, selected: .constant(selected)) {
+                                        printing.cupsPrinterName = name
+                                        printing.persistConfig()
+                                    }
+                                }
+                            }
+                        }
+                        SameLine(spacing: 8)
+                        Button("Refresh", size: ImVec2(refreshW, 0)) { [self] in
+                            printing.refreshCUPSPrinters()
+                        }
+                    } else {
+                        let chooseW: Float = 80
+                        let pathW = max(100, fieldWidth - chooseW - 8)
+                        let dirBinding = Binding<String>(
+                            get: { printing.outputDirectory },
+                            set: { printing.outputDirectory = $0; printing.persistConfig() }
+                        )
+                        Text("Output Folder:").alignTextToFramePadding()
+                        SameLine(offsetFromStartX: labelColX)
+                        SetNextItemWidth(pathW)
+                        InputText("##pap_out_dir", text: dirBinding)
+                        SameLine(spacing: 8)
+                        BeginDisabled(!PlatformBridge.supportsFolderPaths) { [self] in
+                            Button("Choose...", size: ImVec2(chooseW, 0)) { [self] in
+                                let printing = self.printing
+                                PlatformBridge.chooseOpenURLsAsync(
+                                    title: "Choose Print Output Folder",
+                                    prompt: "Select Folder",
+                                    canChooseFiles: false,
+                                    canChooseDirectories: true,
+                                    allowsMultipleSelection: false
+                                ) { urls in
+                                    if let url = urls.first {
+                                        printing.outputDirectory = url.path
+                                        printing.persistConfig()
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
             renderPaneError(printing.errorMessage.isEmpty ? printing.networkWarning : printing.errorMessage)
         } footer: { [self] in
@@ -308,6 +308,49 @@ extension SettingsScreen {
         let fieldWidth = max(140, boxInnerWidth - labelColX)
 
         // Group 1: AirPrint / IPP 2.0 Listener Configuration
+        renderAirPrintListener(
+            width: width, labelColX: labelColX, fieldWidth: fieldWidth, supported: supported, locked: locked
+        )
+
+        Spacing()
+
+        // Group 2: Per-Printer "Share via AirPrint" Selection Table
+        BottomDockedLayout("##airprint_pane", spacing: 8, minContentHeight: 160) { [self] boxAvailH in
+            PlatinumGroupBox("AppleTalk Printers (Share via AirPrint)", width: width, height: boxAvailH) { [self] in
+                BottomDockedLayout(
+                    "##airprint_printers_box",
+                    spacing: 8,
+                    minContentHeight: 112,
+                    anchorFooterToBottom: false
+                ) { [self] tableHeight in
+                    BeginDisabled(!supported || !printing.enableAirPrintBridge) { [self] in
+                        ListTable(
+                            "##airprint_printers_table",
+                            columns: 5,
+                            size: ImVec2(boxInnerWidth, tableHeight)
+                        ) { [self] in
+                            renderAirPrintPrinterTable(locked: locked)
+                        }
+                    }
+                } footer: { [self] in
+                    BeginDisabled(!supported || !printing.enableAirPrintBridge) { [self] in
+                        // Compact inline Add / Remove / Refresh controls
+                        BeginDisabled(locked) { [self] in
+                            renderAirPrintPrinterControls(width: boxInnerWidth)
+                        }
+                    }
+                }
+            }
+        } footer: { [self] in
+            renderPaneFooter(
+                error: printing.airPrintErrorMessage.isEmpty
+                    ? NetworkInterfaceDisplay.problems(of: printing.airPrintNetworks)
+                    : printing.airPrintErrorMessage
+            )
+        }
+    }
+
+    @UIBuilder private func renderAirPrintListener(width: Float, labelColX: Float, fieldWidth: Float, supported: Bool, locked: Bool) -> Void {
         PlatinumGroupBox("AirPrint / IPP 2.0 Bridge", width: width) { [self] in
             BeginDisabled(locked) { [self] in
                 let enableBinding = Binding<Bool>(
@@ -363,186 +406,157 @@ extension SettingsScreen {
                 Caption("Port \(port) requires elevated privileges; default 8631 works without root and advertises via Bonjour.", wrapped: true)
             }
         }
+    }
 
-        Spacing()
+    @UIBuilder private func renderAirPrintPrinterTable(locked: Bool) -> Void {
+        TableSetupColumn("Share", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
+        TableSetupColumn("Printer Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
+        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
+        TableSetupColumn("AppleTalk Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+        TableSetupColumn("Color", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 46)
+        TableSetupScrollFreeze(cols: 0, rows: 1)
+        TableHeadersRow()
 
-        // Group 2: Per-Printer "Share via AirPrint" Selection Table
-        BottomDockedLayout("##airprint_pane", spacing: 8, minContentHeight: 160) { [self] boxAvailH in
-            PlatinumGroupBox("AppleTalk Printers (Share via AirPrint)", width: width, height: boxAvailH) { [self] in
-                BottomDockedLayout(
-                    "##airprint_printers_box",
-                    spacing: 8,
-                    minContentHeight: 112,
-                    anchorFooterToBottom: false
-                ) { [self] tableHeight in
-                    BeginDisabled(!supported || !printing.enableAirPrintBridge) { [self] in
-                        ListTable(
-                            "##airprint_printers_table",
-                            columns: 5,
-                            size: ImVec2(boxInnerWidth, tableHeight)
-                        ) { [self] in
-                    TableSetupColumn("Share", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
-                    TableSetupColumn("Printer Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
-                    TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
-                    TableSetupColumn("AppleTalk Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
-                    TableSetupColumn("Color", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 46)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+        if printing.airPrintPrinters.isEmpty {
+            TableNextRow()
+            TableNextColumn()
+            TableNextColumn()
+            TextDisabled("No printers listed. Click Refresh or add one below.")
+            TableNextColumn()
+            TableNextColumn()
+            TableNextColumn()
+        } else {
+            ForEachIndex(0..<printing.airPrintPrinters.count) { [self] i in
+                let item = printing.airPrintPrinters[i]
+                let isSelected = (printing.selectedAirPrintPrinterIndex == Int32(i))
+                let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
 
-                    if printing.airPrintPrinters.isEmpty {
-                        TableNextRow()
-                        TableNextColumn()
-                        TableNextColumn()
-                        TextDisabled("No printers listed. Click Refresh or add one below.")
-                        TableNextColumn()
-                        TableNextColumn()
-                        TableNextColumn()
-                    } else {
-                        ForEachIndex(0..<printing.airPrintPrinters.count) { [self] i in
-                            let item = printing.airPrintPrinters[i]
-                            let isSelected = (printing.selectedAirPrintPrinterIndex == Int32(i))
-                            let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
+                ListTableRow(selected: isSelected)
 
-                            ListTableRow(selected: isSelected)
+                // Col 0: Share via AirPrint checkbox
+                TableNextColumn()
+                BeginDisabled(locked) { [self] in
+                    let shareBinding = Binding<Bool>(
+                        get: { i < printing.airPrintPrinters.count ? printing.airPrintPrinters[i].enabled : false },
+                        set: { printing.toggleAirPrintPrinter(at: i, enabled: $0) }
+                    )
+                    Checkbox("##ap_share_\(i)", value: shareBinding)
+                }
 
-                            // Col 0: Share via AirPrint checkbox
-                            TableNextColumn()
-                            BeginDisabled(locked) { [self] in
-                                let shareBinding = Binding<Bool>(
-                                    get: { i < printing.airPrintPrinters.count ? printing.airPrintPrinters[i].enabled : false },
-                                    set: { printing.toggleAirPrintPrinter(at: i, enabled: $0) }
-                                )
-                                Checkbox("##ap_share_\(i)", value: shareBinding)
-                            }
+                // Col 1: Printer Name + Classic icon
+                TableNextColumn()
+                let rowStartY = UI.cursorPos.y
+                SetCursorPosY(rowStartY + 2)
+                Image(
+                    textureID: SystemIconTextures.shared.printerIcon(for: item.printerType, large: false),
+                    size: ImVec2(14, 14)
+                )
+                SameLine(spacing: 5)
+                SetCursorPosY(rowStartY)
+                AlignTextToFramePadding()
+                Selectable(
+                    "\(item.displayName)##ap_row_\(i)",
+                    selected: .constant(isSelected),
+                    flags: ImGuiSelectableFlags(
+                        ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                        ImGuiSelectableFlags_AllowOverlap.rawValue
+                    )
+                ) {
+                    printing.selectedAirPrintPrinterIndex = Int32(i)
+                }
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
 
-                            // Col 1: Printer Name + Classic icon
-                            TableNextColumn()
-                            let rowStartY = UI.cursorPos.y
-                            SetCursorPosY(rowStartY + 2)
-                            Image(
-                                textureID: SystemIconTextures.shared.printerIcon(for: item.printerType, large: false),
-                                size: ImVec2(14, 14)
-                            )
-                            SameLine(spacing: 5)
-                            SetCursorPosY(rowStartY)
-                            AlignTextToFramePadding()
-                            Selectable(
-                                "\(item.displayName)##ap_row_\(i)",
-                                selected: .constant(isSelected),
-                                flags: ImGuiSelectableFlags(
-                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                    ImGuiSelectableFlags_AllowOverlap.rawValue
-                                )
-                            ) {
-                                printing.selectedAirPrintPrinterIndex = Int32(i)
-                            }
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                            .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
-                            .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
-                            .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                // Col 2: Classic Printer Type
+                TableNextColumn()
+                Text(item.printerType.displayName)
+                    .alignTextToFramePadding()
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
 
-                            // Col 2: Classic Printer Type
-                            TableNextColumn()
-                            Text(item.printerType.displayName)
-                                .alignTextToFramePadding()
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                            // Col 3: AppleTalk Address / Target
-                            TableNextColumn()
-                            let targetLabel: String = {
-                                if !item.address.isEmpty {
-                                    return item.zone == "*" ? item.address : "\(item.address) (@\(item.zone))"
-                                }
-                                return item.appleTalkTarget
-                            }()
-                            Text(targetLabel)
-                                .alignTextToFramePadding()
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                                .tooltip("\(item.appleTalkTarget), IPP: /\(item.resourcePath)")
-
-                            // Col 4: Color support checkbox
-                            TableNextColumn()
-                            BeginDisabled(locked) { [self] in
-                                let colorBinding = Binding<Bool>(
-                                    get: { i < printing.airPrintPrinters.count ? printing.airPrintPrinters[i].colorSupported : false },
-                                    set: { printing.toggleAirPrintPrinterColor(at: i, color: $0) }
-                                )
-                                Checkbox("##ap_color_\(i)", value: colorBinding)
-                            }
-                        }
-                        }
+                // Col 3: AppleTalk Address / Target
+                TableNextColumn()
+                let targetLabel: String = {
+                    if !item.address.isEmpty {
+                        return item.zone == "*" ? item.address : "\(item.address) (@\(item.zone))"
                     }
-                    }
-                } footer: { [self] in
-                    BeginDisabled(!supported || !printing.enableAirPrintBridge) { [self] in
-                        // Compact inline Add / Remove / Refresh controls
-                        BeginDisabled(locked) { [self] in
-                            let nameBinding = Binding<String>(
-                                get: { printing.airPrintDraftName },
-                                set: { printing.airPrintDraftName = $0 }
-                            )
-                            let targetBinding = Binding<String>(
-                                get: { printing.airPrintDraftTarget },
-                                set: { printing.airPrintDraftTarget = $0 }
-                            )
-                            let typeBinding = Binding<Int32>(
-                                get: { printing.airPrintDraftTypeIndex },
-                                set: { printing.airPrintDraftTypeIndex = $0 }
-                            )
+                    return item.appleTalkTarget
+                }()
+                Text(targetLabel)
+                    .alignTextToFramePadding()
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                    .tooltip("\(item.appleTalkTarget), IPP: /\(item.resourcePath)")
 
-                            let addW: Float = 52
-                            let removeW: Float = 66
-                            let refreshW: Float = 76
-                            let typeW: Float = 114
-                            let availInput = max(120, boxInnerWidth - addW - removeW - refreshW - typeW - 30)
-                            let nameW = (availInput * 0.48).rounded(.down)
-                            let targetW = max(60, availInput - nameW)
-
-                            SetNextItemWidth(nameW)
-                            InputTextWithHint("##ap_draft_name", hint: "Display Name", text: nameBinding)
-                            SameLine(spacing: 6)
-                            SetNextItemWidth(targetW)
-                            InputTextWithHint("##ap_draft_target", hint: "NBP or net.node.sock", text: targetBinding)
-                            SameLine(spacing: 6)
-                            Combo(
-                                "##ap_draft_type",
-                                currentItem: typeBinding,
-                                items: PrinterDrivers.supportedTypes.map(\.displayName)
-                            )
-                            .itemWidth(typeW)
-                            SameLine(spacing: 6)
-                            let canAdd = !printing.airPrintDraftTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            BeginDisabled(!canAdd) { [self] in
-                                Button("Add", size: ImVec2(addW, 0)) { [self] in
-                                    printing.addManualAirPrintPrinter()
-                                }
-                            }
-                            SameLine(spacing: 6)
-                            let canRemove = printing.selectedAirPrintPrinterIndex >= 0
-                                && Int(printing.selectedAirPrintPrinterIndex) < printing.airPrintPrinters.count
-                            BeginDisabled(!canRemove) { [self] in
-                                Button("Remove", size: ImVec2(removeW, 0)) { [self] in
-                                    printing.removeSelectedAirPrintPrinter()
-                                }
-                            }
-                            SameLine(spacing: 6)
-                            BeginDisabled(printing.isScanningAirPrintPrinters) { [self] in
-                                let scanLabel = printing.isScanningAirPrintPrinters ? "Scanning..." : "Refresh"
-                                Button("\(scanLabel)###ap_refresh", size: ImVec2(refreshW, 0)) { [self] in
-                                    printing.mergeDiscoveredPrinters(appState.chooserPrinters.printers)
-                                    printing.refreshAirPrintPrinters(on: appState.serviceNetworks)
-                                }
-                            }
-                        }
-                    }
+                // Col 4: Color support checkbox
+                TableNextColumn()
+                BeginDisabled(locked) { [self] in
+                    let colorBinding = Binding<Bool>(
+                        get: { i < printing.airPrintPrinters.count ? printing.airPrintPrinters[i].colorSupported : false },
+                        set: { printing.toggleAirPrintPrinterColor(at: i, color: $0) }
+                    )
+                    Checkbox("##ap_color_\(i)", value: colorBinding)
                 }
             }
-        } footer: { [self] in
-            renderPaneFooter(
-                error: printing.airPrintErrorMessage.isEmpty
-                    ? NetworkInterfaceDisplay.problems(of: printing.airPrintNetworks)
-                    : printing.airPrintErrorMessage
-            )
+        }
+    }
+
+    @UIBuilder private func renderAirPrintPrinterControls(width boxInnerWidth: Float) -> Void {
+        let nameBinding = Binding<String>(
+            get: { printing.airPrintDraftName },
+            set: { printing.airPrintDraftName = $0 }
+        )
+        let targetBinding = Binding<String>(
+            get: { printing.airPrintDraftTarget },
+            set: { printing.airPrintDraftTarget = $0 }
+        )
+        let typeBinding = Binding<Int32>(
+            get: { printing.airPrintDraftTypeIndex },
+            set: { printing.airPrintDraftTypeIndex = $0 }
+        )
+
+        let addW: Float = 52
+        let removeW: Float = 66
+        let refreshW: Float = 76
+        let typeW: Float = 114
+        let availInput = max(120, boxInnerWidth - addW - removeW - refreshW - typeW - 30)
+        let nameW = (availInput * 0.48).rounded(.down)
+        let targetW = max(60, availInput - nameW)
+
+        SetNextItemWidth(nameW)
+        InputTextWithHint("##ap_draft_name", hint: "Display Name", text: nameBinding)
+        SameLine(spacing: 6)
+        SetNextItemWidth(targetW)
+        InputTextWithHint("##ap_draft_target", hint: "NBP or net.node.sock", text: targetBinding)
+        SameLine(spacing: 6)
+        Combo(
+            "##ap_draft_type",
+            currentItem: typeBinding,
+            items: PrinterDrivers.supportedTypes.map(\.displayName)
+        )
+        .itemWidth(typeW)
+        SameLine(spacing: 6)
+        let canAdd = !printing.airPrintDraftTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        BeginDisabled(!canAdd) { [self] in
+            Button("Add", size: ImVec2(addW, 0)) { [self] in
+                printing.addManualAirPrintPrinter()
+            }
+        }
+        SameLine(spacing: 6)
+        let canRemove = printing.selectedAirPrintPrinterIndex >= 0
+            && Int(printing.selectedAirPrintPrinterIndex) < printing.airPrintPrinters.count
+        BeginDisabled(!canRemove) { [self] in
+            Button("Remove", size: ImVec2(removeW, 0)) { [self] in
+                printing.removeSelectedAirPrintPrinter()
+            }
+        }
+        SameLine(spacing: 6)
+        BeginDisabled(printing.isScanningAirPrintPrinters) { [self] in
+            let scanLabel = printing.isScanningAirPrintPrinters ? "Scanning..." : "Refresh"
+            Button("\(scanLabel)###ap_refresh", size: ImVec2(refreshW, 0)) { [self] in
+                printing.mergeDiscoveredPrinters(appState.chooserPrinters.printers)
+                printing.refreshAirPrintPrinters(on: appState.serviceNetworks)
+            }
         }
     }
 }

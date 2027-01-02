@@ -41,13 +41,14 @@ struct UDPListenerTests {
     @Test("A server answers again after a packet that could not be sent")
     func failedSend() async throws {
         let listener = try await UDPListener.open(
-            on: MultiThreadedEventLoopGroup.singleton, host: "127.0.0.1", port: 0, handler: { Echo() }
+            on: MultiThreadedEventLoopGroup.singleton, host: "0.0.0.0", port: 0, handler: { Echo() }
         )
         let port = listener.port
         #expect(try await answers(at: port))
         for _ in 0..<3 {
             let channel = listener.channel
-            // Nobody can have port 0, so the system refuses, and SwiftNIO closes the socket.
+            // Nobody can have port 0, so the system refuses, and SwiftNIO closes the socket. macOS refuses only when
+            // the socket is on all addresses, as the sockets of the servers are.
             let nobody = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
             await #expect(throws: (any Error).self) {
                 try await channel.writeAndFlush(AddressedEnvelope(remoteAddress: nobody, data: ByteBuffer(string: "x")))

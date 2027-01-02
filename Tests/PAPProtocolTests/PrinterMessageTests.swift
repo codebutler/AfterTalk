@@ -89,6 +89,8 @@ struct PrinterMessageTests {
             let found = try await resolve(["LaserWriter", "imagewriter lq", "LQ", "DeskWriter"])
             #expect(found.name == "Lab LQ" && found.address == address)
             #expect(ClassicPrinterType.from(nbpType: found.nbpType) == .imageWriterLQ)
+            let local = try await resolve(["LaserWriter", "LQ"], at: "0.\(address.node).\(address.socket)")
+            #expect(local.name == found.name && local.address == address)
             // The name that is asked for need not be the one that the printer uses.
             #expect(try await resolve(["LaserWriter", "imagewriter lq"]).address == address)
             // A caller that asked for other kinds of printers doesn't get this one.

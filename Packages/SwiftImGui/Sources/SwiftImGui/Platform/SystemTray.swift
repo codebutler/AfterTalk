@@ -10,6 +10,7 @@ import AppKit
 import CoreGraphics
 #elseif os(Linux)
 import CSDL3
+import Synchronization
 #endif
 
 // MARK: - Cross-Platform Tray Model
@@ -290,9 +291,9 @@ public final class SystemTray {
 // MARK: - Linux Implementation (SDL3 SDL_Tray)
 
 /// Tells the C callback of a menu item which item it is.
-private final class SDL3TrayCallbackBox: @unchecked Sendable {
+private final class SDL3TrayCallbackBox: Sendable {
     let id: UInt64
-    weak var owner: SystemTray?
+    weak let owner: SystemTray?
 
     init(id: UInt64, owner: SystemTray) {
         self.id = id
@@ -331,8 +332,7 @@ public final class SystemTray {
     private var nextCallbackID: UInt64 = 1
     private var callbacksByID: [UInt64: @MainActor () -> Void] = [:]
     private var callbackBoxes: [SDL3TrayCallbackBox] = []
-    private let pendingLock = NSLock()
-    private nonisolated(unsafe) var pendingCallbackIDs: [UInt64] = []
+    private let pendingCallbackIDs = Mutex<[UInt64]>([])
 
     /// Whether the native Linux system tray item was created successfully.
     public var isAvailable: Bool {
@@ -407,15 +407,11 @@ public final class SystemTray {
         }
         callbacksByID.removeAll()
         callbackBoxes.removeAll()
-        pendingLock.lock()
-        pendingCallbackIDs.removeAll()
-        pendingLock.unlock()
+        pendingCallbackIDs.withLock { $0.removeAll() }
     }
 
     nonisolated fileprivate func enqueueCallback(id: UInt64) {
-        pendingLock.lock()
-        pendingCallbackIDs.append(id)
-        pendingLock.unlock()
+        pendingCallbackIDs.withLock { $0.append(id) }
     }
 
     /// Drains pending tray callbacks and refreshes tray menus at ~4 Hz on the main loop.
@@ -443,10 +439,10 @@ public final class SystemTray {
     // MARK: - Private
 
     private func drainPendingCallbacks() {
-        pendingLock.lock()
-        let ids = pendingCallbackIDs
-        pendingCallbackIDs.removeAll(keepingCapacity: true)
-        pendingLock.unlock()
+        let ids = pendingCallbackIDs.withLock { pending in
+            defer { pending.removeAll(keepingCapacity: true) }
+            return pending
+        }
 
         guard !ids.isEmpty else { return }
         for id in ids {

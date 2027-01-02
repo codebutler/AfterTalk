@@ -156,7 +156,7 @@ public enum P2PPacketPolicyFilter {
     /// - LaserWriter 300 shared by a Mac (`"LWSelect300"`) and EPSON Stylus (`"EPSONLQ2"`)
     public static func isClassicPrinterNBPEntityType(_ entityType: String) -> Bool {
         let lowered = entityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if ["lq", "epsonlq2", "lwselect300"].contains(lowered) {
+        if ["lq", "epsonlq2", "epson stylus color 880", "lwselect300"].contains(lowered) {
             return true
         }
         return lowered.contains("laserwriter")

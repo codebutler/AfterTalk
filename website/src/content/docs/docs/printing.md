@@ -61,6 +61,8 @@ Most StyleWriters aren’t network printers, and neither are the Personal LaserW
 
 The printer then appears in AfterTalk, which can send it text and pictures. The Mac does the printing, so leave it on, and look at its screen if something goes wrong. If it says there isn’t enough memory for a color picture, click **Adjust Memory Size** there, or print without color.
 
+An EPSON Stylus COLOR 880 can be shared from Mac OS 9 in the same way, if the Mac uses version 6.40E of EPSON’s driver. Its pages are always US Letter.
+
 ## Share vintage printers over AirPrint
 
 AfterTalk can make AppleTalk printers available to iPhones, iPads, Macs, Linux and Windows computers on your network, with no drivers to install. It works with LaserWriter, ImageWriter, DeskWriter, EPSON Stylus and Color StyleWriter 6500 printers.

@@ -921,81 +921,40 @@ public struct IncrementalHTTPResponseParser: Sendable {
 
     // MARK: - State Machine Driver
 
-    private mutating func advance() throws -> HTTPResponse? {
-        let crlf = Data([0x0D, 0x0A])
+    private static let crlf = Data([0x0D, 0x0A])
 
+    private mutating func advance() throws -> HTTPResponse? {
         while true {
             switch state {
             case .readingHeaders:
-                guard let (headRange, bodyStart) = HTTPWireParser.findHeaderEnd(in: pending) else {
-                    if pending.count > maxHeaderBytes {
-                        throw HTTPParseError.headerTooLarge
-                    }
-                    return nil
-                }
-
-                // Enforce header size cap BEFORE decoding even when CRLFCRLF arrived in one read.
-                let headerByteCount = pending.distance(from: pending.startIndex, to: bodyStart)
-                if headerByteCount > maxHeaderBytes {
-                    throw HTTPParseError.headerTooLarge
-                }
-
-                let headData = Data(pending[headRange])
-                pending.removeSubrange(pending.startIndex..<bodyStart)
-
-                let lines = HTTPWireParser.splitHeaderLines(headData)
-                guard let statusLine = lines.first, !statusLine.isEmpty else {
-                    throw HTTPParseError.invalidStatusLine("")
-                }
-
-                // RFC 9112 §4: status-line = HTTP-version SP status-code [ SP [ reason-phrase ] ]
-                guard let sp1 = statusLine.firstIndex(of: " ") else {
-                    throw HTTPParseError.invalidStatusLine(statusLine)
-                }
-                let parsedVersion = String(statusLine[..<sp1]).uppercased()
-                guard parsedVersion.hasPrefix("HTTP/") else {
-                    throw HTTPParseError.invalidStatusLine(statusLine)
-                }
-                let afterVersion = statusLine[statusLine.index(after: sp1)...].drop(while: { $0 == " " })
-                let codeEnd = afterVersion.firstIndex(of: " ") ?? afterVersion.endIndex
-                guard let parsedCode = Int(afterVersion[..<codeEnd]), (100...999).contains(parsedCode) else {
-                    throw HTTPParseError.invalidStatusLine(statusLine)
-                }
-                let parsedReason: String
-                if codeEnd < afterVersion.endIndex {
-                    parsedReason = String(afterVersion[afterVersion.index(after: codeEnd)...]).trimmingCharacters(in: .whitespaces)
-                } else {
-                    parsedReason = HTTPResponse.defaultReasonPhrase(for: parsedCode)
-                }
-
-                let parsedHeaders = try HTTPWireParser.parseHeaders(Array(lines.dropFirst()), skipsInvalid: true)
+                guard let head = try takeHead() else { return nil }
 
                 // RFC 9110 §15.2: 1xx informational responses (e.g. 100 Continue, 103 Early Hints)
                 // precede the final response (except 101 Switching Protocols, which ends HTTP framing).
-                if parsedCode >= 100 && parsedCode < 200 && parsedCode != 101 {
+                if head.statusCode >= 100 && head.statusCode < 200 && head.statusCode != 101 {
                     continue
                 }
 
-                self.version = parsedVersion
-                self.statusCode = parsedCode
-                self.reasonPhrase = parsedReason
-                self.headers = parsedHeaders
+                self.version = head.version
+                self.statusCode = head.statusCode
+                self.reasonPhrase = head.reasonPhrase
+                self.headers = head.headers
                 self.body.removeAll(keepingCapacity: false)
 
                 // RFC 9112 §6.3 rule 1: HEAD, 101, 204, and 304 responses carry no message body.
-                if isHeadResponse || parsedCode == 101 || parsedCode == 204 || parsedCode == 304 {
+                if isHeadResponse || head.statusCode == 101 || head.statusCode == 204 || head.statusCode == 304 {
                     state = .completed
                     return makeResponse()
                 }
 
                 // RFC 9112 §6.3 rule 3: chunked transfer-coding takes precedence over Content-Length.
-                if HTTPWireParser.isChunked(headers: parsedHeaders) {
+                if HTTPWireParser.isChunked(headers: head.headers) {
                     state = .readingChunkSize
                     continue
                 }
 
                 // RFC 9112 §6.3 rule 5: fixed Content-Length framing.
-                if let contentLength = HTTPWireParser.parseContentLength(headers: parsedHeaders) {
+                if let contentLength = HTTPWireParser.parseContentLength(headers: head.headers) {
                     if contentLength > maxBodyBytes {
                         throw HTTPParseError.bodyTooLarge
                     }
@@ -1037,28 +996,7 @@ public struct IncrementalHTTPResponseParser: Sendable {
                 return nil
 
             case .readingChunkSize:
-                guard let lineEnd = pending.range(of: crlf) else {
-                    // Bound unfinished chunk-size/extension lines so malicious streams cannot grow unbounded.
-                    if pending.count > HTTPChunkedDecoder.maxChunkLineBytes {
-                        throw HTTPParseError.invalidChunkedEncoding
-                    }
-                    return nil
-                }
-                let lineBytes = pending.distance(from: pending.startIndex, to: lineEnd.upperBound)
-                if lineBytes > HTTPChunkedDecoder.maxChunkLineBytes {
-                    throw HTTPParseError.invalidChunkedEncoding
-                }
-
-                let sizeLine = String(decoding: pending[pending.startIndex..<lineEnd.lowerBound], as: UTF8.self)
-                pending.removeSubrange(pending.startIndex..<lineEnd.upperBound)
-
-                // RFC 9112 §7.1.1: discard optional `;chunk-ext` parameters after chunk-size hex digits.
-                let hexToken = sizeLine.split(separator: ";", maxSplits: 1).first?
-                    .trimmingCharacters(in: .whitespaces) ?? ""
-                guard !hexToken.isEmpty, let chunkSize = Int(hexToken, radix: 16), chunkSize >= 0 else {
-                    throw HTTPParseError.invalidChunkedEncoding
-                }
-
+                guard let chunkSize = try takeChunkSize() else { return nil }
                 if chunkSize == 0 {
                     state = .readingChunkTrailers(accumulatedBytes: 0)
                     continue
@@ -1098,7 +1036,7 @@ public struct IncrementalHTTPResponseParser: Sendable {
                 continue
 
             case .readingChunkTrailers(let accumulated):
-                guard let lineEnd = pending.range(of: crlf) else {
+                guard let lineEnd = pending.range(of: Self.crlf) else {
                     // Bound unfinished trailer lines against unbounded memory growth.
                     if pending.count > HTTPChunkedDecoder.maxTrailerBytes - accumulated {
                         throw HTTPParseError.headerTooLarge
@@ -1122,6 +1060,87 @@ public struct IncrementalHTTPResponseParser: Sendable {
                 return nil
             }
         }
+    }
+
+    /// The status line and headers of a response.
+    private struct Head {
+        let version: String
+        let statusCode: Int
+        let reasonPhrase: String
+        let headers: [(name: String, value: String)]
+    }
+
+    /// Takes the status line and headers from the received bytes. Returns nil until all of them have arrived.
+    private mutating func takeHead() throws -> Head? {
+        guard let (headRange, bodyStart) = HTTPWireParser.findHeaderEnd(in: pending) else {
+            if pending.count > maxHeaderBytes {
+                throw HTTPParseError.headerTooLarge
+            }
+            return nil
+        }
+
+        // Enforce header size cap BEFORE decoding even when CRLFCRLF arrived in one read.
+        let headerByteCount = pending.distance(from: pending.startIndex, to: bodyStart)
+        if headerByteCount > maxHeaderBytes {
+            throw HTTPParseError.headerTooLarge
+        }
+
+        let headData = Data(pending[headRange])
+        pending.removeSubrange(pending.startIndex..<bodyStart)
+
+        let lines = HTTPWireParser.splitHeaderLines(headData)
+        guard let statusLine = lines.first, !statusLine.isEmpty else {
+            throw HTTPParseError.invalidStatusLine("")
+        }
+
+        // RFC 9112 §4: status-line = HTTP-version SP status-code [ SP [ reason-phrase ] ]
+        guard let sp1 = statusLine.firstIndex(of: " ") else {
+            throw HTTPParseError.invalidStatusLine(statusLine)
+        }
+        let parsedVersion = String(statusLine[..<sp1]).uppercased()
+        guard parsedVersion.hasPrefix("HTTP/") else {
+            throw HTTPParseError.invalidStatusLine(statusLine)
+        }
+        let afterVersion = statusLine[statusLine.index(after: sp1)...].drop(while: { $0 == " " })
+        let codeEnd = afterVersion.firstIndex(of: " ") ?? afterVersion.endIndex
+        guard let parsedCode = Int(afterVersion[..<codeEnd]), (100...999).contains(parsedCode) else {
+            throw HTTPParseError.invalidStatusLine(statusLine)
+        }
+        let parsedReason: String
+        if codeEnd < afterVersion.endIndex {
+            parsedReason = String(afterVersion[afterVersion.index(after: codeEnd)...]).trimmingCharacters(in: .whitespaces)
+        } else {
+            parsedReason = HTTPResponse.defaultReasonPhrase(for: parsedCode)
+        }
+
+        let parsedHeaders = try HTTPWireParser.parseHeaders(Array(lines.dropFirst()), skipsInvalid: true)
+        return Head(version: parsedVersion, statusCode: parsedCode, reasonPhrase: parsedReason, headers: parsedHeaders)
+    }
+
+    /// Takes the line with the size of the next chunk from the received bytes. Returns nil until it has arrived.
+    private mutating func takeChunkSize() throws -> Int? {
+        guard let lineEnd = pending.range(of: Self.crlf) else {
+            // Bound unfinished chunk-size/extension lines so malicious streams cannot grow unbounded.
+            if pending.count > HTTPChunkedDecoder.maxChunkLineBytes {
+                throw HTTPParseError.invalidChunkedEncoding
+            }
+            return nil
+        }
+        let lineBytes = pending.distance(from: pending.startIndex, to: lineEnd.upperBound)
+        if lineBytes > HTTPChunkedDecoder.maxChunkLineBytes {
+            throw HTTPParseError.invalidChunkedEncoding
+        }
+
+        let sizeLine = String(decoding: pending[pending.startIndex..<lineEnd.lowerBound], as: UTF8.self)
+        pending.removeSubrange(pending.startIndex..<lineEnd.upperBound)
+
+        // RFC 9112 §7.1.1: discard optional `;chunk-ext` parameters after chunk-size hex digits.
+        let hexToken = sizeLine.split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        guard !hexToken.isEmpty, let chunkSize = Int(hexToken, radix: 16), chunkSize >= 0 else {
+            throw HTTPParseError.invalidChunkedEncoding
+        }
+        return chunkSize
     }
 
     private func makeResponse() -> HTTPResponse {

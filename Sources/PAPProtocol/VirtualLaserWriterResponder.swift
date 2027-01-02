@@ -346,24 +346,8 @@ public struct VirtualLaserWriterState: Sendable {
                     stack.append(.real(a / b))
                 }
             case "idiv":
-                // PLRM §8.2 `idiv`: integer quotient truncated toward zero. `Int(Double)` traps
-                // on NaN, infinity and out-of-range magnitudes, and `Int.min / -1` overflows, so
-                // unrepresentable operands or results report a PostScript error instead.
                 if let b = popNumber(&stack), let a = popNumber(&stack) {
-                    guard let ai = Int(exactly: a.rounded(.towardZero)),
-                          let bi = Int(exactly: b.rounded(.towardZero)) else {
-                        output += "%%[ Error: rangecheck; OffendingCommand: idiv ]%%\r"
-                        return output
-                    }
-                    guard bi != 0 else {
-                        output += "%%[ Error: undefinedresult; OffendingCommand: idiv ]%%\r"
-                        return output
-                    }
-                    let (quotient, overflow) = ai.dividedReportingOverflow(by: bi)
-                    guard !overflow else {
-                        output += "%%[ Error: undefinedresult; OffendingCommand: idiv ]%%\r"
-                        return output
-                    }
+                    guard let quotient = integerQuotient(a, b, error: &output) else { return output }
                     stack.append(.int(quotient))
                 }
             case "=":
@@ -414,6 +398,27 @@ public struct VirtualLaserWriterState: Sendable {
         }
 
         return output
+    }
+
+    /// PLRM §8.2 `idiv`: integer quotient truncated toward zero. `Int(Double)` traps
+    /// on NaN, infinity and out-of-range magnitudes, and `Int.min / -1` overflows, so
+    /// unrepresentable operands or results report a PostScript error instead.
+    private func integerQuotient(_ a: Double, _ b: Double, error output: inout String) -> Int? {
+        guard let ai = Int(exactly: a.rounded(.towardZero)),
+              let bi = Int(exactly: b.rounded(.towardZero)) else {
+            output += "%%[ Error: rangecheck; OffendingCommand: idiv ]%%\r"
+            return nil
+        }
+        guard bi != 0 else {
+            output += "%%[ Error: undefinedresult; OffendingCommand: idiv ]%%\r"
+            return nil
+        }
+        let (quotient, overflow) = ai.dividedReportingOverflow(by: bi)
+        guard !overflow else {
+            output += "%%[ Error: undefinedresult; OffendingCommand: idiv ]%%\r"
+            return nil
+        }
+        return quotient
     }
 
     private func popNumber(_ stack: inout [PSValue]) -> Double? {

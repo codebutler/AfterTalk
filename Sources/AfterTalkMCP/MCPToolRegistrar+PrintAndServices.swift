@@ -36,14 +36,14 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "print_send",
-            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to a LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, Color StyleWriter 6500, or a StyleWriter or LaserWriter 300 that a Mac shares. Only a LaserWriter takes PostScript and PDF.",
+            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to a LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, Color StyleWriter 6500, or a Mac-shared StyleWriter, LaserWriter 300 or EPSON SC 880. Only a LaserWriter takes PostScript and PDF.",
             inputSchema: objSchema(
                 properties: [
                     "printer": ["type": "string"],
                     "local_path": ["type": "string"],
                     "text_content": ["type": "string"],
                     "postscript_content": ["type": "string"],
-                    "printer_type": ["type": "string", "enum": ["laserwriter", "imagewriter", "lq", "deskwriter", "stylewriter", "epson", "csw6500", "lw300"]],
+                    "printer_type": ["type": "string", "enum": ["laserwriter", "imagewriter", "lq", "deskwriter", "stylewriter", "epson", "sc880", "csw6500", "lw300"]],
                     "color": ["type": "boolean", "description": "Enable 4-color CMYK ribbon/ink encoding for ImageWriter II/LQ, DeskWriter or EPSON Stylus, or color for a Color StyleWriter or a color LaserWriter (default false)."],
                     "transport": transportSchema(),
                     "zone": ["type": "string"],

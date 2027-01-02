@@ -248,56 +248,56 @@ extension SettingsScreen {
                 columns: 3,
                 size: ImVec2(innerWidth, tableHeight)
             ) { [self] in
-            TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
-            TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
-            TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
-            TableSetupScrollFreeze(cols: 0, rows: 1)
-            TableHeadersRow()
+                TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
+                TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
+                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-            if snap.trustedPeers.isEmpty {
-                TableNextRow()
-                TableNextColumn()
-                TextDisabled("No trusted peers yet. Click Add Peer... or browse Directory.")
-                TableNextColumn()
-                TableNextColumn()
-            } else {
-                ForEachIndex(0..<snap.trustedPeers.count) { i in
-                    let peer = snap.trustedPeers[i]
-                    let connState = snap.connectionStates[peer.peerID] ?? .offline
-                    let isSel = (p2p.selectedPeerID == peer.peerID)
-                    let textCol = UI.platinumRowTextColor(selected: isSel)
-                    ListTableRow(selected: isSel)
+                if snap.trustedPeers.isEmpty {
+                    TableNextRow()
                     TableNextColumn()
-                    PeerIcon(state: connState)
-                    SameLine(spacing: 5)
-                    Selectable(
-                        "\(peer.displayName)##trusted_\(peer.peerID)",
-                        selected: .constant(isSel),
-                        flags: ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue |
-                            ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                        )
-                    ) {
-                        p2p.selectedPeerID = peer.peerID
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                    .onDoubleClicked {
-                        p2p.selectedPeerID = peer.peerID
-                        p2p.detailTrustedPeerID = peer.peerID
-                        p2p.showTrustedDetailModal = true
-                    }
-
+                    TextDisabled("No trusted peers yet. Click Add Peer... or browse Directory.")
                     TableNextColumn()
-                    Text(peer.zoneName.isEmpty ? "—" : peer.zoneName)
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(0..<snap.trustedPeers.count) { i in
+                        let peer = snap.trustedPeers[i]
+                        let connState = snap.connectionStates[peer.peerID] ?? .offline
+                        let isSel = (p2p.selectedPeerID == peer.peerID)
+                        let textCol = UI.platinumRowTextColor(selected: isSel)
+                        ListTableRow(selected: isSel)
+                        TableNextColumn()
+                        PeerIcon(state: connState)
+                        SameLine(spacing: 5)
+                        Selectable(
+                            "\(peer.displayName)##trusted_\(peer.peerID)",
+                            selected: .constant(isSel),
+                            flags: ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue |
+                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                            )
+                        ) {
+                            p2p.selectedPeerID = peer.peerID
+                        }
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .onDoubleClicked {
+                            p2p.selectedPeerID = peer.peerID
+                            p2p.detailTrustedPeerID = peer.peerID
+                            p2p.showTrustedDetailModal = true
+                        }
 
-                    TableNextColumn()
-                    Text(connState.displayLabel)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text(peer.zoneName.isEmpty ? "—" : peer.zoneName)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(connState.displayLabel)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                    }
                 }
             }
-        }
 
         } footer: { [self] in
             ListButtonBar(
@@ -329,63 +329,63 @@ extension SettingsScreen {
                 columns: 4,
                 size: ImVec2(innerWidth, tableHeight)
             ) { [self] in
-            TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
-            TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
-            TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 74)
-            TableSetupColumn("Note", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-            TableSetupScrollFreeze(cols: 0, rows: 1)
-            TableHeadersRow()
+                TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
+                TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 74)
+                TableSetupColumn("Note", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-            if allRequests.isEmpty {
-                TableNextRow()
-                TableNextColumn()
-                TextDisabled("No pending trust requests.")
-                TableNextColumn()
-                TableNextColumn()
-                TableNextColumn()
-            } else {
-                ForEachIndex(0..<allRequests.count) { i in
-                    let req = allRequests[i]
-                    let isSel = (p2p.selectedRequestID == req.id)
-                    let textCol = UI.platinumRowTextColor(selected: isSel)
-                    ListTableRow(selected: isSel)
-
+                if allRequests.isEmpty {
+                    TableNextRow()
                     TableNextColumn()
-                    Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
-                    SameLine(spacing: 5)
-                    Selectable(
-                        "\(req.displayName)##req_\(req.id)",
-                        selected: .constant(isSel),
-                        flags: ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue |
-                            ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                        )
-                    ) {
-                        p2p.selectedRequestID = req.id
+                    TextDisabled("No pending trust requests.")
+                    TableNextColumn()
+                    TableNextColumn()
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(0..<allRequests.count) { i in
+                        let req = allRequests[i]
+                        let isSel = (p2p.selectedRequestID == req.id)
+                        let textCol = UI.platinumRowTextColor(selected: isSel)
+                        ListTableRow(selected: isSel)
+
+                        TableNextColumn()
+                        Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
+                        SameLine(spacing: 5)
+                        Selectable(
+                            "\(req.displayName)##req_\(req.id)",
+                            selected: .constant(isSel),
+                            flags: ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue |
+                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                            )
+                        ) {
+                            p2p.selectedRequestID = req.id
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .onDoubleClicked {
+                            p2p.selectedRequestID = req.id
+                            p2p.detailRequestPeerID = req.peerID
+                            p2p.detailRequestDirection = req.direction
+                            p2p.showRequestDetailModal = true
+                        }
+
+                        TableNextColumn()
+                        Text(req.zoneName.isEmpty ? "—" : req.zoneName)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(req.direction == .incoming ? "Incoming" : req.isWaitingToBeSent ? "Not sent" : "Outgoing")
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        Text(req.note.isEmpty ? "—" : req.note.replacingOccurrences(of: "\n", with: " "))
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                    .onDoubleClicked {
-                        p2p.selectedRequestID = req.id
-                        p2p.detailRequestPeerID = req.peerID
-                        p2p.detailRequestDirection = req.direction
-                        p2p.showRequestDetailModal = true
-                    }
-
-                    TableNextColumn()
-                    Text(req.zoneName.isEmpty ? "—" : req.zoneName)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                    TableNextColumn()
-                    Text(req.direction == .incoming ? "Incoming" : req.isWaitingToBeSent ? "Not sent" : "Outgoing")
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-
-                    TableNextColumn()
-                    Text(req.note.isEmpty ? "—" : req.note.replacingOccurrences(of: "\n", with: " "))
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                 }
             }
-        }
 
         } footer: { [self] in
             let selectedRequest = allRequests.first { $0.id == p2p.selectedRequestID }
@@ -438,67 +438,67 @@ extension SettingsScreen {
                 columns: 4,
                 size: ImVec2(innerWidth, dirTableHeight)
             ) { [self] in
-            TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
-            TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
-            TableSetupColumn("Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 80)
-            TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
-            TableSetupScrollFreeze(cols: 0, rows: 1)
-            TableHeadersRow()
+                TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
+                TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
+                TableSetupColumn("Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 80)
+                TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
 
-            if filtered.isEmpty {
-                TableNextRow()
-                TableNextColumn()
-                TextDisabled(snap.isRunning ? "No peers found in Directory." : "Start Peer Sharing to browse Directory.")
-                TableNextColumn()
-                TableNextColumn()
-                TableNextColumn()
-            } else {
-                ForEachIndex(0..<filtered.count) { i in
-                    let card = filtered[i]
-                    let isSel = (p2p.selectedDirectoryIndex == Int32(i))
-                    let textCol = UI.platinumRowTextColor(selected: isSel)
-                    ListTableRow(selected: isSel)
-
+                if filtered.isEmpty {
+                    TableNextRow()
                     TableNextColumn()
-                    Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
-                    SameLine(spacing: 5)
-                    Selectable(
-                        "\(card.displayName)##dir_\(i)",
-                        selected: .constant(isSel),
-                        flags: ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue |
-                            ImGuiSelectableFlags_AllowDoubleClick.rawValue
-                        )
-                    ) {
-                        p2p.selectedDirectoryIndex = Int32(i)
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                    .onDoubleClicked { [self] in
-                        p2p.selectedDirectoryIndex = Int32(i)
-                        openDirectoryPeer(card)
-                    }
-
+                    TextDisabled(snap.isRunning ? "No peers found in Directory." : "Start Peer Sharing to browse Directory.")
                     TableNextColumn()
-                    Text(card.zoneName.isEmpty ? "—" : card.zoneName)
+                    TableNextColumn()
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(0..<filtered.count) { i in
+                        let card = filtered[i]
+                        let isSel = (p2p.selectedDirectoryIndex == Int32(i))
+                        let textCol = UI.platinumRowTextColor(selected: isSel)
+                        ListTableRow(selected: isSel)
+
+                        TableNextColumn()
+                        Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
+                        SameLine(spacing: 5)
+                        Selectable(
+                            "\(card.displayName)##dir_\(i)",
+                            selected: .constant(isSel),
+                            flags: ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue |
+                                ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                            )
+                        ) {
+                            p2p.selectedDirectoryIndex = Int32(i)
+                        }
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        .onDoubleClicked { [self] in
+                            p2p.selectedDirectoryIndex = Int32(i)
+                            openDirectoryPeer(card)
+                        }
 
-                    TableNextColumn()
-                    Text(card.isPublicOpen ? "Public" : "Trust request")
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text(card.zoneName.isEmpty ? "—" : card.zoneName)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                    TableNextColumn()
-                    let statusStr = p2p.directoryStatus(for: card)
-                    if isSel {
-                        Text(statusStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                    } else if ["Trusted", "Requested", "Incompatible"].contains(statusStr) {
-                        TextDisabled(statusStr)
-                    } else {
-                        Text(statusStr)
+                        TableNextColumn()
+                        Text(card.isPublicOpen ? "Public" : "Trust request")
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                        TableNextColumn()
+                        let statusStr = p2p.directoryStatus(for: card)
+                        if isSel {
+                            Text(statusStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        } else if ["Trusted", "Requested", "Incompatible"].contains(statusStr) {
+                            TextDisabled(statusStr)
+                        } else {
+                            Text(statusStr)
+                        }
                     }
                 }
             }
-        }
 
         } footer: { [self] in
             let selectedCard = filtered.indices.contains(Int(p2p.selectedDirectoryIndex))

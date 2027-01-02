@@ -13,6 +13,7 @@
 
 public import Foundation
 import Logging
+import Utilities
 #if os(macOS) && canImport(SentryWithoutUIKit)
 import SentryWithoutUIKit
 #elseif os(macOS) && canImport(Sentry)
@@ -48,20 +49,23 @@ public enum CrashReportingStartResult: Sendable, Equatable {
 ///   unconfigured, in `DEBUG` builds, in CI/screenshot runs, or when opted out via Settings
 ///   or environment variables (`DO_NOT_TRACK=1`, `AFTERTALK_NO_TELEMETRY=1`,
 ///   `AFTERTALK_NO_CRASH_REPORTS=1`).
-public final class CrashReportingService: @unchecked Sendable {
+public final class CrashReportingService: Sendable {
     /// Shared singleton instance used by AfterTalk entry points.
     public static let shared = CrashReportingService()
 
-    private let lock = NSLock()
-    private var isStarted = false
-    private var activeBackend: CrashReportingBackend?
-    private var activeConfig: CrashReportingConfig?
-    private var activeEnvironment = ProcessInfo.processInfo.environment
-    private var activeIsDebugBuild = CrashReportingPolicy.defaultIsDebugBuild
-    private var activeLinuxUploadTransport: (any SentryEnvelopeTransport)?
-    private var activeStore: (any CrashReportingPreferencesStore)?
-    /// Sends the reports of earlier crashes, until ``stop()``.
-    private var pendingUpload: Task<Void, Never>?
+    private struct State {
+        var isStarted = false
+        var activeBackend: CrashReportingBackend?
+        var activeConfig: CrashReportingConfig?
+        var activeEnvironment = ProcessInfo.processInfo.environment
+        var activeIsDebugBuild = CrashReportingPolicy.defaultIsDebugBuild
+        var activeLinuxUploadTransport: (any SentryEnvelopeTransport)?
+        var activeStore: (any CrashReportingPreferencesStore)?
+        /// Sends the reports of earlier crashes, until ``stop()``.
+        var pendingUpload: Task<Void, Never>?
+    }
+
+    private let state = Locked(State())
     private let logger = Logger(label: "com.codebutler.aftertalk.crash")
 
     /// Creates a new isolated service instance (primarily for unit tests).
@@ -69,7 +73,7 @@ public final class CrashReportingService: @unchecked Sendable {
 
     /// Returns `true` when a crash reporting backend is currently active.
     public var isActive: Bool {
-        lock.withLock { isStarted }
+        state.withLock { $0.isStarted }
     }
 
     /// Evaluates ``CrashReportingPolicy`` and, if permitted, initializes crash reporting once.
@@ -84,19 +88,40 @@ public final class CrashReportingService: @unchecked Sendable {
         isDebugBuild: Bool = CrashReportingPolicy.defaultIsDebugBuild,
         linuxUploadTransport: (any SentryEnvelopeTransport)? = nil
     ) -> CrashReportingStartResult {
-        lock.lock()
-        if isStarted {
-            lock.unlock()
+        let result = state.withLock { state in
+            start(
+                &state, config: config, store: store, environment: environment, isDebugBuild: isDebugBuild,
+                linuxUploadTransport: linuxUploadTransport
+            )
+        }
+        switch result {
+        case .alreadyStarted: break
+        case .disabled(let reason): logger.debug("Crash reporting disabled: \(reason)")
+        case .started(let backend):
+            logger.debug("Crash reporting started (backend=\(backend), component=\(config.component.rawValue))")
+        }
+        return result
+    }
+
+    private func start(
+        _ state: inout State,
+        config: CrashReportingConfig,
+        store: any CrashReportingPreferencesStore,
+        environment: [String: String],
+        isDebugBuild: Bool,
+        linuxUploadTransport: (any SentryEnvelopeTransport)?
+    ) -> CrashReportingStartResult {
+        if state.isStarted {
             return .alreadyStarted
         }
 
         // Remember the inputs even when the policy refuses, so that `setEnabled(true)` later in the
         // same session can start reporting under the same rules.
-        activeConfig = config
-        activeStore = store
-        activeEnvironment = environment
-        activeIsDebugBuild = isDebugBuild
-        activeLinuxUploadTransport = linuxUploadTransport
+        state.activeConfig = config
+        state.activeStore = store
+        state.activeEnvironment = environment
+        state.activeIsDebugBuild = isDebugBuild
+        state.activeLinuxUploadTransport = linuxUploadTransport
 
         let decision = CrashReportingPolicy.evaluate(
             config: config,
@@ -107,23 +132,17 @@ public final class CrashReportingService: @unchecked Sendable {
 
         guard case .enabled(let dsn) = decision else {
             if case .disabled(let reason) = decision {
-                lock.unlock()
-                logger.debug("Crash reporting disabled: \(reason)")
                 return .disabled(reason: reason)
             }
-            lock.unlock()
             return .disabled(reason: "disabled")
         }
 
         #if os(WASI)
-        lock.unlock()
         return .disabled(reason: "unsupported on WASI")
         #elseif os(macOS) && (canImport(SentryWithoutUIKit) || canImport(Sentry))
         startSentryCocoa(config: config, dsn: dsn, store: store)
-        isStarted = true
-        activeBackend = .sentryCocoa
-        lock.unlock()
-        logger.debug("Crash reporting started via sentry-cocoa (component=\(config.component.rawValue))")
+        state.isStarted = true
+        state.activeBackend = .sentryCocoa
         return .started(backend: .sentryCocoa)
         #elseif os(Linux)
         let crashDir = config.cacheDirectoryURL ?? CrashReportingConfig.defaultCrashCacheDirectory(environment: environment)
@@ -132,8 +151,8 @@ public final class CrashReportingService: @unchecked Sendable {
         // process is still writing, see a truncated file, and delete it as corrupt.
         let pendingFiles = PendingCrashUploader.pendingCrashFiles(in: crashDir)
         installLinuxSignalHandler(config: config, crashDir: crashDir)
-        isStarted = true
-        activeBackend = .linuxSignalHandler
+        state.isStarted = true
+        state.activeBackend = .linuxSignalHandler
 
         // Upload any pending crash reports from previous runs asynchronously off the main/UI thread.
         let uploader = PendingCrashUploader(
@@ -145,18 +164,15 @@ public final class CrashReportingService: @unchecked Sendable {
             maxRetries: config.maxUploadRetries,
             transport: linuxUploadTransport
         )
-        pendingUpload = Task.detached(priority: .background) { [stopped = pendingUpload] in
+        state.pendingUpload = Task.detached(priority: .background) { [stopped = state.pendingUpload] in
             // One that was stopped a moment ago may still be busy with the same files.
             await stopped?.value
             _ = await uploader.uploadPendingCrashes(files: pendingFiles)
         }
-        lock.unlock()
-        logger.debug("Crash reporting started via Linux POSIX signal handler (component=\(config.component.rawValue))")
         return .started(backend: .linuxSignalHandler)
         #else
-        isStarted = true
-        activeBackend = .noop
-        lock.unlock()
+        state.isStarted = true
+        state.activeBackend = .noop
         return .started(backend: .noop)
         #endif
     }
@@ -177,40 +193,34 @@ public final class CrashReportingService: @unchecked Sendable {
         var mutableStore = store
         mutableStore.isCrashReportingEnabled = enabled
 
-        lock.lock()
-        activeStore = mutableStore
-        let wasStarted = isStarted
-        let savedConfig = activeConfig
-        let savedEnvironment = activeEnvironment
-        let savedIsDebugBuild = activeIsDebugBuild
-        let savedTransport = activeLinuxUploadTransport
-        lock.unlock()
+        let saved = state.withLock { [mutableStore] state in
+            state.activeStore = mutableStore
+            return state
+        }
 
         if !enabled {
             stop()
-        } else if !wasStarted, let savedConfig {
+        } else if !saved.isStarted, let config = saved.activeConfig {
             _ = startIfAllowed(
-                config: savedConfig,
+                config: config,
                 store: mutableStore,
-                environment: savedEnvironment,
-                isDebugBuild: savedIsDebugBuild,
-                linuxUploadTransport: savedTransport
+                environment: saved.activeEnvironment,
+                isDebugBuild: saved.activeIsDebugBuild,
+                linuxUploadTransport: saved.activeLinuxUploadTransport
             )
         }
     }
 
     /// Stops any active crash reporter and resets the idempotency guard.
     public func stop() {
-        lock.lock()
-        guard isStarted else {
-            lock.unlock()
-            return
+        let backend = state.withLock { state -> CrashReportingBackend? in
+            guard state.isStarted else { return nil }
+            state.isStarted = false
+            state.pendingUpload?.cancel()
+            defer { state.activeBackend = nil }
+            return state.activeBackend
         }
-        let backend = activeBackend
-        isStarted = false
-        activeBackend = nil
-        pendingUpload?.cancel()
-        lock.unlock()
+        guard backend != nil else { return }
 
         #if os(macOS) && (canImport(SentryWithoutUIKit) || canImport(Sentry))
         if backend == .sentryCocoa {

@@ -48,106 +48,14 @@ extension NBPBrowseService {
         _ = (accessMode, helperWorking)
         // Handle TashTalk WebSerial hardware LocalTalk bridge alongside virtual `wasm0`.
         if TashTalkConstants.isTashTalkInterface(interface) {
-            guard WASIWebSerialBridge.isSupported else {
-                setStatus(
-                    interface: interface,
-                    state: .failed(WASIWebSerialBridge.tashTalkUnsupportedMessage),
-                    generation: gen
-                )
-                return
-            }
-            do {
-                _ = try await WASIWebSerialBridge.openTashTalkBridge()
-                guard !Task.isCancelled else { return }
-                setStatus(interface: interface, state: .browsing, generation: gen)
-                // TashTalk LLAP frames are bridged directly onto `l2-switch.mjs` and discovered via the `wasm0`
-                // worker. The adapter is not this search's: it stays open until the user turns it off.
-                while WASIWebSerialBridge.tashtalkPortOpen {
-                    try await Task.sleep(for: .milliseconds(500))
-                }
-                setStatus(
-                    interface: interface, state: .failed("The TashTalk adapter was disconnected."), generation: gen
-                )
-            } catch is CancellationError {
-                // The search ended, or the user turned the adapter off.
-            } catch {
-                if generation == gen {
-                    setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
-                }
-            }
+            await searchOverTashTalk(interface: interface, generation: gen)
             return
         }
 
         // Support RFC 1504 AURP peer discovery over `WASIAURPUDPWireLink` (UDP 387).
         if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
            let parsed = AURPConstants.parseSpec(interface) {
-            let tunnel = AURPTunnelService(
-                peerHost: parsed.peerHost,
-                peerPort: parsed.peerPort,
-                localPort: parsed.localPort,
-                link: WASIAURPUDPWireLink(
-                    peerHost: parsed.peerHost,
-                    peerPort: parsed.peerPort,
-                    localPort: parsed.localPort
-                )
-            )
-            do {
-                try await tunnel.open(interface: interface, promiscuous: true)
-                guard !Task.isCancelled && generation == gen else {
-                    await tunnel.close()
-                    return
-                }
-                setStatus(interface: interface, state: .browsing, generation: gen)
-                guard let localAddr = await tunnel.acquiredLocalAddress() else { throw AURPError.notOpen }
-                let replySock: UInt8 = 0x26
-                while !Task.isCancelled && generation == gen {
-                    let zones = await tunnel.learnedZones()
-                    let entities = (try? await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
-                        io: tunnel,
-                        localAddress: AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: replySock),
-                        replySocket: replySock,
-                        router: nil,
-                        zones: zones.isEmpty ? ["*"] : zones,
-                        object: "=",
-                        type: "=",
-                        targetZone: nil,
-                        interface: interface,
-                        timeout: .seconds(2)
-                    )) ?? []
-                    guard !Task.isCancelled && generation == gen else { break }
-                    let now = Date()
-                    var dirty = false
-                    for ent in entities {
-                        let entity = DiscoveredServer(
-                            object: ent.object,
-                            type: ent.type,
-                            zone: ent.zone,
-                            network: ent.address.network,
-                            node: ent.address.node,
-                            socket: ent.address.socket,
-                            interface: interface,
-                            lastSeen: now,
-                            isUnavailable: false
-                        )
-                        add(entity, heardOn: interface)
-                        dirty = true
-                    }
-                    let expired = pruneStaleEntries(for: interface, now: now)
-                    if dirty || expired {
-                        recomputePublished()
-                    }
-                    await askRooms(on: interface) { (tunnel, replySock) }
-                    try? await Task.sleep(for: .seconds(4))
-                }
-                await tunnel.close()
-            } catch is CancellationError {
-                await tunnel.close()
-            } catch {
-                await tunnel.close()
-                if generation == gen {
-                    setStatus(interface: interface, state: .failed(String(describing: error)), generation: gen)
-                }
-            }
+            await searchOverTunnel(to: parsed, interface: interface, generation: gen)
             return
         }
 
@@ -157,6 +65,116 @@ extension NBPBrowseService {
             setStatus(interface: interface, state: .failed("Desktop app required"), generation: gen)
             return
         }
+        await searchOnPageNetwork(interface: interface, generation: gen)
+    }
+
+    /// Opens the LocalTalk adapter at the computer's serial port. The search on `wasm0` finds what is behind it.
+    private func searchOverTashTalk(interface: String, generation gen: UInt64) async {
+        guard WASIWebSerialBridge.isSupported else {
+            setStatus(
+                interface: interface,
+                state: .failed(WASIWebSerialBridge.tashTalkUnsupportedMessage),
+                generation: gen
+            )
+            return
+        }
+        do {
+            _ = try await WASIWebSerialBridge.openTashTalkBridge()
+            guard !Task.isCancelled else { return }
+            setStatus(interface: interface, state: .browsing, generation: gen)
+            // TashTalk LLAP frames are bridged directly onto `l2-switch.mjs` and discovered via the `wasm0`
+            // worker. The adapter is not this search's: it stays open until the user turns it off.
+            while WASIWebSerialBridge.tashtalkPortOpen {
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            setStatus(
+                interface: interface, state: .failed("The TashTalk adapter was disconnected."), generation: gen
+            )
+        } catch is CancellationError {
+            // The search ended, or the user turned the adapter off.
+        } catch {
+            if generation == gen {
+                setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
+            }
+        }
+    }
+
+    /// Looks for names behind an AURP router until the search ends.
+    private func searchOverTunnel(
+        to parsed: (peerHost: String, peerPort: UInt16, localPort: UInt16),
+        interface: String, generation gen: UInt64
+    ) async {
+        let tunnel = AURPTunnelService(
+            peerHost: parsed.peerHost,
+            peerPort: parsed.peerPort,
+            localPort: parsed.localPort,
+            link: WASIAURPUDPWireLink(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: parsed.localPort
+            )
+        )
+        do {
+            try await tunnel.open(interface: interface, promiscuous: true)
+            guard !Task.isCancelled && generation == gen else {
+                await tunnel.close()
+                return
+            }
+            setStatus(interface: interface, state: .browsing, generation: gen)
+            guard let localAddr = await tunnel.acquiredLocalAddress() else { throw AURPError.notOpen }
+            let replySock: UInt8 = 0x26
+            while !Task.isCancelled && generation == gen {
+                let zones = await tunnel.learnedZones()
+                let entities = (try? await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+                    io: tunnel,
+                    localAddress: AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: replySock),
+                    replySocket: replySock,
+                    router: nil,
+                    zones: zones.isEmpty ? ["*"] : zones,
+                    object: "=",
+                    type: "=",
+                    targetZone: nil,
+                    interface: interface,
+                    timeout: .seconds(2)
+                )) ?? []
+                guard !Task.isCancelled && generation == gen else { break }
+                let now = Date()
+                var dirty = false
+                for ent in entities {
+                    let entity = DiscoveredServer(
+                        object: ent.object,
+                        type: ent.type,
+                        zone: ent.zone,
+                        network: ent.address.network,
+                        node: ent.address.node,
+                        socket: ent.address.socket,
+                        interface: interface,
+                        lastSeen: now,
+                        isUnavailable: false
+                    )
+                    add(entity, heardOn: interface)
+                    dirty = true
+                }
+                let expired = pruneStaleEntries(for: interface, now: now)
+                if dirty || expired {
+                    recomputePublished()
+                }
+                await askRooms(on: interface) { (tunnel, replySock) }
+                try? await Task.sleep(for: .seconds(4))
+            }
+            await tunnel.close()
+        } catch is CancellationError {
+            await tunnel.close()
+        } catch {
+            await tunnel.close()
+            if generation == gen {
+                setStatus(interface: interface, state: .failed(String(describing: error)), generation: gen)
+            }
+        }
+    }
+
+    /// Looks for names on the network of the page until the search ends.
+    private func searchOnPageNetwork(interface: String, generation gen: UInt64) async {
         let node = WASIVirtualEnvironment.node
         do {
             _ = try await node.start()
@@ -169,40 +187,7 @@ extension NBPBrowseService {
             var lastZoneVersion = zoneSelectionVersion
 
             while !Task.isCancelled && generation == gen {
-                // If an AppleTalk router is active on `wasm0` (e.g., P2P auto-bridge or user Router),
-                // refresh the live ZIP zone list via `GetZoneList` so Chooser displays remote P2P
-                // zones and multi-zone NBP `BrRq -> FwdReq -> LkUp` discovers remote Classic Macs
-                // (*Inside AppleTalk, 2nd Ed.*, Ch. 8 pp. 8-14–8-20).
-                var zonesToQuery: [String] = ["*"]
-                if node.router != nil {
-                    if let zoneResult = try? await node.discoverRouterAndZones(
-                        probeTimeout: .milliseconds(200),
-                        queryTimeout: .milliseconds(500)
-                    ), let discoveredRouter = zoneResult.router {
-                        registerDiscoveredRouter(
-                            discoveredRouter,
-                            myZone: zoneResult.myZone,
-                            zones: zoneResult.zones,
-                            for: interface,
-                            generation: gen
-                        )
-                        if !zoneResult.zones.isEmpty {
-                            let preferred = selectedZone
-                            var ordered = zoneResult.zones
-                            if preferred != "*",
-                               let idx = ordered.firstIndex(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, preferred) }) {
-                                let picked = ordered.remove(at: idx)
-                                ordered.insert(picked, at: 0)
-                            }
-                            zonesToQuery = ordered
-                        }
-                    }
-                } else if !zonesByInterface[interface, default: []].isEmpty {
-                    routerByInterface.removeValue(forKey: interface)
-                    zonesByInterface.removeValue(forKey: interface)
-                    myZoneByInterface.removeValue(forKey: interface)
-                    recomputeZones()
-                }
+                let zonesToQuery = await zonesToAsk(of: node, interface: interface, generation: gen)
 
                 let now = Date()
                 let selfAddr = node.address
@@ -288,6 +273,46 @@ extension NBPBrowseService {
                 setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
             }
         }
+    }
+
+    /// If an AppleTalk router is active on `wasm0` (e.g., P2P auto-bridge or user Router),
+    /// refresh the live ZIP zone list via `GetZoneList` so Chooser displays remote P2P
+    /// zones and multi-zone NBP `BrRq -> FwdReq -> LkUp` discovers remote Classic Macs
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 8 pp. 8-14–8-20).
+    private func zonesToAsk(
+        of node: AppleTalkNode, interface: String, generation gen: UInt64
+    ) async -> [String] {
+        var zonesToQuery: [String] = ["*"]
+        if node.router != nil {
+            if let zoneResult = try? await node.discoverRouterAndZones(
+                probeTimeout: .milliseconds(200),
+                queryTimeout: .milliseconds(500)
+            ), let discoveredRouter = zoneResult.router {
+                registerDiscoveredRouter(
+                    discoveredRouter,
+                    myZone: zoneResult.myZone,
+                    zones: zoneResult.zones,
+                    for: interface,
+                    generation: gen
+                )
+                if !zoneResult.zones.isEmpty {
+                    let preferred = selectedZone
+                    var ordered = zoneResult.zones
+                    if preferred != "*",
+                       let idx = ordered.firstIndex(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, preferred) }) {
+                        let picked = ordered.remove(at: idx)
+                        ordered.insert(picked, at: 0)
+                    }
+                    zonesToQuery = ordered
+                }
+            }
+        } else if !zonesByInterface[interface, default: []].isEmpty {
+            routerByInterface.removeValue(forKey: interface)
+            zonesByInterface.removeValue(forKey: interface)
+            myZoneByInterface.removeValue(forKey: interface)
+            recomputeZones()
+        }
+        return zonesToQuery
     }
 }
 

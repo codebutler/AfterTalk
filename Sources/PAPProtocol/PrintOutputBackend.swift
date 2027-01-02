@@ -478,7 +478,7 @@ public enum PrintOutputBackend {
             let res = try StyleWriterDecoder().decode(data, limits: .streaming, onPage: output)
             isTruncated = res.isTruncated
             diagnosticNote = res.summary
-        case .laserWriter, .epsonStylus, .colorStyleWriter6500, .laserWriter300:
+        case .laserWriter, .epsonStylus, .epsonShared, .colorStyleWriter6500, .laserWriter300:
             isTruncated = false
             diagnosticNote = nil
         }
@@ -744,7 +744,7 @@ public enum PrintOutputBackend {
                     )
                 case .epsonStylus:
                     return ESCP2Encoder.encodeImage(page, color: colorMode)
-                case .laserWriter, .styleWriter, .laserWriter300:
+                case .laserWriter, .styleWriter, .epsonShared, .laserWriter300:
                     break
                 }
             }
@@ -765,7 +765,7 @@ public enum PrintOutputBackend {
             return ESCP2Encoder.encodeText(text)
         case .laserWriter:
             return try wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
-        case .styleWriter, .laserWriter300:
+        case .styleWriter, .epsonShared, .laserWriter300:
             throw PrintBackendError.printerNotSupported(printerType)
         }
     }
