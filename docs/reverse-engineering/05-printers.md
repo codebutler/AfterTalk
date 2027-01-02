@@ -378,8 +378,53 @@ Two Mac OS 8.1 guests used Canon 1.00B from the two BJC-4550 floppies. The insta
 
 - On the host choose **BJC-4550 → Modem Port → Share → Setup**. On the client choose **BJC-4550(Server)**. The host registered `BJC-4550 Server:BJC-4550.Backgrounder@*` and the client found it. The object and type match `STR  -8189` and `STR  -4096` respectively.
 - `PRNT -8173` refers to `.DSP` at `0x3cf`. The 68k control blocks set `csCode` to `0xfb` at `0xa10` (listener init), `0xf9` at `0xde8` (listen), `0xfd` at `0xe64` (open), `0xf6` at `0x1026` (read) and `0xf5` at `0x1112` (write). The live transfer used DDP type 7, ADSP open controls 1/3/2 and EOM-delimited data (*Inside AppleTalk*, 2nd ed., ch. 12, “Connection Opening” and “Data Transfer”). The first data packets carried 302 bytes each after the 13-byte ADSP header. The document text appeared in the stream.
-- The receiving Mac created `System Folder:Canon Spool Folder:Spool File001`, type/creator `Cf01/Cso1`. Its 53,782-byte data fork contains a QuickDraw picture at 512 (version 2 marker at 522, text at 657). The 922-byte resource fork includes `Page 1` with big-endian values 512 and 726, a 120-byte `PREC 1`, `Stng` and `STR ` resources. The destination needs a driver-specific spool file.
-- A repeat attempt reported error 400, server unavailable. The record layout, acknowledgements, repeat-job behaviour and serial output still need verification. The BJC-2100 3.42 archive unpacked to a separate installer. Its network behaviour remains unknown.
+- The receiving Mac creates `System Folder:Canon Spool Folder:Spool File001`, type/creator `Cf01/Cso1`. Its data fork is the data of the job, unchanged (compared byte by byte, 54,578 bytes). Without `BJ PrintMonitor` in the Extensions folder, it takes jobs and says that it can't print them.
+- The BJC-2100 3.42 archive unpacked to a separate installer with its own `BJC-2100(Server)` and `BJ Backgrounder`. Its network behaviour remains unknown.
+
+**Messages.** Recorded from `BJC-4550(Server)` on 8.1, and read from `PRNT -8173` (the sender) and `BJ Backgrounder` `CODE 3` and `6` (the receiver). Each ends with ADSP's EOM bit and starts with 302 bytes, big-endian:
+
+| Offset | Size | Meaning |
+|---|---|---|
+| 0 | 1 | 0 |
+| 1 | 1 | 0 before the job is accepted, 1 for the job itself |
+| 2 | 1 | Command |
+| 3 | 1 | 0 |
+| 4 | 4 | A number that depends on the command |
+| 8 | 4 | Length of the body after these 302 bytes |
+| 12 | 34 | User, a Pascal string, only in the hello |
+| 46 | 256 | Document, a Pascal string, only in the hello |
+
+Canon's sender leaves old memory in the unused parts of the strings. Zeros do as well.
+
+| Byte 1, 2 | From | Meaning |
+|---|---|---|
+| 0, 1 | sender | Hello, with the user and the document |
+| 0, 4 | receiver | Answer. The length field has the number of jobs that go first, and 0 means go on. While the sender waits, another answer comes when the number changes |
+| 1, 0 | sender | A piece of the data fork, at most 3,072 bytes. The number is 1 |
+| 1, 1 | sender | End of the data fork |
+| 1, 4 | sender | Resources. The number says how many. Each is type (4), id (2), size (2) and data. Canon sends two such messages |
+| 1, 255 | sender | The number is the length of the data fork. If it is right, the receiver answers 0, 4, else it closes the connection |
+| 1, 2 | sender | Print it. Then the sender closes the connection |
+
+The receiver reports a file error with an ADSP attention message, whose data is the Mac OS error number (2 bytes).
+
+**Data fork.** 512 zeros, then for each page a version 2 picture as large as the printable area, and 53,056 bytes that describe it:
+
+| Offset | Size | Meaning |
+|---|---|---|
+| 0 | 2, 2 | First row with ink and the row after the last one, in dots (360 dpi) |
+| 4 | 6 per row | 255 if the row has pixels in gray or color and 0 for black dots, lines and text; left end; right end. All 0 for a blank row |
+| after the last row | | Zeros, room for larger paper |
+| 51,000 | 8 | Color table header: seed (4), 0, and the number of colors minus 1, or -1 for an image with its own colors (`DirectBitsRect`) |
+| 51,008 | 2,048 | 256 entries: number, red, green, blue. Unused ones are white |
+
+Canon's driver adds 25 dots on each side of the ink. For text it used the full width of the page. AfterTalk says that all of the page has ink.
+
+**Resources.** First message: `PREC 1` (the print record, `TPrint`), `STR  0` (document), 1 (user), 2 (application), 3 (`BJC-4550`) and 5 (`Canon Back Grounder`). Second message: `Page -8192` (size of the largest picture), `Page -7840` (0), `Page 0` (number of pages), and `Page 1` and up with the start and the end of the picture in the data fork, 4 bytes each. The receiver adds `STR  4` and `Stng` resources about the port.
+
+**Print record** for US Letter: `rPage` (0, 0, 763, 592), `rPaper` (-8, -9, 784, 603), 3,815 by 2,960 dots, `wDev` `0xB302`. The word at offset 94 is the number of pages. For A4, the default of this version, `rPage` is (0, 0, 813, 576) and the page has 4,065 by 2,880 dots.
+
+**What is not known.** `BJ PrintMonitor` lists the jobs with title, user and pages. But no page was ever printed: the `OutpHSS` component of `BJ Printing Module` drives the serial chip itself, with a protocol like LocalTalk's, and the emulator can't do that. The Mac then hangs, also with a job from Canon's own driver.
 
 ### 4.7 EPSON Stylus COLOR 880 sharing (ATP)
 
@@ -410,7 +455,7 @@ The two-byte values 5 and 6 varied between jobs. The receiver saved three `PFIL/
 
 **Live check with SC 880 6.40E.** On isolated EtherTalk the compiled `aft` found the share at 65495.69.245 and reported its status. With the queue held, CLI text, an IPP PNG through AirPrint, MCP `print_send` text and a multi-block CLI document created four PFIL/J5MT files on the Mac (754, 3,256, 742 and 7,736 data bytes respectively, each with a 3,454-byte resource fork after local conversion). EPSON Monitor3 displayed all four titles with Letter, plain paper and one copy. Starting the queue drained all four files without the earlier resource alert. This verifies submission to the sharing Mac. No physical printer was tried.
 
-Password exchange, exact meanings of the remaining control fields and physical serial printing remain open. Canon submission from AfterTalk is still unverified.
+Password exchange, exact meanings of the remaining control fields and physical serial printing remain open.
 
 ---
 

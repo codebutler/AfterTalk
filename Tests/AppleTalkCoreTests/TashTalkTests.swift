@@ -15,6 +15,7 @@
 import Testing
 import Foundation
 import Dispatch
+import Utilities
 @testable import AppleTalkCore
 #if canImport(Darwin)
 import Darwin
@@ -33,6 +34,14 @@ private func unlockpt(_ fd: Int32) -> Int32
 @_silgen_name("ptsname")
 private func ptsname(_ fd: Int32) -> UnsafeMutablePointer<CChar>?
 #endif
+
+private let terminalNames = Locked(())
+
+/// The path of a pseudo-terminal's other end. `ptsname(3)` returns the same memory each time, so one test could get the
+/// terminal of another that runs beside it.
+private func terminalPath(of master: Int32) -> String? {
+    terminalNames.withLock { _ in ptsname(master).map { String(cString: $0) } }
+}
 
 @Suite("TashTalk USB LocalTalk Tests")
 struct TashTalkTests {
@@ -536,7 +545,7 @@ struct TashTalkTests {
             let master = posix_openpt(O_RDWR | O_NOCTTY)
             try #require(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
             defer { close(master) }
-            let path = String(cString: try #require(ptsname(master)))
+            let path = try #require(terminalPath(of: master))
             let port = POSIXSerialPort(path: path)
             try await port.open()
             await port.close()
@@ -563,7 +572,7 @@ struct TashTalkTests {
         adapter.setCancelHandler { close(master) }
         adapter.resume()
         defer { adapter.cancel() }
-        let path = String(cString: try #require(ptsname(master)))
+        let path = try #require(terminalPath(of: master))
         func service() -> TashTalkService {
             TashTalkService(devicePath: path, preferredNode: 33, probeCount: 2, probeInterval: .milliseconds(20))
         }
@@ -619,7 +628,7 @@ struct TashTalkTests {
         adapter.setCancelHandler { close(master) }
         adapter.resume()
         defer { adapter.resume(); adapter.cancel() }
-        let path = String(cString: try #require(ptsname(master)))
+        let path = try #require(terminalPath(of: master))
         let configuration = SerialPortConfiguration(writeStallLimit: .milliseconds(400))
         // It is not looked for again before the test ends.
         let policy = TashTalkHotplugPolicy(initialRetryDelay: .seconds(600), maxRetryDelay: .seconds(600))
@@ -661,8 +670,7 @@ struct TashTalkTests {
         }
         try #require(grantpt(masterFD) == 0)
         try #require(unlockpt(masterFD) == 0)
-        let slavePtr = try #require(ptsname(masterFD))
-        let slavePath = String(cString: slavePtr)
+        let slavePath = try #require(terminalPath(of: masterFD))
 
         let port = POSIXSerialPort(
             path: slavePath,
