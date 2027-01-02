@@ -56,6 +56,8 @@ public actor AFPBackupManager {
 
     private var schedulerTask: Task<Void, Never>?
     private var _isSchedulerRunning: Bool = false
+    /// Set by ``shutDown()``. No backup starts after that.
+    private var isShutDown = false
     private var observer: (@Sendable (AFPBackupManagerSnapshot) -> Void)?
 
     /// Creates a backup manager.
@@ -271,6 +273,7 @@ public actor AFPBackupManager {
     public func startScheduler() {
         guard !_isSchedulerRunning else { return }
         _isSchedulerRunning = true
+        isShutDown = false
         notifyObserver()
 
         let interval = pollInterval
@@ -304,6 +307,7 @@ public actor AFPBackupManager {
     /// Stops the scheduler and every backup, and returns when they have cleaned up: an unfinished snapshot is gone
     /// and the server knows that the session is over. For a program that is about to end.
     public func shutDown() async {
+        isShutDown = true
         let tasks = runningTasks.values.map(\.task)
         stopScheduler()
         for task in tasks { _ = await task.result }
@@ -391,6 +395,8 @@ public actor AFPBackupManager {
         guard runningTasks[jobID] == nil else {
             throw AFPBackupError.jobAlreadyRunning(job.name)
         }
+        // "Back Up All" goes on to its next job when one is stopped.
+        guard !isShutDown else { throw CancellationError() }
 
         let resolvedCreds = resolveCredentials(for: job, override: credentials)
         let opener = sessionOpener

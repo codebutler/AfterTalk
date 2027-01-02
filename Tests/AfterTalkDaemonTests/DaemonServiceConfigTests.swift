@@ -48,6 +48,50 @@ struct DaemonServiceConfigTests {
         }
     }
 
+    @Test("A TCP address in \"transport\" is where the file server listens, and \"tcp_host\" and \"tcp_port\" win over it")
+    func transportAddress() throws {
+        func address(_ settings: [String: DaemonValue]) throws -> String {
+            let parsed = try DaemonServiceConfigParser.parseAFPServer(
+                settings, requireVolumes: false, secrets: .owner(credentialStore: nil))
+            return "\(parsed.config.tcpHost):\(parsed.config.tcpPort) \(parsed.config.enableAppleTalk)"
+        }
+        #expect(try address(["transport": ["type": "tcp", "host": "127.0.0.1", "port": 5480]]) == "127.0.0.1:5480 false")
+        #expect(try address(["transport": ["host": "127.0.0.1", "port": 5480]]) == "127.0.0.1:5480 false")
+        #expect(try address([
+            "transport": ["type": "tcp", "host": "127.0.0.1", "port": 5480], "tcp_host": "127.0.0.2", "tcp_port": 5481,
+        ]) == "127.0.0.2:5481 false")
+    }
+
+    @Test("A service in daemon.json needs only its ID and kind, and an error names what is missing")
+    func shortServiceEntry() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("short-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("daemon.json")
+        func load(_ service: String) throws -> DaemonConfig {
+            _ = try DaemonConfigStore.initializeDefault(at: url, hostName: "x", defaultInterface: nil, force: true)
+            var root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            root["services"] = [try JSONSerialization.jsonObject(with: Data(service.utf8))]
+            try JSONSerialization.data(withJSONObject: root).write(to: url)
+            return try DaemonConfigStore.load(from: url)
+        }
+        let service = try #require(try load(#"{"id": "chat", "kind": "chat"}"#).services.first)
+        #expect(service == DaemonServiceConfig(id: "chat", kind: .chat))
+        #expect(service.enabled && service.autoRestart)
+        let error = #expect(throws: DaemonError.self) { _ = try load(#"{"id": "chat"}"#) }
+        #expect(error?.localizedDescription.contains(#"services[0]: missing "kind""#) == true)
+    }
+
+    @Test("An unknown protocol in a packet filter is refused")
+    func packetFilter() async throws {
+        let supervisor = DaemonSupervisor(config: DaemonConfig())
+        let error = await #expect(throws: DaemonError.self) {
+            _ = try await supervisor.startService(kind: "packet_monitor", config: ["protocols": ["nbp", "nope"]])
+        }
+        #expect(error?.localizedDescription.contains("nope") == true)
+        #expect(await supervisor.listServiceSummaries().isEmpty)
+    }
+
     @Test("A user without a password is an error, not an account with an empty password")
     func emptyPasswords() {
         let cases: [[String: DaemonValue]] = [

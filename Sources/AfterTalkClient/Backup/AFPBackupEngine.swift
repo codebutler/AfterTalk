@@ -131,10 +131,16 @@ public enum AFPBackupEngine {
             manifests.append(manifest)
         }
 
-        return manifests.sorted { lhs, rhs in
-            if lhs.completedAt != rhs.completedAt {
-                return lhs.completedAt > rhs.completedAt
-            }
+        return newestFirst(manifests, now: Date())
+    }
+
+    /// Sorts snapshots. Those from the future come last: they were made before the clock was set back.
+    static func newestFirst(_ snapshots: [AFPBackupSnapshotManifest], now: Date) -> [AFPBackupSnapshotManifest] {
+        let latest = now.addingTimeInterval(AFPBackupJobConfig.clockTolerance)
+        return snapshots.sorted { lhs, rhs in
+            let isFuture = (lhs.completedAt > latest, rhs.completedAt > latest)
+            if isFuture.0 != isFuture.1 { return isFuture.1 }
+            if lhs.completedAt != rhs.completedAt { return lhs.completedAt > rhs.completedAt }
             return lhs.id > rhs.id
         }
     }
@@ -560,8 +566,9 @@ public enum AFPBackupEngine {
         private var nextNumber: [String: Int] = [:]
         /// The local paths of all folders below the root, parents first.
         private(set) var directoryPaths: [String] = []
-        /// Number of names in the path and local path of each remote folder, by remote path. Filled when it is needed.
-        private var remoteFolders: [String: (depth: Int, path: String)] = [:]
+        /// The names and local path of each remote folder, by remote path. Filled when it is needed. Names can contain
+        /// "/", so one path can stand for several folders.
+        private var remoteFolders: [String: [(names: [String], path: String)]] = [:]
         /// The local folders that ``keepFile(_:earlierPath:)`` made, by the path they would have without a collision.
         private var keptFolders: [String: String] = [:]
 
@@ -585,7 +592,16 @@ public enum AFPBackupEngine {
         mutating func keepFile(_ remotePath: String, earlierPath: String) -> String {
             if remoteFolders.isEmpty {
                 for (components, path) in directories {
-                    remoteFolders[components.joined(separator: "/")] = (components.count, path)
+                    remoteFolders[components.joined(separator: "/"), default: []].append((components, path))
+                }
+            }
+            var names = earlierPath.splitScalars(separator: "/").map { String($0) }
+            guard let file = names.popLast() else { return "_file" }
+            /// Whether a folder can have had the first local names of the file. A second one of a name got a number.
+            func isOnTheWay(_ folder: [String]) -> Bool {
+                folder.count <= names.count && zip(folder, names).allSatisfy { remote, local in
+                    let name = AFPBackupEngine.sanitizeLocalComponent(remote, fallback: "_dir")
+                    return local == name || local.hasPrefix(name + " (")
                 }
             }
             // The deepest folder on the way to the file that this run knows.
@@ -593,13 +609,11 @@ public enum AFPBackupEngine {
             var known = (depth: 0, path: "")
             while let slash = rest.lastIndex(of: UInt8(ascii: "/")) {
                 rest = rest[..<slash]
-                if let folder = remoteFolders[String(Substring(rest))] {
-                    known = folder
+                if let folder = remoteFolders[String(Substring(rest))]?.first(where: { isOnTheWay($0.names) }) {
+                    known = (folder.names.count, folder.path)
                     break
                 }
             }
-            var names = earlierPath.splitScalars(separator: "/").map { String($0) }
-            guard let file = names.popLast() else { return claim(base: "_file", in: known.path) }
             var parent = known.path
             for name in names.dropFirst(known.depth) {
                 let earlier = parent + "/" + name

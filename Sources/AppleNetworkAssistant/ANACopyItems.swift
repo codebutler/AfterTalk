@@ -563,8 +563,7 @@ public struct ANACopyItem: Sendable, Equatable {
             let entries = try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
             var kids: [ANACopyItem] = []
             for entry in entries {
-                // Skip macOS Finder metadata files & AppleDouble sidecars (they attach to sibling files).
-                if entry == ".DS_Store" || entry.hasPrefix("._") { continue }
+                if entry == ".DS_Store" { continue }
                 let child = url.appendingPathComponent(entry)
                 // A link to a file is copied as that file. Links to folders could lead back here, and pipes and
                 // devices have no end, so both are left out, like links that lead nowhere.
@@ -579,6 +578,8 @@ public struct ANACopyItem: Sendable, Equatable {
                     logger.notice("Copy Items skips \(entry): it may not be read")
                     continue
                 }
+                // An AppleDouble file belongs to the file beside it. Other files and folders can have such a name too.
+                if entry.hasPrefix("._"), targetType == .typeRegular, try startsWithAppleDoubleMagic(target) { continue }
                 kids.append(try load(from: isLink ? target : child, name: entry, readsDataForkLater: true, mayRead: mayRead))
             }
             return ANACopyItem(

@@ -188,7 +188,10 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
     /// the source never changed. One from the future was made while the clock was wrong, so its age is not known.
     func lastSuccess(in snapshots: [AFPBackupSnapshotManifest], now: Date) -> Date? {
         snapshots
-            .filter { $0.completedAt <= now.addingTimeInterval(Self.clockTolerance) && $0.status.countsAsSuccess && ($0.source.map { $0 == source } ?? (sourceChangedAt == nil)) }
+            .filter {
+                $0.completedAt <= now.addingTimeInterval(Self.clockTolerance) && $0.status.countsAsSuccess
+                    && ($0.source.map { $0 == source } ?? (sourceChangedAt == nil))
+            }
             .map(\.completedAt)
             .max()
     }
@@ -740,7 +743,7 @@ public enum AFPBackupHealthEvaluator {
         lastError: String?,
         now: Date = Date()
     ) -> AFPBackupJobStatus {
-        let sorted = snapshots.sorted { $0.completedAt > $1.completedAt }
+        let sorted = AFPBackupEngine.newestFirst(snapshots, now: now)
         let lastSnapshot = sorted.first?.withoutEntries()
         let lastSuccessfulAt = job.lastSuccess(in: snapshots, now: now)
         // A target whose source changed is due from that moment on, as a new one is from its creation.
@@ -831,9 +834,8 @@ public enum AFPBackupHealthEvaluator {
             if let folder, AFPBackupEngine.normalizeRemoteSubpath(snapshot.remoteSubpath) != folder { return false }
             return true
         }
-        let latest = now.addingTimeInterval(AFPBackupJobConfig.clockTolerance)
-        let newest = wanted.filter { $0.status.countsAsSuccess && $0.completedAt <= latest }.max { $0.completedAt < $1.completedAt }
-            ?? wanted.max { $0.completedAt < $1.completedAt }
+        let sorted = AFPBackupEngine.newestFirst(wanted, now: now)
+        let newest = sorted.first(where: \.status.countsAsSuccess) ?? sorted.first
         let job = AFPBackupJobConfig(
             name: name,
             transport: AFPBackupTransportConfig(

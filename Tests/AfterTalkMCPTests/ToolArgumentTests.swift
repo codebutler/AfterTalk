@@ -6,6 +6,7 @@
 #if !os(WASI)
 
 import AFPProtocol
+import AfterTalkClient
 import AfterTalkDaemon
 import AppleTalkP2P
 import Foundation
@@ -137,4 +138,67 @@ struct ToolArgumentTests {
     }
 }
 
+
+@Suite("MCP tools: wrong arguments")
+struct MCPWrongArgumentTests {
+    /// What a client gets back from a tool.
+    private func answer(_ tool: String, _ json: String, readOnly: Bool) async throws -> String {
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone, readOnly: readOnly))
+        let (server, events) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientSide, serverSide) = InMemoryTransport.makePair()
+        try await server.start(transport: serverSide)
+        let client = Client(name: "Agent", version: "1")
+        _ = try await client.connect(transport: clientSide)
+        let arguments = try JSONDecoder().decode([String: Value].self, from: Data(json.utf8))
+        let result = try await client.callTool(name: tool, arguments: arguments)
+        await client.disconnect()
+        events.cancel()
+        await backend.shutdown()
+        #expect(result.isError == true)
+        return "\(result.content)"
+    }
+
+    @Test("Numbers and names that are not possible are errors, not replaced by a default", arguments: [
+        ("ana_discover", #"{"port": 70000, "timeout_seconds": 0.1}"#, "port"),
+        ("ana_discover", #"{"port": 0, "timeout_seconds": 0.1}"#, "port"),
+        ("time_query", #"{"target": "127.0.0.1", "port": -1, "timeout_seconds": 0.1}"#, "port"),
+        ("time_query", #"{"target": "127.0.0.1", "ntp_version": 300, "timeout_seconds": 0.1}"#, "ntp_version"),
+        ("talk_sniff", #"{"protocols": ["nope"], "duration_seconds": 0.1}"#, "nope"),
+        ("talk_packets", #"{"action": "list", "protocols": ["nope"]}"#, "nope"),
+        ("mac_metadata", #"{"action": "set_type_creator", "path": "/none", "file_type": "TEXTX", "creator": "ttxt"}"#, "file_type"),
+        ("mac_metadata", #"{"action": "set_type_creator", "path": "/none", "file_type": "TEXT", "creator": "ab"}"#, "creator"),
+        ("mac_metadata", #"{"action": "set_type_creator", "path": "/none", "file_type": "TE日T", "creator": "ttxt"}"#, "file_type"),
+    ])
+    func refused(tool: String, json: String, named: String) async throws {
+        let text = try await answer(tool, json, readOnly: false)
+        #expect(text.contains("'\(named)'") || text.contains(named), "\(text)")
+        #expect(text.contains("must be") || text.contains("nknown"), "\(text)")
+    }
+
+    @Test("A destination of null means that there is none, so read-only mode allows it")
+    func nullDestination() async throws {
+        let json = #"{"source": {"kind": "local", "path": "/none.hqx"}, "destination": null}"#
+        let refusal = #"{"source": {"kind": "local", "path": "/none.hqx"}, "destination": {"kind": "local", "path": "/out"}}"#
+        #expect(try await !answer("mac_unpack_archive", json, readOnly: true).lowercased().contains("read-only"))
+        #expect(try await answer("mac_unpack_archive", refusal, readOnly: true).lowercased().contains("read-only"))
+    }
+
+    @Test("The wait for a remote picture has a limit")
+    func settleTime() {
+        #expect(MCPArgument.settleMilliseconds(nil, default: 400) == 400)
+        #expect(MCPArgument.settleMilliseconds(.max, default: 400) == 5000)
+        #expect(MCPArgument.settleMilliseconds(-1, default: 400) == 50)
+    }
+
+    @Test("A saved AURP server is looked for through its router")
+    func savedTunnel() {
+        let spec = StandaloneMCPBackend.transportSpec(of: SavedServer(
+            name: "Quadra", transportType: "aurp", host: "5.10.250", port: 3870, interface: "192.0.2.1",
+            aurpLocalPort: 4387, isGuest: true, username: "", password: "", lastVolume: "", volumePassword: "",
+            lastConnected: Date()))
+        #expect(spec.aurpPeer == "192.0.2.1:3870")
+        #expect(spec.aurpLocalPort == 4387)
+        #expect(spec.interface == nil)
+    }
+}
 #endif

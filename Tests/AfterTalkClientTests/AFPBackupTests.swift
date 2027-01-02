@@ -641,6 +641,22 @@ struct AFPBackupTests {
         return manifest
     }
 
+    @Test("Snapshots from the future are the first ones to go")
+    func pruningTheFuture() throws {
+        let dest = try makeTempDir("prune")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let now = Date()
+        for (id, days) in [("2025-10-01_000000", -2.0), ("2099-01-01_000000", 400), ("2099-01-02_000000", 401)] {
+            _ = try makeManifest(
+                in: dest, id: id, jobID: "mine", status: .completed, completedAt: now.addingTimeInterval(days * 86_400))
+        }
+        let newest = try makeManifest(in: dest, id: "2025-10-03_000000", jobID: "mine", status: .completed, completedAt: now)
+        AFPBackupEngine.pruneOldSnapshotsSync(AFPBackupEngine.listSnapshotsSync(in: dest.path), keep: 3, newest: newest)
+        #expect(AFPBackupEngine.listSnapshotsSync(in: dest.path).map(\.id) == [
+            "2025-10-03_000000", "2025-10-01_000000", "2099-01-02_000000",
+        ])
+    }
+
     @Test("Pruning keeps other jobs' snapshots, and a run with errors never removes a clean one")
     func pruningScope() throws {
         let dest = try makeTempDir("prune")
@@ -1445,6 +1461,98 @@ extension AFPBackupTests {
         changed.yield()
         #expect(try await run.value.snapshotPath.hasPrefix(first.path))
         #expect(await manager.snapshot().jobs.first?.health == .neverBackedUp)
+        await server.stop()
+        task.cancel()
+    }
+
+    @Test("After the clock was wrong, a backup from the future does not hold up the next ones", .timeLimit(.minutes(1)))
+    func backupFromTheFuture() async throws {
+        let root = try makeTempDir("src"), destination = try makeTempDir("dst")
+        defer { for folder in [root, destination] { try? FileManager.default.removeItem(at: folder) } }
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        var config = job(port: port, destination: destination)
+        let now = Date()
+        config.createdAt = now - 60 * 86_400
+        let manager = AFPBackupManager(sessionOpener: { _, _ in try await self.openGuestSession(port: port) })
+        _ = try await manager.upsertJob(config)
+        _ = try await manager.runBackupNow(jobID: "job")
+        // A clock that is a few minutes off is normal and needs no second backup.
+        await manager.runDueJobsIfNeeded(now: now - 120)
+        #expect(AFPBackupEngine.listSnapshotsSync(in: destination.path).count == 1)
+        await manager.runDueJobsIfNeeded(now: now - 30 * 86_400)
+        #expect(AFPBackupEngine.listSnapshotsSync(in: destination.path).count == 2)
+        await server.stop()
+        task.cancel()
+    }
+
+    @Test("Shutting down waits until a running backup has cleaned up", .timeLimit(.minutes(1)))
+    func shutDownWaits() async throws {
+        let destination = try makeTempDir("dst")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let attempts = AttemptCounter(), cleanups = AttemptCounter()
+        let manager = AFPBackupManager(sessionOpener: { _, _ in
+            await attempts.increment()
+            try? await Task.sleep(for: .seconds(50))
+            await Task { try? await Task.sleep(for: .milliseconds(200)) }.value
+            await cleanups.increment()
+            throw CancellationError()
+        })
+        _ = try await manager.upsertJob(job(port: 9, destination: destination))
+        let run = Task { try await manager.runBackupNow(jobID: "job") }
+        while await attempts.count == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        await manager.shutDown()
+        #expect(await cleanups.count == 1)
+        await #expect(throws: CancellationError.self) { _ = try await manager.runBackupNow(jobID: "job") }
+        _ = await run.result
+    }
+
+    @Test("A kept copy goes to the folder's place now, and never over another file")
+    func keptCopyPlace() {
+        // Earlier, only "Foo " was there, in "Foo". Now there is a "Foo" too, and it comes first.
+        var plan = AFPBackupEngine.LocalPathPlan(directories: [["Foo"], ["Foo "]])
+        #expect(plan.addFile("x", in: ["Foo"]) == "Foo/x")
+        #expect(plan.keepFile("Foo /x", earlierPath: "Foo/x") == "Foo (2)/x")
+        #expect(plan.keepFile("Foo /Sub/y", earlierPath: "Foo/Sub/y") == "Foo (2)/Sub/y")
+        #expect(plan.keepFile("Foo /Sub/z", earlierPath: "Foo/Sub/z") == "Foo (2)/Sub/z")
+        #expect(plan.keepFile("x", earlierPath: "Foo") == "Foo (3)")
+        // A file "B/C" in "A" has nothing to do with a folder "A/B".
+        plan = AFPBackupEngine.LocalPathPlan(directories: [["A"], ["A/B"]])
+        let name = AFPBackupEngine.sanitizeLocalComponent("B/C", fallback: "")
+        #expect(plan.keepFile("A/B/C", earlierPath: "A/\(name)") == "A/\(name)")
+    }
+
+    @Test("A server that can't be reached is named, with the reason")
+    func unreachableServer() async throws {
+        let destination = try makeTempDir("dst")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let config = job(port: 1, destination: destination)
+        let session = AFPSession(
+            config: AFPSessionConfig(transport: .tcp(host: "127.0.0.1", port: 1)),
+            transport: DSITransport(host: "127.0.0.1", port: 1))
+        let error = await #expect(throws: AFPBackupError.self) {
+            _ = try await AFPBackupManager.logIn(session, to: config, password: nil)
+        }
+        let text = error?.localizedDescription ?? ""
+        #expect(text.contains("127.0.0.1") && text.contains("refused"), "\(text)")
+        #expect(!text.contains("NIO"), "\(text)")
+    }
+
+    @Test("Of a saved AppleTalk server, the backup signs in only at the one with its name", .timeLimit(.minutes(1)))
+    func namedServer() async throws {
+        let root = try makeTempDir("src"), destination = try makeTempDir("dst")
+        defer { for folder in [root, destination] { try? FileManager.default.removeItem(at: folder) } }
+        let (server, task, port) = try await startLoopbackAFPServer(volumeRoot: root)
+        func logIn(as name: String?) async throws {
+            var config = job(port: port, destination: destination)
+            config.transport.transportType = "ethertalk"
+            config.transport.serverName = name
+            let session = AFPSession(
+                config: AFPSessionConfig(transport: .tcp(host: "127.0.0.1", port: port)),
+                transport: DSITransport(host: "127.0.0.1", port: port))
+            await (try AFPBackupManager.logIn(session, to: config, password: nil)).disconnect()
+        }
+        try await logIn(as: nil)
+        await #expect(throws: AFPBackupError.self) { try await logIn(as: "Somebody Else") }
         await server.stop()
         task.cancel()
     }

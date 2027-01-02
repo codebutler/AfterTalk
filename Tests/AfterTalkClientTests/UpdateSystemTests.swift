@@ -287,6 +287,27 @@ struct UpdateSystemTests {
         #expect(InstallChannel(identifier: "nonexistent") == nil)
     }
 
+    @Test("The daemon's own package is built again, and no other package is suggested for it")
+    func daemonPackage() throws {
+        let probe = InstallChannelProbe(
+            environment: [:], hostOS: .linux, executablePath: "/usr/bin/aft",
+            directoryContents: { $0 == "/var/lib/dpkg/info" ? ["aftertalk-daemon.list"] : [] }
+        )
+        let detection = InstallChannelDetector.detect(probe)
+        #expect(detection.channel == .debianAPT)
+        #expect(detection.packageName == "aftertalk-daemon")
+        let url = "https://github.com/codebutler/AfterTalk/releases/download/v1.3.0/aftertalk_1.3.0_arm64.deb"
+        let manifest = try UpdateManifest.parse(Data("""
+        {"schemaVersion": 1, "version": "1.3.0", "tag": "v1.3.0", "publishedAt": "2026-07-28T12:00:00Z",
+         "releaseURL": "https://github.com/codebutler/AfterTalk/releases/tag/v1.3.0", "releaseNotes": "",
+         "downloads": {"debian-apt-arm64": {"url": "\(url)"}}}
+        """.utf8))
+        let advice = UpgradeInstructions.make(detection: detection, manifest: manifest, architecture: .arm64)
+        #expect(advice.downloadURL == nil)
+        #expect(advice.commands.last == "sudo apt install ./dist/aftertalk-daemon_1.3.0_arm64.deb")
+        #expect(!advice.commands.contains { $0.contains("apt upgrade") })
+    }
+
     @Test("Compile-time AFTERTALK_MAC_APP_STORE flag matches build configuration")
     func compileTimeMacAppStoreFlag() {
         #if AFTERTALK_MAC_APP_STORE

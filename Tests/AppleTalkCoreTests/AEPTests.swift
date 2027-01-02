@@ -366,6 +366,23 @@ struct AEPTests {
         #expect(AEPPingClient.matchesReply(valid, expectedTarget: netZeroTarget, expectedSourceSocket: 240, expectedEchoData: expected))
     }
 
+    @Test("A tally counts replies without keeping them")
+    func pingTally() {
+        let target = AppleTalkAddress(network: 100, node: 226, socket: 4)
+        var tally = AEPPingTally(target: target)
+        for sequence in UInt16(1)...10_000 {
+            tally.add(AEPPingReply(
+                sequence: sequence, target: target, responder: target, payloadSize: 32,
+                roundTripTime: sequence % 4 == 0 ? nil : .milliseconds(Int(sequence % 4) * 10)))
+        }
+        let statistics = tally.statistics
+        #expect(statistics.transmitted == 10_000)
+        #expect(statistics.received == 7_500)
+        #expect(statistics.minRTT == .milliseconds(10))
+        #expect(statistics.avgRTT == .milliseconds(20))
+        #expect(statistics.maxRTT == .milliseconds(30))
+    }
+
     @Test("Ping statistics compute loss percentage and min/avg/max RTT accurately")
     func pingStatisticsCalculation() throws {
         let target = AppleTalkAddress(network: 100, node: 226, socket: 4)
