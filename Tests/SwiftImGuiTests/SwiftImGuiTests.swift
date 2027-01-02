@@ -2232,6 +2232,33 @@ struct KeyboardNavigationTests {
         }
     }
 
+    @Test("SelectableList rows keep their own IDs from frame to frame, also with ### in a name")
+    func selectableListRowIDsAreStable() {
+        withHeadlessImGuiContext {
+            var ids: [Int: Set<ImGuiID>] = [:]
+            // New strings in each frame, as the Chooser makes them. They stay alive, so each has its own address.
+            var strings: [String] = []
+
+            @MainActor @UIBuilder func renderList() -> Void {
+                Window("ListRowIDTest", size: ImVec2(360, 260), sizeCondition: .always) {
+                    SelectableList(count: 3, selection: .constant(0)) { i in
+                        let _ = { ids[i, default: []].insert(ImGui.GetItemID()) }()
+                        Text("Server \(i)")
+                    }
+                    .rowID { i in
+                        strings.append("a file server with a long name, number \(i)###Files")
+                        return strings[strings.count - 1]
+                    }
+                }
+            }
+            for _ in 0..<4 { runHeadlessFrame(renderList) }
+
+            #expect(ids.count == 3)
+            #expect(ids.values.allSatisfy { $0.count == 1 })
+            #expect(Set(ids.values.flatMap { $0 }).count == 3)
+        }
+    }
+
     @Test("SelectableList roving Tab stop, Home/End/Page navigation, and type-ahead selection")
     func selectableListKeyboardNavigationAndTypeAhead() {
         withHeadlessImGuiContext {

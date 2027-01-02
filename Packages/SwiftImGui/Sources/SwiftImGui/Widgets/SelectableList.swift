@@ -161,7 +161,12 @@ public struct SelectableList: UIComponent {
             }
 
             for i in 0..<count {
-                if let id = _rowID?(i) { id.withCString { ImGui.PushID($0) } } else { ImGui.PushID(Int32(i)) }
+                if let id = _rowID?(i) {
+                    // As in ForEach. PushID with text would leave out what comes before a "###" in the name of a server.
+                    ImGui.PushID(Int32(truncatingIfNeeded: id.hashValue))
+                } else {
+                    ImGui.PushID(Int32(i))
+                }
 
                 if let headerTitle = _rowSectionHeader?(i) {
                     drawSectionHeader(headerTitle, isFirst: i == 0)
