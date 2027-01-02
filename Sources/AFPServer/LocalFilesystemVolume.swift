@@ -891,8 +891,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     /// After creating an object: whatever had this name before was removed by a host program, and
     /// its ID must not mean the new object.
+    ///
+    /// Only an object with an ID can have known ones below it: a client reaches them through its ID. So for a name that
+    /// was never seen, nobody waits until everything that the volume knows has been looked through.
     private func forgetReplaced(_ relativePath: String) async {
-        var gone = forgetSubtree(relativePath)
+        var gone = pathToNodeID[pathKey(relativePath)] == nil ? forgetFile(relativePath) : forgetSubtree(relativePath)
         // The name was free in every spelling.
         if let nodeID = siblingIDs[siblingKey(relativePath)], let other = nodeIDToPath[nodeID] {
             gone.formUnion(forgetSubtree(other))

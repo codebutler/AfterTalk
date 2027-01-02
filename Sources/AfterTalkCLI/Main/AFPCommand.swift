@@ -121,6 +121,10 @@ struct AFTCommand: AsyncParsableCommand {
     /// that runs for days seems to do nothing.
     static func main() async {
         setvbuf(stdout, nil, _IOLBF, 0)
+        if let group = groupWhoseHelpIsWanted(by: CommandLine.arguments.dropFirst()) {
+            print(helpMessage(for: group))
+            return
+        }
         do {
             var command = try parseAsRoot()
             if var asyncCommand = command as? any AsyncParsableCommand {
@@ -131,6 +135,19 @@ struct AFTCommand: AsyncParsableCommand {
         } catch {
             exitShowing(error)
         }
+    }
+
+    /// The command group that arguments such as `daemon config --help` name, if it has a default command.
+    ///
+    /// ArgumentParser shows the help of the default command there, which doesn't tell that there are others.
+    static func groupWhoseHelpIsWanted(by arguments: some BidirectionalCollection<String>) -> (any ParsableCommand.Type)? {
+        guard let last = arguments.last, ["--help", "-h"].contains(last) else { return nil }
+        var group: any ParsableCommand.Type = AFTCommand.self
+        for name in arguments.dropLast() {
+            guard let next = group.configuration.subcommands.first(where: { $0.configuration.commandName == name }) else { return nil }
+            group = next
+        }
+        return group.configuration.defaultSubcommand == nil ? nil : group
     }
 
     /// Like `exit(withError:)`, but safe on a terminal: an error can quote text from another computer.

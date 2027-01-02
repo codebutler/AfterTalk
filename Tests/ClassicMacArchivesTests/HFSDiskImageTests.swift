@@ -174,6 +174,18 @@ struct HFSDiskImageTests {
         }
     }
 
+    @Test("An image of a floppy disk with another file system names that file system", arguments: [
+        (UInt16(0xD2D7), "MFS"), (UInt16(0x482B), "HFS+"),
+    ])
+    func otherFileSystemInDiskCopyImage(signature: UInt16, name: String) {
+        var floppy = Data(count: 409_600)
+        floppy.replaceSubrange(1024..<1026, with: signature.bigEndianBytes)
+        for image in [floppy, wrapInDiskCopy42(floppy, name: "System 1.0")] {
+            let error = #expect(throws: ClassicMacArchiveError.self) { try HFSVolume.parse(image) }
+            #expect(error?.localizedDescription.contains(name) == true, "\(String(describing: error))")
+        }
+    }
+
     @Test("Disk Copy 4.2 rejects corrupted payload when stored checksum is non-zero")
     func diskCopy42CorruptedChecksumRejected() {
         let rawHFS = Self.buildSyntheticHFSVolume(volumeName: "ChecksumTest", fragmentedPayload: Data(repeating: 0x33, count: 600))

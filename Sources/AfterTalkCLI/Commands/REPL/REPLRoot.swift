@@ -51,12 +51,12 @@ enum REPLCommands {
 
         func run() throws {
             if let command = command {
-                // Show help for specific command
-                do {
-                    _ = try Root.parseAsRoot([command, "--help"])
-                } catch {
-                    print(Root.fullMessage(for: error))
+                guard let found = Root.configuration.subcommands.first(where: {
+                    $0.configuration.commandName == command || $0.configuration.aliases.contains(command)
+                }) else {
+                    throw ValidationError("There is no command '\(command)'. Type 'help' for a list.")
                 }
+                print(Root.helpMessage(for: found))
             } else {
                 print(Root.helpMessage())
             }

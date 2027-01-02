@@ -752,16 +752,17 @@ extension AFPSessionHandler {
             let (directory, name) = try await resolve(entry, directoryID, pathname)
             logger.debug("SetFileDirParms: cmd=0x\(commandCode.hex(2)) volID=\(volumeID) dirID=\(directory) bitmap=0x\(bitmap.hex(4))")
             var params = try SettableFileDirParams(bitmap: bitmap, parameters: parameters, isAFP3: isAFP3)
+            var targetIsDirectory = false
+            if commandCode == 0x1D || commandCode == 0x1E {
+                // Each of the two is for one kind only: ObjectTypeErr, "Input parameters point to a file" (or to a
+                // directory), *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-132 and 13-138.
+                targetIsDirectory = try await entry.volume.getFileDirParams(directoryID: directory, path: name).isDirectory
+                guard targetIsDirectory == (commandCode == 0x1D) else { return r(.objectTypeErr) }
+            } else if bitmap & SettableFileDirParams.attributesBit != 0 {
+                // FPSetFileDirParms (0x23) is for both, and only the attributes differ.
+                targetIsDirectory = (try? await entry.volume.getFileDirParams(directoryID: directory, path: name).isDirectory) ?? false
+            }
             if bitmap & SettableFileDirParams.attributesBit != 0 {
-                let targetIsDirectory: Bool
-                switch commandCode {
-                case 0x1D: targetIsDirectory = true
-                case 0x1E: targetIsDirectory = false
-                default:
-                    // FPSetFileDirParms (0x23) can target either a file or directory; inspect the
-                    // target only when Attributes (bit 0) is actually being modified.
-                    targetIsDirectory = (try? await entry.volume.getFileDirParams(directoryID: directory, path: name).isDirectory) ?? false
-                }
                 guard let normalized = protocolVersion.normalizedSetAttributes(
                     wireValue: params.attributes,
                     isDirectory: targetIsDirectory

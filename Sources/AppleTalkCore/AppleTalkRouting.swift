@@ -1063,6 +1063,28 @@ public enum AppleTalkZoneDiscovery {
         retryInterval: Duration = .seconds(1),
         stopsAtFirstMatch: Bool = false
     ) async throws -> [NBPTuple] {
+        try await nbpLookup(
+            io: io, localAddress: localAddress, replySocket: replySocket, router: router, object: object, types: [type],
+            zone: zone, timeout: timeout, retryInterval: retryInterval, stopsAtFirstMatch: stopsAtFirstMatch
+        )
+    }
+
+    /// Looks for a name of any of several types at once, in the time that one type takes.
+    ///
+    /// Each type has a packet of its own, and all have the same NBP ID, which the replies repeat
+    /// (*Inside AppleTalk*, 2nd Ed., Ch. 7 p. 7-15).
+    public static func nbpLookup(
+        io: any AppleTalkDatagramIO,
+        localAddress: AppleTalkAddress,
+        replySocket: UInt8,
+        router: AppleTalkRouterInfo?,
+        object: String = "=",
+        types: [String],
+        zone: String = "*",
+        timeout: Duration = .seconds(3),
+        retryInterval: Duration = .seconds(1),
+        stopsAtFirstMatch: Bool = false
+    ) async throws -> [NBPTuple] {
         let normalizedZone = zone.isEmpty ? "*" : zone
         // On a zoneless network (no router), concrete non-"*" zones cannot exist (Ch. 7 p. 7-9).
         if router == nil && normalizedZone != "*" {
@@ -1073,27 +1095,31 @@ public enum AppleTalkZoneDiscovery {
         let replyAddr = AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: replySocket)
         let effectiveZone = router?.effectiveNBPZone(for: normalizedZone) ?? "*"
 
-        let packet: Data
+        let packets: [Data]
         let destinations: [AppleTalkAddress]
         if let router {
-            packet = NBPBuilder.broadcastRequestPacket(
-                object: object,
-                type: type,
-                zone: effectiveZone,
-                id: nbpID,
-                address: replyAddr
-            )
+            packets = types.map {
+                NBPBuilder.broadcastRequestPacket(
+                    object: object,
+                    type: $0,
+                    zone: effectiveZone,
+                    id: nbpID,
+                    address: replyAddr
+                )
+            }
             destinations = [
                 AppleTalkAddress(network: router.address.network, node: router.address.node, socket: NBPConstants.nisSocket)
             ]
         } else {
-            packet = NBPBuilder.lookupPacket(
-                object: object,
-                type: type,
-                zone: "*",
-                id: nbpID,
-                address: replyAddr
-            )
+            packets = types.map {
+                NBPBuilder.lookupPacket(
+                    object: object,
+                    type: $0,
+                    zone: "*",
+                    id: nbpID,
+                    address: replyAddr
+                )
+            }
             destinations = [
                 AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
                 AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
@@ -1107,13 +1133,15 @@ public enum AppleTalkZoneDiscovery {
 
         while !Task.isCancelled && ContinuousClock.now < deadline {
             if ContinuousClock.now - lastSend >= retryInterval {
-                for dest in destinations {
-                    try await io.sendDDP(
-                        destination: dest,
-                        sourceSocket: replySocket,
-                        protocolType: DDPConstants.protocolNBP,
-                        payload: packet
-                    )
+                for packet in packets {
+                    for dest in destinations {
+                        try await io.sendDDP(
+                            destination: dest,
+                            sourceSocket: replySocket,
+                            protocolType: DDPConstants.protocolNBP,
+                            payload: packet
+                        )
+                    }
                 }
                 lastSend = ContinuousClock.now
             }
@@ -1133,7 +1161,7 @@ public enum AppleTalkZoneDiscovery {
                 let tuples = NBPParser.parseLookupReply(datagram.payload)
                 for tuple in tuples {
                     guard NBPNameMatcher.matches(object, tuple.object),
-                          NBPNameMatcher.matches(type, tuple.type) else {
+                          types.contains(where: { NBPNameMatcher.matches($0, tuple.type) }) else {
                         continue
                     }
                     let resolvedZone = (tuple.zone == "*" && effectiveZone != "*") ? effectiveZone : tuple.zone

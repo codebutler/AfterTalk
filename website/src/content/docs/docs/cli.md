@@ -67,7 +67,7 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 | --- | --- | --- |
 | `aft talk discover` | Discover NBP entities (`AFPServer` by default), LAN game lobbies, SLP, or Bonjour servers | `--zone <zone>`, `--name <pattern>`, `--type <type>`, `--all`, `--games`, `--ping`, `--slp`, `--include-slp`, `--slp-scope <scope>`, `--bonjour`, `--include-bonjour`, `--timeout <sec>`, `--watch` |
 | `aft talk zones` | Query AppleTalk routers and list zones via RTMP/ZIP | `--local-only`, `--timeout <sec>` |
-| `aft talk resolve <target>` | Resolve an NBP name or `net.node` address to its MAC address via AARP | `--local-node <1-254>` |
+| `aft talk resolve <target>` | Resolve an NBP name or `net.node` address to its MAC address via AARP. Exits with 1 when nothing answers | `--local-node <1-254>` |
 | `aft talk ping <target>` | Send AppleTalk Echo Protocol (AEP) echo requests | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>` |
 | `aft talk info <target>` | Multi-protocol Remote Computer / Printer Get Info probe. A plain name such as `Mac9` is looked up on AppleTalk; use a full host name, an IP address or `--tcp` for TCP/IP (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP, optional Finder AE) | `--zone <zone>`, `--tcp`, `--port <port>`, `--ping-count <n>`, `--timeout <sec>`, `--deep`, `-u, --user <name>`, `--password-stdin`, `--json` |
 | `aft talk sniff` | Live AppleTalk packet dissector (EtherTalk requires standalone BPF access, not `--mode xpc`) | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex` |
@@ -571,7 +571,7 @@ Without `--config`, the commands use your own `daemon.json`. If you have none an
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
 | `aft daemon init` | Initialize versioned `daemon.json` and `0600` ChaCha20-Poly1305 credential vault. A new configuration has one service, a chat room | `--config <path>`, `--host-name <name>`, `--interface <iface>`, `--force` |
-| `aft daemon run` | Run the multi-service daemon supervisor in the foreground (`SIGHUP` hot-reload, `SIGTERM` clean shutdown) | `--config <path>`, `--status-file <path>`, `--interface <iface>`, `--admin-port <port>`, `--admin-bind <host>`, `--listen <host:port>`, `--tls-mode <auto\|custom\|proxy>`, `--tls-cert <pem>`, `--tls-key <pem>`, `--admin-assets-dir <dir>`, `--auto-init` |
+| `aft daemon run` | Run the multi-service daemon supervisor in the foreground (`SIGHUP` hot-reload, `SIGTERM` clean shutdown) | `--config <path>`, `--status-file <path>`, `--interface <iface>`, `--admin-port <port>`, `--admin-bind <host>`, `--listen <host:port>` (an IPv6 address goes in brackets, `[::1]:8749`), `--tls-mode <auto\|custom\|proxy>`, `--tls-cert <pem>`, `--tls-key <pem>`, `--admin-assets-dir <dir>`, `--auto-init` |
 | `aft daemon status` | Inspect live running daemon PID, supervised services, peer ID, and LAN endpoint | `--config <path>`, `--status-file <path>`, `--json` |
 | `aft daemon config` | Inspect, validate, edit supervised services, and store/read encrypted vault secrets (`path`, `show`, `validate`, `add-service`, `remove-service`, `enable-service`, `disable-service`, `set-secret`, `get-secret`) | `--config <path>`, `--config-json <json>`, `--value-stdin` |
 | `aft daemon invite` | Generate a single-use admin key, `aftadmin1…` (persists only `SHA256(secret)`, burned on first use) | `--config <path>`, `--role <admin\|read_only>`, `--label <name>`, `--ttl <seconds>`, `--json` |

@@ -97,6 +97,8 @@ actor LocalForkHandle: ForkHandle {
         if isSidecar { _ = try AppleDoubleSidecar.lengthField(UInt64(newEnd)) }
 
         let handle = try writingHandle()
+        let unlock = lockSidecar(handle)
+        defer { unlock() }
         let currentLength = try currentFileLength(handle)
         let growthBytes: UInt64 = newEnd > currentLength ? UInt64(newEnd - currentLength) : 0
 
@@ -139,6 +141,8 @@ actor LocalForkHandle: ForkHandle {
         }
 
         let handle = try writingHandle()
+        let unlock = lockSidecar(handle)
+        defer { unlock() }
         let currentLength = try currentFileLength(handle)
         let growthBytes: UInt64 = length > currentLength ? UInt64(length - currentLength) : 0
         let shrinkBytes: UInt64 = length < currentLength ? UInt64(currentLength - length) : 0
@@ -220,6 +224,21 @@ actor LocalForkHandle: ForkHandle {
         }
         try fileHandle?.close()
         fileHandle = nil
+    }
+
+    /// Keeps other handles of the same AppleDouble file from changing it until the returned function is called.
+    ///
+    /// The length of the fork is a field in the file. Two handles that extend the fork at the same time would both read
+    /// the old length, and the smaller of the new ones could be stored last. `flock(2)` locks belong to one opening of
+    /// a file, so they also work between handles of one process. Waiting is fine on the fork's own queue.
+    private func lockSidecar(_ handle: FileHandle) -> () -> Void {
+        guard isSidecar else { return {} }
+        let descriptor = handle.fileDescriptor
+        while flock(descriptor, LOCK_EX) != 0 {
+            // Some network disks have no locks. The fork can still be written there.
+            guard errno == EINTR else { return {} }
+        }
+        return { _ = flock(descriptor, LOCK_UN) }
     }
 
     private func currentFileLength(_ handle: FileHandle) throws -> Int64 {

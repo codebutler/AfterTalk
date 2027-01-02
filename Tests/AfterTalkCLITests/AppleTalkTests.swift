@@ -57,6 +57,13 @@ struct AppleTalkTests {
         }
     }
 
+    @Test("`talk resolve` fails when it finds nothing", arguments: ["No Such Mac", "0.99", "0.99.128"])
+    func resolveNothing(target: String) async throws {
+        defer { finish() }
+        let result = try await computer.aft(["talk", "resolve", target, "--interface", network])
+        #expect(result.exitCode == 1, "\(result)")
+    }
+
     @Test("A file server is found by name, answers a ping, and shares its files")
     func fileServer() async throws {
         defer { finish() }

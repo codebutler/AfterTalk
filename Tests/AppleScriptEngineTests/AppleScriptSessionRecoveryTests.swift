@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Utilities
 @testable import AppleScriptEngine
 @testable import PPCToolbox
 
@@ -33,5 +34,24 @@ struct AppleScriptSessionRecoveryTests {
         #expect(reply?.directObject == .text("ok"))
         await impatient.closeAll()
         await responder.stop()
+    }
+
+    @Test("A Mac that can't be reached is the error, and is asked again the next time")
+    func unreachableMac() async throws {
+        struct Unreachable: Error, LocalizedError { var errorDescription: String? { "No such Mac" } }
+        let attempts = Locked(0)
+        let transport = PPCAppleScriptTransport(openEPPCStream: { _, _ in
+            attempts.withLock { $0 += 1 }
+            throw Unreachable()
+        })
+        for attempt in 1...2 {
+            let error = await #expect(throws: (any Error).self) {
+                try await AppleScriptInterpreter.run(
+                    "tell application \"Foo\" of machine \"eppc://127.0.0.1\"\nfrobnicate window 1\nend tell", transport: transport
+                )
+            }
+            #expect(error?.localizedDescription.contains("No such Mac") == true, "\(String(describing: error))")
+            #expect(attempts.withLock { $0 } == attempt)
+        }
     }
 }

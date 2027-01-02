@@ -111,6 +111,8 @@ private final class ExecutionContext {
     /// list or record, and only `copy` makes a second one (*AppleScript Language Guide*, Ch. 7, "Set").
     private final class Variable {
         var value: AppleScriptValue
+        /// In `repeat with i in x`, the place in `x` that `i` stands for, which `set contents of i` changes.
+        var origin: (list: Variable, index: Int)?
 
         init(_ value: AppleScriptValue) {
             self.value = value
@@ -594,9 +596,12 @@ private final class ExecutionContext {
                 case .list(let arr): items = arr.elements
                 default: items = [seqVal]
                 }
-                for item in items {
+                let list = sharedVariable(listExpr)
+                for (index, item) in items.enumerated() {
                     try await checkLoopCancelled()
-                    setVariable(variable, value: item)
+                    let current = Variable(item)
+                    current.origin = list.map { ($0, index) }
+                    bind(variable, to: current)
                     try await executeStatements(body)
                 }
             }
@@ -670,29 +675,9 @@ private final class ExecutionContext {
             updateVariable(listVar, value: try checkedNesting(.list(arr), at: loc))
 
         case .objectReference(let refNode):
-            // `set end of myList to x` and `set beginning of myList to x` add an item (*AppleScript Language
-            // Guide*, "List").
-            if case .property(let place, .containerExpr(.identifier(let varName, _))) = refNode,
-               ["end", "beginning"].contains(place.lowercased()),
-               case .list(var items)? = lookupVariable(varName) {
-                items.insert(value, atEnd: place.lowercased() == "end")
-                updateVariable(varName, value: try checkedNesting(.list(items), at: loc))
-                return
-            }
-
-            // Local record mutation: `set foo of myRec to 123`
-            if case .property(let propName, .containerExpr(.identifier(let varName, _))) = refNode,
-               let existing = lookupVariable(varName),
-               case .record(let record) = existing {
-                var fields = record.fields
-                if let idx = fields.firstIndex(where: { AppleScriptRecord.isSameKey($0.key, propName) }) {
-                    fields[idx] = (key: fields[idx].key, value: value)
-                } else {
-                    fields.append((key: propName, value: value))
-                }
-                updateVariable(varName, value: try checkedNesting(.record(AppleScriptRecord(fields)), at: loc))
-                return
-            }
+            if try setContentsOfLoopItem(refNode, to: value, at: loc) { return }
+            let refNode = try await evaluatingIndexesIntoVariable(refNode)
+            if try setPartOfVariable(refNode, to: value, at: loc) { return }
 
             // Remote Apple Event `core`/`setd` (`Set Data`)
             guard let target = targetStack.last else {
@@ -715,6 +700,135 @@ private final class ExecutionContext {
                 ]
             )
             _ = try await dispatchAppleEvent(setEvent, to: target, expectReply: true)
+        }
+    }
+
+    /// `set contents of i to x` in `repeat with i in myList` changes the item of the list (*AppleScript Language Guide*,
+    /// "repeat with (in list)"). Returns whether `reference` is that.
+    private func setContentsOfLoopItem(
+        _ reference: ObjectRefNode, to value: AppleScriptValue, at loc: AppleScriptSourceLocation
+    ) throws -> Bool {
+        guard case .property(let property, .containerExpr(.identifier(let name, _))) = reference,
+              property.lowercased() == "contents", let item = variable(name), let (list, index) = item.origin,
+              case .list(var items) = list.value, items.indices.contains(index) else { return false }
+        items.replace(at: index, with: value)
+        list.value = try checkedNesting(.list(items), at: loc)
+        item.value = value
+        return true
+    }
+
+    /// The name of the variable that `reference` starts from, if it holds a list or record.
+    private func variableHoldingParts(_ reference: ObjectRefNode) -> String? {
+        switch reference {
+        case .containerExpr(.identifier(let name, _)):
+            switch lookupVariable(name) {
+            case .list, .record: name
+            default: nil
+            }
+        case .property(_, let inner), .elementIndex(_, _, let inner), .elementOrdinal(_, _, let inner),
+             .elementName(_, _, let inner), .elementID(_, _, let inner), .elementRange(_, _, _, let inner),
+             .filtered(let inner, _):
+            variableHoldingParts(inner)
+        default: nil
+        }
+    }
+
+    /// `reference` with its index expressions replaced by their values, if it leads into a list or record of the script.
+    /// They must run only once, also if the reference ends in an object of an application.
+    private func evaluatingIndexesIntoVariable(_ reference: ObjectRefNode) async throws -> ObjectRefNode {
+        guard variableHoldingParts(reference) != nil else { return reference }
+        switch reference {
+        case .property(let name, let inner):
+            return .property(name: name, of: try await evaluatingIndexesIntoVariable(inner))
+        case .elementOrdinal(let cls, let ordinal, let inner):
+            return .elementOrdinal(className: cls, ordinal: ordinal, of: try await evaluatingIndexesIntoVariable(inner))
+        case .elementIndex(let cls, let index, let inner):
+            let value = try await evalExpression(index)
+            return .elementIndex(className: cls, index: .evaluated(value), of: try await evaluatingIndexesIntoVariable(inner))
+        default:
+            return reference
+        }
+    }
+
+    /// Changes a part of a list or record in a variable: `set item 1 of item 2 of x to 9`, `set b of a of r to 5`,
+    /// `set end of x to 3`.
+    ///
+    /// Returns `false` if the variable isn't a list or record, or if an item on the way is an object of an application,
+    /// as in `set name of item 1 of theFiles to "a"`. Then the application has to change it.
+    private func setPartOfVariable(
+        _ reference: ObjectRefNode, to value: AppleScriptValue, at loc: AppleScriptSourceLocation
+    ) throws -> Bool {
+        guard let name = variableHoldingParts(reference), let whole = lookupVariable(name) else { return false }
+        // From the variable to the part that is set.
+        var steps: [ObjectRefNode] = []
+        var node = reference
+        while true {
+            switch node {
+            case .property(_, let inner), .elementIndex(_, _, let inner), .elementOrdinal(_, _, let inner):
+                steps.insert(node, at: 0)
+                node = inner
+                continue
+            case .containerExpr:
+                break
+            default:
+                return false
+            }
+            break
+        }
+        guard let changed = try replacing(steps[...], in: whole, with: value, at: loc) else { return false }
+        updateVariable(name, value: changed)
+        return true
+    }
+
+    /// `container` with the part that `steps` lead to replaced, or `nil` if they lead into an object of an application.
+    private func replacing(
+        _ steps: ArraySlice<ObjectRefNode>, in container: AppleScriptValue, with value: AppleScriptValue,
+        at loc: AppleScriptSourceLocation
+    ) throws -> AppleScriptValue? {
+        guard let step = steps.first else { return value }
+        let rest = steps.dropFirst()
+        let notFound = AppleScriptError.runtimeError(
+            message: "Can't set that part of \(container.appleScriptDescription).", number: -10006, location: loc
+        )
+        switch (container, step) {
+        case (.objectSpecifier, _):
+            return nil
+
+        case (.record(let record), .property(let key, _)):
+            var fields = record.fields
+            if let index = fields.firstIndex(where: { AppleScriptRecord.isSameKey($0.key, key) }) {
+                guard let part = try replacing(rest, in: fields[index].value, with: value, at: loc) else { return nil }
+                fields[index].value = part
+            } else if rest.isEmpty {
+                fields.append((key: key, value: value))
+            } else {
+                throw AppleScriptError.runtimeError(message: "Can't get \(key) of record.", number: -1728, location: loc)
+            }
+            return try checkedNesting(.record(AppleScriptRecord(fields)), at: loc)
+
+        case (.list(var items), .property(let place, _)):
+            // These two add an item (*AppleScript Language Guide*, "List").
+            guard rest.isEmpty, ["end", "beginning"].contains(place.lowercased()) else { throw notFound }
+            items.insert(value, atEnd: place.lowercased() == "end")
+            return try checkedNesting(.list(items), at: loc)
+
+        case (.list(var items), .elementIndex(let cls, let expr, _)) where cls.lowercased() == "item":
+            guard case .evaluated(let position) = expr, let position = position.asInteger else { throw notFound }
+            let index = try resolveAppleScriptIndex(position, count: items.count, at: loc)
+            guard let part = try replacing(rest, in: items[index], with: value, at: loc) else { return nil }
+            items.replace(at: index, with: part)
+            return try checkedNesting(.list(items), at: loc)
+
+        case (.list(var items), .elementOrdinal(let cls, let ordinal, _)) where cls.lowercased() == "item" && ordinal != .every:
+            // The place instead of the item itself.
+            let places = AppleScriptList(items.indices.map { .integer(Int64($0)) })
+            guard case .integer(let index) = try selectOrdinal(ordinal, from: places, at: loc),
+                  let part = try replacing(rest, in: items[Int(index)], with: value, at: loc) else { return nil }
+            items.replace(at: Int(index), with: part)
+            return try checkedNesting(.list(items), at: loc)
+
+        default:
+            throw notFound
         }
     }
 
@@ -1008,6 +1122,14 @@ private final class ExecutionContext {
         }
     }
 
+    /// The integer that a value is, or that its text says: `"3" + 4` is 7, not 7.0.
+    private static func wholeNumber(_ value: AppleScriptValue) -> Int64? {
+        switch value {
+        case .integer, .string: value.asInteger
+        default: nil
+        }
+    }
+
     /// Applies `+`, `-`, or `*`. Two integers give an integer while the result fits `Int64`;
     /// otherwise the result becomes a real, as AppleScript does when a number outgrows its integer
     /// class (*AppleScript Language Guide*, Ch. 3, "Integer").
@@ -1018,7 +1140,7 @@ private final class ExecutionContext {
         doubleOp: (Double, Double) -> Double,
         at loc: AppleScriptSourceLocation
     ) throws -> AppleScriptValue {
-        if case .integer(let a) = lhs, case .integer(let b) = rhs {
+        if let a = Self.wholeNumber(lhs), let b = Self.wholeNumber(rhs) {
             let result = intOp(a, b)
             return result.overflow ? .real(doubleOp(Double(a), Double(b))) : .integer(result.partialValue)
         }
