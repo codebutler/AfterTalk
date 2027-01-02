@@ -241,6 +241,8 @@ struct BrowserOnServerTests {
             disk.copyItems(disk.items, to: window)
             try await waitUntil { !window.isTransferring }
             try await window.loadDirectory()
+            // The window also reads the folder itself after a copy, and the later reading counts.
+            try await waitUntil { !window.isLoading }
             #expect(window.items.map(\.name) == ["Read/Write"])
 
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-tests-\(UUID().uuidString)")
@@ -251,6 +253,7 @@ struct BrowserOnServerTests {
             window.uploadURLs([folder.appendingPathComponent("Read:Write")])
             try await waitUntil { !window.isTransferring }
             try await window.loadDirectory()
+            try await waitUntil { !window.isLoading }
             #expect(window.items.map(\.name).sorted() == ["Read/Write", "Read/Write 2"])
             #expect(window.operationError == "")
             await window.close(closeVolume: true)
