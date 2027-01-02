@@ -112,10 +112,23 @@ private final class ExecutionContext {
     private final class Variable {
         private var ownValue: AppleScriptValue
         /// In `repeat with i in x`, the place in `x` that `i` stands for, which `set contents of i` changes.
-        var origin: (list: Variable, index: Int)?
+        let origin: (list: Variable, index: Int)?
+        /// How many lists are around that place. Each of them is a list in the next one, so values limit it too, but
+        /// for lists that the script has since replaced.
+        private let depth: Int
 
         init(_ value: AppleScriptValue) {
             ownValue = value
+            origin = nil
+            depth = 0
+        }
+
+        /// The loop variable for the item at `index` of `list`.
+        init(_ value: AppleScriptValue, at index: Int, of list: Variable) {
+            ownValue = value
+            let isTooDeep = list.depth >= AppleScriptInterpreter.maxValueNesting
+            origin = isTooDeep ? nil : (list, index)
+            depth = isTooDeep ? 0 : list.depth + 1
         }
 
         /// What the variable holds, or for a loop variable what is at its place in the list now.
@@ -603,16 +616,14 @@ private final class ExecutionContext {
             case .withIn(let variable, let listExpr):
                 let seqVal = try await evalExpression(listExpr)
                 let items: [AppleScriptValue]
+                let list: Variable?
                 switch seqVal {
-                case .list(let arr): items = arr.elements
-                default: items = [seqVal]
+                case .list(let arr): (items, list) = (arr.elements, sharedVariable(listExpr))
+                default: (items, list) = ([seqVal], nil)
                 }
-                let list = sharedVariable(listExpr)
                 for (index, item) in items.enumerated() {
                     try await checkLoopCancelled()
-                    let current = Variable(item)
-                    current.origin = list.map { ($0, index) }
-                    bind(variable, to: current)
+                    bind(variable, to: list.map { Variable(item, at: index, of: $0) } ?? Variable(item))
                     try await executeStatements(body)
                 }
             }
