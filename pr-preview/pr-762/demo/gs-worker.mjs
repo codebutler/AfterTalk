@@ -4,90 +4,36 @@
 // compiles the WASM module once, and converts Classic Mac LaserWriter 8 PostScript
 // jobs into verified %PDF- documents in isolated per-job Emscripten instances.
 
-let gsFactoryPromise = null;
-let compiledWasmPromise = null;
-let activeGsBaseUrl = null;
+import { loadProgram } from './verified-program.mjs';
 
-async function fetchCors(url, label) {
-  const res = await fetch(url, { mode: 'cors', credentials: 'omit' });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} fetching ${label} (${url})`);
-  }
-  return res;
-}
+let ghostscript = null;
 
-async function fetchWithFallback(relPath, primaryBase, fallbackBase, label) {
-  const normalizedPrimary = primaryBase.endsWith('/') ? primaryBase : `${primaryBase}/`;
-  try {
-    return {
-      res: await fetchCors(`${normalizedPrimary}${relPath}`, label),
-      base: normalizedPrimary,
-    };
-  } catch (primaryErr) {
-    if (!fallbackBase) throw primaryErr;
-    const normalizedFallback = fallbackBase.endsWith('/') ? fallbackBase : `${fallbackBase}/`;
-    if (normalizedFallback === normalizedPrimary) throw primaryErr;
-    return {
-      res: await fetchCors(`${normalizedFallback}${relPath}`, label),
-      base: normalizedFallback,
-    };
-  }
-}
-
+/** Loads Ghostscript once, from `gsBaseUrl` or else from `fallbackGsBaseUrl`. */
 async function ensureGhostscriptLoaded(gsBaseUrl, fallbackGsBaseUrl, jobID) {
-  if (gsFactoryPromise && compiledWasmPromise) {
-    const [loadGS, compiledWasm] = await Promise.all([gsFactoryPromise, compiledWasmPromise]);
-    return { loadGS, compiledWasm };
+  if (!ghostscript) {
+    self.postMessage({
+      type: 'progress',
+      jobID,
+      message: 'Loading Ghostscript WASM (first print job)...',
+    });
+    ghostscript = (async () => {
+      const addresses = [gsBaseUrl, fallbackGsBaseUrl].filter(Boolean)
+        .map((base) => new URL(`${base.replace(/\/$/, '')}/gs.js`, self.location.href).href);
+      let firstError;
+      for (const address of new Set(addresses)) {
+        try {
+          return await loadProgram(address);
+        } catch (err) {
+          firstError ??= err;
+        }
+      }
+      throw firstError;
+    })();
   }
-
-  self.postMessage({
-    type: 'progress',
-    jobID,
-    message: 'Loading Ghostscript WASM (first print job)...',
-  });
-
-  const loadBoth = (async () => {
-    const { res: jsRes, base } = await fetchWithFallback(
-      'gs.js',
-      gsBaseUrl,
-      fallbackGsBaseUrl,
-      'Ghostscript JS loader',
-    );
-    activeGsBaseUrl = base;
-    const [jsSource, wasmRes] = await Promise.all([
-      jsRes.text(),
-      fetchCors(`${base}gs.wasm`, 'Ghostscript WASM'),
-    ]);
-
-    const wasmBytes = await wasmRes.arrayBuffer();
-    const compiledWasm = await WebAssembly.compile(wasmBytes);
-
-    // Import the ES module via a same-origin Blob URL so COEP require-corp
-    // never blocks cross-origin module evaluation.
-    const jsBlobUrl = URL.createObjectURL(
-      new Blob([jsSource], { type: 'application/javascript; charset=utf-8' }),
-    );
-    let mod;
-    try {
-      mod = await import(jsBlobUrl);
-    } finally {
-      URL.revokeObjectURL(jsBlobUrl);
-    }
-    const loadGS = mod.default || mod;
-    if (typeof loadGS !== 'function') {
-      throw new Error('Ghostscript loader did not export a Module factory.');
-    }
-    return { loadGS, compiledWasm };
-  })();
-
-  gsFactoryPromise = loadBoth.then((r) => r.loadGS);
-  compiledWasmPromise = loadBoth.then((r) => r.compiledWasm);
-
   try {
-    return await loadBoth;
+    return await ghostscript;
   } catch (err) {
-    gsFactoryPromise = null;
-    compiledWasmPromise = null;
+    ghostscript = null; // The next job tries again.
     throw err;
   }
 }
@@ -122,7 +68,7 @@ async function convertPostScriptToPDF({ jobID, psBytes, gsBaseUrl, fallbackGsBas
     throw new Error('Print job contained no PostScript data.');
   }
 
-  const { loadGS, compiledWasm } = await ensureGhostscriptLoaded(gsBaseUrl, fallbackGsBaseUrl, jobID);
+  const startGhostscript = await ensureGhostscriptLoaded(gsBaseUrl, fallbackGsBaseUrl, jobID);
 
   self.postMessage({
     type: 'progress',
@@ -134,18 +80,10 @@ async function convertPostScriptToPDF({ jobID, psBytes, gsBaseUrl, fallbackGsBas
   const stdout = [];
   const stderr = [];
 
-  const mod = await loadGS({
+  const mod = await startGhostscript({
     noInitialRun: true,
     print: (line) => { if (line) stdout.push(String(line)); },
     printErr: (line) => { if (line) stderr.push(String(line)); },
-    instantiateWasm(imports, receiveInstance) {
-      WebAssembly.instantiate(compiledWasm, imports)
-        .then((instance) => receiveInstance(instance, compiledWasm))
-        .catch((err) => {
-          stderr.push(`WASM instantiate failed: ${err?.message || err}`);
-        });
-      return {};
-    },
   });
 
   mod.FS.writeFile('/input.ps', cleanedPS);
@@ -190,10 +128,7 @@ async function convertPostScriptToPDF({ jobID, psBytes, gsBaseUrl, fallbackGsBas
   // Copy into a standalone transferable Uint8Array so WASM memory can be GC'd cleanly.
   const out = new Uint8Array(pdfBytes.byteLength);
   out.set(pdfBytes);
-  return {
-    pdfBytes: out,
-    gsBaseUrl: activeGsBaseUrl,
-  };
+  return out;
 }
 
 // PrintPDFManager sends the next job when this one is done.
@@ -202,15 +137,14 @@ self.onmessage = async (event) => {
   if (!msg || msg.type !== 'convert') return;
 
   try {
-    const result = await convertPostScriptToPDF(msg);
+    const pdfBytes = await convertPostScriptToPDF(msg);
     self.postMessage(
       {
         type: 'done',
         jobID: msg.jobID,
-        pdfBytes: result.pdfBytes,
-        gsBaseUrl: result.gsBaseUrl,
+        pdfBytes,
       },
-      [result.pdfBytes.buffer],
+      [pdfBytes.buffer],
     );
   } catch (err) {
     self.postMessage({

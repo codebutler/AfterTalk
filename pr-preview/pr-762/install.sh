@@ -193,7 +193,8 @@ download_file() {
 }
 
 # Read the primary key fingerprint from a downloaded keyring file and, when EXPECTED_KEY_FPR is set,
-# abort unless it matches. Echoes the fingerprint on success. Requires gpg when a fingerprint is pinned.
+# abort unless it matches. APT and pacman trust every key in the file, so it may hold only one.
+# Echoes the fingerprint on success. Requires gpg when a fingerprint is pinned.
 verify_key_fingerprint() {
   keyring_file="$1"
   if ! command -v gpg >/dev/null 2>&1; then
@@ -206,9 +207,14 @@ verify_key_fingerprint() {
   _vkf_gnupg="${TMP_DIR}/gnupg-verify"
   mkdir -p "$_vkf_gnupg"
   chmod 700 "$_vkf_gnupg"
-  _vkf_fpr="$(GNUPGHOME="$_vkf_gnupg" gpg --quiet --batch --no-tty --show-keys --with-colons "$keyring_file" 2>/dev/null | awk -F: '/^fpr/ { print $10; exit }')"
+  _vkf_keys="$(GNUPGHOME="$_vkf_gnupg" gpg --quiet --batch --no-tty --show-keys --with-colons "$keyring_file" 2>/dev/null || true)"
+  _vkf_fpr="$(printf '%s\n' "$_vkf_keys" | awk -F: '/^fpr/ { print $10; exit }')"
   if [ -z "$_vkf_fpr" ]; then
     err "Could not read the signing key fingerprint from the downloaded keyring."
+    exit 1
+  fi
+  if [ "$(printf '%s\n' "$_vkf_keys" | grep -cE '^(pub|sec):')" -ne 1 ]; then
+    err "The downloaded keyring holds more than one signing key; aborting."
     exit 1
   fi
   if [ -n "$EXPECTED_KEY_FPR" ]; then
