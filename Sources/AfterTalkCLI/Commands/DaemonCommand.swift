@@ -139,26 +139,7 @@ struct DaemonCommand: AsyncParsableCommand {
             let (reloadRequests, reloadRequest) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
             let sighupSource = installSignalSource(signalNumber: SIGHUP) { reloadRequest.yield() }
 
-            var daemonConfig: DaemonConfig
-            if FileManager.default.fileExists(atPath: configURL.path) {
-                daemonConfig = try DaemonConfigStore.load(from: configURL)
-            } else if autoInit {
-                let initialized = try DaemonConfigStore.initializeDefault(
-                    at: configURL,
-                    defaultInterface: interface
-                )
-                daemonConfig = initialized.config
-            } else {
-                throw DaemonError.configNotFound(configURL.path)
-            }
-
-            if let interface, !interface.isEmpty {
-                daemonConfig.defaultInterface = interface
-            }
-            if let statusFile, !statusFile.isEmpty {
-                daemonConfig.statusFilePath = statusFile
-            }
-
+            let daemonConfig = try loadConfig(at: configURL)
             let credentialStore = try DaemonConfigStore.credentialStore(for: daemonConfig, configURL: configURL)
             try credentialStore.ensureInitialized()
 
@@ -197,8 +178,183 @@ struct DaemonCommand: AsyncParsableCommand {
                 pid: pid
             )
 
+            let listeners = try await startAdminListeners(
+                supervisor: supervisor,
+                dispatcher: dispatcher,
+                daemonIdentity: daemonIdentity,
+                daemonConfig: daemonConfig,
+                configURL: configURL,
+                keyFiles: keyFiles
+            )
+            let statusFile = StatusFileWriter(
+                url: statusURL,
+                supervisor: supervisor,
+                pid: pid,
+                configURL: configURL,
+                daemonIdentity: daemonIdentity,
+                adminBind: adminBind,
+                adminPort: listeners.adminPort,
+                lan: listeners.lanInfo
+            )
+
+            await supervisor.setCallbacks(onServiceChanged: { _ in
+                await statusFile.write()
+            })
+
+            let results = await supervisor.startConfiguredServices()
+            await statusFile.write()
+
+            announceStart(
+                hostName: daemonConfig.hostName, configURL: configURL, pid: pid,
+                daemonIdentity: daemonIdentity, listeners: listeners, results: results
+            )
+
+            // Periodic status file refresh + signal handling (SIGINT/SIGTERM shutdown, SIGHUP reload).
+            let refreshTask = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(5))
+                    if Task.isCancelled { break }
+                    await statusFile.write()
+                }
+            }
+
+            // One after the other.
+            let reloadTask = Task {
+                for await _ in reloadRequests {
+                    do {
+                        let reloaded = try DaemonConfigStore.load(from: configURL)
+                        let diff = await supervisor.reloadConfig(reloaded)
+                        await statusFile.write()
+                        writeStderr("Reloaded daemon.json: stopped=\(diff.stoppedIDs.count), started=\(diff.startedIDs.count), failed=\(diff.failed.count)\n")
+                    } catch {
+                        writeStderr("Could not reload daemon.json: \(error.localizedDescription)\n")
+                    }
+                }
+            }
+
+            await CLIServerTelemetry.withHeartbeat {
+                await ShutdownSignal(endsOnSecondSignal: false).wait()
+            }
+
+            sighupSource.cancel()
+            reloadTask.cancel()
+            refreshTask.cancel()
+            writeStderr("Shutting down AfterTalk daemon...\n")
+            await listeners.stop()
+            await supervisor.shutdown()
+            DaemonConfigStore.removeStatus(at: statusURL)
+            writeStderr("AfterTalk daemon stopped.\n")
+        }
+
+        /// Reads `daemon.json`, or makes it with `--auto-init`, and applies what the command line says.
+        private func loadConfig(at configURL: URL) throws -> DaemonConfig {
+            var daemonConfig: DaemonConfig
+            if FileManager.default.fileExists(atPath: configURL.path) {
+                daemonConfig = try DaemonConfigStore.load(from: configURL)
+            } else if autoInit {
+                let initialized = try DaemonConfigStore.initializeDefault(
+                    at: configURL,
+                    defaultInterface: interface
+                )
+                daemonConfig = initialized.config
+            } else {
+                throw DaemonError.configNotFound(configURL.path)
+            }
+
+            if let interface, !interface.isEmpty {
+                daemonConfig.defaultInterface = interface
+            }
+            if let statusFile, !statusFile.isEmpty {
+                daemonConfig.statusFilePath = statusFile
+            }
+            return daemonConfig
+        }
+
+        /// The ways in for remote administrators that run beside the services.
+        private struct AdminListeners {
+            var local: LocalAdminControlServer?
+            var adminPort: UInt16?
+            var p2p: P2PAdminSignalingServer?
+            var lan: LANWebSocketServer?
+            var lanInfo: LANFallbackServerInfo?
+
+            func stop() async {
+                await p2p?.stop()
+                await lan?.stop()
+                await local?.stop()
+            }
+        }
+
+        private func startAdminListeners(
+            supervisor: DaemonSupervisor,
+            dispatcher: RemoteAdminDispatcher,
+            daemonIdentity: NodeIdentity,
+            daemonConfig: DaemonConfig,
+            configURL: URL,
+            keyFiles: [URL]
+        ) async throws -> AdminListeners {
+            let openTunnel = Self.tunnelHandler(
+                supervisor: supervisor, dispatcher: dispatcher, configURL: configURL, keyFiles: keyFiles
+            )
+            var listeners = AdminListeners()
+            if let requestedAdminPort = adminPort {
+                guard requestedAdminPort >= 0 && requestedAdminPort <= Int(UInt16.max) else {
+                    throw ValidationError("--admin-port must be between 0 and 65535.")
+                }
+                let srv = LocalAdminControlServer(
+                    dispatcher: dispatcher,
+                    daemonIdentity: daemonIdentity,
+                    bindHost: adminBind,
+                    port: UInt16(requestedAdminPort),
+                    onOpenTunnelChannel: openTunnel
+                )
+                listeners.adminPort = try await srv.start()
+                listeners.local = srv
+            }
+
+            // Start P2P WebRTC + Nostr admin signaling when remote management over P2P is enabled
+            // or explicit `--relays` / `AFTERTALK_NOSTR_RELAYS` are provided.
+            let explicitRelays = (relays?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                || (ProcessInfo.processInfo.environment["AFTERTALK_NOSTR_RELAYS"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            if explicitRelays || (daemonConfig.remoteManagement.enabled && daemonConfig.remoteManagement.allowP2P) {
+                let relayList = P2PAdminSignalingConfig.resolveRelays(explicit: relays)
+                let p2pSrv = P2PAdminSignalingServer(
+                    dispatcher: dispatcher,
+                    daemonIdentity: daemonIdentity,
+                    relayURLs: relayList,
+                    onOpenTunnelChannel: openTunnel
+                )
+                await p2pSrv.start()
+                listeners.p2p = p2pSrv
+            }
+
+            let lanConfig = try lanListenerConfig(daemonConfig.remoteManagement)
+            if lanConfig.enabled {
+                let assetsURL = adminAssetsDir.map { URL(fileURLWithPath: DaemonConfigStore.expandPath($0)) }
+                let srv = LANWebSocketServer(
+                    dispatcher: dispatcher,
+                    daemonIdentity: daemonIdentity,
+                    config: lanConfig,
+                    tlsDirectory: configURL.deletingLastPathComponent(),
+                    adminAssetsDirectory: assetsURL,
+                    onOpenTunnelChannel: openTunnel
+                )
+                listeners.lanInfo = try await srv.start()
+                listeners.lan = srv
+            }
+            return listeners
+        }
+
+        /// Opens the tunnels that remote administrators ask for: to an AI assistant's tools, or for
+        /// a network protocol.
+        private static func tunnelHandler(
+            supervisor: DaemonSupervisor,
+            dispatcher: RemoteAdminDispatcher,
+            configURL: URL,
+            keyFiles: [URL]
+        ) -> LocalAdminControlServer.TunnelOpenHandler {
             let protocolTunnelHandler = DaemonProtocolTunnelHandler(supervisor: supervisor)
-            let sharedTunnelHandler: LocalAdminControlServer.TunnelOpenHandler = { channel, req, role in
+            return { channel, req, role in
                 if req.kind == .mcp {
                     var cfg = await dispatcher.currentConfig()
                     let defaults = await supervisor.networkDefaults
@@ -216,46 +372,15 @@ struct DaemonCommand: AsyncParsableCommand {
                 }
                 return await protocolTunnelHandler.accept(channel: channel, request: req, role: role)
             }
+        }
 
-            var adminServer: LocalAdminControlServer? = nil
-            var boundAdminPort: UInt16? = nil
-            if let requestedAdminPort = adminPort {
-                guard requestedAdminPort >= 0 && requestedAdminPort <= Int(UInt16.max) else {
-                    throw ValidationError("--admin-port must be between 0 and 65535.")
-                }
-                let srv = LocalAdminControlServer(
-                    dispatcher: dispatcher,
-                    daemonIdentity: daemonIdentity,
-                    bindHost: adminBind,
-                    port: UInt16(requestedAdminPort),
-                    onOpenTunnelChannel: sharedTunnelHandler
-                )
-                boundAdminPort = try await srv.start()
-                adminServer = srv
-            }
-
-            // Start P2P WebRTC + Nostr admin signaling when remote management over P2P is enabled
-            // or explicit `--relays` / `AFTERTALK_NOSTR_RELAYS` are provided.
-            var p2pAdminServer: P2PAdminSignalingServer? = nil
-            let explicitRelays = (relays?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                || (ProcessInfo.processInfo.environment["AFTERTALK_NOSTR_RELAYS"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            if explicitRelays || (daemonConfig.remoteManagement.enabled && daemonConfig.remoteManagement.allowP2P) {
-                let relayList = P2PAdminSignalingConfig.resolveRelays(explicit: relays)
-                let p2pSrv = P2PAdminSignalingServer(
-                    dispatcher: dispatcher,
-                    daemonIdentity: daemonIdentity,
-                    relayURLs: relayList,
-                    onOpenTunnelChannel: sharedTunnelHandler
-                )
-                await p2pSrv.start()
-                p2pAdminServer = p2pSrv
-            }
-
-            // Optional direct LAN HTTP/HTTPS + WebSocket `/ws` listener
-            var lanConfig = daemonConfig.remoteManagement.lanFallback
+        /// The direct listener on the local network: what `daemon.json` says, changed by `--listen`
+        /// and the `--tls-` options.
+        private func lanListenerConfig(_ settings: DaemonRemoteManagementConfig) throws -> RemoteLANFallbackConfig {
+            var lanConfig = settings.lanFallback
             // `enabled: false` switches the configured listener off. A listener asked for on the
             // command line opens, but refuses every key until Remote Management is switched on.
-            lanConfig.enabled = lanConfig.enabled && daemonConfig.remoteManagement.enabled
+            lanConfig.enabled = lanConfig.enabled && settings.enabled
             if let listenSpec = listen, !listenSpec.isEmpty {
                 let (lHost, lPort) = try parseHostPortAllowZero(listenSpec)
                 lanConfig.enabled = true
@@ -276,78 +401,23 @@ struct DaemonCommand: AsyncParsableCommand {
             }
             if let tlsCert, !tlsCert.isEmpty { lanConfig.certificatePath = tlsCert }
             if let tlsKey, !tlsKey.isEmpty { lanConfig.privateKeyPath = tlsKey }
+            return lanConfig
+        }
 
-            var lanServer: LANWebSocketServer? = nil
-            var lanServerInfo: LANFallbackServerInfo? = nil
-            if lanConfig.enabled {
-                let assetsURL = adminAssetsDir.map { URL(fileURLWithPath: DaemonConfigStore.expandPath($0)) }
-                let srv = LANWebSocketServer(
-                    dispatcher: dispatcher,
-                    daemonIdentity: daemonIdentity,
-                    config: lanConfig,
-                    tlsDirectory: configURL.deletingLastPathComponent(),
-                    adminAssetsDirectory: assetsURL,
-                    onOpenTunnelChannel: sharedTunnelHandler
-                )
-                lanServerInfo = try await srv.start()
-                lanServer = srv
-            }
-            let capturedAdminPort = boundAdminPort
-            let capturedLANInfo = lanServerInfo
-            let writeStatusSnapshot: @Sendable () async -> Void = {
-                var status = await supervisor.runtimeStatus(pid: pid, configPath: configURL.path)
-                status.p2pPeerCode = status.p2pPeerCode ?? daemonIdentity.peerCode
-                status.p2pFingerprint = status.p2pFingerprint ?? daemonIdentity.fingerprint
-                var meta = status.services
-                if let ap = capturedAdminPort {
-                    meta.append(DaemonServiceSummary(
-                        id: "_remote_admin",
-                        kind: .p2p,
-                        state: .running,
-                        startedAt: status.startedAt,
-                        details: ["admin_port": .int(Int(ap)), "admin_bind": .string(adminBind)]
-                    ))
-                }
-                if let lan = capturedLANInfo {
-                    var details: [String: DaemonValue] = [
-                        "bind_host": .string(lan.bindHost),
-                        "port": .int(Int(lan.port)),
-                        "tls_enabled": .bool(lan.tlsEnabled),
-                        "tls_mode": .string(lan.tlsMode.rawValue),
-                        "http_base_url": .string(lan.httpBaseURL),
-                        "websocket_url": .string(lan.webSocketURL),
-                    ]
-                    if let fp = lan.tlsSHA256Fingerprint {
-                        details["tls_sha256_fingerprint"] = .string(fp)
-                    }
-                    if let sfp = lan.tlsShortFingerprint {
-                        details["tls_short_fingerprint"] = .string(sfp)
-                    }
-                    meta.append(DaemonServiceSummary(
-                        id: "_lan_fallback",
-                        kind: .p2p,
-                        state: .running,
-                        startedAt: status.startedAt,
-                        details: details
-                    ))
-                }
-                status.services = meta
-                try? DaemonConfigStore.writeStatus(status, to: statusURL)
-            }
-
-            await supervisor.setCallbacks(onServiceChanged: { _ in
-                await writeStatusSnapshot()
-            })
-
-            let results = await supervisor.startConfiguredServices()
-            await writeStatusSnapshot()
-
-            writeStderr("AfterTalk daemon '\(daemonConfig.hostName)' started (PID \(pid), config: \(configURL.path))\n")
-            if p2pAdminServer != nil {
+        private func announceStart(
+            hostName: String,
+            configURL: URL,
+            pid: Int32,
+            daemonIdentity: NodeIdentity,
+            listeners: AdminListeners,
+            results: [DaemonServiceStartResult]
+        ) {
+            writeStderr("AfterTalk daemon '\(hostName)' started (PID \(pid), config: \(configURL.path))\n")
+            if listeners.p2p != nil {
                 let relayList = P2PAdminSignalingConfig.resolveRelays(explicit: relays)
                 writeStderr("  [P2P]  Admin peer: \(daemonIdentity.peerCode) (relays: \(relayList.joined(separator: ", ")))\n")
             }
-            if let lan = lanServerInfo {
+            if let lan = listeners.lanInfo {
                 writeStderr("  [LAN]  \(lan.webSocketURL) (HTTP: \(lan.httpBaseURL))\n")
                 if let fp = lan.tlsSHA256Fingerprint {
                     writeStderr("  [TLS]  SHA-256 fingerprint: \(fp)\n")
@@ -365,50 +435,61 @@ struct DaemonCommand: AsyncParsableCommand {
                 }
             }
             writeStderr("Press Ctrl-C or send SIGTERM to stop; send SIGHUP to reload daemon.json.\n")
+        }
 
-            // Periodic status file refresh + signal handling (SIGINT/SIGTERM shutdown, SIGHUP reload).
-            let refreshTask = Task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(5))
-                    if Task.isCancelled { break }
-                    await writeStatusSnapshot()
+        /// Writes the status file that `aft daemon status` reads.
+        private struct StatusFileWriter: Sendable {
+            let url: URL
+            let supervisor: DaemonSupervisor
+            let pid: Int32
+            let configURL: URL
+            let daemonIdentity: NodeIdentity
+            let adminBind: String
+            let adminPort: UInt16?
+            let lan: LANFallbackServerInfo?
+
+            func write() async {
+                var status = await supervisor.runtimeStatus(pid: pid, configPath: configURL.path)
+                status.p2pPeerCode = status.p2pPeerCode ?? daemonIdentity.peerCode
+                status.p2pFingerprint = status.p2pFingerprint ?? daemonIdentity.fingerprint
+                var meta = status.services
+                if let ap = adminPort {
+                    meta.append(DaemonServiceSummary(
+                        id: "_remote_admin",
+                        kind: .p2p,
+                        state: .running,
+                        startedAt: status.startedAt,
+                        details: ["admin_port": .int(Int(ap)), "admin_bind": .string(adminBind)]
+                    ))
                 }
+                if let lan { meta.append(Self.summary(of: lan, startedAt: status.startedAt)) }
+                status.services = meta
+                try? DaemonConfigStore.writeStatus(status, to: url)
             }
 
-            // One after the other.
-            let reloadTask = Task {
-                for await _ in reloadRequests {
-                    do {
-                        let reloaded = try DaemonConfigStore.load(from: configURL)
-                        let diff = await supervisor.reloadConfig(reloaded)
-                        await writeStatusSnapshot()
-                        writeStderr("Reloaded daemon.json: stopped=\(diff.stoppedIDs.count), started=\(diff.startedIDs.count), failed=\(diff.failed.count)\n")
-                    } catch {
-                        writeStderr("Could not reload daemon.json: \(error.localizedDescription)\n")
-                    }
+            private static func summary(of lan: LANFallbackServerInfo, startedAt: Date) -> DaemonServiceSummary {
+                var details: [String: DaemonValue] = [
+                    "bind_host": .string(lan.bindHost),
+                    "port": .int(Int(lan.port)),
+                    "tls_enabled": .bool(lan.tlsEnabled),
+                    "tls_mode": .string(lan.tlsMode.rawValue),
+                    "http_base_url": .string(lan.httpBaseURL),
+                    "websocket_url": .string(lan.webSocketURL),
+                ]
+                if let fp = lan.tlsSHA256Fingerprint {
+                    details["tls_sha256_fingerprint"] = .string(fp)
                 }
+                if let sfp = lan.tlsShortFingerprint {
+                    details["tls_short_fingerprint"] = .string(sfp)
+                }
+                return DaemonServiceSummary(
+                    id: "_lan_fallback",
+                    kind: .p2p,
+                    state: .running,
+                    startedAt: startedAt,
+                    details: details
+                )
             }
-
-            await CLIServerTelemetry.withHeartbeat {
-                await ShutdownSignal(endsOnSecondSignal: false).wait()
-            }
-
-            sighupSource.cancel()
-            reloadTask.cancel()
-            refreshTask.cancel()
-            writeStderr("Shutting down AfterTalk daemon...\n")
-            if let p2pAdminServer {
-                await p2pAdminServer.stop()
-            }
-            if let lanServer {
-                await lanServer.stop()
-            }
-            if let adminServer {
-                await adminServer.stop()
-            }
-            await supervisor.shutdown()
-            DaemonConfigStore.removeStatus(at: statusURL)
-            writeStderr("AfterTalk daemon stopped.\n")
         }
     }
 

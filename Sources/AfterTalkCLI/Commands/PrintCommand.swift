@@ -402,6 +402,57 @@ struct PrintCommand: AsyncParsableCommand {
             }
             let processingOptions = serviceConfig.processingOptions
 
+            let (outputMode, destinationSummary) = try resolveOutput()
+
+            let enableLPR = serviceConfig.enableLPR
+            let enablePAP = !serviceConfig.lprOnly
+
+            let shutdown = ShutdownSignal()
+            var printers: PrinterServers?
+            var lprServer: LPRServer?
+
+            do {
+                if enableLPR {
+                    lprServer = try await startLPR(serviceConfig, outputMode: outputMode)
+                }
+
+                if enablePAP {
+                    let configs = serviceConfig.buildPAPConfigurations()
+
+                    for config in configs {
+                        print("Virtual \(config.printerType.displayName) '\(config.printerName.sanitizedForDisplay()):\(config.nbpType)@\(serviceConfig.zone.sanitizedForDisplay())'")
+                    }
+
+                    let servers = try makePrinterServers(
+                        configs, outputMode: outputMode, processingOptions: processingOptions
+                    )
+                    printers = servers
+                    try await servers.start()
+                    ServedNetworks.printProblems(await servers.snapshot().networks)
+                    if serviceConfig.greenBarPaper && (serviceConfig.printerTypes.contains(.imageWriterII) || serviceConfig.printerTypes.contains(.imageWriterLQ)) {
+                        print("ImageWriter tractor-feed green-bar paper styling enabled.")
+                    }
+                }
+
+                print("Output: \(destinationSummary)")
+                print("Press Ctrl+C to stop.")
+                fflush(nil)
+
+                await CLIServerTelemetry.withHeartbeat {
+                    await shutdown.wait()
+                }
+
+                await lprServer?.stop()
+                await printers?.stop()
+            } catch {
+                await lprServer?.stop()
+                await printers?.stop()
+                throw error
+            }
+        }
+
+        /// Where print jobs go, and how to say so.
+        private func resolveOutput() throws -> (mode: PrintOutputMode, summary: String) {
             let outputMode: PrintOutputMode
             let destinationSummary: String
             if let cups = cupsPrinter, !cups.isEmpty {
@@ -435,98 +486,70 @@ struct PrintCommand: AsyncParsableCommand {
                     destinationSummary = pdf ? "PDF folder \(dirURL.path)" : "Raw/PostScript folder \(dirURL.path)"
                 }
             }
+            return (outputMode, destinationSummary)
+        }
 
-            let enableLPR = serviceConfig.enableLPR
-            let enablePAP = !serviceConfig.lprOnly
-
-            let shutdown = ShutdownSignal()
-            var printers: PrinterServers?
-            var lprServer: LPRServer?
-
-            do {
-                if enableLPR {
-                    let lprConfig = serviceConfig.buildLPRConfiguration()
-                    let server = LPRServer(
-                        configuration: lprConfig,
-                        onJobReceived: { job in
-                            let title = job.title
-                            let from = job.userHostDisplay
-                            let queue = job.effectiveQueue
-                            do {
-                                let result = try await PrintOutputBackend.processAsync(job: job, mode: outputMode)
-                                print("Received LPR job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes, queue: \(queue.sanitizedForDisplay())) from \(from.sanitizedForDisplay()) -> \(result.detail)")
-                            } catch {
-                                print("Could not save LPR job '\(title.sanitizedForDisplay())' from \(from.sanitizedForDisplay()): \(error)")
-                            }
-                            fflush(nil)
-                        }
-                    )
-                    let boundPort = try await server.start()
-                    lprServer = server
-                    let hostHint = LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1"
-                    print("LPR (RFC 1179) virtual print server '\(serviceConfig.printerName.sanitizedForDisplay())' listening on \(hostHint):\(boundPort) (bind \(lprConfig.bindHost))")
-                }
-
-                if enablePAP {
-                    let configs = serviceConfig.buildPAPConfigurations()
-
-                    for config in configs {
-                        print("Virtual \(config.printerType.displayName) '\(config.printerName.sanitizedForDisplay()):\(config.nbpType)@\(serviceConfig.zone.sanitizedForDisplay())'")
+        private func startLPR(
+            _ serviceConfig: PrintServerServiceConfiguration,
+            outputMode: PrintOutputMode
+        ) async throws -> LPRServer {
+            let lprConfig = serviceConfig.buildLPRConfiguration()
+            let server = LPRServer(
+                configuration: lprConfig,
+                onJobReceived: { job in
+                    let title = job.title
+                    let from = job.userHostDisplay
+                    let queue = job.effectiveQueue
+                    do {
+                        let result = try await PrintOutputBackend.processAsync(job: job, mode: outputMode)
+                        print("Received LPR job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes, queue: \(queue.sanitizedForDisplay())) from \(from.sanitizedForDisplay()) -> \(result.detail)")
+                    } catch {
+                        print("Could not save LPR job '\(title.sanitizedForDisplay())' from \(from.sanitizedForDisplay()): \(error)")
                     }
+                    fflush(nil)
+                }
+            )
+            let boundPort = try await server.start()
+            let hostHint = LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1"
+            print("LPR (RFC 1179) virtual print server '\(serviceConfig.printerName.sanitizedForDisplay())' listening on \(hostHint):\(boundPort) (bind \(lprConfig.bindHost))")
+            return server
+        }
 
-                    let servers = PrinterServers(
-                        on: try parent.root.globalOptions.networks(parent.link, transport: parent.transport),
-                        configurations: configs,
-                        onJobReceived: { job in
-                            let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
-                            let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                            do {
-                                let result = try await PrintOutputBackend.processAsync(
-                                    job: job,
-                                    mode: outputMode,
-                                    options: processingOptions
-                                )
-                                print("Received \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes) from \(from) -> \(result.detail)")
-                            } catch {
-                                print("Could not save \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' from \(from): \(error)")
-                            }
-                            fflush(nil)
-                        },
-                        onEvent: { event in
-                            switch event {
-                            case .started(let interface, let server):
-                                guard let address = await server.listeningPrinters.first?.address else { return }
-                                ServedNetworks.printStarted(
-                                    at: AppleTalkAddress(network: address.network, node: address.node, socket: 0), interface: interface
-                                )
-                            case .stopped(let interface): ServedNetworks.printStopped(interface: interface)
-                            case .failed: break
-                            }
-                        }
-                    )
-                    printers = servers
-                    try await servers.start()
-                    ServedNetworks.printProblems(await servers.snapshot().networks)
-                    if serviceConfig.greenBarPaper && (serviceConfig.printerTypes.contains(.imageWriterII) || serviceConfig.printerTypes.contains(.imageWriterLQ)) {
-                        print("ImageWriter tractor-feed green-bar paper styling enabled.")
+        private func makePrinterServers(
+            _ configs: [PAPServerConfiguration],
+            outputMode: PrintOutputMode,
+            processingOptions: PrintProcessingOptions
+        ) throws -> PrinterServers {
+            PrinterServers(
+                on: try parent.root.globalOptions.networks(parent.link, transport: parent.transport),
+                configurations: configs,
+                onJobReceived: { job in
+                    let title = job.metadata.title ?? "\(job.printerType.displayName) Job"
+                    let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                    do {
+                        let result = try await PrintOutputBackend.processAsync(
+                            job: job,
+                            mode: outputMode,
+                            options: processingOptions
+                        )
+                        print("Received \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes) from \(from) -> \(result.detail)")
+                    } catch {
+                        print("Could not save \(job.printerType.displayName) PAP job '\(title.sanitizedForDisplay())' from \(from): \(error)")
+                    }
+                    fflush(nil)
+                },
+                onEvent: { event in
+                    switch event {
+                    case .started(let interface, let server):
+                        guard let address = await server.listeningPrinters.first?.address else { return }
+                        ServedNetworks.printStarted(
+                            at: AppleTalkAddress(network: address.network, node: address.node, socket: 0), interface: interface
+                        )
+                    case .stopped(let interface): ServedNetworks.printStopped(interface: interface)
+                    case .failed: break
                     }
                 }
-
-                print("Output: \(destinationSummary)")
-                print("Press Ctrl+C to stop.")
-                fflush(nil)
-
-                await CLIServerTelemetry.withHeartbeat {
-                    await shutdown.wait()
-                }
-
-                await lprServer?.stop()
-                await printers?.stop()
-            } catch {
-                await lprServer?.stop()
-                await printers?.stop()
-                throw error
-            }
+            )
         }
     }
 

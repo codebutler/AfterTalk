@@ -22,24 +22,10 @@ struct Ls: AsyncParsableCommand {
 
     func run() async throws {
         let state = REPLCommands.state
-        let result = try await state.listDirectory(path: path.map { AFPPath($0) })
-        let items = result.items
-        let listingDirectoryID = result.directoryID  // The directory we're actually listing
-        let isSingleFile = result.isSingleFile
+        let listing = try await state.listDirectory(path: path.map { AFPPath($0) })
 
-        // Filter invisible files unless showAll is set
         // For single file queries, always show the file (user explicitly asked for it)
-        let visibleItems: [AFPFileInfo]
-        if all || isSingleFile {
-            visibleItems = items
-        } else {
-            visibleItems = items.filter { item in
-                !item.attributes.contains(.invisible) &&
-                !(item.finderInfo?.finderFlags.contains(.isInvisible) ?? false) &&
-                !item.isSystemFolder
-            }
-        }
-
+        let visibleItems = all || listing.isSingleFile ? listing.items : listing.items.filter { !$0.isHiddenInListing }
         if visibleItems.isEmpty {
             print("(empty directory)")
             return
@@ -53,213 +39,139 @@ struct Ls: AsyncParsableCommand {
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
         }
 
-        // Simple format (default): multi-column with icons, like lsd
-        if !long {
-            // Check Kitty support once (for custom icons from resource forks)
-            let kittySupported = await KittyGraphics.isSupportedAsync()
+        let useLargeIcons = long && iconSize == .large
+        var rows = sorted.map(long ? longRow : shortRow)
 
-            // Build display entries with fallback icons first
-            var formattedItems: [FormattedItem] = sorted.map { item in
-                let icon = IconDisplay.getFallbackIcon(for: item)
-                let isInvisible = item.attributes.contains(.invisible) ||
-                    (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false) ||
-                    item.isSystemFolder
-                // Sanitize filename for display (escapes control chars like CR in "Icon^M")
-                let suffix = item.isDirectory ? "/" : ""
-                let sanitizedName = (item.name + suffix).sanitizedForDisplay()
-                return FormattedItem(
-                    type: "",
-                    creator: "",
-                    size: "",
-                    date: "",
-                    name: sanitizedName,
-                    icon: icon,
-                    isInvisible: isInvisible
-                )
-            }
-
-            // Fetch custom icons for files/folders that have them (in parallel)
-            if kittySupported, let volumeID = await state.currentVolumeID {
-                await IconDisplay.fetchAndRenderIcons(
-                    items: sorted,
-                    formattedItems: &formattedItems,
-                    client: await state.afpClient,
-                    volumeID: volumeID,
-                    directoryID: listingDirectoryID,  // Use the directory we actually enumerated
-                    useLargeIcons: false  // Always use small icons in simple mode
-                )
-            }
-
-            // Get terminal width
-            let terminalWidth = REPLHelpers.getTerminalWidth()
-
-            // Icon area is 3 cells: 2 for icon + 1 space
-            let iconAreaWidth = 3
-
-            // Find max entry width (icon area + name)
-            let maxWidth = formattedItems.map { iconAreaWidth + $0.name.count }.max() ?? 20
-
-            // Calculate columns (minimum 2 chars gap between columns)
-            let columnWidth = maxWidth + 2
-            let numColumns = max(1, terminalWidth / columnWidth)
-
-            // Print in columns
-            var column = 0
-            for item in formattedItems {
-                let dimStart = item.isInvisible ? TerminalProgress.colorDim : ""
-                let dimEnd = item.isInvisible ? TerminalProgress.colorReset : ""
-
-                // All icons get same width: 3 cells (icon takes 2, then 1 space)
-                // For Kitty graphics: image is 2 cells + 1 space
-                // For Nerd Font: icon is 1-2 cells, pad to 2 + 1 space
-                let iconPart: String
-                if item.icon.hasPrefix("\u{1b}_G") {
-                    // Kitty graphics (2 cells) + space
-                    iconPart = "\(item.icon) "
-                } else {
-                    // Nerd Font icon + space to make 3 cells total
-                    iconPart = "\(item.icon)  "
-                }
-
-                // Visual width: icon area (3) + name
-                let visualWidth = 3 + item.name.count
-                let padding = String(repeating: " ", count: max(0, columnWidth - visualWidth))
-
-                print("\(dimStart)\(iconPart)\(item.name)\(dimEnd)\(padding)", terminator: "")
-
-                column += 1
-                if column >= numColumns {
-                    print("")  // newline
-                    column = 0
-                }
-            }
-
-            // Final newline if we didn't just print one
-            if column > 0 {
-                print("")
-            }
-            return
-        }
-
-        // Long format (-l): detailed listing with type, creator, size, dates, icons
-        let useLargeIcons = iconSize == .large
-
-        // Check Kitty support once (for custom icons from resource forks)
-        let kittySupported = await KittyGraphics.isSupportedAsync()
-
-        // First pass: calculate column widths and collect items
-        var maxSizeWidth = 4  // minimum for "Size" header
-        var formattedItems: [FormattedItem] = []
-
-        for item in sorted {
-            let typeStr: String
-            let creatorStr: String
-            let sizeStr: String
-
-            if item.isDirectory {
-                typeStr = "<dir>"
-                creatorStr = ""
-                sizeStr = "-"
-            } else {
-                if let finderInfo = item.finderInfo {
-                    typeStr = finderInfo.fileType.stringValue
-                    creatorStr = finderInfo.creator.stringValue
-                } else {
-                    typeStr = "????"
-                    creatorStr = "????"
-                }
-                // Show resource fork size if non-zero
-                if item.resourceForkLength > 0 {
-                    sizeStr = "\(REPLHelpers.formatSize(item.dataForkLength))+\(REPLHelpers.formatSize(item.resourceForkLength))"
-                } else {
-                    sizeStr = REPLHelpers.formatSize(item.dataForkLength)
-                }
-            }
-
-            // Show creation time (-U) or modification time (default), like Unix ls
-            let dateStr: String
-            if creationTime {
-                dateStr = item.creationDate.map { REPLHelpers.formatDateCompact($0) } ?? "-"
-            } else {
-                dateStr = item.modificationDate.map { REPLHelpers.formatDateCompact($0) } ?? "-"
-            }
-
-            // Get icon (Nerd Font fallback)
-            let iconStr = IconDisplay.getFallbackIcon(for: item)
-
-            // Check if file is invisible (only relevant when showAll=true)
-            let isInvisible = item.attributes.contains(.invisible) ||
-                (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false) ||
-                item.isSystemFolder
-
-            // Sanitize filename for display (escapes control chars)
-            let sanitizedName = item.name.sanitizedForDisplay()
-
-            maxSizeWidth = max(maxSizeWidth, sizeStr.count)
-            formattedItems.append(FormattedItem(
-                type: typeStr,
-                creator: creatorStr,
-                size: sizeStr,
-                date: dateStr,
-                name: sanitizedName,
-                icon: iconStr,
-                isInvisible: isInvisible
-            ))
-        }
-
-        // Fetch custom icons for files/folders that have them (in parallel)
-        // Only attempt Kitty graphics if terminal supports it
-        if kittySupported, let volumeID = await state.currentVolumeID {
+        // Custom icons come from the resource forks of the files and folders that have them.
+        if await KittyGraphics.isSupportedAsync(), let volumeID = await state.currentVolumeID {
             await IconDisplay.fetchAndRenderIcons(
                 items: sorted,
-                formattedItems: &formattedItems,
+                formattedItems: &rows,
                 client: await state.afpClient,
                 volumeID: volumeID,
-                directoryID: listingDirectoryID,  // Use the directory we actually enumerated
+                directoryID: listing.directoryID,  // The directory that was listed
                 useLargeIcons: useLargeIcons
             )
         }
 
-        // Print header with dynamic size column width (skip for single file)
-        // Icon column (before Name): small = 3 chars (2 icon + 1 space), large = 5 chars (4 icon + 1 space)
-        let iconColWidth = useLargeIcons ? 5 : 3
-        let dateHeader = creationTime ? "Created" : "Modified"
-        if !isSingleFile {
-            let iconHeader = String(repeating: " ", count: iconColWidth)
-            let sizeHeader = "Size".leftPadding(toLength: maxSizeWidth, withPad: " ")
-            let sizeDashes = String(repeating: "-", count: 4).leftPadding(toLength: maxSizeWidth, withPad: " ")
+        if long {
+            printTable(rows, useLargeIcons: useLargeIcons, showHeader: !listing.isSingleFile)
+        } else {
+            printColumns(rows)
+        }
+    }
+
+    private func shortRow(for item: AFPFileInfo) -> FormattedItem {
+        FormattedItem(
+            type: "",
+            creator: "",
+            size: "",
+            date: "",
+            // Escapes control characters, such as the CR in "Icon^M".
+            name: (item.name + (item.isDirectory ? "/" : "")).sanitizedForDisplay(),
+            icon: IconDisplay.getFallbackIcon(for: item),
+            isInvisible: item.isHiddenInListing
+        )
+    }
+
+    private func longRow(for item: AFPFileInfo) -> FormattedItem {
+        let type: String
+        let creator: String
+        let size: String
+        if item.isDirectory {
+            type = "<dir>"
+            creator = ""
+            size = "-"
+        } else {
+            type = item.finderInfo?.fileType.stringValue ?? "????"
+            creator = item.finderInfo?.creator.stringValue ?? "????"
+            let dataSize = REPLHelpers.formatSize(item.dataForkLength)
+            size = item.resourceForkLength > 0
+                ? "\(dataSize)+\(REPLHelpers.formatSize(item.resourceForkLength))"
+                : dataSize
+        }
+
+        // Show creation time (-U) or modification time (default), like Unix ls
+        let date = creationTime ? item.creationDate : item.modificationDate
+        return FormattedItem(
+            type: type,
+            creator: creator,
+            size: size,
+            date: date.map { REPLHelpers.formatDateCompact($0) } ?? "-",
+            name: item.name.sanitizedForDisplay(),
+            icon: IconDisplay.getFallbackIcon(for: item),
+            isInvisible: item.isHiddenInListing
+        )
+    }
+
+    /// Prints only icons and names, in as many columns as fit the terminal.
+    private func printColumns(_ rows: [FormattedItem]) {
+        let iconColumnWidth = 3
+        // At least two spaces between columns.
+        let columnWidth = (rows.map { iconColumnWidth + $0.name.count }.max() ?? 20) + 2
+        let numColumns = max(1, REPLHelpers.getTerminalWidth() / columnWidth)
+
+        var column = 0
+        for row in rows {
+            let padding = String(repeating: " ", count: max(0, columnWidth - iconColumnWidth - row.name.count))
+            print(dimmed("\(iconCell(row.icon, width: iconColumnWidth))\(row.name)", if: row.isInvisible) + padding, terminator: "")
+
+            column += 1
+            if column >= numColumns {
+                print("")
+                column = 0
+            }
+        }
+        if column > 0 {
+            print("")
+        }
+    }
+
+    /// Prints one line for each item, with its type, creator, size and date.
+    private func printTable(_ rows: [FormattedItem], useLargeIcons: Bool, showHeader: Bool) {
+        let iconColumnWidth = useLargeIcons ? 5 : 3
+        let sizeWidth = max("Size".count, rows.map(\.size.count).max() ?? 0)
+
+        if showHeader {
+            let dateHeader = creationTime ? "Created" : "Modified"
+            let iconHeader = String(repeating: " ", count: iconColumnWidth)
+            let sizeHeader = "Size".leftPadding(toLength: sizeWidth, withPad: " ")
+            let sizeDashes = "----".leftPadding(toLength: sizeWidth, withPad: " ")
             print("Type     Creator  \(sizeHeader)  \(dateHeader.padding(toLength: 16, withPad: " ", startingAt: 0))  \(iconHeader)Name")
             print("----     -------  \(sizeDashes)  \(String(repeating: "-", count: dateHeader.count).padding(toLength: 16, withPad: " ", startingAt: 0))  \(iconHeader)----")
         }
 
-        // Second pass: print items
-        for item in formattedItems {
-            // Kitty graphics: small = 2 cols, large = 4 cols
-            // Nerd Font icons are ~1-2 cols
-            // Add spaces to reach iconColWidth
-            let iconPart: String
-            if item.icon.hasPrefix("\u{1b}_G") {
-                // Kitty graphics - add single space after
-                iconPart = "\(item.icon) "
-            } else {
-                // Nerd Font icon - pad to column width (icon + spaces)
-                let padding = String(repeating: " ", count: iconColWidth - 1)
-                iconPart = "\(item.icon)\(padding)"
-            }
-            let typePad = item.type.padding(toLength: 8, withPad: " ", startingAt: 0)
-            let creatorPad = item.creator.padding(toLength: 8, withPad: " ", startingAt: 0)
-            let sizePad = item.size.leftPadding(toLength: maxSizeWidth, withPad: " ")
-            let datePad = item.date.padding(toLength: 16, withPad: " ", startingAt: 0)
+        for row in rows {
+            let type = row.type.padding(toLength: 8, withPad: " ", startingAt: 0)
+            let creator = row.creator.padding(toLength: 8, withPad: " ", startingAt: 0)
+            let size = row.size.leftPadding(toLength: sizeWidth, withPad: " ")
+            let date = row.date.padding(toLength: 16, withPad: " ", startingAt: 0)
+            let icon = iconCell(row.icon, width: iconColumnWidth)
+            print(dimmed("\(type) \(creator) \(size)  \(date)  \(icon)\(row.name)", if: row.isInvisible))
 
-            // Dim invisible files when shown with -a
-            let dimStart = item.isInvisible ? TerminalProgress.colorDim : ""
-            let dimEnd = item.isInvisible ? TerminalProgress.colorReset : ""
-            print("\(dimStart)\(typePad) \(creatorPad) \(sizePad)  \(datePad)  \(iconPart)\(item.name)\(dimEnd)")
-
-            // Add blank line after each row for large icons (2x2 takes 2 rows)
+            // A large icon takes two lines.
             if useLargeIcons {
                 print("")
             }
         }
+    }
+
+    /// Pads an icon to the width of its column. A Kitty graphics image takes all but one cell of
+    /// it, a Nerd Font character one cell.
+    private func iconCell(_ icon: String, width: Int) -> String {
+        icon.hasPrefix("\u{1b}_G") ? "\(icon) " : icon + String(repeating: " ", count: width - 1)
+    }
+
+    private func dimmed(_ text: String, if isDimmed: Bool) -> String {
+        isDimmed ? "\(TerminalProgress.colorDim)\(text)\(TerminalProgress.colorReset)" : text
+    }
+}
+
+private extension AFPFileInfo {
+    /// Whether `ls` leaves the item out without `-a`.
+    var isHiddenInListing: Bool {
+        attributes.contains(.invisible)
+            || (finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+            || isSystemFolder
     }
 }

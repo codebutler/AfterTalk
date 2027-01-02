@@ -100,27 +100,7 @@ struct AFPCommand: AsyncParsableCommand {
             // The session is open from here: a failure before the volume is
             // open closes it with the server (CloseSess) before the error.
             do {
-                let explicitMethod = uam.flatMap(AFPLoginMethod.init(name:))
-
-                // Authenticate
-                if login.guest || explicitMethod == .guest {
-                    if !nonInteractive { print("Logging in as guest...") }
-                    try await state.loginGuest()
-                } else if let username = login.user {
-                    let password = try await login.password(for: network)
-                    if let method = explicitMethod {
-                        if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay()) (\(method.uamName))...") }
-                        try await state.login(method: method, username: username, password: password)
-                    } else {
-                        if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay())...") }
-                        try await explainingCleartextRefusal(repeatWith: "--uam cleartext") {
-                            try await state.login(username: username, password: password)
-                        }
-                    }
-                } else {
-                    if !nonInteractive { print("Logging in as guest...") }
-                    try await state.loginGuest()
-                }
+                try await logIn(to: state, over: network, quiet: nonInteractive)
                 if !nonInteractive { print("Logged in.") }
 
                 // List and select volume
@@ -144,43 +124,7 @@ struct AFPCommand: AsyncParsableCommand {
                     return
                 }
 
-                // Select volume
-                let selectedVolumeName: String
-                if let vol = volume {
-                    // Use specified volume
-                    guard volumes.contains(where: { $0.name == vol }) else {
-                        print("Volume not found: \(vol)")
-                        print("Available volumes: \(volumes.map { $0.name.sanitizedForDisplay() }.joined(separator: ", "))")
-                        throw ExitCode(1)
-                    }
-                    selectedVolumeName = vol
-                } else if volumes.count == 1 {
-                    // Auto-select single volume
-                    selectedVolumeName = volumes[0].name
-                    if !nonInteractive { print("\nAuto-selecting: \(selectedVolumeName.sanitizedForDisplay())") }
-                } else if nonInteractive {
-                    // Non-interactive mode requires volume selection
-                    print("Multiple volumes available. Use -v to specify:")
-                    for vol in volumes {
-                        print("  \(vol.name.sanitizedForDisplay())")
-                    }
-                    throw ExitCode(1)
-                } else {
-                    // Interactive volume selection
-                    print("\nAvailable volumes:")
-                    for (index, vol) in volumes.enumerated() {
-                        let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
-                        print("  \(index + 1). \(vol.name.sanitizedForDisplay())\(passwordIndicator)")
-                    }
-                    print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
-                    fflush(nil)
-                    if let input = await TerminalHelpers.readLineAsync(), let idx = Int(input), idx >= 1, idx <= volumes.count {
-                        selectedVolumeName = volumes[idx - 1].name
-                    } else {
-                        selectedVolumeName = volumes[0].name
-                    }
-                }
-
+                let selectedVolumeName = try await chooseVolume(from: volumes, quiet: nonInteractive)
                 if !nonInteractive { print("Opening volume: \(selectedVolumeName.sanitizedForDisplay())") }
                 let needsVolumePassword = volumes.first { $0.name == selectedVolumeName }?.hasPassword ?? false
                 try await state.openVolume(
@@ -217,79 +161,9 @@ struct AFPCommand: AsyncParsableCommand {
             let isInteractive = isatty(STDIN_FILENO) != 0
 
             if isInteractive {
-                // Use LineNoise for interactive mode with history and completion
-                let ln = LineNoise()
-                ln.setHistoryMaxLength(100)
-
-                // Load history
-                let historyPath = FileManager.default.homeDirectoryForCurrentUser
-                    .appendingPathComponent(".afp_cli_history").path
-                try? ln.loadHistory(fromFile: historyPath)
-
-                // Set up tab completion
-                ln.setCompletionCallback { buffer in
-                    REPLRunner.completions(for: buffer, state: state)
-                }
-
-                // Wrap `LineNoise` for exclusive access on `TerminalHelpers.stdinQueue` so both
-                // blocking `STDIN_FILENO` reads and Tab-completion callbacks (`CLIState.getValueSync`)
-                // run strictly off Swift's cooperative thread pool.
-                final class LineNoiseBox: @unchecked Sendable {
-                    let ln: LineNoise
-                    init(_ ln: LineNoise) { self.ln = ln }
-                }
-                let lnBox = LineNoiseBox(ln)
-
-                while true {
-                    let prompt = "afp:\(await state.currentPath.sanitizedForDisplay())> "
-                    let line: String? = await withCheckedContinuation { continuation in
-                        TerminalHelpers.stdinQueue.async {
-                            continuation.resume(returning: try? lnBox.ln.getLine(prompt: prompt))
-                        }
-                    }
-                    guard let line else {
-                        break
-                    }
-                    print("")  // Newline after input
-
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty { continue }
-
-                    ln.addHistory(trimmed)
-
-                    do {
-                        let shouldContinue = try await REPLRunner.executeCommand(trimmed, state: state)
-                        if !shouldContinue { break }
-                    } catch {
-                        print("Error: \(error.localizedDescription)")
-                        // Without the server every further command would only fail.
-                        if await state.hasLostConnection(after: error) {
-                            print("The connection to the server was lost.")
-                            try? ln.saveHistory(toFile: historyPath)
-                            await state.disconnect()
-                            Self.exit(withError: ExitCode(1))
-                        }
-                    }
-                }
-
-                // Save history
-                try? ln.saveHistory(toFile: historyPath)
+                await runInteractively(state: state)
             } else {
-                // Simple mode for piped input (no TTY)
-                while let line = await TerminalHelpers.readLineAsync() {
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty { continue }
-
-                    do {
-                        let shouldContinue = try await REPLRunner.executeCommand(trimmed, state: state)
-                        if !shouldContinue { break }
-                    } catch {
-                        // A script's later commands may rely on this one, such as `rm` after `get`.
-                        FileHandle.standardError.write(Data("Error: \(error.localizedDescription)\n".utf8))
-                        await state.disconnect()
-                        throw ExitCode(1)
-                    }
-                }
+                try await runPipedCommands(state: state)
             }
 
             // Disconnect
@@ -297,6 +171,152 @@ struct AFPCommand: AsyncParsableCommand {
             await state.disconnect()
             await serverEventTask.value
             print("Goodbye.")
+        }
+
+        /// Logs in the way the options ask for: as a guest, or with a name and password.
+        private func logIn(to state: CLIState, over network: NetworkTransport, quiet: Bool) async throws {
+            let explicitMethod = uam.flatMap(AFPLoginMethod.init(name:))
+
+            // Authenticate
+            if login.guest || explicitMethod == .guest {
+                if !quiet { print("Logging in as guest...") }
+                try await state.loginGuest()
+            } else if let username = login.user {
+                let password = try await login.password(for: network)
+                if let method = explicitMethod {
+                    if !quiet { print("Logging in as \(username.sanitizedForDisplay()) (\(method.uamName))...") }
+                    try await state.login(method: method, username: username, password: password)
+                } else {
+                    if !quiet { print("Logging in as \(username.sanitizedForDisplay())...") }
+                    try await explainingCleartextRefusal(repeatWith: "--uam cleartext") {
+                        try await state.login(username: username, password: password)
+                    }
+                }
+            } else {
+                if !quiet { print("Logging in as guest...") }
+                try await state.loginGuest()
+            }
+        }
+
+        /// Finds the volume to open: the one named with `--volume`, the only one, or the user's choice.
+        ///
+        /// - Parameter quiet: Whether nobody can be asked. With several volumes this is then an error.
+        private func chooseVolume(from volumes: [VolumeListEntry], quiet: Bool) async throws -> String {
+            let selectedVolumeName: String
+            if let vol = volume {
+                // Use specified volume
+                guard volumes.contains(where: { $0.name == vol }) else {
+                    print("Volume not found: \(vol)")
+                    print("Available volumes: \(volumes.map { $0.name.sanitizedForDisplay() }.joined(separator: ", "))")
+                    throw ExitCode(1)
+                }
+                selectedVolumeName = vol
+            } else if volumes.count == 1 {
+                // Auto-select single volume
+                selectedVolumeName = volumes[0].name
+                if !quiet { print("\nAuto-selecting: \(selectedVolumeName.sanitizedForDisplay())") }
+            } else if quiet {
+                // Non-interactive mode requires volume selection
+                print("Multiple volumes available. Use -v to specify:")
+                for vol in volumes {
+                    print("  \(vol.name.sanitizedForDisplay())")
+                }
+                throw ExitCode(1)
+            } else {
+                // Interactive volume selection
+                print("\nAvailable volumes:")
+                for (index, vol) in volumes.enumerated() {
+                    let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
+                    print("  \(index + 1). \(vol.name.sanitizedForDisplay())\(passwordIndicator)")
+                }
+                print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
+                fflush(nil)
+                if let input = await TerminalHelpers.readLineAsync(), let idx = Int(input), idx >= 1, idx <= volumes.count {
+                    selectedVolumeName = volumes[idx - 1].name
+                } else {
+                    selectedVolumeName = volumes[0].name
+                }
+            }
+            return selectedVolumeName
+        }
+
+        /// Reads commands from the terminal, with history and completion, until the user leaves.
+        private func runInteractively(state: CLIState) async {
+            // Use LineNoise for interactive mode with history and completion
+            let ln = LineNoise()
+            ln.setHistoryMaxLength(100)
+
+            // Load history
+            let historyPath = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".afp_cli_history").path
+            try? ln.loadHistory(fromFile: historyPath)
+
+            // Set up tab completion
+            ln.setCompletionCallback { buffer in
+                REPLRunner.completions(for: buffer, state: state)
+            }
+
+            // Wrap `LineNoise` for exclusive access on `TerminalHelpers.stdinQueue` so both
+            // blocking `STDIN_FILENO` reads and Tab-completion callbacks (`CLIState.getValueSync`)
+            // run strictly off Swift's cooperative thread pool.
+            final class LineNoiseBox: @unchecked Sendable {
+                let ln: LineNoise
+                init(_ ln: LineNoise) { self.ln = ln }
+            }
+            let lnBox = LineNoiseBox(ln)
+
+            while true {
+                let prompt = "afp:\(await state.currentPath.sanitizedForDisplay())> "
+                let line: String? = await withCheckedContinuation { continuation in
+                    TerminalHelpers.stdinQueue.async {
+                        continuation.resume(returning: try? lnBox.ln.getLine(prompt: prompt))
+                    }
+                }
+                guard let line else {
+                    break
+                }
+                print("")  // Newline after input
+
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty { continue }
+
+                ln.addHistory(trimmed)
+
+                do {
+                    let shouldContinue = try await REPLRunner.executeCommand(trimmed, state: state)
+                    if !shouldContinue { break }
+                } catch {
+                    print("Error: \(error.localizedDescription)")
+                    // Without the server every further command would only fail.
+                    if await state.hasLostConnection(after: error) {
+                        print("The connection to the server was lost.")
+                        try? ln.saveHistory(toFile: historyPath)
+                        await state.disconnect()
+                        Self.exit(withError: ExitCode(1))
+                    }
+                }
+            }
+
+            // Save history
+            try? ln.saveHistory(toFile: historyPath)
+        }
+
+        /// Reads commands from a pipe or file, and stops at the first one that fails.
+        private func runPipedCommands(state: CLIState) async throws {
+            while let line = await TerminalHelpers.readLineAsync() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty { continue }
+
+                do {
+                    let shouldContinue = try await REPLRunner.executeCommand(trimmed, state: state)
+                    if !shouldContinue { break }
+                } catch {
+                    // A script's later commands may rely on this one, such as `rm` after `get`.
+                    FileHandle.standardError.write(Data("Error: \(error.localizedDescription)\n".utf8))
+                    await state.disconnect()
+                    throw ExitCode(1)
+                }
+            }
         }
 
         private static func emitServerNoticeToStderr(_ notice: AFPServerNotice, serverName: String) {
@@ -652,79 +672,12 @@ struct AFPCommand: AsyncParsableCommand {
             let resolvedNormalization = try resolveUnicodeNormalization()
             let resolvedUAMPolicy = try resolveTransportUAMPolicy()
 
-            // Parse volume specs
-            var volumes: [any AFPServerVolume] = []
-            var volumeID: UInt16 = 1
-
-            for spec in volume {
-                let parts = spec.split(separator: ":", maxSplits: 1)
-                guard parts.count == 2 else {
-                    throw ValidationError("Invalid --volume '\(spec)'. Expected local_path:VolumeName.")
-                }
-
-                let localPath = String(parts[0])
-                let volumeName = String(parts[1])
-
-                let url = try existingFolder(localPath, option: "--volume")
-                try requireNewVolumeName(volumeName, among: volumes)
-
-                let vol = LocalFilesystemVolume(
-                    name: volumeName,
-                    volumeID: volumeID,
-                    rootPath: url,
-                    readOnly: readOnly,
-                    isTimeMachineTarget: timeMachine,
-                    quotaMegabytes: quotaMB,
-                    legacyVolumeSizeCap: resolvedCap,
-                    macEncoding: resolvedMacEncoding,
-                    unicodeNormalization: resolvedNormalization,
-                    autoRestoreTypeCreator: fixAFork
-                )
-                volumes.append(vol)
-                volumeID += 1
-
-                let quotaDesc = quotaMB.map { ", quota=\($0) MB" } ?? ""
-                let tmDesc = timeMachine ? ", Time Machine" : ""
-                let capDesc = resolvedCap != .none ? ", cap=\(resolvedCap.rawValue)" : ""
-                let fixDesc = fixAFork ? ", Fix-a-Fork" : ""
-                logger.info("Volume: \(volumeName) -> \(url.path)\(tmDesc)\(quotaDesc)\(capDesc)\(fixDesc)")
-            }
-
-            for rawImageSpec in image {
-                let (imagePath, explicitName) = AFPVolumeFactory.parseImageSpec(rawImageSpec)
-                let diskVol: DiskImageVolume
-                do {
-                    diskVol = try AFPVolumeFactory.makeDiskImageVolume(at: imagePath, volumeID: volumeID, name: explicitName)
-                } catch {
-                    throw ValidationError("Could not open the disk image '\(rawImageSpec)': \(error.localizedDescription)")
-                }
-                try requireNewVolumeName(diskVol.name, among: volumes)
-                volumes.append(diskVol)
-                volumeID += 1
-                logger.info("Disk Image Volume (Read-Only): \(diskVol.name) -> \(imagePath) [\(diskVol.containerFormat.rawValue)]")
-            }
-
-            for config in try proxyConfigs() {
-                var proxyCfg = config
-                if readOnly {
-                    proxyCfg.isReadOnly = true
-                }
-                let proxyVol = RemoteAFPProxyVolume(
-                    config: proxyCfg,
-                    volumeID: volumeID,
-                    forceReadOnly: readOnly || proxyCfg.isReadOnly,
-                    legacyVolumeSizeCap: resolvedCap,
-                    macEncoding: resolvedMacEncoding,
-                    unicodeNormalization: resolvedNormalization
-                )
-                try requireNewVolumeName(proxyVol.name, among: volumes)
-                volumes.append(proxyVol)
-                volumeID += 1
-                let roDesc = proxyVol.isReadOnly ? " (Read-Only)" : ""
-                let capDesc = resolvedCap != .none ? ", cap=\(resolvedCap.rawValue)" : ""
-                logger.info("Bridged Remote AFP Volume\(roDesc): \(proxyVol.name) -> \(proxyCfg.formattedURL(includeCredentials: false))\(capDesc)")
-            }
-
+            let volumes = try makeVolumes(
+                legacyVolumeCap: resolvedCap,
+                macEncoding: resolvedMacEncoding,
+                unicodeNormalization: resolvedNormalization,
+                logger: logger
+            )
             let users = AFPServerConfig.makeUsers(
                 username: authUser,
                 password: authPassword
@@ -809,6 +762,87 @@ struct AFPCommand: AsyncParsableCommand {
                 // Printed to standard error: log messages only appear with --log-level.
                 Self.exit(withError: error)
             }
+        }
+
+        /// Opens what the server shares: folders, then disk images, then volumes of other servers.
+        private func makeVolumes(
+            legacyVolumeCap resolvedCap: AFPLegacyVolumeSizeCap,
+            macEncoding resolvedMacEncoding: MacScriptEncoding,
+            unicodeNormalization resolvedNormalization: AFPUnicodeNormalization,
+            logger: Logger
+        ) throws -> [any AFPServerVolume] {
+            var volumes: [any AFPServerVolume] = []
+            var volumeID: UInt16 = 1
+
+            for spec in volume {
+                let parts = spec.split(separator: ":", maxSplits: 1)
+                guard parts.count == 2 else {
+                    throw ValidationError("Invalid --volume '\(spec)'. Expected local_path:VolumeName.")
+                }
+
+                let localPath = String(parts[0])
+                let volumeName = String(parts[1])
+
+                let url = try existingFolder(localPath, option: "--volume")
+                try requireNewVolumeName(volumeName, among: volumes)
+
+                let vol = LocalFilesystemVolume(
+                    name: volumeName,
+                    volumeID: volumeID,
+                    rootPath: url,
+                    readOnly: readOnly,
+                    isTimeMachineTarget: timeMachine,
+                    quotaMegabytes: quotaMB,
+                    legacyVolumeSizeCap: resolvedCap,
+                    macEncoding: resolvedMacEncoding,
+                    unicodeNormalization: resolvedNormalization,
+                    autoRestoreTypeCreator: fixAFork
+                )
+                volumes.append(vol)
+                volumeID += 1
+
+                let quotaDesc = quotaMB.map { ", quota=\($0) MB" } ?? ""
+                let tmDesc = timeMachine ? ", Time Machine" : ""
+                let capDesc = resolvedCap != .none ? ", cap=\(resolvedCap.rawValue)" : ""
+                let fixDesc = fixAFork ? ", Fix-a-Fork" : ""
+                logger.info("Volume: \(volumeName) -> \(url.path)\(tmDesc)\(quotaDesc)\(capDesc)\(fixDesc)")
+            }
+
+            for rawImageSpec in image {
+                let (imagePath, explicitName) = AFPVolumeFactory.parseImageSpec(rawImageSpec)
+                let diskVol: DiskImageVolume
+                do {
+                    diskVol = try AFPVolumeFactory.makeDiskImageVolume(at: imagePath, volumeID: volumeID, name: explicitName)
+                } catch {
+                    throw ValidationError("Could not open the disk image '\(rawImageSpec)': \(error.localizedDescription)")
+                }
+                try requireNewVolumeName(diskVol.name, among: volumes)
+                volumes.append(diskVol)
+                volumeID += 1
+                logger.info("Disk Image Volume (Read-Only): \(diskVol.name) -> \(imagePath) [\(diskVol.containerFormat.rawValue)]")
+            }
+
+            for config in try proxyConfigs() {
+                var proxyCfg = config
+                if readOnly {
+                    proxyCfg.isReadOnly = true
+                }
+                let proxyVol = RemoteAFPProxyVolume(
+                    config: proxyCfg,
+                    volumeID: volumeID,
+                    forceReadOnly: readOnly || proxyCfg.isReadOnly,
+                    legacyVolumeSizeCap: resolvedCap,
+                    macEncoding: resolvedMacEncoding,
+                    unicodeNormalization: resolvedNormalization
+                )
+                try requireNewVolumeName(proxyVol.name, among: volumes)
+                volumes.append(proxyVol)
+                volumeID += 1
+                let roDesc = proxyVol.isReadOnly ? " (Read-Only)" : ""
+                let capDesc = resolvedCap != .none ? ", cap=\(resolvedCap.rawValue)" : ""
+                logger.info("Bridged Remote AFP Volume\(roDesc): \(proxyVol.name) -> \(proxyCfg.formattedURL(includeCredentials: false))\(capDesc)")
+            }
+            return volumes
         }
     }
 }

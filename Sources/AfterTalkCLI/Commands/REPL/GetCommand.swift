@@ -59,7 +59,7 @@ struct Get: AsyncParsableCommand {
         var localName = afpPath.localName
         if afpPath.isEmpty, zip || localPath == nil {
             // The whole volume. The server chose this name, so it must not lead to another folder.
-            guard let name = await sanitizeLocalComponent(state.session.currentVolumeName ?? "") else {
+            guard let name = await Self.sanitizeLocalComponent(state.session.currentVolumeName ?? "") else {
                 throw ValidationError(
                     "The volume's name cannot be used on this computer." + (zip ? "" : " Add a local path.")
                 )
@@ -93,7 +93,7 @@ struct Get: AsyncParsableCommand {
         info: AFPFileInfo,
         localPath: String
     ) async throws {
-        guard let safeRootName = sanitizeLocalComponent(rootName).map(MacZipEntry.component(named:)) else {
+        guard let safeRootName = Self.sanitizeLocalComponent(rootName).map(MacZipEntry.component(named:)) else {
             throw ValidationError("Invalid remote name '\(remotePath.string)'")
         }
 
@@ -116,121 +116,16 @@ struct Get: AsyncParsableCommand {
             interrupt.cancel()
             signal(SIGINT, SIG_DFL)
         }
-        var sidecarCount = 0
-        func append(_ entry: MacZipEntry) throws {
-            try writer.append(entry)
-            if entry.needsAppleDoubleSidecar { sidecarCount += 1 }
-        }
-        var totalDataBytes: Int64 = 0
-        var totalRsrcBytes: Int64 = 0
-        var fileCount = 0
-        var dirCount = 0
-        // Items that are not in the archive: folders nested too deep, and names no file can have.
-        var skipped: [String] = []
-
-        if !info.isDirectory {
-            let result = try await state.downloadFile(remotePath)
-            let entry = MacZipEntry(
-                pathComponents: [safeRootName],
-                isDirectory: false,
-                dataFork: result.data,
-                resourceFork: result.resourceFork,
-                finderInfo: result.finderInfo ?? info.finderInfo,
-                creationDate: info.creationDate,
-                modificationDate: info.modificationDate
-            )
-            try append(entry)
-            totalDataBytes = Int64(result.data.count)
-            totalRsrcBytes = Int64(result.resourceFork.count)
-            fileCount = 1
+        let export = MacZipExport(writer: writer)
+        if info.isDirectory {
+            try await export.addFolder(info, named: safeRootName, state: state)
         } else {
-            let client = await state.afpClient
-            guard let volumeID = await state.currentVolumeID else {
-                throw ValidationError("No AFP volume is currently open.")
-            }
-
-            func readFork(
-                directoryID: UInt32,
-                item: AFPFileInfo,
-                resourceFork: Bool
-            ) async throws -> Data {
-                try await AFPSession.readWholeFork(
-                    client: client,
-                    volumeID: volumeID,
-                    directoryID: directoryID,
-                    path: item.name,
-                    resourceFork: resourceFork,
-                    size: resourceFork ? item.resourceForkLength : item.dataForkLength
-                )
-            }
-
-            var visited: Set<UInt32> = [info.nodeID]
-            var limit = AFPTreeLimit()
-            try append(MacZipEntry(
-                pathComponents: [safeRootName],
-                isDirectory: true,
-                finderInfo: info.finderInfo,
-                creationDate: info.creationDate,
-                modificationDate: info.modificationDate
-            ))
-            dirCount += 1
-
-            func collectDirectory(directoryID: UInt32, prefix: [String], depth: Int) async throws {
-                guard depth < 64 else {
-                    skipped.append(prefix.joined(separator: "/") + "/…")
-                    return
-                }
-                let children = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
-                try limit.count(items: children.count)
-                var folderNames: Set<String> = []
-                for child in children {
-                    guard var safeComp = sanitizeLocalComponent(AFPPath(components: [child.name]).localName)
-                        .map(MacZipEntry.component(named:)) else {
-                        skipped.append((prefix + [child.name]).joined(separator: "/"))
-                        continue
-                    }
-                    if child.isDirectory { safeComp = MacZipEntry.folderComponent(safeComp, taken: &folderNames) }
-                    let components = prefix + [safeComp]
-                    // The archive's directory, with all paths, stays in memory until the end.
-                    try limit.count(path: components.joined(separator: "/"))
-                    if child.isDirectory {
-                        guard visited.insert(child.nodeID).inserted else { continue }
-                        try append(MacZipEntry(
-                            pathComponents: components,
-                            isDirectory: true,
-                            finderInfo: child.finderInfo,
-                            creationDate: child.creationDate,
-                            modificationDate: child.modificationDate
-                        ))
-                        dirCount += 1
-                        try await collectDirectory(directoryID: child.nodeID, prefix: components, depth: depth + 1)
-                    } else {
-                        let dataFork = try await readFork(directoryID: directoryID, item: child, resourceFork: false)
-                        let rsrcFork = try await readFork(directoryID: directoryID, item: child, resourceFork: true)
-                        try append(MacZipEntry(
-                            pathComponents: components,
-                            isDirectory: false,
-                            dataFork: dataFork,
-                            resourceFork: rsrcFork,
-                            finderInfo: child.finderInfo,
-                            creationDate: child.creationDate,
-                            modificationDate: child.modificationDate
-                        ))
-                        totalDataBytes += Int64(dataFork.count)
-                        totalRsrcBytes += Int64(rsrcFork.count)
-                        fileCount += 1
-                    }
-                }
-            }
-
-            try await collectDirectory(directoryID: info.nodeID, prefix: [safeRootName], depth: 0)
+            try await export.addFile(remotePath, info: info, named: safeRootName, state: state)
         }
-
         try writer.finish()
 
-        let rsrcInfo = totalRsrcBytes > 0 ? " +\(REPLHelpers.formatSize(totalRsrcBytes)) rsrc" : ""
-        let adNote = sidecarCount > 0 ? ", \(sidecarCount) __MACOSX sidecar\(sidecarCount == 1 ? "" : "s")" : ""
-        print("Exported Mac .zip: \(localPath) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"), \(REPLHelpers.formatSize(totalDataBytes))\(rsrcInfo) -> \(REPLHelpers.formatSize(writer.bytesWritten))\(adNote))")
+        print("Exported Mac .zip: \(localPath) (\(export.summary))")
+        let skipped = export.skipped
         if !skipped.isEmpty {
             let names = skipped.prefix(10).map { $0.sanitizedForDisplay() }.joined(separator: ", ")
             throw CLIError.incompleteArchive(count: skipped.count, names: names)
@@ -290,13 +185,74 @@ struct Get: AsyncParsableCommand {
         }
     }
 
+    /// How far the download of a folder has come.
+    private struct TreeDownloadProgress {
+        let totalFiles: Int
+        let totalBytes: Int64
+        let startTime = Date()
+        var bytes: Int64 = 0
+        var files = 0
+        var errors = 0
+
+        /// Shows the file that is being downloaded and the progress of the whole folder.
+        ///
+        /// - Parameter currentBytes: How much of this file has arrived.
+        func show(_ file: FileEntry, number: Int, currentBytes: Int64 = 0) {
+            let elapsed = Date().timeIntervalSince(startTime)
+            TerminalProgress.showCurrentFile(name: file.relativePath)
+            TerminalProgress.showProgressBar(
+                currentFile: number,
+                totalFiles: totalFiles,
+                currentBytes: bytes.saturatingAdd(currentBytes),
+                totalBytes: totalBytes,
+                speed: elapsed > 0 ? Double(bytes) / elapsed : 0
+            )
+        }
+    }
+
     /// Download a directory using scan-then-download approach
     private func getDirectoryWithScan(state: CLIState, remotePath: AFPPath, localPath: String) async throws {
         let dirName = remotePath.filename
         let startTime = Date()
         let isInteractive = REPLHelpers.isInteractiveMode()
 
-        // Phase 1: Scan directory tree with traversal containment and cycle/depth protection
+        let scan = try await scanTree(state: state, remotePath: remotePath, localPath: localPath, isInteractive: isInteractive)
+        reportSkippedDirectories(scan.skippedDirs, isInteractive: isInteractive)
+        if isInteractive {
+            TerminalProgress.showDirectoryStart(name: dirName)
+        }
+
+        // Create all directories upfront
+        for dir in scan.directories {
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        }
+
+        // Sort files by directory path for efficient navigation
+        let sortedFiles = scan.files.sorted { $0.dirPath.joined() < $1.dirPath.joined() }
+        var progress = TreeDownloadProgress(totalFiles: scan.fileCount, totalBytes: scan.totalBytes)
+        try await downloadFiles(
+            sortedFiles, state: state, remotePath: remotePath, isInteractive: isInteractive, progress: &progress
+        )
+
+        let totalErrors = progress.errors + scan.skippedDirs.count
+        reportTreeDownload(
+            progress, dirCount: scan.dirCount, errors: totalErrors,
+            duration: Date().timeIntervalSince(startTime), isInteractive: isInteractive
+        )
+        // Makes `aft afp connect --command "get ..."` exit with a failure status.
+        if totalErrors > 0 {
+            throw CLIError.commandFailed("The download of '\(dirName.sanitizedForDisplay())' is incomplete.")
+        }
+    }
+
+    /// Lists everything in a remote folder and decides where each item goes on this computer.
+    private func scanTree(
+        state: CLIState,
+        remotePath: AFPPath,
+        localPath: String,
+        isInteractive: Bool
+    ) async throws -> DirectoryScan {
+        let dirName = remotePath.filename
         let rootDestination = URL(fileURLWithPath: localPath).standardizedFileURL
         var scan = DirectoryScan()
         var visitedDirIDs: Set<UInt32> = []
@@ -328,174 +284,69 @@ struct Get: AsyncParsableCommand {
         } else {
             print("Found \(scan.fileCount) files (\(REPLHelpers.formatSize(scan.totalBytes)))")
         }
+        return scan
+    }
 
-        // Show scan summary
-        if !scan.skippedDirs.isEmpty {
-            if isInteractive {
-                print("\(TerminalProgress.colorYellow)\(TerminalProgress.iconWarning)\(TerminalProgress.colorReset) Skipped \(scan.skippedDirs.count) inaccessible directories:")
-                for dir in scan.skippedDirs {
-                    print("  \(TerminalProgress.colorDim)\(dir.sanitizedForDisplay())\(TerminalProgress.colorReset)")
-                }
-            } else {
-                print("Skipped \(scan.skippedDirs.count) inaccessible directories:")
-                for dir in scan.skippedDirs {
-                    print("  \(dir.sanitizedForDisplay())")
-                }
+    private func reportSkippedDirectories(_ skippedDirs: [String], isInteractive: Bool) {
+        guard !skippedDirs.isEmpty else { return }
+        if isInteractive {
+            print("\(TerminalProgress.colorYellow)\(TerminalProgress.iconWarning)\(TerminalProgress.colorReset) Skipped \(skippedDirs.count) inaccessible directories:")
+            for dir in skippedDirs {
+                print("  \(TerminalProgress.colorDim)\(dir.sanitizedForDisplay())\(TerminalProgress.colorReset)")
+            }
+        } else {
+            print("Skipped \(skippedDirs.count) inaccessible directories:")
+            for dir in skippedDirs {
+                print("  \(dir.sanitizedForDisplay())")
             }
         }
+    }
 
-        // Show directory name
-        if isInteractive {
-            TerminalProgress.showDirectoryStart(name: dirName)
-        }
-
-        // Create all directories upfront
-        for dir in scan.directories {
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        }
-
-        // Phase 2: Download files with two-level progress
-        // Sort files by directory path for efficient navigation
-        let sortedFiles = scan.files.sorted { $0.dirPath.joined() < $1.dirPath.joined() }
-
-        var downloadedBytes: Int64 = 0
-        var downloadedFiles = 0
-        var downloadErrors = 0
+    /// Downloads the scanned files one after the other, going into each one's folder first.
+    private func downloadFiles(
+        _ files: [FileEntry],
+        state: CLIState,
+        remotePath: AFPPath,
+        isInteractive: Bool,
+        progress: inout TreeDownloadProgress
+    ) async throws {
         var currentDirPath: [String] = []
         var skipDirPath: [String]? = nil  // If set, skip files in this directory (navigation failed)
-
-        // Speed tracking
-        let downloadStartTime = Date()
-        func currentSpeed() -> Double {
-            let elapsed = Date().timeIntervalSince(downloadStartTime)
-            return elapsed > 0 ? Double(downloadedBytes) / elapsed : 0
-        }
-
         /// Where the server's own files go.
-        let serverFiles = Set(sortedFiles.map { URL(fileURLWithPath: $0.localPath).path })
+        let serverFiles = Set(files.map { URL(fileURLWithPath: $0.localPath).path })
 
         // Navigate into the root download directory
         try await state.changeDirectory(remotePath)
 
-        for (index, file) in sortedFiles.enumerated() {
+        for (index, file) in files.enumerated() {
             // Skip files in directories we couldn't navigate to
             if let skipPath = skipDirPath {
                 if file.dirPath.starts(with: skipPath) {
-                    downloadErrors += 1
+                    progress.errors += 1
                     continue
                 }
                 // We've moved past the skipped directory
                 skipDirPath = nil
             }
 
-            // Navigate to the file's directory if different from current
-            if file.dirPath != currentDirPath {
-                // Go back to root first (ignore errors - best effort)
-                for _ in currentDirPath {
-                    try? await state.changeDirectory(AFPPath(".."))
-                }
-                currentDirPath = []
-
-                // Navigate to new directory
-                var navigationFailed = false
-                for component in file.dirPath {
-                    do {
-                        try await state.changeDirectory(AFPPath(components: [component]))
-                        currentDirPath.append(component)
-                    } catch {
-                        // Navigation failed - go back to root and skip this directory tree
-                        for _ in currentDirPath {
-                            try? await state.changeDirectory(AFPPath(".."))
-                        }
-                        currentDirPath = []
-
-                        let dirPathStr = file.dirPath.joined(separator: "/")
-                        if isInteractive {
-                            TerminalProgress.showFileError(
-                                name: dirPathStr,
-                                error: "can't access directory"
-                            )
-                        } else {
-                            print("Error: \(dirPathStr.sanitizedForDisplay()): can't access directory")
-                        }
-                        skipDirPath = file.dirPath
-                        downloadErrors += 1
-                        navigationFailed = true
-                        break
-                    }
-                }
-
-                if navigationFailed {
-                    continue
-                }
+            if file.dirPath != currentDirPath,
+               await !changeDirectory(to: file.dirPath, from: &currentDirPath, state: state) {
+                reportError("can't access directory", at: file.dirPath.joined(separator: "/"), isInteractive: isInteractive)
+                skipDirPath = file.dirPath
+                progress.errors += 1
+                continue
             }
 
-            // Show current file with spinner and progress bar (interactive only)
-            if isInteractive {
-                TerminalProgress.showCurrentFile(name: file.relativePath)
-                TerminalProgress.showProgressBar(
-                    currentFile: index + 1,
-                    totalFiles: scan.fileCount,
-                    currentBytes: downloadedBytes,
-                    totalBytes: scan.totalBytes,
-                    speed: currentSpeed()
-                )
-            }
-
+            if isInteractive { progress.show(file, number: index + 1) }
             do {
-                // Download with per-file progress for large files
-                let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
-
-                if isInteractive && file.totalSize >= TerminalProgress.progressBarThreshold {
-                    result = try await state.downloadFileWithProgress(AFPPath(components: [file.fileName])) { current, _, isResourceFork in
-                        let combinedCurrent = isResourceFork ? file.dataSize.saturatingAdd(current) : current
-
-                        // Update display with overall speed
-                        TerminalProgress.showCurrentFile(name: file.relativePath)
-                        TerminalProgress.showProgressBar(
-                            currentFile: index + 1,
-                            totalFiles: scan.fileCount,
-                            currentBytes: downloadedBytes.saturatingAdd(combinedCurrent),
-                            totalBytes: scan.totalBytes,
-                            speed: currentSpeed()
-                        )
-                    }
-                } else {
-                    result = try await state.downloadFile(AFPPath(components: [file.fileName]))
-                }
-
-                // Write file
-                try writeDownloadedFile(result: result, localPath: file.localPath, serverFiles: serverFiles)
-
-                let fileBytes = Int64(result.data.count) + Int64(result.resourceFork.count)
-                downloadedBytes += fileBytes
-                downloadedFiles += 1
-
-                // Show file completion
-                let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)".sanitizedForDisplay() }
-                if isInteractive {
-                    TerminalProgress.showFileCompleted(
-                        name: file.relativePath,
-                        typeCreator: typeCreator,
-                        dataSize: Int64(result.data.count),
-                        rsrcSize: Int64(result.resourceFork.count)
-                    )
-                } else {
-                    let rsrcInfo = result.resourceFork.isEmpty ? "" : " +\(REPLHelpers.formatSize(Int64(result.resourceFork.count))) rsrc"
-                    if let tc = typeCreator {
-                        print("  \(file.relativePath.sanitizedForDisplay()) (\(tc)) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
-                    } else {
-                        print("  \(file.relativePath.sanitizedForDisplay()) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
-                    }
-                }
-
+                progress.bytes += try await downloadTreeFile(
+                    file, number: index + 1, state: state, serverFiles: serverFiles,
+                    isInteractive: isInteractive, progress: progress
+                )
+                progress.files += 1
             } catch {
-                if isInteractive {
-                    TerminalProgress.showFileError(name: file.relativePath, error: "\(error)")
-                } else {
-                    print("Error: \(file.relativePath.sanitizedForDisplay()): \(error)")
-                }
-                downloadErrors += 1
+                reportError("\(error)", at: file.relativePath, isInteractive: isInteractive)
+                progress.errors += 1
             }
         }
 
@@ -505,32 +356,114 @@ struct Get: AsyncParsableCommand {
         }
 
         // Navigate back to original directory
+        await leaveDirectories(&currentDirPath, state: state)
+        try? await state.changeDirectory(AFPPath(".."))
+    }
+
+    /// Goes back to the folder that is being downloaded, as far as the server lets it.
+    private func leaveDirectories(_ currentDirPath: inout [String], state: CLIState) async {
         for _ in currentDirPath {
             try? await state.changeDirectory(AFPPath(".."))
         }
-        try? await state.changeDirectory(AFPPath(".."))
+        currentDirPath = []
+    }
 
-        // Show summary
-        let duration = Date().timeIntervalSince(startTime)
+    /// Goes from one folder inside the downloaded one to another.
+    ///
+    /// - Returns: `false` when the server refuses. The current folder is then the downloaded one.
+    private func changeDirectory(
+        to dirPath: [String],
+        from currentDirPath: inout [String],
+        state: CLIState
+    ) async -> Bool {
+        await leaveDirectories(&currentDirPath, state: state)
+        for component in dirPath {
+            do {
+                try await state.changeDirectory(AFPPath(components: [component]))
+                currentDirPath.append(component)
+            } catch {
+                await leaveDirectories(&currentDirPath, state: state)
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Downloads one file of a folder into its place on this computer.
+    ///
+    /// - Returns: The size of both forks.
+    private func downloadTreeFile(
+        _ file: FileEntry,
+        number: Int,
+        state: CLIState,
+        serverFiles: Set<String>,
+        isInteractive: Bool,
+        progress: TreeDownloadProgress
+    ) async throws -> Int64 {
+        // Download with per-file progress for large files
+        let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
+
+        if isInteractive && file.totalSize >= TerminalProgress.progressBarThreshold {
+            result = try await state.downloadFileWithProgress(AFPPath(components: [file.fileName])) { current, _, isResourceFork in
+                let combinedCurrent = isResourceFork ? file.dataSize.saturatingAdd(current) : current
+                progress.show(file, number: number, currentBytes: combinedCurrent)
+            }
+        } else {
+            result = try await state.downloadFile(AFPPath(components: [file.fileName]))
+        }
+
+        // Write file
+        try writeDownloadedFile(result: result, localPath: file.localPath, serverFiles: serverFiles)
+
+        // Show file completion
+        let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)".sanitizedForDisplay() }
+        if isInteractive {
+            TerminalProgress.showFileCompleted(
+                name: file.relativePath,
+                typeCreator: typeCreator,
+                dataSize: Int64(result.data.count),
+                rsrcSize: Int64(result.resourceFork.count)
+            )
+        } else {
+            let rsrcInfo = result.resourceFork.isEmpty ? "" : " +\(REPLHelpers.formatSize(Int64(result.resourceFork.count))) rsrc"
+            if let tc = typeCreator {
+                print("  \(file.relativePath.sanitizedForDisplay()) (\(tc)) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
+            } else {
+                print("  \(file.relativePath.sanitizedForDisplay()) [\(REPLHelpers.formatSize(Int64(result.data.count)))\(rsrcInfo)]")
+            }
+        }
+        return Int64(result.data.count) + Int64(result.resourceFork.count)
+    }
+
+    private func reportError(_ message: String, at path: String, isInteractive: Bool) {
+        if isInteractive {
+            TerminalProgress.showFileError(name: path, error: message)
+        } else {
+            print("Error: \(path.sanitizedForDisplay()): \(message)")
+        }
+    }
+
+    private func reportTreeDownload(
+        _ progress: TreeDownloadProgress,
+        dirCount: Int,
+        errors totalErrors: Int,
+        duration: TimeInterval,
+        isInteractive: Bool
+    ) {
         if isInteractive {
             TerminalProgress.showSummary(
-                totalFiles: downloadedFiles,
-                totalDirs: scan.dirCount,
-                totalBytes: downloadedBytes,
-                errors: downloadErrors + scan.skippedDirs.count,
+                totalFiles: progress.files,
+                totalDirs: dirCount,
+                totalBytes: progress.bytes,
+                errors: totalErrors,
                 duration: duration
             )
         } else {
-            let totalErrors = downloadErrors + scan.skippedDirs.count
             print("")
-            print("Downloaded \(downloadedFiles) files, \(scan.dirCount) directories (\(REPLHelpers.formatSize(downloadedBytes))) in \(String(format: "%.1fs", duration))")
+            print("Downloaded \(progress.files) files, \(dirCount) directories (\(REPLHelpers.formatSize(progress.bytes))) in \(String(format: "%.1fs", duration))")
             if totalErrors > 0 {
                 print("\(totalErrors) item(s) failed")
             }
-        }
-        // Makes `aft afp connect --command "get ..."` exit with a failure status.
-        if downloadErrors + scan.skippedDirs.count > 0 {
-            throw CLIError.commandFailed("The download of '\(dirName.sanitizedForDisplay())' is incomplete.")
         }
     }
 
@@ -571,7 +504,7 @@ struct Get: AsyncParsableCommand {
             try limit.count(items: result.items.count)
 
             for item in result.items {
-                guard let safeLocalName = sanitizeLocalComponent(AFPPath(components: [item.name]).localName) else {
+                guard let safeLocalName = Self.sanitizeLocalComponent(AFPPath(components: [item.name]).localName) else {
                     scan.skippedDirs.append((currentDirPath + [item.name.sanitizedForDisplay()]).joined(separator: "/"))
                     continue
                 }
@@ -628,7 +561,7 @@ struct Get: AsyncParsableCommand {
         }
     }
 
-    private func sanitizeLocalComponent(_ name: String) -> String? {
+    static func sanitizeLocalComponent(_ name: String) -> String? {
         let cleaned = name
             .replacingScalars { $0 == "/" ? ":" : $0 == "\0" ? nil : $0 }
         guard !cleaned.isEmpty, cleaned != ".", cleaned != ".." else {
