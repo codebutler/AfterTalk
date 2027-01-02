@@ -5,6 +5,8 @@ description: Host a chat room for the vintage Macs on your network, and join in 
 
 AfterTalk can host a chat room for the vintage Macs on your network. They connect with AfterTalk Chat, our own program for System 6 through Mac OS 9, or with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases), a free program by Karl Baron for System 7 through Mac OS 9. You can join in from AfterTalk or from Terminal.
 
+To try it without a vintage Mac, open the [Web Demo](/AfterTalk/demo/). AfterTalk Chat is on the desktop of all its Macs, and a room is already open.
+
 ## Open a room
 
 1. Open **Settings → Chat**.

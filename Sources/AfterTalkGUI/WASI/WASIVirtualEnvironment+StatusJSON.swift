@@ -8,6 +8,7 @@
 #if os(WASI)
 
 import Foundation
+import AfterTalkChat
 import AfterTalkClient
 import AFPProtocol
 import AFPServer
@@ -252,6 +253,9 @@ extension WASIVirtualEnvironment {
         let ethRxCount: UInt64
         let serverName: String
         let serverRunning: Bool
+        let chatRoomRunning: Bool
+        let chatRoomPeople: [String]
+        let chatRoomMessages: Int
         let fsAccessSupported: Bool
         let sharedVolumes: [SharedVolumeSnapshot]
         let dsiTCPRunning: Bool
@@ -457,6 +461,9 @@ extension WASIVirtualEnvironment {
             ethRxCount: Self.ethRxCount,
             serverName: hostedServerName,
             serverRunning: serverRunning,
+            chatRoomRunning: appState?.chatRoomService.isRunning ?? false,
+            chatRoomPeople: appState?.chatRoomService.snapshot?.users.map(\.nickname) ?? [],
+            chatRoomMessages: appState?.chatRoomService.snapshot?.messageCount ?? 0,
             fsAccessSupported: WASIFSAccessBridge.shared.isSupported,
             sharedVolumes: sharedVolumes,
             dsiTCPRunning: dsiTCPRunning,

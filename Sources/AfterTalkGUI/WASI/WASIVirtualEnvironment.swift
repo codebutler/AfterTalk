@@ -688,6 +688,7 @@ final class WASIVirtualEnvironment {
         // Looked up now: starting the services stores their settings.
         let hadStoredSharing = FileSharingService.settings.areStored()
         let hadStoredPrinting = PrintSharingService.settings.areStored()
+        let hadStoredChat = ChatRoomService.settings.areStored()
 
         // Ensure `"wasm0"` is active, configure browser WebSerial defaults, and start live NBP discovery.
         appState.refreshInterfaces()
@@ -762,6 +763,11 @@ final class WASIVirtualEnvironment {
                 }
 
                 startPrinters(hadStoredPrinting: hadStoredPrinting, appState: appState)
+
+                // The demo's Macs come with AfterTalk Chat, so there is a room until the user closes it.
+                if Self.isVirtualLANMode, !hadStoredChat || appState.chatRoomService.autoStart {
+                    appState.startChatRoom()
+                }
 
                 // 5. Start live NBP + SLP discovery across the virtual EtherTalk & TCP/IP LAN.
                 appState.startDiscovery()
