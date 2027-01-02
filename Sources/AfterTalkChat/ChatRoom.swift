@@ -604,7 +604,7 @@ public struct ChatRoom: Sendable {
         guard let author, let known = usersByID[author] else { return }
         // The names here can differ from those that the writer saw.
         let about = line.about.map { about in
-            stamps.first { $0.value == about.to }.flatMap { quote($0.key) } ?? ChatQuote(line: 0, nickname: about.name, text: about.text)
+            self.line(of: about.to).flatMap { quote($0) } ?? ChatQuote(line: 0, nickname: about.name, text: about.text)
         }
         if line.kind.isReaction, (about?.line ?? 0) == 0 || ChatReaction.emoji(text) == nil { return }
         usersByID[author]?.lastActive = max(known.lastActive, line.date)
@@ -628,6 +628,7 @@ public struct ChatRoom: Sendable {
     }
 
     func stamp(of line: UInt32) -> LobbyStamp? { stamps[line] }
+    func line(of stamp: LobbyStamp) -> UInt32? { stamps.first { $0.value == stamp }?.key }
 
     private mutating func number(of guest: ChatGuest, date: Date) throws(Problem) -> UInt32 {
         let nickname = Self.clean(guest.nickname, limit: GlobalTalkChat.maxNicknameLength)

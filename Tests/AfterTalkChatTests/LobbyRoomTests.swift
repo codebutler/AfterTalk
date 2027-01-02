@@ -184,6 +184,27 @@ struct LobbyRoomTests {
         for computer in [eric, dana, zoe] { await computer.stop() }
     }
 
+    @Test("Pictures of a trusted peer from before the room opened come back")
+    func earlierPictures() async throws {
+        let (eric, dana) = (Computer(1, name: "Eric"), Computer(2, name: "Dana", friends: [1]))
+        await eric.start()
+        await dana.lobby.start()
+        await Computer.link(eric, dana)
+        let picture = try #require(samplePicture(width: 64, height: 48))
+        // More than can be had of one person. The first of them must not keep the others away.
+        for height in 30..<42 {
+            try await eric.lobby.post(#require(samplePicture(width: 64, height: height)), as: LobbyPerson(name: "Eric"))
+        }
+        try await eric.lobby.post(picture, as: LobbyPerson(name: "Eric"))
+        #expect(await eventually { await dana.lobby.lines.count == 13 })
+        // The room opens with all of them as its history.
+        await dana.room.start()
+        await eric.lobby.setPeople([LobbyPerson(name: "Eric")])
+        #expect(await eventually { await dana.room.snapshot?.pictures.count == 10 })
+        #expect(await dana.room.snapshot?.pictures.values.contains(picture.inLobby) == true)
+        for computer in [eric, dana] { await computer.stop() }
+    }
+
     @Test("Someone who comes later reads the note and then what was said")
     func history() async throws {
         let (eric, dana) = (Computer(1, name: "Eric"), Computer(2, name: "Dana"))

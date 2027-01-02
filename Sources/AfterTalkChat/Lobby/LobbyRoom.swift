@@ -47,6 +47,9 @@ public actor LobbyRoom {
     private static let pictureTime: Duration = .seconds(5)
     /// Trusted peers whose last picture took longer. The room doesn't wait for them for a while.
     private var slowPeers: [Data: ContinuousClock.Instant] = [:]
+    /// Pictures of trusted peers in the history, whose dots no file has. The newest is at the end.
+    private var earlier: [LobbyLine] = []
+    private var earlierSearch: Task<Void, Never>?
     /// Lines that are in the room already.
     private var shown: Set<LobbyStamp> = []
 
@@ -126,6 +129,7 @@ public actor LobbyRoom {
         guard self.server === server else { return }
         shown = Set(lines.map(\.id))
         for line in lines { closed[line.id] = line.picture }
+        earlier = lines.filter { $0.picture != nil }
         await server.relay(lines.map { Self.relayed($0) })
         if isVisited { try? await server.enter(as: server.computerNickname) }
         await showGuests()
@@ -137,6 +141,9 @@ public actor LobbyRoom {
         people = [:]
         shown = []
         closed = [:]
+        earlier = []
+        earlierSearch?.cancel()
+        earlierSearch = nil
         await server.stop()
         await lobby.setPeople([])
     }
@@ -186,20 +193,38 @@ public actor LobbyRoom {
         await server.show(picture, of: line)
     }
 
+    /// Gets the pictures of trusted peers from before the room opened, once a peer is there. Each is looked for once.
+    private func getEarlierPictures() async {
+        guard !earlier.isEmpty, earlierSearch == nil, await lobby.peerCount > 0, let server, earlierSearch == nil else { return }
+        let lines = earlier
+        earlier = []
+        earlierSearch = Task { [weak self, lobby] in
+            for line in lines.reversed() {
+                guard !Task.isCancelled, let name = line.picture, await lobby.showsByItself(line),
+                      let picture = await lobby.picture(name, of: line.id), !Task.isCancelled else { continue }
+                await server.show(picture, of: line.id)
+                await self?.opened(line.id)
+            }
+        }
+    }
+
+    private func opened(_ stamp: LobbyStamp) { closed[stamp] = nil }
+
     /// The picture of a trusted peer, if it comes soon.
     private func friendsPicture(of line: LobbyLine) async -> ChatPicture? {
         guard let name = line.picture, await lobby.showsByItself(line) else { return nil }
         let author = line.id.run.author, lobby = lobby
         if let last = slowPeers[author], .now - last < .seconds(600) { return nil }
-        let (answers, answer) = AsyncStream.makeStream(of: ChatPicture?.self)
-        let search = Task { answer.yield(await lobby.picture(name, of: line.id)) }
+        let (answers, answer) = AsyncStream.makeStream(of: (picture: ChatPicture?, isLate: Bool).self)
+        let search = Task { answer.yield((await lobby.picture(name, of: line.id), false)) }
         let limit = Task {
             try? await Task.sleep(for: Self.pictureTime)
-            answer.yield(nil)
+            answer.yield((nil, true))
         }
         defer { limit.cancel(); answer.finish() }
-        for await picture in answers {
-            slowPeers[author] = picture == nil && !line.isOwn ? .now : nil
+        for await (picture, isLate) in answers {
+            // A picture that can't be had is refused at once, which holds up nothing.
+            slowPeers[author] = isLate && !line.isOwn ? .now : nil
             _ = search
             return picture
         }
@@ -236,6 +261,7 @@ public actor LobbyRoom {
             await follow()
             await showGuests()
             await followName()
+            await getEarlierPictures()
         case .lobby(.line(let line)):
             guard let server, shown.insert(line.id).inserted else { return }
             let picture = await friendsPicture(of: line)

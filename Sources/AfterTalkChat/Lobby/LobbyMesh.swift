@@ -298,7 +298,7 @@ public struct LobbyMesh<Link: Hashable & Sendable>: Sendable {
         )
     }
     /// The links on which the peer has the Lobby turned on too.
-    public var openLinks: Set<Link> { Set(links.filter(\.value.isOpen).keys) }
+    public var openLinks: Set<Link> { Set(links.filter { $0.value.isOpen && !$0.value.isShut }.keys) }
     /// How far this computer's clock seems to be behind (ahead if negative), if by more than a minute.
     /// The Lobby corrects it for itself.
     public var clockProblem: Duration? { clockCorrection == 0 ? nil : .milliseconds(clockCorrection) }

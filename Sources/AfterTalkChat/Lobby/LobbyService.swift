@@ -57,6 +57,8 @@ public actor LobbyService {
     private var lastWriters: [Data: LobbyWriter] = [:]
 
     private var pictures: LobbyPictures<UUID>
+    /// The ``LobbyMesh/historyVersion`` whose lines say which pictures can be had.
+    private var picturesVersion = 0
     /// Those who wait for a picture.
     private var pictureReaders: [LobbyPictureName: [CheckedContinuation<ChatPicture?, Never>]] = [:]
     /// Whether pictures from a computer are shown without a question: it is a trusted peer.
@@ -141,9 +143,11 @@ public actor LobbyService {
         guard mesh != nil else { return }
         for link in failedLinks where links[link] != nil { mesh?.open(link, now: Date()) }
         failedLinks = []
-        let version = mesh?.historyVersion
         if let news = mesh?.tick(now: Date()) { take(news) }
-        if let mesh, mesh.historyVersion != version { pictures.keepNames(in: Set(mesh.records.map(\.stamp))) }
+        if let mesh, mesh.historyVersion != picturesVersion {
+            picturesVersion = mesh.historyVersion
+            pictures.keepNames(in: Set(mesh.records.map(\.stamp)))
+        }
         pictures.tick(now: .now)
         send()
         // All of it is written each time, so not for every line. Peers have what a crash loses.

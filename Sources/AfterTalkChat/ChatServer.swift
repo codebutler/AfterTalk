@@ -656,6 +656,10 @@ public actor ChatServer {
         await publish()
     }
 
+    func show(_ picture: ChatPicture, of stamp: LobbyStamp) async {
+        if let line = room.line(of: stamp) { await show(picture, of: line) }
+    }
+
     func picture(of line: UInt32) -> ChatPicture? { room.album[line] }
 
     /// Notes where a line of this room is in the Lobby.
