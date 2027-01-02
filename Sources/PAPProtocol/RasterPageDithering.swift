@@ -15,7 +15,7 @@ extension ClassicPrinterType {
         switch self {
         case .imageWriterII: (576, 720, 72)
         case .imageWriterLQ: (1440, 2160, 216)
-        case .deskWriter, .laserWriter, .styleWriter, .epsonShared, .laserWriter300: (1200, 1500, 150)
+        case .deskWriter, .laserWriter, .styleWriter, .epsonShared, .canonShared, .laserWriter300: (1200, 1500, 150)
         case .colorStyleWriter4500, .colorStyleWriter6500: (2400, 3000, 300)
         case .epsonStylus: (ESCP2Encoder.printableWidth, 10 * ESCP2Encoder.dpi, ESCP2Encoder.dpi)
         }
@@ -38,7 +38,7 @@ extension ClassicPrinterType {
         case .deskWriter: 150 * 67 / 100 + 1
         case .imageWriterII: 8
         case .imageWriterLQ: 24
-        case .laserWriter, .styleWriter, .epsonShared, .laserWriter300: nil
+        case .laserWriter, .styleWriter, .epsonShared, .canonShared, .laserWriter300: nil
         }
     }
 }
