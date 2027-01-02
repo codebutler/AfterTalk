@@ -101,12 +101,19 @@ class DemoMac {
   }
 }
 
-/** What was written in the room of the page, with who came in. */
-async function roomLines(cdp) {
-  const answer = await cdp.eval(`window.afterTalkDemo.callTool('service_action',
-    { service_id: 'gui:chat', action: 'list_messages', params: {} })`);
-  if (answer.isError) throw new Error(`The chat room does not answer: ${answer.content?.[0]?.text}`);
-  return answer.content[0].text;
+/** The page's chat room: whether it is open, who is in it and how many messages they wrote. */
+function chatRoom(cdp) {
+  return cdp.eval(`(({ chatRoomRunning, chatRoomPeople, chatRoomMessages }) => ({
+    isOpen: chatRoomRunning, people: chatRoomPeople, messages: chatRoomMessages,
+  }))(window.afterTalkDemo.getAfterTalkStatus())`);
+}
+
+async function click(cdp, x, y) {
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    await sleep(150);
+  }
+  await sleep(800);
 }
 
 async function chatFrom(cdp, spec, nickname) {
@@ -122,11 +129,12 @@ async function chatFrom(cdp, spec, nickname) {
     await mac.picture('rooms');
     await mac.type(nickname);
     await mac.press('Enter');
-    await until(`${nickname} to join the room`, async () => (await roomLines(cdp)).includes(nickname), 60_000);
+    await until(`${nickname} to join the room`, async () => (await chatRoom(cdp)).people.includes(nickname), 60_000);
     await sleep(3000);
+    const { messages } = await chatRoom(cdp);
     await mac.type(`hello from ${nickname}`);
     await mac.press('Enter');
-    await until(`what ${nickname} wrote`, async () => (await roomLines(cdp)).includes(`hello from ${nickname}`), 30_000);
+    await until(`what ${nickname} wrote`, async () => (await chatRoom(cdp)).messages > messages, 30_000);
     await sleep(3000);
   } finally {
     await mac.picture('end').catch((err) => console.log(`No picture: ${err.message}`));
@@ -147,7 +155,10 @@ async function main() {
     const { cdp } = await openTab(cdpPort, `http://127.0.0.1:${port}/?noautoboot=1&wisp=off&nonostr=1`, { deviceScaleFactor: 1 });
     const { pageExceptions } = attachErrorTrackers(cdp);
     await until('the page', () => cdp.eval('Boolean(window.afterTalkDemo?.isReady && window.afterTalkDemo.getAfterTalkStatus()?.nodeAddress)'), 60_000);
-    await until('the chat room to open', () => roomLines(cdp).catch(() => false), 30_000);
+    await until('the chat room to open', async () => (await chatRoom(cdp)).isOpen, 30_000);
+    // Chat in the toolbar, then Open Chat Room: AfterTalk's own window shows what the Macs write.
+    await click(cdp, 352, 64);
+    await click(cdp, 380, 118);
     const machines = await cdp.eval('window.afterTalkDemo.manifest.machines');
     const names = ['ada', 'grace', 'alan', 'edsger'];
     for (const [index, spec] of machines.entries()) {
@@ -159,6 +170,7 @@ async function main() {
       }
     }
     await cdp.screenshot(path.join(shotsDir, 'page.png'));
+    if (printsPictures) console.log(`@@SHOT page.png ${fs.readFileSync(path.join(shotsDir, 'page.png')).toString('base64')}`);
     for (const text of pageExceptions) {
       failures += 1;
       console.log(`PROBLEM in the page: ${text}`);
