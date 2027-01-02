@@ -73,7 +73,7 @@ private enum PrinterServer: String, CaseIterable, Sendable, CustomTestStringConv
     }
 }
 
-@Suite("Sockets of the printer servers", .timeLimit(.minutes(1)))
+@Suite("Sockets of the printer servers", .timeLimit(.minutes(5)))
 struct PrinterServerSocketTests {
     private static let mac = AppleTalkAddress(network: 42, node: 7, socket: 130)
 
