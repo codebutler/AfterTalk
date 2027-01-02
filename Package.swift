@@ -1027,7 +1027,7 @@ if enableGUI {
     packageTargets.append(
         .testTarget(
             name: "AfterTalkGUITests",
-            dependencies: ["TestSupport", "AfterTalkGUI", "AFPProtocol", "AppleNetworkAssistant", "AppleTalkCore", "PPCToolbox", "RetroProxy", "TimbuktuProtocol", "ClassicMacFormats", "Utilities"],
+            dependencies: ["TestSupport", "AfterTalkGUI", "ClassicMacArchives", "AFPProtocol", "AppleNetworkAssistant", "AppleTalkCore", "PPCToolbox", "RetroProxy", "TimbuktuProtocol", "ClassicMacFormats", "Utilities", .product(name: "SwiftImGui", package: "SwiftImGui")],
             swiftSettings: [
                 .interoperabilityMode(.Cxx),
             ],
