@@ -1925,6 +1925,8 @@ private final class AirPrintUploads: Sendable {
 /// Per-connection SwiftNIO `NIOHTTP1` channel handler collecting HTTP request heads & bodies
 /// (including `Expect: 100-continue` negotiation per RFC 8010 §4) and dispatching complete
 /// requests into ``AirPrintIPPServer``.
+///
+/// `@unchecked` because SwiftNIO calls it, and it changes its variables, only on the event loop of its channel.
 private final class AirPrintHTTPChannelHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart

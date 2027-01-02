@@ -204,9 +204,9 @@ public struct PPPIPAddressPool: Sendable {
     }
 }
 
-/// Delegate bridging a `PPPSession` to an IPv4 lease pool and packet forwarder
-/// (backed by `MacIPGateway.UserspaceNATEngine` on native macOS/Linux, or an in-memory
-/// loopback sink in pure-Swift / WASI tests).
+/// Gives a `PPPSession` its IP address and takes its packets.
+///
+/// `PPPNATBridge` does it for real, tests use one in memory.
 public protocol PPPNetworkBridge: AnyObject, Sendable {
     /// Allocate an IPv4 address & DNS config for this PPP session and register its outbound sink.
     func allocateIPv4(

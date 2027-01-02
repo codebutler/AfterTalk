@@ -5,9 +5,7 @@
 
 // MARK: - Synthetic Classic Mac OS 9 Desktop Renderer
 
-/// Pure-Swift, cross-platform (macOS / Linux / WASI) rasterizer that draws a crisp
-/// Classic Mac OS 9 Platinum desktop into an RGBA8888 buffer for virtual ANA agents
-/// and GUI Observe/Control preview.
+/// Draws a Mac OS 9 desktop for demos and previews that have no Mac.
 public enum ANASyntheticDesktop {
     /// Current state of a synthetic Classic Mac OS 9 desktop.
     public struct State: Sendable, Equatable {

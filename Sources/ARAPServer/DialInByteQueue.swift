@@ -11,19 +11,22 @@ import AppleTalkCore
 import Utilities
 
 /// Ordered queue of received byte chunks with a high-water mark, for one reader.
-final class DialInByteQueue: @unchecked Sendable {
-    private let lock = PlatformLock()
+final class DialInByteQueue: Sendable {
     private let highWaterBytes: Int
     /// Called after a refused ``offer(_:)`` once the reader has drained half of the queue.
     private let onDrained: @Sendable () -> Void
 
-    private var chunks: [Data] = []
-    private var queuedBytes = 0
-    private var isFinished = false
-    /// True after ``offer(_:)`` asked the producer to pause.
-    private var isPaused = false
-    private var reader: CheckedContinuation<Data?, Never>?
-    private var blockedSenders: [CheckedContinuation<Void, Never>] = []
+    private struct State {
+        var chunks: [Data] = []
+        var queuedBytes = 0
+        var isFinished = false
+        /// True after ``offer(_:)`` asked the producer to pause.
+        var isPaused = false
+        var reader: CheckedContinuation<Data?, Never>?
+        var blockedSenders: [CheckedContinuation<Void, Never>] = []
+    }
+
+    private let state = Locked(State())
 
     /// Create an empty queue.
     init(highWaterBytes: Int = 65_536, onDrained: @escaping @Sendable () -> Void = {}) {
@@ -35,19 +38,19 @@ final class DialInByteQueue: @unchecked Sendable {
     /// data is queued in either case.
     func offer(_ data: Data) -> Bool {
         var waitingReader: CheckedContinuation<Data?, Never>?
-        let accepted: Bool = lock.withLock {
-            guard !isFinished, !data.isEmpty else { return true }
-            if let reader {
+        let accepted: Bool = state.withLock { state in
+            guard !state.isFinished, !data.isEmpty else { return true }
+            if let reader = state.reader {
                 waitingReader = reader
-                self.reader = nil
+                state.reader = nil
                 return true
             }
-            chunks.append(data)
-            queuedBytes += data.count
-            if queuedBytes > highWaterBytes {
-                isPaused = true
+            state.chunks.append(data)
+            state.queuedBytes += data.count
+            if state.queuedBytes > highWaterBytes {
+                state.isPaused = true
             }
-            return !isPaused
+            return !state.isPaused
         }
         waitingReader?.resume(returning: data)
         return accepted
@@ -57,9 +60,9 @@ final class DialInByteQueue: @unchecked Sendable {
     func send(_ data: Data) async {
         _ = offer(data)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let mustWait = lock.withLock {
-                guard !isFinished, queuedBytes > highWaterBytes else { return false }
-                blockedSenders.append(continuation)
+            let mustWait = state.withLock { state in
+                guard !state.isFinished, state.queuedBytes > highWaterBytes else { return false }
+                state.blockedSenders.append(continuation)
                 return true
             }
             if !mustWait {
@@ -70,11 +73,11 @@ final class DialInByteQueue: @unchecked Sendable {
 
     /// End the stream after the chunks that are already queued.
     func finish() {
-        let (waitingReader, senders) = lock.withLock {
-            isFinished = true
-            let result = (reader, blockedSenders)
-            reader = nil
-            blockedSenders = []
+        let (waitingReader, senders) = state.withLock { state in
+            state.isFinished = true
+            let result = (state.reader, state.blockedSenders)
+            state.reader = nil
+            state.blockedSenders = []
             return result
         }
         waitingReader?.resume(returning: nil)
@@ -95,24 +98,24 @@ final class DialInByteQueue: @unchecked Sendable {
             var isReady = false
             var senders: [CheckedContinuation<Void, Never>] = []
             var notifyDrained = false
-            lock.withLock {
-                if chunks.isEmpty {
-                    if isFinished {
+            state.withLock { state in
+                if state.chunks.isEmpty {
+                    if state.isFinished {
                         isReady = true
                     } else {
-                        reader = continuation
+                        state.reader = continuation
                     }
                     return
                 }
-                let chunk = chunks.removeFirst()
-                queuedBytes -= chunk.count
+                let chunk = state.chunks.removeFirst()
+                state.queuedBytes -= chunk.count
                 result = chunk
                 isReady = true
-                if queuedBytes <= highWaterBytes / 2 {
-                    senders = blockedSenders
-                    blockedSenders = []
-                    notifyDrained = isPaused
-                    isPaused = false
+                if state.queuedBytes <= highWaterBytes / 2 {
+                    senders = state.blockedSenders
+                    state.blockedSenders = []
+                    notifyDrained = state.isPaused
+                    state.isPaused = false
                 }
             }
             if isReady {

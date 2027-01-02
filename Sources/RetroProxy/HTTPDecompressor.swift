@@ -38,8 +38,9 @@ public enum HTTPDecompressionError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
-/// Pure-Swift HTTP `Content-Encoding` decompressor (RFC 9110 §8.4) supporting `gzip`,
-/// `x-gzip`, `deflate` (both RFC 1950 zlib-wrapped and raw RFC 1951 DEFLATE), and
+/// Unpacks the compressed body of a web server's answer (RFC 9110 §8.4).
+///
+/// It knows `gzip`, `x-gzip`, `deflate` (with the zlib header of RFC 1950 and without, RFC 1951) and
 /// `identity`.
 public enum HTTPDecompressor {
     /// Default safety ceiling (64 MiB) preventing zip-bomb memory exhaustion.

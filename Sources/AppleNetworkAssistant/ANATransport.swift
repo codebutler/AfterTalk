@@ -30,8 +30,9 @@ import Glibc
 
 // MARK: - Unified Datagram Transport Abstraction (DDP 0x27/0xAF & UDP 3283)
 
-/// Underlying datagram transport carrying 4-byte-header `NetCommander` packets
-/// identically over AppleTalk DDP (`socket 0x27`, `type 0xAF`) or IPv4 UDP (`port 3283`).
+/// Carries Network Assistant's packets to one Mac and back.
+///
+/// They are the same over AppleTalk DDP (`socket 0x27`, `type 0xAF`) and UDP (`port 3283`).
 public protocol ANADatagramTransport: Sendable {
     /// Transport family (`.appleTalkDDP` or `.udpIPv4`).
     var transportKind: ANATransportKind { get }
@@ -47,9 +48,11 @@ public protocol ANADatagramTransport: Sendable {
     func close() async
 }
 
-/// Raw AppleTalk DDP transport on static socket `0x27` (39) with DDP protocol type `0xAF` (175)
-/// (`PROC_600.bin` `FUN_100027a0 @ 0x100027a0`, `FUN_100032dc @ 0x100032dc`).
-internal final class ANADDPTransport: ANADatagramTransport, @unchecked Sendable {
+/// Carries Network Assistant's packets over AppleTalk.
+///
+/// It uses socket `0x27` (39) and DDP type `0xAF` (175) (`PROC_600.bin` `FUN_100027a0 @ 0x100027a0`,
+/// `FUN_100032dc @ 0x100032dc`).
+internal final class ANADDPTransport: ANADatagramTransport, Sendable {
     let transportKind: ANATransportKind = .appleTalkDDP
     let maxPayloadSize: Int = ANAConstants.maxDDPPayloadSize
     let localNetAddress: ANANetAddress
@@ -58,8 +61,7 @@ internal final class ANADDPTransport: ANADatagramTransport, @unchecked Sendable 
     private let localSocket: UInt8
     private let remoteAddress: AppleTalkAddress
     private let closeIOOnTeardown: Bool
-    private let closeLock = NSLock()
-    private var closed = false
+    private let closed = Locked(false)
 
     init(
         io: any AppleTalkDatagramIO,
@@ -119,7 +121,7 @@ internal final class ANADDPTransport: ANADatagramTransport, @unchecked Sendable 
     }
 
     func close() async {
-        let shouldClose: Bool = closeLock.withLock {
+        let shouldClose = closed.withLock { closed in
             guard !closed else { return false }
             closed = true
             return true
@@ -129,18 +131,22 @@ internal final class ANADDPTransport: ANADatagramTransport, @unchecked Sendable 
         }
     }
 
-    private var isClosed: Bool { closeLock.withLock { closed } }
+    private var isClosed: Bool { closed.withLock { $0 } }
 }
 
 #if !os(WASI)
-/// IPv4 UDP datagram socket wrapper for NetCommander port `3283` (`0x0CD3`, max `1450` B payload;
-/// `ARD Agent` `FUN_00006374 @ 0x00006374`, `PROC_600.bin` `FUN_10004a6c @ 0x10004a6c`).
+/// A UDP socket for Network Assistant's packets.
+///
+/// They go to port `3283` (`0x0CD3`) and have at most `1450` bytes (`ARD Agent` `FUN_00006374 @ 0x00006374`,
+/// `PROC_600.bin` `FUN_10004a6c @ 0x10004a6c`).
 ///
 /// Uses non-blocking (`O_NONBLOCK`) BSD POSIX `SOCK_DGRAM` sockets driven by
 /// `DispatchSource.makeReadSource` on a dedicated serial `DispatchQueue`, closing the file
 /// descriptor strictly inside `setCancelHandler`. This guarantees zero blocking POSIX calls on
 /// Swift's cooperative thread pool or `DispatchQueue.global()`, instant task cancellation, and
 /// zero FD-close races under parallel test load on macOS and Linux.
+///
+/// `@unchecked` because `lock` also guards the file descriptor: nobody may send on it while it is closed.
 public final class ANAUDPSocket: @unchecked Sendable {
     /// A single received UDP datagram buffered by the non-blocking read source.
     private struct BufferedDatagram: Sendable {
@@ -169,6 +175,8 @@ public final class ANAUDPSocket: @unchecked Sendable {
     /// socket must bind it (`SO_REUSEADDR`/`SO_REUSEPORT`). The kernel hands a unicast reply to only
     /// one of those sockets, whichever Mac it came from. The socket that reads a reply therefore
     /// passes it to every registered client socket that expects that source address.
+    ///
+    /// `@unchecked` because `routingLock` guards `members`, and is also held while a packet goes to its socket.
     private final class ClientPortRegistry: @unchecked Sendable {
         private struct Member {
             weak var socket: ANAUDPSocket?
@@ -850,7 +858,7 @@ private func anaWithCString<R>(_ string: String, _ body: (UnsafePointer<CChar>) 
 }
 
 /// Connected IPv4 UDP transport bound to a remote NetCommander workstation (`host:3283`).
-internal final class ANAUDPTransport: ANADatagramTransport, @unchecked Sendable {
+internal final class ANAUDPTransport: ANADatagramTransport, Sendable {
     let transportKind: ANATransportKind = .udpIPv4
     let maxPayloadSize: Int = ANAConstants.maxUDPPayloadSize
     let localNetAddress: ANANetAddress

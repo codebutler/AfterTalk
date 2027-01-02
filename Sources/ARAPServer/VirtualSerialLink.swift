@@ -14,14 +14,17 @@ import Utilities
 /// Writing bytes to endpoint A yields them on endpoint B's `incomingBytes()` stream
 /// (and vice versa). Optionally supports chunked/byte-by-byte fragmentation to test
 /// MNP4 framing and AT command parsing under realistic UART delivery boundaries.
-public final class VirtualSerialEndpoint: SerialByteStream, @unchecked Sendable {
+public final class VirtualSerialEndpoint: SerialByteStream, Sendable {
     public let deviceDescription: String
 
-    private let lock = PlatformLock()
-    private weak var peer: VirtualSerialEndpoint?
+    private struct State {
+        weak var peer: VirtualSerialEndpoint?
+        var isOpen = false
+        var isClosed = false
+    }
+
+    private let state = Locked(State())
     private let maxWriteChunkSize: Int?
-    private var isOpen = false
-    private var isClosed = false
     private let incoming: AsyncStream<Data>
     private let continuation: AsyncStream<Data>.Continuation
 
@@ -45,22 +48,22 @@ public final class VirtualSerialEndpoint: SerialByteStream, @unchecked Sendable 
     ) -> (server: VirtualSerialEndpoint, client: VirtualSerialEndpoint) {
         let server = VirtualSerialEndpoint(description: "virtual://\(label)/server", maxWriteChunkSize: maxWriteChunkSize)
         let client = VirtualSerialEndpoint(description: "virtual://\(label)/client", maxWriteChunkSize: maxWriteChunkSize)
-        server.peer = client
-        client.peer = server
+        server.state.withLock { $0.peer = client }
+        client.state.withLock { $0.peer = server }
         return (server, client)
     }
 
     public func open() async throws {
-        lock.withLock {
-            isOpen = true
+        state.withLock { state in
+            state.isOpen = true
         }
     }
 
     public func write(_ data: Data) async throws {
         guard !data.isEmpty else { return }
-        let target: VirtualSerialEndpoint? = lock.withLock {
-            guard isOpen, !isClosed else { return nil }
-            return peer
+        let target: VirtualSerialEndpoint? = state.withLock { state in
+            guard state.isOpen, !state.isClosed else { return nil }
+            return state.peer
         }
         guard let target else {
             throw SerialPortError.notOpen
@@ -82,18 +85,18 @@ public final class VirtualSerialEndpoint: SerialByteStream, @unchecked Sendable 
     }
 
     public func close() async {
-        let peerToNotify: VirtualSerialEndpoint? = lock.withLock {
-            guard !isClosed else { return nil }
-            isClosed = true
-            isOpen = false
-            return peer
+        let peerToNotify: VirtualSerialEndpoint? = state.withLock { state in
+            guard !state.isClosed else { return nil }
+            state.isClosed = true
+            state.isOpen = false
+            return state.peer
         }
         continuation.finish()
         peerToNotify?.finishIncoming()
     }
 
     private func deliver(_ data: Data) {
-        let canDeliver = lock.withLock { !isClosed }
+        let canDeliver = state.withLock { state in !state.isClosed }
         guard canDeliver else { return }
         continuation.yield(data)
     }

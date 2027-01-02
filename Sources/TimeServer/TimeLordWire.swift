@@ -99,8 +99,9 @@ public enum TimeLordTimeZoneMode: String, Sendable, Codable, Equatable, CaseIter
 
 // MARK: - Mac Epoch Conversion
 
-/// Bidirectional conversion between `Date` (Unix 1970 epoch) and 32-bit unsigned Classic Mac OS
-/// epoch timestamps (seconds since `1904-01-01 00:00:00`, valid through `2040-02-06 06:28:15`).
+/// Converts between `Date` and the seconds since 1904 that a classic Mac counts.
+///
+/// The 32 bits last from `1904-01-01 00:00:00` to `2040-02-06 06:28:15`.
 public enum TimeLordEpoch {
     /// Convert a `Date` to a 32-bit unsigned Classic Mac epoch timestamp (seconds since 1904-01-01).
     ///
@@ -198,8 +199,10 @@ public enum TimeLordRequestContext: String, Sendable, Equatable {
     }
 }
 
-/// Decoded TimeLord ATP request parsed from an incoming `TReq` (`Timelord 1.4` `DRVR 45 @ 0x045e`,
-/// `tardis 1.6` `NETW 128 @ 0x0192..0x0268`, and Netatalk `timelord.c`).
+/// A Mac's request for the time.
+///
+/// Read from an ATP `TReq` (`Timelord 1.4` `DRVR 45 @ 0x045e`, `tardis 1.6` `NETW 128 @ 0x0192..0x0268`,
+/// Netatalk `timelord.c`).
 public struct TimeLordRequest: Sendable, Equatable {
     /// Big-endian `UInt32` command from ATP user bytes `0..3` (`TimeLordConstants.commandGetTime = 0`).
     public let command: UInt32

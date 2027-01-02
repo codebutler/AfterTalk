@@ -48,8 +48,7 @@ public enum STARTTLSAction: Sendable, Equatable {
     case upgradeToTLS(initialServerGreeting: Data)
 }
 
-/// Deterministic, value-type state machine driving plaintext STARTTLS upgrades before
-/// TLS record-layer framing begins on the upstream socket.
+/// Talks to a mail server up to the point where encryption starts.
 ///
 /// Protocol state transitions:
 /// - **SMTP (RFC 3207 §4.2):**

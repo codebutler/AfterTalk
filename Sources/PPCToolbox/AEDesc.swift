@@ -17,10 +17,10 @@ import Utilities
 
 // MARK: - Four-Character Code (OSType / DescType / AEKeyword / AEEventClass / AEEventID)
 
-/// A big-endian 4-byte Mac OS four-character code (`OSType` / `FourCharCode`), used
-/// throughout the Apple Event Manager and PPC Toolbox for descriptor types (`DescType`),
-/// parameter/attribute keywords (`AEKeyword`), event classes (`AEEventClass`), event IDs
-/// (`AEEventID`), application creators, and file types.
+/// A Mac OS four-character code, such as `'aevt'`.
+///
+/// Apple events and the PPC Toolbox use these codes for descriptor types (`DescType`), keywords
+/// (`AEKeyword`), event classes and IDs (`AEEventClass`, `AEEventID`), programs and file types.
 ///
 /// Wire representation (*Inside Macintosh: Interapplication Communication*, Ch. 3;
 /// `AEDataModel.h`): always transmitted as 4 bytes in big-endian (network) order, where
@@ -110,10 +110,10 @@ public struct AEFourCC: Hashable, Sendable, CustomStringConvertible, Expressible
 
 // MARK: - Well-Known Apple Event Manager Constants
 
-/// Standard Apple Event Manager descriptor types (`DescType`), event classes (`AEEventClass`),
-/// event IDs (`AEEventID`), keywords (`AEKeyword`), and object specifier key forms
-/// (*Inside Macintosh: Interapplication Communication*, Ch. 3–6 & 8; `AEDataModel.h`,
-/// `AppleEvents.h`, `AEObjects.h`, `ASRegistry.h`).
+/// Apple's own codes for descriptor types, events and keywords.
+///
+/// From *Inside Macintosh: Interapplication Communication*, Ch. 3–6 and 8, and `AEDataModel.h`,
+/// `AppleEvents.h`, `AEObjects.h`, `ASRegistry.h`.
 public enum AEConstants {
     // MARK: Descriptor Types (AEDataModel.h)
 
@@ -426,9 +426,10 @@ public struct AERecordField: Equatable, Sendable {
     }
 }
 
-/// An Apple Event Object Specifier Record (`typeObjectSpecifier = 'obj '`) representing a
-/// reference to an application object or property (*Inside Macintosh: Interapplication
-/// Communication*, Ch. 6 "Resolving and Creating Object Specifier Records"; `AEObjects.h`).
+/// Names an object of a program, such as the second word of a document (type `'obj '`).
+///
+/// See *Inside Macintosh: Interapplication Communication*, Ch. 6 "Resolving and Creating Object Specifier
+/// Records", and `AEObjects.h`.
 ///
 /// On the wire, an `'obj '` descriptor is encoded as a 4-field record with keywords
 /// `'want'` (`typeType`), `'from'` (`typeNull` for the application root or a nested `'obj '`),

@@ -111,8 +111,9 @@ public struct ANAKeyMap: Sendable, Equatable, Hashable {
     }
 }
 
-/// Authentic opcode `0x20` unified mouse & keyboard input event
-/// (`Remote Desktop` `FUN_00062de8 @ 0x00062de8`, `ARD Agent` `FUN_0001b568 @ 0x0001b568`).
+/// A mouse or keyboard event for the Mac that is controlled (opcode `0x20`).
+///
+/// From `Remote Desktop` `FUN_00062de8 @ 0x00062de8` and `ARD Agent` `FUN_0001b568 @ 0x0001b568`.
 ///
 /// Wire layout:
 /// - `+0..+1`: `0x0000` reserved

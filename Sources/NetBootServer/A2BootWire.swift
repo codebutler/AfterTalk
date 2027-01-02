@@ -98,9 +98,10 @@ public enum A2BootConstants {
 
 // MARK: - Boot File Kinds (Stage 0–2)
 
-/// Identifies which Apple II boot block file or OS image an `a2boot` ATP request targets
-/// (carried in ATP `TReq` User Byte `0`; Netatalk `contrib/a2boot/a2boot.c` lines 231–249;
-/// Apple //e Workstation Card `NetBoot_LC.s` `ATPparms`).
+/// The boot file that an Apple II asks for.
+///
+/// It is in user byte 0 of the ATP request (Netatalk `contrib/a2boot/a2boot.c` lines 231–249, Apple //e
+/// Workstation Card `NetBoot_LC.s` `ATPparms`).
 public enum A2BootFileKind: UInt8, Sendable, Equatable, Hashable, CaseIterable, Codable {
     /// `0x01`: Apple IIgs Stage 1 boot blocks (`ProDOS16 Boot Blocks`, ROM 01 & ROM 03).
     /// Advertised via NBP type `"Apple //gs"`.
@@ -371,9 +372,9 @@ public enum A2BootResponse: Sendable, Equatable {
 
 // MARK: - Pure Stage 0–2 Boot Block Store
 
-/// In-memory repository of loaded Apple II `a2boot` boot files (`ProDOS16 Boot Blocks`,
-/// `Apple //e Boot Blocks`, and `ProDOS16 Image`) supporting pure, non-blocking 512-byte
-/// block slicing and host folder discovery.
+/// The Apple II boot files in memory, in blocks of 512 bytes.
+///
+/// They are `ProDOS16 Boot Blocks`, `Apple //e Boot Blocks` and `ProDOS16 Image`.
 ///
 /// Loading the small Stage 0–2 boot files (typically 1 KiB–256 KiB total) into memory
 /// prevents any blocking POSIX file reads on Swift's cooperative thread pool while serving

@@ -13,8 +13,7 @@
 public import Foundation
 import Utilities
 
-/// Mutable runtime state and lightweight PostScript utility responder hosted inside
-/// a virtual LaserWriter ``PAPServer`` (and reusable in loopback unit tests and WASI `/demo/`).
+/// What a virtual LaserWriter remembers, and its answers to PostScript that asks or changes it.
 ///
 /// Tracks live `pageCount`, `doStartPage` and `printerName` across sequential PAP utility connections. Downloaded
 /// fonts are refused.

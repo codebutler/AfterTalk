@@ -35,8 +35,7 @@ import Glibc
 
 // MARK: - Authentic NetCommander Cryptographic Primitives
 
-/// Pure-Swift cryptographic primitives matching the exact binary algorithms of
-/// Apple Network Assistant 3.6–4.0 and Apple Remote Desktop 1.0–1.2 (`NetCommander`).
+/// The encryption and hashes of Network Assistant 3.6 to 4.0 and Apple Remote Desktop 1.0 to 1.2.
 public enum ANACrypto {
 
     // MARK: - Classic ANA 3.x/4.0 & Classic ARD 1.0–1.2 `Hash32`
@@ -293,8 +292,9 @@ public enum ANACrypto {
 
     // MARK: - Pure-Swift AES-128-ECB (FIPS PUB 197 / Rijndael Reference)
 
-    /// Pure-Swift, WASI-safe **AES-128-ECB** block cipher matching the Paulo Barreto &
-    /// Vincent Rijmen Rijndael implementation embedded in ARD 1.2 (`Remote Desktop`
+    /// Encrypts and decrypts blocks of 16 bytes with AES-128.
+    ///
+    /// It matches the Rijndael code by Paulo Barreto and Vincent Rijmen in ARD 1.2 (`Remote Desktop`
     /// `FUN_0000ff0c` / `FUN_0001716c`; `ARD Agent` `FUN_00042444` / `FUN_000449d4`).
     ///
     /// Used in ARD 1.2 `"DHEX"` sessions for:

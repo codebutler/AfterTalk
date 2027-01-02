@@ -140,9 +140,9 @@ public struct AppleScriptExecutionResult: Equatable, Sendable {
 
 // MARK: - Abstract Transport Protocol
 
-/// Abstraction over Program Linking (AppleTalk ADSP / Mac OS 9 `eppc://`) or mock test
-/// responders used by ``AppleScriptInterpreter`` to fetch live `'aete'` dictionaries and
-/// dispatch Apple Events.
+/// Gets dictionaries from Macs and sends them Apple events for ``AppleScriptInterpreter``.
+///
+/// It stands for Program Linking over AppleTalk or `eppc://`, or for a test.
 public protocol AppleScriptSessionTransport: Sendable {
     /// Fetch one or more live `'aete'` scripting dictionaries from `target` (`'ascr'`/`'gdte'`).
     /// Implementations may cache fetched dictionaries for the lifetime of a script run and
@@ -165,8 +165,7 @@ public protocol AppleScriptSessionTransport: Sendable {
 
 // MARK: - Concrete Program Linking Transport (ADSP + Mac OS 9 eppc://)
 
-/// Default target configuration supplied to ``PPCAppleScriptTransport`` when a script's
-/// `tell application "<app>"` omits an explicit `of machine "<host>"` clause.
+/// The Mac that a script means when its `tell application` doesn't name one.
 public struct PPCAppleScriptDefaultTarget: Sendable {
     /// Default host NBP name, `net.node.socket` DDP address, or `eppc://host[:port]` URL.
     public let host: String?
@@ -229,9 +228,9 @@ extension AppleScriptSessionTransport {
     public func dictionaryProblem(for target: AppleScriptTargetSpec) async -> String? { nil }
 }
 
-/// Live Program Linking transport connecting ``AppleScriptInterpreter`` directly to real
-/// Classic Mac OS hosts (System 7.5.5–Mac OS 9.2.2) over both native AppleTalk ADSP
-/// (`PPCToolBox`) and Mac OS 9 `eppc://` (TCP port 3031).
+/// Sends the Apple events of a script to real Macs over Program Linking.
+///
+/// It reaches System 7.5.5 to Mac OS 9.2.2 over AppleTalk (ADSP) and Mac OS 9 over `eppc://` (TCP port 3031).
 ///
 /// Caches open authenticated PPC sessions and live `GetAETE` scripting dictionaries per
 /// `(application, machine, zone)` target for the duration of a script run so loops inside

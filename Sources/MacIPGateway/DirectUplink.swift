@@ -11,15 +11,14 @@ import Utilities
 /// This computer can't send packets to its own hardware address and get them back. So what Macs send to its IP
 /// address goes through a ``UserspaceNATEngine``, which reaches the services of AfterTalk. In the other
 /// direction this computer can't open connections to the Macs; other computers can.
-final class DirectUplink: MacIPUplink, MacIPAddressSource, @unchecked Sendable {
+final class DirectUplink: MacIPUplink, MacIPAddressSource, Sendable {
     private let network: DirectNetwork
     private let interface: String
     private let hostAddress: IPv4Address
     private let toMac: @Sendable (Data) async -> Void
     private let services: UserspaceNATEngine
 
-    private let lock = PlatformLock()
-    private var attachment: (id: Int, delivery: Task<Void, Never>)?
+    private let attachment = Locked<(id: Int, delivery: Task<Void, Never>)?>(nil)
 
     init(
         network: DirectNetwork, interface: String, configuration: MacIPGatewayConfiguration,
@@ -35,7 +34,7 @@ final class DirectUplink: MacIPUplink, MacIPAddressSource, @unchecked Sendable {
         )
     }
 
-    private var id: Int? { lock.withLock { attachment?.id } }
+    private var id: Int? { attachment.withLock { $0?.id } }
 
     private func client(_ address: AppleTalkAddress) -> DirectClient? { id.map { DirectClient(address, uplink: $0) } }
 
@@ -46,7 +45,7 @@ final class DirectUplink: MacIPUplink, MacIPAddressSource, @unchecked Sendable {
     func start() async { await services.start() }
 
     func stop() async {
-        let old = lock.withLock {
+        let old = attachment.withLock { attachment in
             defer { attachment = nil }
             return attachment
         }
@@ -68,7 +67,7 @@ final class DirectUplink: MacIPUplink, MacIPAddressSource, @unchecked Sendable {
 
     func begin(isInUse: @escaping MacIPAddressCheck) async {
         let new = await network.attach(interface: interface, isInUse: isInUse, send: toMac)
-        lock.withLock { attachment = new }
+        attachment.withLock { $0 = new }
     }
 
     var dnsServer: IPv4Address? { get async { await network.learnedDNS } }

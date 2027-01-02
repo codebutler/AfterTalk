@@ -347,6 +347,8 @@ public actor LPRServer {
 ///
 /// Confined to its assigned NIO `EventLoop` thread; bridges asynchronously to ``LPRServer`` only
 /// for channel registration, RFC 1179 §5.3/§5.4 queue status snapshots, and completed job delivery.
+///
+/// `@unchecked` because SwiftNIO calls it, and it changes its variables, only on the event loop of its channel.
 private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 

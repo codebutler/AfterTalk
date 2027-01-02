@@ -9,8 +9,9 @@ import Utilities
 
 // MARK: - File Copy / Transfer Wire Models (`0x29`, `0x28`, `0x0F`, `0x2A`, `0x02`, `0x2B`)
 
-/// Authentic `'TRAN'` file-transfer data/metadata block header for opcode `0x0F`
-/// (`22` bytes = `0x16` header + payload; `ARD Agent` `FUN_000350ac`, `Handler_0x0f @ 0x0002ca24`).
+/// The header before each piece of a copied file (opcode `0x0F`, type `'TRAN'`, 22 bytes).
+///
+/// From `ARD Agent` `FUN_000350ac`, `Handler_0x0f @ 0x0002ca24`.
 public struct ANAFileTransferBlock: Sendable, Equatable {
     /// Subcommand (`2`=data, `3`=start/reset window, `4`=file/folder metadata, `5`=end file, `6`=NOP, `7`=fork data, `100`=space pre-check).
     public let subcommand: UInt16
@@ -91,8 +92,9 @@ public struct ANAFileTransferAck: Sendable, Equatable {
     }
 }
 
-/// Authentic opcode `0x29` Copy Items / Package Install control packet (`506` bytes = `0x1FA`;
-/// `ARD Agent` `Handler_0x29 @ 0x000347a4`, requires `naprivs & 0x80000004`).
+/// Tells a Mac to copy items or install a package (opcode `0x29`, 506 bytes).
+///
+/// It needs the privilege `naprivs & 0x80000004` (`ARD Agent` `Handler_0x29 @ 0x000347a4`).
 public struct ANAFileCopyControl: Sendable, Equatable {
     public let chunkSequence: UInt16
     public let subcommand: UInt16

@@ -39,8 +39,8 @@ private let a2BootLogger = Logger(label: "com.codebutler.aftertalk.a2boot")
 ///   (`30 s`–`8 min`), replays cached responses on duplicate `TReq` without double-counting,
 ///   and releases the entry upon `TRel` (`0xC0`).
 public actor A2BootServer {
-    /// Tracks an in-progress multi-block boot stage download for a single client so activity
-    /// logging summarizes each stage cleanly rather than emitting hundreds of per-block rows.
+    /// Names one boot file that a client is loading, so that the log has one line for it instead of
+    /// hundreds.
     private struct ClientStageKey: Hashable {
         let clientAddress: String
         let kind: A2BootFileKind

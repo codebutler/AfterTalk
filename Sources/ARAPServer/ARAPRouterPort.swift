@@ -38,9 +38,10 @@ private let arapPortLogger = Logger(label: "com.codebutler.aftertalk.arap.port")
 
 // MARK: - Authentic `OTLib$ServerFwd` Packet Filter & NBP Rewriter (`OTLib_ServerFwd.pef`)
 
-/// Pure-Swift, deterministic DDP/RTMP/NBP packet filter and NBP rewriter implementing
-/// Apple's `OTLib_ServerFwd.pef` (`FUN_10003bf4`, `FUN_10003e28`, `FUN_10003fe4`,
-/// `FUN_10004604`, `FUN_100049b8`, `FUN_10004f90`).
+/// Decides which AppleTalk packets go to a dialed-in Mac, and changes name lookups on the way.
+///
+/// Follows Apple's `OTLib_ServerFwd.pef` (`FUN_10003bf4`, `FUN_10003e28`, `FUN_10003fe4`, `FUN_10004604`,
+/// `FUN_100049b8`, `FUN_10004f90`).
 ///
 /// Operates directly on `DDPDatagram` values without regular expressions (strict binary
 /// bounds-checked NBP tuple parsing per *Inside AppleTalk, 2nd Ed.* Ch. 7).
@@ -340,9 +341,9 @@ public enum ARAPServerForwarder {
 
 // MARK: - ARAP Router Port Actor
 
-/// `RouterPort` and `ARAPSessionRouterBridge` exposing ARAP dial-in sessions as a
-/// seeded Phase 2 AppleTalk network attached to `AppleTalkRouter`, with authentic
-/// `OTLib_ServerFwd.pef` RTMP drop and NBP zone/function translation.
+/// Connects dialed-in Macs to the AppleTalk router, as a network of their own.
+///
+/// It drops RTMP packets and translates zones in name lookups as `OTLib_ServerFwd.pef` does.
 public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
     private struct BoundClient {
         let sessionID: String

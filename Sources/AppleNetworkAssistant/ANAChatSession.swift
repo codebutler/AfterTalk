@@ -27,9 +27,11 @@ import Utilities
 
 // MARK: - Text Chat Wire Protocol Types (`0x0035` / `0x0036`)
 
-/// Subcommand discriminator carried at payload byte `+0x00` of NetCommander Text Chat
-/// datagrams (`0x0035` Admin→Client and `0x0036` Client→Admin; verified in `Remote Desktop`
-/// `FUN_000639e0 @ 0x000639e0` and `ARD Agent` `Handler_0x35 @ 0x0003b56c`, `FUN_0000ec88 @ 0x0000ec88`).
+/// What a text chat packet does: open, close, text or keep alive.
+///
+/// It is byte `+0x00` of opcodes `0x0035` (from the administrator) and `0x0036` (from the Mac). See `Remote
+/// Desktop` `FUN_000639e0 @ 0x000639e0` and `ARD Agent` `Handler_0x35 @ 0x0003b56c`, `FUN_0000ec88 @
+/// 0x0000ec88`.
 public enum ANAChatSubcommand: UInt8, Sendable, Equatable, Hashable {
     /// Open / start a Text Chat session (`0x0035` Admin→Client, `258` B = `0x102`, RPC reply).
     case open = 1
@@ -41,7 +43,7 @@ public enum ANAChatSubcommand: UInt8, Sendable, Equatable, Hashable {
     case keepalive = 4
 }
 
-/// Decoded payload of a NetCommander Text Chat datagram (`0x0035` Admin→Client or `0x0036` Client→Admin).
+/// One packet of a text chat (`0x0035` from the administrator, `0x0036` from the Mac).
 ///
 /// Wire layouts verified directly from `Remote Desktop` `FUN_000639e0 @ 0x000639e0` and
 /// `ARD Agent` `Handler_0x35 @ 0x0003b56c` / `FUN_0000ec88 @ 0x0000ec88`:
@@ -308,8 +310,9 @@ public enum ANAChatEvent: Sendable, Equatable {
 
 // MARK: - Real-Time Two-Way Text Chat Session Actor
 
-/// Pure-Swift actor managing an authentic Apple Network Assistant 4.0 / ARD 1.0–1.2
-/// real-time two-way Text Chat session (`0x0035` Admin→Client / `0x0036` Client→Admin).
+/// A text chat with the person at a Mac, where both see each letter as it is typed.
+///
+/// It uses opcodes `0x0035` (from the administrator) and `0x0036` (from the Mac).
 ///
 /// Protocol lifecycle (`Remote Desktop` `FUN_000639e0`, `ARD Agent` `Handler_0x35` & `FUN_0000ec88`):
 /// 1. Open with `0x0035 sub=1` (`258` B, MacRoman `Str31` admin user at `+0x02` and admin computer

@@ -28,8 +28,10 @@
 
 public import Foundation
 
-/// The 12 authentic QuickDraw spool stream four-character record tags defined in
-/// `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` / `Color SW Pro` resource `strm 128`.
+/// The 12 record types in the data of a StyleWriter print job.
+///
+/// From resource `strm 128` of the drivers `StyleWriter 1200`, `Color SW 1500`, `Color SW 2500` and `Color SW
+/// Pro`.
 public enum GrayShareQuickDrawTag: String, CaseIterable, Sendable, Equatable {
     /// `Indx`: Page / record index (`IndexStreamerWrite`).
     case index = "Indx"

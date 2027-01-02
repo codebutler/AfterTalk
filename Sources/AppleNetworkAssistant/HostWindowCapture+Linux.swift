@@ -18,6 +18,8 @@ import Utilities
 ///
 /// Desktops with a compositor do this already. Without one, a capture of the window has the covering windows in it.
 /// The libraries are loaded when needed, because `aft` also runs on computers without X11.
+///
+/// `@unchecked` because `lock` guards the connection to the X server, a C pointer.
 @safe
 final class X11WindowPicture: @unchecked Sendable {
     private typealias OpenDisplay = @convention(c) (UnsafePointer<CChar>?) -> OpaquePointer?

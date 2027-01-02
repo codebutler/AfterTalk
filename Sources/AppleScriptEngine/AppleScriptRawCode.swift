@@ -6,8 +6,10 @@
 import Foundation
 internal import PPCToolbox
 
-/// The meaning of a raw code such as `«class cdis»`, which AppleScript shows for a term that is in no dictionary
-/// (*AppleScript Language Guide*, "Raw Data and Raw Apple Events").
+/// The meaning of a raw code such as `«class cdis»`.
+///
+/// AppleScript shows one for a term that is in no dictionary (*AppleScript Language Guide*, "Raw Data and Raw
+/// Apple Events").
 ///
 /// The codes are four MacRoman characters and may end in spaces, as in `«class cha »` and `«constant yes »`, so
 /// they are read as they are written.

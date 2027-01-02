@@ -74,8 +74,9 @@ public struct ANAClipboardTypeResult: Sendable, Equatable {
     }
 }
 
-/// Maps human-readable key names, modifier lists, and ASCII/MacRoman text strings to
-/// Classic Mac US-ANSI ADB virtual key codes (`KCHR` resource ID 0; *Inside Macintosh*, Fig. 2-10).
+/// Finds the key codes of a Mac keyboard for key names and for text.
+///
+/// They are ADB virtual key codes of the US keyboard (`KCHR` resource ID 0; *Inside Macintosh*, Fig. 2-10).
 public enum ANAAdbKeyMapper {
     /// Parse an array of modifier names (`command`/`cmd`, `shift`, `option`/`opt`/`alt`,
     /// `control`/`ctrl`, `caps`/`capslock`) into ``ANAModifierFlags``.

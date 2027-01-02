@@ -18,7 +18,7 @@ public import Utilities
 /// Replays buffered framing trigger bytes into `incomingBytes()` and forwards all
 /// subsequent chunks from the underlying stream, while writing outbound bytes straight
 /// to the underlying `SerialByteStream`.
-final class ForwardingSerialByteStream: SerialByteStream, @unchecked Sendable {
+final class ForwardingSerialByteStream: SerialByteStream, Sendable {
     let deviceDescription: String
 
     private let underlying: any SerialByteStream
@@ -59,10 +59,10 @@ final class ForwardingSerialByteStream: SerialByteStream, @unchecked Sendable {
 
 // MARK: - Auto-Detecting Dial-In Session Actor
 
-/// Actor that negotiates Hayes AT carrier on an incoming `SerialByteStream`, auto-detects
-/// whether the dial-in Classic Mac is speaking **ARAP** (`0x01 0x1B 0x02` / `0x16 0x10 0x02`)
-/// or **PPP** (`0x7E`), and seamlessly delegates the remaining lifecycle to `ARAPSession`
-/// or `PPPSession` without losing a single byte.
+/// Answers a call, finds out whether the Mac speaks ARAP or PPP, and hands the call on.
+///
+/// ARAP starts with `0x01 0x1B 0x02` or `0x16 0x10 0x02`, PPP with `0x7E`. The `ARAPSession` or `PPPSession`
+/// gets those bytes too.
 public actor DialInAutoSession {
     public nonisolated let id: String
 

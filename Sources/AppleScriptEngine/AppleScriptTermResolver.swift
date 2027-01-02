@@ -16,9 +16,10 @@
 import Foundation
 public import PPCToolbox
 
-/// A resolved Apple Event verb definition (event class, event ID, parameter keyword map,
-/// and direct/parameter type metadata) drawn from a target application's live `'aete'`
-/// dictionary or the built-in Classic Mac OS Standard/Core/Finder suites.
+/// The Apple event that an English command stands for, with the codes of its parameters.
+///
+/// It comes from the `'aete'` dictionary of the application, or from the built-in Standard, Core and Finder
+/// suites.
 public struct ResolvedVerb: Equatable, Sendable {
     /// Human-readable English verb name (e.g. `"open"`, `"shut down"`, `"empty"`).
     public let name: String
@@ -42,9 +43,10 @@ public struct ResolvedVerb: Equatable, Sendable {
     }
 }
 
-/// Resolves English AppleScript commands, labeled parameters, classes (singular & plural),
-/// properties, and enumeration constants against live `'aete'` scripting dictionaries
-/// (with built-in Classic Mac OS Standard/Core/Finder `'aeut'` fallback vocabulary).
+/// Finds the four-character codes for the English words of a script.
+///
+/// It looks up commands, parameters, classes (also in the plural), properties and constants in the
+/// application's `'aete'` dictionary, and then in the built-in Standard, Core and Finder suites (`'aeut'`).
 ///
 /// Live `'aete'` entries always take precedence over built-in defaults so application-specific
 /// 4CC overrides (such as System 7.6.1 Finder's `'fndr'/'snoz'` vs `'slep'`, or custom

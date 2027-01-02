@@ -163,8 +163,7 @@ extension LaserWriterUtilityError: LocalizedError {
 
 // MARK: - Pure-Swift PostScript Query/Command Builders & Parsers
 
-/// Pure-Swift, hardware-independent PostScript query generators, administrative command
-/// formatters, NBP name validators, and response parsers for Apple LaserWriter & PostScript printers.
+/// Writes the PostScript that asks a LaserWriter about itself or changes its settings, and reads the answers.
 ///
 /// Every method in this namespace is synchronous, deterministic, WASI-safe, and unit-testable
 /// without requiring live printer hardware.

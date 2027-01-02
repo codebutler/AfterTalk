@@ -178,9 +178,7 @@ extension AirPrintConfigError: LocalizedError {
 }
 #endif
 
-/// Unified configuration for AfterTalk's AirPrint / IPP 2.0-to-AppleTalk bridge, shared across
-/// `AfterTalkCLI` (`aft print airprint`), `AfterTalkGUI` (Settings → Printing → AirPrint Bridge),
-/// and `AfterTalkMCP` (`service_start kind=airprint_bridge`).
+/// The settings for sharing AppleTalk printers over AirPrint.
 public struct AirPrintBridgeConfiguration: Codable, Equatable, Sendable {
     /// Canonical single-source-of-truth defaults for the AirPrint bridge.
     public enum Defaults {
@@ -316,8 +314,7 @@ public enum IPPJobState: Int32, Codable, Equatable, Sendable {
     }
 }
 
-/// Lifecycle notification emitted by ``AirPrintBridge`` / ``AirPrintIPPServer`` when an AirPrint
-/// client submits, renders, forwards, completes, or cancels a print job.
+/// Tells what happened to a print job: it arrived, was forwarded, finished, failed or was cancelled.
 public struct AirPrintJobEvent: Equatable, Sendable {
     /// IPP numeric `job-id`.
     public let jobID: Int32

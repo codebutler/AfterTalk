@@ -37,9 +37,10 @@
 import AppleTalkCore
 public import Foundation
 
-/// Wire-level 2-byte binary PAP status bitmask used by Classic Mac OS
-/// `AppleTalk ImageWriter` v7.0.1 (`PDEF 5` `FUN_0000137a`, `0x137a..0x150e`) and
-/// `LQ AppleTalk ImageWriter` v7.0.1 (`PDEF 5`, `0x1710..0x173e`).
+/// The two status bytes that an ImageWriter sends to a Mac, one bit for each condition.
+///
+/// From the driver `AppleTalk ImageWriter` v7.0.1 (`PDEF 5` `FUN_0000137a`, `0x137a..0x150e`) and `LQ
+/// AppleTalk ImageWriter` v7.0.1 (`PDEF 5`, `0x1710..0x173e`).
 ///
 /// Unlike PostScript LaserWriters (which return ASCII `"status: idle"`), ImageWriter II
 /// and LQ AppleTalk drivers test individual MSB-first bits of the PAP `Status` /

@@ -184,6 +184,8 @@ public struct TFTPServerSnapshot: Sendable, Equatable {
 /// Using a dedicated ephemeral UDP port per transfer matches RFC 1350 §4 ("both hosts choose
 /// a Transfer Identifier (TID) ... used as the source and destination ports") and allows
 /// multiple Classic Macs to boot concurrently off port 69 without packet interleaving.
+///
+/// `@unchecked` because SwiftNIO calls it, and it changes its variables, only on the event loop of its channel.
 private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     typealias OutboundOut = AddressedEnvelope<ByteBuffer>
@@ -364,7 +366,7 @@ private final class TFTPTransferSessionHandler: ChannelInboundHandler, @unchecke
 // MARK: - Main Port 69 Listener Handler
 
 /// SwiftNIO UDP handler bound to port 69 (or configured TFTP port) accepting initial `RRQ` datagrams.
-private final class TFTPListenerHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class TFTPListenerHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     typealias OutboundOut = AddressedEnvelope<ByteBuffer>
 

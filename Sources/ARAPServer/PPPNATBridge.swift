@@ -17,9 +17,9 @@ public import MacIPGateway
 
 private let pppNATLogger = Logger(label: "com.codebutler.aftertalk.ppp.nat")
 
-/// Bridges one or more active `PPPSession` instances directly to a single shared
-/// `MacIPGateway.UserspaceNATEngine`, handling IPv4 pool allocation, peer-to-peer
-/// PPP subnet routing, and outbound NAT reply demultiplexing by destination IPv4.
+/// Gives Macs that dialed in over PPP an IP address and a way to the internet.
+///
+/// All sessions share one `MacIPGateway.UserspaceNATEngine`. Packets between two of them go directly.
 public actor PPPNATBridge: PPPNetworkBridge {
     private var pool: PPPIPAddressPool
     private let maxTCPMSS: UInt16

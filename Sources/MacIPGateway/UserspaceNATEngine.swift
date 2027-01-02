@@ -156,7 +156,8 @@ public struct NATStatsSnapshot: Sendable, Equatable {
 
 // MARK: - NIO Channel Handlers
 
-private final class NATUDPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
+/// Passes on the UDP packets that the server of one connection sends back.
+private final class NATUDPInboundHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
 
     private let key: NATFlowKey
@@ -185,7 +186,8 @@ private final class NATUDPInboundHandler: ChannelInboundHandler, @unchecked Send
     }
 }
 
-private final class NATTCPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
+/// Passes on what arrives on one TCP connection, its end and its errors.
+private final class NATTCPInboundHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
 
     private let onData: @Sendable (Data) -> Void
@@ -772,6 +774,7 @@ public actor UserspaceNATEngine: MacIPUplink {
         }
 
         return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+            /// `@unchecked` because only the queue of both sources touches `finished`.
             final class PingCompletionState: @unchecked Sendable {
                 var finished = false
                 let readSource: any DispatchSourceRead

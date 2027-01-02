@@ -6,6 +6,7 @@
 // checks any device could reach services meant only for this computer.
 
 import Foundation
+import Utilities
 
 #if !os(WASI)
 import NIOCore
@@ -125,13 +126,11 @@ struct UpstreamAccess: Sendable {
 /// The connection is made to exactly the addresses checked here, so neither a name that points
 /// to `127.0.0.1` nor one whose answer changes between check and use (DNS rebinding) gets
 /// through. Happy Eyeballs (RFC 8305) still chooses among the remaining addresses.
-final class PermittedAddressResolver: Resolver, @unchecked Sendable {
+final class PermittedAddressResolver: Resolver, Sendable {
     private let access: UpstreamAccess
     private let v4: EventLoopPromise<[SocketAddress]>
     private let v6: EventLoopPromise<[SocketAddress]>
-    private let lock = NSLock()
-    /// Guarded by `lock`.
-    private var refused: UpstreamAccess.Refusal?
+    private let refused = Locked<UpstreamAccess.Refusal?>(nil)
 
     init(access: UpstreamAccess, eventLoop: any EventLoop) {
         self.access = access
@@ -141,7 +140,7 @@ final class PermittedAddressResolver: Resolver, @unchecked Sendable {
 
     /// Set when an address of the host was left out.
     var refusal: UpstreamAccess.Refusal? {
-        lock.withLock { refused }
+        refused.withLock { $0 }
     }
 
     func initiateAQuery(host: String, port: Int) -> EventLoopFuture<[SocketAddress]> {
@@ -156,7 +155,7 @@ final class PermittedAddressResolver: Resolver, @unchecked Sendable {
             var allowed6: [SocketAddress] = []
             for address in Self.lookUp(host: host, port: port) {
                 if let refusal = access.refusal(for: address) {
-                    lock.withLock { refused = refused == .proxyItself ? .proxyItself : refusal }
+                    refused.withLock { $0 = $0 == .proxyItself ? .proxyItself : refusal }
                 } else if case .v4 = address {
                     allowed4.append(address)
                 } else {

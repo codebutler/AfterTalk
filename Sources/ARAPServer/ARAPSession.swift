@@ -47,8 +47,10 @@ public struct ARAPUserAccount: Equatable, Hashable, Codable, Sendable {
     }
 }
 
-/// Authentication policy enforced by an `ARAPSession` during the `AUTH_CHALLENGE` (`0x0003`) /
-/// `AUTH_REQUEST` (`0x0004`) / `AUTH_RESULT` (`0x0005`) exchange (`OTLib_ARAP.pef` `FUN_10008c10`).
+/// Who may dial in, and with which password.
+///
+/// It is checked with `AUTH_CHALLENGE` (`0x0003`), `AUTH_REQUEST` (`0x0004`) and `AUTH_RESULT` (`0x0005`)
+/// (`OTLib_ARAP.pef` `FUN_10008c10`).
 public struct ARAPAuthPolicy: Equatable, Codable, Sendable {
     /// Allow unauthenticated Guest dial-in sessions (`serverAccessFlags` bit 0 = 1).
     public var allowGuest: Bool

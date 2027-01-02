@@ -26,9 +26,10 @@ public import Foundation
 
 // MARK: - Apple AR2 / MNP4 Framing & Protocol Constants
 
-/// Wire constants for Apple `OTLib$AR2` asynchronous octet-oriented framing and MNP4 LPDU
-/// parameters per `OTLib_AR2.pef` (`FUN_100004f4`, `FUN_100018cc`, `FUN_10001210`) and
-/// ITU-T Recommendation V.42 Annex A (§A.4 & §A.5).
+/// The fixed numbers of the error-correcting link below ARAP.
+///
+/// From `OTLib_AR2.pef` (`FUN_100004f4`, `FUN_100018cc`, `FUN_10001210`) and ITU-T Recommendation V.42 Annex
+/// A (§A.4 and §A.5).
 ///
 /// **Important Apple Proprietary Framing Quirk (`OTLib_AR2.pef` `FUN_100004f4`):**
 /// Apple intentionally replaced standard MNP4 `SYN DLE STX` (`0x16 0x10 0x02`) and `DLE`
@@ -125,10 +126,10 @@ public enum MNP4Constants {
 
 // MARK: - CRC-16-IBM (`OTLib_AR2.pef` `FUN_100004f4` / `FUN_10001060`)
 
-/// CRC-16-IBM (ANSI) calculator used as the 16-bit Frame Check Sequence (FCS) for
-/// Apple `OTLib$AR2` / MNP4 asynchronous frames per `OTLib_AR2.pef` (`FUN_100004f4`,
-/// `FUN_10001060`, nibble tables at `PackedData + 0x338` and `+0x358`) and ITU-T V.42
-/// Annex A §A.4.2.
+/// The checksum of each frame on the link below ARAP (CRC-16-IBM).
+///
+/// From `OTLib_AR2.pef` (`FUN_100004f4`, `FUN_10001060`, nibble tables at `PackedData + 0x338` and `+0x358`)
+/// and ITU-T V.42 Annex A §A.4.2.
 ///
 /// Generator polynomial: $g(x) = x^{16} + x^{15} + x^2 + 1$ (`0x8005`, reflected `0xA001`).
 /// Initial accumulator: `0x0000`. No final inversion.
@@ -417,8 +418,10 @@ public enum MNP4LPDUType: UInt8, Equatable, Sendable {
     case linkAttentionAck = 0x07
 }
 
-/// Parameters negotiated in an MNP4 / AR2 `LR` (Link Request) LPDU per `OTLib_AR2.pef`
-/// (`FUN_100018cc`, `FUN_100033bc`) and ITU-T V.42 Annex A §A.5.1 / Table A.1.
+/// What both ends of the link agree on when it starts.
+///
+/// It is in the `LR` (Link Request) frame (`OTLib_AR2.pef` `FUN_100018cc`, `FUN_100033bc`; ITU-T V.42 Annex A
+/// §A.5.1 and Table A.1).
 public struct MNP4LinkParameters: Equatable, Sendable {
     /// Framing mode (TLV Type 2): `0x02` = octet-oriented async (mandatory in `FUN_100018cc @ 0x10001de8`).
     public var framingMode: UInt8
@@ -506,8 +509,10 @@ public enum MNP4CodecError: Error, Equatable, Sendable {
     case missingRequiredParameter(String)
 }
 
-/// Decoded Apple AR2 / MNP4 Link Protocol Data Unit (`OTLib_AR2.pef` `FUN_100020ec`,
-/// `FUN_100018cc`, `FUN_10002838`, `FUN_10002e04`; ITU-T V.42 Annex A §A.5).
+/// One frame of the link below ARAP, such as data or an acknowledgement.
+///
+/// From `OTLib_AR2.pef` `FUN_100020ec`, `FUN_100018cc`, `FUN_10002838`, `FUN_10002e04`, and ITU-T V.42 Annex
+/// A §A.5.
 public enum MNP4LPDU: Equatable, Sendable {
     /// Link Request (`0x01`) negotiating link class, framing mode, window, and max info length.
     case linkRequest(MNP4LinkParameters)
@@ -800,10 +805,10 @@ public struct MNP4LinkStepResult: Equatable, Sendable {
     }
 }
 
-/// Pure-Swift, deterministic Apple AR2 / MNP4 reliable link state machine in the
-/// Answering (Server) role (`isOriginator == 0`) per `OTLib_AR2.pef`
-/// (`FUN_100000c0`, `FUN_100020ec`, `FUN_10002290`, `FUN_10002838`, `FUN_10002e04`)
-/// and ITU-T V.42 Annex A §A.6.
+/// Keeps the link below ARAP free of errors, on the side that answers the call.
+///
+/// Follows `OTLib_AR2.pef` (`FUN_100000c0`, `FUN_100020ec`, `FUN_10002290`, `FUN_10002838`, `FUN_10002e04`,
+/// with `isOriginator == 0`) and ITU-T V.42 Annex A §A.6.
 ///
 /// Manages:
 /// - Authentic 3-way `LR` (client) → `LR` (server) → `LA(N(R)=0, N(k)=k)` (client) handshake
