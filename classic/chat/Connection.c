@@ -465,12 +465,12 @@ static void Joined(Connection *connection, Reader *answer) {
     connection->me = Get(answer, 4);
     run = Get(answer, 4);
     start = Get(answer, 4);
-    newest = Get(answer, 4);
     note = GetText(answer, &length);
     if (answer->isBad) {
         LookAgain(connection, 5);
         return;
     }
+    newest = Get(answer, 4);
     if (run != connection->run) {
         // A new room, or one that started again and counts from 1.
         short i;

@@ -254,10 +254,11 @@ extension ChatServer {
             desk.visits[client] = visit
             await dismiss(ended)
         }
+        let events = events(for: client, user: session.user, after: 0)
         await answer(RoomAnswer.join(
             session: session.id, me: desk.visits[client]?.person ?? 0, run: desk.run,
-            start: start(for: client, user: session.user), newest: room.lastNumber,
-            note: configuration.sharedNote ?? ""
+            start: Self.start(of: events), note: configuration.sharedNote ?? "",
+            newest: events.last?.number ?? 0
         ), to: question)
     }
 
@@ -465,8 +466,8 @@ extension ChatServer {
 
     /// The event after which a Mac starts that has nothing of this room yet: it gets the 30 before now that it
     /// may see.
-    private func start(for client: RoomDesk.Client, user: UInt32) -> UInt32 {
-        events(for: client, user: user, after: 0).dropLast(30).last?.number ?? 0
+    private static func start(of events: [RoomEvent]) -> UInt32 {
+        events.dropLast(30).last?.number ?? 0
     }
 
     private func sendNews(to session: UInt32, after: UInt32, _ question: Question) async {
