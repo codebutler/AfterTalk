@@ -1123,6 +1123,7 @@ public final class TimbuktuQDPDecoder {
         let pal: [UInt32]? = srcBpp == 0 ? [ports[activePortIndex].bgColor, ports[activePortIndex].fgColor] : localPal
         let w = dstRect.width
         let h = dstRect.height
+        guard w > 0, h > 0 else { return }
         try charge(w * h)
         for row in 0..<h {
             let py = Int(dstRect.top) + row
@@ -1767,6 +1768,7 @@ public final class TimbuktuQDPDecoder {
         let area = area ?? DrawingArea(minX: 0, minY: 0, maxX: width, maxY: height)
         let w = rect.width
         let h = rect.height
+        guard w > 0, h > 0 else { return }
         try charge(w * h)
         for row in 0..<h {
             let py = Int(rect.top) + row
@@ -1849,6 +1851,7 @@ public final class TimbuktuQDPDecoder {
         let area = area ?? DrawingArea(minX: 0, minY: 0, maxX: width, maxY: height)
         let w = rect.width
         let h = rect.height
+        guard w > 0, h > 0 else { return }
         try charge(w * h)
         for row in 0..<h {
             let py = Int(rect.top) + row

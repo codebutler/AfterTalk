@@ -77,3 +77,24 @@ test('characters that need AltGr or Option are typed, shortcuts are not', () => 
   assert.ok(!typed({ key: 'q', altKey: true }));
   assert.ok(!typed({ key: 'q', metaKey: true }, true));
 });
+
+test('the browser keeps its own shortcuts and gets nothing else', () => {
+  const isTaken = (code, key, options = {}, isMac = false) => {
+    const { down } = createKeyboard(null, isMac);
+    let taken = false;
+    down(code, { key, preventDefault() { taken = true; }, ...options });
+    return taken;
+  };
+  // Firefox would open its search bar for these two.
+  assert.ok(isTaken('Slash', '/'));
+  assert.ok(isTaken('Quote', "'"));
+  assert.ok(isTaken('Tab', 'Tab'));
+  assert.ok(isTaken('KeyD', 'd', { ctrlKey: true }));
+  assert.ok(isTaken('KeyD', 'd', { metaKey: true }, true));
+  assert.ok(isTaken('KeyO', 'O', { ctrlKey: true, shiftKey: true }));
+  assert.ok(!isTaken('KeyR', 'r', { ctrlKey: true }));
+  assert.ok(!isTaken('KeyC', 'c', { ctrlKey: true }));
+  assert.ok(!isTaken('KeyI', 'I', { ctrlKey: true, shiftKey: true }), 'the developer tools');
+  assert.ok(!isTaken('KeyD', 'd', { ctrlKey: true }, true));
+  assert.ok(!isTaken('F5', 'F5'));
+});

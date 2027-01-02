@@ -141,4 +141,25 @@ struct ATModemResponderTests {
         #expect(connStep.connectSpeed == 33_600)
         #expect(modem.state == .onlineData)
     }
+
+    @Test("Noise on the cable before the first byte does not hide a call", arguments: [
+        // A single byte from a Mac that opens its port, and the rest of a call that someone cut off
+        [0x00], [0x21, 0x45, 0x00, 0x10, 0x7E], Array("half a wo".utf8),
+    ] as [[UInt8]], [[0x01, 0x1B, 0x02], [0x7E, 0xFF, 0x7D, 0x23], [0x7E, 0x7D, 0xDF, 0x7D, 0x23]] as [[UInt8]])
+    func noiseBeforeCall(noise: [UInt8], start: [UInt8]) {
+        var modem = ATModemResponder(mode: .nullModemEmulator)
+        var sent = Data()
+        for byte in noise + start where modem.state == .command { sent += modem.feed(Data([byte])).trailingDataBytes }
+        #expect(modem.state == .onlineData)
+        // Of the noise, nothing is taken for the start of a call of the other kind.
+        #expect(sent.first == start[0])
+    }
+
+    @Test("A tilde in a command is not a PPP call")
+    func tildeInCommand() {
+        var modem = ATModemResponder(mode: .nullModemEmulator)
+        #expect(!modem.feed(Data("ATDT~5".utf8)).enteredDataMode)
+        #expect(modem.feed(Data("\r".utf8)).enteredDataMode)
+        #expect(modem.lastDialedNumber == "~5")
+    }
 }

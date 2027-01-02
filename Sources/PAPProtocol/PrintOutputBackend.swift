@@ -338,26 +338,27 @@ public enum PrintOutputBackend {
         }
 
         let baseName = makeSafeBaseName(title: title, date: receivedAt)
+        let original = originalFormat(of: data)
 
         switch mode {
         case .savePostScript(let directory), .saveRaw(let directory):
             try ensureDirectory(directory)
-            let psURL = try saveUnique(data, in: directory, baseName: baseName, ext: "ps")
+            let url = try saveUnique(data, in: directory, baseName: baseName, ext: original.fileExtension)
             return PrintOutputResult(
-                outputURL: psURL,
-                format: "PostScript",
-                detail: "Saved \(psURL.lastPathComponent)"
+                outputURL: url,
+                format: original.name,
+                detail: "Saved \(url.lastPathComponent)"
             )
 
         case .savePNG(let directory):
             try ensureDirectory(directory)
-            let psURL = try saveUnique(data, in: directory, baseName: baseName, ext: "ps")
+            let psURL = try saveUnique(data, in: directory, baseName: baseName, ext: original.fileExtension)
             let pngURLs: [URL]
             do {
                 pngURLs = try convertPostScriptToPNG(inputPS: psURL, directory: directory, baseName: baseName)
             } catch {
                 return PrintOutputResult(
-                    outputURL: psURL, format: "PostScript", detail: "Saved \(psURL.lastPathComponent) (\(error.text(for: "PNG")))"
+                    outputURL: psURL, format: original.name, detail: "Saved \(psURL.lastPathComponent) (\(error.text(for: "PNG")))"
                 )
             }
             if let firstURL = pngURLs.first {
@@ -376,14 +377,17 @@ public enum PrintOutputBackend {
             } else {
                 return PrintOutputResult(
                     outputURL: psURL,
-                    format: "PostScript",
+                    format: original.name,
                     detail: "Saved \(psURL.lastPathComponent) (\(PrintConversionFailure.failed.text(for: "PNG")))"
                 )
             }
 
         case .savePDF(let directory):
             try ensureDirectory(directory)
-            let psURL = try saveUnique(data, in: directory, baseName: baseName, ext: "ps")
+            let psURL = try saveUnique(data, in: directory, baseName: baseName, ext: original.fileExtension)
+            if original.fileExtension == "pdf" {
+                return PrintOutputResult(outputURL: psURL, format: "PDF", detail: "Saved \(psURL.lastPathComponent)")
+            }
             let pdfURL = try reserveFileURL(in: directory, baseName: baseName, ext: "pdf")
 
             // Convert staged .ps -> .pdf; remove staging .ps on success, or fall back to keeping .ps.
@@ -399,7 +403,7 @@ public enum PrintOutputBackend {
                 try? FileManager.default.removeItem(at: pdfURL)
                 return PrintOutputResult(
                     outputURL: psURL,
-                    format: "PostScript",
+                    format: original.name,
                     detail: "Saved \(psURL.lastPathComponent) (\(error.text(for: "PDF")))"
                 )
             }
@@ -407,7 +411,7 @@ public enum PrintOutputBackend {
         case .cupsPrinter(let printerName):
             return try spoolToCUPS(
                 data: data,
-                ext: "ps",
+                ext: original.fileExtension,
                 baseName: baseName,
                 title: title,
                 printerName: printerName
@@ -742,7 +746,8 @@ public enum PrintOutputBackend {
                         page,
                         colorMode: colorMode ? .cmy : .monochrome,
                         compression: .tiffPackBits,
-                        dpi: area.dpi
+                        dpi: area.dpi,
+                        setup: VintagePrinterEncoder.pageSetup(nil)
                     )
                 case .epsonStylus:
                     return ESCP2Encoder.encodeImage(page, color: colorMode)
@@ -791,6 +796,16 @@ public enum PrintOutputBackend {
         if data.contains(0x00) {
             throw PrintBackendError.unsupportedInputFormat("it is binary data, not text, PostScript or a printer stream")
         }
+    }
+
+    /// What a job for a PostScript printer is. LPR programs may send a PDF or plain text instead.
+    private static func originalFormat(of data: Data) -> (name: String, fileExtension: String) {
+        if data.starts(with: Data("%PDF-".utf8)) { return ("PDF", "pdf") }
+        // PostScript can lack its first line (`%!`), but without `showpage` it prints nothing.
+        let isPostScript = data.contains(0x1B) || data.prefix(1024).range(of: Data("%!".utf8)) != nil
+            || data.range(of: Data("showpage".utf8)) != nil
+        let isText = (try? requirePlainText(data, fileExtension: "")) != nil
+        return isText && !isPostScript ? ("Text", "txt") : ("PostScript", "ps")
     }
 
     /// The text of a file in UTF-8, or else in MacRoman, as text files of a classic Mac are. MacRoman has a character

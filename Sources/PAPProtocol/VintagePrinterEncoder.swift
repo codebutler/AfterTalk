@@ -113,10 +113,12 @@ public enum VintagePrinterEncoder {
     ///     (`ESC K 1` Yellow → `CR` → `ESC K 2` Magenta → `CR` → `ESC K 3` Cyan → `CR` → `ESC K 0` Black)
     ///     before advancing paper with `LF`. When `false`, thresholds luminance into single-pass Black.
     ///   - pitch: Horizontal graphics pitch (default `.extended72` = `ESC n`, 72 dpi).
+    ///   - paper: The sheet to print on, or `nil` for the length that the printer is set to.
     public static func encodeImageForImageWriterII(
         _ page: RasterPage,
         colorMode: Bool = false,
-        pitch: ImageWriterPitch = .extended72
+        pitch: ImageWriterPitch = .extended72,
+        paper: PCLPaper? = nil
     ) -> Data {
         var out = Data()
         // ESC c (reset), horizontal pitch, ESC T 16 (16/144" = 8/72" = exact 8-pin band height),
@@ -124,6 +126,7 @@ public enum VintagePrinterEncoder {
         out.append(contentsOf: [0x1B, 0x63])
         out.append(contentsOf: [0x1B, pitch.escapeCommandByte])
         out.append(contentsOf: [0x1B, 0x3E])
+        out.append(imageWriterFormLength(paper))
         out.append(contentsOf: Array("\u{1B}T16".utf8))
 
         let width = page.width
@@ -180,6 +183,13 @@ public enum VintagePrinterEncoder {
         return out
     }
 
+    /// `ESC H nnnn`: how far a form feed goes, in 1/144 inch. Apple's driver sends it for the paper that the user chose
+    /// (`docs/reverse-engineering/05-printers.md` §2.4). After a reset it is what the printer's switches say.
+    private static func imageWriterFormLength(_ paper: PCLPaper?) -> Data {
+        guard let paper else { return Data() }
+        return Data([0x1B, 0x48]) + formatFourDigits(Int((paper.height * 144).rounded()))
+    }
+
     // MARK: - Apple ImageWriter LQ (24-Pin 216 dpi Dot Matrix)
 
     /// Encode plain text for an Apple ImageWriter LQ (*Apple ImageWriter LQ Reference Manual*).
@@ -206,13 +216,17 @@ public enum VintagePrinterEncoder {
     /// Emits `ESC T 16` (`16/144" = 24/216"` exact 24-pin band height) and `ESC C nnnn`
     /// followed by `nnnn * 3` bytes (Byte 0 = pins 0–7, Byte 1 = pins 8–15, Byte 2 = pins 16–23;
     /// LSB bit 0 = top pin of each 8-pin group).
+    ///
+    /// - Parameter paper: The sheet to print on, or `nil` for the length that the printer is set to.
     public static func encodeImageForImageWriterLQ(
         _ page: RasterPage,
-        colorMode: Bool = false
+        colorMode: Bool = false,
+        paper: PCLPaper? = nil
     ) -> Data {
         var out = Data()
         // ESC c (reset), ESC > (unidirectional), ESC T 16 (16/144" = 24/216" band height)
         out.append(contentsOf: [0x1B, 0x63, 0x1B, 0x3E])
+        out.append(imageWriterFormLength(paper))
         out.append(contentsOf: Array("\u{1B}T16".utf8))
 
         let width = page.width
@@ -412,8 +426,16 @@ public enum VintagePrinterEncoder {
     ) -> Data {
         encodeImageForDeskWriter(
             page, colorMode: color ? .cmy : .monochrome, compression: .tiffPackBits, dpi: 300,
-            setup: (paper.map { "\u{1B}&l\($0.rawValue)A" } ?? "") + "\u{1B}&l0L\u{1B}*p0Y"
+            setup: pageSetup(paper)
         )
+    }
+
+    /// The commands for a page that starts at the top edge of `paper`, or of the size that the printer is set to.
+    ///
+    /// `pcl3` sends them to every DeskJet (`pclgen.c`), and Apple's DeskWriter driver sends `ESC & l <n> A` too
+    /// (`docs/reverse-engineering/05-printers.md` §3.2).
+    public static func pageSetup(_ paper: PCLPaper?) -> String {
+        (paper.map { "\u{1B}&l\($0.rawValue)A" } ?? "") + "\u{1B}&l0L\u{1B}*p0Y"
     }
 
     // MARK: - PCL3 Compression Encoders (HP PCL 5 Tech Ref Ch. 15)

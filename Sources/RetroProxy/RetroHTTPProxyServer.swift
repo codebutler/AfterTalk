@@ -404,6 +404,8 @@ public actor RetroHTTPProxyServer {
         var endpoint: HTTPTargetEndpoint
         /// Whether the last fetch left out cookies and passwords; a repeat of it must do the same.
         var strippedCredentials: Bool
+        /// The browser's request, with the cookies of redirects that the proxy followed.
+        var request: HTTPRequest
     }
 
     /// Fetches from origins with the settings of one request.
@@ -417,10 +419,11 @@ public actor RetroHTTPProxyServer {
         let eventLoopGroup: any EventLoopGroup
 
         func fetch(
-            _ request: HTTPRequest, from endpoint: HTTPTargetEndpoint, stripCredentials: Bool,
-            acceptEncoding: String = "gzip, deflate"
+            _ request: HTTPRequest, from endpoint: HTTPTargetEndpoint, stripCredentials: Bool
         ) async throws -> HTTPResponse {
             var request = request
+            // A part of a compressed file can't be unpacked, and the browser counts unpacked bytes.
+            let isForPart = request.headerValue(named: "Range") != nil
             if isRefererPrivate, endpoint.scheme == "http" { request.headers.removeAll { $0.name.lowercased() == "referer" } }
             return try await RetroHTTPProxyServer.fetchUpstream(
                 request: request,
@@ -429,7 +432,7 @@ public actor RetroHTTPProxyServer {
                 via: via,
                 allowInsecureTLS: configuration.allowInsecureUpstreamTLS,
                 stripCredentials: stripCredentials,
-                acceptEncoding: acceptEncoding,
+                acceptEncoding: isForPart ? "identity" : "gzip, deflate",
                 timeoutSeconds: configuration.connectTimeoutSeconds,
                 maxBodyBytes: configuration.maxBodyBytes,
                 eventLoopGroup: eventLoopGroup
@@ -582,7 +585,7 @@ public actor RetroHTTPProxyServer {
                 // It works over HTTPS, so from now on it must.
                 rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
             }
-            return Answer(response: response, endpoint: route.endpoint, strippedCredentials: exchange.stripsCredentials)
+            return Answer(response: response, endpoint: route.endpoint, strippedCredentials: exchange.stripsCredentials, request: exchange.request)
         } catch {
             try Task.checkCancellation()
             // Without a connection or a TLS session nothing was sent, so any request may be tried again. But a form
@@ -606,7 +609,7 @@ public actor RetroHTTPProxyServer {
                 throw route.isLinked ? error : plainError
             }
             if failure == .connection { rememberPlainHTTP(Self.plainKey(of: originalEndpoint)) }
-            return Answer(response: response, endpoint: originalEndpoint, strippedCredentials: strippedCredentials)
+            return Answer(response: response, endpoint: originalEndpoint, strippedCredentials: strippedCredentials, request: exchange.request)
         }
     }
 
@@ -616,6 +619,9 @@ public actor RetroHTTPProxyServer {
     private func followRedirects(of answer: inout Answer, for exchange: Exchange) async throws {
         let originalEndpoint = exchange.originalEndpoint
         var hops = 0
+        // The browser never sees the answers in between, but has to get their cookies.
+        var earlierCookies: [(name: String, value: String)] = []
+        defer { answer.response.headers.insert(contentsOf: earlierCookies, at: 0) }
         while exchange.isRepeatable && hops < 4 &&
               [301, 302, 303, 307, 308].contains(answer.response.statusCode),
               let rawLocation = answer.response.headerValue(named: "Location"),
@@ -653,12 +659,19 @@ public actor RetroHTTPProxyServer {
                 break
             }
             if isReturnToHTTP { rememberPlainHTTP(originalEndpoint.absoluteURLString) }
+            if !exchange.stripsCredentials {
+                let cookies = answer.response.headers.filter {
+                    $0.name.lowercased() == "set-cookie" && current.maySetCookie($0.value)
+                }
+                earlierCookies += cookies
+                answer.request.takeCookies(cookies.map(\.value), from: current)
+            }
             answer.endpoint = redirect
             // Cookies and passwords of a host known to use HTTPS never go out in the clear.
             let mustStrip = isReturnToHTTP && usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port)
             answer.strippedCredentials = exchange.stripsCredentials || mustStrip
             answer.response = try await exchange.origin.fetch(
-                exchange.request, from: redirect, stripCredentials: answer.strippedCredentials
+                answer.request, from: redirect, stripCredentials: answer.strippedCredentials
             )
             if isSameHostHTTPSUpgrade {
                 // A redirect to another port says nothing about the other pages of the site: a router may move
@@ -687,18 +700,22 @@ public actor RetroHTTPProxyServer {
         }
     }
 
-    /// Fetches the whole page when the answer is a part of one that the proxy rewrites.
+    /// Fetches the whole page when the answer is a part of one that the proxy rewrites or unpacks.
     ///
     /// The browser resumes an interrupted page, but its offset counts bytes of the rewritten page, and a part
     /// cannot be rewritten by itself. Answer with the whole page, as a server without range support does
-    /// (RFC 9110 §14.2). Downloads, which are not rewritten, still resume.
+    /// (RFC 9110 §14.2). Downloads, which are not rewritten, still resume, unless the server compresses them without
+    /// being asked to: then its offsets count compressed bytes.
     private func fetchWholeIfRewritten(_ answer: inout Answer, for exchange: Exchange) async throws {
         guard await isPartOfRewrittenPage(answer, for: exchange) else { return }
-        var wholePageRequest = exchange.request
+        var wholePageRequest = answer.request
         wholePageRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
-        answer.response = try await exchange.origin.fetch(
+        var whole = try await exchange.origin.fetch(
             wholePageRequest, from: answer.endpoint, stripCredentials: answer.strippedCredentials
         )
+        // Those of answers before this one, and its own.
+        whole.headers.insert(contentsOf: answer.response.headers.filter { $0.name.lowercased() == "set-cookie" }, at: 0)
+        answer.response = whole
     }
 
     private func isPartOfRewrittenPage(_ answer: Answer, for exchange: Exchange) async -> Bool {
@@ -707,6 +724,10 @@ public actor RetroHTTPProxyServer {
         let pathAndQuery = exchange.originalEndpoint.pathAndQuery
         guard exchange.request.method == "GET", [206, 416].contains(response.statusCode) else { return false }
         if response.statusCode == 206, Self.rewriting(of: response, pathAndQuery: pathAndQuery, configuration: cfg) != nil {
+            return true
+        }
+        if response.statusCode == 206, let encoding = response.headerValue(named: "Content-Encoding"),
+           !HTTPDecompressor.encodings(in: encoding).isEmpty, !HTTPDecompressor.passesOn(encoding) {
             return true
         }
         let partType = response.headerValue(named: "Content-Type")
@@ -718,13 +739,12 @@ public actor RetroHTTPProxyServer {
         // error (416) says nothing about the file: the original may just be shorter than the page.
         // Only the start of a photo tells whether it is turned. That stands in a segment of up to 64 KB,
         // usually the first or second one.
-        var startRequest = exchange.request
+        var startRequest = answer.request
         startRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
         startRequest.headers.append((name: "Range", value: "bytes=0-131071"))
-        // It has to come uncompressed to be recognized. If it can't be read, the browser gets the
-        // part it asked for.
+        // If it can't be read, the browser gets the part it asked for.
         guard let start = try? await exchange.origin.fetch(
-            startRequest, from: answer.endpoint, stripCredentials: answer.strippedCredentials, acceptEncoding: "identity"
+            startRequest, from: answer.endpoint, stripCredentials: answer.strippedCredentials
         ), (200..<300).contains(start.statusCode) else { return false }
         // If the turn stands even later, the whole photo is always right, a part may not be.
         return Self.rewriting(of: start, pathAndQuery: pathAndQuery, configuration: cfg) != nil
@@ -939,7 +959,9 @@ public actor RetroHTTPProxyServer {
 
         // 1. Inflate gzip/deflate bodies (RFC 9110 §8.4). Propagate decompression failures so
         //    we return 502 Bad Gateway instead of forwarding corrupt compressed bytes.
-        if !isHeadRequest, let encoding = response.headerValue(named: "Content-Encoding"), !response.body.isEmpty {
+        let encoding = response.headerValue(named: "Content-Encoding")
+        let passesOn = encoding.map(HTTPDecompressor.passesOn) ?? false
+        if !isHeadRequest, let encoding, !passesOn, !response.body.isEmpty {
             let decompressed = try HTTPDecompressor.decompress(
                 response.body,
                 contentEncoding: encoding,
@@ -962,7 +984,7 @@ public actor RetroHTTPProxyServer {
         //    and sniffs magic bytes when an origin omits Content-Type or uses a generic
         //    `application/octet-stream` type.
         //    A part of a file (206) stays as it is: only a whole document can be parsed.
-        if !isHeadRequest, response.statusCode != 206,
+        if !isHeadRequest, response.statusCode != 206, !passesOn,
            let (kind, effectiveCT, mediaType) = rewriting(
                of: response, pathAndQuery: originalEndpoint.pathAndQuery, configuration: configuration
            ) {

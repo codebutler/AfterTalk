@@ -83,13 +83,14 @@ public enum BrowserProxyExchange {
     ) throws -> HTTPResponse {
         let isHead = method == "HEAD"
         var response = response.withRedirectForOldBrowsers(isRepeatable: isHead || method == "GET")
-        if !isHead, !response.body.isEmpty {
+        let passesOn = response.headerValue(named: "Content-Encoding").map(HTTPDecompressor.passesOn) ?? false
+        if !isHead, !passesOn, !response.body.isEmpty {
             response.body = try HTTPDecompressor.decompress(
                 response.body, contentEncoding: response.headerValue(named: "Content-Encoding"),
                 maxOutputBytes: maxBodyBytes
             )
         }
-        response.removeHeader("Content-Encoding")
+        if !passesOn { response.removeHeader("Content-Encoding") }
         response.headers = response.headers.map { name, value in
             switch name.lowercased() {
             case "location":

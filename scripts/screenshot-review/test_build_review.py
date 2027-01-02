@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zlib
 from pathlib import Path
 
@@ -274,6 +276,29 @@ class SyncWebsiteAssetsTest(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("mystery.png", stderr)
         self.assertEqual(snapshot_tree(self.web_public), before)
+
+    def test_every_committed_website_picture_is_mapped(self) -> None:
+        """Otherwise --sync-website stops at its first check, for everyone."""
+        metadata = json.loads(build_review.METADATA_PATH.read_text())
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
+            # Nothing was captured, so this never writes.
+            build_review.sync_website_assets(
+                repo_root=SCRIPT_DIR.parents[1], out_light=self.out_light, out_dark=self.out_dark, metadata=metadata,
+                with_wasm=False, wasm_captured=False, emitted_captures=set(),
+            )
+        self.assertNotIn("Unmapped", errors.getvalue())
+        self.assertNotIn("mismatch", errors.getvalue())
+
+    def test_failed_widget_gallery_is_counted(self) -> None:
+        def crash(binary, capture_dir, home_dir, env, extra_args):
+            return 139, "Segmentation fault"
+
+        with unittest.mock.patch.object(build_review, "run_gui_invocation", crash), \
+                contextlib.redirect_stderr(io.StringIO()):
+            result = build_review.capture_widget_gallery(
+                Path("AfterTalkGUI"), self.root / "scratch", self.out_light, self.out_dark
+            )
+        self.assertEqual(result, (0, set(), 2))
 
     def test_complete_valid_run_syncs_metal_wasm_and_icons(self) -> None:
         """A complete valid current-run emitted set atomically updates gui/{light,dark}/ and shared icons."""

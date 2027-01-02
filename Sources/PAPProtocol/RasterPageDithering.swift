@@ -27,12 +27,18 @@ extension ClassicPrinterType {
     /// - Color StyleWriter 6500: 1 mm above and 11.7 mm below, together half an inch, as the DeskJet 850C (`pclcap.c`, `pcl3` 3.3).
     /// - Color StyleWriter 4100 and 4500: 0.04 inches above and 0.46 below, and 0.13 more below in color, as the
     ///   DeskJet 600 series (`hpdj6xx_and_8xx_sizes` and `hpdj680c_sizes`, same source).
+    /// - DeskWriter: 0.1 inches above and 0.57 below, as the DeskJet (`hpdj500_sizes`, same source).
+    /// - ImageWriters: none, but the form feed after the last band has to start on the same sheet. Else it ejects the
+    ///   next one.
     public func sheetEdges(color: Bool) -> Int? {
         switch self {
         case .epsonStylus: ESCP2Encoder.dpi * (9 + 40) / 72
         case .colorStyleWriter4500: 300 * (color ? 63 : 50) / 100
         case .colorStyleWriter6500: 300 / 2
-        case .laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter, .epsonShared, .laserWriter300: nil
+        case .deskWriter: 150 * 67 / 100 + 1
+        case .imageWriterII: 8
+        case .imageWriterLQ: 24
+        case .laserWriter, .styleWriter, .epsonShared, .laserWriter300: nil
         }
     }
 }

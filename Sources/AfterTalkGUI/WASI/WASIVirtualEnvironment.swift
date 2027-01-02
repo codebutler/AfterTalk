@@ -1209,7 +1209,12 @@ final class WASIVirtualEnvironment {
             let url = URL(fileURLWithPath: tempPath)
             try? FileManager.default.createDirectory(atPath: "/tmp", withIntermediateDirectories: true)
             if (try? data.write(to: url)) != nil {
-                appState.openLocalDiskImage(url: url)
+                let opening = appState.openLocalDiskImage(url: url)
+                // The files are kept in memory here, so a copy that stays would take room until the page closes.
+                Task {
+                    await opening.value
+                    try? FileManager.default.removeItem(at: url)
+                }
                 return
             }
         }

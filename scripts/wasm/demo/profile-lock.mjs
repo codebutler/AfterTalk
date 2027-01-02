@@ -580,7 +580,8 @@ export async function enterBrowserProfile(opts = {}) {
    * Registers the active tab's shutdown/flush callback invoked when another tab
    * clicks "Open Here" and requests graceful handoff over BroadcastChannel.
    *
-   * @param {() => Promise<void>|void} stop
+   * @param {() => Promise<void>|void} stop Fails when something could not be saved. The error says in
+   *   `hasEndedSession` whether the session was over by then.
    */
   const registerHandoff = (stop) => {
     if (releasedPromise || !channel) return;
@@ -609,10 +610,17 @@ export async function enterBrowserProfile(opts = {}) {
             await stop();
           } catch (error) {
             notice.title('Couldn’t save everything');
-            notice.body('AfterTalk stays open in this tab so you do not lose unsaved changes.');
-            notice.buttonLabel?.('OK');
             notice.retry('');
-            notice.onRequest(() => notice.close());
+            if (error?.hasEndedSession) {
+              notice.body('This browser has no room for the last changes. AfterTalk has stopped in this tab. '
+                + 'Reload it to go on with what was saved.');
+              notice.buttonLabel?.('Reload');
+              notice.onRequest(() => reload());
+            } else {
+              notice.body('AfterTalk stays open in this tab so you do not lose unsaved changes.');
+              notice.buttonLabel?.('OK');
+              notice.onRequest(() => notice.close());
+            }
             onStateChange('active', profile);
             throw error;
           }

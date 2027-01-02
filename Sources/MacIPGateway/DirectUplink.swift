@@ -29,7 +29,10 @@ final class DirectUplink: MacIPUplink, MacIPAddressSource, Sendable {
         hostAddress = configuration.gatewayIP
         toMac = send
         services = UserspaceNATEngine(
-            gatewayIP: configuration.gatewayIP, dnsServer: configuration.dnsServer, maxTCPMSS: MacIPMTU.clampedTCPMSS,
+            gatewayIP: configuration.gatewayIP,
+            // Asked for each time, because it may change.
+            dnsServer: configuration.direct?.usesNetworkDNS == true ? nil : configuration.dnsServer,
+            maxTCPMSS: MacIPMTU.clampedTCPMSS,
             enableICMPProxy: configuration.enableICMPProxy, hostServices: configuration.hostServices, emitIPv4: send
         )
     }
@@ -70,7 +73,12 @@ final class DirectUplink: MacIPUplink, MacIPAddressSource, Sendable {
         attachment.withLock { $0 = new }
     }
 
-    var dnsServer: IPv4Address? { get async { await network.learnedDNS } }
+    var dnsServer: IPv4Address? {
+        get async {
+            if let learned = await network.learnedDNS { return learned }
+            return await network.host?.dnsServer
+        }
+    }
 
     func assign(to client: AppleTalkAddress) async -> IPv4Address? {
         guard let client = self.client(client) else { return nil }

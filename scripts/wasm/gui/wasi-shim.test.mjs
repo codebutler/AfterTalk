@@ -61,3 +61,38 @@ test('a folder with many files is listed completely, wherever the buffer ends', 
     assert.deepEqual(readFolder(wasi, '/home/aftertalk/Shared', size), expected, `buffer of ${size} bytes`);
   }
 });
+
+test('a rename never destroys or merges a folder with something in it', () => {
+  const wasi = createWasiShim();
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  wasi.setMemory(memory);
+  /** Renames like the app and like the Terminal. Both must refuse the same. */
+  const rename = (from, to) => {
+    const names = [from, to].map((path) => new TextEncoder().encode(path));
+    new Uint8Array(memory.buffer).set(names[0], 64);
+    new Uint8Array(memory.buffer).set(names[1], 512);
+    const errno = wasi.imports.path_rename(3, 64, names[0].length, 3, 512, names[1].length);
+    if (errno !== 0) assert.throws(() => wasi.rename(from, to));
+    return errno;
+  };
+  const text = (path) => new TextDecoder().decode(wasi.readFile(path));
+  wasi.mkdir('/home/full');
+  wasi.mkdir('/home/other');
+  wasi.mkdir('/home/empty');
+  wasi.writeFile('/home/full/note', new TextEncoder().encode('full'));
+  wasi.writeFile('/home/other/note', new TextEncoder().encode('other'));
+  wasi.writeFile('/home/file', new TextEncoder().encode('file'));
+  wasi.writeFile('/home/file2', new TextEncoder().encode('file2'));
+
+  const [EINVAL, EISDIR, ENOTDIR, ENOTEMPTY] = [28, 31, 54, 55];
+  assert.equal(rename('/home/file', '/home/full'), EISDIR);
+  assert.equal(rename('/home/other', '/home/full'), ENOTEMPTY);
+  assert.equal(rename('/home/full', '/home/file'), ENOTDIR);
+  assert.equal(rename('/home/full', '/home/full/inside'), EINVAL);
+  assert.deepEqual([text('/home/full/note'), text('/home/other/note'), text('/home/file')], ['full', 'other', 'file']);
+
+  assert.equal(rename('/home/file2', '/home/file'), 0);
+  assert.equal(text('/home/file'), 'file2');
+  assert.equal(rename('/home/full', '/home/empty'), 0);
+  assert.equal(text('/home/empty/note'), 'full');
+});

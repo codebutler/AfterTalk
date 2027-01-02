@@ -356,9 +356,10 @@ def capture_widget_gallery(
     scratch_root: Path,
     out_light: Path,
     out_dark: Path,
-) -> tuple[int, set[tuple[str, str]]]:
-    """Capture Platinum CDEF/WDEF Widget Gallery headlessly in Light and Dark."""
+) -> tuple[int, set[tuple[str, str]], int]:
+    """Capture Platinum CDEF/WDEF Widget Gallery headlessly in Light and Dark. The last result counts failures."""
     count = 0
+    failures = 0
     emitted: set[tuple[str, str]] = set()
     for theme, dest_dir in (("light", out_light), ("dark", out_dark)):
         job_dir = scratch_root / f"widget-gallery_{theme}"
@@ -377,10 +378,11 @@ def capture_widget_gallery(
             count += 1
             emitted.add((theme, "widget-gallery"))
         else:
+            failures += 1
             print(f"  [warn] widget-gallery ({theme}) rc={rc}", file=sys.stderr)
             if log.strip():
                 print("\n".join(log.strip().splitlines()[-10:]), file=sys.stderr)
-    return count, emitted
+    return count, emitted, failures
 
 
 def capture_wasm_browser_admin(
@@ -1154,10 +1156,11 @@ def main() -> int:
 
             # Capture Platinum CDEF/WDEF Widget Gallery (Light & Dark)
             print("==> Capturing Platinum Widget Gallery (Light & Dark)...")
-            wg_count, wg_emitted = capture_widget_gallery(binary, scratch_root, out_light, out_dark)
+            wg_count, wg_emitted, wg_failures = capture_widget_gallery(binary, scratch_root, out_light, out_dark)
             total_copied += wg_count
             emitted_captures.update(wg_emitted)
-            print(f"  [ok] widget-gallery                     {wg_count:3d} PNGs")
+            failures += wg_failures
+            print(f"  [{'failed' if wg_failures else 'ok'}] widget-gallery                     {wg_count:3d} PNGs")
 
             # Copy static committed hero / platform / browser-admin assets (intentionally NOT added to emitted_captures)
             static_copied = 0

@@ -764,8 +764,9 @@ jobs:
             release-assets/AfterTalkChat-*.zip
             release-assets/SHA256SUMS.txt
             release-assets/latest.json
-            release-assets/appcast.xml
           )
+          # Only releases that installed apps are told about have a feed.
+          if [ -f release-assets/appcast.xml ]; then assets+=(release-assets/appcast.xml); fi
 
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists; uploading assets with --clobber..."

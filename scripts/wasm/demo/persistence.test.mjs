@@ -406,6 +406,50 @@ test('a new version that does not fit leaves the saved one alone', async () => {
   await store.close();
 });
 
+test('a complete saved file stays when its next version comes soon and does not fit', async () => {
+  const home = '/home/aftertalk/Shared';
+  const replace = {
+    'all at once': (wasi) => wasi.writeFile(`${home}/Novel`, new Uint8Array(1100)),
+    'from the start, in pieces': (wasi) => {
+      const program = openGuestFile(wasi, `${home}/Novel`);
+      program.resize(0);
+      program.write(600, 2);
+      program.write(500, 2);
+    },
+    'by a renamed copy': (wasi) => {
+      wasi.writeFile(`${home}/Novel.new`, new Uint8Array(1100));
+      wasi.rename(`${home}/Novel.new`, `${home}/Novel`);
+    },
+  };
+  for (const [how, save] of Object.entries(replace)) {
+    const { store, wasi, unsaved, names } = await storeWithLittleRoom(1000);
+    // Neither a new name nor Finder information makes it an unfinished file.
+    wasi.writeFile(`${home}/Draft`, new Uint8Array(600));
+    wasi.rename(`${home}/Draft`, `${home}/Novel`);
+    wasi.setXattr(`${home}/Novel`, 'com.apple.FinderInfo', new Uint8Array(32));
+    await store.flush();
+    save(wasi);
+    wasi.writeFile(`${home}/Note`, new Uint8Array(450));
+    assert.equal(await store.flush(), false);
+    assert.deepEqual(await names(), ['Novel'], how);
+    assert.ok(unsaved.at(-1).includes(`${home}/Novel`), how);
+    await store.close();
+  }
+});
+
+test('a file that the Terminal still stores piece by piece gives way to one that fits', async () => {
+  const home = '/home/aftertalk/Shared';
+  const { store, wasi, unsaved, names } = await storeWithLittleRoom(1000);
+  wasi.writeFile(`${home}/Copy`, new Uint8Array(900), { isPartial: true });
+  await store.flush();
+  wasi.writeFile(`${home}/Copy`, new Uint8Array(1100));
+  wasi.writeFile(`${home}/Note`, new Uint8Array(200));
+  assert.equal(await store.flush(), false);
+  assert.deepEqual(await names(), ['Note']);
+  assert.ok(unsaved.at(-1).includes(`${home}/Copy`));
+  await store.close();
+});
+
 test('a bigger file that fits over its old copy is saved after one that does not fit', async () => {
   const { store, wasi, unsaved, names } = await storeWithLittleRoom(1000);
   const home = '/home/aftertalk/Shared';

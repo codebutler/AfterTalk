@@ -668,26 +668,27 @@ public final class UDPEthernetDevice: RawEthernetIO, Sendable {
     public func writeFrame(_ frame: Data) throws {
         guard !frame.isEmpty else { return }
         guard frame.count >= UDPEthernetSpec.minimumEthernetFrameLength else { return }
-        let currentFD = state.withLock { $0.fd }
-        guard currentFD >= 0 else { throw UDPEthernetError.notOpen }
-
-        var target = remoteAddr
-        while true {
-            let sent = unsafe frame.withUnsafeBytes { rawBuf -> Int in
-                guard let base = rawBuf.baseAddress else { return -1 }
-                return unsafe withSockAddr(&target) { sa in
-                    unsafe sendto(currentFD, base, frame.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+        // Holds the lock while it sends, which doesn't block: after a close, the number may belong to another file.
+        try state.withLock { state in
+            guard state.fd >= 0 else { throw UDPEthernetError.notOpen }
+            var target = remoteAddr
+            while true {
+                let sent = unsafe frame.withUnsafeBytes { rawBuf -> Int in
+                    guard let base = rawBuf.baseAddress else { return -1 }
+                    return unsafe withSockAddr(&target) { sa in
+                        unsafe sendto(state.fd, base, frame.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
                 }
+                if sent >= 0 { return }
+                let err = errno
+                if err == EINTR { continue }
+                // EAGAIN / ENOBUFS on a momentarily full loopback socket is transient on Ethernet;
+                // surface all hard errors cleanly.
+                if err != EAGAIN && err != EWOULDBLOCK && err != ENOBUFS {
+                    throw UDPEthernetError.socketFailed(operation: "sendto", errno: err)
+                }
+                return
             }
-            if sent >= 0 { return }
-            let err = errno
-            if err == EINTR { continue }
-            // EAGAIN / ENOBUFS on a momentarily full loopback socket is transient on Ethernet;
-            // surface all hard errors cleanly.
-            if err != EAGAIN && err != EWOULDBLOCK && err != ENOBUFS {
-                throw UDPEthernetError.socketFailed(operation: "sendto", errno: err)
-            }
-            return
         }
     }
 

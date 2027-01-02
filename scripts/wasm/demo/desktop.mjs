@@ -12,7 +12,7 @@ import { WISP_PRESETS, resolveWispBootConfig } from './vnet/wisp.mjs';
 import { BrowserP2PBridge, DEFAULT_ICE_SERVERS } from './p2p-bridge.mjs';
 import { defaultBrowserDisplayName, deriveNodeIdentity } from './p2p-crypto.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
-import { describeSkippedFiles, readDroppedFiles } from './file-drop.js';
+import { describeSkippedFiles, readFiles } from './file-drop.js';
 import { PrintPDFManager } from './print-pdf-manager.mjs';
 import { WebSerialBridge } from './webserial-bridge.mjs';
 import { DemoPersistenceStore } from './persistence.mjs';
@@ -43,6 +43,11 @@ function showMessage(title, body) {
   notice.element?.classList.add('is-dimmed'); // The desktop stays visible behind it.
   notice.buttonLabel('OK');
   notice.onRequest(() => notice.close());
+}
+
+function showSkippedFiles(skipped, wereDropped) {
+  const { title, body } = describeSkippedFiles(skipped, { wereDropped });
+  showMessage(title, body);
 }
 
 export async function bootDesktop(bootOptions = {}) {
@@ -493,6 +498,7 @@ export async function bootDesktop(bootOptions = {}) {
     onPrintJobOpen: (jobID, opts) => {
       printManager.openJob(jobID, opts);
     },
+    onSkippedFiles: (skipped) => showSkippedFiles(skipped, false),
     onYoreFSMount: async (reqId, req) => {
       if (!yorefs) {
         aftertalkHost?.completeYoreFSMount(reqId, false, 'The desktop is not ready yet.');
@@ -702,7 +708,7 @@ export async function bootDesktop(bootOptions = {}) {
     if (!await persistence.flush()) throw new Error('The browser could not store the changes.');
   }
 
-  /** Saves and ends this session. When saving fails at first, the session goes on. */
+  /** Saves and ends this session. When saving fails at first, the session goes on. Later it can't. */
   async function stopSessionForHandoff() {
     if (!shuttingDown) {
       await terminalState?.host?.shell.flushFiles();
@@ -711,7 +717,11 @@ export async function bootDesktop(bootOptions = {}) {
       await endSession();
     }
     // Ending it may have changed something.
-    await saveForHandoff();
+    try {
+      await saveForHandoff();
+    } catch (err) {
+      throw Object.assign(err, { hasEndedSession: true });
+    }
     await persistence.close();
   }
 
@@ -798,11 +808,8 @@ export async function bootDesktop(bootOptions = {}) {
     // Over an emulator, the Terminal or the taskbar there is no AfterTalk window to find.
     const point = e.target?.closest?.('[data-dom-surface], .mac-window') ? null : { x: e.clientX, y: e.clientY };
     wm.focus('aftertalk');
-    const skipped = await readDroppedFiles([...files], (name, bytes) => aftertalkHost.dropFile(name, bytes, point));
-    if (skipped.length > 0) {
-      const { title, body } = describeSkippedFiles(skipped);
-      showMessage(title, body);
-    }
+    const skipped = await readFiles([...files], (name, bytes) => aftertalkHost.dropFile(name, bytes, point));
+    if (skipped.length > 0) showSkippedFiles(skipped, true);
   });
 
   // Hide boot splash once AfterTalk is live

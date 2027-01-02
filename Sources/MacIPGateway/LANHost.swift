@@ -27,6 +27,13 @@ public struct LANHost: Equatable, Sendable {
         self.dnsServer = dnsServer
     }
 
+    /// Whether the Macs can keep their addresses, and a port that was opened for `other` still works. The router and
+    /// the DNS server may differ.
+    func isSamePlace(as other: LANHost) -> Bool {
+        interface == other.interface && interfaceIndex == other.interfaceIndex
+            && hardwareAddress == other.hardwareAddress && address == other.address && subnet == other.subnet
+    }
+
     /// The network that this computer's traffic to the internet goes through. If that is not Ethernet or Wi-Fi,
     /// such as a VPN, the first one that is.
     ///

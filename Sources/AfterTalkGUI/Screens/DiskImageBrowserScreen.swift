@@ -78,13 +78,15 @@ struct DiskImageBrowserScreen: Screen {
     @UIBuilder private func renderIconView() -> Void {
         let availHeight = max(1, UI.contentRegionAvail.y)
         Child("##dimg_icons", size: ImVec2(0, availHeight)) { [self] in
+            // A double-click on a folder replaces `session.items` while the icons are drawn.
+            let items = session.items
             let availWidth = max(cellWidth, UI.contentRegionAvail.x)
             let columns = max(1, Int(availWidth / cellWidth))
-            let totalRows = max(1, (session.items.count + columns - 1) / columns)
+            let totalRows = max(1, (items.count + columns - 1) / columns)
             Dummy(size: ImVec2(availWidth, Float(totalRows) * cellHeight + 16))
 
-            ForEachIndex(0..<session.items.count) { [self] i in
-                let item = session.items[i]
+            ForEachIndex(0..<items.count) { [self] i in
+                let item = items[i]
                 let row = i / columns
                 let col = i % columns
                 let cellX = Float(col) * cellWidth + 8

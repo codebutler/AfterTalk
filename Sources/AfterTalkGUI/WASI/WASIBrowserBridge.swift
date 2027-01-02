@@ -499,10 +499,21 @@ private struct BrowserDesktopScene: Scene {
             if let firstPos = drops.first?.dropPos {
                 var stagedURLs: [URL] = []
                 let dropBatchDir = "/tmp/aftdrop-\(UUID().uuidString)"
-                try? FileManager.default.createDirectory(atPath: dropBatchDir, withIntermediateDirectories: true)
+                var counts: [String: Int] = [:]
+                let totals = Dictionary(drops.map { ($0.name, 1) }, uniquingKeysWith: +)
                 for drop in drops {
                     let safeName = drop.name.isEmpty ? "DroppedFile" : drop.name
-                    let url = URL(fileURLWithPath: "\(dropBatchDir)/\(safeName)")
+                    // Files from different folders can have the same name, so the second one goes into another folder.
+                    // A file and its AppleDouble companion (`._name`) stay side by side, which is how they are found.
+                    var folder = "\(dropBatchDir)/\(counts[safeName, default: 0])"
+                    if safeName.hasPrefix("._"), let files = totals[String(safeName.dropFirst(2))],
+                       files > 1, files != totals[safeName] {
+                        // The browser doesn't say which of the files it belongs to, and the wrong one must not get it.
+                        folder += "-companion"
+                    }
+                    counts[safeName, default: 0] += 1
+                    try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+                    let url = URL(fileURLWithPath: "\(folder)/\(safeName)")
                     if (try? drop.data.write(to: url)) != nil {
                         stagedURLs.append(url)
                     }
@@ -1099,6 +1110,20 @@ func wasi_gui_init(
                 appState.showNetBootActivity = false
                 appState.showARAPActivity = false
                 appState.showMCPActivity = false
+                appState.closeMCPAgentInstructions()
+                appState.showUpdateDialog = false
+                appState.showLaserWriterUtility = false
+                appState.laserWriterUtility.stop()
+                for window in appState.anaService.remoteWindows { appState.anaService.disconnectRemoteWindow(window) }
+                for window in appState.anaService.chatWindows { appState.anaService.closeChatWindow(window) }
+                for window in appState.timbuktuService.remoteWindows {
+                    appState.timbuktuService.disconnectRemoteWindow(window)
+                }
+                for info in appState.getInfoWindows { info.isOpen = false }
+                for info in appState.connectionInfoWindows { info.isOpen = false }
+                appState.anaService.audioController.close()
+                appState.login.cancel()
+                appState.dismissVolumeSelect()
                 appState.addressDraft.isOpen = false
                 for session in appState.browserSessions {
                     session.isOpen = false

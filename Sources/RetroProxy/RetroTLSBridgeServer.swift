@@ -322,6 +322,12 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
             )
         }
 
+        private func handshakeObserver(status: String) -> TLSHandshakeObserver {
+            TLSHandshakeObserver(
+                tracker: tracker, status: status, client: clientChannel, limit: .seconds(Int64(bridge.startTLSTimeoutSeconds))
+            )
+        }
+
         private func bootstrap(
             on eventLoop: any EventLoop,
             _ initialize: @escaping @Sendable (any Channel) -> EventLoopFuture<Void>
@@ -356,7 +362,7 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                 upstreamChannel.eventLoop.makeCompletedFuture {
                     let sslHandler = try NIOSSLClientHandler(context: sslContext, serverHostname: sniHost)
                     try upstreamChannel.pipeline.syncOperations.addHandlers([
-                        sslHandler, TLSHandshakeObserver(tracker: tracker, status: "TLS Connected"),
+                        sslHandler, handshakeObserver(status: "TLS Connected"),
                         makeUpstreamToClient(),
                     ])
                 }
@@ -384,7 +390,7 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                     // Added before the server can answer the handshake: this runs on the channel's event loop.
                     do {
                         try upstreamChannel.pipeline.syncOperations.addHandlers([
-                            TLSHandshakeObserver(tracker: tracker, status: "\(rule.startTLS.shortLabel) Connected"),
+                            handshakeObserver(status: "\(rule.startTLS.shortLabel) Connected"),
                             makeUpstreamToClient(),
                         ])
                     } catch {
@@ -591,19 +597,58 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
 
 /// Logs whether the TLS handshake with the server worked. TCP connects before it, so a connection alone does not
 /// show that the server's certificate was accepted.
+///
+/// A server that does not answer the handshake in time, such as one that waits for plain text, ends the connection.
 private final class TLSHandshakeObserver: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
 
     private let tracker: BridgeSessionTracker
     private let status: String
+    private let client: any Channel
+    private let limit: TimeAmount
+    private let deadline = Locked<Scheduled<Void>?>(nil)
 
-    init(tracker: BridgeSessionTracker, status: String) {
+    init(tracker: BridgeSessionTracker, status: String, client: any Channel, limit: TimeAmount) {
         self.tracker = tracker
         self.status = status
+        self.client = client
+        self.limit = limit
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        // With STARTTLS, the connection is there already.
+        if context.channel.isActive { startDeadline(on: context.channel) }
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        startDeadline(on: context.channel)
+        context.fireChannelActive()
+    }
+
+    private func startDeadline(on channel: any Channel) {
+        let task = channel.eventLoop.scheduleTask(in: limit) { [tracker, client] in
+            tracker.markFailed(RetroProxyServerError.upstreamTimeout)
+            client.close(promise: nil)
+            channel.close(promise: nil)
+        }
+        deadline.withLock { old in
+            old?.cancel()
+            old = task
+        }
+    }
+
+    private func cancelDeadline() {
+        deadline.withLock { task in
+            task?.cancel()
+            task = nil
+        }
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        if case .handshakeCompleted? = event as? TLSUserEvent { tracker.markOpened(status: status) }
+        if case .handshakeCompleted? = event as? TLSUserEvent {
+            cancelDeadline()
+            tracker.markOpened(status: status)
+        }
         context.fireUserInboundEventTriggered(event)
     }
 
@@ -613,6 +658,7 @@ private final class TLSHandshakeObserver: ChannelInboundHandler, Sendable {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        cancelDeadline()
         tracker.markFailed(nil)
         context.fireChannelInactive()
     }
@@ -680,7 +726,7 @@ private final class BridgeSessionTracker: Sendable {
         let reason: String
         if let error {
             // BoringSSL has no text of its own for this most common cause.
-            let detail = String(describing: error)
+            let detail = (error as? RetroProxyServerError)?.errorDescription ?? String(describing: error)
             reason = detail.contains("CERTIFICATE_VERIFY_FAILED") || error is NIOSSLExtraError
                 ? "The server's certificate is not trusted (\(detail))" : detail
         } else {

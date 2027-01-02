@@ -188,9 +188,9 @@ export function createWasiVfsBackend(wasi) {
       if (st.type === 'dir') throw makeFsError('EISDIR', `Is a directory: ${norm}`);
       return wasi.readFile(norm) || new Uint8Array(0);
     },
-    async writeFile(subPath, bytes, macMetadata = null) {
+    async writeFile(subPath, bytes, macMetadata = null, { isPartial = false } = {}) {
       const norm = normalizePath(subPath);
-      wasi.writeFile(norm, bytes);
+      wasi.writeFile(norm, bytes, { isPartial });
       if (!macMetadata) return;
       for (const [name, value] of [
         [FINDER_INFO_XATTR, macMetadata.finderInfo],
@@ -930,7 +930,8 @@ export class YoreFS {
     return textDecoder.decode(bytes);
   }
 
-  async writeFile(rawPath, data, cwd = '/') {
+  /** `isPartial` tells that a program still writes the file, and that the rest will follow. */
+  async writeFile(rawPath, data, cwd = '/', { isPartial = false } = {}) {
     const norm = normalizePath(rawPath, cwd, this.home);
     const { mount, backend, subPath } = this.resolveMount(norm);
     if (mount?.meta?.readOnly || backend.readOnly) {
@@ -942,7 +943,7 @@ export class YoreFS {
     const bytes = typeof data === 'string'
       ? textEncoder.encode(data)
       : (data instanceof Uint8Array ? data : new Uint8Array(data));
-    await backend.writeFile(subPath, bytes);
+    await backend.writeFile(subPath, bytes, null, { isPartial });
   }
 
   async appendFile(rawPath, data, cwd = '/') {

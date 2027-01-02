@@ -633,6 +633,8 @@ public enum TimbuktuError: Error, LocalizedError, Sendable, Equatable {
     case qdpDecodeFailed(String)
     /// Transport configuration or platform capability is unavailable (e.g., TCP/IP on WASI).
     case unsupportedTransport(String)
+    /// With this file, the attachments of a FlashNote are larger than Timbuktu can send.
+    case attachmentsTooLarge(String)
     /// The host is too old for something this client needs.
     case unsupportedHostVersion(String)
     /// The host is an old version that takes passwords only in a form others on the network can read, and
@@ -652,6 +654,7 @@ public enum TimbuktuError: Error, LocalizedError, Sendable, Equatable {
         case .sessionClosed: return "Timbuktu session closed"
         case .qdpDecodeFailed(let msg): return "Timbuktu QDP decode error: \(msg)"
         case .unsupportedTransport(let msg): return "Unsupported Timbuktu transport: \(msg)"
+        case .attachmentsTooLarge(let name): return "“\(name)” does not fit. Timbuktu can send 2 GB of attachments with one FlashNote"
         case .unsupportedHostVersion(let msg): return "This Timbuktu host is too old: \(msg)"
         case .reversiblePasswordRequired: return "This Timbuktu host accepts passwords only in a form others on the network can read"
         case .unsupportedPasswordMethod: return "This host asked for the password in a form others can read, which Timbuktu hosts of its version never do. The password was not sent"

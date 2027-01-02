@@ -368,6 +368,110 @@ struct RetroProxyAccessControlTests {
         }
     }
 
+    /// Answers one connection per request, as `answer` says.
+    private func withScripted(
+        _ answer: @escaping @Sendable (String) -> String, _ body: (_ site: String, _ proxyPort: UInt16) async throws -> Void
+    ) async throws {
+        let site = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { $0.pipeline.addHandler(Scripted(answer)) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let proxy = RetroHTTPProxyServer(configuration: RetroHTTPProxyConfiguration(
+            bindHost: "127.0.0.1", port: 0, transformMode: .retro, allowLocalDestinations: true
+        ))
+        let port = try await proxy.start()
+        try await body("http://127.0.0.1:\(site.localAddress!.port!)", port)
+        await proxy.stop()
+        try await site.close()
+    }
+
+    @Test("A download resumes uncompressed, and starts again when the server compresses it anyway")
+    func resumedCompressedDownload() async throws {
+        try await withScripted { request in
+            let request = request.lowercased()
+            let isPart = request.contains("\r\nrange:")
+            #expect(request.contains("accept-encoding: \(isPart ? "identity" : "gzip, deflate")\r\n"))
+            return isPart
+                ? "HTTP/1.1 206 Partial Content\r\nContent-Type: application/zip\r\nContent-Encoding: gzip\r\nContent-Range: bytes 5-8/9\r\nContent-Length: 4\r\n\r\npart"
+                : "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 9\r\n\r\nwhole zip"
+        } _: { site, port in
+            let answer = try await get("\(site)/file.zip", headers: "Range: bytes=5-\r\n", through: port)
+            #expect(answer.contains(" 200 ") && answer.hasSuffix("\r\n\r\nwhole zip"), "\(answer)")
+        }
+    }
+
+    @Test("Files with an encoding that the proxy does not know arrive", arguments: ["x-compress", "compress", "none", "utf-8"])
+    func unknownEncoding(name: String) async throws {
+        try await withScripted { _ in
+            "HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Encoding: \(name)\r\nContent-Length: 8\r\n\r\nthe file"
+        } _: { site, port in
+            let answer = try await get("\(site)/file.tar.Z", through: port)
+            #expect(answer.contains(" 200 ") && answer.hasSuffix("\r\n\r\nthe file"), "\(answer)")
+            // The browser has to know that it is packed.
+            if name.hasSuffix("compress") { #expect(answer.lowercased().contains("content-encoding: \(name)\r\n")) }
+        }
+    }
+
+    @Test("Cookies of a followed redirect go to the site as a browser would send them")
+    func cookiesForNextRequest() throws {
+        let plain = try #require(HTTPTargetEndpoint.parse(absoluteURL: "http://www.site.example/app/login?x=1"))
+        var request = HTTPRequest(method: "GET", target: "/", version: "HTTP/1.0", headers: [("Cookie", "k=1; sid=old; gone=1")])
+        let yesterday = Date().addingTimeInterval(-86_400).formatted(
+            .verbatim("\(day: .twoDigits)-\(month: .abbreviated)-\(year: .defaultDigits)", locale: Locale(identifier: "en_US_POSIX"), timeZone: .gmt, calendar: .init(identifier: .gregorian))
+        )
+        request.takeCookies([
+            "sid=site; Path=/; Domain=.site.example", "sid=app; Path=/app", "gone=; Expires=Fri, \(yesterday) 00:00:00 GMT",
+            "later=1; Expires=Fri, 01 Jan 2100 00:00:00 GMT", "other=1; Domain=elsewhere.example", "side=1; Path=/ap",
+        ], from: plain)
+        #expect(request.headerValue(named: "Cookie") == "k=1; sid=app; later=1; sid=site")
+        let root = try #require(HTTPTargetEndpoint.parse(absoluteURL: "http://site.example/login"))
+        request.headers = []
+        request.takeCookies([
+            "a=1", "a=; Path=/; Max-Age=0", "b=1; Domain=.site.example", "b=2; Domain=site.example",
+        ], from: root)
+        #expect(request.headerValue(named: "Cookie") == "b=2")
+        #expect(HTTPRequest.cookieDate("Sun, 06-Nov-94 08:49:37 GMT") == Date(timeIntervalSince1970: 784_111_777))
+
+        #expect(plain.maySetCookie("a=secure") && !plain.maySetCookie("a=1; Secure") && !plain.maySetCookie("__Host-a=1"))
+    }
+
+    @Test("Cookies of a redirect that the proxy follows reach the browser")
+    func cookiesOfFollowedRedirect() async throws {
+        let sslContext = try LoopbackTestCerts.makeServerSSLContext()
+        let secure = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers([
+                        NIOSSLServerHandler(context: sslContext),
+                        Scripted { request in
+                            // The site wants its new cookie right away, and no old one of that name.
+                            #expect(request.contains("\r\nCookie: c=3; a=1\r\n"), "\(request)")
+                            return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: b=2\r\nContent-Length: 2\r\n\r\nin"
+                        },
+                    ])
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let securePort = UInt16(secure.localAddress!.port!)
+        let plain = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { $0.pipeline.addHandler(Scripted { _ in
+                "HTTP/1.1 302 Found\r\nLocation: https://2130706433:\(securePort)/\r\nSet-Cookie: a=1; path=/\r\nSet-Cookie: d=4; Secure\r\n"
+                    + "Set-Cookie: e=5; Path=/other\r\nSet-Cookie: old=; Expires=Thu, 01-Jan-1970 00:00:00 GMT\r\nContent-Length: 0\r\n\r\n"
+            }) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let plainPort = UInt16(plain.localAddress!.port!)
+        let proxy = RetroHTTPProxyServer(configuration: RetroHTTPProxyConfiguration(
+            bindHost: "127.0.0.1", port: 0, allowInsecureUpstreamTLS: true, allowLocalDestinations: true
+        ))
+        let port = try await proxy.start()
+        let answer = try await get("http://2130706433:\(plainPort)/", headers: "Cookie: a=0; c=3; old=1\r\n", through: port)
+        #expect(answer.hasSuffix("\r\n\r\nin"), "\(answer)")
+        let cookies = answer.split(separator: "\r\n").filter { $0.lowercased().hasPrefix("set-cookie:") }
+        #expect(cookies.count == 4 && cookies[0].contains("a=1") && cookies[3].contains("b=2"), "\(cookies)")
+        await proxy.stop()
+        try await plain.close()
+        try await secure.close()
+    }
+
     /// Only macOS turns photos, so elsewhere each of them resumes.
     @Test("A browser that resumes a photo gets all of it if the proxy turns it or can't tell", arguments: [
         (orientation: UInt8(1), isCutOff: false), (6, false), (1, true),
@@ -794,6 +898,26 @@ struct RetroProxyAccessControlTests {
         let entries = bridge.logBuffer.snapshot()
         #expect(entries.contains { $0.status.contains("Connected") } == isTrusted, "\(entries.map(\.status))")
         #expect(entries.contains { $0.isError && $0.status.contains("TLS failed") } == !isTrusted, "\(entries.map(\.status))")
+    }
+
+    @Test("A server that never answers the TLS handshake does not hold the client", .timeLimit(.minutes(1)))
+    func tlsBridgeHandshakeDeadline() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let server = try await ServerBootstrap(group: group).bind(host: "127.0.0.1", port: 0).get()
+        let rule = TLSBridgeForwardRule(
+            name: "Mail", localHost: "127.0.0.1", localPort: 0, remoteHost: "127.0.0.1",
+            remotePort: UInt16(server.localAddress!.port!), startTLS: .none, enabled: true, allowInsecureTLS: true
+        )
+        let bridge = RetroTLSBridgeServer(startTLSTimeoutSeconds: 1)
+        let port = try #require(await bridge.start(rules: [rule])[rule.id])
+        let promise = group.next().makePromise(of: String.self)
+        _ = try await ClientBootstrap(group: group)
+            .channelInitializer { $0.pipeline.addHandler(Collector(promise: promise)) }
+            .connect(host: "127.0.0.1", port: Int(port)).get()
+        #expect(try await promise.futureResult.get() == "")
+        #expect(bridge.logBuffer.snapshot().contains { $0.isError && $0.status.contains("timed out") })
+        await bridge.stop()
+        try await server.close().get()
     }
 
     @Test("The TLS bridge limits its clients and closes silent connections", .timeLimit(.minutes(1)))
