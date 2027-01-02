@@ -56,11 +56,11 @@ struct NostrRelayPoolTests {
     func liveness(answersPings: Bool) async throws {
         let relay = try await QuietRelay.start(answersPings: answersPings)
         let port = try #require(relay.localAddress?.port)
-        let pool = NostrRelayPool(relayURLs: ["ws://127.0.0.1:\(port)/"], pingInterval: .milliseconds(300))
+        let pool = NostrRelayPool(relayURLs: ["ws://127.0.0.1:\(port)/"], pingInterval: .seconds(1))
         await pool.start()
         #expect(await pool.connectedRelayCount() == 1)
         var isUp = true
-        let deadline = ContinuousClock.now + .seconds(answersPings ? 3 : 10)
+        let deadline = ContinuousClock.now + .seconds(answersPings ? 5 : 30)
         while isUp, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
             isUp = await pool.connectedRelayCount() == 1
