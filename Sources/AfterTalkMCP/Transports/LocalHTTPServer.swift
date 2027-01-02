@@ -365,7 +365,9 @@ public actor LocalMCPHTTPServer {
     }
 }
 
-/// NIO HTTP/1.1 channel handler forwarding requests to ``LocalMCPHTTPServer``.
+/// Reads the HTTP requests of one connection and passes them to ``LocalMCPHTTPServer``.
+///
+/// `@unchecked`: SwiftNIO calls a handler only on its connection's event loop, which keeps its variables safe.
 private final class MCPNIOHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart

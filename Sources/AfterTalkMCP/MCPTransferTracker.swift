@@ -10,6 +10,7 @@
 public import Foundation
 public import MCP
 import AFPSession
+import Utilities
 
 /// Callback bridging backend transfer progress into the active MCP `Server.HandlerContext.reportProgress`.
 public typealias MCPProgressReporter = @Sendable (_ progress: Double, _ total: Double?, _ message: String?) async -> Void
@@ -191,13 +192,12 @@ public actor MCPTransferTracker {
 
 /// Bridges synchronous `AFPSession.ProgressHandler` callbacks into async ``MCPTransferTracker``
 /// updates and per-call MCP `notifications/progress` reports with light time throttling.
-final class MCPAFPProgressBridge: ProgressHandler, @unchecked Sendable {
+final class MCPAFPProgressBridge: ProgressHandler, Sendable {
     private let transferID: String
     private let phaseLabel: String
     private let tracker: MCPTransferTracker
     private let reporter: MCPProgressReporter?
-    private let lock = NSLock()
-    private var lastDispatched: Date = .distantPast
+    private let lastDispatched = Locked(Date.distantPast)
     private let minInterval: TimeInterval = 0.12
 
     init(
@@ -215,7 +215,7 @@ final class MCPAFPProgressBridge: ProgressHandler, @unchecked Sendable {
     func update(bytesTransferred: Int64, totalBytes: Int64?) {
         let now = Date()
         let isFinal = (totalBytes != nil && totalBytes! > 0 && bytesTransferred >= totalBytes!)
-        let shouldDispatch: Bool = lock.withLock {
+        let shouldDispatch: Bool = lastDispatched.withLock { lastDispatched in
             if isFinal || now.timeIntervalSince(lastDispatched) >= minInterval {
                 lastDispatched = now
                 return true
