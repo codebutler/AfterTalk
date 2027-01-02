@@ -18,13 +18,16 @@ private actor ScriptedWorkstation: ANADatagramTransport {
     private let stopDelay: Duration
     /// What it says about the login (`0x12`): privileges, an error, or nothing.
     private let login: Login
+    /// Whether the "OK" to an older command arrives just before the answer about the display.
+    private let hasLateReply: Bool
 
     enum Login { case known, forgotten, silent }
 
-    init(startStatus: Int16 = 0, stopDelay: Duration = .zero, login: Login = .known) {
+    init(startStatus: Int16 = 0, stopDelay: Duration = .zero, login: Login = .known, hasLateReply: Bool = false) {
         self.startStatus = startStatus
         self.stopDelay = stopDelay
         self.login = login
+        self.hasLateReply = hasLateReply
     }
 
     /// Sends something without being asked.
@@ -57,6 +60,7 @@ private actor ScriptedWorkstation: ANADatagramTransport {
         case ANAOpcodes.screenControl:
             guard let control = try? ANAWireCodec.decodeScreenControl(datagram.payload) else { return }
             if control.subcommandRaw == ANAScreenShareSubcommand.queryDisplay.rawValue {
+                if hasLateReply { acknowledge(datagram) }
                 let screen = ANAScreenShareControl(
                     sessionID: 0, subcommandRaw: 0, isBusy: false,
                     bounds: ANAQuickDrawRect(x: 0, y: 0, width: 64, height: 64), colorDepth: 16, isColor: true
@@ -291,6 +295,15 @@ struct ANASessionRecoveryTests {
         await #expect(throws: ANAClientError.self) { _ = try await session.startObserving(controlMode: .controlShared) }
         #expect(await !session.isObserving)
         #expect(await session.screenControlMode == .observe)
+        await session.disconnect()
+    }
+
+    @Test("A late reply to an older screen command is not taken for the display")
+    func lateScreenReply() async throws {
+        let session = await session(ScriptedWorkstation(hasLateReply: true))
+        #expect(try await session.queryScreenInfo().bounds.width == 64)
+        _ = try await session.startObserving()
+        #expect(await session.isObserving)
         await session.disconnect()
     }
 
