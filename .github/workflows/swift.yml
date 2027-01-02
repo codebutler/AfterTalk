@@ -11,7 +11,8 @@ on:
     types: [opened, synchronize, reopened, closed]
   schedule:
     # Nightly runtime sanitizer (TSan / ASan + UBSan) and release-mode test sweep.
-    - cron: '0 6 * * *'
+    # Not on the hour, when GitHub is busiest and drops runs, as on 2 January 2027.
+    - cron: '23 6 * * *'
   workflow_dispatch:
 
 # When a pull request is merged, its `closed` run has main as `github.ref`. In main's group it

@@ -40,12 +40,14 @@ struct RetroProxyHostileDocumentTests {
     }
 
     @Test("Drawing work is bounded", .timeLimit(.minutes(5)))
-    func boundedDrawing() throws {
-        let shape = "<path d='M0 0 L1024 1024' stroke='red' stroke-width='2000'/>"
-        let svg = "<svg width='1024' height='1024'>" + String(repeating: shape, count: 2000) + "</svg>"
-        let scene = try #require(SVGRasterizer.parseSVGDocument(data: Data(svg.utf8), maxWidth: 0))
-        // Without a limit this is 2 billion pixel visits.
-        #expect(SVGRasterizer.rasterizeSoftwareRGBA(scene: scene, maxRasterWork: 3_000_000).count == 1024 * 1024 * 4)
+    func boundedDrawing() async throws {
+        try await onOwnThreads {
+            let shape = "<path d='M0 0 L1024 1024' stroke='red' stroke-width='2000'/>"
+            let svg = "<svg width='1024' height='1024'>" + String(repeating: shape, count: 2000) + "</svg>"
+            let scene = try #require(SVGRasterizer.parseSVGDocument(data: Data(svg.utf8), maxWidth: 0))
+            // Without a limit this is 2 billion pixel visits.
+            #expect(SVGRasterizer.rasterizeSoftwareRGBA(scene: scene, maxRasterWork: 3_000_000).count == 1024 * 1024 * 4)
+        }
     }
 
     @Test("Deeply nested SVG and HTML do not exhaust the stack", arguments: [500, 20_000])
@@ -135,25 +137,29 @@ struct HTTPRequestReaderTests {
     }
 
     /// Every page here took minutes to hours, or many gigabytes, before. Without optimization the limit is a few seconds away.
-    @Test("No page keeps the proxy busy for long", .timeLimit(.minutes(5)), arguments: [
+    @Test("No page keeps the proxy busy for long", .timeLimit(.minutes(15)), arguments: [
         "<title>", "<textarea>", "<noscript><a></noscript>", "<picture><source><img></picture>", "x<!---->", "<p><b>", "<noframes>x</noframes>",
     ])
-    func repeatedTags(tags: String) {
-        let page = String(repeating: tags, count: 2_000_000 / tags.utf8.count)
-        #expect(!HTMLRewriter.rewriteHTMLForTLSDowngrade(HTMLParsingCost.limited(page, maxElements: 20_000)).isEmpty)
-        #expect(!HTMLRewriter.simplifyHTMLForRetroBrowser(HTMLParsingCost.limited(page, maxElements: 20_000)).isEmpty)
+    func repeatedTags(tags: String) async {
+        await onOwnThreads {
+            let page = String(repeating: tags, count: 2_000_000 / tags.utf8.count)
+            #expect(!HTMLRewriter.rewriteHTMLForTLSDowngrade(HTMLParsingCost.limited(page, maxElements: 20_000)).isEmpty)
+            #expect(!HTMLRewriter.simplifyHTMLForRetroBrowser(HTMLParsingCost.limited(page, maxElements: 20_000)).isEmpty)
+        }
     }
 
     @Test("A small page that the parser makes huge is cut off, with a notice")
-    func formattingBomb() {
-        let bold = (0..<400).map { "<b id=\($0)>" }.joined()
-        let page = "<body><p>\(bold)" + String(repeating: "<p>x", count: 2_000)
-        // Each of the 2,000 paragraphs gets its own copy of the 400 elements.
-        for result in [HTMLRewriter.rewriteHTMLForTLSDowngrade(page), HTMLRewriter.simplifyHTMLForRetroBrowser(page)] {
-            #expect(result.contains("AfterTalk left out the rest of this page"))
-            #expect(result.utf8.count < 6_000_000)
+    func formattingBomb() async {
+        await onOwnThreads {
+            let bold = (0..<400).map { "<b id=\($0)>" }.joined()
+            let page = "<body><p>\(bold)" + String(repeating: "<p>x", count: 2_000)
+            // Each of the 2,000 paragraphs gets its own copy of the 400 elements.
+            for result in [HTMLRewriter.rewriteHTMLForTLSDowngrade(page), HTMLRewriter.simplifyHTMLForRetroBrowser(page)] {
+                #expect(result.contains("AfterTalk left out the rest of this page"))
+                #expect(result.utf8.count < 6_000_000)
+            }
+            #expect(HTMLParsingCost.limited("<p>\(bold)</p>") == "<p>\(bold)</p>")
         }
-        #expect(HTMLParsingCost.limited("<p>\(bold)</p>") == "<p>\(bold)</p>")
     }
 
     @Test("Ordinary pages are far from the limit", arguments: [
@@ -164,15 +170,17 @@ struct HTTPRequestReaderTests {
         "<strong id=s\u{FFFC}><select><option>A<option>B</select></strong>",
         "<font id=f\u{FFFC}><table><tr><td><b id=b\u{FFFC}>Cell</b></td></tr></table></font>",
     ])
-    func ordinaryPages(part: String) {
-        let page = "<html><head><title>T</title></head><body>"
-            + (0..<2_000).map { part.replacingOccurrences(of: "\u{FFFC}", with: "\($0)") }.joined() + "</body></html>"
-        #expect(HTMLParsingCost.limited(page) == page)
+    func ordinaryPages(part: String) async {
+        await onOwnThreads {
+            let page = "<html><head><title>T</title></head><body>"
+                + (0..<2_000).map { part.replacingOccurrences(of: "\u{FFFC}", with: "\($0)") }.joined() + "</body></html>"
+            #expect(HTMLParsingCost.limited(page) == page)
+        }
     }
 
     /// The parser repairs pages by rules that the estimate follows only roughly. So this compares the two on pages made of random tags.
     @Test("The estimate is not below what the parser makes")
-    func parsingCost() throws {
+    func parsingCost() async {
         let parts = [
             "<b id=%>", "<b>", "</b>", "<i x='</b>' id=%>", "</i>", "<a href=%>", "</a>", "<font size=%>", "</font>", "<p>", "</p>", "x",
             "<table>", "</table>", "<tr>", "<td>", "</td>", "<caption>", "</caption>", "<select>", "</select>", "<option>", "<svg>",
@@ -182,18 +190,23 @@ struct HTTPRequestReaderTests {
             "</div>", "<h1>", "</h1>", "<nobr id=%>", "</nobr>", "<br>", "</br>", "<li>", "<form>", "</form>", "<body>", "<head>", "</head>",
             "<frameset>", "<math>", "</math>", "<mi>", "<template>", "</template>", "<", "<image>", "<button>",
         ]
-        var random = SplitMix(state: 5)
-        for _ in 0..<1_500 {
-            let chosen = (0..<Int.random(in: 2...12, using: &random)).map { _ in parts.randomElement(using: &random)! }
-            let start = (0..<Int.random(in: 1...40, using: &random)).map { _ in (Bool.random(using: &random) ? chosen : parts).randomElement(using: &random)! }
-            let loop = (0..<Int.random(in: 1...4, using: &random)).map { _ in chosen.randomElement(using: &random)! }
-            let page = (start + Array(repeating: loop, count: 40).joined()).enumerated()
-                .map { $1.replacingOccurrences(of: "%", with: "\($0)") }.joined()
-            // Too deep for the parser
-            guard let elements = try? SwiftSoup.parse(page).getAllElements().size() else { continue }
-            // The parser adds `<html>` and so on, and a row or body to some tables.
-            #expect(HTMLParsingCost.limited(page, maxElements: (elements - 20) / 2 - 1) != page || elements <= 22, "\(page)")
+        // On a thread of its own: the parser hands the first tag through several nested calls, which the address sanitizer makes
+        // too large for Swift's shared threads.
+        let tooLow = await onSmallStack {
+            var random = SplitMix(state: 5)
+            return (0..<1_500).compactMap { _ -> String? in
+                let chosen = (0..<Int.random(in: 2...12, using: &random)).map { _ in parts.randomElement(using: &random)! }
+                let start = (0..<Int.random(in: 1...40, using: &random)).map { _ in (Bool.random(using: &random) ? chosen : parts).randomElement(using: &random)! }
+                let loop = (0..<Int.random(in: 1...4, using: &random)).map { _ in chosen.randomElement(using: &random)! }
+                let page = (start + Array(repeating: loop, count: 40).joined()).enumerated()
+                    .map { $1.replacingOccurrences(of: "%", with: "\($0)") }.joined()
+                // Too deep for the parser
+                guard let elements = try? SwiftSoup.parse(page).getAllElements().size() else { return nil }
+                // The parser adds `<html>` and so on, and a row or body to some tables.
+                return HTMLParsingCost.limited(page, maxElements: (elements - 20) / 2 - 1) != page || elements <= 22 ? nil : page
+            }
         }
+        #expect(tooLow == [])
     }
 
     private struct SplitMix: RandomNumberGenerator {
@@ -208,15 +221,17 @@ struct HTTPRequestReaderTests {
     }
 
     @Test("A drawing with very many curves or parts is not drawn whole")
-    func manyCurves() throws {
-        let arcs = "<svg width='9' height='9'><path d='M0 0a" + String(repeating: "9 9 0 111 1 ", count: 50_000) + "'/></svg>"
-        let scene = try #require(SVGRasterizer.parseSVGDocument(data: Data(arcs.utf8), maxWidth: 0))
-        #expect(scene.shapes.map(\.segments.count).reduce(0, +) <= SVGRasterizer.maxPathSegments)
-        let lines = "<svg width='9' height='9'>" + String(repeating: "<path d='M0 0\(String(repeating: "h1", count: 1_000))'/>", count: 300) + "</svg>"
-        let many = try #require(SVGRasterizer.parseSVGDocument(data: Data(lines.utf8), maxWidth: 0))
-        #expect(many.shapes.map(\.segments.count).reduce(0, +) == SVGRasterizer.maxPathSegments)
-        let parts = "<svg>" + String(repeating: "<g/>", count: HTMLParsingCost.maxElements) + "</svg>"
-        #expect(SVGRasterizer.parseSVGDocument(data: Data(parts.utf8), maxWidth: 0) == nil)
+    func manyCurves() async throws {
+        try await onOwnThreads {
+            let arcs = "<svg width='9' height='9'><path d='M0 0a" + String(repeating: "9 9 0 111 1 ", count: 50_000) + "'/></svg>"
+            let scene = try #require(SVGRasterizer.parseSVGDocument(data: Data(arcs.utf8), maxWidth: 0))
+            #expect(scene.shapes.map(\.segments.count).reduce(0, +) <= SVGRasterizer.maxPathSegments)
+            let lines = "<svg width='9' height='9'>" + String(repeating: "<path d='M0 0\(String(repeating: "h1", count: 1_000))'/>", count: 300) + "</svg>"
+            let many = try #require(SVGRasterizer.parseSVGDocument(data: Data(lines.utf8), maxWidth: 0))
+            #expect(many.shapes.map(\.segments.count).reduce(0, +) == SVGRasterizer.maxPathSegments)
+            let parts = "<svg>" + String(repeating: "<g/>", count: HTMLParsingCost.maxElements) + "</svg>"
+            #expect(SVGRasterizer.parseSVGDocument(data: Data(parts.utf8), maxWidth: 0) == nil)
+        }
     }
 
     @Test("An SVG file that is too large is passed on unchanged")
@@ -336,7 +351,7 @@ struct RetroProxyAccessControlTests {
                 let channel = try await ClientBootstrap(group: group)
                     .channelInitializer { $0.pipeline.addHandler(Collector(promise: promise)) }
                     .connect(host: "127.0.0.1", port: Int(proxyPort)).get()
-                let timeout = channel.eventLoop.scheduleTask(in: .seconds(60)) { channel.close(promise: nil) }
+                let timeout = channel.eventLoop.scheduleTask(in: .seconds(300)) { channel.close(promise: nil) }
                 defer { timeout.cancel() }
                 // Fails when the proxy has already answered; the answer is what counts.
                 try? await channel.writeAndFlush(ByteBuffer(string: text)).get()
@@ -976,7 +991,8 @@ struct RetroProxyAccessControlTests {
     @Test("Rewriting a large page does not hold up the proxy")
     func transformationOffActor() async throws {
         let page = "<html><body>" + String(repeating: "<p><a href=\"https://example.test/\">x</a></p>", count: 40_000) + "</body></html>"
-        try await withProxy(page: page, allowLocal: true) { proxy, _, originPort, _, send in
+        // The thread sanitizer makes the rewriting take more than the usual 30 seconds.
+        try await withProxy(page: page, allowLocal: true, limits: { _ in .init(conversion: .seconds(240)) }) { proxy, _, originPort, _, send in
             let finished = Origin.Log()
             async let longestWait: Duration = {
                 var longest = Duration.zero

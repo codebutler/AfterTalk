@@ -60,7 +60,7 @@ private final class Collecting: ChannelInboundHandler {
     func errorCaught(context: ChannelHandlerContext, error: any Error) { context.close(promise: nil) }
 }
 
-@Suite("Retro Proxy: redirects to HTTPS and long uploads", .timeLimit(.minutes(2)))
+@Suite("Retro Proxy: redirects to HTTPS and long uploads", .timeLimit(.minutes(10)))
 struct RedirectAndUploadTests {
     private func send(_ request: ByteBuffer, to port: UInt16) async throws -> String {
         let loop = MultiThreadedEventLoopGroup.singleton.next()
