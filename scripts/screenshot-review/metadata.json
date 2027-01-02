@@ -214,7 +214,6 @@
       "files": {
         "printing": "settings-printing",
         "printing-airprint": "settings-printing-airprint",
-        "printing-settings": "settings-printing-settings",
         "printing-activity": "activity-printing"
       }
     },
@@ -733,7 +732,6 @@
       "peers-activity.png": "activity-peers-peers",
       "printing-activity.png": "activity-printing",
       "printing-airprint.png": "settings-printing-airprint",
-      "printing-settings.png": "settings-printing-settings",
       "printing.png": "settings-printing",
       "program-linking.png": "program-linking",
       "proxy.png": "settings-proxy-active",
@@ -1937,14 +1935,6 @@
       "slug": "settings-printing-airprint",
       "category": "Settings",
       "title": "Settings — Printing (AirPrint)",
-      "sources": [
-        "Sources/AfterTalkGUI/Screens/Settings/SettingsPrintingTab.swift"
-      ]
-    },
-    "settings-printing-settings": {
-      "slug": "settings-printing-settings",
-      "category": "Settings",
-      "title": "Settings — Printing (Settings)",
       "sources": [
         "Sources/AfterTalkGUI/Screens/Settings/SettingsPrintingTab.swift"
       ]

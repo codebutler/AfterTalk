@@ -10,20 +10,15 @@ AfterTalk prints in both directions. Your vintage Mac sees AfterTalk as a printe
 On the computer running AfterTalk:
 
 1. Open **Settings → Printing → Virtual Printers** and turn on the printers to offer. Choose **LaserWriter** if the Mac has the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver. Otherwise choose the ImageWriter, DeskWriter or StyleWriter that matches the driver it has.
-2. In the **Settings** tab, set **Destination** to **Save as PDF**, and click **Choose…** to pick an **Output Folder**.
+2. Above the list, set **Destination** to **Save as PDF**, and click **Choose…** to pick an **Output Folder**.
 3. Click **Start**.
 
-You can turn a printer on or off at any time, also while another one is printing. To change anything in the **Settings** tab, click **Stop** first.
+You can turn a printer on or off at any time, also while another one is printing. To change the settings above the list, click **Stop** first.
 
 ![The list of virtual printers in AfterTalk’s Printing settings, each with a checkbox](/AfterTalk/gui/light/printing.png)
 ![The list of virtual printers in AfterTalk’s Printing settings, each with a checkbox](/AfterTalk/gui/dark/printing.png)
 
 *Virtual printers in AfterTalk*
-
-![The Settings tab of AfterTalk’s Printing settings with the folder for PDF files](/AfterTalk/gui/light/printing-settings.png)
-![The Settings tab of AfterTalk’s Printing settings with the folder for PDF files](/AfterTalk/gui/dark/printing-settings.png)
-
-*Where printouts go*
 
 On the vintage Mac:
 
@@ -44,11 +39,11 @@ To see how a job is doing, click **Activity…** in AfterTalk’s Printing setti
 
 If a LaserWriter job is saved as a `.ps` file instead of a PDF, install Ghostscript on the computer running AfterTalk and print again. The same happens if Ghostscript needs more than two minutes or 768 MB of memory for the job. A job that is plain text, as some programs send over LPR, is saved as a `.txt` file.
 
-For ImageWriter printouts that look the part, select **Use classic green-bar paper for ImageWriters** in the **Settings** tab.
+For ImageWriter printouts that look the part, select **Use classic green-bar paper for ImageWriters** under **Settings → Printing → Virtual Printers**.
 
 ## Print on a modern printer
 
-1. In **Settings → Printing**, click **Stop** if the printers are running, and open the **Settings** tab.
+1. In **Settings → Printing**, click **Stop** if the printers are running, and open the **Virtual Printers** tab.
 2. Set **Destination** to **Forward to CUPS Printer** and pick your printer under **CUPS Printer**. On a Mac, that list has every printer from System Settings.
 3. Click **Start**.
 
