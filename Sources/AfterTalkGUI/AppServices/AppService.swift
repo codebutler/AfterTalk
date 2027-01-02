@@ -3,7 +3,7 @@
 //
 // What every service of the app has in common. To add a service, let its class conform to `SettingsService`,
 // `ActivityService` and `ToolbarService`, as they apply, in a file of this folder and add it to
-// `AppState.makeServices()`.
+// `AppState.makeServices()`. What AI assistants can do with it is `MCPService`, in `MCP/AppServices`.
 
 import AfterTalkClient
 import CImGui

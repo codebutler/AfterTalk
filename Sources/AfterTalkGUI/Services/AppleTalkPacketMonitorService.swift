@@ -14,7 +14,7 @@ import SwiftImGui
 
 /// Captures AppleTalk packets for the Packet Monitor tab.
 @MainActor
-final class AppleTalkPacketMonitorService {
+final class AppleTalkPacketMonitorService: Sendable {
     /// Bounded ring buffer capacity to keep memory and table rendering crisp.
     static let maxPackets = 2000
 

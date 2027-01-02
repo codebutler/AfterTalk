@@ -14,7 +14,7 @@ import SwiftImGui
 
 /// Runs the MacIP gateway and keeps its settings.
 @MainActor
-final class MacIPGatewayService {
+final class MacIPGatewayService: Sendable {
     static let settings = StoredSettings<MacIPGatewayService>(
         key: "AfterTalkGUI.MacIPGatewayConfig.v1",
         fields: [
