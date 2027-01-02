@@ -1249,7 +1249,7 @@ final class WASIVirtualEnvironment {
         // Only real text is called text: a Mac changes line ends and opens it in SimpleText. "????" is what
         // the Finder shows as a plain document.
         let detected = FileTypeDetector.detect(data: data, filename: name)
-        let isText = detected == nil && WASIMCPBridge.looksLikeText(data)
+        let isText = detected == nil && data.looksLikeText
         return ClassicMacFile(
             filename: name,
             fileType: ClassicMacFormats.FourCharCode(detected?.type ?? (isText ? "TEXT" : "????")),
@@ -1269,15 +1269,9 @@ final class WASIVirtualEnvironment {
                 base: file.filename, usedLowercased: &used, longNames: await client.afpVersion >= .afp30
             )
             var doneBytes: Int64 = 0
-            try await BrowserSession.uploadClassicMacFile(
-                client: client,
-                volumeID: volumeID,
-                directoryID: directoryID,
-                file: file,
-                remoteName: remoteName,
-                totalBytes: Int64(file.dataFork.count + file.resourceFork.count),
-                doneBytes: &doneBytes,
-                onStatus: { _, _, _ in }
+            try await ClassicMacAFPUnpackUploader.uploadFile(
+                file, remoteName: remoteName, client: client, volumeID: volumeID, directoryID: directoryID,
+                totalBytes: Int64(file.dataFork.count + file.resourceFork.count), doneBytes: &doneBytes
             )
         } catch {
             session.onError?(error.localizedDescription)

@@ -882,6 +882,8 @@ struct BOOTPAndBSDPWireTests {
             NetBoot1StaticReservationEntry(mac: "00:05:02:8a:14:c2", ip: "172.29.84.201"),
             NetBoot1StaticReservationEntry(mac: "00:0a:95:42:18:f0", ip: "172.29.84.202"),
         ])
+        #expect(NetBoot1StaticReservationEntry.pairs(in: " a=b ;\r\n, c ") == ["a=b", "c"])
+        #expect(NetBoot1StaticReservationEntry.reservation(from: "00:05:02:8a:14:c2") == nil)
         #expect(
             NetBoot1StaticReservationEntry.formatList(parsed)
                 == "00:05:02:8a:14:c2=172.29.84.201, 00:0a:95:42:18:f0=172.29.84.202"

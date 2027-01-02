@@ -471,11 +471,7 @@ extension SettingsScreen {
         case .ltoUDP:
             p.interface = "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
             p.rangeEnd = p.rangeStart
-            let firstZone = p.zones
-                .split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first { !$0.isEmpty }
-            p.zones = firstZone ?? ""
+            p.zones = RouterPortConfig.zoneNames(in: p.zones).first ?? ""
         case .tashTalk:
             appState.refreshSerialDevices()
             router.portModalUseCustomSerialPath = false
@@ -484,11 +480,7 @@ extension SettingsScreen {
                     ?? appState.links.tashTalkDevice
             }
             p.rangeEnd = p.rangeStart
-            let firstZone = p.zones
-                .split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first { !$0.isEmpty }
-            p.zones = firstZone ?? ""
+            p.zones = RouterPortConfig.zoneNames(in: p.zones).first ?? ""
         case .aurp, .p2p:
             p.seedMode = .nonSeed
         case .arap:

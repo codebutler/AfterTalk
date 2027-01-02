@@ -216,7 +216,7 @@ struct BrowserOnServerTests {
             if isReplaced { // By someone else: that file stays.
                 let other = try await setup.openWindow()
                 try await other.client.rename(volumeID: other.volumeID, directoryID: 2, oldPath: "Notes", newName: "Part")
-                try await BrowserSession.createFile(client: other.client, volumeID: other.volumeID, directoryID: 2, name: "Notes")
+                try await other.client.createFile(volumeID: other.volumeID, directoryID: 2, name: "Notes")
                 await transport.release()
                 try await Task.sleep(for: .seconds(3))
                 #expect(FileManager.default.fileExists(atPath: remote))
@@ -300,6 +300,37 @@ struct BrowserOnServerTests {
             let before = window.pathComponents
             window.navigateInto(inner)
             #expect(window.pathComponents == before + ["Folder", "Inner"])
+            await window.close(closeVolume: true)
+        }
+    }
+
+    @Test("Unpacking a .zip leaves the archives inside it alone, and All Layers unpacks them too", arguments: [false, true])
+    func unpackZip(allLayers: Bool) async throws {
+        try await withServer { setup in
+            let inner = MacBinary.encode(ClassicMacFile(
+                filename: "Hello", dataFork: Data("hello".utf8), resourceFork: Data([1, 2])
+            ))
+            try MacZipArchive.encode([
+                MacZipEntry(pathComponents: ["Games"], isDirectory: true),
+                MacZipEntry(pathComponents: ["Games", "Hello.bin"], dataFork: inner),
+            ]).write(to: setup.root.appendingPathComponent("Games.zip"))
+            // Already there, so the new folder gets another name.
+            try FileManager.default.createDirectory(
+                at: setup.root.appendingPathComponent("Games"), withIntermediateDirectories: true
+            )
+
+            let window = try await setup.openWindow()
+            window.unpackRemoteItem(try #require(window.items.first { $0.name == "Games.zip" }), allLayers: allLayers)
+            try await waitUntil { !window.isTransferring }
+            #expect(window.operationError == "")
+            let unpacked = setup.root.appendingPathComponent("Games 2")
+            if allLayers {
+                try await waitUntil { window.unpackSummary != nil }
+                #expect(try Data(contentsOf: unpacked.appendingPathComponent("Hello")) == Data("hello".utf8))
+            } else {
+                #expect(try Data(contentsOf: unpacked.appendingPathComponent("Hello.bin")) == inner)
+                #expect(window.unpackSummary == nil)
+            }
             await window.close(closeVolume: true)
         }
     }

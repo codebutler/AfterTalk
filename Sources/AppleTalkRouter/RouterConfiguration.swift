@@ -6,6 +6,7 @@
 
 public import Foundation
 public import AppleTalkCore
+import Utilities
 
 /// Transport type for a router port.
 ///
@@ -276,6 +277,11 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         self.forwardingPolicy = try c.decodeIfPresent(PortForwardingPolicy.self, forKey: .forwardingPolicy) ?? .unrestricted
     }
 
+    /// The zone names of a text with commas between them, without the spaces around each.
+    public static func zoneNames(in text: String) -> [String] {
+        text.split(separator: ",").map { $0.trimmingWhitespace() }.filter { !$0.isEmpty }
+    }
+
     /// Validate a single port configuration against AppleTalk Phase 2 / non-extended rules.
     ///
     /// - Extended ports (EtherTalk Phase 2): cable range `1...65279`, `1...255` zone names
@@ -375,10 +381,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
             throw RouterConfigError.invalidNetworkRange(rangeRaw)
         }
 
-        let zones = zonesRaw
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let zones = RouterPortConfig.zoneNames(in: zonesRaw)
         guard !zones.isEmpty else {
             throw RouterConfigError.missingSeedZones(port.interface)
         }

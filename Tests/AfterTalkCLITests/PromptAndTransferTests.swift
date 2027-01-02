@@ -192,6 +192,30 @@ struct MixedUpFileTests {
         }
     }
 
+    @Test("A folder whose cut name is taken gets a number, also beside a folder whose name differs in case")
+    func longNamesAndCase() async throws {
+        defer { computer.remove() }
+        for name in ["Quarterly Project Documentation", "quarterly project documentation"] {
+            try FileManager.default.createDirectory(
+                at: share.appendingPathComponent(name), withIntermediateDirectories: true
+            )
+        }
+        try MacZipArchive.encode(["2025", "2026"].map { year in
+            MacZipEntry(pathComponents: ["Quarterly Project Documentation - \(year)", year], file: ClassicMacFile(
+                filename: year, fileType: FourCharCode("TEXT"), creator: FourCharCode("ttxt"),
+                dataFork: Data(year.utf8), resourceFork: Data()
+            ))
+        }).write(to: computer.home.appendingPathComponent("reports.zip"))
+
+        try await whileSharing {
+            let result = try await run("put --unzip reports.zip .")
+            #expect(result.exitCode == 0, "\(result)")
+            let files = FileManager.default
+            #expect(files.fileExists(atPath: share.appendingPathComponent("Quarterly Project Documentation/2025").path))
+            #expect(files.fileExists(atPath: share.appendingPathComponent("Quarterly Project Documentati 2/2026").path))
+        }
+    }
+
     @Test("The export of a whole volume can be put back into a volume with that name")
     func wholeVolume() async throws {
         defer { computer.remove() }

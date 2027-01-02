@@ -241,10 +241,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
     }
 
     private var parsedZones: [String] {
-        zones
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        RouterPortConfig.zoneNames(in: zones)
     }
 }
 
@@ -518,12 +515,7 @@ final class AppleTalkRouterService {
     func openAddPortModal(defaultInterface: String) {
         let nextBase = nextAvailableNetworkBase()
         let inheritedZone = ports
-            .compactMap { draft -> String? in
-                draft.zones
-                    .split(separator: ",")
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .first { !$0.isEmpty }
-            }
+            .compactMap { RouterPortConfig.zoneNames(in: $0.zones).first }
             .first ?? ""
         editingPortID = nil
         portModalDraft = RouterPortDraft(

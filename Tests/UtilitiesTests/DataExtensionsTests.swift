@@ -157,4 +157,14 @@ import Testing
         buffer.discardFirst(buffer.count)
         #expect(buffer.isEmpty && buffer.startIndex == 0)
     }
+
+    @Test("Text has no zero byte and few control characters")
+    func looksLikeText() {
+        #expect(Data().looksLikeText)
+        #expect(Data("Line\r\tNext\u{0C}".utf8).looksLikeText)
+        #expect(!Data([0x41, 0]).looksLikeText)
+        #expect(!Data([0x41, 0x42, 1]).looksLikeText)
+        // Only the start is looked at, also in a slice.
+        #expect((Data([0]) + Data(repeating: 0x41, count: 600) + Data([0]))[1...].looksLikeText)
+    }
 }
