@@ -353,7 +353,25 @@ final class SetupWizardState {
     func applyAndFinish(appState: AppState) {
         statusError = ""
 
-        // 1. System & Network preferences. The name comes first, because the services start with it.
+        applySystemSettings(appState: appState)
+        applyRouter(appState: appState)
+        applyFileSharing(appState: appState)
+        applyPrinters(appState: appState)
+        applyRetroProxy(appState: appState)
+        applyPeerSharing(appState: appState)
+        applyMCPServer(appState: appState)
+        applyOtherServices(appState: appState)
+
+        // Pin every service enabled in the Setup Assistant onto the floating toolbar
+        // so anything enabled during first-run setup stays visible even if later toggled off.
+        appState.pinToolbarServices(ToolbarServiceButton.servicesEnabled(in: draft))
+
+        // Mark completed, close wizard, and bring up main AfterTalk windows
+        appState.completeSetupWizard()
+    }
+
+    /// The computer's name comes first, because the services start with it.
+    private func applySystemSettings(appState: AppState) {
         appState.computerName.choose(draft.computerName)
         if selectedInterface.isEmpty, let first = appState.links.interfaces.first {
             selectedInterface = first
@@ -363,69 +381,15 @@ final class SetupWizardState {
         if appState.mountUIPlatform == .linux && !linuxMountBaseDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             appState.fskitService.setLinuxMountBaseDirectory(linuxMountBaseDirectory)
         }
+    }
 
-        // 1b. AppleTalk Router (Real Vintage Mac Hardware)
+    private func applyRouter(appState: AppState) {
         let router = appState.routerService
         if draft.enableRouter && isRerun && !router.ports.isEmpty {
             // The assistant only asks for on or off, so the ports and AURP tunnels set up later stay.
             router.start()
         } else if draft.enableRouter {
-            let etherIface: String = {
-                let candidate = selectedInterface
-                let lower = candidate.lowercased()
-                if !candidate.isEmpty
-                    && !lower.hasPrefix("ltoudp://")
-                    && !lower.hasPrefix("aurp://")
-                    && !lower.hasPrefix("tashtalk://") {
-                    return candidate
-                }
-                return appState.links.interfaces.first { iface in
-                    let l = iface.lowercased()
-                    return !l.isEmpty && !l.hasPrefix("ltoudp://") && !l.hasPrefix("aurp://") && !l.hasPrefix("tashtalk://")
-                } ?? "en0"
-            }()
-            let zone = draft.routerZoneName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let effectiveZone = zone.isEmpty ? "AfterTalk" : zone
-            let rangeStart = draft.routerRangeStart.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rangeEnd = draft.routerRangeEnd.trimmingCharacters(in: .whitespacesAndNewlines)
-
-            var ports: [RouterPortDraft] = [
-                RouterPortDraft(
-                    kind: .etherTalk,
-                    interface: etherIface,
-                    seedMode: routerSeedMode,
-                    rangeStart: rangeStart.isEmpty ? "100" : rangeStart,
-                    rangeEnd: rangeEnd.isEmpty ? "105" : rangeEnd,
-                    zones: effectiveZone
-                )
-            ]
-            if draft.routerBridgeLToUDP && router.platformLabels.supportsLToUDP {
-                ports.append(
-                    RouterPortDraft(
-                        kind: .ltoUDP,
-                        interface: "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)",
-                        seedMode: routerSeedMode,
-                        rangeStart: "200",
-                        rangeEnd: "200",
-                        zones: effectiveZone
-                    )
-                )
-            }
-            let serialPath = draft.routerTashTalkDevice.trimmingCharacters(in: .whitespacesAndNewlines)
-            if draft.routerBridgeTashTalk && !serialPath.isEmpty
-                && router.platformLabels.routerPortKinds.contains(.tashTalk) {
-                ports.append(
-                    RouterPortDraft(
-                        kind: .tashTalk,
-                        interface: serialPath,
-                        seedMode: routerSeedMode,
-                        rangeStart: "300",
-                        rangeEnd: "300",
-                        zones: effectiveZone
-                    )
-                )
-            }
-            router.ports = ports
+            router.ports = routerPorts(appState: appState)
             router.selectedPortIndex = 0
             router.persistPorts()
             if router.isRunning || router.isStarting {
@@ -437,8 +401,70 @@ final class SetupWizardState {
         } else {
             router.autoStart = false
         }
+    }
 
-        // 2. File Sharing (AppleShare)
+    /// The Ethernet port, and the LocalTalk ports that were asked for.
+    private func routerPorts(appState: AppState) -> [RouterPortDraft] {
+        let router = appState.routerService
+        let etherIface: String = {
+            let candidate = selectedInterface
+            let lower = candidate.lowercased()
+            if !candidate.isEmpty
+                && !lower.hasPrefix("ltoudp://")
+                && !lower.hasPrefix("aurp://")
+                && !lower.hasPrefix("tashtalk://") {
+                return candidate
+            }
+            return appState.links.interfaces.first { iface in
+                let l = iface.lowercased()
+                return !l.isEmpty && !l.hasPrefix("ltoudp://") && !l.hasPrefix("aurp://") && !l.hasPrefix("tashtalk://")
+            } ?? "en0"
+        }()
+        let zone = draft.routerZoneName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveZone = zone.isEmpty ? "AfterTalk" : zone
+        let rangeStart = draft.routerRangeStart.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rangeEnd = draft.routerRangeEnd.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var ports: [RouterPortDraft] = [
+            RouterPortDraft(
+                kind: .etherTalk,
+                interface: etherIface,
+                seedMode: routerSeedMode,
+                rangeStart: rangeStart.isEmpty ? "100" : rangeStart,
+                rangeEnd: rangeEnd.isEmpty ? "105" : rangeEnd,
+                zones: effectiveZone
+            )
+        ]
+        if draft.routerBridgeLToUDP && router.platformLabels.supportsLToUDP {
+            ports.append(
+                RouterPortDraft(
+                    kind: .ltoUDP,
+                    interface: "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)",
+                    seedMode: routerSeedMode,
+                    rangeStart: "200",
+                    rangeEnd: "200",
+                    zones: effectiveZone
+                )
+            )
+        }
+        let serialPath = draft.routerTashTalkDevice.trimmingCharacters(in: .whitespacesAndNewlines)
+        if draft.routerBridgeTashTalk && !serialPath.isEmpty
+            && router.platformLabels.routerPortKinds.contains(.tashTalk) {
+            ports.append(
+                RouterPortDraft(
+                    kind: .tashTalk,
+                    interface: serialPath,
+                    seedMode: routerSeedMode,
+                    rangeStart: "300",
+                    rangeEnd: "300",
+                    zones: effectiveZone
+                )
+            )
+        }
+        return ports
+    }
+
+    private func applyFileSharing(appState: AppState) {
         let sharing = appState.fileSharingService
         let earlierVolumes = sharing.volumes
         sharing.allowGuest = draft.fileSharingAllowGuest
@@ -455,20 +481,7 @@ final class SetupWizardState {
             && (shownVolume != nil || !sharing.volumes.contains { $0.path == trimmedSharePath })
         // With file sharing off, going through the assistant again adds no folder to share.
         if !trimmedSharePath.isEmpty && isNewShare && (!isRerun || draft.enableFileSharing) {
-            // A folder that was picked in the browser has an address (`fsa://`) instead of a path, and is there.
-            if draft.enableFileSharing && !trimmedSharePath.hasPrefix("fsa://") {
-                let folder = (trimmedSharePath as NSString).expandingTildeInPath
-                do {
-                    try FileManager.default.createDirectory(
-                        at: URL(fileURLWithPath: folder, isDirectory: true), withIntermediateDirectories: true
-                    )
-                } catch {
-                    appState.showError(
-                        title: "The folder \u{201C}\(trimmedSharePath)\u{201D} could not be created.",
-                        message: error.localizedDescription
-                    )
-                }
-            }
+            createSharedFolder(trimmedSharePath, appState: appState)
             let volName = draft.sharedVolumeName.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedVolName = volName.isEmpty
                 ? (URL(fileURLWithPath: trimmedSharePath).lastPathComponent.isEmpty ? "Public" : URL(fileURLWithPath: trimmedSharePath).lastPathComponent)
@@ -494,8 +507,26 @@ final class SetupWizardState {
         } else if sharing.isRunning || sharing.isStarting {
             sharing.stop(persistStop: true)
         }
+    }
 
-        // 3. Virtual Classic AppleTalk Printers
+    private func createSharedFolder(_ trimmedSharePath: String, appState: AppState) {
+        // A folder that was picked in the browser has an address (`fsa://`) instead of a path, and is there.
+        if draft.enableFileSharing && !trimmedSharePath.hasPrefix("fsa://") {
+            let folder = (trimmedSharePath as NSString).expandingTildeInPath
+            do {
+                try FileManager.default.createDirectory(
+                    at: URL(fileURLWithPath: folder, isDirectory: true), withIntermediateDirectories: true
+                )
+            } catch {
+                appState.showError(
+                    title: "The folder \u{201C}\(trimmedSharePath)\u{201D} could not be created.",
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    private func applyPrinters(appState: AppState) {
         let printing = appState.printSharingService
         let earlierPrintDirectory = printing.outputDirectory
         printing.enableLaserWriter = draft.enableLaserWriter
@@ -527,8 +558,9 @@ final class SetupWizardState {
         } else if printing.isRunning || printing.isStarting {
             printing.stop(persistStop: true)
         }
+    }
 
-        // 4. Retro Web Proxy & TLS Bridge
+    private func applyRetroProxy(appState: AppState) {
         let proxy = appState.retroProxyService
         proxy.httpPort = draft.proxyPort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "1984" : draft.proxyPort
         proxy.transformModeIndex = draft.proxyTransformModeIndex
@@ -547,8 +579,9 @@ final class SetupWizardState {
         } else if proxy.isTLSRunning || proxy.isTLSStarting {
             proxy.stopTLSBridge(persistStop: true)
         }
+    }
 
-        // 5. AfterTalk P2P
+    private func applyPeerSharing(appState: AppState) {
         let p2p = appState.p2pService
         let cleanZone = draft.p2pZoneName.trimmingCharacters(in: .whitespacesAndNewlines)
         p2p.zoneName = cleanZone.isEmpty ? "AfterTalk" : cleanZone
@@ -560,8 +593,9 @@ final class SetupWizardState {
         } else {
             p2p.stop(persistStop: true)
         }
+    }
 
-        // 6. MCP Server (AI Agents)
+    private func applyMCPServer(appState: AppState) {
         let mcp = appState.mcpService
         mcp.readOnly = draft.mcpReadOnly
         mcp.isEnabled = draft.enableMCP
@@ -574,8 +608,9 @@ final class SetupWizardState {
         } else {
             mcp.stop(persistStop: true)
         }
+    }
 
-        // 7. Additional Services (Extras)
+    private func applyOtherServices(appState: AppState) {
         let timeSrv = appState.timeServerService
         timeSrv.autoStart = draft.enableTimeServer
         timeSrv.persistConfig()
@@ -618,13 +653,6 @@ final class SetupWizardState {
         } else if netBoot.isRunning || netBoot.isStarting {
             netBoot.stop(persistStop: true)
         }
-
-        // Pin every service enabled in the Setup Assistant onto the floating toolbar
-        // so anything enabled during first-run setup stays visible even if later toggled off.
-        appState.pinToolbarServices(ToolbarServiceButton.servicesEnabled(in: draft))
-
-        // Mark completed, close wizard, and bring up main AfterTalk windows
-        appState.completeSetupWizard()
     }
 
     func skip(appState: AppState) {

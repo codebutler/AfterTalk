@@ -658,29 +658,7 @@ final class WASIVirtualEnvironment {
         // Wire browser P2P fabric (`BroadcastChannel` multi-tab + WebRTC) into `P2PManager`.
         WASIP2PBridge.installHooks()
 
-        // Wire P2P auto-bridge local interfaces, RouterService handoff, and AFPServer P2P ACLs
-        // matching native `main.swift` so WASI shares the exact same lifecycle orchestration.
-        appState.p2pService.localInterfacesProvider = { ["wasm0"] }
-        appState.routerService.onRouterWillStart = { [weak appState] in
-            await appState?.p2pService.prepareForUserRouterStart()
-        }
-        appState.routerService.onRouterStateChanged = { [weak appState] router in
-            appState?.p2pService.attachRouter(router)
-            appState?.arapService.followRouter()
-        }
-        appState.fileSharingService.onServerStateChanged = { [weak appState] core in
-            appState?.p2pService.attachAFPServer(core)
-        }
-        appState.p2pService.onManagerReplaced = { [weak self, weak appState] in
-            guard let self, let appState else { return }
-            if let manager = appState.p2pService.manager { startStandaloneP2PNodeRelay(manager: manager) }
-            let sharing = appState.fileSharingService
-            if sharing.isRunning || sharing.isStarting { sharing.restart(on: appState.serviceNetworks) }
-        }
-        appState.fileSharingService.onPeerOverridesMoved = { [weak appState] in appState?.p2pService.refreshSnapshot() }
-        appState.fileSharingService.p2pManagerProvider = { [weak appState] in
-            appState?.p2pService.manager
-        }
+        connectServices(of: appState)
 
         // Wire browser virtual UDP (:387) into RFC 1504 AURP (`AURPTunnelService` & `AURPRouterPort`).
         AURPWireLinkRegistry.registerDefaultFactory { peerHost, peerPort, localPort in
@@ -704,22 +682,7 @@ final class WASIVirtualEnvironment {
         let serverName = appState.computerName.name
         hostedServerName = serverName
 
-        // Configure browser virtual TCP/IP defaults (`10.0.2.1/24`, Retro Proxy `:8080`,
-        // MacIP pool `10.0.2.200–10.0.2.240`) so starting services works out of the box. Settings that were
-        // changed before the page was reloaded stay. The pool follows from the subnet when MacIP starts.
-        if Self.isVirtualLANMode {
-            if !RetroProxyService.settings.areStored() {
-                appState.retroProxyService.httpBindHost = "10.0.2.1"
-                appState.retroProxyService.httpPort = "8080"
-            }
-            if !MacIPGatewayService.settings.areStored() {
-                appState.macIPGatewayService.subnetCIDR = "10.0.2.0/24"
-                appState.macIPGatewayService.gatewayIPDisplay = "10.0.2.1"
-            }
-            if appState.macIPGatewayService.dnsServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                appState.macIPGatewayService.dnsServer = "10.0.2.1"
-            }
-        }
+        setPageAddresses(appState: appState)
         // Looked up now: starting the services stores their settings.
         let hadStoredSharing = FileSharingService.settings.areStored()
         let hadStoredPrinting = PrintSharingService.settings.areStored()
@@ -746,24 +709,7 @@ final class WASIVirtualEnvironment {
             }
 
             do {
-                // 0. In virtual LAN demo mode, start Peer Sharing and seed `wasm0` with its safe
-                //    `.softSeed` `AppleTalkRouter` BEFORE `WASIVirtualEnvironment.node` and local
-                //    Classic Macs boot, so every virtual Mac acquires a directly routable Phase 2
-                //    address (`100-105`) and immediately learns remote P2P zones via ZIP/RTMP.
-                var seededLocalBridge: (routerAddress: AppleTalkAddress, range: AppleTalkNetworkRange, defaultZone: String)?
-                if Self.isVirtualLANMode && Self.autoStartP2P && !Self.userStoppedP2P {
-                    let p2p = appState.p2pService
-                    if !hadPersistedP2P || p2p.isEnabled {
-                        if let mgr = p2p.manager {
-                            let cfg = p2p.buildNodeConfig()
-                            await mgr.updateConfig { $0 = cfg }
-                        }
-                        p2p.start()
-                        if let mgr = p2p.manager {
-                            seededLocalBridge = await mgr.ensureLocalBridgeReady()
-                        }
-                    }
-                }
+                let seededLocalBridge = await seedLocalBridge(hadPersistedP2P: hadPersistedP2P, appState: appState)
 
                 // Start the zero-idle-overhead standalone P2P node relay for non-router-bridged
                 // peers (Public Guests and Trusted Peers with `allowRouterBridge == false`).
@@ -784,31 +730,10 @@ final class WASIVirtualEnvironment {
                     ))
                 }
 
-                // 2. Show the server and its built-in volume in Settings -> AppleShare.
+                showBuiltInVolume(
+                    named: volumeName, serverName: serverName, hadStoredSharing: hadStoredSharing, appState: appState
+                )
                 let sharing = appState.fileSharingService
-                sharing.serverName = serverName
-                if hadStoredSharing {
-                    for index in sharing.volumes.indices where sharing.volumes[index].path.hasPrefix("memory://") {
-                        sharing.volumes[index].path = Self.sharedVolumePath
-                    }
-                    // The browser does not let a page keep a folder of the user's disk after a reload.
-                    sharing.volumes.removeAll { $0.path.hasPrefix("fsa://") }
-                } else {
-                    sharing.volumes = [SharedVolumeConfig(
-                        name: volumeName,
-                        path: Self.sharedVolumePath,
-                        p2pAudience: Self.isVirtualLANMode ? .publicReadOnly : .localLANOnly,
-                        isReadOnly: false,
-                        // The emulated Mac signs in as a guest and must be able to save to its own shared folder.
-                        guestReadOnly: false
-                    )]
-                    sharing.autoStart = true
-                    sharing.enableTCP = Self.isVirtualLANMode
-                    sharing.tcpPort = "548"
-                    sharing.enableBonjour = false
-                    sharing.enableSLP = Self.isVirtualLANMode
-                }
-                sharing.selectedVolumeIndex = 0
 
                 // 3. Start the AFP server if it ran last time. Passwords are not kept, so without guests nobody could
                 //    log in to it after a page reload: a normal start then says which password to enter, or that the
@@ -834,28 +759,7 @@ final class WASIVirtualEnvironment {
                     }
                 }
 
-                // 4. In virtual LAN demo mode, automatically start the default "AfterTalk LaserWriter"
-                //    PAP virtual printer on our EtherTalk Phase 2 node so System 7.5.5 and Mac OS 8.1
-                //    discover it immediately in Chooser -> LaserWriter 8 without extra setup. Printers that
-                //    were chosen before the page was reloaded start instead.
-                if Self.isVirtualLANMode {
-                    let printing = appState.printSharingService
-                    if !hadStoredPrinting {
-                        printing.enableLaserWriter = true
-                        printing.enableImageWriterII = false
-                        printing.enableImageWriterLQ = false
-                        printing.enableDeskWriter = false
-                        printing.enableStyleWriter = false
-                        printing.enableLPR = false
-                        printing.destinationKind = PrintDestinationKind.savePDF.rawValue
-                    }
-                    if printing.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        printing.outputDirectory = "/Downloads/AfterTalk Prints"
-                    }
-                    if printing.canStartVirtualPrinters, !hadStoredPrinting || printing.autoStart {
-                        printing.start(on: appState.serviceNetworks)
-                    }
-                }
+                startPrinters(hadStoredPrinting: hadStoredPrinting, appState: appState)
 
                 // 5. Start live NBP + SLP discovery across the virtual EtherTalk & TCP/IP LAN.
                 appState.startDiscovery()
@@ -880,6 +784,128 @@ final class WASIVirtualEnvironment {
             }
         }
         serverTasks.append(bootTask)
+    }
+
+    /// Wire P2P auto-bridge local interfaces, RouterService handoff, and AFPServer P2P ACLs
+    /// matching native `main.swift` so WASI shares the exact same lifecycle orchestration.
+    private func connectServices(of appState: AppState) {
+        appState.p2pService.localInterfacesProvider = { ["wasm0"] }
+        appState.routerService.onRouterWillStart = { [weak appState] in
+            await appState?.p2pService.prepareForUserRouterStart()
+        }
+        appState.routerService.onRouterStateChanged = { [weak appState] router in
+            appState?.p2pService.attachRouter(router)
+            appState?.arapService.followRouter()
+        }
+        appState.fileSharingService.onServerStateChanged = { [weak appState] core in
+            appState?.p2pService.attachAFPServer(core)
+        }
+        appState.p2pService.onManagerReplaced = { [weak self, weak appState] in
+            guard let self, let appState else { return }
+            if let manager = appState.p2pService.manager { startStandaloneP2PNodeRelay(manager: manager) }
+            let sharing = appState.fileSharingService
+            if sharing.isRunning || sharing.isStarting { sharing.restart(on: appState.serviceNetworks) }
+        }
+        appState.fileSharingService.onPeerOverridesMoved = { [weak appState] in appState?.p2pService.refreshSnapshot() }
+        appState.fileSharingService.p2pManagerProvider = { [weak appState] in
+            appState?.p2pService.manager
+        }
+    }
+
+    /// Configure browser virtual TCP/IP defaults (`10.0.2.1/24`, Retro Proxy `:8080`,
+    /// MacIP pool `10.0.2.200–10.0.2.240`) so starting services works out of the box. Settings that were
+    /// changed before the page was reloaded stay. The pool follows from the subnet when MacIP starts.
+    private func setPageAddresses(appState: AppState) {
+        if Self.isVirtualLANMode {
+            if !RetroProxyService.settings.areStored() {
+                appState.retroProxyService.httpBindHost = "10.0.2.1"
+                appState.retroProxyService.httpPort = "8080"
+            }
+            if !MacIPGatewayService.settings.areStored() {
+                appState.macIPGatewayService.subnetCIDR = "10.0.2.0/24"
+                appState.macIPGatewayService.gatewayIPDisplay = "10.0.2.1"
+            }
+            if appState.macIPGatewayService.dnsServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                appState.macIPGatewayService.dnsServer = "10.0.2.1"
+            }
+        }
+    }
+
+    /// In virtual LAN demo mode, start Peer Sharing and seed `wasm0` with its safe
+    /// `.softSeed` `AppleTalkRouter` BEFORE `WASIVirtualEnvironment.node` and local
+    /// Classic Macs boot, so every virtual Mac acquires a directly routable Phase 2
+    /// address (`100-105`) and immediately learns remote P2P zones via ZIP/RTMP.
+    private func seedLocalBridge(
+        hadPersistedP2P: Bool, appState: AppState
+    ) async -> (routerAddress: AppleTalkAddress, range: AppleTalkNetworkRange, defaultZone: String)? {
+        var seededLocalBridge: (routerAddress: AppleTalkAddress, range: AppleTalkNetworkRange, defaultZone: String)?
+        if Self.isVirtualLANMode && Self.autoStartP2P && !Self.userStoppedP2P {
+            let p2p = appState.p2pService
+            if !hadPersistedP2P || p2p.isEnabled {
+                if let mgr = p2p.manager {
+                    let cfg = p2p.buildNodeConfig()
+                    await mgr.updateConfig { $0 = cfg }
+                }
+                p2p.start()
+                if let mgr = p2p.manager {
+                    seededLocalBridge = await mgr.ensureLocalBridgeReady()
+                }
+            }
+        }
+        return seededLocalBridge
+    }
+
+    /// Show the server and its built-in volume in Settings -> AppleShare.
+    private func showBuiltInVolume(named volumeName: String, serverName: String, hadStoredSharing: Bool, appState: AppState) {
+        let sharing = appState.fileSharingService
+        sharing.serverName = serverName
+        if hadStoredSharing {
+            for index in sharing.volumes.indices where sharing.volumes[index].path.hasPrefix("memory://") {
+                sharing.volumes[index].path = Self.sharedVolumePath
+            }
+            // The browser does not let a page keep a folder of the user's disk after a reload.
+            sharing.volumes.removeAll { $0.path.hasPrefix("fsa://") }
+        } else {
+            sharing.volumes = [SharedVolumeConfig(
+                name: volumeName,
+                path: Self.sharedVolumePath,
+                p2pAudience: Self.isVirtualLANMode ? .publicReadOnly : .localLANOnly,
+                isReadOnly: false,
+                // The emulated Mac signs in as a guest and must be able to save to its own shared folder.
+                guestReadOnly: false
+            )]
+            sharing.autoStart = true
+            sharing.enableTCP = Self.isVirtualLANMode
+            sharing.tcpPort = "548"
+            sharing.enableBonjour = false
+            sharing.enableSLP = Self.isVirtualLANMode
+        }
+        sharing.selectedVolumeIndex = 0
+    }
+
+    /// In virtual LAN demo mode, automatically start the default "AfterTalk LaserWriter"
+    /// PAP virtual printer on our EtherTalk Phase 2 node so System 7.5.5 and Mac OS 8.1
+    /// discover it immediately in Chooser -> LaserWriter 8 without extra setup. Printers that
+    /// were chosen before the page was reloaded start instead.
+    private func startPrinters(hadStoredPrinting: Bool, appState: AppState) {
+        if Self.isVirtualLANMode {
+            let printing = appState.printSharingService
+            if !hadStoredPrinting {
+                printing.enableLaserWriter = true
+                printing.enableImageWriterII = false
+                printing.enableImageWriterLQ = false
+                printing.enableDeskWriter = false
+                printing.enableStyleWriter = false
+                printing.enableLPR = false
+                printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+            }
+            if printing.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                printing.outputDirectory = "/Downloads/AfterTalk Prints"
+            }
+            if printing.canStartVirtualPrinters, !hadStoredPrinting || printing.autoStart {
+                printing.start(on: appState.serviceNetworks)
+            }
+        }
     }
 
     /// Starts the AFP server of a page that has just loaded, for guests.
