@@ -26,7 +26,7 @@ public actor LobbyService {
     }
 
     public enum Problem: Error, Sendable, Equatable {
-        case isOff, noText, tooLong, noName, hasLeft
+        case isOff, noText, tooLong, noName, hasLeft, notTrusted
     }
 
     public typealias Storage = LobbyStorage
@@ -432,6 +432,7 @@ extension LobbyService.Problem: LocalizedError {
         case .tooLong: "The message is too long. A message has up to \(GlobalTalkChat.maxTextLength) characters."
         case .noName: "A name is needed in the Lobby."
         case .hasLeft: "This computer is not in the Lobby any more."
+        case .notTrusted: "Files can only be sent to the person at a trusted peer."
         }
     }
 }

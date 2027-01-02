@@ -71,6 +71,35 @@ extension AppState {
         #endif
     }
 
+    /// Offers a file to a linked peer.
+    func sendLobbyFile(_ file: URL, to person: ChatCorrespondent, as nickname: String) async throws {
+        #if os(WASI)
+        throw LobbyService.Problem.isOff
+        #else
+        guard let manager = p2pService.manager else { throw LobbyService.Problem.isOff }
+        try await manager.sendLobbyFile(
+            file, to: LobbyPerson(name: person.name), at: person.address.node, named: person.node, as: LobbyPerson(name: nickname)
+        )
+        #endif
+    }
+
+    /// Takes a file that a linked peer offered.
+    func acceptLobbyFile(_ id: LobbyStamp) async throws {
+        #if os(WASI)
+        throw LobbyService.Problem.isOff
+        #else
+        guard let manager = p2pService.manager else { throw LobbyService.Problem.isOff }
+        try await manager.files.accept(id, into: PeerFiles.downloads)
+        #endif
+    }
+
+    /// Declines a file, or stops it on its way.
+    func stopLobbyFile(_ id: LobbyStamp) async {
+        #if !os(WASI)
+        await p2pService.manager?.files.stop(id)
+        #endif
+    }
+
     // MARK: - Rooms in the Chooser
 
     /// A room that the Chooser lists.

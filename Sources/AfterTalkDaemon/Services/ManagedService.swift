@@ -42,7 +42,7 @@ protocol ManagedService: AnyObject, Sendable {
     /// port that is chosen at start and for a configuration that is not valid.
     static func macPorts(in config: [String: DaemonValue]) -> [UInt16]
 
-    /// The parameters of an action that name a file whose content others get to see. For a client on another computer
+    /// The parameters of an action that name a file to send or a folder to save in. For a client on another computer
     /// they must be in a folder that it may use.
     static var fileParameters: [String] { get }
 

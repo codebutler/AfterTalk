@@ -23,7 +23,7 @@ private func eventually(_ condition: () async -> Bool) async -> Bool {
 }
 
 /// Nodes that reach each other in memory.
-private struct Peers {
+struct LobbyTestPeers {
     let hub = InMemorySignalingHub()
     let network = InMemoryPeerNetwork()
 
@@ -68,7 +68,7 @@ struct P2PLobbyTests {
 
     @Test("Friends of friends are in one Lobby, and turning it off leaves it")
     func friendsOfFriends() async throws {
-        let (peers, ids) = (Peers(), try (0..<3).map { _ in try NodeIdentity() })
+        let (peers, ids) = (LobbyTestPeers(), try (0..<3).map { _ in try NodeIdentity() })
         let nodes = [
             peers.node("Anna", trusting: [ids[1]], as: ids[0]),
             peers.node("Ben", trusting: [ids[0], ids[2]], as: ids[1]),
@@ -99,7 +99,7 @@ struct P2PLobbyTests {
 
     @Test("A Public Guest takes no part")
     func guest() async throws {
-        let (peers, host, guest) = (Peers(), try NodeIdentity(), try NodeIdentity())
+        let (peers, host, guest) = (LobbyTestPeers(), try NodeIdentity(), try NodeIdentity())
         let hosting = peers.node("Host", trusting: [], as: host, visibility: .publicOpen)
         let visiting = peers.node("Guest", trusting: [], as: guest)
         // The Directory card is announced at the start, and the visitor has to be there to see it.
@@ -120,7 +120,7 @@ struct P2PLobbyTests {
 
     /// Anna and Cleo, whom only Ben links. All are in the Lobby.
     private func strangers() async throws -> (nodes: [P2PManager], ids: [NodeIdentity]) {
-        let (peers, ids) = (Peers(), try (0..<3).map { _ in try NodeIdentity() })
+        let (peers, ids) = (LobbyTestPeers(), try (0..<3).map { _ in try NodeIdentity() })
         let nodes = [
             peers.node("Anna", trusting: [ids[1]], as: ids[0]),
             peers.node("Ben", trusting: [ids[0], ids[2]], as: ids[1]),
@@ -498,7 +498,7 @@ struct P2PLobbyTests {
 
     @Test("A trusted peer can get a message although nobody there was ever in the Lobby")
     func silentPeer() async throws {
-        let (peers, ids) = (Peers(), try (0..<2).map { _ in try NodeIdentity() })
+        let (peers, ids) = (LobbyTestPeers(), try (0..<2).map { _ in try NodeIdentity() })
         let nodes = [peers.node("Anna", trusting: [ids[1]], as: ids[0]), peers.node("Ben", trusting: [ids[0]], as: ids[1])]
         for node in nodes { await node.start() }
         #expect(await eventually { await nodes[0].lobby.canReach(ids[1].lobbyKeys.author) })
@@ -552,7 +552,7 @@ struct P2PLobbyTests {
 
     @Test("The Lobby stays off when it is turned off while it starts")
     func turnedOffWhileStarting() async throws {
-        let (peers, id) = (Peers(), try NodeIdentity())
+        let (peers, id) = (LobbyTestPeers(), try NodeIdentity())
         for _ in 0..<50 {
             let node = peers.node("Anna", trusting: [], as: id)
             await node.start()

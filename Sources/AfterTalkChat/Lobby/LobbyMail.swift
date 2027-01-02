@@ -46,6 +46,9 @@ public struct LobbyMessageToOne: Sendable, Hashable, Codable, Identifiable {
     private let reaction: Bool?
     /// What a reply answers, or a reaction is about.
     public let about: LobbyQuote?
+    /// What was offered, if this is a file. The text is its name.
+    public let file: LobbyFile?
+    public internal(set) var transfer: LobbyTransfer?
 
     public var kind: ChatPostKind { reaction.map { $0 ? .react : .unreact } ?? (isAction ? .do : .say) }
     public var styles: ChatStyles { look ?? .plain }
@@ -53,8 +56,10 @@ public struct LobbyMessageToOne: Sendable, Hashable, Codable, Identifiable {
 
     public init(
         id: LobbyStamp, correspondent: LobbyAddress, name: String, node: String, guest: LobbyPerson?, isOwn: Bool,
-        text: String, styles: ChatStyles = .plain, kind: ChatPostKind = .say, about: LobbyQuote? = nil
+        text: String, styles: ChatStyles = .plain, kind: ChatPostKind = .say, about: LobbyQuote? = nil,
+        file: LobbyFile? = nil, transfer: LobbyTransfer? = nil
     ) {
+        (self.file, self.transfer) = (file, transfer)
         (self.id, self.correspondent, self.name, self.node) = (id, correspondent, name, node)
         (self.guest, self.isOwn, self.text, look, self.isAction) = (guest, isOwn, text, styles.ifAny, kind == .do)
         (reaction, self.about) = (kind.isReaction ? kind == .react : nil, about)
@@ -72,6 +77,7 @@ private struct LobbyMailContent: Codable {
     /// Left out if all is plain.
     let styles: ChatStyles?
     let about: LobbyQuote?
+    let file: LobbyFile?
 }
 
 /// The messages between two people in the Lobby, and whom the user has blocked
@@ -82,6 +88,8 @@ private struct LobbyMailContent: Codable {
 public actor LobbyMail {
     public enum Update: Sendable {
         case message(LobbyMessageToOne)
+        /// A file got further. See ``LobbyMessageToOne/transfer`` and ``LobbyMail/progress``.
+        case file(LobbyStamp)
         /// Someone began or stopped writing to the user. See ``LobbyMail/typing``.
         case typing
         /// Someone was blocked or unblocked.
@@ -114,6 +122,12 @@ public actor LobbyMail {
             var all = self
             let known = Set(messages.map(\.id))
             all.messages += other.messages.filter { !known.contains($0.id) }
+            let transfers = Dictionary(other.messages.compactMap { message in message.transfer.map { (message.id, $0) } }) { $1 }
+            for index in all.messages.indices {
+                guard let transfer = transfers[all.messages[index].id],
+                      transfer.date > all.messages[index].transfer?.date ?? .distantPast else { continue }
+                all.messages[index].transfer = transfer
+            }
             for block in other.blocks { all.set(block) }
             all.hidden.formUnion(other.hidden)
             all.keys.merge(other.keys) { own, _ in own }
@@ -169,6 +183,8 @@ public actor LobbyMail {
     private var listeners: [UUID: AsyncStream<Update>.Continuation] = [:]
     /// By node, until when.
     private var typingTimers: [Data: Task<Void, Never>] = [:]
+    /// How many bytes of a file are there, for those that are on their way now.
+    public private(set) var progress: [LobbyStamp: Int64] = [:]
 
     /// - Parameter peers: The Lobby IDs of trusted peers, as in ``setPeers(_:)``.
     public init(_ lobby: LobbyService, storage: LobbyStorage? = nil, peers: Set<Data> = []) {
@@ -273,21 +289,27 @@ public actor LobbyMail {
     @discardableResult
     public func send(
         _ written: String, styles: ChatStyles = .plain, to recipient: LobbyPerson, at node: Data, named nodeName: String,
-        as sender: LobbyPerson, kind: ChatPostKind = .say, about: LobbyQuote? = nil
+        as sender: LobbyPerson, kind: ChatPostKind = .say, about: LobbyQuote? = nil,
+        file: LobbyFile? = nil, path: String? = nil
     ) async throws -> LobbyMessageToOne {
         guard let text = LobbyText.visible(written) else { throw LobbyService.Problem.noText }
         guard LobbyText.fits(text, limit: GlobalTalkChat.maxTextLength) else { throw LobbyService.Problem.tooLong }
         guard let sender = LobbyText.clean(sender) else { throw LobbyService.Problem.noName }
+        // Strangers can't send files, and a Mac behind a computer has no direct link.
+        guard file == nil || peers.contains(node) && recipient.computer == nil && sender.computer == nil else {
+            throw LobbyService.Problem.notTrusted
+        }
         let styles = styles.moved(from: written, to: text)
         let content = LobbyMailContent(
             kind: kind.rawValue, node: await lobby.nodeName, from: sender, to: recipient, text: text,
-            styles: styles.ifAny, about: about?.cleaned
+            styles: styles.ifAny, about: about?.cleaned, file: file
         )
         let stamp = try await lobby.post(.message, JSONEncoder().encode(content), toNode: node)
         let message = LobbyMessageToOne(
             id: stamp, correspondent: LobbyAddress(node: node, person: recipient), name: recipient.name,
             node: nodeName, guest: sender.computer == nil ? nil : sender, isOwn: true, text: text,
-            styles: styles, kind: kind, about: about?.cleaned
+            styles: styles, kind: kind, about: about?.cleaned,
+            file: file, transfer: file.map { _ in LobbyTransfer(.offered, path: path) }
         )
         await add(message)
         // Nobody else has what the user wrote, and it can't be read from the Lobby again.
@@ -313,10 +335,15 @@ public actor LobbyMail {
             about = LobbyQuote(to: quote.to, name: original.isOwn ? to.name : original.name, text: text)
         }
         if kind.isReaction, about == nil || ChatReaction.emoji(text) == nil { return }
+        let file = content.file?.cleaned
+        if content.file != nil {
+            guard file != nil, peers.contains(sealed.author), from.computer == nil, to.computer == nil else { return }
+        }
         await add(LobbyMessageToOne(
             id: sealed.id, correspondent: LobbyAddress(node: sealed.author, person: from), name: from.name, node: node,
-            guest: to.computer == nil ? nil : to, isOwn: false, text: text,
-            styles: content.styles?.moved(from: content.text, to: text) ?? .plain, kind: kind, about: about
+            guest: to.computer == nil ? nil : to, isOwn: false, text: file?.name ?? text,
+            styles: content.styles?.moved(from: content.text, to: text) ?? .plain, kind: kind, about: about,
+            file: file, transfer: file.map { _ in LobbyTransfer(.offered) }
         ))
     }
 
@@ -334,6 +361,26 @@ public actor LobbyMail {
         tell(.message(message))
         await lobby.remember(saved.keys)
         saveSoon()
+    }
+
+    // MARK: - Files
+
+    public func message(_ id: LobbyStamp) -> LobbyMessageToOne? { saved.messages.first { $0.id == id } }
+
+    /// Notes what happened to a file, and saves it.
+    public func setTransfer(_ transfer: LobbyTransfer, of id: LobbyStamp) async {
+        guard let index = saved.messages.firstIndex(where: { $0.id == id }), saved.messages[index].file != nil else { return }
+        saved.messages[index].transfer = transfer
+        if transfer.step != .accepted { progress[id] = nil }
+        tell(.file(id))
+        await save()
+    }
+
+    /// - Parameter bytes: `nil` while nothing comes or goes.
+    public func setProgress(_ bytes: Int64?, of id: LobbyStamp) {
+        guard progress[id] != bytes else { return }
+        progress[id] = bytes
+        tell(.file(id))
     }
 
     // MARK: - Writing now

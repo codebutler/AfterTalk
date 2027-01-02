@@ -540,6 +540,12 @@ public struct ChatRoom: Sendable {
         return (nextLine, line, styles.moved(from: text, to: line))
     }
 
+    /// Takes a number for something between two people that is no message.
+    mutating func takeNumber() -> UInt32 {
+        defer { nextLine += 1 }
+        return nextLine
+    }
+
     // MARK: - People elsewhere
 
     /// Sets which guests are there now. The others in the room see who comes and goes.

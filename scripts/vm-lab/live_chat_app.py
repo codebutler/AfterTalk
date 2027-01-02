@@ -433,6 +433,43 @@ def use_pictures(macs: Dict[str, Mac], room: Server, work: Path) -> bool:
     return ok
 
 
+def send_file(sender: Mac, receiver: Mac, room: Server) -> bool:
+    """Grace sends Alan a file in their own window. The receiving program has compared its checksum when it says that all arrived."""
+    sender.click(400, 44 + 17 + 8, 2)  # Alan is the first after the computer
+    time.sleep(2)
+    ok = True
+    try:
+        since = room.size()
+        sender.key("alt+f")
+        time.sleep(4)
+        sender.key("alt+d")  # The desktop
+        time.sleep(3)
+        sender.type(PICTURE[:2].lower())
+        time.sleep(1)
+        sender.screenshot("file-choose")
+        sender.key("Return")
+        room.wait_for("A file was offered", 30, since)
+        time.sleep(4)
+        for mac in (sender, receiver):
+            mac.screenshot("file-offered")
+        receiver.click(450, 340)  # The window that opened for the first message
+        time.sleep(1)
+        receiver.key("alt+s")
+        time.sleep(4)
+        receiver.screenshot("file-save")
+        receiver.type("Got It")
+        receiver.key("Return")
+        room.wait_for("A file has arrived", 90, since)
+        time.sleep(4)
+    except Exception as error:
+        log(f"PROBLEM {sender.id}: {error}")
+        ok = False
+    for mac in (sender, receiver):
+        mac.screenshot("file-done")
+        mac.click(150, 200)  # Back to the room
+    return ok
+
+
 def paste_screen(mac: Mac) -> None:
     """Put a picture of the screen on the clipboard (Command-Control-Shift-3) and paste it."""
     held = ("alt", "ctrl", "shift")
@@ -657,7 +694,7 @@ def main() -> int:
                 # without sound stops for ever at the first word.
                 speaker = macs["Alan"]
                 if speaker.sound:
-                    speaker.choose_menu((172, 10), (192, 146), "speak")
+                    speaker.choose_menu((172, 10), (192, 194), "speak")
                     time.sleep(5)
                     before = speaker.sound.stat().st_size if speaker.sound.exists() else 0
                     for text in ("This is a test", "And one more [[volm 0]] test"):
@@ -693,6 +730,8 @@ def main() -> int:
                 if not use_answers({name: macs[name] for name in joined}, away, room):
                     ok = False
                 if not use_pictures({name: macs[name] for name in joined}, room, work):
+                    ok = False
+                if not send_file(macs["Grace"], macs["Alan"], room):
                     ok = False
                 # A click on a web address. System 7.5.5 has no Internet Config, so there it stays plain text.
                 text = "Look at http://example.com/ (and not at http://)."

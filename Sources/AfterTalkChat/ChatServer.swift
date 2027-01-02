@@ -16,7 +16,7 @@ import Logging
 import TimeServer
 import Utilities
 
-private let chatLogger = Logger(label: "com.codebutler.aftertalk.chat")
+let chatLogger = Logger(label: "com.codebutler.aftertalk.chat")
 
 /// Why a room can't be opened or used.
 public enum ChatServerError: Error, Sendable, Equatable, LocalizedError {

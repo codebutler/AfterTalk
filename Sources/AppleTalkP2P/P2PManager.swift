@@ -150,6 +150,7 @@ public actor P2PManager {
     public nonisolated let lobby: LobbyService
     /// Messages between two people in the Lobby.
     public nonisolated let lobbyMail: LobbyMail
+    public nonisolated let files: PeerFiles
     /// The Lobby for the people at this computer and on its networks. See ``openLobbyRoom(on:)``.
     public internal(set) var lobbyRoom: LobbyRoom?
     /// Takes what others in the Lobby send to this node alone.
@@ -217,6 +218,7 @@ public actor P2PManager {
         self.signaling = signaling ?? NostrRelayPool(relayURLs: config.relays)
         self.lobby = Self.makeLobby(identity: identity, trustStore: trustStore, nodeName: config.displayName)
         self.lobbyMail = LobbyMail(lobby, storage: Self.lobbyStorage(trustStore, file: "lobby-messages.json"), peers: Self.lobbyPeers(trustStore))
+        self.files = PeerFiles(mail: lobbyMail)
         self.inMemoryPeerNetwork = inMemoryPeerNetwork
         self.enableSTUN = enableSTUN
         self.localInterfacesProvider = localInterfacesProvider ?? { P2PAutoLANBridgeBuilder.defaultLocalInterfaces() }

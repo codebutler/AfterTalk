@@ -84,6 +84,12 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("chat-message.png", in: folder, focusedOnly: true)
 
+            let isPeer = chat.peerID
+            chat.openDemoFiles()
+            await waitFrames(350)
+            await snap("chat-files.png", in: folder, focusedOnly: true)
+            chat.peerID = isPeer
+
             chat.windows = []
             await waitFrames(150)
 

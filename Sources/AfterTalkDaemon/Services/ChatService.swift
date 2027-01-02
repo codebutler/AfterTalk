@@ -147,12 +147,36 @@ public enum ChatRoomActions {
                 guard params["reply_to"] == nil, params["react_to"] == nil else {
                     throw DaemonError.invalidArgument("'reply_to' and 'react_to' are only for messages to the whole room.")
                 }
+                if let path = params["file"] {
+                    guard params["text"] == nil, params["runs"] == nil, let path = path.stringValue, !path.isEmpty else {
+                        throw DaemonError.invalidArgument("'file' must be the path of a file, and goes alone.")
+                    }
+                    let message = try await manager.sendLobbyFile(
+                        URL(fileURLWithPath: NSString(string: path).expandingTildeInPath), toNodeNamed: computer ?? ""
+                    )
+                    return [
+                        "offered": .bool(true), "file": .string(message.text), "to": .string(message.name),
+                        "computer": .string(message.node),
+                    ]
+                }
                 let (text, styles) = try message(in: params)
                 let message = try await manager.sendLobbyMessage(text, styles: styles, toNodeNamed: computer ?? "")
                 return [
                     "sent": .bool(true), "to": .string(message.name), "computer": .string(message.node),
                     "is_trusted_peer": .bool(await manager.isLobbyPeer(message.correspondent.node)),
                 ]
+            case "save_file", "stop_file":
+                guard let computer else { throw DaemonError.invalidArgument("'computer' is required for \(name).") }
+                let file = params["name"]?.stringValue
+                let message = if name == "stop_file" {
+                    try await manager.stopLobbyFile(named: file, ofNodeNamed: computer)
+                } else {
+                    try await manager.saveLobbyFile(named: file, fromNodeNamed: computer, in: params["folder"]?.stringValue.map {
+                        URL(fileURLWithPath: NSString(string: $0).expandingTildeInPath)
+                    } ?? PeerFiles.downloads)
+                }
+                let now = await manager.lobbyMail.message(message.id) ?? message
+                return ["message": DaemonServiceSnapshots.encodeLobbyMessage(now)]
             case "request_trust", "block", "unblock":
                 guard let computer else { throw DaemonError.invalidArgument("'computer' is required for \(name).") }
                 if name == "request_trust" {

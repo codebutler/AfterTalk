@@ -33,8 +33,8 @@ extension AppState {
     }
 
     /// Files and folders were dropped from the desktop: a place in the Network Map takes them, Settings with its
-    /// AppleShare page shares folders and disk images, a chat window sends a picture, and a browser window uploads
-    /// them. Otherwise disk images are opened.
+    /// AppleShare page shares folders and disk images, a chat window sends a picture or files, and a browser window
+    /// uploads them. Otherwise disk images are opened.
     ///
     /// - Parameter windowKey: The window under the pointer, which alone decides. Only when it is not known, the
     ///   window in front does.
@@ -44,7 +44,11 @@ extension AppState {
         if showSettings, selectedSettingsTab == SettingsPane.appleShare.rawValue, isSettingsDropTarget(windowKey) {
             rest.removeAll { fileSharingService.addDroppedURL($0) }
         } else if let chat = chatWindow(forDropOnWindow: windowKey) {
-            if let url = urls.first { chatRoomService.offerPicture(url, in: chat) }
+            if chat.correspondent != nil {
+                chatRoomService.offerFiles(urls, in: chat)
+            } else if let url = urls.first {
+                chatRoomService.offerPicture(url, in: chat)
+            }
             return
         } else if let session = uploadTarget(forDropOnWindow: windowKey) {
             session.uploadURLs(urls, autoDecodeArchives: autoDecodeArchivesOnUpload)

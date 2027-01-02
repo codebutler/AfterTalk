@@ -258,7 +258,7 @@ actor DaemonPeers {
 /// AppleTalk with trusted peers over the internet.
 final class P2PService: ManagedService {
     static let kind = DaemonServiceKind.p2p
-    static let fileParameters = ["picture"]
+    static let fileParameters = ["picture", "file", "folder"]
 
     let id: String
     let manager: P2PManager

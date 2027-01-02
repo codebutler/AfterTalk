@@ -43,11 +43,15 @@ extension ChatRoomService {
         (self.messages, self.blocks) = (messages, blocks)
         mailWatch = Task { [weak self] in
             for await update in updates {
-                let (messages, blocks) = (await mail.messages, await mail.blocks)
+                let (messages, blocks, progress) = (await mail.messages, await mail.blocks, await mail.progress)
                 guard let self, !Task.isCancelled else { return }
-                (self.messages, self.blocks) = (messages, blocks)
+                (self.messages, self.blocks, fileProgress) = (messages, blocks, progress)
                 switch update {
                 case .message(let message): show(message)
+                case .file(let id):
+                    guard let message = messages.first(where: { $0.id == id }),
+                          let window = conversation(with: message.correspondent) else { continue }
+                    window.files = files(in: window, of: self.messages(with: message.correspondent))
                 case .typing:
                     let typing = await mail.typing
                     for window in windows {
@@ -91,6 +95,7 @@ extension ChatRoomService {
                 }
             )
         }
+        window.files = files(in: window, of: all)
         window.show(lines, people: [])
     }
 
@@ -113,7 +118,8 @@ extension ChatRoomService {
         }
         if !message.isOwn, message.kind != .unreact, mayNotify(of: .message) {
             PlatformBridge.postBackgroundNotification(
-                title: message.name, body: message.kind == .react ? "Reacted \(message.text)" : message.text
+                title: message.name, body: message.file != nil ? "Offers you the file \"\(message.text)\""
+                    : message.kind == .react ? "Reacted \(message.text)" : message.text
             )
         }
     }

@@ -24,6 +24,17 @@ static Boolean CanDrag(void) {
 
 // MARK: - Dropping
 
+// Finds a file, which can go to one person.
+static Boolean FindFile(DragRef drag, HFSFlavor *file) {
+    DragItemRef item;
+    Size size = sizeof *file;
+    UInt16 count = 0;
+    CountDragItems(drag, &count);
+    // One at a time. A folder or a disk has a type of its own, and can't be sent.
+    return count == 1 && GetDragItemReferenceNumber(drag, 1, &item) == noErr
+        && GetFlavorData(drag, item, flavorTypeHFS, file, &size, 0) == noErr && file->fileType != 'fold' && file->fileType != 'disk';
+}
+
 // Finds words, in UTF-8 if there are some.
 static Boolean FindWords(DragRef drag, DragItemRef *item, Size *size, FlavorType *type) {
     UInt16 count = 0, i;
@@ -46,11 +57,12 @@ static pascal OSErr Track(DragTrackingMessage message, WindowRef window, void *r
     Rect frame;
     RgnHandle region;
     Boolean isInside;
+    HFSFlavor file;
     (void)reference;
     switch (message) {
     case kDragTrackingEnterHandler:
         gIsLit = false;
-        return FindWords(drag, &item, &size, &type) ? noErr : dragNotAcceptedErr;
+        return FindWords(drag, &item, &size, &type) || (CanSendFile(window) && FindFile(drag, &file)) ? noErr : dragNotAcceptedErr;
     case kDragTrackingInWindow:
         SetPort(window);
         GetInputFrame(window, &frame);
@@ -83,13 +95,20 @@ static pascal OSErr Receive(WindowRef window, void *reference, DragRef drag) {
     Rect frame;
     Handle words;
     OSErr error;
+    HFSFlavor file;
     (void)reference;
     SetPort(window);
     GetInputFrame(window, &frame);
     GetDragMouse(drag, &where, NULL);
     GlobalToLocal(&where);
     // The Drag Manager lets the outline fly back then.
-    if (!PtInRect(where, &frame) || !FindWords(drag, &item, &size, &type) || size > kLongestDrop) return dragNotAcceptedErr;
+    if (!PtInRect(where, &frame)) return dragNotAcceptedErr;
+    if (CanSendFile(window) && FindFile(drag, &file)) {
+        if (gIsLit) HideDragHilite(drag);
+        gIsLit = false;
+        return DropFile(window, file.fileSpec.vRefNum, file.fileSpec.parID, file.fileSpec.name) ? noErr : dragNotAcceptedErr;
+    }
+    if ( !FindWords(drag, &item, &size, &type) || size > kLongestDrop) return dragNotAcceptedErr;
     if (gIsLit) HideDragHilite(drag);
     gIsLit = false;
     words = NewHandle(size);

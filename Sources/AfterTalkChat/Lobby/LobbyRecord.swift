@@ -40,6 +40,10 @@ public struct LobbyStamp: Sendable, Hashable, Codable, Comparable {
     /// From 1.
     public let number: UInt32
 
+    public init(time: Int64, run: LobbyRun, number: UInt32) {
+        (self.time, self.run, self.number) = (time, run, number)
+    }
+
     public static func < (a: Self, b: Self) -> Bool {
         if a.time != b.time { return a.time < b.time }
         return a.run == b.run ? a.number < b.number : a.run < b.run

@@ -285,5 +285,7 @@ func printAtOnce(_ line: String) {
 }
 
 func complain(_ error: any Error) {
-    FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+    // Its description in Foundation's words has no text.
+    let text = (error as? ValidationError)?.message ?? error.localizedDescription
+    FileHandle.standardError.write(Data("\(text)\n".utf8))
 }

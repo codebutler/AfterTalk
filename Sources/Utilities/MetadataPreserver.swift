@@ -48,6 +48,14 @@ public enum MetadataPreserver {
         }
         return data
     }
+
+    /// Store a resource fork and, if there is one, the Finder info with a local file.
+    public static func writeResourceFork(_ resourceFork: Data, at path: String, finderInfo: FinderInfo?) throws {
+        try resourceFork.write(to: URL(fileURLWithPath: path + "/..namedfork/rsrc"))
+        if let finderInfo, !setFinderInfo(finderInfo, at: path) {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: path])
+        }
+    }
 }
 #else
 #if os(WASI)
