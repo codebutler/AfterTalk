@@ -247,18 +247,28 @@ extension StandaloneMCPBackend {
         return (network, transport)
     }
 
-    /// Connects without a login, to see that the saved server still has its address. Uses the helper, as the
-    /// Finder extension does, since the user may not be allowed to open Ethernet directly.
+    /// Connects without a login, to see that the saved server still has its address.
     func checkSavedServer(_ savedServer: String?) async throws {
         guard let savedServer, !savedServer.isEmpty,
               case let (spec, saved?) = try resolveAFPTargetSpec(savedServer: savedServer, transport: nil),
-              AppleTalkLinks.kind(typeName: saved.transportType) != nil else { return }
-        let (network, transport) = try makeAFPTransport(spec, mode: .xpc)
+              let kind = AppleTalkLinks.kind(typeName: saved.transportType) else { return }
+        let name: String
+        do { name = try await announcedName(of: spec) } catch {
+            // The user may not be allowed to open Ethernet directly, and a program that was built locally may
+            // not use the helper. So try both.
+            guard !configuration.useXPC, kind is EtherTalkLink.Type else { throw error }
+            name = try await announcedName(of: spec, mode: .xpc)
+        }
+        try saved.requireName(name)
+    }
+
+    private func announcedName(of spec: TransportSpec, mode: RuntimeMode? = nil) async throws -> String {
+        let (network, transport) = try makeAFPTransport(spec, mode: mode)
         let session = AFPSession(config: AFPSessionConfig(transport: network, readOnly: true), transport: transport)
         try await session.connect()
         let name = await session.serverName
         await session.disconnect()
-        try saved.requireName(name)
+        return name
     }
 
     public func changeAFPPassword(
