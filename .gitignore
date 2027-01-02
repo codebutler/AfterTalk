@@ -26,6 +26,7 @@ finder-smb-attempt.log
 .cache-wasm-gui-bin/
 scripts/wasm/demo/machines/*
 !scripts/wasm/demo/machines/launcher.mjs
+!scripts/wasm/demo/machines/disk-changes.mjs
 scripts/wasm/**/*.rom
 scripts/wasm/**/*.dsk
 scripts/wasm/**/*.img

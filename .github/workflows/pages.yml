@@ -33,6 +33,7 @@ jobs:
     outputs:
       website: ${{ steps.filter.outputs.website }}
       app: ${{ steps.filter.outputs.app }}
+      macs: ${{ steps.filter.outputs.macs }}
     steps:
       - name: Filter changed paths
         id: filter
@@ -54,6 +55,14 @@ jobs:
                   - 'scripts/wasm/gui/**'
                   - 'scripts/wasm/admin/**'
                   - 'scripts/wasm/crypto/**'
+                  - 'scripts/wasm/preinstall_chat.py'
+                  - 'classic/**'
+                  - '.github/workflows/pages.yml'
+            macs:
+              - added|copied|deleted|modified|renamed|unmerged:
+                  - 'scripts/wasm/demo/**'
+                  - 'scripts/wasm/preinstall_chat.py'
+                  - 'classic/**'
                   - '.github/workflows/pages.yml'
             app:
               - added|copied|deleted|modified|renamed|unmerged:
@@ -70,6 +79,49 @@ jobs:
               - '!Sources/AfterTalkEmbedKit/**'
               - '!Sources/AFPFuse/**'
               - '!Sources/CCrashSignalHandler/**'
+
+  # Puts AfterTalk Chat on the disks of the demo's Macs: one small file with the changes for each disk. The
+  # disks themselves stay on their host and out of the website.
+  disk-changes:
+    name: Programs for the demo's Macs
+    needs: changes
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.website == 'true' || needs.changes.outputs.app == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Restore the changes made from the same program and disks
+        id: cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: disk-changes
+          key: demo-disk-changes-${{ hashFiles('classic/**', 'scripts/wasm/preinstall_chat.py', 'scripts/wasm/demo/machines.json', 'scripts/vm-lab/live_mac.py', 'scripts/vm-lab/live_snow.py') }}
+
+      - name: Build AfterTalk Chat
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # The same compiler as in .github/workflows/classic-mac.yml
+          docker run --rm -v "$PWD/classic:/src" -w /src \
+            ghcr.io/autc04/retro68@sha256:a7e05b23e227259da6f7eed99d54b39b4595fffe26a29ba91916350ca6d2dba3 bash -c '
+              cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/m68k-apple-macos/cmake/retro68.toolchain.cmake &&
+              cmake --build build'
+
+      - name: Put it on the disks
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends hfsutils
+          python3 scripts/wasm/preinstall_chat.py classic/build/AfterTalkChat.bin disk-changes
+
+      - name: Upload the changes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: demo-disk-changes
+          path: disk-changes
+          if-no-files-found: error
+          retention-days: 1
 
   check-wasm-cache:
     name: Check browser demo WASM cache
@@ -239,13 +291,14 @@ jobs:
 
   build:
     name: Website build
-    needs: [changes, check-wasm-cache, build-wasm-demo]
+    needs: [changes, check-wasm-cache, build-wasm-demo, disk-changes]
     if: >-
       !cancelled() &&
       github.event_name == 'pull_request' &&
       github.event.action != 'closed' &&
       (needs.changes.outputs.website == 'true' || needs.changes.outputs.app == 'true') &&
       needs.check-wasm-cache.result == 'success' &&
+      needs.disk-changes.result == 'success' &&
       (needs.build-wasm-demo.result == 'success' || needs.build-wasm-demo.result == 'skipped')
     runs-on: ubuntu-latest
     defaults:
@@ -270,6 +323,11 @@ jobs:
         with:
           name: wasm-demo
           path: website/dist/demo
+      - name: Stage the programs for its Macs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: demo-disk-changes
+          path: website/dist/demo/disk-changes
       - run: bun run check
         env:
           SITE_BASE: /AfterTalk/
@@ -344,6 +402,22 @@ jobs:
           ADMIN_SHOT_DIR: /tmp/web-demo-smoke/admin
         run: node scripts/wasm/admin/verify-admin-browser.mjs
 
+      # Starts all four Macs, so only when something changed that they see.
+      - name: Chat from the demo's Macs
+        if: ${{ !cancelled() && needs.changes.outputs.macs == 'true' }}
+        run: |
+          CHROME_PATH="$(NODE_PATH=/tmp/playwright-smoke/node_modules node -p "require('playwright').chromium.executablePath()")" \
+            node scripts/wasm/demo/verify-chat-app.mjs website/dist/demo /tmp/web-demo-chat --print-screenshots
+
+      - name: Upload pictures of the Macs
+        if: ${{ !cancelled() && needs.changes.outputs.macs == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-demo-chat
+          path: /tmp/web-demo-chat
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload failure screenshot & telemetry
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -355,7 +429,7 @@ jobs:
 
   preview:
     name: Website PR Preview
-    needs: [changes, check-wasm-cache, build-wasm-demo]
+    needs: [changes, check-wasm-cache, build-wasm-demo, disk-changes]
     if: >-
       !cancelled() &&
       github.event_name == 'pull_request' &&
@@ -363,6 +437,7 @@ jobs:
       (needs.changes.outputs.website == 'true' || needs.changes.outputs.app == 'true') && (
         github.event.action == 'closed' || (
           needs.check-wasm-cache.result == 'success' &&
+      needs.disk-changes.result == 'success' &&
           (needs.build-wasm-demo.result == 'success' || needs.build-wasm-demo.result == 'skipped')
         )
       )
@@ -409,6 +484,12 @@ jobs:
         with:
           name: wasm-demo
           path: website/dist/demo
+      - name: Stage the programs for its Macs
+        if: github.event.action != 'closed'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: demo-disk-changes
+          path: website/dist/demo/disk-changes
 
       - name: Check preview links and assets
         if: github.event.action != 'closed'
@@ -503,12 +584,13 @@ jobs:
             }
 
   deploy:
-    needs: [check-wasm-cache, build-wasm-demo]
+    needs: [check-wasm-cache, build-wasm-demo, disk-changes]
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
       github.event_name != 'pull_request' &&
       needs.check-wasm-cache.result == 'success' &&
+      needs.disk-changes.result == 'success' &&
       (needs.build-wasm-demo.result == 'success' || needs.build-wasm-demo.result == 'skipped')
     runs-on: ubuntu-latest
     concurrency:
@@ -540,6 +622,11 @@ jobs:
         with:
           name: wasm-demo
           path: website/dist/demo
+      - name: Stage the programs for its Macs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: demo-disk-changes
+          path: website/dist/demo/disk-changes
       - run: bun run check
         working-directory: website
         env:

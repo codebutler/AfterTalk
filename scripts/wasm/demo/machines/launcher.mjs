@@ -11,6 +11,7 @@ import {
   selectMainAfterTalkRect,
 } from '../ui/desktop-layout.mjs';
 import { isLoopbackHost } from '../link-options.mjs';
+import { fetchDiskChanges, applyDiskChanges } from './disk-changes.mjs';
 
 /**
  * Finds where the emulator engines, ROMs and disk images come from.
@@ -296,10 +297,12 @@ export function createMachineLauncher({
       const engineUrl = `${assetBase}${spec.assets.engineJs}`;
       const romLabel = spec.romLabel || `${spec.name} ROM`;
 
-      const [romBytes, diskBytes] = await Promise.all([
+      const [romBytes, diskBytes, diskChanges] = await Promise.all([
         fetchBinaryWithProgress(romUrl, romLabel, progressCb),
         fetchBinaryWithProgress(diskUrl, `${spec.name} HD`, progressCb),
+        fetchDiskChanges(spec.assets.diskChanges),
       ]);
+      record.hasDiskChanges = await applyDiskChanges(diskBytes, diskChanges);
 
       // Optional extra ROMs (e.g. se30-video.rom for Snow Macintosh SE/30)
       const extraRoms = [];
@@ -433,6 +436,7 @@ export function createMachineLauncher({
     return {
       state: rec.state,
       error: rec.error,
+      hasDiskChanges: Boolean(rec.hasDiskChanges),
       stats: rec.host?.getStats() || null,
       sendMouseMove: (x, y) => rec.host?.sendMouseMove(x, y),
       sendMouseButton: (down, x, y) => rec.host?.sendMouseButton(down, x, y),
