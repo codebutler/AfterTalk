@@ -71,148 +71,7 @@ extension SettingsScreen {
         let locked = proxy.isAnyRunning || proxy.isAnyStarting
 
         // Group 1: Retro HTTP Proxy
-        PlatinumGroupBox("Retro HTTP Proxy", width: width) { [self] in
-            BeginDisabled(locked) { [self] in
-                let enableHTTPBinding = Binding<Bool>(
-                    get: { proxy.enableHTTPProxy },
-                    set: { proxy.enableHTTPProxy = $0; proxy.persistConfig() }
-                )
-                Checkbox("Enable Retro HTTP Proxy (plain HTTP to TLS 1.2/1.3 upstream)", value: enableHTTPBinding)
-
-                BeginDisabled(!proxy.enableHTTPProxy) { [self] in
-                    let hostBinding = Binding<String>(
-                        get: { proxy.httpBindHost },
-                        set: { proxy.httpBindHost = $0; proxy.persistConfig() }
-                    )
-                    let portBinding = Binding<String>(
-                        get: { proxy.httpPort },
-                        set: { proxy.httpPort = String($0.filter(\.isNumber).prefix(5)); proxy.persistConfig() }
-                    )
-                    let portLabelW = UI.calcTextSize("Port:").x
-                    let hostW = max(120, fieldWidth - portLabelW - 86)
-
-                    Text("Listen:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(hostW)
-                    InputText("##proxy_bind_host", text: hostBinding)
-                    SameLine(spacing: 12)
-                    Text("Port:").alignTextToFramePadding()
-                    SameLine(spacing: 6)
-                    SetNextItemWidth(68)
-                    InputText("##proxy_http_port", text: portBinding)
-                }
-            }
-
-            BeginDisabled(!proxy.enableHTTPProxy) { [self] in
-                let modeBinding = Binding<Int32>(
-                    get: { proxy.transformModeIndex },
-                    set: { proxy.transformModeIndex = $0; proxy.persistConfig() }
-                )
-                Text("Mode:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                Combo(
-                    "##proxy_mode",
-                    currentItem: modeBinding,
-                    items: RetroTransformMode.allCases.map(\.displayLabel)
-                )
-                .itemWidth(fieldWidth)
-
-                if proxy.currentTransformMode == .wayback {
-                    let maxYear = WaybackDateComponents.defaultMaxYear
-                    let parsed = WaybackDateComponents.parse(proxy.waybackDate, maxYear: maxYear)
-                    let dayItems = WaybackDateComponents.paddedDays(year: parsed.year, month: parsed.month)
-                    let dayCount = dayItems.count
-                    let yearRange = Array(WaybackDateComponents.minYear...maxYear)
-                    let yearItems = yearRange.map(String.init)
-
-                    let yearBinding = Binding<Int32>(
-                        get: { Int32(parsed.year - WaybackDateComponents.minYear) },
-                        set: { newIdx in
-                            let idx = min(max(Int(newIdx), 0), yearRange.count - 1)
-                            let updated = WaybackDateComponents(
-                                year: yearRange[idx],
-                                month: parsed.month,
-                                day: parsed.day,
-                                maxYear: maxYear
-                            )
-                            proxy.waybackDate = updated.yyyymmdd
-                            proxy.persistConfig()
-                        }
-                    )
-                    let monthBinding = Binding<Int32>(
-                        get: { Int32(parsed.month - 1) },
-                        set: { newIdx in
-                            let newMonth = min(max(Int(newIdx) + 1, 1), 12)
-                            let updated = WaybackDateComponents(
-                                year: parsed.year,
-                                month: newMonth,
-                                day: parsed.day,
-                                maxYear: maxYear
-                            )
-                            proxy.waybackDate = updated.yyyymmdd
-                            proxy.persistConfig()
-                        }
-                    )
-                    let dayBinding = Binding<Int32>(
-                        get: { Int32(parsed.day - 1) },
-                        set: { newIdx in
-                            let newDay = min(max(Int(newIdx) + 1, 1), dayCount)
-                            let updated = WaybackDateComponents(
-                                year: parsed.year,
-                                month: parsed.month,
-                                day: newDay,
-                                maxYear: maxYear
-                            )
-                            proxy.waybackDate = updated.yyyymmdd
-                            proxy.persistConfig()
-                        }
-                    )
-
-                    Text("Date Pin:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    Combo(
-                        "##proxy_wayback_year",
-                        currentItem: yearBinding,
-                        items: yearItems
-                    )
-                    .itemWidth(80)
-                    SameLine(spacing: 4)
-                    Text("-").alignTextToFramePadding()
-                    SameLine(spacing: 4)
-                    Combo(
-                        "##proxy_wayback_month",
-                        currentItem: monthBinding,
-                        items: WaybackDateComponents.paddedMonths
-                    )
-                    .itemWidth(60)
-                    SameLine(spacing: 4)
-                    Text("-").alignTextToFramePadding()
-                    SameLine(spacing: 4)
-                    Combo(
-                        "##proxy_wayback_day",
-                        currentItem: dayBinding,
-                        items: dayItems
-                    )
-                    .itemWidth(60)
-                } else {
-                    let upgradeBinding = Binding<Bool>(
-                        get: { proxy.upgradeHTTPToHTTPS },
-                        set: { proxy.upgradeHTTPToHTTPS = $0; proxy.persistConfig() }
-                    )
-                    Checkbox("Upgrade HTTP to HTTPS upstream", value: upgradeBinding)
-                    if proxy.currentTransformMode == .retro {
-                        let transcodeBinding = Binding<Bool>(
-                            get: { proxy.transcodeModernImages },
-                            set: { proxy.transcodeModernImages = $0; proxy.persistConfig() }
-                        )
-                        SameLine(spacing: 18)
-                        Checkbox("Transcode WebP/AVIF/PNG", value: transcodeBinding)
-                    }
-                }
-            }
-
-            renderPaneError(proxy.httpErrorMessage)
-        }
+        renderHTTPProxy(width: width, labelColX: labelColX, fieldWidth: fieldWidth, locked: locked)
 
         Spacing()
 
@@ -321,6 +180,155 @@ extension SettingsScreen {
                 ]
             )
         }
+    }
+
+    @UIBuilder private func renderHTTPProxy(width: Float, labelColX: Float, fieldWidth: Float, locked: Bool) -> Void {
+        PlatinumGroupBox("Retro HTTP Proxy", width: width) { [self] in
+            BeginDisabled(locked) { [self] in
+                let enableHTTPBinding = Binding<Bool>(
+                    get: { proxy.enableHTTPProxy },
+                    set: { proxy.enableHTTPProxy = $0; proxy.persistConfig() }
+                )
+                Checkbox("Enable Retro HTTP Proxy (plain HTTP to TLS 1.2/1.3 upstream)", value: enableHTTPBinding)
+
+                BeginDisabled(!proxy.enableHTTPProxy) { [self] in
+                    let hostBinding = Binding<String>(
+                        get: { proxy.httpBindHost },
+                        set: { proxy.httpBindHost = $0; proxy.persistConfig() }
+                    )
+                    let portBinding = Binding<String>(
+                        get: { proxy.httpPort },
+                        set: { proxy.httpPort = String($0.filter(\.isNumber).prefix(5)); proxy.persistConfig() }
+                    )
+                    let portLabelW = UI.calcTextSize("Port:").x
+                    let hostW = max(120, fieldWidth - portLabelW - 86)
+
+                    Text("Listen:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(hostW)
+                    InputText("##proxy_bind_host", text: hostBinding)
+                    SameLine(spacing: 12)
+                    Text("Port:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(68)
+                    InputText("##proxy_http_port", text: portBinding)
+                }
+            }
+
+            BeginDisabled(!proxy.enableHTTPProxy) { [self] in
+                let modeBinding = Binding<Int32>(
+                    get: { proxy.transformModeIndex },
+                    set: { proxy.transformModeIndex = $0; proxy.persistConfig() }
+                )
+                Text("Mode:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                Combo(
+                    "##proxy_mode",
+                    currentItem: modeBinding,
+                    items: RetroTransformMode.allCases.map(\.displayLabel)
+                )
+                .itemWidth(fieldWidth)
+
+                if proxy.currentTransformMode == .wayback {
+                    renderWaybackDate(labelColX: labelColX)
+                } else {
+                    let upgradeBinding = Binding<Bool>(
+                        get: { proxy.upgradeHTTPToHTTPS },
+                        set: { proxy.upgradeHTTPToHTTPS = $0; proxy.persistConfig() }
+                    )
+                    Checkbox("Upgrade HTTP to HTTPS upstream", value: upgradeBinding)
+                    if proxy.currentTransformMode == .retro {
+                        let transcodeBinding = Binding<Bool>(
+                            get: { proxy.transcodeModernImages },
+                            set: { proxy.transcodeModernImages = $0; proxy.persistConfig() }
+                        )
+                        SameLine(spacing: 18)
+                        Checkbox("Transcode WebP/AVIF/PNG", value: transcodeBinding)
+                    }
+                }
+            }
+
+            renderPaneError(proxy.httpErrorMessage)
+        }
+    }
+
+    @UIBuilder private func renderWaybackDate(labelColX: Float) -> Void {
+        let maxYear = WaybackDateComponents.defaultMaxYear
+        let parsed = WaybackDateComponents.parse(proxy.waybackDate, maxYear: maxYear)
+        let dayItems = WaybackDateComponents.paddedDays(year: parsed.year, month: parsed.month)
+        let dayCount = dayItems.count
+        let yearRange = Array(WaybackDateComponents.minYear...maxYear)
+        let yearItems = yearRange.map(String.init)
+
+        let yearBinding = Binding<Int32>(
+            get: { Int32(parsed.year - WaybackDateComponents.minYear) },
+            set: { newIdx in
+                let idx = min(max(Int(newIdx), 0), yearRange.count - 1)
+                let updated = WaybackDateComponents(
+                    year: yearRange[idx],
+                    month: parsed.month,
+                    day: parsed.day,
+                    maxYear: maxYear
+                )
+                proxy.waybackDate = updated.yyyymmdd
+                proxy.persistConfig()
+            }
+        )
+        let monthBinding = Binding<Int32>(
+            get: { Int32(parsed.month - 1) },
+            set: { newIdx in
+                let newMonth = min(max(Int(newIdx) + 1, 1), 12)
+                let updated = WaybackDateComponents(
+                    year: parsed.year,
+                    month: newMonth,
+                    day: parsed.day,
+                    maxYear: maxYear
+                )
+                proxy.waybackDate = updated.yyyymmdd
+                proxy.persistConfig()
+            }
+        )
+        let dayBinding = Binding<Int32>(
+            get: { Int32(parsed.day - 1) },
+            set: { newIdx in
+                let newDay = min(max(Int(newIdx) + 1, 1), dayCount)
+                let updated = WaybackDateComponents(
+                    year: parsed.year,
+                    month: parsed.month,
+                    day: newDay,
+                    maxYear: maxYear
+                )
+                proxy.waybackDate = updated.yyyymmdd
+                proxy.persistConfig()
+            }
+        )
+
+        Text("Date Pin:").alignTextToFramePadding()
+        SameLine(offsetFromStartX: labelColX)
+        Combo(
+            "##proxy_wayback_year",
+            currentItem: yearBinding,
+            items: yearItems
+        )
+        .itemWidth(80)
+        SameLine(spacing: 4)
+        Text("-").alignTextToFramePadding()
+        SameLine(spacing: 4)
+        Combo(
+            "##proxy_wayback_month",
+            currentItem: monthBinding,
+            items: WaybackDateComponents.paddedMonths
+        )
+        .itemWidth(60)
+        SameLine(spacing: 4)
+        Text("-").alignTextToFramePadding()
+        SameLine(spacing: 4)
+        Combo(
+            "##proxy_wayback_day",
+            currentItem: dayBinding,
+            items: dayItems
+        )
+        .itemWidth(60)
     }
 
     // MARK: - Add TLS Bridge Rule Modal

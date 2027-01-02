@@ -99,151 +99,12 @@ extension SettingsScreen {
         let ppcDisabled = locked || !netBoot.enablePowerPCNetBoot
 
         // Group 1: Boot Server configuration (ProxyDHCP BSDP + TFTP + AFP)
-        PlatinumGroupBox("Boot Server (ProxyDHCP BSDP + TFTP + AFP)", width: innerWidth) { [self] in
-            BeginDisabled(ppcDisabled) { [self] in
-                let ipFieldW: Float = 124
-
-                let ipBinding = Binding<String>(
-                    get: { netBoot.serverIPText },
-                    set: { netBoot.serverIPText = $0; netBoot.persistConfig() }
-                )
-
-                Text("Server IP:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(ipFieldW)
-                InputText("##netboot_server_ip", text: ipBinding)
-
-                let bsdpPortBinding = Binding<String>(
-                    get: { netBoot.bsdpPortText },
-                    set: { netBoot.bsdpPortText = String($0.filter(\.isNumber).prefix(5)); netBoot.persistConfig() }
-                )
-                let tftpPortBinding = Binding<String>(
-                    get: { netBoot.tftpPortText },
-                    set: { netBoot.tftpPortText = String($0.filter(\.isNumber).prefix(5)); netBoot.persistConfig() }
-                )
-                let afpPortBinding = Binding<String>(
-                    get: { netBoot.afpPortText },
-                    set: { netBoot.afpPortText = String($0.filter(\.isNumber).prefix(5)); netBoot.persistConfig() }
-                )
-                let startAFPBinding = Binding<Bool>(
-                    get: { netBoot.startAFPServer },
-                    set: { netBoot.startAFPServer = $0; netBoot.persistConfig() }
-                )
-
-                Text("Ports (UDP/TCP):").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                Caption("BSDP:").alignTextToFramePadding()
-                SameLine(spacing: 4)
-                SetNextItemWidth(50)
-                InputText("##netboot_bsdp_port", text: bsdpPortBinding)
-                SameLine(spacing: 10)
-                Caption("TFTP:").alignTextToFramePadding()
-                SameLine(spacing: 4)
-                SetNextItemWidth(50)
-                InputText("##netboot_tftp_port", text: tftpPortBinding)
-                SameLine(spacing: 10)
-                Checkbox("AFP:", value: startAFPBinding)
-                SameLine(spacing: 4)
-                BeginDisabled(!netBoot.startAFPServer) {
-                    SetNextItemWidth(50)
-                    InputText("##netboot_afp_port", text: afpPortBinding)
-                }
-            }
-
-            if netBoot.hasPrivilegedPort {
-                Caption(
-                    "Note: UDP ports 67 & 69 require sudo/root privileges. ProxyDHCP always sets yiaddr=0.0.0.0 so your LAN DHCP server is untouched.",
-                    wrapped: true
-                )
-            } else {
-                Caption(
-                    "ProxyDHCP BSDP always sets yiaddr=0.0.0.0 so your existing LAN DHCP server is never disrupted.",
-                    wrapped: true
-                )
-            }
-        }
+        renderNetBootServer(width: innerWidth, labelColX: labelColX, disabled: ppcDisabled)
 
         Spacing()
 
         // Group 2: Optional Classic NetBoot 1.0 BOOTP (macnc) — Disabled by default
-        let nb1Caption = netBoot.enableNetBoot1
-            ? "Strictly ignores non-Apple DHCP/BOOTP traffic. Configure only a non-overlapping IP range or MAC reservations outside your router's DHCP pool."
-            : "Disabled by default for LAN safety. Only needed for 1999 B&W G3 / early iMac G3 Open Firmware lacking BSDP."
-
-        PlatinumGroupBox("Classic NetBoot 1.0 BOOTP (macnc — 1999 B&W G3 / Early iMac G3)", width: innerWidth) { [self] in
-            BeginDisabled(ppcDisabled) { [self] in
-                let nb1Binding = Binding<Bool>(
-                    get: { netBoot.enableNetBoot1 },
-                    set: { netBoot.enableNetBoot1 = $0; netBoot.persistConfig() }
-                )
-                Checkbox("Enable filtered NetBoot 1.0 BOOTP responder (off by default)", value: nb1Binding)
-
-                if netBoot.enableNetBoot1 {
-                    let rangeParts = NetBoot1IPRange.splitRangeText(netBoot.netBoot1RangeText)
-                    let startIPBinding = Binding<String>(
-                        get: { rangeParts.start },
-                        set: { newStart in
-                            netBoot.netBoot1RangeText = NetBoot1IPRange.joinRangeText(start: newStart, end: rangeParts.end)
-                            netBoot.persistConfig()
-                        }
-                    )
-                    let endIPBinding = Binding<String>(
-                        get: { rangeParts.end },
-                        set: { newEnd in
-                            netBoot.netBoot1RangeText = NetBoot1IPRange.joinRangeText(start: rangeParts.start, end: newEnd)
-                            netBoot.persistConfig()
-                        }
-                    )
-
-                    let cidrPrefixes = Array(8...30)
-                    let cidrItems = cidrPrefixes.map { "/\($0)" }
-                    let currentPrefix = NetBootIPv4(string: netBoot.netBoot1MaskText)?.cidrPrefixLength ?? 24
-                    let clampedPrefix = min(max(currentPrefix, 8), 30)
-                    let maskCIDRBinding = Binding<Int32>(
-                        get: { Int32(clampedPrefix - 8) },
-                        set: { newIdx in
-                            let idx = min(max(Int(newIdx), 0), cidrPrefixes.count - 1)
-                            if let maskIP = NetBootIPv4(cidrPrefixLength: cidrPrefixes[idx]) {
-                                netBoot.netBoot1MaskText = maskIP.description
-                                netBoot.persistConfig()
-                            }
-                        }
-                    )
-
-                    let maskLabelW = UI.calcTextSize("Mask:").x
-                    let maskComboW: Float = 66
-                    let dashW = UI.calcTextSize("–").x
-                    let ipFieldW = max(96, ((fieldWidth - maskLabelW - maskComboW - dashW - 28) * 0.5).rounded(.down))
-
-                    Text("IP Range:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(ipFieldW)
-                    InputTextWithHint("##netboot1_range_start", hint: "172.29.84.200", text: startIPBinding)
-                    SameLine(spacing: 5)
-                    Text("–").alignTextToFramePadding()
-                    SameLine(spacing: 5)
-                    SetNextItemWidth(ipFieldW)
-                    InputTextWithHint("##netboot1_range_end", hint: "172.29.84.219", text: endIPBinding)
-                    SameLine(spacing: 12)
-                    Text("Mask:").alignTextToFramePadding()
-                    SameLine(spacing: 6)
-                    Combo("##netboot1_mask_cidr", currentItem: maskCIDRBinding, items: cidrItems)
-                        .itemWidth(maskComboW)
-
-                    let resCount = netBoot.staticReservationsList.count
-                    let resSummary = resCount == 0 ? "None" : PlatinumForm.plural(resCount, "static reservation")
-                    Text("Reservations:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    Text(resSummary).alignTextToFramePadding()
-                    SameLine(spacing: 12)
-                    Button("Edit...##netboot1_res_edit", size: ImVec2(72, 0)) { [self] in
-                        netBoot.openReservationsModal()
-                    }
-                }
-            }
-
-            Caption(nb1Caption, wrapped: true)
-        }
+        renderNetBoot1(width: innerWidth, labelColX: labelColX, fieldWidth: fieldWidth, disabled: ppcDisabled)
 
         Spacing()
 
@@ -341,6 +202,153 @@ extension SettingsScreen {
         }
 
         renderNetBootReservationsModal(locked: ppcDisabled)
+    }
+
+    @UIBuilder private func renderNetBootServer(width innerWidth: Float, labelColX: Float, disabled ppcDisabled: Bool) -> Void {
+        PlatinumGroupBox("Boot Server (ProxyDHCP BSDP + TFTP + AFP)", width: innerWidth) { [self] in
+            BeginDisabled(ppcDisabled) { [self] in
+                let ipFieldW: Float = 124
+
+                let ipBinding = Binding<String>(
+                    get: { netBoot.serverIPText },
+                    set: { netBoot.serverIPText = $0; netBoot.persistConfig() }
+                )
+
+                Text("Server IP:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(ipFieldW)
+                InputText("##netboot_server_ip", text: ipBinding)
+
+                let bsdpPortBinding = Binding<String>(
+                    get: { netBoot.bsdpPortText },
+                    set: { netBoot.bsdpPortText = String($0.filter(\.isNumber).prefix(5)); netBoot.persistConfig() }
+                )
+                let tftpPortBinding = Binding<String>(
+                    get: { netBoot.tftpPortText },
+                    set: { netBoot.tftpPortText = String($0.filter(\.isNumber).prefix(5)); netBoot.persistConfig() }
+                )
+                let afpPortBinding = Binding<String>(
+                    get: { netBoot.afpPortText },
+                    set: { netBoot.afpPortText = String($0.filter(\.isNumber).prefix(5)); netBoot.persistConfig() }
+                )
+                let startAFPBinding = Binding<Bool>(
+                    get: { netBoot.startAFPServer },
+                    set: { netBoot.startAFPServer = $0; netBoot.persistConfig() }
+                )
+
+                Text("Ports (UDP/TCP):").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                Caption("BSDP:").alignTextToFramePadding()
+                SameLine(spacing: 4)
+                SetNextItemWidth(50)
+                InputText("##netboot_bsdp_port", text: bsdpPortBinding)
+                SameLine(spacing: 10)
+                Caption("TFTP:").alignTextToFramePadding()
+                SameLine(spacing: 4)
+                SetNextItemWidth(50)
+                InputText("##netboot_tftp_port", text: tftpPortBinding)
+                SameLine(spacing: 10)
+                Checkbox("AFP:", value: startAFPBinding)
+                SameLine(spacing: 4)
+                BeginDisabled(!netBoot.startAFPServer) {
+                    SetNextItemWidth(50)
+                    InputText("##netboot_afp_port", text: afpPortBinding)
+                }
+            }
+
+            if netBoot.hasPrivilegedPort {
+                Caption(
+                    "Note: UDP ports 67 & 69 require sudo/root privileges. ProxyDHCP always sets yiaddr=0.0.0.0 so your LAN DHCP server is untouched.",
+                    wrapped: true
+                )
+            } else {
+                Caption(
+                    "ProxyDHCP BSDP always sets yiaddr=0.0.0.0 so your existing LAN DHCP server is never disrupted.",
+                    wrapped: true
+                )
+            }
+        }
+    }
+
+    @UIBuilder private func renderNetBoot1(width innerWidth: Float, labelColX: Float, fieldWidth: Float, disabled ppcDisabled: Bool) -> Void {
+        let nb1Caption = netBoot.enableNetBoot1
+            ? "Strictly ignores non-Apple DHCP/BOOTP traffic. Configure only a non-overlapping IP range or MAC reservations outside your router's DHCP pool."
+            : "Disabled by default for LAN safety. Only needed for 1999 B&W G3 / early iMac G3 Open Firmware lacking BSDP."
+
+        PlatinumGroupBox("Classic NetBoot 1.0 BOOTP (macnc — 1999 B&W G3 / Early iMac G3)", width: innerWidth) { [self] in
+            BeginDisabled(ppcDisabled) { [self] in
+                let nb1Binding = Binding<Bool>(
+                    get: { netBoot.enableNetBoot1 },
+                    set: { netBoot.enableNetBoot1 = $0; netBoot.persistConfig() }
+                )
+                Checkbox("Enable filtered NetBoot 1.0 BOOTP responder (off by default)", value: nb1Binding)
+
+                if netBoot.enableNetBoot1 {
+                    let rangeParts = NetBoot1IPRange.splitRangeText(netBoot.netBoot1RangeText)
+                    let startIPBinding = Binding<String>(
+                        get: { rangeParts.start },
+                        set: { newStart in
+                            netBoot.netBoot1RangeText = NetBoot1IPRange.joinRangeText(start: newStart, end: rangeParts.end)
+                            netBoot.persistConfig()
+                        }
+                    )
+                    let endIPBinding = Binding<String>(
+                        get: { rangeParts.end },
+                        set: { newEnd in
+                            netBoot.netBoot1RangeText = NetBoot1IPRange.joinRangeText(start: rangeParts.start, end: newEnd)
+                            netBoot.persistConfig()
+                        }
+                    )
+
+                    let cidrPrefixes = Array(8...30)
+                    let cidrItems = cidrPrefixes.map { "/\($0)" }
+                    let currentPrefix = NetBootIPv4(string: netBoot.netBoot1MaskText)?.cidrPrefixLength ?? 24
+                    let clampedPrefix = min(max(currentPrefix, 8), 30)
+                    let maskCIDRBinding = Binding<Int32>(
+                        get: { Int32(clampedPrefix - 8) },
+                        set: { newIdx in
+                            let idx = min(max(Int(newIdx), 0), cidrPrefixes.count - 1)
+                            if let maskIP = NetBootIPv4(cidrPrefixLength: cidrPrefixes[idx]) {
+                                netBoot.netBoot1MaskText = maskIP.description
+                                netBoot.persistConfig()
+                            }
+                        }
+                    )
+
+                    let maskLabelW = UI.calcTextSize("Mask:").x
+                    let maskComboW: Float = 66
+                    let dashW = UI.calcTextSize("–").x
+                    let ipFieldW = max(96, ((fieldWidth - maskLabelW - maskComboW - dashW - 28) * 0.5).rounded(.down))
+
+                    Text("IP Range:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(ipFieldW)
+                    InputTextWithHint("##netboot1_range_start", hint: "172.29.84.200", text: startIPBinding)
+                    SameLine(spacing: 5)
+                    Text("–").alignTextToFramePadding()
+                    SameLine(spacing: 5)
+                    SetNextItemWidth(ipFieldW)
+                    InputTextWithHint("##netboot1_range_end", hint: "172.29.84.219", text: endIPBinding)
+                    SameLine(spacing: 12)
+                    Text("Mask:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    Combo("##netboot1_mask_cidr", currentItem: maskCIDRBinding, items: cidrItems)
+                        .itemWidth(maskComboW)
+
+                    let resCount = netBoot.staticReservationsList.count
+                    let resSummary = resCount == 0 ? "None" : PlatinumForm.plural(resCount, "static reservation")
+                    Text("Reservations:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    Text(resSummary).alignTextToFramePadding()
+                    SameLine(spacing: 12)
+                    Button("Edit...##netboot1_res_edit", size: ImVec2(72, 0)) { [self] in
+                        netBoot.openReservationsModal()
+                    }
+                }
+            }
+
+            Caption(nb1Caption, wrapped: true)
+        }
     }
 
     // MARK: - NetBoot 1.0 Static Reservations Modal
@@ -477,103 +485,9 @@ extension SettingsScreen {
         let a2Disabled = locked || !netBoot.enableApple2
 
         // Group 1: a2boot AppleTalk Boot Responder & AFP 1.1/2.0 ProDOS Volume
-        PlatinumGroupBox("Apple II Boot Server (a2boot NBP/ATP + AFP 1.1/2.0)", width: innerWidth) { [self] in
-            BeginDisabled(a2Disabled) { [self] in
-                // Zone + Socket
-                let sockLabelW = UI.calcTextSize("Socket:").x
-                let sockW: Float = 42
-                let zoneW = max(84, fieldWidth - sockLabelW - sockW - 16)
-
-                let zoneBinding = Binding<String>(
-                    get: { netBoot.apple2Zone },
-                    set: { netBoot.apple2Zone = $0; netBoot.persistConfig() }
-                )
-                let sockBinding = Binding<String>(
-                    get: { netBoot.apple2SocketText },
-                    set: { netBoot.apple2SocketText = String($0.filter(\.isNumber).prefix(3)); netBoot.persistConfig() }
-                )
-
-                Text("Zone:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(zoneW)
-                InputText("##netboot_a2_zone", text: zoneBinding)
-                SameLine(spacing: 10)
-                Text("Socket:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(sockW)
-                InputText("##netboot_a2_socket", text: sockBinding)
-
-                // Paired AppleTalk AFP 1.1/2.0 server with ProDOS metadata & HasConfigInfo
-                let enableAFPBinding = Binding<Bool>(
-                    get: { netBoot.apple2EnableAFP },
-                    set: { netBoot.apple2EnableAFP = $0; netBoot.persistConfig() }
-                )
-                Checkbox("Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)", value: enableAFPBinding)
-                    .tooltip("Serves startup files automatically from <Boot Folder>/A2FILES (falling back to <Boot Folder>).", allowWhenDisabled: true)
-
-                BeginDisabled(!netBoot.apple2EnableAFP) { [self] in
-                    let volNameBinding = Binding<String>(
-                        get: { netBoot.apple2AFPVolumeName },
-                        set: { netBoot.apple2AFPVolumeName = String($0.prefix(27)); netBoot.persistConfig() }
-                    )
-                    let guestBinding = Binding<Bool>(
-                        get: { netBoot.apple2AFPAllowGuest },
-                        set: { netBoot.apple2AFPAllowGuest = $0; netBoot.persistConfig() }
-                    )
-
-                    Text("AFP Volume:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    let guestW = UI.calcTextSize("Allow Guest").x + 30
-                    SetNextItemWidth(max(130, fieldWidth - guestW - 10))
-                    InputText("##netboot_a2_volname", text: volNameBinding)
-                        .tooltip("Startup volume served from <Boot Folder>/A2FILES (or <Boot Folder> if A2FILES is absent). ProDOS 8 needs a name of up to 15 letters, digits and periods.", allowWhenDisabled: true)
-                    SameLine(spacing: 10)
-                    Checkbox("Allow Guest", value: guestBinding)
-
-                    let userBinding = Binding<String>(
-                        get: { netBoot.apple2AFPUsername },
-                        set: { netBoot.apple2AFPUsername = $0; netBoot.persistConfig() }
-                    )
-                    let passBinding = Binding<String>(
-                        get: { netBoot.apple2AFPPassword },
-                        set: { netBoot.apple2AFPPassword = String($0.prefix(8)) }
-                    )
-                    let halfGap: Float = 10
-                    let passLabelW = UI.calcTextSize("Password:").x
-                    let availUserPass = max(140, fieldWidth - halfGap - passLabelW - 6)
-                    let userW = (availUserPass * 0.5).rounded(.down)
-                    let passW = max(70, availUserPass - userW)
-
-                    Text("User Name:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(userW)
-                    InputTextWithHint(
-                        "##netboot_a2_user",
-                        hint: netBoot.apple2AFPAllowGuest ? "optional" : "required",
-                        text: userBinding
-                    )
-                    .tooltip("Custom AFP user name for the Apple II startup volume. Leave blank for Guest-only when Allow Guest is checked.", allowWhenDisabled: true)
-                    SameLine(spacing: halfGap)
-                    Text("Password:").alignTextToFramePadding()
-                    SameLine(spacing: 6)
-                    SetNextItemWidth(passW)
-                    InputTextWithHint(
-                        "##netboot_a2_pass",
-                        hint: netBoot.apple2AFPAllowGuest ? "optional" : "required (max 8)",
-                        text: passBinding,
-                        flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue)
-                    )
-                    .onDeactivatedAfterEdit { [self] in
-                        netBoot.persistConfig()
-                    }
-                    .tooltip("AFP 1.1/2.0 password (up to 8 ASCII characters, stored in Keychain). Built-in default 'netboot' is not allowed.", allowWhenDisabled: true)
-                }
-            }
-
-            if !locked, let validation = netBoot.apple2AFPCredentialValidationMessage {
-                ErrorText(validation)
-            }
-        }
+        renderApple2BootServer(
+            width: innerWidth, labelColX: labelColX, fieldWidth: fieldWidth, locked: locked, disabled: a2Disabled
+        )
 
         Spacing()
 
@@ -675,6 +589,108 @@ extension SettingsScreen {
                     ),
                 ]
             )
+        }
+    }
+
+    @UIBuilder private func renderApple2BootServer(
+        width innerWidth: Float, labelColX: Float, fieldWidth: Float, locked: Bool, disabled a2Disabled: Bool
+    ) -> Void {
+        PlatinumGroupBox("Apple II Boot Server (a2boot NBP/ATP + AFP 1.1/2.0)", width: innerWidth) { [self] in
+            BeginDisabled(a2Disabled) { [self] in
+                // Zone + Socket
+                let sockLabelW = UI.calcTextSize("Socket:").x
+                let sockW: Float = 42
+                let zoneW = max(84, fieldWidth - sockLabelW - sockW - 16)
+
+                let zoneBinding = Binding<String>(
+                    get: { netBoot.apple2Zone },
+                    set: { netBoot.apple2Zone = $0; netBoot.persistConfig() }
+                )
+                let sockBinding = Binding<String>(
+                    get: { netBoot.apple2SocketText },
+                    set: { netBoot.apple2SocketText = String($0.filter(\.isNumber).prefix(3)); netBoot.persistConfig() }
+                )
+
+                Text("Zone:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(zoneW)
+                InputText("##netboot_a2_zone", text: zoneBinding)
+                SameLine(spacing: 10)
+                Text("Socket:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(sockW)
+                InputText("##netboot_a2_socket", text: sockBinding)
+
+                // Paired AppleTalk AFP 1.1/2.0 server with ProDOS metadata & HasConfigInfo
+                let enableAFPBinding = Binding<Bool>(
+                    get: { netBoot.apple2EnableAFP },
+                    set: { netBoot.apple2EnableAFP = $0; netBoot.persistConfig() }
+                )
+                Checkbox("Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)", value: enableAFPBinding)
+                    .tooltip("Serves startup files automatically from <Boot Folder>/A2FILES (falling back to <Boot Folder>).", allowWhenDisabled: true)
+
+                BeginDisabled(!netBoot.apple2EnableAFP) { [self] in
+                    let volNameBinding = Binding<String>(
+                        get: { netBoot.apple2AFPVolumeName },
+                        set: { netBoot.apple2AFPVolumeName = String($0.prefix(27)); netBoot.persistConfig() }
+                    )
+                    let guestBinding = Binding<Bool>(
+                        get: { netBoot.apple2AFPAllowGuest },
+                        set: { netBoot.apple2AFPAllowGuest = $0; netBoot.persistConfig() }
+                    )
+
+                    Text("AFP Volume:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    let guestW = UI.calcTextSize("Allow Guest").x + 30
+                    SetNextItemWidth(max(130, fieldWidth - guestW - 10))
+                    InputText("##netboot_a2_volname", text: volNameBinding)
+                        .tooltip("Startup volume served from <Boot Folder>/A2FILES (or <Boot Folder> if A2FILES is absent). ProDOS 8 needs a name of up to 15 letters, digits and periods.", allowWhenDisabled: true)
+                    SameLine(spacing: 10)
+                    Checkbox("Allow Guest", value: guestBinding)
+
+                    let userBinding = Binding<String>(
+                        get: { netBoot.apple2AFPUsername },
+                        set: { netBoot.apple2AFPUsername = $0; netBoot.persistConfig() }
+                    )
+                    let passBinding = Binding<String>(
+                        get: { netBoot.apple2AFPPassword },
+                        set: { netBoot.apple2AFPPassword = String($0.prefix(8)) }
+                    )
+                    let halfGap: Float = 10
+                    let passLabelW = UI.calcTextSize("Password:").x
+                    let availUserPass = max(140, fieldWidth - halfGap - passLabelW - 6)
+                    let userW = (availUserPass * 0.5).rounded(.down)
+                    let passW = max(70, availUserPass - userW)
+
+                    Text("User Name:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(userW)
+                    InputTextWithHint(
+                        "##netboot_a2_user",
+                        hint: netBoot.apple2AFPAllowGuest ? "optional" : "required",
+                        text: userBinding
+                    )
+                    .tooltip("Custom AFP user name for the Apple II startup volume. Leave blank for Guest-only when Allow Guest is checked.", allowWhenDisabled: true)
+                    SameLine(spacing: halfGap)
+                    Text("Password:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(passW)
+                    InputTextWithHint(
+                        "##netboot_a2_pass",
+                        hint: netBoot.apple2AFPAllowGuest ? "optional" : "required (max 8)",
+                        text: passBinding,
+                        flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue)
+                    )
+                    .onDeactivatedAfterEdit { [self] in
+                        netBoot.persistConfig()
+                    }
+                    .tooltip("AFP 1.1/2.0 password (up to 8 ASCII characters, stored in Keychain). Built-in default 'netboot' is not allowed.", allowWhenDisabled: true)
+                }
+            }
+
+            if !locked, let validation = netBoot.apple2AFPCredentialValidationMessage {
+                ErrorText(validation)
+            }
         }
     }
 }
