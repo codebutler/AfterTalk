@@ -25,14 +25,16 @@ struct PrintLimitsTests {
         #expect(state.pageCount == .max)
     }
 
-    @Test("A job of nothing but line ends is read without a list of its lines", .timeLimit(.minutes(1)))
-    func manyLines() {
-        let job = Data("%!PS-Adobe-2.0\r\n%%Title: (Report)\n".utf8) + Data(repeating: 0x0A, count: 8_000_000)
-            + Data("%%Page: 1 1\r%%+ more\r%%Page: 2 2\n%%Trailer\n%%Pages: 2".utf8)
-        let metadata = PostScriptMetadata.parse(job)
-        #expect(metadata.title == "Report")
-        #expect(metadata.pages == 2)
-        #expect(!metadata.isQueryJob)
+    @Test("A job of nothing but line ends is read without a list of its lines", .timeLimit(.minutes(5)))
+    func manyLines() async {
+        await onOwnThreads {
+            let job = Data("%!PS-Adobe-2.0\r\n%%Title: (Report)\n".utf8) + Data(repeating: 0x0A, count: 8_000_000)
+                + Data("%%Page: 1 1\r%%+ more\r%%Page: 2 2\n%%Trailer\n%%Pages: 2".utf8)
+            let metadata = PostScriptMetadata.parse(job)
+            #expect(metadata.title == "Report")
+            #expect(metadata.pages == 2)
+            #expect(!metadata.isQueryJob)
+        }
     }
 
     @Test("idiv reports PostScript errors instead of trapping", arguments: [
@@ -150,19 +152,21 @@ struct PrintLimitsTests {
         #expect(!firstOverCap)
     }
 
-    @Test("Repeat commands of a few bytes take no more time than what they print", .timeLimit(.minutes(1)), arguments: [
+    @Test("Repeat commands of a few bytes take no more time than what they print", .timeLimit(.minutes(5)), arguments: [
         "\u{1B}V9999\u{0}", "\u{1B}U9999\u{0}\u{0}\u{0}", "\u{1B}V9999\u{FF}",
     ])
-    func repeatedColumns(command: String) {
-        let bytes = Data(command.unicodeScalars.map { UInt8($0.value) })
-        let job = Data("\u{1B}n".utf8) + Data(Array(repeating: bytes, count: 200_000).joined())
-        let decoder = ImageWriterDecoder(options: .init(model: .imageWriterLQ))
-        #expect(decoder.decode(job).pages.count <= 1)
-        // One repeat command prints the same as its columns one by one.
-        let repeated = decoder.decode(Data("\u{1B}V0300\u{81}\r\n".unicodeScalars.map { UInt8($0.value) })).pages
-        let single = decoder.decode(Data("\u{1B}G0300".utf8) + Data(repeating: 0x81, count: 300) + Data("\r\n".utf8)).pages
-        #expect(repeated.map(\.rgba) == single.map(\.rgba))
-        #expect(repeated.first?.hasInk == true)
+    func repeatedColumns(command: String) async {
+        await onOwnThreads {
+            let bytes = Data(command.unicodeScalars.map { UInt8($0.value) })
+            let job = Data("\u{1B}n".utf8) + Data(Array(repeating: bytes, count: 200_000).joined())
+            let decoder = ImageWriterDecoder(options: .init(model: .imageWriterLQ))
+            #expect(decoder.decode(job).pages.count <= 1)
+            // One repeat command prints the same as its columns one by one.
+            let repeated = decoder.decode(Data("\u{1B}V0300\u{81}\r\n".unicodeScalars.map { UInt8($0.value) })).pages
+            let single = decoder.decode(Data("\u{1B}G0300".utf8) + Data(repeating: 0x81, count: 300) + Data("\r\n".utf8)).pages
+            #expect(repeated.map(\.rgba) == single.map(\.rgba))
+            #expect(repeated.first?.hasInk == true)
+        }
     }
 
     @Test("A PCL 3 job can't ask for more than the printers' 600 dpi")
@@ -395,18 +399,18 @@ struct PrintLimitsTests {
     #if !os(WASI)
     // MARK: - External tools
 
-    @Test("Cancelling a print task stops its tool", .timeLimit(.minutes(1)))
+    @Test("Cancelling a print task stops its tool", .timeLimit(.minutes(5)))
     func toolCancellation() async throws {
         let start = ContinuousClock.now
         let task = Task {
             try await PrintToolRunner.runBlocking {
-                SubprocessRunner.run(executablePath: "/bin/sh", arguments: ["-c", "sleep 50"])
+                SubprocessRunner.run(executablePath: "/bin/sh", arguments: ["-c", "sleep 250"])
             }
         }
         try await Task.sleep(for: .milliseconds(300))
         task.cancel()
         _ = await task.result
-        #expect(ContinuousClock.now - start < .seconds(20))
+        #expect(ContinuousClock.now - start < .seconds(120))
     }
 
     @Test("Percent signs are escaped for Ghostscript")

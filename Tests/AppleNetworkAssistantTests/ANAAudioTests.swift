@@ -64,189 +64,197 @@ struct ANAAudioTests {
     }
 
     @Test("PCM 8-bit, MACE 3:1, and MACE 6:1 round-trip cleanly with high waveform correlation")
-    func testAudioCodecRoundTrips() {
-        let tone = ANAAudioCodec.synthesizeTone(
-            frequencyHz: 440.0,
-            durationSeconds: 0.2,
-            sampleRateHz: 22050.0,
-            amplitude: 0.6
-        )
-        // Trim to exact multiple of 6 samples for 1:1 comparison.
-        let alignedCount = (tone.count / 6) * 6
-        let src = Array(tone.prefix(alignedCount))
+    func testAudioCodecRoundTrips() async {
+        await onOwnThreads {
+            let tone = ANAAudioCodec.synthesizeTone(
+                frequencyHz: 440.0,
+                durationSeconds: 0.2,
+                sampleRateHz: 22050.0,
+                amplitude: 0.6
+            )
+            // Trim to exact multiple of 6 samples for 1:1 comparison.
+            let alignedCount = (tone.count / 6) * 6
+            let src = Array(tone.prefix(alignedCount))
 
-        for compression in ANAAudioCompression.allCases {
-            var encState = ANAAudioCodecState()
-            let encoded = ANAAudioCodec.encode(monoFloat: src, compression: compression, state: &encState)
+            for compression in ANAAudioCompression.allCases {
+                var encState = ANAAudioCodecState()
+                let encoded = ANAAudioCodec.encode(monoFloat: src, compression: compression, state: &encState)
 
-            switch compression {
-            case .pcm:
-                #expect(encoded.count == alignedCount)
-            case .mace3:
-                #expect(encoded.count == (alignedCount / 6) * 2)
-            case .mace6:
-                #expect(encoded.count == (alignedCount / 6))
-            }
+                switch compression {
+                case .pcm:
+                    #expect(encoded.count == alignedCount)
+                case .mace3:
+                    #expect(encoded.count == (alignedCount / 6) * 2)
+                case .mace6:
+                    #expect(encoded.count == (alignedCount / 6))
+                }
 
-            // Chunking obeys the 512-byte PROc 1001 limit and frame alignment.
-            let chunks = ANAAudioCodec.chunkEncodedAudio(encoded, compression: compression)
-            #expect(!chunks.isEmpty)
-            for chunk in chunks {
-                #expect(chunk.count <= ANAAudioConstants.maxDataPayloadSize)
-                #expect(chunk.count % compression.bytesPerPacketFrame == 0)
-            }
+                // Chunking obeys the 512-byte PROc 1001 limit and frame alignment.
+                let chunks = ANAAudioCodec.chunkEncodedAudio(encoded, compression: compression)
+                #expect(!chunks.isEmpty)
+                for chunk in chunks {
+                    #expect(chunk.count <= ANAAudioConstants.maxDataPayloadSize)
+                    #expect(chunk.count % compression.bytesPerPacketFrame == 0)
+                }
 
-            var decState = ANAAudioCodecState()
-            var decoded: [Float] = []
-            for chunk in chunks {
-                decoded.append(contentsOf: ANAAudioCodec.decodeToMonoFloat(chunk, compression: compression, state: &decState))
-            }
-            #expect(decoded.count == alignedCount)
+                var decState = ANAAudioCodecState()
+                var decoded: [Float] = []
+                for chunk in chunks {
+                    decoded.append(contentsOf: ANAAudioCodec.decodeToMonoFloat(chunk, compression: compression, state: &decState))
+                }
+                #expect(decoded.count == alignedCount)
 
-            // Verify strong positive Pearson correlation between source and reconstructed signal.
-            // Skip initial 24-sample MACE predictor warmup transient.
-            var dot: Double = 0
-            var normA: Double = 0
-            var normB: Double = 0
-            for i in 24..<alignedCount {
-                let a = Double(src[i])
-                let b = Double(decoded[i])
-                dot += a * b
-                normA += a * a
-                normB += b * b
-            }
-            let corr = dot / (sqrt(normA) * sqrt(normB))
-            switch compression {
-            case .pcm:
-                #expect(corr > 0.999)
-            case .mace3:
-                #expect(corr > 0.95)
-            case .mace6:
-                #expect(corr > 0.70)
+                // Verify strong positive Pearson correlation between source and reconstructed signal.
+                // Skip initial 24-sample MACE predictor warmup transient.
+                var dot: Double = 0
+                var normA: Double = 0
+                var normB: Double = 0
+                for i in 24..<alignedCount {
+                    let a = Double(src[i])
+                    let b = Double(decoded[i])
+                    dot += a * b
+                    normA += a * a
+                    normB += b * b
+                }
+                let corr = dot / (sqrt(normA) * sqrt(normB))
+                switch compression {
+                case .pcm:
+                    #expect(corr > 0.999)
+                case .mace3:
+                    #expect(corr > 0.95)
+                case .mace6:
+                    #expect(corr > 0.70)
+                }
             }
         }
     }
 
     @Test("MACE 3:1 and MACE 6:1 encoded packets decode validly in Classic MacSoundDecoder")
-    func testMACECrossVerificationWithMacSoundDecoder() throws {
-        let chime = ANAAudioCodec.synthesizeChime(sampleRateHz: 22050.0, amplitude: 0.6)
-        let alignedCount = (chime.count / 6) * 6
-        let src = Array(chime.prefix(alignedCount))
+    func testMACECrossVerificationWithMacSoundDecoder() async throws {
+        try await onOwnThreads {
+            let chime = ANAAudioCodec.synthesizeChime(sampleRateHz: 22050.0, amplitude: 0.6)
+            let alignedCount = (chime.count / 6) * 6
+            let src = Array(chime.prefix(alignedCount))
 
-        for compression in [ANAAudioCompression.mace3, ANAAudioCompression.mace6] {
-            var state = ANAAudioCodecState()
-            let encoded = ANAAudioCodec.encode(monoFloat: src, compression: compression, state: &state)
-            let packetCount = UInt32(alignedCount / 6)
+            for compression in [ANAAudioCompression.mace3, ANAAudioCompression.mace6] {
+                var state = ANAAudioCodecState()
+                let encoded = ANAAudioCodec.encode(monoFloat: src, compression: compression, state: &state)
+                let packetCount = UInt32(alignedCount / 6)
 
-            // Build an authentic Classic Mac Format 1 'snd ' resource with a 64-byte CmpSoundHeader (`cmpSH`).
-            var snd = Data()
-            func append16(_ v: UInt16) {
-                snd.append(UInt8((v >> 8) & 0xFF))
-                snd.append(UInt8(v & 0xFF))
+                // Build an authentic Classic Mac Format 1 'snd ' resource with a 64-byte CmpSoundHeader (`cmpSH`).
+                var snd = Data()
+                func append16(_ v: UInt16) {
+                    snd.append(UInt8((v >> 8) & 0xFF))
+                    snd.append(UInt8(v & 0xFF))
+                }
+                func append32(_ v: UInt32) {
+                    snd.append(UInt8((v >> 24) & 0xFF))
+                    snd.append(UInt8((v >> 16) & 0xFF))
+                    snd.append(UInt8((v >> 8) & 0xFF))
+                    snd.append(UInt8(v & 0xFF))
+                }
+
+                // Format 1 header: format=1, numModifiers=1 (sampledSynth=5, init=0), numCommands=1 (bufferCmd|dataOffsetFlag=0x8051)
+                append16(1)
+                append16(1)
+                append16(5)
+                append32(0)
+                append16(1)
+                append16(0x8051)
+                append16(0)
+                append32(20) // offset to CmpSoundHeader
+
+                // CmpSoundHeader (64 bytes, Inside Macintosh: Sound Ch. 2)
+                append32(0) // samplePtr
+                append32(1) // numChannels = 1
+                append32(ANAAudioConstants.sampleRate22050Fixed) // sampleRate
+                append32(0) // loopStart
+                append32(0) // loopEnd
+                snd.append(0xFE) // encode = cmpSH
+                snd.append(0x3C) // baseFrequency = kMiddleC
+                append32(packetCount) // numFrames
+                snd.append(contentsOf: [UInt8](repeating: 0, count: 10)) // AIFFSampleRate
+                append32(0) // markerChunk
+                append32(compression.fourCC) // format ('MAC3' or 'MAC6')
+                append32(0) // futureUse2
+                append32(0) // stateVars
+                append32(0) // leftOverSamples
+                append16(compression.rawValue) // compressionID (3 or 4)
+                append16(compression == .mace3 ? 16 : 8) // packetSize
+                append16(compression == .mace3 ? 11 : 13) // snthID
+                append16(8) // sampleSize
+                snd.append(encoded)
+
+                let decoded = try #require(MacSoundDecoder.decode(snd))
+                #expect(decoded.frameCount == alignedCount)
+                #expect(abs(decoded.sampleRate - 22050.0) < 1.0)
+                #expect(ANAAudioCodec.computeRMSLevel(decoded.samples) > 0.15)
             }
-            func append32(_ v: UInt32) {
-                snd.append(UInt8((v >> 24) & 0xFF))
-                snd.append(UInt8((v >> 16) & 0xFF))
-                snd.append(UInt8((v >> 8) & 0xFF))
-                snd.append(UInt8(v & 0xFF))
-            }
-
-            // Format 1 header: format=1, numModifiers=1 (sampledSynth=5, init=0), numCommands=1 (bufferCmd|dataOffsetFlag=0x8051)
-            append16(1)
-            append16(1)
-            append16(5)
-            append32(0)
-            append16(1)
-            append16(0x8051)
-            append16(0)
-            append32(20) // offset to CmpSoundHeader
-
-            // CmpSoundHeader (64 bytes, Inside Macintosh: Sound Ch. 2)
-            append32(0) // samplePtr
-            append32(1) // numChannels = 1
-            append32(ANAAudioConstants.sampleRate22050Fixed) // sampleRate
-            append32(0) // loopStart
-            append32(0) // loopEnd
-            snd.append(0xFE) // encode = cmpSH
-            snd.append(0x3C) // baseFrequency = kMiddleC
-            append32(packetCount) // numFrames
-            snd.append(contentsOf: [UInt8](repeating: 0, count: 10)) // AIFFSampleRate
-            append32(0) // markerChunk
-            append32(compression.fourCC) // format ('MAC3' or 'MAC6')
-            append32(0) // futureUse2
-            append32(0) // stateVars
-            append32(0) // leftOverSamples
-            append16(compression.rawValue) // compressionID (3 or 4)
-            append16(compression == .mace3 ? 16 : 8) // packetSize
-            append16(compression == .mace3 ? 11 : 13) // snthID
-            append16(8) // sampleSize
-            snd.append(encoded)
-
-            let decoded = try #require(MacSoundDecoder.decode(snd))
-            #expect(decoded.frameCount == alignedCount)
-            #expect(abs(decoded.sampleRate - 22050.0) < 1.0)
-            #expect(ANAAudioCodec.computeRMSLevel(decoded.samples) > 0.15)
         }
     }
 
     @Test("RIFF WAVE decoder handles 16-bit stereo 44.1kHz, 8-bit mono, and round-trips encoder")
-    func testWAVCodecAndResampling() throws {
-        // 1. Round-trip 16-bit mono WAV at 22,050 Hz
-        let original = ANAAudioCodec.synthesizeTone(frequencyHz: 660.0, durationSeconds: 0.1, sampleRateHz: 22050.0)
-        let wavBytes = ANAWAVCodec.encodeMono16BitPCM(samples: original, sampleRateHz: 22050.0)
-        let decoded = try ANAWAVCodec.decode(wavBytes)
-        #expect(decoded.sampleRateHz == 22050.0)
-        #expect(decoded.originalChannels == 1)
-        #expect(decoded.bitsPerSample == 16)
-        #expect(decoded.monoSamples.count == original.count)
+    func testWAVCodecAndResampling() async throws {
+        try await onOwnThreads {
+            // 1. Round-trip 16-bit mono WAV at 22,050 Hz
+            let original = ANAAudioCodec.synthesizeTone(frequencyHz: 660.0, durationSeconds: 0.1, sampleRateHz: 22050.0)
+            let wavBytes = ANAWAVCodec.encodeMono16BitPCM(samples: original, sampleRateHz: 22050.0)
+            let decoded = try ANAWAVCodec.decode(wavBytes)
+            #expect(decoded.sampleRateHz == 22050.0)
+            #expect(decoded.originalChannels == 1)
+            #expect(decoded.bitsPerSample == 16)
+            #expect(decoded.monoSamples.count == original.count)
 
-        // 2. Build a 44,100 Hz stereo 8-bit unsigned WAV and verify downmix + resampling to 22,050 Hz.
-        let frames44k = 4410 // 0.1 s
-        var dataChunk = Data(count: frames44k * 2)
-        for i in 0..<frames44k {
-            let v: UInt8 = (i % 100) < 50 ? 200 : 56
-            dataChunk[i * 2] = v
-            dataChunk[i * 2 + 1] = v
+            // 2. Build a 44,100 Hz stereo 8-bit unsigned WAV and verify downmix + resampling to 22,050 Hz.
+            let frames44k = 4410 // 0.1 s
+            var dataChunk = Data(count: frames44k * 2)
+            for i in 0..<frames44k {
+                let v: UInt8 = (i % 100) < 50 ? 200 : 56
+                dataChunk[i * 2] = v
+                dataChunk[i * 2 + 1] = v
+            }
+            var stereoWav = Data()
+            func le16(_ v: UInt16) { stereoWav.append(UInt8(v & 0xFF)); stereoWav.append(UInt8((v >> 8) & 0xFF)) }
+            func le32(_ v: UInt32) {
+                stereoWav.append(UInt8(v & 0xFF)); stereoWav.append(UInt8((v >> 8) & 0xFF))
+                stereoWav.append(UInt8((v >> 16) & 0xFF)); stereoWav.append(UInt8((v >> 24) & 0xFF))
+            }
+            stereoWav.append(contentsOf: [0x52, 0x49, 0x46, 0x46])
+            le32(UInt32(36 + dataChunk.count))
+            stereoWav.append(contentsOf: [0x57, 0x41, 0x56, 0x45])
+            stereoWav.append(contentsOf: [0x66, 0x6D, 0x74, 0x20])
+            le32(16); le16(1); le16(2); le32(44100); le32(88200); le16(2); le16(8)
+            stereoWav.append(contentsOf: [0x64, 0x61, 0x74, 0x61])
+            le32(UInt32(dataChunk.count))
+            stereoWav.append(dataChunk)
+
+            let parsedStereo = try ANAWAVCodec.decode(stereoWav)
+            #expect(parsedStereo.sampleRateHz == 44100.0)
+            #expect(parsedStereo.originalChannels == 2)
+            #expect(parsedStereo.bitsPerSample == 8)
+            #expect(parsedStereo.monoSamples.count == frames44k)
+
+            let resampled = ANAAudioCodec.resampleMono(parsedStereo.monoSamples, fromRate: 44100.0, toRate: 22050.0)
+            #expect(resampled.count == frames44k / 2)
+            #expect(ANAAudioCodec.computeRMSLevel(resampled) > 0.3)
         }
-        var stereoWav = Data()
-        func le16(_ v: UInt16) { stereoWav.append(UInt8(v & 0xFF)); stereoWav.append(UInt8((v >> 8) & 0xFF)) }
-        func le32(_ v: UInt32) {
-            stereoWav.append(UInt8(v & 0xFF)); stereoWav.append(UInt8((v >> 8) & 0xFF))
-            stereoWav.append(UInt8((v >> 16) & 0xFF)); stereoWav.append(UInt8((v >> 24) & 0xFF))
-        }
-        stereoWav.append(contentsOf: [0x52, 0x49, 0x46, 0x46])
-        le32(UInt32(36 + dataChunk.count))
-        stereoWav.append(contentsOf: [0x57, 0x41, 0x56, 0x45])
-        stereoWav.append(contentsOf: [0x66, 0x6D, 0x74, 0x20])
-        le32(16); le16(1); le16(2); le32(44100); le32(88200); le16(2); le16(8)
-        stereoWav.append(contentsOf: [0x64, 0x61, 0x74, 0x61])
-        le32(UInt32(dataChunk.count))
-        stereoWav.append(dataChunk)
-
-        let parsedStereo = try ANAWAVCodec.decode(stereoWav)
-        #expect(parsedStereo.sampleRateHz == 44100.0)
-        #expect(parsedStereo.originalChannels == 2)
-        #expect(parsedStereo.bitsPerSample == 8)
-        #expect(parsedStereo.monoSamples.count == frames44k)
-
-        let resampled = ANAAudioCodec.resampleMono(parsedStereo.monoSamples, fromRate: 44100.0, toRate: 22050.0)
-        #expect(resampled.count == frames44k / 2)
-        #expect(ANAAudioCodec.computeRMSLevel(resampled) > 0.3)
     }
 
     @Test("A WAV file with an impossible sample rate or length is refused")
-    func wavLimits() throws {
-        var wav = ANAWAVCodec.encodeMono16BitPCM(samples: [Float](repeating: 0, count: 5_000), sampleRateHz: 22_050)
-        func setRate(_ rate: UInt32) { wav.replaceSubrange(24..<28, with: withUnsafeBytes(of: rate.littleEndian, Array.init)) }
-        for rate: UInt32 in [0, 1, 999, 384_001, .max] {
-            setRate(rate)
+    func wavLimits() async throws {
+        try await onOwnThreads { () throws in
+            var wav = ANAWAVCodec.encodeMono16BitPCM(samples: [Float](repeating: 0, count: 5_000), sampleRateHz: 22_050)
+            func setRate(_ rate: UInt32) { wav.replaceSubrange(24..<28, with: withUnsafeBytes(of: rate.littleEndian, Array.init)) }
+            for rate: UInt32 in [0, 1, 999, 384_001, .max] {
+                setRate(rate)
+                #expect(throws: ANAWAVError.self) { try ANAWAVCodec.decode(wav) }
+            }
+            setRate(1_000)
+            #expect(try ANAWAVCodec.decode(wav).monoSamples.count == 5_000)
+            // Over an hour at the lowest rate.
+            wav = ANAWAVCodec.encodeMono16BitPCM(samples: [Float](repeating: 0, count: 3_700_000), sampleRateHz: 1_000)
             #expect(throws: ANAWAVError.self) { try ANAWAVCodec.decode(wav) }
         }
-        setRate(1_000)
-        #expect(try ANAWAVCodec.decode(wav).monoSamples.count == 5_000)
-        // Over an hour at the lowest rate.
-        wav = ANAWAVCodec.encodeMono16BitPCM(samples: [Float](repeating: 0, count: 3_700_000), sampleRateHz: 1_000)
-        #expect(throws: ANAWAVError.self) { try ANAWAVCodec.decode(wav) }
     }
 
     @Test("End-to-end Audio Announce and Two-Way Talk over AppleTalk DDP 0x27")
