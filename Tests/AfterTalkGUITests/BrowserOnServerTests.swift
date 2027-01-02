@@ -196,6 +196,29 @@ struct BrowserOnServerTests {
         }
     }
 
+    @Test("A cancelled upload leaves nothing behind when the server opens the file late")
+    func lateOpen() async throws {
+        try await withServer { setup in
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-tests-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try Data("text".utf8).write(to: folder.appendingPathComponent("Notes"))
+
+            let transport = StallingTransport(setup.transport())
+            let window = try await setup.openWindow(over: transport)
+            await transport.holdAnswers(to: 26) // FPOpenFork
+            window.uploadURLs([folder.appendingPathComponent("Notes")])
+            while await transport.waitingRequests == 0, window.isTransferring { try await Task.sleep(for: .milliseconds(5)) }
+            window.cancelTransfer()
+            try await waitUntil { !window.isTransferring }
+            let remote = setup.root.appendingPathComponent("Notes").path
+            #expect(FileManager.default.fileExists(atPath: remote), "The server does not delete an open file")
+            await transport.release()
+            try await waitUntil { !FileManager.default.fileExists(atPath: remote) }
+            await window.client.disconnect()
+        }
+    }
+
     @Test("Names with a slash keep it when they are copied")
     func slashInName() async throws {
         try await withServer { setup in

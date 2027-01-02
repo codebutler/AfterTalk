@@ -64,6 +64,10 @@ struct ChatTranscriptTests {
         #expect(move((1, 5), old, ("aa\ncc", [1, 3])) == [1, 3], "the end is gone")
         #expect(move((3, 7), old, ("aa\ncc", [1, 3])) == [0, 0])
         #expect(move((0, 10), old, ("", [])) == [0, 0])
+        let reaction = ("aa\nX\nbbbb\ncc", [Int64(1), 9, 2, 3])
+        #expect(move((0, 3), old, reaction) == [0, 3], "a whole line, and a reaction came below it")
+        #expect(move((3, 0), old, reaction) == [3, 0], "dragged upward")
+        #expect(move((0, 4), old, reaction) == [0, 6], "the selection goes on below the reaction")
     }
 
     @Test("The right-click menu stays with its line when others come above it")

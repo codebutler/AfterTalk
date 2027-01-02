@@ -80,7 +80,15 @@ final class SelectableTextState {
             let next = old.ids[paragraph...].lazy.compactMap { places[$0] }.first
             return (next.map { newStarts[$0] } ?? new.text.count, false)
         }
-        let (first, second) = (move(offsets.0), move(offsets.1))
+        /// The end of a selection belongs to the character before it. So a line that comes below a selected one, such as
+        /// its reactions, does not get into the selection.
+        func moveEnd(_ offset: Int) -> (offset: Int, isKept: Bool) {
+            guard let paragraph = oldStarts.firstIndex(of: offset), (1...old.ids.count).contains(paragraph) else { return move(offset) }
+            guard let place = places[old.ids[paragraph - 1]] else { return (move(offset).offset, false) }
+            return (place + 1 < newStarts.count ? newStarts[place + 1] : new.text.count, true)
+        }
+        let first = offsets.0 > offsets.1 ? moveEnd(offsets.0) : move(offsets.0)
+        let second = offsets.1 > offsets.0 ? moveEnd(offsets.1) : move(offsets.1)
         return first.isKept || second.isKept ? (first.offset, second.offset) : (0, 0)
     }
 

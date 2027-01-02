@@ -500,7 +500,14 @@ extension BrowserSession {
         client: AFPClient, volumeID: UInt16, directoryID: UInt32, name: String
     ) async {
         try? await finishAfterCancel {
-            try await client.delete(volumeID: volumeID, directoryID: directoryID, path: name)
+            for _ in 0..<10 {
+                do {
+                    return try await client.delete(volumeID: volumeID, directoryID: directoryID, path: name)
+                } catch AFPError.afpError(let code, _) where code == AFPResultCode.fileBusy.rawValue {
+                    // The server opened the file only now, after the transfer had stopped waiting. It is closed next.
+                    try await Task.sleep(for: .seconds(1))
+                }
+            }
         }
     }
 

@@ -9,13 +9,24 @@ public import Foundation
 public actor StallingTransport: AFPTransport {
     private let base: any AFPTransport
     private var isStalled = false
+    private var heldCommand: UInt8?
+    private var heldAnswers: [CheckedContinuation<Void, Never>] = []
     private var waiting: [UUID: Task<Void, any Error>] = [:]
 
     public init(_ base: any AFPTransport) { self.base = base }
 
     public func stall() { isStalled = true }
+
+    /// Keeps the answers to a command until ``release()``, although the server does what it says. Other commands go on.
+    public func holdAnswers(to command: UInt8) { heldCommand = command }
+    public func release() {
+        heldCommand = nil
+        for answer in heldAnswers { answer.resume() }
+        heldAnswers = []
+    }
+
     /// How many requests have no answer.
-    public var waitingRequests: Int { waiting.count }
+    public var waitingRequests: Int { waiting.count + heldAnswers.count }
 
     public var maximumWriteSize: Int { get async { await base.maximumWriteSize } }
     public func connect() async throws { try await base.connect() }
@@ -27,7 +38,9 @@ public actor StallingTransport: AFPTransport {
     public func openSession() async throws { try await base.openSession() }
     public func sendAFPCommand(_ commandData: Data) async throws -> Data {
         try await waitWhileStalled()
-        return try await base.sendAFPCommand(commandData)
+        let answer = try await base.sendAFPCommand(commandData)
+        if let heldCommand, commandData.first == heldCommand { await withCheckedContinuation { heldAnswers.append($0) } }
+        return answer
     }
     public func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
         try await waitWhileStalled()
