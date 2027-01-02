@@ -117,6 +117,46 @@ extension StandaloneMCPBackend {
             options: options
         )
 
+        var response = Self.describe(unpacked, isDryRun: effectiveDryRun)
+        guard !effectiveDryRun, let destination else {
+            return .object(response)
+        }
+
+        switch destination {
+        case .local(let rawPath):
+            let expanded = try resolveLocalPath(rawPath)
+            let summary = try ClassicMacLocalUnpackWriter.write(
+                unpacked,
+                to: URL(fileURLWithPath: expanded, isDirectory: true),
+                wrapMultipleRoots: wrapMultipleRoots,
+                isDownloaded: source.isOnServer
+            )
+            response["destination_kind"] = .string("local")
+            response["destination_path"] = .string(expanded)
+            Self.addSummary(summary, to: &response)
+
+        case .afp(let sid, let volume, let rawPath):
+            let (normPath, summary) = try await uploadUnpacked(
+                unpacked,
+                sessionID: sid,
+                volume: volume,
+                rawPath: rawPath,
+                wrapMultipleRoots: wrapMultipleRoots,
+                createParents: createParents
+            )
+            response["destination_kind"] = .string("afp")
+            response["session_id"] = .string(sid)
+            response["destination_path"] = .string(normPath)
+            Self.addSummary(summary, to: &response)
+
+        case .diskImage, .archive:
+            throw AfterTalkMCPError.invalidArgument("Destination for mac_unpack_archive must be an 'afp' or 'local' FileTarget.")
+        }
+        return .object(response)
+    }
+
+    /// The layers that were peeled off an archive, and the files and folders inside it.
+    private static func describe(_ unpacked: ClassicMacUnpackResult, isDryRun: Bool) -> [String: Value] {
         let layersValue: [Value] = unpacked.layers.map { layer in
             .object([
                 "depth": .int(layer.depth),
@@ -149,8 +189,8 @@ extension StandaloneMCPBackend {
             return .object(obj)
         }
 
-        var response: [String: Value] = [
-            "dry_run": .bool(effectiveDryRun),
+        return [
+            "dry_run": .bool(isDryRun),
             "source_name": .string(unpacked.sourceName),
             "layer_chain": .string(unpacked.layerChainSummary),
             "layers": .array(layersValue),
@@ -163,77 +203,52 @@ extension StandaloneMCPBackend {
             "warnings": .array(unpacked.warnings.map { .string($0) }),
             "entries": .array(entriesValue),
         ]
+    }
 
-        if effectiveDryRun {
-            return .object(response)
-        }
+    private static func addSummary(_ summary: ClassicMacUnpackWriteSummary, to response: inout [String: Value]) {
+        response["created_roots"] = .array(summary.rootNames.map { .string($0) })
+        response["files_written"] = .int(summary.filesWritten)
+        response["directories_created"] = .int(summary.directoriesCreated)
+    }
 
-        guard let destination else {
-            return .object(response)
-        }
-
-        switch destination {
-        case .local(let rawPath):
-            let expanded = try resolveLocalPath(rawPath)
-            let destURL = URL(fileURLWithPath: expanded, isDirectory: true)
-            let summary = try ClassicMacLocalUnpackWriter.write(
-                unpacked,
-                to: destURL,
-                wrapMultipleRoots: wrapMultipleRoots,
-                isDownloaded: source.isOnServer
-            )
-            response["destination_kind"] = .string("local")
-            response["destination_path"] = .string(expanded)
-            response["created_roots"] = .array(summary.rootNames.map { .string($0) })
-            response["files_written"] = .int(summary.filesWritten)
-            response["directories_created"] = .int(summary.directoriesCreated)
-            return .object(response)
-
-        case .afp(let sid, let volume, let rawPath):
-            let (normPath, summary) = try await withAFPVolume(sid, volume: volume) { session, volName -> (String, ClassicMacUnpackWriteSummary) in
-                let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
-                let comps = Self.components(of: normPath)
-                try await session.changeDirectory("/")
-                for comp in comps {
-                    do {
+    /// Writes unpacked files into a folder of a server, and returns the folder's path in the form this server uses.
+    private func uploadUnpacked(
+        _ unpacked: ClassicMacUnpackResult,
+        sessionID: String,
+        volume: String?,
+        rawPath: String,
+        wrapMultipleRoots: Bool,
+        createParents: Bool
+    ) async throws -> (path: String, summary: ClassicMacUnpackWriteSummary) {
+        try await withAFPVolume(sessionID, volume: volume) { session, volName -> (String, ClassicMacUnpackWriteSummary) in
+            let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
+            try await session.changeDirectory("/")
+            for comp in Self.components(of: normPath) {
+                do {
+                    try await session.changeDirectory(named: comp)
+                } catch {
+                    if createParents {
+                        try await session.createDirectory(comp)
                         try await session.changeDirectory(named: comp)
-                    } catch {
-                        if createParents {
-                            try await session.createDirectory(comp)
-                            try await session.changeDirectory(named: comp)
-                        } else {
-                            try? await session.changeDirectory("/")
-                            throw error
-                        }
+                    } else {
+                        try? await session.changeDirectory("/")
+                        throw error
                     }
                 }
-                guard let volumeID = await session.currentVolumeID else {
-                    try? await session.changeDirectory("/")
-                    throw AfterTalkMCPError.invalidArgument("No AFP volume is open on session '\(sid)'.")
-                }
-                let dirID = await session.directoryID
-                let client = await session.afpClient
-                let written = try await ClassicMacAFPUnpackUploader.upload(
-                    unpacked,
-                    client: client,
-                    volumeID: volumeID,
-                    directoryID: dirID,
-                    wrapMultipleRoots: wrapMultipleRoots
-                )
-                try? await session.changeDirectory("/")
-                return (normPath, written)
             }
-
-            response["destination_kind"] = .string("afp")
-            response["session_id"] = .string(sid)
-            response["destination_path"] = .string(normPath)
-            response["created_roots"] = .array(summary.rootNames.map { .string($0) })
-            response["files_written"] = .int(summary.filesWritten)
-            response["directories_created"] = .int(summary.directoriesCreated)
-            return .object(response)
-
-        case .diskImage, .archive:
-            throw AfterTalkMCPError.invalidArgument("Destination for mac_unpack_archive must be an 'afp' or 'local' FileTarget.")
+            guard let volumeID = await session.currentVolumeID else {
+                try? await session.changeDirectory("/")
+                throw AfterTalkMCPError.invalidArgument("No AFP volume is open on session '\(sessionID)'.")
+            }
+            let written = try await ClassicMacAFPUnpackUploader.upload(
+                unpacked,
+                client: await session.afpClient,
+                volumeID: volumeID,
+                directoryID: await session.directoryID,
+                wrapMultipleRoots: wrapMultipleRoots
+            )
+            try? await session.changeDirectory("/")
+            return (normPath, written)
         }
     }
 }
