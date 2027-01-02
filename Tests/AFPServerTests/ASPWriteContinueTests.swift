@@ -240,23 +240,22 @@ struct ASPWriteContinueTests {
             payload: wrtContResp
         ))
 
-        // 5. Server MUST send ATP TRel to WSS (131) and hand the complete writeData to AFP.
+        // 5. The complete write data goes to AFP.
         let receivedCmd = try await recvTask.value
         #expect(receivedCmd.commandCode == 0xC0)
         #expect(receivedCmd.writeData == iconPayload)
 
-        let gotTRel = await io.waitForSentCount(3)
-        #expect(gotTRel)
-        let trelFrame = await io.sent[2]
-        #expect(trelFrame.destination.socket == wssSocket)
-        #expect((trelFrame.payload[0] & ATPPacketBuilder.controlMask) == ATPPacketBuilder.releaseControl)
-
-        // 6. Final ASPWrite response MUST go back to the ephemeral request socket (139).
+        // 6. The ASPWrite response goes back to the ephemeral request socket (139). It must come before the
+        //    TRel, or System 7.5.5 can freeze (docs/reverse-engineering/09-appletalk-core-aurp.md, section 5.3).
         try await session.sendResponse(AFPServerResponse(errorCode: 0, payload: Data()))
-        let gotFinalResp = await io.waitForSentCount(4)
-        #expect(gotFinalResp)
-        let finalResp = await io.sent[3]
+        #expect(await io.waitForSentCount(4))
+        let finalResp = await io.sent[2]
         #expect(finalResp.destination.socket == writeSourceSocket)
         #expect((finalResp.payload[0] & ATPPacketBuilder.controlMask) == ATPPacketBuilder.responseControl)
+
+        // 7. The TRel of the write data goes to the WSS (131).
+        let trelFrame = await io.sent[3]
+        #expect(trelFrame.destination.socket == wssSocket)
+        #expect((trelFrame.payload[0] & ATPPacketBuilder.controlMask) == ATPPacketBuilder.releaseControl)
     }
 }
