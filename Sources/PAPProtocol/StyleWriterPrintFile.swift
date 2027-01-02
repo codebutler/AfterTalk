@@ -36,6 +36,8 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         /// Intermediate PICTs for SC 880 6.40E. PREC 44 gives the printable
         /// rectangle and PREC 50 the sheet in dots (printer notes §4.7).
         case epsonShared
+        /// Canon BJC-4550, with the same pictures in another file (``CanonSpool``, printer notes §4.6).
+        case canonShared
         /// Personal LaserWriter LS and 300, and LaserWriter Select 300. Black only.
         case laserWriter300
 
@@ -44,19 +46,27 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
             switch printer {
             case .styleWriter: self = .styleWriter
             case .epsonShared: self = .epsonShared
+            case .canonShared: self = .canonShared
             case .laserWriter300: self = .laserWriter300
             default: return nil
             }
         }
 
-        /// SC 880 rPage spans 2,970 dots at 360 dpi (§4.7).
-        var pageWidth: Int { self == .epsonShared ? 594 : StyleWriterPrintFile.pageWidth }
+        /// The width of the printable area of a US Letter page, in points (`rPage`).
+        var pageWidth: Int {
+            switch self {
+            case .styleWriter, .laserWriter300: StyleWriterPrintFile.pageWidth
+            case .epsonShared: 594 // 2,970 dots at 360 dpi (§4.7)
+            case .canonShared: CanonSpool.dots.width / 5
+            }
+        }
 
         /// The height of the printable area of a US Letter page, in points (`rPage`).
         public var pageHeight: Int {
             switch self {
             case .styleWriter: 752
             case .epsonShared: 743
+            case .canonShared: CanonSpool.dots.height / 5
             case .laserWriter300: 762
             }
         }
@@ -65,6 +75,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         var paper: (top: Int, left: Int, bottom: Int, right: Int) {
             switch self {
             case .epsonShared: (-9, -9, 783, 603)
+            case .canonShared: (-8, -9, 784, 603)
             case .styleWriter: (-19, -17, 772, 594)
             case .laserWriter300: (-14, -17, 777, 594)
             }
@@ -75,6 +86,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         fileprivate var paperDots: [Int] {
             switch self {
             case .epsonShared: [-45, -45, 3915, 3015]
+            case .canonShared: [-40, -45, 3920, 3015]
             case .styleWriter: [-99, -89, 3860, 2970]
             case .laserWriter300: [-61, -74, 3237, 2475]
             }
@@ -89,7 +101,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         /// The printer's dots per inch.
         var dpi: Int {
             switch self {
-            case .styleWriter, .epsonShared: 360
+            case .styleWriter, .epsonShared, .canonShared: 360
             case .laserWriter300: 300
             }
         }
@@ -104,7 +116,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
         /// the pieces meet without a seam: 2 points at 360 dpi, or 6 points at 300.
         fileprivate var pixelStep: Int {
             switch self {
-            case .styleWriter, .epsonShared: 10
+            case .styleWriter, .epsonShared, .canonShared: 10
             case .laserWriter300: 25
             }
         }
@@ -207,6 +219,7 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     /// The recorded record, without the address of the application's idle procedure, which means nothing here.
     static func printRecord(for model: Model = .styleWriter) -> Data {
         if model == .epsonShared { return EpsonSpool.printRecord() }
+        if model == .canonShared { return CanonSpool.printRecord() }
         let (top, left, bottom, right) = model.paper
         let isLaser = model == .laserWriter300
         /// Points in the printer's dots.
@@ -236,8 +249,11 @@ public struct StyleWriterPrintFile: Sendable, Equatable {
     private static func model(ofRecord record: Data) -> Model {
         // SC 880 driver signature at the end of PREC 44 (§4.7).
         if record.suffix(4) == Data("6Mz ".utf8) { return .epsonShared }
-        return Array(record.dropFirst(24).prefix(2)) == [UInt8(laserWriterDevice >> 8), UInt8(laserWriterDevice & 0xFF)]
-            ? .laserWriter300 : .styleWriter
+        switch Array(record.dropFirst(24).prefix(2)) {
+        case [UInt8(laserWriterDevice >> 8), UInt8(laserWriterDevice & 0xFF)]: return .laserWriter300
+        case [0xB3, 0x02]: return .canonShared
+        default: return .styleWriter
+        }
     }
 
     /// The record of a data fork as it goes into the resource fork: two flags are off there, as recorded.

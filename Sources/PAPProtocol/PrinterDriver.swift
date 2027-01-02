@@ -80,6 +80,7 @@ public enum PrinterDrivers {
     /// Tests can give a task a list of their own.
     @TaskLocal public static var registered: [any PrinterDriver] = [
         PAPPrinterDriver(), RasterPAPPrinterDriver(), StyleWriterPrinterDriver(), EpsonSharedPrinterDriver(),
+        CanonSharedPrinterDriver(),
     ]
 
     /// The driver for printers of this NBP type, or `nil` if AfterTalk can't print to them.
