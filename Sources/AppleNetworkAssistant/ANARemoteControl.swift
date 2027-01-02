@@ -373,6 +373,7 @@ extension ANASession {
         let startGen = currentFramebuffer?.generation ?? 0
         let startTiles = totalScreenTilesApplied
         var lastGen = startGen
+        var framesApplied = 0
         // A picture that is there already, from before or from the lines above, only has to settle: a still screen sends
         // nothing more.
         var lastUpdateTime: ContinuousClock.Instant? = screenPictureComplete && !requestRefresh ? .now : nil
@@ -383,6 +384,8 @@ extension ANASession {
             guard isObserving else { break }
             let gen = currentFramebuffer?.generation ?? 0
             if gen != lastGen {
+                // Another window or tool may have started the screen again. Its new picture counts from 0.
+                framesApplied += Int(gen > lastGen ? gen - lastGen : gen)
                 lastGen = gen
                 lastUpdateTime = ContinuousClock.now
             } else if screenPictureComplete, let lastUpdate = lastUpdateTime,
@@ -394,7 +397,6 @@ extension ANASession {
         }
 
         let isComplete = screenPictureComplete
-        let framesApplied = Int(lastGen &- startGen)
         let tilesUpdated = max(0, totalScreenTilesApplied - startTiles)
         let snapshotFB = currentFramebuffer
 

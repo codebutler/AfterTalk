@@ -69,9 +69,9 @@ export function createWasiShim(options = {}) {
     }
     return map.size > 0 ? map : undefined;
   };
-  /** `from` is the old path of a renamed entry. */
-  const emitPut = (path, node, from) => {
-    if (onMutate) onMutate({ op: 'put', path, node, from });
+  /** `from` is the old path of a renamed entry. `isWhole` tells that all content was replaced at once. */
+  const emitPut = (path, node, { from, isWhole = false } = {}) => {
+    if (onMutate) onMutate({ op: 'put', path, node, from, isWhole });
   };
   const emitDelete = (path) => {
     if (onMutate) onMutate({ op: 'delete', path });
@@ -139,6 +139,22 @@ export function createWasiShim(options = {}) {
       out.push({ name: rest, node });
     }
     return out;
+  }
+
+  /** Why `src` can't take the place of what is at `dst`, by the rules of POSIX `rename()`, or `null`. */
+  function renameProblem(src, dst) {
+    const isFolder = vfs.get(src).type === 'dir';
+    if (isFolder && dst.startsWith(src + '/')) {
+      return { errno: ERRNO_INVAL, code: 'EINVAL', text: 'a directory cannot move into itself' };
+    }
+    const target = vfs.get(dst);
+    if (!target) return null;
+    if (target.type !== 'dir') {
+      return isFolder ? { errno: ERRNO_NOTDIR, code: 'ENOTDIR', text: 'not a directory' } : null;
+    }
+    if (!isFolder) return { errno: ERRNO_ISDIR, code: 'EISDIR', text: 'is a directory' };
+    return listChildren(dst).length > 0
+      ? { errno: ERRNO_NOTEMPTY, code: 'ENOTEMPTY', text: 'directory not empty' } : null;
   }
 
   /**
@@ -591,6 +607,8 @@ export function createWasiShim(options = {}) {
       const node = vfs.get(src);
       if (!node) return ERRNO_NOENT;
       if (src === dst) return ERRNO_SUCCESS;
+      const problem = renameProblem(src, dst);
+      if (problem) return problem.errno;
       ensureDir(parentDir(dst));
       if (node.type === 'dir') {
         const prefix = src + '/';
@@ -608,13 +626,13 @@ export function createWasiShim(options = {}) {
           const suffix = oldPath === src ? '' : oldPath.slice(src.length);
           const nextPath = dst + suffix;
           vfs.set(nextPath, v);
-          emitPut(nextPath, v, oldPath);
+          emitPut(nextPath, v, { from: oldPath });
         }
       } else {
         vfs.delete(src);
         emitDelete(src);
         vfs.set(dst, node);
-        emitPut(dst, node, src);
+        emitPut(dst, node, { from: src });
       }
       return ERRNO_SUCCESS;
     },
@@ -653,7 +671,7 @@ export function createWasiShim(options = {}) {
       if (existing && existing.type === 'file') {
         existing.data = new Uint8Array(bytes);
         existing.mtime = nowNs();
-        emitPut(norm, existing);
+        emitPut(norm, existing, { isWhole: true });
       } else {
         const node = { type: 'file', data: new Uint8Array(bytes), mtime: nowNs() };
         vfs.set(norm, node);
@@ -817,6 +835,12 @@ export function createWasiShim(options = {}) {
         throw err;
       }
       if (src === dst) return;
+      const problem = renameProblem(src, dst);
+      if (problem) {
+        const err = new Error(`${problem.code}: ${problem.text}, rename '${src}' -> '${dst}'`);
+        err.code = problem.code;
+        throw err;
+      }
       ensureDir(parentDir(dst), true);
       if (node.type === 'dir') {
         const prefix = src + '/';
@@ -832,13 +856,13 @@ export function createWasiShim(options = {}) {
           const suffix = p === src ? '' : p.slice(src.length);
           const nextPath = dst + suffix;
           vfs.set(nextPath, v);
-          emitPut(nextPath, v, p);
+          emitPut(nextPath, v, { from: p });
         }
       } else {
         vfs.delete(src);
         emitDelete(src);
         vfs.set(dst, node);
-        emitPut(dst, node, src);
+        emitPut(dst, node, { from: src });
       }
     },
     hydrateEntries(entries) {

@@ -379,6 +379,9 @@ public enum TimbuktuClient {
 
     // MARK: - FlashNotes & Send File (Service ID 2)
 
+    /// What fits into the 32-bit sizes of the protocol, and into a file on the Mac.
+    private static let maxAttachedBytes = 0x7FFF_FFFF
+
     /// Sends a FlashNote instant message (and optional file attachments) to a Timbuktu host
     /// over Service ID `2` (`pef_0_Host.SendHost.ppc.pef @ 0x100022b4..0x10004ce4`).
     public static func sendFlashNote(
@@ -388,6 +391,12 @@ public enum TimbuktuClient {
         clientDisplayName: String = TimbuktuConstants.defaultClientDisplayName,
         timeout: Duration = .seconds(10)
     ) async throws {
+        var room = maxAttachedBytes
+        for file in note.attachments {
+            room -= file.dataFork.count
+            room -= file.resourceFork.count
+            guard room >= 0 else { throw TimbuktuError.attachmentsTooLarge(file.filename) }
+        }
         let (_, setup, stream) = try await establishServiceStream(
             provider: provider,
             service: .send,

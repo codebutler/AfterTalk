@@ -277,6 +277,34 @@ test('enterBrowserProfile handles active tab stop() failure gracefully and keeps
   }
 });
 
+test('a tab whose session has ended asks for a reload when its last changes could not be saved', async () => {
+  const locks = createMemoryLockManager();
+  const MockBC = createMockBroadcastChannelClass();
+  const noticesA = createMockNoticeFactory();
+  let reloads = 0;
+  const ownership = await enterBrowserProfile({
+    search: '', locks, BroadcastChannelImpl: MockBC, sessionStorageImpl: createMockSessionStorage(),
+    showNotice: noticesA.factory, onPageCache: () => () => {}, reload: () => { reloads++; },
+  });
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    ownership(async () => { throw Object.assign(new Error('disk full'), { hasEndedSession: true }); });
+    const other = new MockBC(ownership.profile.channelName);
+    other.postMessage({ type: 'request', request: 'r1' });
+    await new Promise((r) => setTimeout(r, 25));
+    const notice = noticesA.created.at(-1);
+    assert.match(notice.title, /couldn’t save everything/i);
+    assert.doesNotMatch(notice.body, /stays open/);
+    notice.onRequestHandler();
+    assert.equal(reloads, 1);
+    other.close();
+    await ownership.release();
+  } finally {
+    console.error = origErr;
+  }
+});
+
 test('enterBrowserProfile allows distinct ?profile= tabs to run concurrently without blocking', async () => {
   const locks = createMemoryLockManager();
   const MockBC = createMockBroadcastChannelClass();

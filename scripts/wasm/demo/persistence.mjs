@@ -325,8 +325,9 @@ export class DemoPersistenceStore {
     // New path to old paths of renamed files. An old one is deleted only together with storing the new one.
     this._renamedFrom = new Map();
     this._hasUnsaved = false;
-    // When each file was stored, and the files that were still being written then: what is stored of those is cut off.
-    this._storedAt = new Map();
+    // When each file was stored, its node and its size, and the files that were still being written then: what is
+    // stored of those is cut off.
+    this._stored = new Map();
     this._cutOff = new Set();
     this._flushTimer = null;
     this._flushPromise = null;
@@ -397,11 +398,11 @@ export class DemoPersistenceStore {
   /**
    * Records a VFS mutation emitted by `wasi-shim.js` and schedules a debounced
    * IndexedDB commit.
-   * @param {{ op: 'put'|'delete', path: string, from?: string, node?: { type: string, data?: Uint8Array, mtime?: bigint|string|number, xattrs?: Map<string, Uint8Array>|Record<string, Uint8Array> } }} event
+   * @param {{ op: 'put'|'delete', path: string, from?: string, isWhole?: boolean, node?: { type: string, data?: Uint8Array, mtime?: bigint|string|number, xattrs?: Map<string, Uint8Array>|Record<string, Uint8Array> } }} event
    */
   recordVfsMutation(event) {
     if (this._resetting || !event || !shouldPersistPath(event.path)) return;
-    const { op, path, node, from } = event;
+    const { op, path, node, from, isWhole } = event;
     if (op === 'delete') {
       this._dirtyPuts.delete(path);
       this._dirtyDeletes.add(path);
@@ -409,7 +410,12 @@ export class DemoPersistenceStore {
       this._dirtyDeletes.delete(path);
       // Only the node: a file is written in small pieces, and copying all of it for each one would block the page.
       this._dirtyPuts.set(path, node);
-      if (performance.now() - (this._storedAt.get(path) ?? -Infinity) < STILL_WRITTEN_MS) this._cutOff.add(path);
+      const stored = this._stored.get(path);
+      if (stored) {
+        // Started again or replaced, so what is stored is a complete older version.
+        if (isWhole || stored.node !== node || (node.data?.length ?? 0) < stored.size) this._stored.delete(path);
+        else if (performance.now() - stored.time < STILL_WRITTEN_MS) this._cutOff.add(path);
+      }
       if (from) {
         this._renamedFrom.set(path, new Set([
           ...(this._renamedFrom.get(path) ?? []), from, ...(this._renamedFrom.get(from) ?? []),
@@ -511,15 +517,17 @@ export class DemoPersistenceStore {
       const puts = units.map((unit) => unit.record);
       const gone = [...otherDeletes, ...units.flatMap((unit) => unit.deletes)];
       await this._backend.applyVfsBatch(puts, gone);
-      for (const { path, type } of puts) {
+      for (const { path, type, data } of puts) {
+        if (type === 'file') {
+          this._stored.set(path, { time: performance.now(), node: nodes.get(path), size: data.length });
+        }
         nodes.delete(path);
         this._cutOff.delete(path);
-        if (type === 'file') this._storedAt.set(path, performance.now());
       }
       for (const path of gone) {
         deletes.delete(path);
         this._cutOff.delete(path);
-        this._storedAt.delete(path);
+        this._stored.delete(path);
       }
       this.stats.flushes++;
       this.stats.putsCommitted += puts.length;

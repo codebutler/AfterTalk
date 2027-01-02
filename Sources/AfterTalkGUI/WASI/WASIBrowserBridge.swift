@@ -1099,6 +1099,20 @@ func wasi_gui_init(
                 appState.showNetBootActivity = false
                 appState.showARAPActivity = false
                 appState.showMCPActivity = false
+                appState.closeMCPAgentInstructions()
+                appState.showUpdateDialog = false
+                appState.showLaserWriterUtility = false
+                appState.laserWriterUtility.stop()
+                for window in appState.anaService.remoteWindows { appState.anaService.disconnectRemoteWindow(window) }
+                for window in appState.anaService.chatWindows { appState.anaService.closeChatWindow(window) }
+                for window in appState.timbuktuService.remoteWindows {
+                    appState.timbuktuService.disconnectRemoteWindow(window)
+                }
+                for info in appState.getInfoWindows { info.isOpen = false }
+                for info in appState.connectionInfoWindows { info.isOpen = false }
+                appState.anaService.audioController.close()
+                appState.login.cancel()
+                appState.dismissVolumeSelect()
                 appState.addressDraft.isOpen = false
                 for session in appState.browserSessions {
                     session.isOpen = false
