@@ -58,8 +58,10 @@ public struct ANAQuickDrawPoint: Sendable, Equatable, Hashable {
 
 // MARK: - Screen Sharing Control (`0x23`, 542 Bytes)
 
-/// Subcommands at offset `+14..+15` (`Int16` BE) of opcode `0x23` (`542`-byte Screen Share Control;
-/// `ARD Agent` `Handler_0x23 @ 0x00012550`, `Remote Desktop` `FUN_0001a230`, `FUN_0001ae30`).
+/// What a screen sharing packet asks for, such as start or stop.
+///
+/// It is at `+14..+15` of opcode `0x23` (`ARD Agent` `Handler_0x23 @ 0x00012550`, `Remote Desktop`
+/// `FUN_0001a230`, `FUN_0001ae30`).
 public enum ANAScreenShareSubcommand: UInt16, Sendable, Equatable {
     /// Start Observe / Control session (`sub = 1`).
     case startObserveControl = 1
@@ -89,8 +91,9 @@ public enum ANAScreenControlMode: UInt8, Sendable, Equatable {
     case controlLocked = 2
 }
 
-/// Authentic `0x23` Screen Sharing Control packet (`542` bytes = `0x21E`;
-/// `ARD Agent` `Handler_0x23 @ 0x00012550`, `Remote Desktop` `FUN_0001a230`, `FUN_0001ae30`).
+/// Starts, changes or ends screen sharing (opcode `0x23`, 542 bytes).
+///
+/// From `ARD Agent` `Handler_0x23 @ 0x00012550` and `Remote Desktop` `FUN_0001a230`, `FUN_0001ae30`.
 public struct ANAScreenShareControl: Sendable, Equatable {
     /// Peer address at `+0..+9`.
     public var peerAddress: ANANetAddress

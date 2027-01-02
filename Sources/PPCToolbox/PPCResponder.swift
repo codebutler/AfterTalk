@@ -622,8 +622,9 @@ internal func dispatchVirtualAppleEvent(_ event: AppleEvent, to app: PPCVirtualA
 
 #if !os(WASI)
 
-/// Lightweight in-memory Mac OS 9.2.2 `eppc://` (TCP port 3031) responder implementing the
-/// authentic wire protocol verified in Mac OS 9.2.2 `System` -> `nlib -20987 PPCToolbox`:
+/// Answers `eppc://` connections like a Mac with Mac OS 9.2.2, for tests and demos.
+///
+/// Follows Mac OS 9.2.2 `System` -> `nlib -20987 PPCToolbox`:
 /// - Symmetric 12-byte `'PPCT'` handshake (`'PPCT' + BE32(0) + BE32(0)`, `FUN_10006e7c`/`6b54`).
 /// - COBS-ZPE `0x00`-delimited framing (`FUN_1000bf9c`/`c10c`) with mandatory 20-byte trailer on
 ///   every frame (20 zero bytes before `'SAPT'`, chained Mac OS 9 16-byte-inner HMAC-SHA1 after
@@ -910,8 +911,7 @@ public actor EPPCResponder {
     }
 }
 
-/// Actor holding the ``EPPCResponder`` reference during `ServerBootstrap` channel initialization,
-/// suspending any early-arriving connection until `set(_:)` completes.
+/// Lets the first connections wait until the ``EPPCResponder`` is there.
 private actor EPPCResponderBox {
     private var responder: EPPCResponder?
     private var failed = false

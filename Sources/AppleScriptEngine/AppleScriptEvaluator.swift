@@ -85,6 +85,7 @@ public struct AppleScriptRunReport: Sendable {
 
 // MARK: - Execution Runtime
 
+/// Runs one script, and holds its variables, handlers and the targets of its `tell` blocks.
 private final class ExecutionContext {
     private enum ControlFlow: Error {
         case returnValue(AppleScriptValue)

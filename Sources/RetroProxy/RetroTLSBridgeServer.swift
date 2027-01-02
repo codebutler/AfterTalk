@@ -241,9 +241,9 @@ public actor RetroTLSBridgeServer {
 
 // MARK: - Incoming Plaintext Client Handler
 
-/// Per-accepted-client SwiftNIO handler dialing the configured upstream TLS server
-/// (either implicitly or via ``UpstreamSTARTTLSHandler``) before replacing itself
-/// with a ``ProxyByteRelayHandler``.
+/// Connects a Mac that has just called the TLS bridge to the server behind it.
+///
+/// Once the connection is up, a ``ProxyByteRelayHandler`` takes its place.
 private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, RemovableChannelHandler, Sendable {
     typealias InboundIn = ByteBuffer
 
@@ -457,10 +457,10 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
 
 // MARK: - Upstream STARTTLS Handshake Handler
 
-/// Temporary SwiftNIO handler attached to a freshly opened plaintext upstream socket to
-/// drive ``STARTTLSStateMachine`` (SMTP RFC 3207, IMAP/POP3 RFC 2595) under a strict
-/// handshake deadline, remove itself upon completion, and insert `NIOSSLClientHandler`
-/// at `.first` to initiate TLS 1.2/1.3.
+/// Asks a mail server to switch to encryption, and then removes itself.
+///
+/// It drives ``STARTTLSStateMachine`` (SMTP RFC 3207, IMAP and POP3 RFC 2595) with a time limit, and then
+/// puts an `NIOSSLClientHandler` first.
 ///
 /// `@unchecked` because SwiftNIO calls it, and it changes its variables, only on the event loop of its channel.
 private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
@@ -620,8 +620,9 @@ private final class TLSHandshakeObserver: ChannelInboundHandler, Sendable {
 
 // MARK: - Session Lifecycle Tracker
 
-/// Thread-safe one-shot session accounting helper ensuring each bridged TCP connection
-/// logs exactly one open and one close entry, or one failure, even when both peer channels tear down simultaneously.
+/// Logs one opening and one end, or one failure, for each connection through the TLS bridge.
+///
+/// Both of its channels can close at the same time, and it still logs only once.
 private final class BridgeSessionTracker: Sendable {
     private struct State {
         var opened = false

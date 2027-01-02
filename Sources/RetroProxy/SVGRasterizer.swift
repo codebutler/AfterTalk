@@ -25,9 +25,9 @@ import CoreGraphics
 
 // MARK: - SVG Rasterizer
 
-/// Cross-platform W3C SVG 1.1 rasterizer and CompuServe GIF89a encoder used by
-/// ``RetroImageTranscoder`` to convert `image/svg+xml` icons and illustrations
-/// (such as Hacker News's `y18.svg`) into Classic Mac–compatible GIF89a images.
+/// Draws an SVG picture and saves it as GIF, for browsers that don't know SVG.
+///
+/// It covers a part of W3C SVG 1.1, enough for icons and illustrations, and writes GIF89a.
 public enum SVGRasterizer {
     /// Default fallback pixel width/height when an `<svg>` omits both `width`/`height`
     /// and `viewBox` (W3C SVG 1.1 §5.1.2).

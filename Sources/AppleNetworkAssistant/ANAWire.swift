@@ -35,8 +35,10 @@ import Utilities
 
 // MARK: - Authentic NetCommander Protocol Constants
 
-/// Wire-level protocol constants verified directly from authentic ANA 3.6.1, ANA 4.0.x,
-/// ARD 1.0, and ARD 1.2 Classic & Mac OS X binaries (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`).
+/// The fixed numbers of Network Assistant's protocol.
+///
+/// They were checked in ANA 3.6.1, ANA 4.0.x, ARD 1.0 and ARD 1.2
+/// (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`).
 public enum ANAConstants {
     /// Authentic AppleTalk NBP entity type registered by all ANA 3.6–4.0 and Classic ARD 1.0–1.2
     /// clients (`STR# 160` index 1 in `Network Assistant Startup` & `Remote Desktop Startup`;
@@ -258,8 +260,9 @@ public enum ANATransportKind: String, Sendable, Equatable, Hashable, CustomStrin
     }
 }
 
-/// Discovered or explicitly configured ANA / ARD workstation endpoint, supporting both
-/// native AppleTalk DDP (`MLS 2.0`, socket `0x27`) and IPv4 UDP (`port 3283`).
+/// A Mac that Network Assistant can reach, found on the network or entered by hand.
+///
+/// It is reached over AppleTalk (`MLS 2.0`, socket `0x27`) or UDP (`port 3283`).
 public struct ANAClientEndpoint: Identifiable, Equatable, Hashable, Sendable {
     /// Concrete transport endpoint address.
     public enum TransportAddress: Equatable, Hashable, Sendable {
@@ -498,8 +501,10 @@ public enum ANAOpcodes {
 
 // MARK: - Authentic Int16 Status / Error Codes
 
-/// Authentic big-endian `Int16` status and error codes returned inside `0x0000` RPC replies
-/// (`ARD Agent` `FUN_0000584c`, `Handler_0x1e..0x42`; `PROC_600.bin` `FUN_10001888`).
+/// The result that a Mac sends back for a request.
+///
+/// It is a signed 16-bit number in the `0x0000` reply (`ARD Agent` `FUN_0000584c`, `Handler_0x1e..0x42`;
+/// `PROC_600.bin` `FUN_10001888`).
 public struct ANAStatusCode: RawRepresentable, Sendable, Equatable, Hashable, CustomStringConvertible {
     public let rawValue: Int16
 
@@ -574,8 +579,10 @@ public struct ANAStatusCode: RawRepresentable, Sendable, Equatable, Hashable, Cu
 
 // MARK: - Admin Privileges (`naprivs` Bitmask)
 
-/// Authentic `naprivs` 32-bit privilege bitmask returned by opcode `0x12` and `0x01` status beacons
-/// (`ARD Agent` `Handler_0x0c..0x45`, NetInfo / OpenDirectory `naprivs` attribute).
+/// What an administrator may do on a Mac, one bit for each right.
+///
+/// It is the `naprivs` value in opcode `0x12` and in `0x01` status packets (`ARD Agent` `Handler_0x0c..0x45`,
+/// and the `naprivs` attribute in NetInfo and OpenDirectory).
 public struct ANAPrivileges: OptionSet, Sendable, Equatable, Hashable {
     public let rawValue: UInt32
     public init(rawValue: UInt32) { self.rawValue = rawValue }
@@ -605,8 +612,9 @@ public struct ANAPrivileges: OptionSet, Sendable, Equatable, Hashable {
 
 // MARK: - 4-Byte NetCommander Datagram Envelope & 0x0000 RPC Reply
 
-/// Authentic `NetCommander` wire datagram (`4`-byte big-endian header + payload) shared
-/// identically across AppleTalk DDP (`socket 0x27`, `type 0xAF`) and IPv4 UDP (`port 3283`).
+/// One packet of Network Assistant: a 4-byte header and its data.
+///
+/// It is the same over AppleTalk DDP (`socket 0x27`, `type 0xAF`) and UDP (`port 3283`).
 ///
 /// Wire layout (`PROC_600.bin` `FUN_100032dc` / `FUN_10004a6c`; `ARD Agent` `FUN_00006374`):
 /// - `+0..+1`: `UInt16` BE `handlerID`
@@ -624,8 +632,9 @@ public struct ANADatagram: Sendable, Equatable {
     }
 }
 
-/// Decoded synchronous RPC reply envelope carried on `handlerID == 0x0000`
-/// (`PROC_600.bin` `FUN_10001888 @ 0x10001888`; `ARD Agent` `FUN_0000584c @ 0x0000584c`).
+/// The answer to a request (`handlerID == 0x0000`).
+///
+/// From `PROC_600.bin` `FUN_10001888 @ 0x10001888` and `ARD Agent` `FUN_0000584c @ 0x0000584c`.
 ///
 /// Payload layout inside `0x0000`:
 /// - `+0..+1`: `UInt16` BE `echoedOpcode` (original request `handlerID`)
@@ -651,8 +660,9 @@ public struct ANARPCReply: Sendable, Equatable {
 
 // MARK: - 10-Byte Internal `NetAddress` Struct
 
-/// Authentic 10-byte `NetAddress` wire struct embedded inside `0x01` status beacons,
-/// `0x23` screen-share control packets, and `0x29` file-copy target lists
+/// An AppleTalk, IP or Ethernet address as Network Assistant's packets hold it.
+///
+/// It is in `0x01` status packets, `0x23` screen sharing packets and `0x29` lists of Macs to copy to
 /// (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`).
 ///
 /// Wire layout (10 bytes):

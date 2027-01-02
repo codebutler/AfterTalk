@@ -666,8 +666,9 @@ public struct RasterJobBudget: Sendable {
 
 // MARK: - Pure-Swift PNG & Multi-Page PDF Encoder
 
-/// Pure-Swift, cross-platform (macOS, Linux, WASI) encoder turning ``RasterPage`` values into
-/// standard PNG images (ISO/IEC 15948 / RFC 2083) and multi-page PDF 1.4 documents (ISO 32000-1).
+/// Saves pages as PNG pictures or as a PDF document.
+///
+/// PNG follows ISO/IEC 15948 and RFC 2083, PDF is version 1.4 (ISO 32000-1).
 public enum RasterPageEncoder {
     /// PNG 8-byte file signature per ISO/IEC 15948 §5.2 (`\x89PNG\r\n\x1A\n`).
     public static let pngSignature = PNGWriter.signature

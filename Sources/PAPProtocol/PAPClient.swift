@@ -789,9 +789,10 @@ public actor PAPConnection {
 
 // MARK: - PAP Client
 
-/// High-level PAP workstation client supporting `SendStatus`, `OpenConn` with
-/// `PrinterBusy` backoff + `WaitTime` tracking, bidirectional `read`/`write`,
-/// DSC query round-trips, and full PostScript print jobs.
+/// Prints to an AppleTalk printer and asks for its status.
+///
+/// It opens the connection again while the printer is busy (`PrinterBusy`, `WaitTime`), and can ask the
+/// printer questions between writing and reading (*Inside AppleTalk, Second Edition*, Chapter 10).
 public actor PAPClient {
     private enum TransportSource {
         case node(AppleTalkNode)

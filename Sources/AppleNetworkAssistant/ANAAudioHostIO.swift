@@ -58,8 +58,10 @@ enum ANAPipeWire {
 
 // MARK: - Host Audio Capture (Microphone -> Mono Float PCM Stream)
 
-/// Captures live mono floating-point audio (`-1.0...1.0`) from the host's default microphone
-/// at the requested sample rate (default `22,050` Hz, matching ANA 4.0's native rate).
+/// Records sound from this computer's microphone.
+///
+/// It gives mono samples from -1 to 1. The default rate, 22,050 Hz, is the one that Network Assistant 4.0
+/// uses.
 ///
 /// `@unchecked` because `lock` guards all variables, among them the C pointers of Audio Queue Services.
 @safe
@@ -335,8 +337,10 @@ private func anaMacAudioInputCallback(
 
 // MARK: - Host Audio Playback (Mono Float PCM -> Speaker)
 
-/// Plays mono floating-point audio (`-1.0...1.0`) to the host's default speaker output
-/// at the requested sample rate (default `22,050` Hz, matching ANA 4.0 Talk receive audio).
+/// Plays sound on this computer's speakers.
+///
+/// It takes mono samples from -1 to 1. The default rate, 22,050 Hz, is the one that Network Assistant 4.0
+/// uses.
 ///
 /// `@unchecked` because `lock` guards all variables, among them the C pointers of Audio Queue Services.
 @safe

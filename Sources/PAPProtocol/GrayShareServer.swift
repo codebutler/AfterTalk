@@ -70,8 +70,10 @@ public enum GrayShareConstants {
     public static let passwordCipherMultiplier: UInt16 = 0x00AB // 171
 }
 
-/// Complete 12-opcode client request / server reply table from `Printer Share` v1.1.3
-/// `CODE 12` (`adspRecipient_Seg`, `FUN_000000b2` switch dispatch table).
+/// The requests and answers between a Mac and a printer that another Mac shares.
+///
+/// All 12 come from `Printer Share` v1.1.3 `CODE 12` (`adspRecipient_Seg`, `FUN_000000b2` switch dispatch
+/// table).
 ///
 /// Client requests are always even (`0x00, 0x02, ..., 0x16`); server replies are always
 /// `request + 1` (`0x01, 0x03, ..., 0x17`).
@@ -345,8 +347,10 @@ public struct GrayShareNamedResource: Equatable, Sendable {
     }
 }
 
-/// Complete dual-fork Classic Mac QuickDraw `strm` print spool job committed over GrayShare ADSP
-/// (`Printer Share` v1.1.3 `CODE 12` opcode `0x0C` with `cancelFlag == 0`).
+/// One print job from a Mac, with its data fork and its resource fork.
+///
+/// It holds QuickDraw `strm` data and is complete when the Mac sends opcode `0x0C` with `cancelFlag == 0`
+/// (`Printer Share` v1.1.3 `CODE 12`).
 public struct GrayShareSpoolJob: Equatable, Sendable {
     /// Unique job identifier.
     public let id: UUID
@@ -566,8 +570,9 @@ public struct GrayShareServerConfiguration: Sendable, Equatable {
 
 // MARK: - Deterministic 12-Opcode GrayShare RPC Session State Machine
 
-/// Pure, deterministic GrayShare 12-opcode RPC session state machine implementing
-/// `Printer Share` v1.1.3 `CODE 12` (`adspRecipient_Seg`, `FUN_000000b2` dispatch table).
+/// Answers the requests of one Mac that prints to a shared printer.
+///
+/// Follows `Printer Share` v1.1.3 `CODE 12` (`adspRecipient_Seg`, `FUN_000000b2` dispatch table).
 ///
 /// Decoupled from ADSP transport I/O so every opcode (`0x00..0x17`), password auth transform,
 /// font table lookup, driver resource query, and dual-fork spool assembly can be verified
@@ -1138,8 +1143,9 @@ public struct GrayShareSessionHandler: Sendable {
 
 // MARK: - GrayShare ADSP Server Actor
 
-/// Authentic Classic Mac OS GrayShare / Color StyleWriter ADSP server implementing
-/// `Printer Share` v1.1.3 (`CODE 13` ADSP Connection Listener + `CODE 12` 12-opcode RPC).
+/// Shares a printer with Macs the way Apple's Printer Share does.
+///
+/// Follows `Printer Share` v1.1.3 (`CODE 13` ADSP Connection Listener and `CODE 12` with its 12 opcodes).
 ///
 /// Advertises the spaceless Classic Mac NBP entity types (`"ColorStyleWriter2400"`,
 /// `"StyleWriter1200"`, `"ColorStyleWriterPro"`) on an ``ADSPListener``, accepts incoming
@@ -1446,8 +1452,9 @@ public enum GrayShareFork: UInt8, Sendable {
     case resource = 1
 }
 
-/// Lightweight ADSP client speaking the authentic 12-opcode Classic Mac GrayShare RPC
-/// (`0x00..0x17`) to a ``GrayShareServer`` or real Mac OS `Printer Share` host.
+/// Prints to a printer that a Mac or a ``GrayShareServer`` shares.
+///
+/// It speaks the 12 opcodes (`0x00..0x17`) of Printer Share over ADSP.
 public actor GrayShareClient {
     /// How much of a request to hand to the connection at once.
     private static let pieceSize = 4096

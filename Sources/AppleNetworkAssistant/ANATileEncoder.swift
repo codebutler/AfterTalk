@@ -307,9 +307,10 @@ public struct ANAEncodedScreenFrame: Sendable, Equatable {
 
 // MARK: - Stateful Share Screen Frame Encoder
 
-/// Stateful pure-Swift ANA Share Screen encoder maintaining previous-frame diffing, a 4,001-slot
-/// tile cache mirror, monotonic sequence numbering, and exact `PROC_501.bin` cross-packet tile
-/// splitting (`FUN_10005df4` / `FUN_10007164`).
+/// Sends a screen as tiles, and only those that changed.
+///
+/// It numbers the packets, mirrors the tile cache of the other end, and splits tiles across packets as
+/// `PROC_501.bin` does (`FUN_10005df4` / `FUN_10007164`).
 public struct ANATileFrameEncoder: Sendable {
     /// Active Share Screen session ID echoed in every `0x03` header (`+2..+3`).
     public let sessionID: UInt16
@@ -998,8 +999,9 @@ public struct ANASenderARQAction: Sendable, Equatable {
     }
 }
 
-/// Sender-side 32-packet sliding window & selective-repeat retransmission buffer matching
-/// `PROC_501.bin` `FUN_10007164` / `FUN_10007858` (tile mode) and `FUN_10002448` (Classic batch mode).
+/// Keeps the last 32 packets sent, to send again those that got lost.
+///
+/// Follows `PROC_501.bin` `FUN_10007164` / `FUN_10007858` (tiles) and `FUN_10002448` (the older batches).
 public struct ANASenderARQWindow: Sendable {
     /// Active Share Screen session ID.
     public let sessionID: UInt16

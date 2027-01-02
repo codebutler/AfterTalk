@@ -46,8 +46,9 @@ public enum PCLPaper: Int, Sendable, CaseIterable {
     }
 }
 
-/// Pure-Swift encoders producing wire-ready print job streams for physical vintage
-/// AppleTalk printers (`ImageWriter`, `LQ`, `DeskWriter`, and `StyleWriter` text/PCL3).
+/// Turns text and pages into the data that an old AppleTalk printer expects.
+///
+/// It knows `ImageWriter`, `LQ`, `DeskWriter` and `StyleWriter` (text and PCL3).
 public enum VintagePrinterEncoder {
 
     /// Appends `text` with CR+LF line ends and a form feed that ejects the last page.

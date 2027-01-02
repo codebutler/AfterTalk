@@ -992,9 +992,7 @@ private enum EPPCQueuePopResult {
     case parked(UInt64)
 }
 
-/// Strictly FIFO, lock-synchronized inbound byte queue bridging synchronous SwiftNIO
-/// `ChannelInboundHandler` callbacks (`channelRead`, `channelInactive`, `errorCaught`)
-/// to async ``EPPCClient`` and ``EPPCResponder`` reads.
+/// Holds the received bytes of an `eppc://` connection until they are read, in order.
 ///
 /// Synchronous lock-guarded `push(_:)` and `finish(throwing:)` preserve exact TCP stream
 /// ordering on the NIO `EventLoop` thread: when a Mac OS 9.2.2 `eppc://` responder (or
@@ -1141,8 +1139,7 @@ internal final class EPPCInboundQueue: Sendable {
     }
 }
 
-/// Simple NIO channel handler forwarding inbound bytes synchronously into an ``EPPCInboundQueue``
-/// so `channelRead`, `channelInactive`, and `errorCaught` preserve exact EventLoop FIFO ordering.
+/// Puts what arrives on a connection into an ``EPPCInboundQueue``, right away so that the order stays.
 internal final class EPPCByteCollectorHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
 
@@ -1226,8 +1223,9 @@ internal final class NIOEPPCByteStream: EPPCByteStream, Sendable {
 
 #endif // !os(WASI)
 
-/// Mac OS 9.2.2 `eppc://` (TCP port 3031) client implementing the authentic `'PPCT'` v0 protocol
-/// verified against Mac OS 9.2.2 `System` -> `nlib -20987 PPCToolbox`:
+/// Connects to Program Linking on Mac OS 9 over TCP (`eppc://`, port 3031).
+///
+/// Checked against Mac OS 9.2.2 `System` -> `nlib -20987 PPCToolbox`:
 /// - Symmetric 12-byte `'PPCT'` version handshake (`'PPCT' + BE32(0) + BE32(0)`, `FUN_10006b54`).
 /// - COBS-ZPE `0x00`-delimited framing (`FUN_1000bf9c`/`c10c`) with a **mandatory 20-byte trailer
 ///   on every frame** (20 zero bytes before `'SAPT'`, chained Mac OS 9 16-byte-inner HMAC-SHA1

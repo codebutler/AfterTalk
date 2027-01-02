@@ -66,8 +66,10 @@ public enum AEDescCodecError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
-/// Pure-Swift binary codec for Apple Event Manager `AEDesc` and `'aevt'` records
-/// (*Inside Macintosh: Interapplication Communication*, Ch. 3–6; `AEDataModel.h`).
+/// Reads and writes Apple event data as Mac OS sends it.
+///
+/// It covers `AEDesc` and `'aevt'` records (*Inside Macintosh: Interapplication Communication*, Ch. 3–6;
+/// `AEDataModel.h`).
 ///
 /// Key wire-format invariants verified against Apple's `AEFlattenDesc` / `AEUnflattenDesc`:
 /// 1. All multi-byte integers and IEEE floats are **big-endian** regardless of host architecture.

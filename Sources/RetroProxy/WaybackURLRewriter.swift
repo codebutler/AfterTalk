@@ -104,9 +104,10 @@ public enum WaybackURLRewriter {
     }
 }
 
-/// Structured Gregorian `(year, month, day)` components for a Wayback Machine
-/// `YYYYMMDD` date pin (`1996` through the current year), with automatic leap-year
-/// and month-length day clamping.
+/// The date of the web that the Wayback Machine should show.
+///
+/// It goes from `1996` to the current year, as `YYYYMMDD`. A day that its month doesn't have becomes the last
+/// one that it has.
 public struct WaybackDateComponents: Sendable, Equatable {
     /// Internet Archive Wayback Machine founding year.
     public static let minYear = 1996

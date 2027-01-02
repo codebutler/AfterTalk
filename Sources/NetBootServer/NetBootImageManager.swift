@@ -158,9 +158,10 @@ public enum NetBootImageError: Error, LocalizedError, Sendable {
 
 // MARK: - NetBoot Image & Shadow Manager
 
-/// Scans a NetBoot images directory for `.nbi` bundles / Classic Mac image folders and
-/// provisions per-client copy-on-write / sparse writable shadow `.img` files backed by
-/// AfterTalk's `AFPServer`.
+/// Finds the NetBoot images in a folder, and gives every client its own writable copy of them.
+///
+/// Images are `.nbi` bundles or folders for classic Macs. A client's copies are sparse `.img` files that
+/// AfterTalk's `AFPServer` shares.
 public actor NetBootImageManager {
     /// Root directory containing `.nbi` bundles / booter + shared system `.img` files (exported read-only).
     public let imagesDirectory: URL
@@ -650,8 +651,7 @@ public actor NetBootImageManager {
 
 // MARK: - Unified NetBoot Server Coordinator (TFTP + BSDP + AFPServer)
 
-/// Validation errors thrown when constructing ``NetBootServerConfiguration`` or ``NetBoot1Config``,
-/// or when starting ``NetBootServerCoordinator`` with missing required credentials.
+/// A mistake in the NetBoot settings.
 public enum NetBootConfigError: Error, LocalizedError, Equatable, Sendable {
     case missingImagesDirectory
     case invalidIPv4(field: String, value: String)
@@ -1425,9 +1425,11 @@ final class NetBootClientAccounts: AFPServerUserStore, Sendable {
     }
 }
 
-/// High-level coordinator orchestrating PowerPC NetBoot (``NetBootImageManager``, ``TFTPServer``,
-/// ``BSDPServer``, AFP-over-TCP) and Apple IIgs / Apple IIe ``A2BootServer`` + paired AppleTalk
-/// AFP 1.1/2.0 server with ProDOS metadata & `HasConfigInfo`.
+/// Starts and stops everything that NetBoot needs.
+///
+/// For PowerPC Macs that is ``NetBootImageManager``, ``TFTPServer``, ``BSDPServer`` and a file server over
+/// TCP. For an Apple IIgs or IIe it is ``A2BootServer`` with an AppleTalk file server (AFP 1.1/2.0, ProDOS
+/// metadata, `HasConfigInfo`).
 public actor NetBootServerCoordinator {
     public let configuration: NetBootServerConfiguration
     public let imageManager: NetBootImageManager

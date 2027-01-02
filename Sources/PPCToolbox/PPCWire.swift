@@ -676,8 +676,9 @@ public struct HighLevelEventMsg: Equatable, Sendable {
 
 // MARK: - PPC Typed Message Block (PPCWrite / PPCRead)
 
-/// A typed message block transmitted via `PPCWrite` and received via `PPCRead`
-/// (*Inside Macintosh: IAC*, Ch. 11 pp. 11-36–11-40).
+/// One message that programs on two Macs send each other.
+///
+/// Sent with `PPCWrite` and received with `PPCRead` (*Inside Macintosh: IAC*, Ch. 11 pp. 11-36–11-40).
 ///
 /// Verified against System 7.6.1/8.1 `lpch 31` (`FUN_00004700`, `FUN_0000495a`) and
 /// Mac OS 9.2.2 `nlib -20987` (`FUN_10009044`, `FUN_10009304`) for **both** ADSP and TCP 3031:
@@ -764,9 +765,10 @@ public struct PPCMessageBlock: Equatable, Sendable {
 
 // MARK: - PPC Session Control Messages ('LPRT', 'LRSP', 'SREQ', 'ACNT', 'ARSP', 'SAPT', 'SREJ', 'UREJ')
 
-/// Structured PPC Toolbox session control messages shared across Classic ADSP and Mac OS 9.2.2
-/// `eppc://` TCP 3031 (verified byte-for-byte against System 7.6.1/8.1 `lpch 31`, Mac OS 9.2.2
-/// `nlib -20987`, and *Inside Macintosh: IAC*, Ch. 11).
+/// The messages that open, accept or refuse a Program Linking session.
+///
+/// They are the same over ADSP and `eppc://` (TCP 3031). Checked against System 7.6.1/8.1 `lpch 31`, Mac OS
+/// 9.2.2 `nlib -20987` and *Inside Macintosh: IAC*, Ch. 11.
 ///
 /// Note: `PPCEnd` has NO wire control message (`FUN_100073fc` / `FUN_100028c8`) — it closes
 /// the underlying ADSP/TCP connection directly.
@@ -966,9 +968,10 @@ public enum PPCControlMessage: Equatable, Sendable {
 
 // MARK: - EPPC 12-Byte Symmetric Version Handshake & COBS-ZPE Framing
 
-/// Symmetric 12-byte unframed TCP handshake exchanged at the start of every Mac OS 9.2.2
-/// `eppc://` (port 3031) connection (verified in `nlib -20987 PPCToolbox`: `PackedData @
-/// 0x100101a8`, `FUN_10006c20` client, `FUN_10006e7c` server, `FUN_10006b54` validator):
+/// The 12 bytes that both sides of an `eppc://` connection send first, to agree on a version.
+///
+/// From `nlib -20987 PPCToolbox`: `PackedData @ 0x100101a8`, `FUN_10006c20` client, `FUN_10006e7c` server,
+/// `FUN_10006b54` validator.
 /// - **Client -> Server**: `'PPCT'` + `BE32(minVersion=0)` + `BE32(maxVersion=0)`
 /// - **Server -> Client**: `'PPCT'` + `BE32(minVersion=0)` + `BE32(maxVersion=0)`
 /// - **Both sides validate (`FUN_10006b54`)**:
@@ -1045,10 +1048,11 @@ public struct EPPCHandshake: Equatable, Sendable {
     }
 }
 
-/// Stuart Cheshire's **Consistent Overhead Byte Stuffing with Zero Pair Elimination (COBS-ZPE)**,
-/// used as the `0x00`-delimited message framing layer in Mac OS 9.2.2 `eppc://` (port 3031)
-/// (verified instruction-for-instruction against Mac OS 9.2.2 `nlib -20987 PPCToolbox`:
-/// `FUN_1000bf9c` encoder and `FUN_1000c10c` decoder; Cheshire & Baker, IEEE/ACM ToN 1999).
+/// Packs each message so that the byte `0x00` can mark its end.
+///
+/// It is Cheshire and Baker's Consistent Overhead Byte Stuffing with Zero Pair Elimination (IEEE/ACM ToN
+/// 1999), as Mac OS 9.2.2 uses it for `eppc://` (`nlib -20987 PPCToolbox`: `FUN_1000bf9c` encoder,
+/// `FUN_1000c10c` decoder).
 ///
 /// Code byte table (never emits `0x00` inside an encoded body; `0x00` strictly terminates frames):
 /// - `0x01...0xCF`: copy `(code - 1)` (`0..206`) non-zero literals + `1` trailing zero

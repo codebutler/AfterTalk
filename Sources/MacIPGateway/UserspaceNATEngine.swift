@@ -156,6 +156,7 @@ public struct NATStatsSnapshot: Sendable, Equatable {
 
 // MARK: - NIO Channel Handlers
 
+/// Passes on the UDP packets that the server of one connection sends back.
 private final class NATUDPInboundHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
 
@@ -185,6 +186,7 @@ private final class NATUDPInboundHandler: ChannelInboundHandler, Sendable {
     }
 }
 
+/// Passes on what arrives on one TCP connection, its end and its errors.
 private final class NATTCPInboundHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = ByteBuffer
 

@@ -278,9 +278,10 @@ public struct PostScriptPrinterProfile: Equatable, Sendable {
 
 // MARK: - DSC 2.0 Query Responder
 
-/// Parses and answers PostScript DSC 2.0 queries (`%!PS-Adobe-2.0 Query` and
-/// inline `%%?Begin...` / `%%?End...: <default>` blocks) per *Inside AppleTalk, Second Edition*,
-/// Chapter 14 (pp. 14-34–14-40).
+/// Answers the questions that a Mac asks a PostScript printer before it prints.
+///
+/// These are DSC 2.0 queries (`%!PS-Adobe-2.0 Query` and `%%?Begin...` / `%%?End...: <default>` blocks,
+/// *Inside AppleTalk, Second Edition*, Chapter 14, pp. 14-34–14-40).
 ///
 /// Supports all 8 query categories defined in Ch. 14 (Feature p. 14-37, File p. 14-37,
 /// Font List p. 14-38, Font p. 14-38, Global p. 14-39, Printer p. 14-39, ProcSet p. 14-40,

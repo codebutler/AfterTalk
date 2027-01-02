@@ -24,9 +24,9 @@ public import Foundation
 
 // MARK: - PPP Framing & Protocol Constants (RFC 1661 / RFC 1662)
 
-/// Wire constants for PPP async HDLC-like framing and standard protocol numbers
-/// per RFC 1662 (§3–§4, §7.1, Appendix C.2), RFC 1661 (§2), RFC 1332, RFC 1334,
-/// RFC 1877, and RFC 1994.
+/// The fixed numbers of PPP and of the protocols inside it.
+///
+/// From RFC 1662 (§3–§4, §7.1, Appendix C.2), RFC 1661 (§2), RFC 1332, RFC 1334, RFC 1877 and RFC 1994.
 public enum PPPConstants {
     /// RFC 1662 §3.1: Flag Sequence (`0x7E`) delimiting the start and end of every HDLC-like frame.
     public static let flagSequence: UInt8 = 0x7E

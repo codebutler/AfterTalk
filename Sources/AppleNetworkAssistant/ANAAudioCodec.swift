@@ -27,8 +27,9 @@ public import Utilities
 
 // MARK: - Audio Protocol Constants
 
-/// Authentic wire-level constants for Apple Network Assistant 4.0 Audio Announce & Two-Way Talk
-/// (`Network Assistant Startup` v4.0.3 `PROc 1001`, `Network_Assistant.pef` `FUN_1000850c`).
+/// The fixed numbers of Network Assistant's voice messages and talks.
+///
+/// From `Network Assistant Startup` v4.0.3 `PROc 1001` and `Network_Assistant.pef` `FUN_1000850c`.
 public enum ANAAudioConstants {
     /// Mandatory exact byte length of opcode `0x0032` Audio Control packets (`0x0204` = `516` bytes).
     ///
@@ -81,8 +82,10 @@ public enum ANAAudioConstants {
 
 // MARK: - Audio Compression & Control Command Enums
 
-/// Authentic ANA 4.0 wire audio compression formats (`Network_Assistant.pef` `FUN_1000850c @ 0x1000850c`,
-/// `PROc 1001` `FUN_00004f42 @ 0x50c0..0x518e`, `FUN_00004bf2 @ 0x4c6a..0x4d4c`, `FUN_0000587c @ 0x5a4a..0x5a84`).
+/// How sound is compressed on its way between Network Assistant and a Mac.
+///
+/// From `Network_Assistant.pef` `FUN_1000850c @ 0x1000850c` and `PROc 1001` `FUN_00004f42 @ 0x50c0..0x518e`,
+/// `FUN_00004bf2 @ 0x4c6a..0x4d4c`, `FUN_0000587c @ 0x5a4a..0x5a84`.
 public enum ANAAudioCompression: UInt16, Sendable, Equatable, Hashable, CaseIterable, CustomStringConvertible {
     /// Uncompressed 8-bit unsigned mono PCM (`compressionID = 0`, FourCC `'NONE'`, `0x80` = silence).
     ///
@@ -180,8 +183,10 @@ public enum ANAAudioCommand: UInt16, Sendable, Equatable, Hashable {
 
 // MARK: - 516-Byte Opcode `0x0032` Audio Control Wire Struct
 
-/// Exact 516-byte (`0x0204`) wire payload for NetCommander opcode `0x0032` Audio Control
-/// (`PROc 1001` `FUN_00004936 @ 0x4936`, `FUN_000045dc @ 0x45dc`; `Network_Assistant.pef` `FUN_1000850c`).
+/// Starts, changes or ends a sound connection (opcode `0x0032`, 516 bytes).
+///
+/// From `PROc 1001` `FUN_00004936 @ 0x4936`, `FUN_000045dc @ 0x45dc` and `Network_Assistant.pef`
+/// `FUN_1000850c`.
 ///
 /// Wire layout (516 bytes big-endian):
 /// - `+0x00..+0x01`: `UInt16` BE `command` (`ANAAudioCommand`)

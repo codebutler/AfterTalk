@@ -90,9 +90,10 @@ public enum ANACopyConstants {
 
 // MARK: - Authentic ANA 4.0 Destination Folder (`MENU 2900` / `0x28 +0x36`)
 
-/// Authentic Apple Network Assistant 4.0 "Place items in:" destination selector
-/// (`Network_Assistant.pef` `MENU 2900` & 4CC table at file offset `0x91B32`;
-/// `ARD Agent` `FUN_00017174 @ 0x00017174`).
+/// Where on the Mac copied items go, as in Network Assistant's menu "Place items in:".
+///
+/// From `Network_Assistant.pef` `MENU 2900` and the table at file offset `0x91B32`, and `ARD Agent`
+/// `FUN_00017174 @ 0x00017174`.
 public enum ANACopyDestination: Sendable, Equatable, Hashable {
     /// Same relative location (`0x00000000`; resolves optional subfolder components from boot disk root).
     case sameRelative(subfolders: [String] = [])
@@ -258,9 +259,10 @@ public enum ANACopyDestination: Sendable, Equatable, Hashable {
 
 // MARK: - Conflict Policy & Copy Transfer Errors
 
-/// Policy controlling behavior when the workstation reports an item with the same name
-/// already exists at the destination (`0x02 sub=0x3E`, `status = 0x20`, `errorCode = -5`;
-/// `ARD Agent` `FUN_00017174` & `FUN_000360d0`).
+/// What to do when the Mac already has an item with the same name.
+///
+/// The Mac reports that with `0x02 sub=0x3E`, `status = 0x20`, `errorCode = -5` (`ARD Agent` `FUN_00017174`
+/// and `FUN_000360d0`).
 public enum ANACopyConflictPolicy: String, Sendable, Equatable, CaseIterable, Codable {
     /// Cancel the transfer (`0x0F sub=3`) and fail if the destination item already exists.
     case cancel
@@ -276,9 +278,10 @@ public enum ANACopyConflictResolution: Sendable, Equatable {
     case cancel
 }
 
-/// Authentic signed `Int16` Copy Items error codes returned in `0x02` (`errorCode` at `+22..+23`)
-/// and `0x2B` (`errorCode` at `+2..+3`), verified against `ARD Agent` `FUN_00017a10`, `FUN_000360d0`,
-/// `FUN_00039cac`, `FUN_00017174`, and `Network_Assistant.pef` `STR# 1190`.
+/// The errors that a Mac reports while items are copied to it.
+///
+/// They are signed 16-bit numbers in `0x02` (at `+22..+23`) and `0x2B` (at `+2..+3`). From `ARD Agent`
+/// `FUN_00017a10`, `FUN_000360d0`, `FUN_00039cac`, `FUN_00017174` and `Network_Assistant.pef` `STR# 1190`.
 public enum ANACopyErrorCode: Int16, Sendable, Equatable, CustomStringConvertible {
     /// No error (`0`).
     case ok = 0
@@ -819,8 +822,10 @@ public struct ANACopyResult: Sendable, Equatable, Codable {
 
 // MARK: - Authentic Binary-Verified Wire Structs (`0x28`, `0x0F sub=4/5/2/3`, Checksum)
 
-/// Authentic opcode `0x28` File Transfer Session Start payload (`574` B Classic / `1098` B Extended;
-/// `PROC_1002.bin @ line 2098`, `ARD Agent` `FUN_00027de8`, `FUN_00027f90`, `Handler_0x28 @ 0x0003821c`).
+/// Announces a copy to the Mac (opcode `0x28`).
+///
+/// It has 574 bytes, or 1098 in the extended form (`PROC_1002.bin @ line 2098`, `ARD Agent` `FUN_00027de8`,
+/// `FUN_00027f90`, `Handler_0x28 @ 0x0003821c`).
 public struct ANACopySessionStart: Sendable, Equatable {
     public let sessionID: UInt16
     public let clientIndex: UInt16
@@ -867,8 +872,10 @@ public struct ANACopySessionStart: Sendable, Equatable {
     }
 }
 
-/// Authentic opcode `0x0F sub=4` File or Folder Metadata packet (`112` B Classic / `646` B Extended;
-/// `ARD Agent` `FUN_000157f0`, `FUN_00015a54`, `FUN_0002c0ac`, `FUN_0001a518`, `FUN_00036fac`).
+/// Describes the file or folder that is copied next (opcode `0x0F sub=4`).
+///
+/// It has 112 bytes, or 646 in the extended form (`ARD Agent` `FUN_000157f0`, `FUN_00015a54`, `FUN_0002c0ac`,
+/// `FUN_0001a518`, `FUN_00036fac`).
 public struct ANACopyMetadataPacket: Sendable, Equatable {
     public let sessionID: UInt16
     public let windowID: Int32

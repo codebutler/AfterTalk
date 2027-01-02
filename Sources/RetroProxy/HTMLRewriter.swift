@@ -1109,8 +1109,9 @@ public enum HTMLRewriter {
 
 // MARK: - CSS Syntax Module Level 3 Lexer (No Regexes)
 
-/// Character-by-character CSS URL rewriter implementing relevant lexical rules from
-/// W3C CSS Syntax Module Level 3 §4.3:
+/// Changes the addresses in a style sheet so that an old browser can load them.
+///
+/// Follows CSS Syntax Module Level 3 §4.3:
 /// - Passes `/* ... */` comments verbatim without rewriting commented-out URLs (§4.3.2).
 /// - Respects CSS string escapes (`\"`, `\'`, `\\`) inside quoted strings (§4.3.5).
 /// - Rewrites `url(...)` functions (§4.3.6), `@import "..."` rules, and optionally

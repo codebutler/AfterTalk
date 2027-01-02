@@ -39,8 +39,7 @@ extension TimeServerConfigError: LocalizedError {
 }
 #endif
 
-/// Unified Network Time Server configuration covering both AppleTalk ATP TimeLord and
-/// IPv4 UDP RFC 4330 SNTP, shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
+/// The settings of the time server, for AppleTalk (TimeLord) and for IP (SNTP, RFC 4330).
 public struct TimeServerServiceConfiguration: Sendable, Equatable {
     /// Canonical defaults aligned with verified Classic Mac OS behavior (`Timelord 1.4` / `tardis 1.6`)
     /// and RFC 4330 §4.

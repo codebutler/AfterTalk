@@ -64,8 +64,7 @@ public enum DialInSessionHandle: Sendable {
 
 // MARK: - SwiftNIO TCP -> SerialByteStream Adapter
 
-/// Wraps an accepted SwiftNIO TCP `Channel` as a `SerialByteStream` so ARAP and PPP
-/// sessions run identically over TCP (WiModem232 / emulator serial-over-TCP) and POSIX serial ports.
+/// Makes a TCP connection look like a serial port, for modems and emulators that call over TCP.
 final class NIOChannelSerialStream: SerialByteStream, Sendable {
     let deviceDescription: String
 
@@ -159,9 +158,10 @@ final class ARAPTCPInboundHandler: ChannelInboundHandler, Sendable {
 
 // MARK: - High-Level Dial-In Server Actor (ARAP + PPP)
 
-/// Unified ARAP 1.0/2.0 & PPP (RFC 1661/1662/1332) dial-in server coordinating POSIX serial
-/// ports, SwiftNIO TCP listeners, `ARAPRouterPort` (AppleTalk), `PPPNATBridge` (IPv4 userspace NAT),
-/// and automatic protocol detection.
+/// Lets classic Macs dial in, over a serial port or TCP.
+///
+/// It speaks ARAP 1.0 and 2.0 for AppleTalk (`ARAPRouterPort`) and PPP for IP (RFC 1661, 1662, 1332;
+/// `PPPNATBridge`), and finds out by itself which one a Mac uses.
 public actor ARAPServer {
     public let configuration: ARAPServerConfiguration
     public let routerPort: ARAPRouterPort

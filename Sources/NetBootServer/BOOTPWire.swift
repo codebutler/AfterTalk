@@ -558,8 +558,10 @@ public enum MacNCTag: UInt8, Sendable, Equatable, CaseIterable {
     case shadowPrivateImagePath = 239
 }
 
-/// Binary Classic Mac NetBoot `AFPImagePath` descriptor encoded inside **top-level** DHCP options
-/// `234`, `235`, `236`, `238`, and `239` (`0xEA–0xEC`, `0xEE–0xEF`).
+/// Tells a starting Mac where on a file server an image is.
+///
+/// It is the value of the top-level DHCP options `234`, `235`, `236`, `238` and `239` (`0xEA–0xEC`,
+/// `0xEE–0xEF`), called `AFPImagePath` by Apple.
 ///
 /// Exact wire layout independently verified across three authentic Apple binaries:
 /// 1. `Mac OS ROM 9.6.1` (`MacOS_NB9_2002.elf` `FUN_0020c788` `TakeApartFilenameTags`, `0x0020c7b8–0x0020c8a0`)

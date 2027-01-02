@@ -581,8 +581,7 @@ public enum AppleScriptLexer {
 
 // MARK: - Fault-Tolerant Real-Time Syntax Highlighter
 
-/// Fault-tolerant, pure-Swift AppleScript syntax highlighter designed for real-time
-/// editor rendering (including incomplete/in-progress scripts while the user types).
+/// Finds the parts of a script that an editor shows in color, also while the script is unfinished.
 ///
 /// Produces complete, non-overlapping UTF-8 byte spans covering every character of
 /// `source`, classifying:

@@ -154,8 +154,8 @@ public struct SNTPServerSnapshot: Sendable, Equatable {
 
 // MARK: - NIO Datagram Handler
 
-/// SwiftNIO stateless UDP handler executing the RFC 4330 §6 / RFC 5905 §8 server fast-path
-/// directly on the NIO `EventLoop` to minimize jitter between `T2` (receive) and `T3` (transmit).
+/// Answers time requests right on the event loop, so that the time in the answer is exact (RFC 4330 §6, RFC
+/// 5905 §8).
 private final class SNTPDatagramHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     typealias OutboundOut = AddressedEnvelope<ByteBuffer>
@@ -238,8 +238,10 @@ private final class SNTPDatagramHandler: ChannelInboundHandler, Sendable {
 
 // MARK: - SNTP Server Actor
 
-/// Lightweight RFC 4330 §6 / RFC 5905 §8 stateless SNTPv3/v4 UDP responder for
-/// Mac OS 8.5–9 Date & Time ("Use a Network Time Server") and standard NTP/SNTP clients.
+/// Tells the time to Macs and other computers on the network.
+///
+/// It answers SNTP versions 3 and 4 over UDP (RFC 4330 §6, RFC 5905 §8), as the Date & Time control panel of
+/// Mac OS 8.5 to 9 expects.
 ///
 /// Runs packet timestamping (`T2`/`T3`) and reply transmission directly on its NIO event loop
 /// without actor-hop latency, then records metrics and emits ``SNTPServerEvent`` notifications

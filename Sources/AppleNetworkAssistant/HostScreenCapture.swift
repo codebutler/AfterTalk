@@ -673,9 +673,10 @@ public enum ANAPPMDecoder {
 
 // MARK: - Pure-Swift Linux Wayland & X11 Source-Enumeration Parsers
 
-/// Pure-Swift, WASI-safe structured parsers for Linux Wayland and X11 display/window enumeration
-/// (`swaymsg -t get_outputs`, `swaymsg -t get_tree`, `hyprctl monitors -j`, `hyprctl clients -j`,
-/// `wlr-randr`, `xrandr --query`, and `wmctrl -lGx` / `wmctrl -lG`).
+/// Reads what Linux tools print about screens and windows.
+///
+/// The tools are `swaymsg -t get_outputs` and `get_tree`, `hyprctl monitors -j` and `clients -j`,
+/// `wlr-randr`, `xrandr --query`, and `wmctrl -lGx` or `-lG`.
 ///
 /// Kept platform-independent (outside `#if os(Linux)`) so every parser is exercised by cross-platform
 /// unit tests on macOS, Linux, and WASI without spawning external tools, using `JSONDecoder` and
@@ -1299,9 +1300,7 @@ public enum ANALinuxCaptureParser {
 
 // MARK: - Pure-Swift Strict-Memory-Safe PNG Decoder (Delegates to Utilities.MacPNGDecoder)
 
-/// Thin adapter delegating to `Utilities.MacPNGDecoder` so `AppleNetworkAssistant` shares a
-/// single pure-Swift, WASI-safe, strict-memory-safe PNG decoder with `PPCToolbox`,
-/// `TimbuktuProtocol`, CLI, GUI, and MCP.
+/// Reads PNG pictures with the shared `MacPNGDecoder` of Utilities.
 public enum ANAPNGDecoder {
     /// Decode a PNG byte buffer into a straight-alpha RGBA8888 `ANARGBAImage`.
     public static func decode(_ data: Data) throws -> ANARGBAImage {

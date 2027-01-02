@@ -10,8 +10,10 @@ import Utilities
 
 // MARK: - Authentication Handshake Types (`0x7D01`, `0x7D00`, `0x7D02`)
 
-/// Supported `NetCommander` authentication tiers negotiated on `0x7D01` → `0x7D00`
-/// (`Remote Desktop` `FUN_0000b08c @ 0x0000b08c`; `ARD Agent` `FUN_0000584c`; `PROC_600.bin` `FUN_10001888`).
+/// The ways to log in that the two ends agree on with `0x7D01` and `0x7D00`.
+///
+/// From `Remote Desktop` `FUN_0000b08c @ 0x0000b08c`, `ARD Agent` `FUN_0000584c` and `PROC_600.bin`
+/// `FUN_10001888`.
 public enum ANAAuthTier: String, Sendable, Equatable, CaseIterable, CustomStringConvertible {
     /// Tier 1 (`0x012D` / `"DHEX"`): ARD 1.2 OS X 512-bit DH + MD5 + AES-128-ECB (also encrypts `0x20` input).
     case ard12DHEX
@@ -71,8 +73,10 @@ public enum ANAAuthLoginRequest: Sendable, Equatable {
     )
 }
 
-/// Authentic `0x7D00` login reply payload (`56` bytes = `0x38` body inside `0x0000` reply),
-/// identical across all 4 authentication tiers (`ARD Agent` `FUN_0000584c`, `PROC_600.bin` `FUN_10001888`).
+/// The Mac's answer to a login, the same for all four ways to log in.
+///
+/// It has 56 bytes and answers `0x7D00` inside a `0x0000` reply (`ARD Agent` `FUN_0000584c`, `PROC_600.bin`
+/// `FUN_10001888`).
 public struct ANALoginReply: Sendable, Equatable {
     /// Status code (`0x0000` = OK; non-zero = rejection).
     public let status: ANAStatusCode

@@ -33,9 +33,10 @@ public enum ANAQuitApplicationsTarget: Sendable, Equatable {
     case allApplications
 }
 
-/// Authentic `Int16` status codes returned by opcode `0x41` Quit Applications
-/// (`Network_Assistant.pef` `FUN_1003a7d8` & `STR# 1030 [117, 119, 149, 226]`;
-/// `ARD Agent` `Handler_0x41 @ 0x0002c758`, `FUN_0000ebb4`).
+/// The answers to the request to quit programs (opcode `0x41`).
+///
+/// From `Network_Assistant.pef` `FUN_1003a7d8` and `STR# 1030 [117, 119, 149, 226]`, and `ARD Agent`
+/// `Handler_0x41 @ 0x0002c758`, `FUN_0000ebb4`.
 public enum ANAQuitApplicationsStatus: Int16, Sendable, Equatable, CustomStringConvertible {
     /// All running applications were sent `'aevt'/'quit'` cleanly (`0x0000`).
     case ok = 0x0000

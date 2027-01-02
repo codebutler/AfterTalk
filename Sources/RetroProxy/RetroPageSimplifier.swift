@@ -6,8 +6,10 @@
 
 public import Foundation
 
-/// Prepares a web page for a 1990s browser, following the HTML standard's tokenizer (WHATWG HTML
-/// §13.2.5) as far as it is needed to find where tags, comments and scripts end.
+/// Prepares a web page for a browser of the 1990s.
+///
+/// It follows the HTML standard's tokenizer (WHATWG HTML §13.2.5) as far as it is needed to find where tags,
+/// comments and scripts end.
 ///
 /// It works on bytes, and copies everything it keeps unchanged. A page therefore stays in its own
 /// character set, and the label in its `Content-Type` or `<meta>` stays true. That is safe for

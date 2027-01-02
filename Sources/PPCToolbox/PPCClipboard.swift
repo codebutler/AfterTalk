@@ -50,9 +50,7 @@ public struct PPCClipboardFlavorInfo: Equatable, Sendable, Codable {
 
 // MARK: - Unified PPC / EPPC Apple Event Sender Protocol
 
-/// Common abstraction implemented by both ``PPCSession`` (EtherTalk ADSP) and ``EPPCClient``
-/// (Mac OS 9 `eppc://` TCP 3031) so higher-level Apple Event workflows such as clipboard sync
-/// run identically over every transport without duplicating protocol logic.
+/// Sends Apple events to another Mac, over AppleTalk (``PPCSession``) or TCP (``EPPCClient``).
 public protocol PPCAppleEventSender: Sendable {
     /// Send an ``AppleEvent`` and optionally await its `'aevt'`/`'ansr'` reply.
     func sendAppleEvent(
@@ -68,8 +66,10 @@ extension EPPCClient: PPCAppleEventSender {}
 
 // MARK: - Clipboard Descriptor Codec
 
-/// Stateless encoder/decoder bridging ``MacClipboardContent`` (host UTF-8/LF + PNG) and
-/// Classic Mac OS Apple Event clipboard descriptors (`'TEXT'` MacRoman/CR, `'PICT'` v2, `'list'`).
+/// Converts the clipboard between this computer and a classic Mac.
+///
+/// A ``MacClipboardContent`` has UTF-8 text with LF and PNG pictures. The Mac wants `'TEXT'` in MacRoman with
+/// CR, and `'PICT'` version 2, alone or in a `'list'`.
 public enum PPCClipboardCodec {
     /// Encodes a host ``MacClipboardContent`` into an ``AEDesc`` ready for Standard Additions
     /// `set the clipboard to` (`'Jons'`/`'pClp'`) or Core Suite `setd` on `'pcli'`.

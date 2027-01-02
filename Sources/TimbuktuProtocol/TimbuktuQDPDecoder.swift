@@ -26,9 +26,10 @@ import Utilities
 
 // MARK: - Control Messages Multiplexed on the ScreenShare Stream
 
-/// Non-QDP session control message (`0x80..0xFE`) received on the Host → Client ScreenShare stream
-/// (`ScreenShare_Client_DropIn.pef` `FUN_1001c428 @ 0x1001c428`,
-/// `pef_2_Host.ScreenSharingHost.ppc.pef @ 0x10003920..0x10004eb4`).
+/// A message in the screen stream that doesn't draw anything (`0x80..0xFE`).
+///
+/// From `ScreenShare_Client_DropIn.pef` `FUN_1001c428 @ 0x1001c428` and `pef_2_Host.ScreenSharingHost.ppc.pef
+/// @ 0x10003920..0x10004eb4`.
 public enum TimbuktuStreamControlMessage: Sendable, Equatable {
     /// `0x80` (11 B): Host mode grant (Control vs Observe) and cursor position.
     case modeChanged(isControl: Bool, cursorX: Int, cursorY: Int)
@@ -44,8 +45,10 @@ public enum TimbuktuStreamControlMessage: Sendable, Equatable {
 
 // MARK: - Synchronized `PUP_Cache` (Small & Big LRU Heap)
 
-/// Exact lockstep implementation of Timbuktu's `PUP_SmallCache` and `PUP_BigCache` LRU slot heaps
-/// (`ScreenShare_Client_DropIn.pef @ 0x1002f180..0x10030668`, `pef_0_QDC.ppc.pef @ 0x100151c8..0x100165f0`).
+/// Keeps the pictures that the host sent before, in the same slots as the host does.
+///
+/// Follows Timbuktu's `PUP_SmallCache` and `PUP_BigCache` (`ScreenShare_Client_DropIn.pef @
+/// 0x1002f180..0x10030668`, `pef_0_QDC.ppc.pef @ 0x100151c8..0x100165f0`).
 ///
 /// The host encoder and client decoder maintain identical heaps; every cache-miss blob (`1...32767` B)
 /// is inserted with exact block alignment, overhead, split threshold, coalescing, compaction,
@@ -371,8 +374,10 @@ public struct TimbuktuPUPCache: Sendable {
 
 // MARK: - Delta Coordinate Codec (`CoordCoder`, `0x1002eb9c..0x1002f078`)
 
-/// Stateful delta & 128-entry hash-table coordinate decoder matching `ScreenShare_Client_DropIn.pef`
-/// (`FUN_1002eb9c`, `FUN_1002ebd0`, `FUN_1002ed48`, `FUN_1002ee6c`) and `pef_0_QDC.ppc.pef`.
+/// Decodes coordinates that are sent as differences or as the number of an earlier one.
+///
+/// The table holds 128 of them (`ScreenShare_Client_DropIn.pef` `FUN_1002eb9c`, `FUN_1002ebd0`,
+/// `FUN_1002ed48`, `FUN_1002ee6c`, and `pef_0_QDC.ppc.pef`).
 public struct TimbuktuCoordCoder: Sendable {
     public struct Point: Sendable, Equatable {
         public var v: Int16 // y

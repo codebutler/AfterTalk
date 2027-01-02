@@ -47,8 +47,9 @@ public protocol TimbuktuStreamTransport: Sendable {
     func close() async
 }
 
-/// Factory pairing a request/reply transaction channel (ATP or UDP 407/1419) with
-/// dynamic stream opening (ADSP socket or TCP port) for a single Timbuktu host.
+/// Reaches one Timbuktu host: sends it single requests and opens streams to it.
+///
+/// Requests go over ATP or UDP 407/1419, streams over ADSP or TCP.
 public protocol TimbuktuTransportProvider: Sendable {
     /// Human-readable description of the target host address (for logs and errors).
     var endpointDescription: String { get }
@@ -208,8 +209,10 @@ public final class TimbuktuAppleTalkTransportProvider: TimbuktuTransportProvider
     }
 }
 
-/// AppleTalk transport provider running over any generic ``AppleTalkDatagramIO``
-/// (EtherTalk `LocalAppleTalkService`, LToUDP, TashTalk, AURP, or XPC Helper).
+/// Reaches a Timbuktu host over AppleTalk when there is no full ``AppleTalkNode``.
+///
+/// That is the case for LToUDP, TashTalk, an AURP tunnel and the XPC helper: anything that is an
+/// ``AppleTalkDatagramIO``.
 ///
 /// Used when a full ``AppleTalkNode`` is not available (e.g., LToUDP multicast, TashTalk
 /// serial, AURP exterior router tunnel, or sandboxed XPC helper).
@@ -461,8 +464,7 @@ private final class NIOInboundQueue: Sendable {
     }
 }
 
-/// SwiftNIO UDP channel handler collecting raw datagram payloads for Timbuktu UDP 407/1419,
-/// filtering to `expectedRemote` so stray or spoofed packets on the ephemeral port are ignored.
+/// Collects the packets that come from the Timbuktu host, and ignores all others that reach the port.
 private final class TimbuktuUDPHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     private let queue: NIOInboundQueue
@@ -728,8 +730,7 @@ private final class TimbuktuTCPStream: TimbuktuStreamTransport, Sendable {
 
 // MARK: - In-Memory Loopback Stream Pair (Testing & Mock Host)
 
-/// Bidirectional in-memory byte stream pair for deterministic unit & loopback testing
-/// with zero sockets, zero timers, cooperative task cancellation, and WASI compatibility.
+/// Two connected streams in memory, for tests.
 public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, Sendable {
     private final class Pipe: Sendable {
         private struct Waiter {

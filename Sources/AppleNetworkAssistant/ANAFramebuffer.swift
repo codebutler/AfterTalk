@@ -26,8 +26,10 @@ public import Utilities
 
 // MARK: - 4,001-Slot 32×32 RGB555 Tile Cache
 
-/// Authentic 4,001-slot (`0...4000`) 32×32 RGB555 tile cache maintained identically by
-/// sender (`ARD Agent` `FUN_0003c514`) and receiver (`Remote Desktop` `FUN_00003244`).
+/// Keeps tiles of the screen that were sent before, so that they need not be sent again.
+///
+/// It has 4,001 slots (`0...4000`) for tiles of 32×32 points, and both ends must hold the same (`ARD Agent`
+/// `FUN_0003c514` sends, `Remote Desktop` `FUN_00003244` receives).
 ///
 /// Each slot stores tightly-packed `tileH * tileW` RGB555 pixels (up to `32 * 32 = 1024` words = 2,048 B).
 /// Per `FUN_00003244`:
@@ -98,8 +100,9 @@ public struct ANADecodedTile: Sendable, Equatable {
     }
 }
 
-/// Pure-Swift encoder and decoder for the authentic ARD 1.0–1.2 / ANA 4.0 32×32
-/// adaptive-palette RGB555 tile stream (`Remote Desktop` `FUN_00003244 @ 0x00003244`,
+/// Packs and unpacks the tiles of 32×32 points that a shared screen is sent in.
+///
+/// Each tile has its own palette of RGB555 colors (`Remote Desktop` `FUN_00003244 @ 0x00003244`,
 /// `FUN_00003bb0 @ 0x00003bb0`, `FUN_0000b8c8 @ 0x0000b8c8`).
 public enum ANATileCodec {
     /// Compute clipped pixel rect for `tileIndex` on a `screenWidth`×`screenHeight` display
@@ -528,15 +531,9 @@ public enum ANATileCodec {
 
 // MARK: - 32-Packet Sliding-Window Selective-Repeat ARQ Receiver (`0x05`)
 
-/// Authentic 32-packet sliding-window selective-repeat ARQ receiver matching
-/// `ARD Agent` `FUN_00035ea0` / `FUN_0003d89c` and `Remote Desktop` `FUN_00007b1c`.
+/// A tile packet that waits until all packets before it have arrived.
 ///
-/// Buffers out-of-order `0x03 sub=0x0D/0x0E` packets up to `32` ahead of `lastInOrderSeq`,
-/// delivers contiguous packets strictly in sequence order (preserving tile-cache determinism!),
-/// and emits authentic 22-byte `0x05` ACK (`0x10`) and selective NACK (`0x12`) packets
-/// where bit `d` (`1 << d`) marks sequence `windowTop - d` missing.
-/// Buffered tile-stream packet stored by `ANAScreenARQReceiver` until all preceding
-/// sequences arrive, preserving cross-packet split-tile header metadata (`PROC_501.bin` `FUN_10007164`).
+/// It keeps what is needed for a tile that is split across packets (`PROC_501.bin` `FUN_10007164`).
 public struct ANABufferedTilePacket: Sendable, Equatable {
     public let sequence: UInt32
     public let data: Data
@@ -560,6 +557,13 @@ public struct ANABufferedTilePacket: Sendable, Equatable {
 }
 
 /// Puts screen-sharing packets back in order and says which ones to ask for again.
+///
+/// Follows `ARD Agent` `FUN_00035ea0` / `FUN_0003d89c` and `Remote Desktop` `FUN_00007b1c`.
+///
+/// Buffers out-of-order `0x03 sub=0x0D/0x0E` packets up to `32` ahead of `lastInOrderSeq`,
+/// delivers contiguous packets strictly in sequence order (preserving tile-cache determinism!),
+/// and emits authentic 22-byte `0x05` ACK (`0x10`) and selective NACK (`0x12`) packets
+/// where bit `d` (`1 << d`) marks sequence `windowTop - d` missing.
 public struct ANAScreenARQReceiver: Sendable {
     public let sessionID: UInt16
     public private(set) var lastInOrderSeq: UInt32 = 0

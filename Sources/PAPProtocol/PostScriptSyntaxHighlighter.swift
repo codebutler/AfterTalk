@@ -60,8 +60,7 @@ public struct PostScriptHighlightToken: Equatable, Sendable {
     }
 }
 
-/// Pure-Swift, finite-state PostScript lexical scanner producing contiguous UTF-8 byte spans
-/// for real-time syntax highlighting of PostScript Level 1/2/3 snippets and printer output.
+/// Finds the parts of a PostScript text that an editor shows in color.
 ///
 /// Implements the exact delimiter, comment, string, name, and numeric rules of the
 /// *PostScript Language Reference Manual, Second Edition* (PLRM §3.2).

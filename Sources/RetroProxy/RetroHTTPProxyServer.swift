@@ -80,8 +80,7 @@ public enum RetroProxyServerError: Error, LocalizedError, Equatable, Sendable {
 
 #if !os(WASI)
 
-/// Actor-isolated SwiftNIO HTTP/1.0–1.1 proxy server terminating modern HTTPS upstream
-/// and delivering vintage-friendly plaintext HTTP downstream.
+/// Lets old browsers open today's web pages: it fetches them over HTTPS and hands them on as simple HTTP.
 ///
 /// Request lifecycle per client connection:
 /// 1. ``HTTPProxyClientHandler`` frames the incoming client request using ``HTTPWireParser``.
@@ -1307,9 +1306,10 @@ extension UpstreamAccess.Refusal {
     }
 }
 
-/// Per-connection SwiftNIO inbound handler reading one Classic Mac HTTP proxy request
-/// and dispatching either to ``RetroHTTPProxyServer/processRequest(_:clientAddress:eventLoopGroup:)``
-/// or to a transparent RFC 9110 §9.3.6 `CONNECT` TCP tunnel.
+/// Reads the requests of one browser and answers them.
+///
+/// A `CONNECT` request (RFC 9110 §9.3.6) becomes a plain tunnel, all others go to
+/// ``RetroHTTPProxyServer/processRequest(_:clientAddress:eventLoopGroup:)``.
 ///
 /// All state is confined to the client channel's event loop.
 ///
@@ -1605,8 +1605,7 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
 
 // MARK: - Upstream HTTP Response Collector Handler
 
-/// SwiftNIO client handler transmitting a serialized HTTP/1.1 upstream request on
-/// `channelActive` and feeding received bytes into an O(n) ``IncrementalHTTPResponseParser``.
+/// Sends one request to a web server and collects the answer.
 ///
 /// `@unchecked` because SwiftNIO calls it, and it changes its variables, only on the event loop of its channel.
 private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @unchecked Sendable {

@@ -110,9 +110,11 @@ public enum TimbuktuConstants {
 
 // MARK: - Protocol Enumerations
 
-/// Timbuktu Pro service identifiers negotiated during `0x0023 / 0x00`, `0x0023 / 0x07`,
-/// and `0x22` session setup (`pef_2_TimbuktuHost.ppc.pef @ 0x10009ef4`,
-/// `pef_2_Host.ScreenSharingHost.ppc.pef @ 0x10001778`, `pef_0_Host.SendHost.ppc.pef @ 0x10000114`).
+/// The services of a Timbuktu host, such as control, observe and send.
+///
+/// They are named in `0x0023 / 0x00`, `0x0023 / 0x07` and `0x22` messages (`pef_2_TimbuktuHost.ppc.pef @
+/// 0x10009ef4`, `pef_2_Host.ScreenSharingHost.ppc.pef @ 0x10001778`, `pef_0_Host.SendHost.ppc.pef @
+/// 0x10000114`).
 public enum TimbuktuServiceID: UInt8, Codable, Sendable, Hashable, CaseIterable {
     /// Control — full interactive screen sharing with keyboard & mouse injection.
     case control = 0
@@ -173,8 +175,10 @@ public enum TimbuktuAuthMethod: UInt8, Codable, Sendable, Hashable {
     case desChallengeResponse = 3
 }
 
-/// Host or client platform identifier (`req[0x94]` / `reply[0x06]`;
-/// `pef_2_Host.ScreenSharingHost.ppc.pef @ 0x10004b38`, `ScreenShare_Client_DropIn.pef @ 0x10002e80`).
+/// The kind of computer at one end of a Timbuktu session.
+///
+/// It is in `req[0x94]` and `reply[0x06]` (`pef_2_Host.ScreenSharingHost.ppc.pef @ 0x10004b38`,
+/// `ScreenShare_Client_DropIn.pef @ 0x10002e80`).
 public enum TimbuktuPlatform: UInt8, Codable, Sendable, Hashable {
     /// Classic Mac OS / macOS (`QDC` / `QDP` QuickDraw Compression stream).
     case macintosh = 0
@@ -525,8 +529,10 @@ public struct TimbuktuModifiers: OptionSet, Sendable, Hashable, Codable {
     public static let control = TimbuktuModifiers(rawValue: 0x1000)
 }
 
-/// High-level input event encoded for Timbuktu Control mode (`ScreenSharingHost` opcodes
-/// `0x00`, `0x01`, `0x02`, `0x06`, `0x08` and legacy 4-byte mouse datagrams).
+/// A mouse or keyboard event for the Mac that Timbuktu controls.
+///
+/// It is sent with the `ScreenSharingHost` opcodes `0x00`, `0x01`, `0x02`, `0x06` and `0x08`, or as an old
+/// 4-byte mouse packet.
 public enum TimbuktuInputEvent: Sendable, Equatable {
     /// Move remote cursor to `(x, y)` in remote screen coordinates.
     case mouseMove(x: Int16, y: Int16)

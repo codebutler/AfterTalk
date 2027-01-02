@@ -126,9 +126,10 @@ extension PostScriptFontError: LocalizedError {
 
 // MARK: - PostScript Font Converter
 
-/// Pure-Swift converter that unpacks `.pfa`, `.pfb`, and Classic Mac `'LWFN'` font files
-/// (raw resource fork, MacBinary I/II/III, AppleDouble) into clean ASCII PostScript suitable
-/// for bidirectional PAP download to Apple LaserWriters and PostScript printers.
+/// Turns font files into PostScript text that can be downloaded to a printer.
+///
+/// Reads `.pfa`, `.pfb` and the Mac's `'LWFN'` files (as raw resource fork, MacBinary I/II/III or
+/// AppleDouble).
 ///
 /// Conforms to:
 /// - Adobe Technical Note #5040 §2.3 (`'POST'` resource chunk types `0`–`5`, ID `501`+)

@@ -35,8 +35,7 @@ public struct AppleScriptSourceLocation: Equatable, Hashable, Sendable, CustomSt
     }
 }
 
-/// Structured error produced during AppleScript lexing, parsing, dictionary term resolution,
-/// runtime evaluation, or remote Classic Mac Apple Event dispatch.
+/// An error in a script, from reading it or from running it, also on another Mac.
 ///
 /// Maps directly to Classic Mac OS AppleScript error numbers (*AppleScript Language Guide*,
 /// Appendix B) so `try ... on error errMsg number errNum` handlers can inspect both

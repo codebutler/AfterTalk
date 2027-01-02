@@ -30,8 +30,9 @@ import Glibc
 
 // MARK: - Unified Datagram Transport Abstraction (DDP 0x27/0xAF & UDP 3283)
 
-/// Underlying datagram transport carrying 4-byte-header `NetCommander` packets
-/// identically over AppleTalk DDP (`socket 0x27`, `type 0xAF`) or IPv4 UDP (`port 3283`).
+/// Carries Network Assistant's packets to one Mac and back.
+///
+/// They are the same over AppleTalk DDP (`socket 0x27`, `type 0xAF`) and UDP (`port 3283`).
 public protocol ANADatagramTransport: Sendable {
     /// Transport family (`.appleTalkDDP` or `.udpIPv4`).
     var transportKind: ANATransportKind { get }
@@ -47,8 +48,10 @@ public protocol ANADatagramTransport: Sendable {
     func close() async
 }
 
-/// Raw AppleTalk DDP transport on static socket `0x27` (39) with DDP protocol type `0xAF` (175)
-/// (`PROC_600.bin` `FUN_100027a0 @ 0x100027a0`, `FUN_100032dc @ 0x100032dc`).
+/// Carries Network Assistant's packets over AppleTalk.
+///
+/// It uses socket `0x27` (39) and DDP type `0xAF` (175) (`PROC_600.bin` `FUN_100027a0 @ 0x100027a0`,
+/// `FUN_100032dc @ 0x100032dc`).
 internal final class ANADDPTransport: ANADatagramTransport, Sendable {
     let transportKind: ANATransportKind = .appleTalkDDP
     let maxPayloadSize: Int = ANAConstants.maxDDPPayloadSize
@@ -132,8 +135,10 @@ internal final class ANADDPTransport: ANADatagramTransport, Sendable {
 }
 
 #if !os(WASI)
-/// IPv4 UDP datagram socket wrapper for NetCommander port `3283` (`0x0CD3`, max `1450` B payload;
-/// `ARD Agent` `FUN_00006374 @ 0x00006374`, `PROC_600.bin` `FUN_10004a6c @ 0x10004a6c`).
+/// A UDP socket for Network Assistant's packets.
+///
+/// They go to port `3283` (`0x0CD3`) and have at most `1450` bytes (`ARD Agent` `FUN_00006374 @ 0x00006374`,
+/// `PROC_600.bin` `FUN_10004a6c @ 0x10004a6c`).
 ///
 /// Uses non-blocking (`O_NONBLOCK`) BSD POSIX `SOCK_DGRAM` sockets driven by
 /// `DispatchSource.makeReadSource` on a dedicated serial `DispatchQueue`, closing the file

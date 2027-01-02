@@ -32,8 +32,9 @@ import PAPProtocol
 
 // MARK: - Pure-Swift AirPrint DNS-SD TXT Record Builder
 
-/// Pure-Swift, WASI-safe builder for Apple AirPrint / IPP Everywhere DNS-SD TXT records
-/// (RFC 6763 §6; Apple Bonjour Printing Specification v1.2.1; PWG 5100.14 §4.2).
+/// Builds the record that tells iPhones, iPads and Macs what a shared printer can do.
+///
+/// It is a DNS-SD TXT record (RFC 6763 §6, Apple Bonjour Printing Specification v1.2.1, PWG 5100.14 §4.2).
 public enum AirPrintAdvertisement {
     /// Primary DNS-SD service type for IPP over HTTP (RFC 8010 / RFC 6763).
     public static let serviceType = "_ipp._tcp"
@@ -180,8 +181,9 @@ public enum AirPrintAdvertisement {
 
 #if !os(WASI)
 
-/// Cross-platform AirPrint Bonjour / DNS-SD advertiser publishing `_ipp._tcp` and its
-/// `_universal._sub._ipp._tcp` subtype for every bridged AppleTalk printer.
+/// Announces the shared printers on the local network, so that they show up in print dialogs.
+///
+/// Each one is published as `_ipp._tcp` with the subtype `_universal._sub._ipp._tcp`.
 ///
 /// - **macOS**: Registers directly via Darwin `DNSServiceRegister` (`_ipp._tcp,_universal`)
 ///   dispatched on a dedicated non-cooperative serial `DispatchQueue` via

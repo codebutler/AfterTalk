@@ -64,9 +64,7 @@ public enum ARAPVersion: UInt32, Equatable, Comparable, Codable, Sendable {
     }
 }
 
-/// Wire constants for authentic Apple ARAP 1.0/2.0 packet framing, outer flags,
-/// startup greeting, reliable internal retransmission, and DDP encapsulation
-/// (`OTLib_ARAP.pef` & `OTLib_AR2.pef`).
+/// The fixed numbers of Apple Remote Access 1.0 and 2.0 (`OTLib_ARAP.pef` and `OTLib_AR2.pef`).
 public enum ARAPConstants {
     /// Outer flags bit 6 (`0x40`): **`1` = AppleTalk Data Packet**, **`0` = ARAP Internal
     /// Control Packet** (`OTLib_ARAP.pef` `FUN_100103a8`: `if (isData) flags = 0x40; *p = flags | 0x10`;
@@ -145,9 +143,10 @@ public enum ARAPConstants {
     public static let lapTypeLongDDP: UInt8 = 0x02
 }
 
-/// Authentic ARAP 2.0 internal control message command opcodes (bytes 2–3 BE of the
-/// 4-byte `[0x10, seqNum, opcodeHi, opcodeLo]` header) recovered verbatim from
-/// `OTLib_ARAP.pef` `FUN_10007554` (jump table at `PackedData + 0x6a0`).
+/// The commands that both ends of an ARAP connection send each other.
+///
+/// They are bytes 2 and 3 of the header `[0x10, seqNum, opcodeHi, opcodeLo]` (`OTLib_ARAP.pef`
+/// `FUN_10007554`, jump table at `PackedData + 0x6a0`).
 public enum ARAPInternalCommand: UInt16, Equatable, Sendable {
     /// `INTERNAL_ACK` (`0x0000`, Bidir, 4 B) — explicit ACK `[0x10, seq, 0x00, 0x00]` (`FUN_10007120`).
     case ack = 0x0000
@@ -201,9 +200,10 @@ public enum ARAPAuthRetryAction: UInt16, Equatable, Sendable {
     case allowRetry = 2
 }
 
-/// Authentic Classic Mac OS Apple Remote Access `OSErr` status codes verified in
-/// `OTLib_ARAP.pef` (`FUN_10008004`, `FUN_10008228`, `FUN_10008c10`, `FUN_10008ec8`,
-/// `FUN_1000c170`) and Apple's `RemoteAccessInterface.h`.
+/// The error numbers of Apple Remote Access.
+///
+/// From `OTLib_ARAP.pef` (`FUN_10008004`, `FUN_10008228`, `FUN_10008c10`, `FUN_10008ec8`, `FUN_1000c170`) and
+/// Apple's `RemoteAccessInterface.h`.
 public enum ARAPResultCode: Int16, Equatable, Sendable {
     /// Operation or authentication succeeded (`noErr` = `0`).
     case ok = 0
@@ -238,9 +238,9 @@ public enum ARAPWireError: Error, Equatable, Sendable {
 
 // MARK: - Phase 1: 22-Byte Startup Greeting Packet (`OTLib_ARAP.pef` `FUN_100051f4` / `FUN_10005c4c`)
 
-/// Mandatory 22-byte (`0x16`) Startup Greeting exchanged immediately after `OTLib$AR2`
-/// enters `.established`, **before** any ARAP internal control packets (`0x0001` `SRVRVERSION`,
-/// etc.) are transmitted (`OTLib_ARAP.pef` `FUN_100051f4`, `FUN_10005c4c`, `FUN_100106e4`).
+/// The 22 bytes that both ends send first, before any other ARAP packet.
+///
+/// From `OTLib_ARAP.pef` `FUN_100051f4`, `FUN_10005c4c`, `FUN_100106e4`.
 ///
 /// Transmitted directly inside the 2-byte big-endian AR2 length prefix (`0x00 0x16`) with
 /// **NO ARAP outer flags byte**:
@@ -391,10 +391,10 @@ public struct ARAPPacket: Equatable, Sendable {
     }
 }
 
-/// Incremental reassembler that turns the continuous Apple AR2 / MNP4 `LT` byte stream
-/// into discrete 2-byte length-prefixed upper-layer packets (`OTLib_AR2.pef` `FUN_10002838`,
-/// max 5,000 bytes). Handles both the pre-handshake 22-byte Startup Greeting (raw bytes)
-/// and post-greeting `ARAPPacket` messages.
+/// Cuts the received bytes into packets, each with a 2-byte length in front.
+///
+/// A packet has at most 5,000 bytes (`OTLib_AR2.pef` `FUN_10002838`). The first one is the 22-byte startup
+/// greeting as raw bytes, all later ones are `ARAPPacket` messages.
 public struct ARAPStreamReassembler: Sendable {
     private var buffer: [UInt8] = []
 
@@ -610,9 +610,10 @@ public struct ARAPServerFeatureInfoMessage: Equatable, Sendable {
     }
 }
 
-/// Server startup configuration & AppleTalk address assignment (`STARTINFOFROMSERVER`,
-/// opcode `0x0006`, **100 bytes total**, `OTLib_ARAP.pef` `FUN_1000a3c8`, `FUN_100085bc`
-/// and `OTLib_ClientFwd.pef` `FUN_100038c8`, `FUN_10003174`, `FUN_100032bc`).
+/// Tells the dialed-in Mac its AppleTalk address and the settings of the connection.
+///
+/// Opcode `0x0006` (`OTLib_ARAP.pef` `FUN_1000a3c8`, `FUN_100085bc` and `OTLib_ClientFwd.pef` `FUN_100038c8`,
+/// `FUN_10003174`, `FUN_100032bc`).
 ///
 /// Wire layout (exact 100-byte struct):
 /// - `+0..+3`: `[0x10, seq, 0x00, 0x06]`
@@ -737,8 +738,9 @@ public struct ARAPTickleMessage: Equatable, Sendable {
     }
 }
 
-/// Remaining connect time warning (`TIMELEFT` / `TIMED_SHUTDOWN`, opcode `0x000A`, 8 B total,
-/// `OTLib_ARAP.pef` `FUN_10007b44`, `FUN_1000a968`, `FUN_10008a94`).
+/// Warns the Mac that its connect time is running out.
+///
+/// Opcode `0x000A` (`OTLib_ARAP.pef` `FUN_10007b44`, `FUN_1000a968`, `FUN_10008a94`).
 ///
 /// Wire layout: `[0x10][seq][0x00 0x0A][secondsRemaining: u32 BE (+4)]`.
 public struct ARAPTimeLeftMessage: Equatable, Sendable {
@@ -773,8 +775,9 @@ public struct ARAPAuthRetryMessage: Equatable, Sendable {
     }
 }
 
-/// Decoded ARAP internal control message (`Flags = 0x10`, 4-byte header
-/// `[0x10][seqNum][opcodeHi][opcodeLo]`, `OTLib_ARAP.pef` `FUN_10006c80` & `FUN_10007554`).
+/// A message about the connection itself, not AppleTalk data (`Flags = 0x10`).
+///
+/// It starts with `[0x10][seqNum][opcodeHi][opcodeLo]` (`OTLib_ARAP.pef` `FUN_10006c80` and `FUN_10007554`).
 public enum ARAPInternalMessage: Equatable, Sendable {
     /// `0x0000` — Explicit 4-byte `INTERNAL_ACK` (`[0x10, seqNum, 0x00, 0x00]`).
     case ack
@@ -1119,9 +1122,10 @@ public enum ARAPInternalMessage: Equatable, Sendable {
 
 // MARK: - ARAP 2.0 DES Challenge-Response Authentication (`OTLib_ARAP.pef` `FUN_1000d4dc` / `FUN_1000df1c`)
 
-/// Authentic DES ECB mutual challenge-response cryptography for ARAP 1.0/2.0 authentication,
-/// verified bit-exact against `OTLib_ARAP.pef` (`FUN_1000d4dc(..., 2)`, `FUN_1000de68`,
-/// `FUN_1000df1c`, `FUN_1000e0ac`).
+/// Checks the password of a dialed-in Mac, and proves to it that the server knows it too.
+///
+/// It uses DES and matches `OTLib_ARAP.pef` (`FUN_1000d4dc(..., 2)`, `FUN_1000de68`, `FUN_1000df1c`,
+/// `FUN_1000e0ac`).
 ///
 /// Key derivation (`OTLib_ARAP.pef` `FUN_1000d4dc` at `0x1000d510..0x1000d54c`):
 /// 1. The MacRoman password is truncated to 8 bytes and right-padded with `0x00` to 8 bytes (`FUN_1000de68`).
@@ -1201,10 +1205,10 @@ public enum ARAPAuthCrypto {
 
 // MARK: - ARAP <-> DDP Data Packet Encapsulation (`OTLib_ARAP.pef` `FUN_1000533c` / `FUN_10005820`)
 
-/// Encapsulation and decapsulation between authentic ARAP AppleTalk Data packets (`Flags = 0x50`)
-/// and AppleTalk `DDPDatagram` values per `OTLib_ARAP.pef` (`FUN_1000533c`, `FUN_10005778`,
-/// `FUN_100057bc`, `FUN_100057d4`, `FUN_100057ec`, `FUN_10005820`) and *Inside AppleTalk,
-/// Second Edition* Ch. 1 (Fig. 1-4) & Ch. 4 (Figs. 4-3 & 4-4).
+/// Carries an AppleTalk packet over an ARAP connection (`Flags = 0x50`).
+///
+/// From `OTLib_ARAP.pef` (`FUN_1000533c`, `FUN_10005778`, `FUN_100057bc`, `FUN_100057d4`, `FUN_100057ec`,
+/// `FUN_10005820`) and *Inside AppleTalk, Second Edition* Ch. 1 (Fig. 1-4) and Ch. 4 (Figs. 4-3 and 4-4).
 ///
 /// Authentic uncompressed wire layout (`OTLib_ARAP.pef` `FUN_1000533c`):
 /// ```

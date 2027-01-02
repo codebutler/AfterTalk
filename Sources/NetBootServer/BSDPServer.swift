@@ -190,6 +190,7 @@ public struct BSDPServerSnapshot: Sendable, Equatable {
 
 // MARK: - NIO Datagram Handler
 
+/// Passes on each packet of the BSDP port with its sender and the interface it came in on.
 private final class BSDPDatagramHandler: ChannelInboundHandler, Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     typealias OutboundOut = AddressedEnvelope<ByteBuffer>

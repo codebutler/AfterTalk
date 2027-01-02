@@ -11,9 +11,7 @@ import Utilities
 
 // MARK: - HTTP Proxy Transform Mode
 
-/// Content-transformation profile applied by ``RetroHTTPProxyServer`` to proxied
-/// HTTP responses before delivering them to Classic Mac OS web browsers (Netscape
-/// Navigator 1–4, Internet Explorer 3–5, MacWeb, Classilla, and iCab).
+/// How much the proxy changes web pages for the browser.
 ///
 /// Each mode addresses a distinct era of vintage browser capability:
 /// - ``passthrough`` preserves original page markup while rewriting `https://` URLs
@@ -57,8 +55,7 @@ public enum RetroTransformMode: String, CaseIterable, Codable, Sendable, Equatab
 
 // MARK: - Canonical Shared Defaults & Configuration Builders
 
-/// Single-source-of-truth defaults for ``RetroHTTPProxyServer`` and ``RetroTLSBridgeServer``
-/// shared across `AfterTalkCLI`, `AfterTalkGUI`, and `AfterTalkMCP`.
+/// The default settings of the web proxy and the TLS bridge.
 public enum RetroProxyDefaults {
     /// Default bind host (`"0.0.0.0"`) so Classic Macs on the LAN or VM network can connect.
     public static let bindHost = "0.0.0.0"
@@ -180,8 +177,7 @@ extension RetroHTTPProxyConfiguration {
     }
 }
 
-/// Shared builder assembling ``TLSBridgeForwardRule`` arrays from CLI/MCP preset names and
-/// `localPort:remoteHost:remotePort[:mode]` forward specifications.
+/// Builds the rules of the TLS bridge from preset names and `localPort:remoteHost:remotePort[:mode]` texts.
 public enum TLSBridgeRuleBuilder {
     /// Parse preset names and forward specs into enabled ``TLSBridgeForwardRule`` values.
     public static func build(
@@ -302,9 +298,7 @@ public struct RetroHTTPProxyConfiguration: Codable, Sendable, Equatable {
 
 // MARK: - STARTTLS Protocol Selection
 
-/// Upstream TLS negotiation mode used by ``RetroTLSBridgeServer`` and
-/// ``STARTTLSStateMachine`` when bridging a plaintext Classic Mac TCP client to a
-/// modern TLS-requiring server.
+/// How the TLS bridge starts encryption with a server.
 ///
 /// - ``none`` performs implicit TLS immediately upon TCP connect (RFC 8446 / RFC 8314
 ///   §3 for IMAPS `:993`, POP3S `:995`, SMTPS `:465`; IRCv3 TLS `:6697`; NNTPS
@@ -633,8 +627,7 @@ public struct RetroProxyLogEntry: Identifiable, Sendable, Equatable {
     }
 }
 
-/// Thread-safe bounded ring buffer retaining the most recent ``RetroProxyLogEntry``
-/// records from both ``RetroHTTPProxyServer`` and ``RetroTLSBridgeServer``.
+/// Keeps the newest log entries of the web proxy and the TLS bridge.
 ///
 /// Oldest entries are evicted FIFO once `capacity` is reached so long-running daemon
 /// sessions consume strictly bounded memory.

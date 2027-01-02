@@ -37,10 +37,9 @@ public struct ImageTranscodeResult: Sendable, Equatable {
     }
 }
 
-/// Platform-adaptive image transcoder converting modern web formats (`image/webp`,
-/// `image/avif`, `image/png`, `image/heic`, `image/heif`) into JPEG or GIF89a for
-/// Classic Mac OS browsers (Netscape 1–4, MacWeb, IE 3–5) that lack modern image
-/// decoders and have limited 68k/early-PPC display resolution and RAM.
+/// Turns pictures from today's web into JPEG or GIF, which old browsers can show.
+///
+/// It reads `image/webp`, `image/avif`, `image/png`, `image/heic` and `image/heif`.
 ///
 /// Uses Apple `ImageIO` (`CGImageSource` / `CGImageDestination`) when available on
 /// macOS, and degrades gracefully to zero-copy passthrough on Linux and WASI.

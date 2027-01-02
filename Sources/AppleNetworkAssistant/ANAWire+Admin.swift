@@ -309,7 +309,7 @@ public struct ANAInventoryReport: Sendable, Equatable {
     }
 }
 
-/// System Information report, opcode `0x17` (`380` B = `0x17C`), the answer to `0x16`.
+/// What a Mac tells about itself (opcode `0x17`, 380 bytes, the answer to `0x16`).
 ///
 /// Field offsets come from comparing the packet that client 3.6.1 sent from Mac OS 8.1 (a Quadra
 /// 650 with 32 MB) with the report that Network Assistant 4.0 showed for it. Only fields whose
@@ -422,9 +422,10 @@ public struct ANAMessageRequest: Sendable, Equatable {
     }
 }
 
-/// Remote Screen Curtain lock/unlock request for opcode `0x1F` (`ARD Agent` `Handler_0x1f @ 0x00014fd4`,
-/// Classic `Network Assistant Startup` v4.0.3 `INIT 26` `Handler_0x1f @ 0x23ac` & curtain loop `@ 0x14c0..0x1518`;
-/// requires `naprivs & 0x80000002`).
+/// Locks a Mac's screen behind a curtain with a message, or unlocks it (opcode `0x1F`).
+///
+/// It needs the privilege `naprivs & 0x80000002`. From `ARD Agent` `Handler_0x1f @ 0x00014fd4` and `Network
+/// Assistant Startup` v4.0.3 `INIT 26` `Handler_0x1f @ 0x23ac` with the curtain loop `@ 0x14c0..0x1518`.
 ///
 /// Exact 578-byte (`0x242`) big-endian wire layout verified directly from 68k `INIT 26`:
 /// - `+0x000`: `UInt8` `locked` (`0x00` = unlock, `0x01` = lock)
@@ -477,8 +478,10 @@ public enum ANAPowerAction: Int16, Sendable, Equatable, CaseIterable, CustomStri
     }
 }
 
-/// Authentic `0x42` Open Application / Open Item request (`602` bytes = `0x25A`;
-/// `ARD Agent` `Handler_0x42 @ 0x00029298`, `FUN_0000d8bc`, `FUN_0000da28`; requires `naprivs & 0x80000020`).
+/// Opens a program or a document on the Mac (opcode `0x42`, 602 bytes).
+///
+/// It needs the privilege `naprivs & 0x80000020` (`ARD Agent` `Handler_0x42 @ 0x00029298`, `FUN_0000d8bc`,
+/// `FUN_0000da28`).
 ///
 /// Clients 3.6.1 and 4.0.3 on Mac OS 8.1 do one of two things, chosen by the flag at `+53`. If set,
 /// they open whichever application has the creator and ignore the name. If clear, they open the
