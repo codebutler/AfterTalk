@@ -50,7 +50,7 @@ A light in the corner of each device blinks green when it sends and amber when i
 
 When another AppleTalk router is on your network, the map shows it there, with the Macs behind it below. To hide them, click the triangle on the router’s card. If the router leads to three or more zones, the map lists the zones first, and you open one to see what’s in it.
 
-If you’ve set up three or more [AURP tunnels](/AfterTalk/docs/routing/#aurp-tunnels), for GlobalTalk for example, they share one card called **AURP Tunnels**. It tells you how many zones and devices there are. Click its triangle to list the zones, then open a zone to see its Macs and printers.
+If you’ve set up three or more [AURP tunnels](/AfterTalk/docs/routing/#aurp-tunnels), for GlobalTalk for example, they share one card called **AURP Tunnels**. It tells you how many zones and devices there are. Click its triangle to list the zones, then open a zone to see its Macs and printers. While the map is open, AfterTalk looks into one zone after the other, so a large network takes a minute or two to fill in.
 
 ![The Network Map with the AURP Tunnels card open, showing its zones, and the Macs of one of them](/AfterTalk/gui/light/network-map-tunnels.png)
 ![The Network Map with the AURP Tunnels card open, showing its zones, and the Macs of one of them](/AfterTalk/gui/dark/network-map-tunnels.png)
