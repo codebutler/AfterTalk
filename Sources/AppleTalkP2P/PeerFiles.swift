@@ -69,6 +69,7 @@ public actor PeerFiles {
         let link: UUID
     }
 
+    /// A linked peer that files can go to and come from.
     private struct Link {
         let node: Data
         /// Whether the peer knows who this computer is, and so answers requests.

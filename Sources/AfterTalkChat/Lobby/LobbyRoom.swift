@@ -19,6 +19,7 @@ public actor LobbyRoom {
     /// How much of the history Macs get. The rest of a room's lines is for who comes and goes.
     private static let history = 400
 
+    /// What the room has to pass on.
     private enum Event: Sendable {
         case lobby(LobbyService.Update)
         case line(ChatLine)

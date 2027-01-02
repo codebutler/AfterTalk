@@ -115,6 +115,7 @@ enum RoomRequest: Equatable {
         }
     }
 
+    /// Reads the fields of a message one after the other.
     private struct Reader {
         private(set) var rest: Data
 
@@ -170,6 +171,7 @@ enum RoomRequest: Equatable {
 /// A picture then has its width (2) and height (2) on the Mac's screen, a file what ``RoomFile/encoded`` has, and news of
 /// a file its ``RoomFileStep`` (1).
 struct RoomEvent: Equatable {
+    /// What happened, as it is sent.
     enum Kind: UInt8 { case message = 1, action, came, left, lost, note, reaction, reactionBack, picture, file, fileStep }
 
     var number: UInt32
@@ -242,6 +244,7 @@ struct RoomPerson: Equatable {
 /// Who is writing something now, as one Mac may know it, as sent: mark (4), count (1), and for each person their
 /// number (4) and whether they write to this Mac alone (1).
 struct RoomTyping: Equatable {
+    /// Someone who is writing.
     struct Writer: Equatable {
         let person: UInt32
         let isToMe: Bool

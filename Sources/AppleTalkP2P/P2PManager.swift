@@ -102,6 +102,7 @@ public actor P2PManager {
     #if os(WASI)
     // MARK: Browser
 
+    // `nonisolated(unsafe)`: the browser build has only one thread.
     public nonisolated(unsafe) static var browserHooks: WASIP2PBridgeHooks?
     public nonisolated(unsafe) static weak var activeInstance: P2PManager?
 

@@ -24,6 +24,7 @@ public struct LobbyStorage: Sendable {
     }
 }
 
+/// Work with the Lobby's files, away from the threads that Swift shares.
 enum LobbyFiles {
     /// Reads or writes files without holding up others, one after the other. Another program can have the
     /// lock for a while.
