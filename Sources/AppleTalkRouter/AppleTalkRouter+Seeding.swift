@@ -7,6 +7,75 @@ import AppleTalkCore
 
 /// How a port finds out which networks its cable has: it asks the routers there, and may seed its own range when none answers.
 extension AppleTalkRouter {
+    /// Asks the cable of a port that doesn't seed it for its networks, and keeps asking.
+    func startSeeding(portID: String, generation: UInt64) async {
+        guard let active = activePorts[portID], !active.port.config.kind.isExterior,
+              active.port.config.seedMode != .seed else { return }
+        await sendInitialDiscoveryProbes(on: portID)
+        guard isCurrent(generation), activePorts[portID] != nil else { return }
+        if active.port.config.seedMode == .nonSeed {
+            nonSeedBootstrapTasks[portID] = makeNonSeedTask(portID: portID)
+        } else {
+            softSeedTasks[portID] = makeSoftSeedTask(portID: portID)
+        }
+    }
+
+    /// tashrouter #6: Non-seed Ethernet ports keep retrying ZIP GetNetInfo (and
+    /// LocalTalk ports retry RTMP Request) until an existing seed router answers.
+    private func makeNonSeedTask(portID: String) -> Task<Void, Never> {
+        let interval = config.nonSeedProbeInterval
+        return Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self else { return }
+                let done = await self.retryNonSeedBootstrapIfNeeded(portID: portID)
+                if done { return }
+            }
+        }
+    }
+
+    /// Seeds the port's own range unless a router answers within `softSeedProbeTimeout`.
+    private func makeSoftSeedTask(portID: String) -> Task<Void, Never> {
+        let timeout = config.softSeedProbeTimeout
+        return Task { [weak self] in
+            let deadline = ContinuousClock.now + timeout
+            // Re-probe periodically across the soft-seed window (AIR 3.0.1 `actChkNet`
+            // retries GetNetInfo / Route Data Request before asserting fallback seed)
+            // so a single delayed reply under heavy CPU load never causes false fallback.
+            let retryInterval: Duration = timeout < .milliseconds(180)
+                ? timeout
+                : min(timeout / 3, .milliseconds(300))
+            while !Task.isCancelled {
+                let now = ContinuousClock.now
+                if now >= deadline { break }
+                let step = min(retryInterval, deadline - now)
+                try? await Task.sleep(for: step)
+                guard !Task.isCancelled, let self else { return }
+                if ContinuousClock.now < deadline {
+                    await self.retrySoftSeedProbeIfNeeded(portID: portID)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await self?.completeSoftSeedFallbackIfNeeded(portID: portID)
+        }
+    }
+
+    /// Gives a port that got its range while it still had a startup address (0xFF00 to 0xFFFE) an
+    /// address in that range. Call it only if the range doesn't contain the port's address.
+    /// - Parameter fallbackNode: The node to try if the port holds none and no preferred one is set.
+    /// - Returns: The port with its new address, or `nil` if it is gone.
+    func moveIntoCable(
+        _ range: AppleTalkNetworkRange, port active: ActivePort, fallbackNode: UInt8
+    ) async -> ActivePort? {
+        // The node the port holds was probed. LocalTalk ports take what they are given without
+        // probing again, and `preferredNode` may belong to a Mac, so it only counts when none is held.
+        let node = active.address.node != 0 ? active.address.node : (active.port.config.preferredNode ?? fallbackNode)
+        try? await active.port.updateAddress(network: range.start, node: node)
+        let newAddress = await active.port.currentAddress()
+        activePorts[active.port.id]?.address = newAddress
+        return activePorts[active.port.id]
+    }
+
     func retrySoftSeedProbeIfNeeded(portID: String) async {
         guard isRunning, let active = activePorts[portID], !active.isSeeded,
               active.port.config.seedMode == .softSeed else {
@@ -35,7 +104,7 @@ extension AppleTalkRouter {
             await sendZIPGetNetInfoBootstrap(on: portID)
             if !active.isSeeded {
                 let rtmpReq = DDPDatagram(
-                    source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: RTMPConstants.socket),
+                    source: active.address(socket: RTMPConstants.socket),
                     destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
                     protocolType: RTMPConstants.requestProtocolType,
                     payload: RTMPBuilder.routeDataRequestPacket(splitHorizon: true)
@@ -57,7 +126,7 @@ extension AppleTalkRouter {
         active.pendingGetNetInfoRequest = true
         activePorts[portID] = active
         let gni = DDPDatagram(
-            source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: ZIPConstants.socket),
+            source: active.address(socket: ZIPConstants.socket),
             destination: AppleTalkAddress(network: 0, node: 0xFF, socket: ZIPConstants.socket),
             protocolType: ZIPConstants.ddpProtocolType,
             payload: ZIPBuilder.getNetInfoRequest(zoneName: "")
@@ -95,15 +164,7 @@ extension AppleTalkRouter {
         // Re-acquire an AARP/node address inside the fallback cable range if the port opened
         // in the provisional AppleTalk startup range (0xFF00...0xFFFE).
         if !range.contains(active.address.network) {
-            // The node the port holds was probed. LocalTalk ports take what they are given without
-            // probing again, and `preferredNode` may belong to a Mac, so it only counts when none is held.
-            let prefNode = active.address.node != 0 ? active.address.node : (active.port.config.preferredNode ?? 1)
-            try? await active.port.updateAddress(network: range.start, node: prefNode)
-            let newAddr = await active.port.currentAddress()
-            if var refreshed = activePorts[portID] {
-                refreshed.address = newAddr
-                activePorts[portID] = refreshed
-            }
+            _ = await moveIntoCable(range, port: active, fallbackNode: 1)
         }
         guard isRunning, activePorts[portID] != nil else { return }
         routerLogger.info("Soft-seed port '\(portID)' heard no existing router; seeding \(range.start)-\(range.end) (\(active.port.config.zones.joined(separator: ", ")))")
@@ -129,7 +190,7 @@ extension AppleTalkRouter {
         // AIR 3.0.1 CODE 2 actChkNet (0x10da) & SENDRDR (0x3a46): DDP type 5 payload [0x02]
         // (Route Data Request with split horizon) to (0, 0xFF, socket 1).
         let rtmpReq = DDPDatagram(
-            source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: RTMPConstants.socket),
+            source: active.address(socket: RTMPConstants.socket),
             destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
             protocolType: RTMPConstants.requestProtocolType,
             payload: RTMPBuilder.routeDataRequestPacket(splitHorizon: true)

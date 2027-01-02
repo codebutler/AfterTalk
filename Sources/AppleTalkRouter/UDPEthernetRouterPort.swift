@@ -114,6 +114,9 @@ public actor UDPEthernetRouterPort: RouterPort {
         self.aarpTimeout = aarpTimeout
     }
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     /// Opens the UDP Ethernet port, performs Phase 2 AARP address acquisition
     /// (*Inside AppleTalk*, Ch. 2 pp. 2-11–2-14), announces the acquired address with a
     /// gratuitous AARP Response, and begins delivering parsed DDP datagrams to `onPacket`.
@@ -121,9 +124,6 @@ public actor UDPEthernetRouterPort: RouterPort {
     /// For live sockets (when no `device` was injected), DNS/endpoint resolution runs off
     /// Swift's cooperative thread pool via ``UDPEthernetDevice/openAsync(spec:enableSNAPFilter:)``,
     /// and the resulting non-blocking UDP socket is monitored via kqueue/epoll (`RawFrameSource`).
-    private var isOpening = false
-    private var openGeneration: UInt64 = 0
-
     public func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
         onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
@@ -144,45 +144,7 @@ public actor UDPEthernetRouterPort: RouterPort {
             }
         }
 
-        let dev: any RawFrameDevice
-        let macBytes: [UInt8]
-
-        if let injectedDevice {
-            dev = injectedDevice
-            #if !os(WASI)
-            if let udpDev = injectedDevice as? UDPEthernetDevice {
-                self.activeBoundLocalPort = udpDev.boundLocalPort
-                macBytes = injectedMac ?? udpDev.hardwareAddress
-            } else {
-                macBytes = injectedMac ?? Self.deriveFallbackMAC(for: config.interface)
-            }
-            #else
-            macBytes = injectedMac ?? Self.deriveFallbackMAC(for: config.interface)
-            #endif
-        } else {
-            #if os(WASI)
-            // POSIX UDP sockets are unavailable under WASI; callers must inject a RawFrameDevice.
-            throw AppleTalkIOError.rawDevicesUnavailable
-            #else
-            guard let parsedSpec = UDPEthernetSpec.resolve(config.interface) else {
-                throw UDPEthernetError.invalidSpec(config.interface)
-            }
-            // Open and bind non-blocking IPv4 UDP socket off Swift's cooperative pool
-            // (with SNAP filter enabled for 802.3 LLC/SNAP DDP 0x809B & AARP 0x80F3,
-            // plus Ethernet II 0x809B/0x80F3 for Phase 1 transition routing).
-            let udpDev = try await UDPEthernetDevice.openAsync(
-                spec: parsedSpec,
-                enableSNAPFilter: true
-            )
-            guard openGeneration == gen else {
-                udpDev.close()
-                throw CancellationError()
-            }
-            dev = udpDev
-            macBytes = injectedMac ?? udpDev.hardwareAddress
-            self.activeBoundLocalPort = udpDev.boundLocalPort
-            #endif
-        }
+        let (dev, macBytes) = try await openDevice(generation: gen)
 
         // Compose EtherTalkRouterPort to share 100% of IEEE 802.3 LLC/SNAP framing,
         // Phase 2 AARP probe/defense/AMT gleaning, ZIP zone multicast addressing,
@@ -233,6 +195,40 @@ public actor UDPEthernetRouterPort: RouterPort {
             self.isOpen = false
             throw error
         }
+    }
+
+    /// The injected device, or a new UDP socket, with its hardware address.
+    private func openDevice(generation: UInt64) async throws -> (device: any RawFrameDevice, mac: [UInt8]) {
+        if let injectedDevice {
+            #if !os(WASI)
+            if let udpDev = injectedDevice as? UDPEthernetDevice {
+                self.activeBoundLocalPort = udpDev.boundLocalPort
+                return (injectedDevice, injectedMac ?? udpDev.hardwareAddress)
+            }
+            #endif
+            return (injectedDevice, injectedMac ?? Self.deriveFallbackMAC(for: config.interface))
+        }
+        #if os(WASI)
+        // POSIX UDP sockets are unavailable under WASI; callers must inject a RawFrameDevice.
+        throw AppleTalkIOError.rawDevicesUnavailable
+        #else
+        guard let parsedSpec = UDPEthernetSpec.resolve(config.interface) else {
+            throw UDPEthernetError.invalidSpec(config.interface)
+        }
+        // Open and bind non-blocking IPv4 UDP socket off Swift's cooperative pool
+        // (with SNAP filter enabled for 802.3 LLC/SNAP DDP 0x809B & AARP 0x80F3,
+        // plus Ethernet II 0x809B/0x80F3 for Phase 1 transition routing).
+        let udpDev = try await UDPEthernetDevice.openAsync(
+            spec: parsedSpec,
+            enableSNAPFilter: true
+        )
+        guard openGeneration == generation else {
+            udpDev.close()
+            throw CancellationError()
+        }
+        self.activeBoundLocalPort = udpDev.boundLocalPort
+        return (udpDev, injectedMac ?? udpDev.hardwareAddress)
+        #endif
     }
 
     /// Re-acquires an AppleTalk address in the learned network range after a `.nonSeed` or

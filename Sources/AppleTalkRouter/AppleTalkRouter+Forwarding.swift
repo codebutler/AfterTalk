@@ -67,130 +67,129 @@ extension AppleTalkRouter {
         if !ingress.port.config.kind.isFirewalled, !isFromCable(ddp, of: ingress),
            isBlocked(packet, ingress: ingress) { return }
 
-        // 5. Directly connected destination (distance == 0)
         if route.distance == 0 {
-            guard let egress = activePorts[route.portID] else {
-                recordDrop(on: packet.portID)
-                return
-            }
+            await deliverToCable(packet, ingress: ingress, route: route)
+        } else {
+            await forwardToNextRouter(packet, route: route)
+        }
+    }
 
-            // Node 0x00 = "any router directly connected to target network" (e.g. NBP FwdReq;
-            // Inside AppleTalk 2nd Ed., Ch. 4 p. 4-7, Ch. 5 Fig. 5-7 p. 5-26).
-            if dest.node == 0x00 {
-                if route.portID != packet.portID && !isCrossPortFlowAllowed(
-                    ingress: ingress,
-                    egress: egress,
-                    destinationRoute: route,
-                    sourceNetwork: ddp.source.network,
-                    nbpRequestorNetwork: Self.nbpRequestorNetwork(in: ddp)
-                ) {
-                    recordDrop(on: packet.portID)
-                    return
-                }
-                await deliverLocally(packet, effectivePortID: route.portID)
-                return
-            }
-
-            // Addressed directly to router's own address on the egress port
-            if dest.network == egress.address.network && dest.node == egress.address.node {
-                await deliverLocally(packet, effectivePortID: route.portID)
-                return
-            }
-
-            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-17 ("Hop counts") & Ch. 5 Fig. 5-7 (p. 5-26):
-            // An IR receiving a datagram with hopCount == 15 MUST NOT forward it to another IR,
-            // BUT if the destination node is on a network directly connected to this IR (distance == 0),
-            // the IR MUST deliver it to that destination node. Clamp hopCount at 15 (maxDistance) so
-            // the 4-bit DDP hop-count field never wraps past 15 on direct delivery.
-            let crossingPorts = (route.portID != packet.portID)
-
-            // Enforce exterior isolation and P2P directly-connected-LAN-only bridging before
-            // either local broadcast delivery or egress transmission.
-            if crossingPorts && !isCrossPortFlowAllowed(
+    /// Handles a datagram for a network that one of this router's own cables has.
+    private func deliverToCable(_ packet: IncomingRouterPacket, ingress: ActivePort, route: RouteEntry) async {
+        let ddp = packet.datagram
+        let dest = ddp.destination
+        guard let egress = activePorts[route.portID] else {
+            recordDrop(on: packet.portID)
+            return
+        }
+        let crossingPorts = route.portID != packet.portID
+        func mayCross() -> Bool {
+            !crossingPorts || isCrossPortFlowAllowed(
                 ingress: ingress,
                 egress: egress,
                 destinationRoute: route,
                 sourceNetwork: ddp.source.network,
                 nbpRequestorNetwork: Self.nbpRequestorNetwork(in: ddp)
-            ) {
+            )
+        }
+
+        // Node 0x00 = "any router directly connected to target network" (e.g. NBP FwdReq;
+        // Inside AppleTalk 2nd Ed., Ch. 4 p. 4-7, Ch. 5 Fig. 5-7 p. 5-26).
+        if dest.node == 0x00 {
+            guard mayCross() else {
                 recordDrop(on: packet.portID)
                 return
             }
-
-            // Directed broadcast to egress port's own net -> deliver locally AND forward out egress
-            if dest.network == egress.address.network && dest.node == 0xFF {
-                await deliverLocally(packet, effectivePortID: route.portID)
-            }
-
-            if !crossingPorts {
-                // The destination is on the cable the datagram came from, so its sender should not
-                // have used a router. Help a station that did, but never repeat a link-level
-                // broadcast (every router on the cable would), and count the hop like any other so
-                // that no loop between routers can be endless (Ch. 4 p. 4-17).
-                guard !packet.wasBroadcastOrMulticast, ddp.hopCount < RTMPConstants.maxDistance else {
-                    recordDrop(on: packet.portID)
-                    return
-                }
-            }
-
-            let nextHopCount = min(ddp.hopCount + 1, RTMPConstants.maxDistance)
-            let forwarded = DDPDatagram(
-                source: ddp.source,
-                destination: ddp.destination,
-                protocolType: ddp.protocolType,
-                payload: ddp.payload,
-                hopCount: nextHopCount,
-                checksum: ddp.checksum,
-                isShortHeader: false
-            )
-            let target: RouterPortDeliveryTarget = (dest.node == 0xFF) ? .broadcast : .unicast(dest)
-            await forwardPacket(
-                forwarded,
-                ingressPortID: packet.portID,
-                egressPortID: route.portID,
-                destinationRoute: route,
-                target: target
-            )
-            // If forwarding a directed broadcast onto a Phase 1 transition EtherTalk port's
-            // single cable network, also emit a Phase 1 Ethernet II 0x809B broadcast so Phase 1
-            // stations on the same cable receive it.
-            if dest.node == 0xFF,
-               egress.port.isExtended && egress.port.phase1TransitionEnabled,
-               dest.network == egress.address.network {
-                await forwardPacket(
-                    forwarded,
-                    ingressPortID: packet.portID,
-                    egressPortID: route.portID,
-                    destinationRoute: route,
-                    target: .phase1Broadcast
-                )
-            }
+            await deliverLocally(packet, effectivePortID: route.portID)
             return
         }
 
-        // 6. Remote network (distance > 0) -> check hopCount < 15, increment, forward to nextIR or AURP/P2P tunnel
-        guard ddp.hopCount < RTMPConstants.maxDistance else {
-            hopLimitDrops += 1
+        // Addressed directly to router's own address on the egress port
+        if dest.network == egress.address.network && dest.node == egress.address.node {
+            await deliverLocally(packet, effectivePortID: route.portID)
+            return
+        }
+
+        // Enforce exterior isolation and P2P directly-connected-LAN-only bridging before
+        // either local broadcast delivery or egress transmission.
+        guard mayCross() else {
             recordDrop(on: packet.portID)
             return
         }
 
-        let forwarded = DDPDatagram(
-            source: ddp.source,
-            destination: ddp.destination,
-            protocolType: ddp.protocolType,
-            payload: ddp.payload,
-            hopCount: ddp.hopCount + 1,
-            checksum: ddp.checksum,
-            isShortHeader: false
-        )
-        let target: RouterPortDeliveryTarget = route.nextIR.map { .unicast($0) } ?? .unicast(dest)
+        // Directed broadcast to egress port's own net -> deliver locally AND forward out egress
+        let isBroadcast = dest.node == 0xFF
+        if dest.network == egress.address.network && isBroadcast {
+            await deliverLocally(packet, effectivePortID: route.portID)
+        }
+
+        if !crossingPorts {
+            // The destination is on the cable the datagram came from, so its sender should not
+            // have used a router. Help a station that did, but never repeat a link-level
+            // broadcast (every router on the cable would), and count the hop like any other so
+            // that no loop between routers can be endless (Ch. 4 p. 4-17).
+            guard !packet.wasBroadcastOrMulticast, ddp.hopCount < RTMPConstants.maxDistance else {
+                recordDrop(on: packet.portID)
+                return
+            }
+        }
+
+        // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-17 ("Hop counts") & Ch. 5 Fig. 5-7 (p. 5-26):
+        // An IR receiving a datagram with hopCount == 15 MUST NOT forward it to another IR,
+        // BUT if the destination node is on a network directly connected to this IR (distance == 0),
+        // the IR MUST deliver it to that destination node. Clamp hopCount at 15 (maxDistance) so
+        // the 4-bit DDP hop-count field never wraps past 15 on direct delivery.
+        let forwarded = Self.routed(ddp, hopCount: min(ddp.hopCount + 1, RTMPConstants.maxDistance))
         await forwardPacket(
             forwarded,
             ingressPortID: packet.portID,
             egressPortID: route.portID,
             destinationRoute: route,
-            target: target
+            target: isBroadcast ? .broadcast : .unicast(dest)
+        )
+        // If forwarding a directed broadcast onto a Phase 1 transition EtherTalk port's
+        // single cable network, also emit a Phase 1 Ethernet II 0x809B broadcast so Phase 1
+        // stations on the same cable receive it.
+        if isBroadcast,
+           egress.port.isExtended && egress.port.phase1TransitionEnabled,
+           dest.network == egress.address.network {
+            await forwardPacket(
+                forwarded,
+                ingressPortID: packet.portID,
+                egressPortID: route.portID,
+                destinationRoute: route,
+                target: .phase1Broadcast
+            )
+        }
+    }
+
+    /// Handles a datagram for a network behind another router or a tunnel, unless it made 15 hops already.
+    private func forwardToNextRouter(_ packet: IncomingRouterPacket, route: RouteEntry) async {
+        let ddp = packet.datagram
+        guard ddp.hopCount < RTMPConstants.maxDistance else {
+            hopLimitDrops += 1
+            recordDrop(on: packet.portID)
+            return
+        }
+        await forwardPacket(
+            Self.routed(ddp, hopCount: ddp.hopCount + 1),
+            ingressPortID: packet.portID,
+            egressPortID: route.portID,
+            destinationRoute: route,
+            target: .unicast(route.nextIR ?? ddp.destination)
+        )
+    }
+
+    /// `datagram` with a long header, as routers pass it on.
+    static func routed(_ datagram: DDPDatagram, hopCount: UInt8) -> DDPDatagram {
+        DDPDatagram(
+            source: datagram.source,
+            destination: datagram.destination,
+            protocolType: datagram.protocolType,
+            payload: datagram.payload,
+            hopCount: hopCount,
+            checksum: datagram.checksum,
+            isShortHeader: false
         )
     }
 
@@ -490,56 +489,50 @@ extension AppleTalkRouter {
               let ingress = activePorts[packet.portID] else {
             return
         }
-        let addressedPort = activePorts[effectivePortID] ?? ingress
-        let reply = DDPDatagram(
-            source: AppleTalkAddress(network: addressedPort.address.network, node: addressedPort.address.node, socket: AEPConstants.echoerSocket),
-            destination: ddp.source,
-            protocolType: AEPConstants.protocolType,
-            payload: replyPayload
-        )
-        await sendReply(
-            reply,
-            to: ddp.source,
-            preferredPort: packet.portID,
-            sourceLink: packet.sourceLinkAddress,
-            preferPhase1Frame: packet.isPhase1Frame
+        await answer(
+            packet, from: activePorts[effectivePortID] ?? ingress, socket: AEPConstants.echoerSocket,
+            protocolType: AEPConstants.protocolType, payload: replyPayload
         )
     }
 
-    func sendReply(
-        _ reply: DDPDatagram,
-        to destination: AppleTalkAddress,
-        preferredPort: String,
-        sourceLink: [UInt8]?,
-        preferPhase1Frame: Bool = false
+    /// Answers `packet` from `socket` of `port`, back the way it came.
+    func answer(
+        _ packet: IncomingRouterPacket, from port: ActivePort, socket: UInt8, protocolType: UInt8, payload: Data
     ) async {
-        let directTarget: RouterPortDeliveryTarget = {
-            if preferPhase1Frame, let srcLink = sourceLink {
-                return .phase1DirectLink(mac: srcLink, node: destination.node)
-            }
-            return sourceLink.map { .directLink($0) } ?? .unicast(destination)
-        }()
+        let reply = DDPDatagram(
+            source: port.address(socket: socket),
+            destination: packet.datagram.source,
+            protocolType: protocolType,
+            payload: payload
+        )
+        let destination = reply.destination
+        let directTarget: RouterPortDeliveryTarget
+        if let link = packet.sourceLinkAddress {
+            directTarget = packet.isPhase1Frame
+                ? .phase1DirectLink(mac: link, node: destination.node) : .directLink(link)
+        } else {
+            directTarget = .unicast(destination)
+        }
 
-        if activePorts[preferredPort]?.port.config.kind.isExterior == true {
+        if activePorts[packet.portID]?.port.config.kind.isExterior == true {
             // Only back to the peer that asked: traffic never goes from one exterior port to another.
-            guard takeBytes(reply.payload.count, forAnswersTo: preferredPort) else {
-                recordDrop(on: preferredPort)
+            guard takeBytes(reply.payload.count, forAnswersTo: packet.portID) else {
+                recordDrop(on: packet.portID)
                 return
             }
-            await transmit(reply, outPort: preferredPort, target: directTarget)
+            await transmit(reply, outPort: packet.portID, target: directTarget)
             return
         }
-        if let ingress = activePorts[preferredPort],
-           let range = ingress.networkRange,
-           (range.contains(destination.network) || destination.network == 0 || (0xFF00...0xFFFE).contains(destination.network)) {
-            await transmit(reply, outPort: preferredPort, target: directTarget)
+        if let range = activePorts[packet.portID]?.networkRange,
+           range.contains(destination.network) || Self.isNeverRouted(destination.network) {
+            await transmit(reply, outPort: packet.portID, target: directTarget)
             return
         }
         if let route = routingTable.lookup(network: destination.network) {
             let target: RouterPortDeliveryTarget = route.nextIR.map { .unicast($0) } ?? .unicast(destination)
             await transmit(reply, outPort: route.portID, target: target)
         } else {
-            await transmit(reply, outPort: preferredPort, target: directTarget)
+            await transmit(reply, outPort: packet.portID, target: directTarget)
         }
     }
 

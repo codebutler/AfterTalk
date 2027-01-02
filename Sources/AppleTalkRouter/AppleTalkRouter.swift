@@ -40,6 +40,11 @@ public actor AppleTalkRouter {
         var forwardedPackets: UInt64 = 0
         var droppedPackets: UInt64 = 0
         var localDeliveredPackets: UInt64 = 0
+
+        /// This router's address on the port's cable, with `socket`.
+        func address(socket: UInt8) -> AppleTalkAddress {
+            AppleTalkAddress(network: address.network, node: address.node, socket: socket)
+        }
     }
 
     /// Bounded queue with one consumer between a port and the forwarder, so datagrams are handled
@@ -143,18 +148,45 @@ public actor AppleTalkRouter {
     public func start() async throws {
         guard !isRunning else { return }
         try config.validate()
-
-        let portsToOpen: [any RouterPort]
-        if let injectedPorts {
-            portsToOpen = injectedPorts
-        } else {
-            portsToOpen = try makeDefaultPorts(from: config.ports)
-        }
+        let portsToOpen = try injectedPorts ?? makeDefaultPorts(from: config.ports)
 
         isRunning = true
         lifecycleGeneration &+= 1
-        let gen = lifecycleGeneration
+        let generation = lifecycleGeneration
         startedAt = Date()
+        clearTables()
+
+        do {
+            for port in portsToOpen {
+                guard isCurrent(generation), try await openAtStart(port, generation: generation) else { return }
+            }
+        } catch {
+            if lifecycleGeneration == generation {
+                await stop()
+            }
+            throw error
+        }
+
+        for portID in portOrder {
+            guard isCurrent(generation) else { return }
+            await startSeeding(portID: portID, generation: generation)
+        }
+
+        guard isCurrent(generation) else { return }
+        // Broadcast initial RTMP Data immediately on seeded ports so stations learn routes right away
+        await broadcastRTMPDataAllPorts()
+        guard isCurrent(generation) else { return }
+        startPeriodicTimers()
+
+        routerLogger.info("AppleTalkRouter started with \(portOrder.count) port(s)")
+    }
+
+    /// Whether the router still runs since the start that `generation` stands for. Ask again after each `await`.
+    func isCurrent(_ generation: UInt64) -> Bool {
+        isRunning && lifecycleGeneration == generation
+    }
+
+    private func clearTables() {
         activePorts.removeAll()
         portOrder.removeAll()
         routingTable = RoutingTable()
@@ -163,137 +195,90 @@ public actor AppleTalkRouter {
         unannouncedNetworks.removeAll()
         refusedRanges.removeAll()
         portProblems.removeAll()
+    }
 
-        do {
-            for port in portsToOpen {
-                guard isRunning, lifecycleGeneration == gen else { return }
-                let packetQueue = makePacketQueue()
-                var isRegistered = false
-                defer {
-                    if !isRegistered { packetQueue.stop() }
-                }
-                let addr = try await port.open(
-                    onPacket: { [continuation = packetQueue.continuation] packet in
-                        continuation.yield(packet)
-                    },
-                    onExteriorEvent: { [weak self] event in
-                        await self?.handleExteriorEvent(event)
-                    },
-                    exportRoutesAndZones: { [weak self] in
-                        guard let self else { return ([], [:]) }
-                        return await self.exportRoutesAndZones(
-                            forDestinationPort: port.id,
-                            fallbackKind: port.config.kind,
-                            fallbackPolicy: port.config.forwardingPolicy
-                        )
-                    }
-                )
-                guard isRunning, lifecycleGeneration == gen else {
-                    await port.close()
-                    return
-                }
-
-                let alreadyLearnedExterior = port.config.kind.isExterior
-                    && routingTable.entries.contains { $0.portID == port.id }
-                var active = ActivePort(
-                    port: port,
-                    packetQueue: packetQueue,
-                    address: addr,
-                    networkRange: nil,
-                    isSeeded: alreadyLearnedExterior,
-                    policy: port.config.forwardingPolicy
-                )
-
-                if !port.config.kind.isExterior && port.config.seedMode == .seed,
-                   let range = port.config.networkRange,
-                   connectCable(range, portID: port.id, isExtended: port.isExtended) {
-                    active.networkRange = range
-                    active.isSeeded = true
-                    zit.setCompleteZones(
-                        for: range,
-                        zones: port.config.seedZones,
-                        defaultZone: port.config.effectiveDefaultZone
-                    )
-                }
-
-                activePorts[port.id] = active
-                isRegistered = true
-                portOrder.append(port.id)
-
-                // A peer whose port opened earlier already has its routing table and only learns of
-                // later changes from an update (RFC 1504, Routing Information Update packets).
-                if active.isSeeded, let range = active.networkRange {
-                    await pushExteriorLocalSegmentUpdate(
-                        for: range,
-                        portID: port.id,
-                        isExtended: port.isExtended,
-                        eventCode: .netAdded
-                    )
-                }
-            }
-        } catch {
-            if lifecycleGeneration == gen {
-                await stop()
-            }
-            throw error
+    /// Opens one of the ports the router starts with.
+    /// - Returns: False if the router was stopped in the meantime.
+    private func openAtStart(_ port: any RouterPort, generation: UInt64) async throws -> Bool {
+        let packetQueue = makePacketQueue()
+        var isRegistered = false
+        defer {
+            if !isRegistered { packetQueue.stop() }
+        }
+        let address = try await open(port, packetQueue: packetQueue)
+        guard isCurrent(generation) else {
+            await port.close()
+            return false
         }
 
-        // Kick off non-seed and soft-seed discovery probes
-        for portID in portOrder {
-            guard isRunning, lifecycleGeneration == gen else { return }
-            guard let active = activePorts[portID], !active.port.config.kind.isExterior else { continue }
-            switch active.port.config.seedMode {
-            case .seed:
-                break
-            case .nonSeed:
-                await sendInitialDiscoveryProbes(on: portID)
-                guard isRunning, lifecycleGeneration == gen, activePorts[portID] != nil else { continue }
-                // tashrouter #6: Non-seed Ethernet ports keep retrying ZIP GetNetInfo (and
-                // LocalTalk ports retry RTMP Request) until an existing seed router answers.
-                let interval = config.nonSeedProbeInterval
-                nonSeedBootstrapTasks[portID] = Task { [weak self] in
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: interval)
-                        guard !Task.isCancelled, let self else { return }
-                        let done = await self.retryNonSeedBootstrapIfNeeded(portID: portID)
-                        if done { return }
-                    }
-                }
-            case .softSeed:
-                await sendInitialDiscoveryProbes(on: portID)
-                guard isRunning, lifecycleGeneration == gen, activePorts[portID] != nil else { continue }
-                let timeout = config.softSeedProbeTimeout
-                softSeedTasks[portID] = Task { [weak self] in
-                    let deadline = ContinuousClock.now + timeout
-                    // Re-probe periodically across the soft-seed window (AIR 3.0.1 `actChkNet`
-                    // retries GetNetInfo / Route Data Request before asserting fallback seed)
-                    // so a single delayed reply under heavy CPU load never causes false fallback.
-                    let retryInterval: Duration = timeout < .milliseconds(180)
-                        ? timeout
-                        : min(timeout / 3, .milliseconds(300))
-                    while !Task.isCancelled {
-                        let now = ContinuousClock.now
-                        if now >= deadline { break }
-                        let step = min(retryInterval, deadline - now)
-                        try? await Task.sleep(for: step)
-                        guard !Task.isCancelled, let self else { return }
-                        if ContinuousClock.now < deadline {
-                            await self.retrySoftSeedProbeIfNeeded(portID: portID)
-                        }
-                    }
-                    guard !Task.isCancelled else { return }
-                    await self?.completeSoftSeedFallbackIfNeeded(portID: portID)
-                }
+        let active = makeActivePort(port, packetQueue: packetQueue, address: address)
+        activePorts[port.id] = active
+        isRegistered = true
+        portOrder.append(port.id)
+        // A peer whose port opened earlier already has its routing table and only learns of
+        // later changes from an update (RFC 1504, Routing Information Update packets).
+        await announceCable(of: active)
+        return true
+    }
+
+    /// Opens `port` so that its packets go to `packetQueue` and its peer's routes to this router.
+    func open(_ port: any RouterPort, packetQueue: PacketQueue) async throws -> AppleTalkAddress {
+        try await port.open(
+            onPacket: { [continuation = packetQueue.continuation] packet in
+                continuation.yield(packet)
+            },
+            onExteriorEvent: { [weak self] event in
+                await self?.handleExteriorEvent(event)
+            },
+            exportRoutesAndZones: { [weak self] in
+                guard let self else { return ([], [:]) }
+                return await self.exportRoutesAndZones(
+                    forDestinationPort: port.id,
+                    fallbackKind: port.config.kind,
+                    fallbackPolicy: port.config.forwardingPolicy
+                )
             }
+        )
+    }
+
+    /// The state of a port that was just opened. A seed port gets its cable and zones here.
+    private func makeActivePort(
+        _ port: any RouterPort, packetQueue: PacketQueue, address: AppleTalkAddress
+    ) -> ActivePort {
+        // A tunnel's peer may have sent its routes before `open` returned.
+        let alreadyLearnedExterior = port.config.kind.isExterior
+            && routingTable.entries.contains { $0.portID == port.id }
+        var active = ActivePort(
+            port: port,
+            packetQueue: packetQueue,
+            address: address,
+            networkRange: nil,
+            isSeeded: alreadyLearnedExterior,
+            policy: port.config.forwardingPolicy
+        )
+        if !port.config.kind.isExterior && port.config.seedMode == .seed,
+           let range = port.config.networkRange,
+           connectCable(range, portID: port.id, isExtended: port.isExtended) {
+            active.networkRange = range
+            active.isSeeded = true
+            zit.setCompleteZones(
+                for: range,
+                zones: port.config.seedZones,
+                defaultZone: port.config.effectiveDefaultZone
+            )
         }
+        return active
+    }
 
-        guard isRunning, lifecycleGeneration == gen else { return }
-        // Broadcast initial RTMP Data immediately on seeded ports so stations learn routes right away
-        await broadcastRTMPDataAllPorts()
-        guard isRunning, lifecycleGeneration == gen else { return }
-        startPeriodicTimers()
-
-        routerLogger.info("AppleTalkRouter started with \(portOrder.count) port(s)")
+    /// Tells the peers outside about the cable of a port that was just opened, if it has one.
+    private func announceCable(of active: ActivePort) async {
+        guard active.isSeeded, let range = active.networkRange else { return }
+        await pushExteriorLocalSegmentUpdate(
+            for: range,
+            portID: active.port.id,
+            isExtended: active.port.isExtended,
+            eventCode: .netAdded
+        )
     }
 
     public func stop() async {
@@ -342,109 +327,65 @@ public actor AppleTalkRouter {
         guard isRunning else {
             throw RouterConfigError.invalidPortSpec("Router is not running")
         }
-        let gen = lifecycleGeneration
-        if onlyIfFree {
-            let detachGen = portDetachGenerations[port.id] ?? 0
-            await waitForProbes(overlapping: port)
-            // A tunnel may lead to the same network, which is known only when its peer has answered.
-            for active in Array(activePorts.values) { await active.port.waitForFirstRoutes() }
-            guard isRunning, lifecycleGeneration == gen, (portDetachGenerations[port.id] ?? 0) == detachGen else {
-                throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
-            }
-            try checkIsFree(port)
-        }
+        let generation = lifecycleGeneration
+        if onlyIfFree { try await waitUntilFree(port, generation: generation) }
         if activePorts[port.id] != nil {
             await detachPort(id: port.id)
         }
-        guard isRunning, lifecycleGeneration == gen else {
+        guard isCurrent(generation) else {
             throw RouterConfigError.invalidPortSpec("Router stopped during port attach")
         }
-        let portDetachGen = portDetachGenerations[port.id] ?? 0
+        let detachGeneration = portDetachGenerations[port.id] ?? 0
 
         let packetQueue = makePacketQueue()
         var isRegistered = false
         defer {
             if !isRegistered { packetQueue.stop() }
         }
-        let addr = try await port.open(
-            onPacket: { [continuation = packetQueue.continuation] packet in
-                continuation.yield(packet)
-            },
-            onExteriorEvent: { [weak self] event in
-                await self?.handleExteriorEvent(event)
-            },
-            exportRoutesAndZones: { [weak self] in
-                guard let self else { return ([], [:]) }
-                return await self.exportRoutesAndZones(
-                    forDestinationPort: port.id,
-                    fallbackKind: port.config.kind,
-                    fallbackPolicy: port.config.forwardingPolicy
-                )
-            }
-        )
-
-        guard isRunning,
-              lifecycleGeneration == gen,
-              (portDetachGenerations[port.id] ?? 0) == portDetachGen else {
-            await port.close()
-            throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
-        }
-
-        if onlyIfFree {
+        let address = try await open(port, packetQueue: packetQueue)
+        do {
+            try checkIsAttaching(port, generation: generation, detachGeneration: detachGeneration)
             // Checked again, because `open` suspends. Nothing suspends from here until the port has its route.
-            do {
-                try checkIsFree(port)
-            } catch {
-                await port.close()
-                throw error
+            if onlyIfFree { try checkIsFree(port) }
+            // If another attachPort for the same ID completed while we were suspended, replace it cleanly.
+            if activePorts[port.id] != nil {
+                let beforeReplace = portDetachGenerations[port.id] ?? 0
+                await detachPort(id: port.id)
+                try checkIsAttaching(port, generation: generation, detachGeneration: beforeReplace &+ 1)
             }
+        } catch {
+            await port.close()
+            throw error
         }
 
-        // If another attachPort for the same ID completed while we were suspended, replace it cleanly.
-        if activePorts[port.id] != nil {
-            let beforeReplaceGen = portDetachGenerations[port.id] ?? 0
-            await detachPort(id: port.id)
-            guard isRunning,
-                  lifecycleGeneration == gen,
-                  (portDetachGenerations[port.id] ?? 0) == beforeReplaceGen &+ 1 else {
-                await port.close()
-                throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
-            }
-        }
-
-        let alreadyLearnedExterior = port.config.kind.isExterior
-            && routingTable.entries.contains { $0.portID == port.id }
-        var active = ActivePort(
-            port: port,
-            packetQueue: packetQueue,
-            address: addr,
-            networkRange: nil,
-            isSeeded: alreadyLearnedExterior,
-            policy: port.config.forwardingPolicy
-        )
-        if !port.config.kind.isExterior && port.config.seedMode == .seed,
-           let range = port.config.networkRange,
-           connectCable(range, portID: port.id, isExtended: port.isExtended) {
-            active.networkRange = range
-            active.isSeeded = true
-            zit.setCompleteZones(for: range, zones: port.config.seedZones, defaultZone: port.config.effectiveDefaultZone)
-        }
-
+        let active = makeActivePort(port, packetQueue: packetQueue, address: address)
         activePorts[port.id] = active
         isRegistered = true
         if !portOrder.contains(port.id) {
             portOrder.append(port.id)
         }
-        if !port.config.kind.isExterior, active.isSeeded, let range = active.networkRange {
-            await pushExteriorLocalSegmentUpdate(
-                for: range,
-                portID: port.id,
-                isExtended: port.isExtended,
-                eventCode: .netAdded
-            )
-        }
+        await announceCable(of: active)
         await broadcastRTMPDataAllPorts()
         routerLogger.info("Hot-plugged router port '\(port.id)' (\(port.config.kind.rawValue))")
+    }
+
+    /// Throws if the router was stopped, or `port` detached, since the two generations were read.
+    private func checkIsAttaching(
+        _ port: any RouterPort, generation: UInt64, detachGeneration: UInt64
+    ) throws {
+        guard isCurrent(generation), (portDetachGenerations[port.id] ?? 0) == detachGeneration else {
+            throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
+        }
+    }
+
+    /// Waits for what decides whether another port uses the networks of `port`, and throws if one does.
+    private func waitUntilFree(_ port: any RouterPort, generation: UInt64) async throws {
+        let detachGeneration = portDetachGenerations[port.id] ?? 0
+        await waitForProbes(overlapping: port)
+        // A tunnel may lead to the same network, which is known only when its peer has answered.
+        for active in Array(activePorts.values) { await active.port.waitForFirstRoutes() }
+        try checkIsAttaching(port, generation: generation, detachGeneration: detachGeneration)
+        try checkIsFree(port)
     }
 
     /// Throws if `port` exists already, or if its range overlaps a known route or the range that another

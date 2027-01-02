@@ -64,41 +64,30 @@ extension AppleTalkRouter {
             return
         }
 
-        // Resolve target zone: "*" or "" maps to ingress port's zone (Inside AppleTalk Ch. 8 p. 8-19)
         var targetZone = tuple.zone
-        var zoneWasSubstituted = false
-        if targetZone.isEmpty || targetZone == "*" {
-            if let range = ingress.networkRange,
-               let entry = zit.entry(for: range),
-               entry.isComplete,
-               let defaultZone = entry.effectiveDefaultZone {
-                targetZone = defaultZone
-                zoneWasSubstituted = true
-            } else {
-                // Zone unknown for non-extended port -> broadcast LkUp locally on ingress port only
-                guard let lkUpPayload = NBPBuilder.rewriteFunction(rawPayload, to: NBPConstants.lookup) else { return }
-                let dest = AppleTalkAddress(
-                    network: (ingress.port.isExtended && !fromPhase1Frame) ? 0 : ingress.address.network,
-                    node: 0xFF,
-                    socket: NBPConstants.nisSocket
-                )
-                let pkt = DDPDatagram(
-                    source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: NBPConstants.nisSocket),
-                    destination: dest,
-                    protocolType: DDPConstants.protocolNBP,
-                    payload: lkUpPayload,
-                    hopCount: 1
-                )
-                await transmit(pkt, outPort: ingressPortID, target: fromPhase1Frame ? .phase1Broadcast : .broadcast)
+        // "*" or "" is the zone of the ingress port (Inside AppleTalk Ch. 8 p. 8-19).
+        let isOwnZone = targetZone.isEmpty || targetZone == "*"
+        if isOwnZone {
+            guard let range = ingress.networkRange, let entry = zit.entry(for: range), entry.isComplete,
+                  let defaultZone = entry.effectiveDefaultZone else {
+                await lookUpInUnknownZone(rawPayload, on: ingress, fromPhase1Frame: fromPhase1Frame)
                 return
             }
+            targetZone = defaultZone
         }
 
-        let requestorAddr = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
-        let matchingNetworks = zit.networks(inZone: targetZone)
-        var forwardedByPort: [String: Int] = [:]
+        /// The request with `function`, with the name of the zone in place of "*".
+        func payload(_ function: UInt8) -> Data {
+            guard isOwnZone else { return NBPBuilder.rewriteFunction(rawPayload, to: function) ?? rawPayload }
+            let build = function == NBPConstants.lookup ? NBPBuilder.lookupPacket : NBPBuilder.forwardRequestPacket
+            return build(
+                tuple.object, tuple.type, targetZone, nbpID,
+                AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
+            )
+        }
 
-        for range in matchingNetworks {
+        var forwardedByPort: [String: Int] = [:]
+        for range in zit.networks(inZone: targetZone) {
             guard let route = routingTable.lookup(network: range.start),
                   let egress = activePorts[route.portID] else {
                 continue
@@ -126,51 +115,51 @@ extension AppleTalkRouter {
             guard takeBytes(rawPayload.count, forAnswersTo: ingressPortID) else { break }
 
             if route.distance == 0 {
-                // Directly connected target network -> convert BrRq directly to LkUp on egress port
-                let lkUpPayload: Data
-                if zoneWasSubstituted {
-                    lkUpPayload = NBPBuilder.lookupPacket(
-                        object: tuple.object,
-                        type: tuple.type,
-                        zone: targetZone,
-                        id: nbpID,
-                        address: requestorAddr
-                    )
-                } else {
-                    lkUpPayload = NBPBuilder.rewriteFunction(rawPayload, to: NBPConstants.lookup) ?? rawPayload
-                }
-                await sendNBPLookup(payload: lkUpPayload, zone: targetZone, outPort: route.portID)
+                await sendNBPLookup(payload: payload(NBPConstants.lookup), zone: targetZone, outPort: route.portID)
             } else {
-                // Remote network -> send NBP FwdReq (function 4) to (range.start, node 0x00, socket 2)
-                let fwdPayload: Data
-                if zoneWasSubstituted {
-                    fwdPayload = NBPBuilder.forwardRequestPacket(
-                        object: tuple.object,
-                        type: tuple.type,
-                        zone: targetZone,
-                        id: nbpID,
-                        address: requestorAddr
-                    )
-                } else {
-                    fwdPayload = NBPBuilder.rewriteFunction(rawPayload, to: NBPConstants.fwdReq) ?? rawPayload
-                }
-                let src = AppleTalkAddress(
-                    network: egress.address.network != 0 ? egress.address.network : ingress.address.network,
-                    node: egress.address.node != 0 ? egress.address.node : ingress.address.node,
-                    socket: NBPConstants.nisSocket
+                await sendNBPForwardRequest(
+                    payload: payload(NBPConstants.fwdReq), to: range.start, route: route, ingress: ingress, egress: egress
                 )
-                let dst = AppleTalkAddress(network: range.start, node: 0x00, socket: NBPConstants.nisSocket)
-                let fwdDDP = DDPDatagram(
-                    source: src,
-                    destination: dst,
-                    protocolType: DDPConstants.protocolNBP,
-                    payload: fwdPayload,
-                    hopCount: 1
-                )
-                let target: RouterPortDeliveryTarget = route.nextIR.map { .unicast($0) } ?? .unicast(dst)
-                await transmit(fwdDDP, outPort: route.portID, target: target)
             }
         }
+    }
+
+    /// Looks for a name in "*" on the cable of `ingress` only, whose zone is not known.
+    private func lookUpInUnknownZone(
+        _ rawPayload: Data, on ingress: ActivePort, fromPhase1Frame: Bool
+    ) async {
+        guard let payload = NBPBuilder.rewriteFunction(rawPayload, to: NBPConstants.lookup) else { return }
+        let lookup = DDPDatagram(
+            source: ingress.address(socket: NBPConstants.nisSocket),
+            destination: AppleTalkAddress(
+                network: (ingress.port.isExtended && !fromPhase1Frame) ? 0 : ingress.address.network,
+                node: 0xFF,
+                socket: NBPConstants.nisSocket
+            ),
+            protocolType: DDPConstants.protocolNBP,
+            payload: payload,
+            hopCount: 1
+        )
+        await transmit(lookup, outPort: ingress.port.id, target: fromPhase1Frame ? .phase1Broadcast : .broadcast)
+    }
+
+    /// Asks a router at `network` (node 0x00, socket 2) to look for a name on its cable.
+    private func sendNBPForwardRequest(
+        payload: Data, to network: UInt16, route: RouteEntry, ingress: ActivePort, egress: ActivePort
+    ) async {
+        let destination = AppleTalkAddress(network: network, node: 0x00, socket: NBPConstants.nisSocket)
+        let request = DDPDatagram(
+            source: AppleTalkAddress(
+                network: egress.address.network != 0 ? egress.address.network : ingress.address.network,
+                node: egress.address.node != 0 ? egress.address.node : ingress.address.node,
+                socket: NBPConstants.nisSocket
+            ),
+            destination: destination,
+            protocolType: DDPConstants.protocolNBP,
+            payload: payload,
+            hopCount: 1
+        )
+        await transmit(request, outPort: route.portID, target: .unicast(route.nextIR ?? destination))
     }
 
     /// Converts an NBP Forward Request (`FwdReq`, function 4) into a local `LkUp` (function 2)
@@ -223,7 +212,7 @@ extension AppleTalkRouter {
             : .broadcast
 
         let lkUpDDP = DDPDatagram(
-            source: AppleTalkAddress(network: egress.address.network, node: egress.address.node, socket: NBPConstants.nisSocket),
+            source: egress.address(socket: NBPConstants.nisSocket),
             destination: AppleTalkAddress(network: destNet, node: 0xFF, socket: NBPConstants.nisSocket),
             protocolType: DDPConstants.protocolNBP,
             payload: payload,
@@ -247,7 +236,7 @@ extension AppleTalkRouter {
                 || portDefaultZone.map { AppleTalkNameCodec.equalsCaseInsensitive($0, zone) } == true
             if matchesDefaultZone {
                 let p1LkUpDDP = DDPDatagram(
-                    source: AppleTalkAddress(network: egress.address.network, node: egress.address.node, socket: NBPConstants.nisSocket),
+                    source: egress.address(socket: NBPConstants.nisSocket),
                     destination: AppleTalkAddress(network: egress.address.network, node: 0xFF, socket: NBPConstants.nisSocket),
                     protocolType: DDPConstants.protocolNBP,
                     payload: payload,
