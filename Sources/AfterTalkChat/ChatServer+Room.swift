@@ -265,7 +265,6 @@ extension ChatServer {
     private func take(
         _ data: Data, at offset: Int, of new: RoomDesk.Upload, from client: RoomDesk.Client
     ) throws(RoomProtocol.Result) -> Data {
-        guard !room.isShared else { throw .picture }
         guard (1...ChatPicture.MacDots.maxSentWidth).contains(new.size.width),
               (1...ChatPicture.MacDots.maxSentHeight).contains(new.size.height) else { throw .request }
         var upload = desk.visits[client]?.upload ?? new
@@ -432,9 +431,10 @@ extension ChatServer {
             case .presence(.timedOut): .lost
             case .reaction(true): .reaction
             case .reaction(false): .reactionBack
-            case .picture: .picture
+            // The person at the Mac can't open it.
+            case .picture: line.isClosed ? .message : .picture
             }
-            let picture: ChatPicture.Size? = if case .picture(let size) = line.event { size } else { nil }
+            let picture: ChatPicture.Size? = if case .picture(let size) = line.event, !line.isClosed { size } else { nil }
             let isMine = line.user == user
             return RoomEvent(
                 number: line.id, time: macTime(line.date), kind: kind, isMine: isMine,

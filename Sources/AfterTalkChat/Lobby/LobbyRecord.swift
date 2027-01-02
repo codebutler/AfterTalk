@@ -203,6 +203,8 @@ public enum LobbyMessage: Sendable, Equatable, Codable {
     case received(UInt64)
     /// The Lobby was turned off here.
     case leave
+    /// About the pictures of lines. Taken only after both said hello.
+    case picture(LobbyPictureMessage)
 }
 
 /// The keys of a node in the Lobby. They aren't those of its peer identity: people who are linked to
@@ -212,6 +214,8 @@ public protocol LobbyKeys: Sendable {
     var author: Data { get }
     var publicKeys: Data { get }
     func sign(_ content: Data) throws -> Data
+    /// SHA-256.
+    func hash(_ data: Data) -> Data
     /// - Returns: The Lobby ID that keys belong to, or `nil` if they are malformed.
     func author(of publicKeys: Data) -> Data?
     func isValid(_ signature: Data, for content: Data, publicKeys: Data) -> Bool

@@ -120,6 +120,10 @@ struct ChatRoomScreen: Screen {
             .menu { [self] in
                 let quote = window.quote(atParagraph: window.transcriptState.menuParagraph)
                 if let file = quote.flatMap({ window.files[$0.line] }) { fileItems(file) }
+                if let quote, window.hasClosedPicture(quote.line) {
+                    MenuItem("Show Picture") { [self] in service.showPicture(of: quote.line, in: window) }
+                    Separator()
+                }
                 MenuItem("Reply", enabled: quote != nil) { [self] in
                     window.answered = quote
                     window.notice = ""
@@ -201,7 +205,7 @@ struct ChatRoomScreen: Screen {
 
     @UIBuilder private func field(width: Float) -> Void {
         let sendsFiles = service.canSendFiles(in: window)
-        let pictureWidth = window.isOwn || sendsFiles ? Self.pictureButtonSize.x + 8 : 0
+        let pictureWidth = window.takesPictures || sendsFiles ? Self.pictureButtonSize.x + 8 : 0
         SetNextItemWidth(width - Self.buttonWidth - EmojiButton.size.x - StyleButtons.width - 28 - pictureWidth)
         if window.focusesField, window.phase == .joined {
             SetKeyboardFocusHere()
@@ -228,7 +232,7 @@ struct ChatRoomScreen: Screen {
         StyleButtons(id: "##chat_style", input: window.styleInput, isEnabled: window.canStyle) { [self] in window.focusesField = true }
         SameLine(spacing: 8)
         EmojiButton(id: "##chat_emoji", input: window.emojiInput) { [self] in window.focusesField = true }
-        if window.isOwn {
+        if window.takesPictures {
             SameLine(spacing: 8)
             PlatinumBevelButton(
                 "##chat_picture", icon: SystemIconTextures.shared.document16, iconSize: 16, enabled: window.canSendPictures,

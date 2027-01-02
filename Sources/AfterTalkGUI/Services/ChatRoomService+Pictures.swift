@@ -23,7 +23,7 @@ extension ChatRoomService {
     /// Opens a picture and shows it to the user, who then sends it or not.
     func offerPicture(in window: ChatWindow, _ read: @escaping @Sendable () -> Data?) {
         guard window.canSendPictures else {
-            window.notice = window.phase == .joined ? "Pictures can only be sent in the room of this computer." : ""
+            window.notice = window.phase == .joined ? "Pictures can only be sent in the Lobby and in the room of this computer." : ""
             return
         }
         window.notice = ""
@@ -49,11 +49,29 @@ extension ChatRoomService {
         window.notice = ""
         Task {
             do {
+                if window.isLobby {
+                    guard let lobby = window.lobby else { throw LobbyService.Problem.isOff }
+                    return try await lobby.post(picture, about: answered?.line ?? 0)
+                }
                 guard let server else { throw ChatServerError.notRunning }
                 try await server.visit(showing: picture, about: answered?.line ?? 0)
                 await refresh()
             } catch {
                 window.notice = "Not sent: \(Self.message(error))"
+            }
+        }
+    }
+
+    /// Shows a picture of a stranger in the Lobby, which the user has asked for.
+    func showPicture(of line: UInt32, in window: ChatWindow) {
+        guard let lobby = window.lobby else { return }
+        window.notice = "Getting the picture..."
+        Task {
+            do {
+                try await lobby.showPicture(of: line)
+                window.notice = ""
+            } catch {
+                window.notice = Self.message(error)
             }
         }
     }
@@ -84,8 +102,9 @@ extension ChatRoomService {
 }
 
 extension ChatWindow {
-    /// Only in the room of this computer, so far.
-    var canSendPictures: Bool { phase == .joined && isOwn }
+    /// Rooms of others take none: GlobalTalk Chat's protocol has no pictures.
+    var takesPictures: Bool { isOwn || isLobby }
+    var canSendPictures: Bool { phase == .joined && takesPictures }
 
     /// The picture of a line on the screen. Call it while a window is drawn.
     func texture(of line: UInt32) -> ImTextureID? {

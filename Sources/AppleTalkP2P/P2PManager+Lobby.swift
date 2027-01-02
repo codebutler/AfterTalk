@@ -35,7 +35,10 @@ public enum LobbyAddressError: LocalizedError, Equatable {
 
 extension P2PManager {
     static func makeLobby(identity: NodeIdentity, trustStore: TrustStore, nodeName: String) -> LobbyService {
-        LobbyService(keys: identity.lobbyKeys, nodeName: nodeName, storage: lobbyStorage(trustStore, file: "lobby.json"))
+        LobbyService(
+            keys: identity.lobbyKeys, nodeName: nodeName, storage: lobbyStorage(trustStore, file: "lobby.json"),
+            isFriend: { id in trustStore.trustedPeers.contains { $0.lobbyID == id } }
+        )
     }
 
     /// A file next to the list of peers. A node that keeps that in memory keeps this in memory too.

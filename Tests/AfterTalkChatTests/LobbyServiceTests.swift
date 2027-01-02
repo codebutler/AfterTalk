@@ -50,6 +50,35 @@ struct LobbyServiceTests {
         #expect(try LobbyLine(record(by: keys[0]), own: keys[1].author) == nil)
     }
 
+    @Test("A picture comes through a node in between, small and in the colors of a Mac, until its author leaves")
+    func pictures() async throws {
+        let nodes = [service(1), service(2), service(3)]
+        for node in nodes { await node.start() }
+        let first = await link(nodes[0], nodes[1])
+        _ = await link(nodes[1], nodes[2])
+        let picture = try #require(samplePicture(width: 640, height: 480))
+        try await nodes[0].post(picture, as: ada)
+        #expect(await eventually { await nodes[2].lines.count == 1 })
+        let line = try #require(await nodes[2].lines.first), name = try #require(line.picture)
+        #expect(line.text == "[Picture, 320 x 240]" && line.kind == .say)
+        #expect(await nodes[2].picture(name, of: line.id) == picture.inLobby)
+        #expect(await nodes[2].picture(name, of: LobbyStamp(time: 1, run: line.id.run, number: 1)) == nil)
+        // The node in between has it too now. Who blocked the author gets nothing.
+        await nodes[0].disconnect(first)
+        await nodes[1].disconnect(first)
+        #expect(await nodes[1].picture(name, of: line.id) == picture.inLobby)
+        await nodes[1].setBlocked([line.id.run.author])
+        #expect(await nodes[1].picture(name, of: line.id) == nil)
+
+        // Who waits hears about it when the Lobby is turned off.
+        try await nodes[0].post(#require(samplePicture(width: 64, height: 48)), as: ada)
+        let waiting = Task { await nodes[2].picture(name, of: line.id) }
+        await nodes[2].stop()
+        _ = await waiting.value
+        #expect(await nodes[2].picture(name, of: line.id) == nil)
+        for node in nodes { await node.stop() }
+    }
+
     @Test("People on linked nodes see each other and what they say, also through a node in between")
     func conversation() async throws {
         let nodes = [service(1), service(2), service(3)]

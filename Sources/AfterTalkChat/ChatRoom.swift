@@ -39,10 +39,12 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
     public let about: ChatQuote?
     /// Whether the room got the line from elsewhere (``ChatRoom/relay(_:)``), and not from someone in it.
     public let isRelayed: Bool
+    /// Whether it came without its picture, which ``ChatServerSnapshot/pictures`` can have later. Macs see only the text.
+    public let isClosed: Bool
 
     public init(
         id: UInt32, date: Date, event: Event, user: UInt32, nickname: String, text: String = "", styles: ChatStyles = .plain,
-        about: ChatQuote? = nil, isRelayed: Bool = false
+        about: ChatQuote? = nil, isRelayed: Bool = false, isClosed: Bool = false
     ) {
         self.id = id
         self.date = date
@@ -53,6 +55,7 @@ public struct ChatLine: Sendable, Equatable, Identifiable {
         self.styles = styles
         self.about = about
         self.isRelayed = isRelayed
+        self.isClosed = isClosed
     }
 
     /// Whether someone came or went.
@@ -140,11 +143,15 @@ public struct ChatRelayedLine: Sendable, Equatable {
     /// Its place in the Lobby, by which others refer to it.
     public let stamp: LobbyStamp?
     public let about: LobbyQuote?
+    /// Of a picture, whose text says only that there is one.
+    public let size: ChatPicture.Size?
+    /// `nil` also if the picture is not here.
+    public let picture: ChatPicture?
     public let date: Date
 
     public init(
         author: Author, text: String, styles: ChatStyles = .plain, kind: ChatPostKind = .say, stamp: LobbyStamp? = nil,
-        about: LobbyQuote? = nil, date: Date
+        about: LobbyQuote? = nil, size: ChatPicture.Size? = nil, picture: ChatPicture? = nil, date: Date
     ) {
         self.author = author
         self.text = text
@@ -152,6 +159,8 @@ public struct ChatRelayedLine: Sendable, Equatable {
         self.kind = kind
         self.stamp = stamp
         self.about = about
+        self.size = size
+        self.picture = picture
         self.date = date
     }
 }
@@ -465,6 +474,8 @@ public struct ChatRoom: Sendable {
         _ picture: ChatPicture, about: UInt32 = 0, in id: UInt32, now: ContinuousClock.Instant = .now, date: Date
     ) throws(Problem) {
         let session = try check(picture, in: id, now: now, date: date)
+        // As it is for the others.
+        let picture = isShared ? picture.inLobby : picture
         let quote = about == 0 ? nil : quote(about)
         album.add(picture, as: nextLine)
         add(.picture(picture.size), user: session.user, text: ChatPicture.text(for: picture.size), about: quote, date: date)
@@ -484,7 +495,6 @@ public struct ChatRoom: Sendable {
         _ picture: ChatPicture, in id: UInt32, now: ContinuousClock.Instant, date: Date
     ) throws(Problem) -> ChatSession {
         guard let session = sessionsByID[id] else { throw .session }
-        guard !isShared else { throw .picture }
         try spend(session.node, now: now)
         setIdle(false, in: id, now: now)
         usersByID[session.user]?.lastActive = date
@@ -594,15 +604,22 @@ public struct ChatRoom: Sendable {
         guard let author, let known = usersByID[author] else { return }
         // The names here can differ from those that the writer saw.
         let about = line.about.map { about in
-            stamps.first { $0.value == about.to }.flatMap { quote($0.key) } ?? ChatQuote(line: 0, nickname: about.name, text: about.text)
+            self.line(of: about.to).flatMap { quote($0) } ?? ChatQuote(line: 0, nickname: about.name, text: about.text)
         }
         if line.kind.isReaction, (about?.line ?? 0) == 0 || ChatReaction.emoji(text) == nil { return }
         usersByID[author]?.lastActive = max(known.lastActive, line.date)
         if let stamp = line.stamp { stamps[nextLine] = stamp }
+        if let picture = line.picture, line.size != nil { album.add(picture, as: nextLine) }
         add(
-            line.kind.event, user: author, text: text, styles: line.styles.moved(from: line.text, to: text), about: about,
-            date: line.date, isRelayed: true
+            line.size.map { .picture($0) } ?? line.kind.event, user: author, text: text, styles: line.styles.moved(from: line.text, to: text), about: about,
+            date: line.date, isRelayed: true, isClosed: line.size != nil && line.picture == nil
         )
+    }
+
+    /// Adds the picture of a line that came without it.
+    mutating func show(_ picture: ChatPicture, of line: UInt32) {
+        guard let known = lines(after: line &- 1).first, known.id == line, case .picture = known.event else { return }
+        album.add(picture, as: line)
     }
 
     /// Notes where a line of this room is in the Lobby.
@@ -611,6 +628,7 @@ public struct ChatRoom: Sendable {
     }
 
     func stamp(of line: UInt32) -> LobbyStamp? { stamps[line] }
+    func line(of stamp: LobbyStamp) -> UInt32? { stamps.first { $0.value == stamp }?.key }
 
     private mutating func number(of guest: ChatGuest, date: Date) throws(Problem) -> UInt32 {
         let nickname = Self.clean(guest.nickname, limit: GlobalTalkChat.maxNicknameLength)
@@ -748,11 +766,11 @@ public struct ChatRoom: Sendable {
 
     private mutating func add(
         _ event: ChatLine.Event, user: UInt32, nickname: String? = nil, text: String = "", styles: ChatStyles = .plain,
-        about: ChatQuote? = nil, date: Date, isRelayed: Bool = false
+        about: ChatQuote? = nil, date: Date, isRelayed: Bool = false, isClosed: Bool = false
     ) {
         lines.append(ChatLine(
             id: nextLine, date: date, event: event, user: user, nickname: nickname ?? usersByID[user]?.nickname ?? "", text: text,
-            styles: styles, about: about, isRelayed: isRelayed
+            styles: styles, about: about, isRelayed: isRelayed, isClosed: isClosed
         ))
         nextLine += 1
         guard lines.count > limits.lines else { return }

@@ -176,8 +176,9 @@ public struct ChatPicture: Sendable, Equatable {
     /// The size on a Mac's screen.
     static func macSize(of size: Size) -> Size { size.fitted(width: MacDots.maxWidth, height: MacDots.maxHeight) }
 
-    func macDots(_ depth: Depth) -> MacDots {
-        let size = Self.macSize(of: size), rowBytes = MacDots.rowBytes(size.width, depth)
+    /// Drawn in at most this size.
+    func macDots(_ depth: Depth, width: Int = MacDots.maxWidth, height: Int = MacDots.maxHeight) -> MacDots {
+        let size = size.fitted(width: width, height: height), rowBytes = MacDots.rowBytes(size.width, depth)
         let small = Self.scaled(rgb, channels: 3, from: self.size, to: size)
         var bytes = [UInt8](repeating: 0, count: rowBytes * size.height)
         switch depth {

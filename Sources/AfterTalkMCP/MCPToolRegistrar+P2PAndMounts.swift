@@ -89,12 +89,13 @@ extension MCPToolRegistrar {
                     "computer": ["type": "string", "description": "For a message to one person: the name of their computer in the Lobby, or its id from `p2p_status` where several have the name."],
                     "reply_to": ["type": "integer", "description": "The id of the message in the room that this one answers. Everyone sees it quoted."],
                     "react_to": ["type": "integer", "description": "Instead of a message, react to the one with this id. The text is then one emoji, and the same one again takes it back."],
+                    "picture": ["type": "string", "description": "Instead of text, and for the room only: the path of a PNG or PICT file on this computer (on macOS any picture). Everyone in the Lobby can look at it, at most 320 by 240 dots large. Only send pictures that the user named."],
                     "file": ["type": "string", "description": "Instead of text, with `computer`: the path of a file on this computer to offer to the person there, who must be a trusted peer. It is sent once they accept it. Only send files that the user named."],
                 ],
                 required: []
             ),
             annotations: [.nonDestructive, .openWorld]
-        ), mutating: true, unrecorded: ["text", "runs", "computer", "file"]) { args, _ in
+        ), mutating: true, unrecorded: ["text", "runs", "computer", "picture", "file"]) { args, _ in
             MCPValueCodec.result(try await backend.p2pLobby(action: "send_message", params: args))
         }
 

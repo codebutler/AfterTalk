@@ -118,7 +118,10 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   the one before.
 - The room keeps the last 50 pictures of a conversation and at most 32 MB, none larger than 640 by 480 dots. For older
   ones Get picture has result 9, and the Mac leaves the empty frame. Pictures of messages to one person go to these two only.
-- The Lobby takes no pictures yet: result 10. Macs with GlobalTalk Chat get the text.
+- In the Lobby a picture has at most 320 by 240 dots (docs/P2P_PROTOCOL.md section 11.10). Pictures of trusted peers
+  come with their event like any other. One that is not there, such as one of a stranger, comes as a message (kind 1)
+  with the text, because nobody at the Mac can choose to open it.
+- Macs with GlobalTalk Chat get the text.
 
 ## 7. Files
 
@@ -184,7 +187,6 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
 
 ## 12. Not done yet
 
-- Pictures in the Lobby are planned.
 - Files go between two Macs in one room, and between two computers with the AfterTalk app (docs/P2P_PROTOCOL.md section 11.9),
   but not from a Mac to another computer yet.
 - Nobody can write to one person at another computer that shares the Lobby.

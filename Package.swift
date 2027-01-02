@@ -216,6 +216,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "AppleTalkCore",
             .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
             "TimeServer",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),

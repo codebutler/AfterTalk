@@ -26,7 +26,7 @@ public actor LobbyService {
     }
 
     public enum Problem: Error, Sendable, Equatable {
-        case isOff, noText, tooLong, noName, hasLeft, notTrusted
+        case isOff, noText, tooLong, noName, hasLeft, notTrusted, noPicture
     }
 
     public typealias Storage = LobbyStorage
@@ -56,6 +56,14 @@ public actor LobbyService {
 
     private var lastWriters: [Data: LobbyWriter] = [:]
 
+    private var pictures: LobbyPictures<UUID>
+    /// The ``LobbyMesh/historyVersion`` whose lines say which pictures can be had.
+    private var picturesVersion = 0
+    /// Those who wait for a picture.
+    private var pictureReaders: [LobbyPictureName: [CheckedContinuation<ChatPicture?, Never>]] = [:]
+    /// Whether pictures from a computer are shown without a question: it is a trusted peer.
+    private let isFriend: @Sendable (_ id: Data) -> Bool
+
     private var links: [UUID: AsyncStream<LobbyMessage>.Continuation] = [:]
     /// Whose links they are, if known.
     private var linkPeers: [UUID: String] = [:]
@@ -70,13 +78,17 @@ public actor LobbyService {
     /// - Parameters:
     ///   - nodeName: The name under which the others see this node.
     ///   - storage: `nil` to keep nothing, for a node that has no file for its identity either.
+    ///   - isFriend: Whether the computer with a Lobby ID is a trusted peer, so that its pictures need no question.
     public init(
-        keys: any LobbyKeys, nodeName: String, storage: Storage? = nil, limits: LobbyMesh<UUID>.Limits = .init()
+        keys: any LobbyKeys, nodeName: String, storage: Storage? = nil, limits: LobbyMesh<UUID>.Limits = .init(),
+        isFriend: @escaping @Sendable (_ id: Data) -> Bool = { _ in false }
     ) {
         self.keys = keys
         self.nodeName = nodeName
         self.storage = storage
         self.limits = limits
+        self.isFriend = isFriend
+        pictures = LobbyPictures { [keys] in keys.hash($0) }
     }
 
     // MARK: - On and off
@@ -97,7 +109,7 @@ public actor LobbyService {
         for link in links.keys { mesh.open(link, of: linkPeers[link], now: Date()) }
         savedVersion = mesh.historyVersion
         self.mesh = mesh
-        for record in mesh.records { LobbyLine(record, own: keys.author).map(noteWriter) }
+        for record in mesh.records { LobbyLine(record, own: keys.author).map(note) }
         announcePeople()
         send()
         clock = Task { [weak self] in
@@ -121,6 +133,8 @@ public actor LobbyService {
         let unsaved = mesh.flatMap { $0.historyVersion == savedVersion ? nil : $0 }
         mesh = nil
         lastWriters = [:]
+        pictures = LobbyPictures { [keys] in keys.hash($0) }
+        answerPictureReaders()
         tell(.people)
         if let unsaved { _ = await write(unsaved) }
     }
@@ -130,6 +144,11 @@ public actor LobbyService {
         for link in failedLinks where links[link] != nil { mesh?.open(link, now: Date()) }
         failedLinks = []
         if let news = mesh?.tick(now: Date()) { take(news) }
+        if let mesh, mesh.historyVersion != picturesVersion {
+            picturesVersion = mesh.historyVersion
+            pictures.keepNames(in: Set(mesh.records.map(\.stamp)))
+        }
+        pictures.tick(now: .now)
         send()
         // All of it is written each time, so not for every line. Peers have what a crash loses.
         if ContinuousClock.now - savedAt >= .seconds(60) { await save() }
@@ -202,9 +221,16 @@ public actor LobbyService {
         linkPeers[link] = nil
         failedLinks.remove(link)
         mesh?.close(link)
+        pictures.end(link, now: .now)
+        send()
     }
 
     public func receive(_ message: LobbyMessage, from link: UUID) {
+        if case .picture(let message) = message {
+            guard mesh != nil else { return }
+            pictures.receive(message, from: link, blocked: blocked, now: .now)
+            return send()
+        }
         guard let news = mesh?.receive(message, from: link, now: Date()) else { return }
         take(news)
         send()
@@ -238,6 +264,11 @@ public actor LobbyService {
         for (id, link) in links {
             for message in mesh?.messages(for: id, now: Date()) ?? [] { link.yield(message) }
         }
+        let open = mesh?.openLinks ?? []
+        pictures.setLinks(open, now: .now)
+        // After the lines, as a peer only helps with pictures whose lines it has.
+        for (link, message) in pictures.takeMessages() { links[link]?.yield(.picture(message)) }
+        answerPictureReaders()
     }
 
     // MARK: - People
@@ -324,8 +355,9 @@ public actor LobbyService {
         return lastWriters.values.filter { now.timeIntervalSince($0.date) <= LobbyMail.retention }.sorted { $0.date > $1.date }
     }
 
-    private func noteWriter(_ line: LobbyLine) {
+    private func note(_ line: LobbyLine) {
         let id = line.id.run.author
+        if let picture = line.picture { pictures.note(picture, in: line.id) }
         guard !line.isOwn, line.date >= lastWriters[id]?.date ?? .distantPast else { return }
         lastWriters[id] = LobbyWriter(id: id, name: line.node, person: line.person, user: lastWriters[id]?.user, date: line.date)
         // The Lobby has no more lines than that.
@@ -382,6 +414,56 @@ public actor LobbyService {
         return record.stamp
     }
 
+    /// Shows a picture for a person at this node: small, and in the colors of a classic Mac. Only its name goes to
+    /// everybody, and who looks at it gets it from this node or from another one that has it.
+    @discardableResult
+    public func post(_ picture: ChatPicture, as person: LobbyPerson, about: LobbyQuote? = nil) throws -> LobbyStamp {
+        guard mesh != nil else { throw Problem.isOff }
+        guard let person = LobbyText.clean(person) else { throw Problem.noName }
+        let dots = LobbyPictureName.bytes(of: picture)
+        let name = LobbyPictureName(hash: keys.hash(dots.bytes), width: dots.size.width, height: dots.size.height)
+        let content = LobbyTextContent(
+            kind: ChatPostKind.say.rawValue, node: nodeName, person: person, text: ChatPicture.text(for: dots.size), styles: nil,
+            about: about?.cleaned, picture: name
+        )
+        guard let record = try mesh?.post(JSONEncoder().encode(content), now: Date()) else { throw Problem.isOff }
+        pictures.keep(dots.bytes, as: name)
+        if let line = LobbyLine(record, own: keys.author) {
+            note(line)
+            tell(.line(line))
+        }
+        send()
+        return record.stamp
+    }
+
+    // MARK: - Pictures
+
+    /// Whether the picture of a line may be shown without a question.
+    func showsByItself(_ line: LobbyLine) -> Bool { line.isOwn || isFriend(line.id.run.author) }
+
+    /// Gets the picture of a line, from this node or through the peers.
+    /// - Returns: `nil` if nobody who has it is there now, or if it is not one of the newest of its author.
+    public func picture(_ name: LobbyPictureName, of line: LobbyStamp) async -> ChatPicture? {
+        guard mesh != nil, !blocked.contains(line.run.author), pictures.isKnown(name, in: line) else { return nil }
+        if let bytes = pictures.bytes(of: name) { return name.picture(from: bytes) }
+        return await withCheckedContinuation { reader in
+            pictureReaders[name, default: []].append(reader)
+            pictures.want(name, now: .now)
+            send()
+        }
+    }
+
+    private func answerPictureReaders() {
+        for (name, bytes) in pictures.takeResults() {
+            let picture = bytes.flatMap(name.picture(from:))
+            logger.debug("A picture of \(name.width) x \(name.height) dots \(picture == nil ? "was not found" : "has arrived")")
+            for reader in pictureReaders.removeValue(forKey: name) ?? [] { reader.resume(returning: picture) }
+        }
+        guard mesh == nil else { return }
+        for reader in pictureReaders.values.joined() { reader.resume(returning: nil) }
+        pictureReaders = [:]
+    }
+
     /// Sends something that only the node with this Lobby ID can read.
     /// - Returns: Its place in the order.
     @discardableResult
@@ -409,7 +491,7 @@ public actor LobbyService {
     private func take(_ news: LobbyMesh<UUID>.News) {
         for record in news.lines {
             if let line = LobbyLine(record, own: keys.author) {
-                noteWriter(line)
+                note(line)
                 if let line = line.without(blocked) { tell(.line(line)) }
             } else if let sealed = opened(record) {
                 tell(.sealed(sealed))
@@ -432,6 +514,7 @@ extension LobbyService.Problem: LocalizedError {
         case .tooLong: "The message is too long. A message has up to \(GlobalTalkChat.maxTextLength) characters."
         case .noName: "A name is needed in the Lobby."
         case .hasLeft: "This computer is not in the Lobby any more."
+        case .noPicture: "Nobody who has this picture is there now."
         case .notTrusted: "Files can only be sent to the person at a trusted peer."
         }
     }
