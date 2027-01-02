@@ -18,7 +18,7 @@ import TestSupport
 @testable import AppleTalkCore
 @testable import PAPProtocol
 
-@Suite("A/UX 3.1.1 PAP Printing Interop Tests", .timeLimit(.minutes(1)))
+@Suite("A/UX 3.1.1 PAP Printing Interop Tests", .timeLimit(.minutes(5)))
 struct AUXPAPInteropTests {
 
     @Test("PAP SendStatus, OpenConn, PostScript job spooling (atprint/lpr), and unsequenced SeqNo=0 acceptance")

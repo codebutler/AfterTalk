@@ -51,8 +51,15 @@ public actor ANASession {
     var unansweredProbes = 0
     internal var isClosed: Bool = false
 
-    /// Pending RPC reply continuations keyed by echoed opcode (`handlerID == 0x0000`).
-    private var pendingRPCs: [UInt16: [CheckedContinuation<Data, any Error>]] = [:]
+    /// A command that waits for its reply.
+    private struct PendingRPC {
+        let continuation: CheckedContinuation<Data, any Error>
+        /// Whether a reply can be the one to this command.
+        let isAnswer: @Sendable (Data) -> Bool
+    }
+
+    /// Commands that wait for a reply, by echoed opcode (`handlerID == 0x0000`).
+    private var pendingRPCs: [UInt16: [PendingRPC]] = [:]
     /// RPC opcodes whose pending request was retransmitted, so the workstation may answer twice.
     private var retransmittedRPCs: Set<UInt16> = []
     /// Opcodes for which one duplicate reply is still expected, with the time after which it no
@@ -503,12 +510,19 @@ public actor ANASession {
         return status
     }
 
-    internal func sendRPC(handlerID: UInt16, payload: Data) async throws -> Data {
+    /// Sends a command and waits for its reply.
+    ///
+    /// - Parameter isAnswer: Whether a reply can be the one to this command. Needed where commands with the same opcode
+    ///   have different replies, because a reply names only the opcode (`0x0000` envelope).
+    internal func sendRPC(
+        handlerID: UInt16, payload: Data, isAnswer: @escaping @Sendable (Data) -> Bool = { _ in true }
+    ) async throws -> Data {
         do {
             let body = try await sendExpecting(
                 ANADatagram(handlerID: handlerID, payload: payload),
                 isRPCReply: true,
-                key: handlerID
+                key: handlerID,
+                isAnswer: isAnswer
             )
             // Every later command would fail the same way, so callers have to see that they must log in again.
             if body.count == 2, statusFromBody(body) == ANAStatusCode.unauthenticated { await endLostSession() }
@@ -526,7 +540,8 @@ public actor ANASession {
     private func sendExpecting(
         _ datagram: ANADatagram,
         isRPCReply: Bool,
-        key: UInt16
+        key: UInt16,
+        isAnswer: @escaping @Sendable (Data) -> Bool = { _ in true }
     ) async throws -> Data {
         guard !isClosed, !isDisconnecting else { throw ANAClientError.sessionClosed }
         let timeout = self.requestTimeout
@@ -561,7 +576,7 @@ public actor ANASession {
                 return
             }
             if isRPCReply {
-                self.pendingRPCs[key, default: []].append(cont)
+                self.pendingRPCs[key, default: []].append(PendingRPC(continuation: cont, isAnswer: isAnswer))
             } else {
                 self.pendingDirect[key, default: []].append(cont)
             }
@@ -588,7 +603,7 @@ public actor ANASession {
             if var list = pendingRPCs[key], !list.isEmpty {
                 let first = list.removeFirst()
                 if list.isEmpty { pendingRPCs.removeValue(forKey: key) } else { pendingRPCs[key] = list }
-                first.resume(throwing: error)
+                first.continuation.resume(throwing: error)
             }
         } else {
             if var list = pendingDirect[key], !list.isEmpty {
@@ -612,18 +627,14 @@ public actor ANASession {
                 // in fact lost and this answers a new call, that call's own retransmission recovers.
                 return
             }
+            guard var list = pendingRPCs[rpc.echoedOpcode],
+                  let index = list.firstIndex(where: { $0.isAnswer(rpc.body) }) else { return }
             if retransmittedRPCs.remove(rpc.echoedOpcode) != nil {
                 duplicateReplyDeadlines[rpc.echoedOpcode] = ContinuousClock.now.advanced(by: requestTimeout / 2)
             }
-            if var list = pendingRPCs[rpc.echoedOpcode], !list.isEmpty {
-                let cont = list.removeFirst()
-                if list.isEmpty {
-                    pendingRPCs.removeValue(forKey: rpc.echoedOpcode)
-                } else {
-                    pendingRPCs[rpc.echoedOpcode] = list
-                }
-                cont.resume(returning: rpc.body)
-            }
+            let answered = list.remove(at: index)
+            pendingRPCs[rpc.echoedOpcode] = list.isEmpty ? nil : list
+            answered.continuation.resume(returning: rpc.body)
             return
         }
 
@@ -724,7 +735,7 @@ public actor ANASession {
         let rpcs = pendingRPCs
         pendingRPCs.removeAll()
         for (_, list) in rpcs {
-            for cont in list { cont.resume(throwing: error) }
+            for pending in list { pending.continuation.resume(throwing: error) }
         }
         let directs = pendingDirect
         pendingDirect.removeAll()
