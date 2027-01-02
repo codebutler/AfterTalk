@@ -6,6 +6,7 @@ import Foundation
 public import NIOCore
 public import NIOPosix
 import Logging
+import Utilities
 
 private let udpListenerLogger = Logger(label: "com.codebutler.aftertalk.udp")
 
@@ -13,17 +14,19 @@ private let udpListenerLogger = Logger(label: "com.codebutler.aftertalk.udp")
 ///
 /// SwiftNIO closes a UDP socket as soon as the system refuses to send one packet, for example while the network is
 /// away or a firewall blocks the receiver. A server would then look as if it runs, and answer nobody anymore.
-public final class UDPListener: @unchecked Sendable {
-    private let lock = NSLock()
-    private var current: any Channel
-    private var openedAt = ContinuousClock.now
-    private var isClosed = false
+public final class UDPListener: Sendable {
+    private struct State {
+        var current: any Channel
+        var openedAt = ContinuousClock.now
+        var isClosed = false
+    }
+    private let state: Locked<State>
     private let bind: @Sendable (Int) -> EventLoopFuture<any Channel>
     /// The port that the system chose, or the one that was asked for. It stays the same when the socket opens again.
     public let port: UInt16
 
     private init(_ channel: any Channel, port: UInt16, bind: @escaping @Sendable (Int) -> EventLoopFuture<any Channel>) {
-        self.current = channel
+        state = Locked(State(current: channel))
         self.port = port
         self.bind = bind
     }
@@ -50,22 +53,22 @@ public final class UDPListener: @unchecked Sendable {
     }
 
     /// The socket for sending. Ask for it each time, because it changes.
-    public var channel: any Channel { lock.withLock { current } }
+    public var channel: any Channel { state.withLock { $0.current } }
 
     public func close() async {
-        let channel = lock.withLock {
-            isClosed = true
-            return current
+        let channel = state.withLock { state in
+            state.isClosed = true
+            return state.current
         }
         try? await channel.close().get()
     }
 
     private func reopen(after channel: any Channel) {
         channel.closeFuture.whenComplete { [weak self] _ in
-            guard let self, !self.lock.withLock({ self.isClosed }) else { return }
+            guard let self, !self.state.withLock({ $0.isClosed }) else { return }
             udpListenerLogger.debug("UDP port \(self.port) was closed after an error and opens again")
             // A socket that fails at once would otherwise keep the processor busy.
-            let isNew = self.lock.withLock { ContinuousClock.now - self.openedAt < .seconds(1) }
+            let isNew = self.state.withLock { ContinuousClock.now - $0.openedAt < .seconds(1) }
             self.rebind(on: channel.eventLoop, after: isNew ? .milliseconds(100) : .zero)
         }
     }
@@ -73,14 +76,14 @@ public final class UDPListener: @unchecked Sendable {
     private func rebind(on loop: any EventLoop, after delay: TimeAmount) {
         // Fails only when the server has stopped and its event loop with it.
         loop.scheduleTask(in: delay) { [weak self] in
-            guard let self, !self.lock.withLock({ self.isClosed }) else { return }
+            guard let self, !self.state.withLock({ $0.isClosed }) else { return }
             self.bind(Int(self.port)).whenComplete { result in
                 switch result {
                 case .success(let channel):
-                    let isWanted = self.lock.withLock {
-                        guard !self.isClosed else { return false }
-                        self.current = channel
-                        self.openedAt = .now
+                    let isWanted = self.state.withLock { state in
+                        guard !state.isClosed else { return false }
+                        state.current = channel
+                        state.openedAt = .now
                         return true
                     }
                     guard isWanted else { return channel.close(promise: nil) }

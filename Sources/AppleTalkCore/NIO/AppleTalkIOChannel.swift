@@ -31,24 +31,47 @@ public struct DDPMessage: Sendable {
 
 /// High-level AppleTalk I/O channel using efficient event-driven reads.
 /// Replaces actor-based LocalAppleTalkService for better performance.
-public final class AppleTalkIOChannel: @unchecked Sendable {
+public final class AppleTalkIOChannel: Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.appletalkio")
     private let frameSource: RawFrameSource
     private let device: any RawEthernetIO
     private let sourceMac: [UInt8]
-    private var localAddressStorage: AppleTalkAddress?
-    private var frameObserverStorage: (@Sendable (Data) -> Void)?
-    private let stateLock = NIOLock()
+    private let localAddress = Locked<AppleTalkAddress?>(nil)
+    private let frameObserver = Locked<(@Sendable (Data) -> Void)?>(nil)
 
-    /// AARP cache & waiters share a single lock so cache-check + waiter-registration is atomic.
-    private var aarpCache: [AppleTalkAddress: (mac: [UInt8], timestamp: Date)] = [:]
-    private var aarpWaiters: [AppleTalkAddress: [(id: UUID, continuation: CheckedContinuation<[UInt8]?, Never>)]] = [:]
-    private var isStopped = false
-    private let aarpLock = NIOLock()
+    /// The cache and those who wait for an answer share one lock, so that no answer arrives between looking in the
+    /// cache and starting to wait.
+    private struct AARPState {
+        var cache: [AppleTalkAddress: (mac: [UInt8], timestamp: Date)] = [:]
+        var waiters: [AppleTalkAddress: [(id: UUID, continuation: CheckedContinuation<[UInt8]?, Never>)]] = [:]
+        var isStopped = false
+
+        mutating func store(key: AppleTalkAddress, mac: [UInt8], now: Date) {
+            if cache[key] == nil && cache.count >= AppleTalkIOChannel.maxAARPCacheEntries {
+                cache = cache.filter { now.timeIntervalSince($0.value.timestamp) <= AppleTalkIOChannel.aarpCacheTTL }
+                if cache.count >= AppleTalkIOChannel.maxAARPCacheEntries,
+                   let oldest = cache.min(by: { $0.value.timestamp < $1.value.timestamp })?.key {
+                    cache.removeValue(forKey: oldest)
+                }
+            }
+            cache[key] = (mac: mac, timestamp: now)
+        }
+
+        mutating func cachedMac(for key: AppleTalkAddress, now: Date) -> [UInt8]? {
+            guard let entry = cache[key] else { return nil }
+            if now.timeIntervalSince(entry.timestamp) > AppleTalkIOChannel.aarpCacheTTL {
+                cache.removeValue(forKey: key)
+                return nil
+            }
+            return entry.mac
+        }
+    }
+
+    private let aarpState = Locked(AARPState())
 
     /// AARP cache TTL: entries expire after 4 minutes per AARP specification
-    private let aarpCacheTTL: TimeInterval = 240
-    private let maxAARPCacheEntries = 1024
+    private static let aarpCacheTTL: TimeInterval = 240
+    private static let maxAARPCacheEntries = 1024
 
     /// Create an AppleTalk I/O channel
     /// - Parameters:
@@ -66,18 +89,16 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
 
     /// Set the local AppleTalk address
     public func setLocalAddress(_ address: AppleTalkAddress) {
-        stateLock.withLock {
-            localAddressStorage = address
-        }
+        localAddress.withLock { $0 = address }
     }
 
     /// Also hand every received frame to `observer`, before it is parsed.
     func setFrameObserver(_ observer: @escaping @Sendable (Data) -> Void) {
-        stateLock.withLock { frameObserverStorage = observer }
+        frameObserver.withLock { $0 = observer }
     }
 
     private var currentLocalAddress: AppleTalkAddress? {
-        stateLock.withLock { localAddressStorage }
+        localAddress.withLock { $0 }
     }
 
     /// Start receiving frames
@@ -90,10 +111,10 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         frameSource.stop()
 
         // Mark stopped and resume any pending AARP waiters with nil
-        let waiters = aarpLock.withLock { () -> [CheckedContinuation<[UInt8]?, Never>] in
-            isStopped = true
-            let all = aarpWaiters.values.flatMap { $0.map(\.continuation) }
-            aarpWaiters.removeAll()
+        let waiters = aarpState.withLock { aarp -> [CheckedContinuation<[UInt8]?, Never>] in
+            aarp.isStopped = true
+            let all = aarp.waiters.values.flatMap { $0.map(\.continuation) }
+            aarp.waiters.removeAll()
             return all
         }
 
@@ -223,7 +244,7 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
 
         // A frame with this computer's hardware address comes from another program on it, such as
         // AfterTalk's router: the device leaves out what it sent itself (`SentFrames`).
-        stateLock.withLock { frameObserverStorage }?(frame)
+        frameObserver.withLock { $0 }?(frame)
 
         // Parse the frame
         guard let parsed = EtherTalkFramer.parse(frame) else {
@@ -323,8 +344,8 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         case 3: // Probe
             // Per AARP spec: NEVER glean MAC from Probe; invalidate any stale cache entry for target
             let probedAddress = AppleTalkAddress(network: targetNet, node: targetNode, socket: 0)
-            aarpLock.withLock {
-                _ = aarpCache.removeValue(forKey: probedAddress)
+            aarpState.withLock { aarp in
+                _ = aarp.cache.removeValue(forKey: probedAddress)
             }
 
             // If probing for our address, respond (address conflict detection)
@@ -342,8 +363,8 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
     private func updateAARPCache(_ address: AppleTalkAddress, mac: [UInt8]) {
         let key = aarpKey(for: address)
         let now = Date()
-        aarpLock.withLock {
-            storeCacheEntryLocked(key: key, mac: mac, now: now)
+        aarpState.withLock { aarp in
+            aarp.store(key: key, mac: mac, now: now)
         }
     }
 
@@ -353,22 +374,11 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
     ) -> [CheckedContinuation<[UInt8]?, Never>] {
         let key = aarpKey(for: address)
         let now = Date()
-        return aarpLock.withLock {
-            storeCacheEntryLocked(key: key, mac: mac, now: now)
-            let entries = aarpWaiters.removeValue(forKey: key) ?? []
+        return aarpState.withLock { aarp in
+            aarp.store(key: key, mac: mac, now: now)
+            let entries = aarp.waiters.removeValue(forKey: key) ?? []
             return entries.map(\.continuation)
         }
-    }
-
-    private func storeCacheEntryLocked(key: AppleTalkAddress, mac: [UInt8], now: Date) {
-        if aarpCache[key] == nil && aarpCache.count >= maxAARPCacheEntries {
-            aarpCache = aarpCache.filter { now.timeIntervalSince($0.value.timestamp) <= aarpCacheTTL }
-            if aarpCache.count >= maxAARPCacheEntries,
-               let oldest = aarpCache.min(by: { $0.value.timestamp < $1.value.timestamp })?.key {
-                aarpCache.removeValue(forKey: oldest)
-            }
-        }
-        aarpCache[key] = (mac: mac, timestamp: now)
     }
 
     private func resolveMac(for address: AppleTalkAddress) async throws -> [UInt8] {
@@ -425,18 +435,9 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
     private func getCachedMac(for address: AppleTalkAddress) -> [UInt8]? {
         let key = aarpKey(for: address)
         let now = Date()
-        return aarpLock.withLock {
-            getCachedMacLocked(for: key, now: now)
+        return aarpState.withLock { aarp in
+            aarp.cachedMac(for: key, now: now)
         }
-    }
-
-    private func getCachedMacLocked(for key: AppleTalkAddress, now: Date) -> [UInt8]? {
-        guard let entry = aarpCache[key] else { return nil }
-        if now.timeIntervalSince(entry.timestamp) > aarpCacheTTL {
-            aarpCache.removeValue(forKey: key)
-            return nil
-        }
-        return entry.mac
     }
 
     /// Register waiter, send AARP request frame, and await response or timeout without lost wakeups.
@@ -452,14 +453,14 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
             await withCheckedContinuation { (continuation: CheckedContinuation<[UInt8]?, Never>) in
                 let now = Date()
                 // Atomically check stopped state & cache and register waiter BEFORE sending frame
-                let immediateResult: [UInt8]?? = aarpLock.withLock {
-                    if isStopped {
+                let immediateResult: [UInt8]?? = aarpState.withLock { aarp in
+                    if aarp.isStopped {
                         return .some(nil)
                     }
-                    if let cached = getCachedMacLocked(for: key, now: now) {
+                    if let cached = aarp.cachedMac(for: key, now: now) {
                         return .some(cached)
                     }
-                    aarpWaiters[key, default: []].append((id: waiterID, continuation: continuation))
+                    aarp.waiters[key, default: []].append((id: waiterID, continuation: continuation))
                     return nil
                 }
 
@@ -496,16 +497,16 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
 
     /// Cancel a specific waiter by UUID
     private func cancelAARPWaiter(key: AppleTalkAddress, id: UUID) {
-        let continuation = aarpLock.withLock { () -> CheckedContinuation<[UInt8]?, Never>? in
-            guard var list = aarpWaiters[key],
+        let continuation = aarpState.withLock { aarp -> CheckedContinuation<[UInt8]?, Never>? in
+            guard var list = aarp.waiters[key],
                   let idx = list.firstIndex(where: { $0.id == id }) else {
                 return nil
             }
             let entry = list.remove(at: idx)
             if list.isEmpty {
-                aarpWaiters.removeValue(forKey: key)
+                aarp.waiters.removeValue(forKey: key)
             } else {
-                aarpWaiters[key] = list
+                aarp.waiters[key] = list
             }
             return entry.continuation
         }

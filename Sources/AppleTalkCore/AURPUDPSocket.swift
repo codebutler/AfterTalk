@@ -82,19 +82,20 @@ final class AURPUDPEndpoint: Sendable {
 /// RFC 1504 gives AURP one well-known UDP port (387), to which all peers send. Packets are told
 /// apart by their sender. With one socket per link, the kernel would hand every packet to only
 /// one of them, which drops those of all other peers.
-final class AURPUDPSocket: @unchecked Sendable {
+final class AURPUDPSocket: Sendable {
     /// The open and closing sockets of this process, by the local port they were asked for.
     /// Sockets on an ephemeral port are not listed; each link has its own.
-    private static let registryLock = NSLock()
-    nonisolated(unsafe) private static var registry: [UInt16: AURPUDPSocket] = [:]
+    private static let registry = Locked<[UInt16: AURPUDPSocket]>([:])
 
-    private let lock = NSLock()
-    private var descriptor: Int32
-    private var endpoints: [AURPUDPEndpoint]
-    private var isClosing = false
-    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+    private struct State {
+        var descriptor: Int32
+        var endpoints: [AURPUDPEndpoint]
+        var isClosing = false
+        var closeWaiters: [CheckedContinuation<Void, Never>] = []
+        var source: SourceBox<any DispatchSourceRead>?
+    }
+    private let state: Locked<State>
     private let registeredPort: UInt16?
-    private var source: (any DispatchSourceRead)?
 
     // MARK: - Attaching links
 
@@ -106,15 +107,15 @@ final class AURPUDPSocket: @unchecked Sendable {
                 case attached(AURPUDPSocket)
                 case wait(for: AURPUDPSocket)
             }
-            let step: Step = try registryLock.withLock {
-                if localPort != 0, let existing = unsafe registry[localPort] {
+            let step: Step = try registry.withLock { registry in
+                if localPort != 0, let existing = registry[localPort] {
                     return existing.add(endpoint) ? .attached(existing) : .wait(for: existing)
                 }
                 let (descriptor, isRequestedPort) = try openDescriptor(localPort: localPort, needsPort: needsPort)
                 let registeredPort = isRequestedPort && localPort != 0 ? localPort : nil
                 let socket = AURPUDPSocket(descriptor: descriptor, registeredPort: registeredPort, endpoint: endpoint)
-                if let registeredPort { unsafe registry[registeredPort] = socket }
-                socket.startReading()
+                if let registeredPort { registry[registeredPort] = socket }
+                socket.startReading(from: descriptor)
                 return .attached(socket)
             }
             switch step {
@@ -128,15 +129,14 @@ final class AURPUDPSocket: @unchecked Sendable {
     }
 
     private init(descriptor: Int32, registeredPort: UInt16?, endpoint: AURPUDPEndpoint) {
-        self.descriptor = descriptor
+        state = Locked(State(descriptor: descriptor, endpoints: [endpoint]))
         self.registeredPort = registeredPort
-        self.endpoints = [endpoint]
     }
 
     private func add(_ endpoint: AURPUDPEndpoint) -> Bool {
-        lock.withLock {
-            guard !isClosing else { return false }
-            endpoints.append(endpoint)
+        state.withLock { state in
+            guard !state.isClosing else { return false }
+            state.endpoints.append(endpoint)
             return true
         }
     }
@@ -144,24 +144,24 @@ final class AURPUDPSocket: @unchecked Sendable {
     /// Removes a link. Returns `true` if it was the last one, so that the socket now closes.
     @discardableResult
     func detach(_ endpoint: AURPUDPEndpoint) -> Bool {
-        let lastSource: (any DispatchSourceRead)? = lock.withLock {
-            endpoints.removeAll { $0 === endpoint }
-            guard endpoints.isEmpty, !isClosing else { return nil }
-            isClosing = true
-            let last = source
-            source = nil
+        let lastSource: SourceBox<any DispatchSourceRead>? = state.withLock { state in
+            state.endpoints.removeAll { $0 === endpoint }
+            guard state.endpoints.isEmpty, !state.isClosing else { return nil }
+            state.isClosing = true
+            let last = state.source
+            state.source = nil
             return last
         }
-        lastSource?.cancel()
+        lastSource?.value.cancel()
         return lastSource != nil
     }
 
     /// Returns once the socket is closed and its port free.
     func waitUntilClosed() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let alreadyClosed = lock.withLock {
-                if descriptor < 0 { return true }
-                closeWaiters.append(continuation)
+            let alreadyClosed = state.withLock { state in
+                if state.descriptor < 0 { return true }
+                state.closeWaiters.append(continuation)
                 return false
             }
             if alreadyClosed { continuation.resume() }
@@ -170,24 +170,25 @@ final class AURPUDPSocket: @unchecked Sendable {
 
     // MARK: - Packets
 
-    private func startReading() {
+    private func startReading(from descriptor: Int32) {
         let queue = DispatchQueue(label: "com.codebutler.aftertalk.aurp.rx", qos: .userInitiated)
         let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
         source.setEventHandler { [weak self] in self?.readAvailable() }
         // Closing only here keeps the descriptor valid while the event handler reads from it.
         source.setCancelHandler { [self] in finishClosing() }
-        lock.withLock { self.source = source }
+        let box = SourceBox(source as any DispatchSourceRead)
+        state.withLock { $0.source = box }
         source.resume()
     }
 
     private func finishClosing() {
-        let waiters = Self.registryLock.withLock {
-            if let registeredPort { unsafe Self.registry[registeredPort] = nil }
-            return lock.withLock {
-                Self.closeDescriptor(descriptor)
-                descriptor = -1
-                let waiters = closeWaiters
-                closeWaiters = []
+        let waiters = Self.registry.withLock { registry in
+            if let registeredPort { registry[registeredPort] = nil }
+            return state.withLock { state in
+                Self.closeDescriptor(state.descriptor)
+                state.descriptor = -1
+                let waiters = state.closeWaiters
+                state.closeWaiters = []
                 return waiters
             }
         }
@@ -195,7 +196,7 @@ final class AURPUDPSocket: @unchecked Sendable {
     }
 
     private func readAvailable() {
-        let descriptor = lock.withLock { self.descriptor }
+        let descriptor = state.withLock { $0.descriptor }
         guard descriptor >= 0 else { return }
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
@@ -222,7 +223,7 @@ final class AURPUDPSocket: @unchecked Sendable {
 
     /// The link that a packet belongs to, or `nil` to drop it.
     private func receiver(of data: Data, from sender: sockaddr_in) -> AURPUDPEndpoint? {
-        let endpoints = lock.withLock { self.endpoints }
+        let endpoints = state.withLock { $0.endpoints }
         let sameHost = endpoints.filter { $0.configuredPeer?.sin_addr.s_addr == sender.sin_addr.s_addr }
         if let exact = sameHost.first(where: { $0.configuredPeer?.sin_port == sender.sin_port })
             ?? endpoints.first(where: { $0.hasLearned(sender) }) {
@@ -238,17 +239,17 @@ final class AURPUDPSocket: @unchecked Sendable {
     func send(_ data: Data, to peer: sockaddr_in) throws {
         // Under the lock, so that the descriptor cannot be closed, and its number reused, meanwhile.
         // The socket is non-blocking.
-        let failure: Int32? = try lock.withLock {
-            guard descriptor >= 0 else { throw AURPError.notOpen }
+        let failure: Int32? = try state.withLock { state in
+            guard state.descriptor >= 0 else { throw AURPError.notOpen }
             var target = peer
             while true {
                 let sent = unsafe data.withUnsafeBytes { raw -> Int in
                     guard let base = raw.baseAddress else { return 0 }
                     return unsafe withSockAddr(&target) { address in
                         #if canImport(Darwin)
-                        return unsafe Darwin.sendto(descriptor, base, raw.count, 0, address, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        return unsafe Darwin.sendto(state.descriptor, base, raw.count, 0, address, socklen_t(MemoryLayout<sockaddr_in>.size))
                         #elseif canImport(Glibc)
-                        return unsafe Glibc.sendto(descriptor, base, raw.count, 0, address, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        return unsafe Glibc.sendto(state.descriptor, base, raw.count, 0, address, socklen_t(MemoryLayout<sockaddr_in>.size))
                         #endif
                     }
                 }
