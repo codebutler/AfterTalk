@@ -406,7 +406,6 @@ async function boot() {
     aftertalk_p2p_update_config() {},
     aftertalk_p2p_stop() {},
     aftertalk_p2p_action() {},
-    aftertalk_p2p_accept_signal() {},
     aftertalk_print_job_received(_metaPtr, _metaLen, _dataPtr, _dataLen) {
       // Standalone GUI mode does not host the virtual LAN print PDF worker.
     },

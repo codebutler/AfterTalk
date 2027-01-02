@@ -553,18 +553,15 @@ struct SetupWizardScreen: Screen {
                 SetNextItemWidth(pathW)
                 InputText("##wiz_fs_path", text: pathBinding)
                 SameLine(spacing: 8)
-                Button("Choose...##wiz_fs_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    let wizard = self.wizard
-                    PlatformBridge.chooseOpenURLsAsync(
-                        title: "Choose Folder to Share",
-                        prompt: "Select Folder",
-                        canChooseFiles: false,
-                        canChooseDirectories: true,
-                        allowsMultipleSelection: false
-                    ) { urls in
-                        if let url = urls.first {
-                            wizard.draft.sharedFolderPath = url.path
-                            wizard.draft.sharedVolumeName = url.lastPathComponent.isEmpty ? "Public" : url.lastPathComponent
+                BeginDisabled(!PlatformBridge.supportsSharedFolderPicker) { [self] in
+                    Button("Choose...##wiz_fs_choose", size: ImVec2(chooseW, 0)) { [self] in
+                        let wizard = self.wizard
+                        PlatformBridge.pickSharedFolders(
+                            readOnly: wizard.draft.fileSharingReadOnly, allowsMultipleSelection: false
+                        ) { picked in
+                            guard let folder = picked.first else { return }
+                            wizard.draft.sharedFolderPath = folder.path
+                            wizard.draft.sharedVolumeName = folder.name
                             wizard.draft.sharedFolderExists = true
                         }
                     }
@@ -604,17 +601,19 @@ struct SetupWizardScreen: Screen {
                 SetNextItemWidth(pathW)
                 InputText("##wiz_prn_out", text: outBinding)
                 SameLine(spacing: 8)
-                Button("Choose...##wiz_prn_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    let wizard = self.wizard
-                    PlatformBridge.chooseOpenURLsAsync(
-                        title: "Choose Print Output Folder",
-                        prompt: "Select Folder",
-                        canChooseFiles: false,
-                        canChooseDirectories: true,
-                        allowsMultipleSelection: false
-                    ) { urls in
-                        if let url = urls.first {
-                            wizard.draft.printOutputDirectory = url.path
+                BeginDisabled(!PlatformBridge.supportsFolderPaths) { [self] in
+                    Button("Choose...##wiz_prn_choose", size: ImVec2(chooseW, 0)) { [self] in
+                        let wizard = self.wizard
+                        PlatformBridge.chooseOpenURLsAsync(
+                            title: "Choose Print Output Folder",
+                            prompt: "Select Folder",
+                            canChooseFiles: false,
+                            canChooseDirectories: true,
+                            allowsMultipleSelection: false
+                        ) { urls in
+                            if let url = urls.first {
+                                wizard.draft.printOutputDirectory = url.path
+                            }
                         }
                     }
                 }

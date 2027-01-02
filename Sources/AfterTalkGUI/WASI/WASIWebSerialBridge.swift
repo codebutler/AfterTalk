@@ -118,7 +118,10 @@ enum WASIWebSerialBridge {
 
     nonisolated(unsafe) static weak var activeArapStream: WASIWebSerialByteStream?
     nonisolated(unsafe) static var pendingArapOpen: CheckedContinuation<String, any Error>?
-    nonisolated(unsafe) static var pendingTashTalkOpen: CheckedContinuation<String, any Error>?
+    /// Everyone who waits for the adapter. The browser is asked for it only once.
+    nonisolated(unsafe) static var pendingTashTalkOpens: [CheckedContinuation<String, any Error>] = []
+    /// Whether the app, and not the page's serial menu, opened the adapter.
+    nonisolated(unsafe) static var appUsesTashTalk = false
     nonisolated(unsafe) static weak var appState: AppState?
 
     /// Returns the synthetic WebSerial device entry for `SerialDevicePicker` when supported.
@@ -150,33 +153,51 @@ enum WASIWebSerialBridge {
             appState.links.useCustomTashTalkPath = false
         }
         appState.refreshSerialDevices()
+
+        // The adapter stays open for as long as it is turned on, also while no search runs.
+        let links = appState.links
+        let onChange = links.onChange
+        var wasOn = links.tashTalkInterface != nil
+        links.onChange = { [weak links] scopeChanged in
+            let isOn = links?.tashTalkInterface != nil
+            if wasOn, !isOn {
+                closeTashTalkBridge()
+            } else if !wasOn, isOn, isSupported {
+                // Now, because the browser lets a page ask for a port only right after a click.
+                Task { _ = try? await openTashTalkBridge() }
+            }
+            wasOn = isOn
+            onChange?(scopeChanged)
+        }
     }
 
-    /// Initiates a browser WebSerial TashTalk bridge open and awaits JS completion.
+    /// Opens the TashTalk adapter for the app, or waits until it is open.
     nonisolated static func openTashTalkBridge(baudRate: UInt32 = TashTalkConstants.defaultBaudRate) async throws -> String {
         guard isSupported else {
             throw WASIWebSerialError.openFailed(tashTalkUnsupportedMessage)
         }
-        if let stale = pendingTashTalkOpen {
-            pendingTashTalkOpen = nil
-            stale.resume(throwing: CancellationError())
-        }
+        if tashtalkPortOpen { return tashtalkPortLabel }
         return try await withCheckedThrowingContinuation { cont in
-            pendingTashTalkOpen = cont
-            let started = aftertalk_tashtalk_open(Int32(clamping: baudRate))
-            if started == 0 {
-                pendingTashTalkOpen = nil
-                cont.resume(throwing: WASIWebSerialError.openFailed(tashTalkUnsupportedMessage))
+            pendingTashTalkOpens.append(cont)
+            guard pendingTashTalkOpens.count == 1 else { return }
+            appUsesTashTalk = true
+            if aftertalk_tashtalk_open(Int32(clamping: baudRate)) == 0 {
+                finishOpeningTashTalk(.failure(WASIWebSerialError.openFailed(tashTalkUnsupportedMessage)))
             }
         }
     }
 
-    /// Closes the browser WebSerial TashTalk hardware bridge.
+    nonisolated static func finishOpeningTashTalk(_ result: Result<String, any Error>) {
+        let waiting = pendingTashTalkOpens
+        pendingTashTalkOpens = []
+        for open in waiting { open.resume(with: result) }
+    }
+
+    /// Closes the adapter when the user turns it off. One that was opened from the page's serial menu stays.
     nonisolated static func closeTashTalkBridge() {
-        if let pending = pendingTashTalkOpen {
-            pendingTashTalkOpen = nil
-            pending.resume(throwing: CancellationError())
-        }
+        guard appUsesTashTalk else { return }
+        appUsesTashTalk = false
+        finishOpeningTashTalk(.failure(CancellationError()))
         tashtalkPortOpen = false
         aftertalk_tashtalk_close()
     }
@@ -422,7 +443,8 @@ final class WASIVNetTCPByteStream: SerialByteStream, @unchecked Sendable {
                     cont.yield(chunk)
                 }
             }
-            self?.markClosed()
+            // The caller hung up. Closing answers that, so the connection doesn't stay half open.
+            await self?.close()
         }
     }
 
@@ -444,13 +466,6 @@ final class WASIVNetTCPByteStream: SerialByteStream, @unchecked Sendable {
         readTask = nil
         continuation.finish()
         connection.close()
-    }
-
-    private func markClosed() {
-        guard !isClosed else { return }
-        isClosed = true
-        isOpen = false
-        continuation.finish()
     }
 }
 
@@ -855,16 +870,16 @@ func aftertalk_serial_disconnected(_ reasonPtr: UnsafeRawPointer?, _ reasonLen: 
 @_cdecl("aftertalk_tashtalk_open_result")
 func aftertalk_tashtalk_open_result(_ ok: Int32, _ textPtr: UnsafeRawPointer?, _ textLen: Int32) {
     let text = decodeWASIUTF8(textPtr, textLen)
-    if let cont = WASIWebSerialBridge.pendingTashTalkOpen {
-        WASIWebSerialBridge.pendingTashTalkOpen = nil
-        if ok != 0 {
-            WASIWebSerialBridge.tashtalkPortOpen = true
-            WASIWebSerialBridge.tashtalkPortLabel = text
-            cont.resume(returning: text)
-        } else {
-            WASIWebSerialBridge.tashtalkPortOpen = false
-            cont.resume(throwing: WASIWebSerialError.openFailed(text))
-        }
+    if !WASIWebSerialBridge.appUsesTashTalk {
+        // Turned off while the browser still asked for the port.
+        if ok != 0 { aftertalk_tashtalk_close() }
+    } else if ok != 0 {
+        WASIWebSerialBridge.tashtalkPortOpen = true
+        WASIWebSerialBridge.tashtalkPortLabel = text
+        WASIWebSerialBridge.finishOpeningTashTalk(.success(text))
+    } else {
+        WASIWebSerialBridge.tashtalkPortOpen = false
+        WASIWebSerialBridge.finishOpeningTashTalk(.failure(WASIWebSerialError.openFailed(text)))
     }
     _ = ReactorExecutor.shared.poll(budget: 1_000)
 }

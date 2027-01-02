@@ -216,7 +216,7 @@ struct AppStatePartsTests {
         try withDefaults { defaults in
             defaults.set(1, forKey: "AfterTalkGUI.NetworkAccessMode")
             defaults.set("eth1", forKey: "AfterTalkGUI.DefaultInterface")
-            defaults.set(["eth0"], forKey: "AfterTalkGUI.OffInterfaces")
+            defaults.set(Data(#"["eth0"]"#.utf8), forKey: "AfterTalkGUI.OffInterfaces")
             defaults.set("7", forKey: "AfterTalkGUI.LocalNode")
             defaults.set(false, forKey: "AfterTalkGUI.EnableLToUDP")
             defaults.set(true, forKey: "AfterTalkGUI.EnableTashTalk")

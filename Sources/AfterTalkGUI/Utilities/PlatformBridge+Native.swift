@@ -417,10 +417,14 @@ extension PlatformBridge {
 
     // MARK: - File Panels
 
+    /// Whether a folder that the user picks has a path.
+    nonisolated static var supportsFolderPaths: Bool { true }
+
     static var supportsSharedFolderPicker: Bool { true }
 
     static func pickSharedFolders(
         readOnly: Bool,
+        allowsMultipleSelection: Bool = true,
         completion: @escaping @MainActor ([(name: String, path: String, readOnly: Bool)]) -> Void
     ) {
         chooseOpenURLsAsync(
@@ -428,7 +432,7 @@ extension PlatformBridge {
             prompt: "Share Folder",
             canChooseFiles: false,
             canChooseDirectories: true,
-            allowsMultipleSelection: true
+            allowsMultipleSelection: allowsMultipleSelection
         ) { urls in
             completion(urls.map { url in
                 let name = url.lastPathComponent.isEmpty ? "Shared" : url.lastPathComponent

@@ -296,6 +296,17 @@ test('a case-only rename keeps the file and its resource fork, also when writing
   assert.ok(contents.includes('precious'), 'the data must still be on disk');
 });
 
+test('a case-only rename never replaces another file or folder that has the new name', async () => {
+  const bridge = new FileSystemAccessBridge({ windowObj: {} });
+  const { handleId } = bridge.registerDirectoryHandle(createVirtualDirectoryHandle('CaseSensitive', {
+    README: 'upper', readme: 'lower', Docs: { a: '1' }, docs: { b: '2' },
+  }));
+  for (const [from, to] of [['README', 'readme'], ['Docs', 'docs']]) {
+    await assert.rejects(() => bridge.renameEntry(handleId, from, to), (err) => err.code === 'EXISTS');
+  }
+  assert.deepEqual((await bridge.listDir(handleId, '')).map((e) => e.name).sort(), ['Docs', 'README', 'docs', 'readme']);
+});
+
 test('read-only directory handle blocks all mutations while permitting reads', async () => {
   const dirHandle = createVirtualDirectoryHandle('ReadOnly', {
     'Info.txt': 'immutable',

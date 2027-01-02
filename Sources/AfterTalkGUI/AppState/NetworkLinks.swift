@@ -3,6 +3,7 @@
 //
 // The network interfaces and LocalTalk links AppleTalk runs over, and which of them to browse.
 
+import AfterTalkClient
 import AppleTalkCore
 import Foundation
 import Shared
@@ -57,7 +58,7 @@ final class NetworkLinks {
             accessMode = mode
         }
         defaultInterface = defaults.string(forKey: Key.defaultInterface) ?? ""
-        offInterfaces = Set(defaults.stringArray(forKey: Key.offInterfaces) ?? [])
+        offInterfaces = Set(defaults.strings(forKey: Key.offInterfaces) ?? [])
         if let node = defaults.string(forKey: Key.localNode), !node.isEmpty { localNode = node }
         if defaults.object(forKey: Key.enableLToUDP) != nil {
             enableLToUDP = defaults.bool(forKey: Key.enableLToUDP)
@@ -68,7 +69,7 @@ final class NetworkLinks {
 
     func save() {
         defaults.set(Int(accessMode.rawValue), forKey: Key.accessMode)
-        defaults.set(offInterfaces.sorted(), forKey: Key.offInterfaces)
+        defaults.setStrings(offInterfaces.sorted(), forKey: Key.offInterfaces)
         if !defaultInterface.isEmpty { defaults.set(defaultInterface, forKey: Key.defaultInterface) }
         defaults.set(localNode, forKey: Key.localNode)
         defaults.set(enableLToUDP, forKey: Key.enableLToUDP)
