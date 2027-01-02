@@ -179,6 +179,17 @@ bool CImGui_WritePNG(const char* path, const void* rgba, int width, int height, 
     return ok != 0;
 }
 
+void CImGui_SetClipboardText(const char* text) {
+    SDL_SetClipboardText(text);
+}
+
+const char* CImGui_GetClipboardText(void) {
+    static char* current = nullptr;
+    SDL_free(current);
+    current = SDL_HasClipboardText() ? SDL_GetClipboardText() : nullptr;
+    return current;
+}
+
 bool CImGui_SetClipboardImage(const char* text, const void* png, size_t pngSize) {
     if (!png || pngSize == 0) return false;
     ClipboardContent* content = (ClipboardContent*)calloc(1, sizeof(ClipboardContent));

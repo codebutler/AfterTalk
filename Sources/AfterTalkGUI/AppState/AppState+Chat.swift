@@ -151,10 +151,16 @@ extension AppState {
 
     /// The rooms on the network, and the one of this computer.
     var chatRooms: [DiscoveredServer] {
-        let found = discovery.nbp.chatRooms
+        var ownWasFound = false
+        // This computer's room is on all of its networks. Once is enough in the list.
+        let found = discovery.nbp.chatRooms.filter { room in
+            guard chatRoomService.isOwn(room) else { return true }
+            defer { ownWasFound = true }
+            return !ownWasFound
+        }
         // A lookup on a network does not always find the names of this computer.
         guard let own = chatRoomService.snapshot, let place = own.places.first,
-              !found.contains(where: chatRoomService.isOwn) else { return found }
+              !ownWasFound else { return found }
         let room = DiscoveredServer(
             object: own.roomName, type: GlobalTalkChat.nbpType, zone: own.zone,
             network: place.address.network, node: place.address.node, socket: place.address.socket,

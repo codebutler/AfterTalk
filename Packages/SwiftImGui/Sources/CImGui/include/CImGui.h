@@ -304,7 +304,14 @@ bool CImGui_WritePNG(const char* path, const void* rgba, int width, int height, 
 }
 #endif
 
-// Cross-platform clipboard getter/setter via Dear ImGui backend (AppKit on macOS, SDL3 on Linux, WASI bridge on web).
+// The system clipboard. The app uses AppKit itself on macOS.
+#if !defined(__APPLE__) && !defined(__wasi__)
+// These go to SDL directly. Dear ImGui keeps its clipboard functions per context, every window has a context,
+// and between two frames none of them is current, so text copied then went nowhere.
+extern "C" void CImGui_SetClipboardText(const char* text);
+// The text is valid until the next call. Null if there is none.
+extern "C" const char* CImGui_GetClipboardText(void);
+#else
 inline void CImGui_SetClipboardText(const char* text) {
     ImGui::SetClipboardText(text);
 }
@@ -312,6 +319,7 @@ inline void CImGui_SetClipboardText(const char* text) {
 inline const char* CImGui_GetClipboardText(void) {
     return ImGui::GetClipboardText();
 }
+#endif
 
 #if !defined(__APPLE__) && !defined(__wasi__)
 // Puts a PNG picture on the clipboard, together with `text` unless it is null. The data is copied.

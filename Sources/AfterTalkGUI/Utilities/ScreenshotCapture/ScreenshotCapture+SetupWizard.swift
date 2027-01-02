@@ -33,6 +33,7 @@ extension ScreenshotCapture {
             (.printing, "05-wizard-printing.png"),
             (.retroProxy, "06-wizard-retro-proxy.png"),
             (.p2p, "07-wizard-p2p.png"),
+            (.chat, "07b-wizard-chat.png"),
             (.mcp, "08-wizard-mcp.png"),
             (.extras, "09-wizard-extras.png"),
             (.summary, "10-wizard-summary.png"),
@@ -99,10 +100,15 @@ extension ScreenshotCapture {
         appState.remoteHost.showAdvancedLAN = false
 
         appState.setupWizard.setupMode = .local
-        appState.setupWizard.currentStep = .mcp
-        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
-        await waitFrames(300)
-        await snap("08b-wizard-mcp-dark.png", in: outputDir, focusedOnly: true)
+        let darkSteps: [(SetupWizardStep, String)] = [
+            (.p2p, "07-wizard-p2p-dark.png"), (.chat, "07b-wizard-chat-dark.png"), (.mcp, "08b-wizard-mcp-dark.png"),
+        ]
+        for (step, filename) in darkSteps {
+            appState.setupWizard.currentStep = step
+            SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+            await waitFrames(300)
+            await snap(filename, in: outputDir, focusedOnly: true)
+        }
 
         await snapSetupWizardHelp("04b-wizard-help-dark.png", appState: appState, outputDir: outputDir)
 

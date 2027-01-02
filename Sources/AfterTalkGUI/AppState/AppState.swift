@@ -617,6 +617,8 @@ final class AppState {
         let defaults = UserDefaults.standard
         if fromWizard {
             defaults.set(setupWizard.currentStep.rawValue, forKey: Self.resumeSetupStepDefaultsKey)
+            // The page where the name was typed comes before this one and isn't shown again.
+            computerName.choose(setupWizard.draft.computerName)
         } else {
             defaults.removeObject(forKey: Self.resumeSetupStepDefaultsKey)
         }

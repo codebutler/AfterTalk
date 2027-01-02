@@ -392,6 +392,24 @@ struct LobbyWindowTests {
         #expect(app.chooserChatRooms.map(\.id) == [app.discovery.nbp.chatRooms[1].id])
     }
 
+    @Test("The Chooser lists this computer's own room once, however many networks it is on")
+    func ownRoom() throws {
+        let app = AppState(isInteractiveMockMode: true)
+        app.p2pService.lobbyEnabled = false
+        let networks = [("eth0", UInt16(1)), ("lo", 2)].map { interface, network in
+            AppleTalkServedNetwork(interface: interface, address: AppleTalkAddress(network: network, node: 5, socket: 128))
+        }
+        app.chatRoomService.snapshot = ChatServerSnapshot(
+            configuration: try ChatServerConfiguration(roomName: "Studio"), room: ChatRoom(), nickname: nil,
+            networks: networks, startedAt: Date(), messageCount: 0
+        )
+        #expect(app.chooserChatRooms.map(\.displayName) == ["Studio"], "Before a lookup found it")
+        app.discovery.nbp.chatRooms = [UInt16(1), 2, 3].map { network in
+            .init(object: "Studio", type: GlobalTalkChat.nbpType, zone: "*", network: network, node: 5, socket: 128, interface: "eth0")
+        }
+        #expect(app.chatRooms.map(\.network) == [1, 3], "A room of the same name elsewhere stays")
+    }
+
     @Test("What was said just before the app quits is there the next time")
     func quitting() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

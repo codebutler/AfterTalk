@@ -9,6 +9,15 @@ Connections are end-to-end encrypted, and you decide what each friend can use. F
 
 ## Link with a friend
 
+The quickest way is the **Peer Sharing** page of Setup Assistant. Click **Copy Invite Link** and send the link to your friend, or paste the one your friend sent you.
+
+![Setup Assistant with a button for an invite link and a field for a friend’s link](/AfterTalk/gui/light/wizard-p2p.png)
+![Setup Assistant with a button for an invite link and a field for a friend’s link](/AfterTalk/gui/dark/wizard-p2p.png)
+
+*Adding a friend in Setup Assistant*
+
+You can add friends at any other time too:
+
 1. Both of you open **Settings → Peers**. Your friends will see your [Computer Name](/AfterTalk/docs/transports/#computer-name). Click **Start** if Peer Sharing is off.
 2. Click **Create Invite Link…** and send the link to your friend privately. It works once. You can also send your permanent code, with **Copy My Peer Code**.
 3. Have your friend click **Add Peer…**, paste the invite link or peer code, and click **Send Request**.

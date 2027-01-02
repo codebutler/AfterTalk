@@ -46,7 +46,9 @@ extension P2PManager {
     // MARK: - Invites & Requests
 
     /// Creates a single-use auto-approve invite URI (`aftertalk://peer/aft1...?invite=<token>`).
+    /// - Parameter name: The name of this computer in the link, when it is about to get another one.
     public func createInviteURI(
+        name: String? = nil,
         permissions: PeerPermissions = .defaultTrusted,
         shareOverrides: [String: AFPShareAccessLevel] = [:],
         expiresIn: TimeInterval = 7 * 24 * 3600
@@ -56,7 +58,7 @@ extension P2PManager {
             shareOverrides: shareOverrides,
             expiresIn: expiresIn
         )
-        return (identity.inviteURI(token: token.token, displayName: config.displayName), token)
+        return (identity.inviteURI(token: token.token, displayName: name ?? config.displayName), token)
     }
 
     /// Sends a signed, sealed Trust Request to a peer given by peer code (`aft1...`), invite URI,
