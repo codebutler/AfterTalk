@@ -129,9 +129,9 @@ async function chatFrom(cdp, spec, nickname) {
     await mac.settle(`${spec.name} to start`, 12_000, BOOT_MS);
     await mac.picture('desktop');
     if (!await cdp.eval(`${mac.api}.hasDiskChanges`)) throw new Error('Its disk has no programs of ours');
-    // scripts/wasm/preinstall_chat.py sets the corner of the icon. Up to System 7 the Finder counts from below
-    // the menu bar, so this is the lower part of the icon on some Macs and the upper one on others.
-    await mac.open(spec.screenWidth - 64 + 16, Math.floor(spec.screenHeight / 2) - 48 + 26);
+    // scripts/wasm/preinstall_chat.py sets the corner of the icon. The Finder of 7.5.5 counts from below the menu bar.
+    const top = Math.floor(spec.screenHeight / 2) - 48 + (spec.id === 'system-7.5.5' ? MENU_BAR_ROWS : 0);
+    await mac.open(spec.screenWidth - 64 + 16, top + 16);
     await sleep(25_000); // The room's name comes a few seconds after the window
     await mac.picture('rooms');
     await mac.type(nickname);
@@ -143,13 +143,6 @@ async function chatFrom(cdp, spec, nickname) {
     await mac.press('Enter');
     await until(`what ${nickname} wrote`, async () => (await chatRoom(cdp)).messages > messages, 30_000);
     await sleep(3000);
-  } catch (err) {
-    if (spec.emulator === 'snow') { // TEMPORARY: where did the Finder put it?
-      await mac.picture('failed');
-      await mac.open(472, 50);
-      await sleep(8000);
-    }
-    throw err;
   } finally {
     await mac.picture('end').catch((err) => console.log(`No picture: ${err.message}`));
     await cdp.eval(`window.afterTalkDemo.stopMachine(${JSON.stringify(spec.id)}).then(() => true)`);
@@ -175,16 +168,6 @@ async function main() {
     await click(cdp, 380, 118);
     const machines = await cdp.eval('window.afterTalkDemo.manifest.machines');
     const names = ['ada', 'grace', 'alan', 'edsger'];
-    for (const variant of ['A', 'C']) { // TEMPORARY
-      const spec = machines[0];
-      await cdp.eval(`window.afterTalkDemo.manifest.machines[0].assets.diskChanges = './disk-changes/${variant}.gz'`);
-      await cdp.eval(`window.afterTalkDemo.launchMachine('${spec.id}').then(() => true)`);
-      const mac = new DemoMac(cdp, spec);
-      await mac.settle('System 6', 12_000, BOOT_MS).catch((err) => console.log(err.message));
-      await mac.picture(`variant${variant}`);
-      await cdp.eval(`window.afterTalkDemo.stopMachine('${spec.id}').then(() => true)`);
-    }
-    await cdp.eval(`window.afterTalkDemo.manifest.machines[0].assets.diskChanges = '${machines[0].assets.diskChanges}'`);
     for (const [index, spec] of machines.entries()) {
       try {
         await chatFrom(cdp, spec, names[index]);
