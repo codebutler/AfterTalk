@@ -376,7 +376,8 @@ export async function startBasiliskMachine({
   canvas.addEventListener('pointercancel', onPointerUp);
   canvas.addEventListener('contextmenu', onContextMenu);
   window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
+  // In the capture phase, because the Terminal keeps its key events from reaching the window after it.
+  window.addEventListener('keyup', onKeyUp, true);
   window.addEventListener('blur', releaseHeldKeys);
 
   const tick = () => {
@@ -455,7 +456,7 @@ export async function startBasiliskMachine({
       canvas.removeEventListener('pointercancel', onPointerUp);
       canvas.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', releaseHeldKeys);
       Atomics.store(control, INPUT.stopFlag, 1);
       Atomics.store(control, INPUT.paused, 0);
