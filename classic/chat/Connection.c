@@ -19,6 +19,7 @@ enum {
     kOK = 0, kWrongVersion, kNoSession, kBadName, kTooFast, kFull, kNoText, kNoPerson, kBadRequest, kNoLine, kNoPicture,
 
     kPollSeconds = 10,
+    kSystem6PollSeconds = 2,
     kPackets = 4,               // For news and people. Answers use only as many as a request has room for
     kQueue = 4,                 // Messages that can wait to be sent
     kMaxPeople = 250,
@@ -76,6 +77,7 @@ struct Connection {
     Str63 joinedAs;             // The last nickname that the room allowed
     long nextTry, nextSend;
     short failures;
+    short pollSeconds;
 
     NBPBlock lookup;
     Boolean isLookingUp;
@@ -212,8 +214,7 @@ static OSErr Start(Connection *connection, Request *request, short operation, Bo
         request->buffers[i].buffer = request->reply + (long)i * kATPMaxData;
         request->buffers[i].dataSize = 0;
     }
-    // 24 seconds in all, more than the room may hold a request for news. Repeats are small, and bring a lost
-    // answer back quickly.
+    // 24 seconds on the Mac's clock for most requests. The room measures its wait on its own clock.
     error = ATPSend(&request->block, connection->address, (long)operation << 24 | (long)kVersion << 16,
                     (Ptr)request->request, request->end - request->request, request->buffers, request->packets,
                     exactlyOnce, 3, operation == kLeave || operation == kTyping ? 1 : 7);
@@ -282,6 +283,7 @@ static void Dispose(Connection *connection) {
 
 Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     unsigned long time;
+    SysEnvRec system;
     Connection *connection = (Connection *)NewPtr(sizeof *connection);
     if (connection == NULL) return NULL;
     Clear(connection, sizeof *connection);
@@ -291,6 +293,10 @@ Connection *OpenConnection(ConstStringPtr room, ATAddress address) {
     NicknameToText(gSettings.nickname, connection->nickname);
     connection->address = address;
     connection->state = kJoining;
+    // Snow can run System 6 fast enough to exhaust all eight ATP attempts in eight real seconds.
+    // Ask for a shorter idle wait (CLASSIC_CHAT_PROTOCOL.md §3) so even a quiet room answers in time.
+    connection->pollSeconds = SysEnvirons(1, &system) == noErr && system.systemVersion < 0x0700
+        ? kSystem6PollSeconds : kPollSeconds;
     connection->nextNumber = 1;
     GetDateTime(&time);
     connection->nonce = (time * 60 + TickCount()) ^ (unsigned long)Random() << 16;
@@ -861,7 +867,7 @@ static void RunJoined(Connection *connection) {
         Put(request, connection->run, 4);
         Put(request, connection->lastEvent, 4);
         Put(request, connection->newestPeople, 4);
-        Put(request, kPollSeconds, 1);
+        Put(request, connection->pollSeconds, 1);
         Put(request, IsUnattended(), 1);
         Put(request, connection->writersMark, 4);
         if (Start(connection, request, kPoll, false) != noErr) {
