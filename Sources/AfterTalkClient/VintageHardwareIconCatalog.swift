@@ -10,6 +10,7 @@
 // ArgumentParser dependencies so GUI, CLI, MCP, and WASI share one implementation.
 
 public import Foundation
+import PAPProtocol
 import Utilities
 
 // MARK: - Selectable Vintage Hardware Icons
@@ -780,26 +781,27 @@ public enum VintageHardwareIconCatalog {
         }
 
         for raw in signals {
-            if let classified = classifyPrinterSignal(raw) {
+            if let classified = printerIcon(forNBPType: raw) {
                 return classified
             }
         }
         return .laserWriter
     }
 
-    /// Returns `true` when an AppleTalk NBP type string identifies a StyleWriter,
-    /// Color StyleWriter, GrayShare, HP DeskWriter, or EPSON Stylus inkjet printer.
-    public static func isStyleWriterOrDeskWriterNBPType(_ rawType: String) -> Bool {
-        classifyPrinterSignal(rawType) == .styleWriter
-    }
-
-    private static func classifyPrinterSignal(_ raw: String) -> VintageHardwareIcon? {
+    /// The icon for an NBP type, or for the name of a printer or its model.
+    public static func printerIcon(forNBPType raw: String) -> VintageHardwareIcon? {
+        if let printer = ClassicPrinterType.from(nbpType: raw) {
+            switch printer.kind {
+            case .laser: return .laserWriter
+            case .dotMatrix: return .imageWriter
+            case .inkjet: return .styleWriter
+            }
+        }
         let trimmed = raw.trimmingASCIIWhitespace().lowercased()
         guard !trimmed.isEmpty else { return nil }
 
-        // Dot-matrix ImageWriter II / LQ (strictly matching NBP types "ImageWriter", "ImageWriter II", "LQ", "ImageWriter LQ")
-        if trimmed == "lq"
-            || trimmed.contains("imagewriter")
+        // Dot-matrix ImageWriter II / LQ
+        if trimmed.contains("imagewriter")
             || trimmed.contains("image writer") {
             return .imageWriter
         }
@@ -818,8 +820,7 @@ public enum VintageHardwareIconCatalog {
         // PostScript LaserWriter / LaserJet
         if trimmed.contains("laserwriter")
             || trimmed.contains("laser writer")
-            || trimmed.contains("laserjet")
-            || trimmed == "lwselect300" {
+            || trimmed.contains("laserjet") {
             return .laserWriter
         }
 

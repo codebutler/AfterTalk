@@ -18,6 +18,7 @@ import Logging
 import AFPSession
 import AfterTalkClient
 import CrashReporting
+import PAPProtocol
 import Utilities
 
 /// Logging can be set up only once in a process.
@@ -78,6 +79,7 @@ struct GlobalOptions: ParsableArguments {
 
         // Start privacy-preserving crash reporting once (strictly idempotent,
         // complete no-op when unconfigured, in DEBUG/CI, or opted out).
+        CrashReportSanitizer.addNBPTypes(ClassicPrinterType.allKnownNBPTypes)
         CrashReportingService.shared.startIfAllowed(
             config: .forComponent(.cli, appVersion: AfterTalkVersionResolver.resolve(probe: .current()).versionString)
         )

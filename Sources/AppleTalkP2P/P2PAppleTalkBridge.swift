@@ -13,6 +13,7 @@ import Utilities
 public import AfterTalkChat
 public import AppleTalkCore
 public import AppleTalkRouter
+import PAPProtocol
 
 private let bridgeLogger = Logger(label: "com.codebutler.aftertalk.p2p.bridge")
 
@@ -149,27 +150,15 @@ public enum P2PPacketPolicyFilter {
         entityType.lowercased().contains("afpserver")
     }
 
-    /// Returns `true` if `entityType` matches any Classic Mac AppleTalk printer NBP type
-    /// (case-insensitive per *Inside AppleTalk, 2nd Ed.*, Ch. 7 pp. 7-4–7-6, Ch. 10 pp. 10-19–10-21):
-    /// - PostScript LaserWriter (`"LaserWriter"`, `"LaserWriter_CSCP"`)
-    /// - Apple ImageWriter II & LQ (`"ImageWriter"`, `"LQ"` per `LQ AppleTalk ImageWriter` `STR -4096`)
-    /// - HP DeskWriter (`"DeskWriter"` per `DW 3.1 (AppleTalk)` `STR -4096`)
-    /// - Apple Color StyleWriter / GrayShare / Printer Share (`"StyleWriter"`, `"StyleWriter1200"`,
-    ///   `"ColorStyleWriter2400"`, `"ColorStyleWriterPro"`, `"GrayShare"`, `"Printer Share"`)
-    /// - LaserWriter 300 and Canon BJC-4550 shared by a Mac (`"LWSelect300"`, `"BJC-4550.Backgrounder"`) and EPSON
-    ///   Stylus (`"EPSONLQ2"`)
+    /// Whether `entityType` is that of a printer (*Inside AppleTalk, 2nd Ed.*, Ch. 7 pp. 7-4 to 7-6).
+    ///
+    /// Every printer that AfterTalk can print to counts (``ClassicPrinterType``), and also every type with the name of
+    /// a printer family in it, so that a peer can't reach a printer that AfterTalk knows nothing about.
     public static func isClassicPrinterNBPEntityType(_ entityType: String) -> Bool {
-        let lowered = entityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if ["lq", "epsonlq2", "epson stylus color 880", "bjc-4550.backgrounder", "lwselect300"].contains(lowered) {
-            return true
-        }
-        return lowered.contains("laserwriter")
-            || lowered.contains("imagewriter")
-            || lowered.contains("deskwriter")
-            || lowered.contains("stylewriter")
-            || lowered.contains("grayshare")
-            || lowered.contains("printer share")
-            || lowered.contains("printershare")
+        if ClassicPrinterType.from(nbpType: entityType) != nil { return true }
+        let lowered = entityType.lowercased()
+        return ["laserwriter", "imagewriter", "deskwriter", "stylewriter", "grayshare", "printer share", "printershare"]
+            .contains { lowered.contains($0) }
     }
 
     /// Extracts the first NBP tuple's entity type Pascal string from an NBP packet payload

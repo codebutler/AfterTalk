@@ -752,16 +752,9 @@ public enum RemoteHostInspectorService {
         return out
     }
 
-    /// Returns `true` for PAP-capable printer NBP types (`LaserWriter`, `ImageWriter`, `LQ`,
-    /// `DeskWriter`), and `false` for ADSP GrayShare (`StyleWriter*`) which do not speak PAP
-    /// (`docs/reverse-engineering/05-printers.md`).
+    /// Whether a printer of this NBP type answers a PAP status request (``ClassicPrinterType/speaksPAP``).
     public static func isPAPStatusSupported(nbpType: String) -> Bool {
-        if let printerType = ClassicPrinterType.from(nbpType: nbpType) {
-            return printerType.transport == .pap
-        }
-        let lower = nbpType.lowercased()
-        if lower.contains("stylewriter") { return false }
-        return lower == "laserwriter" || lower == "imagewriter" || lower == "lq" || lower == "deskwriter"
+        ClassicPrinterType.from(nbpType: nbpType)?.speaksPAP ?? false
     }
 
     // MARK: - Individual Protocol Probes

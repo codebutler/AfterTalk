@@ -194,6 +194,7 @@ struct PeerDiscoveryTests {
 
 /// A driver for one more kind of printer.
 private struct OtherDriver: PrinterDriver {
+    let printers: [ClassicPrinterType] = []
     func supports(nbpType: String) -> Bool { nbpType == "ColorShare" }
     func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data { Data() }
     func status(of printer: AppleTalkAddress, over link: PrinterLink) async throws -> PrinterStatus { .init(text: "") }

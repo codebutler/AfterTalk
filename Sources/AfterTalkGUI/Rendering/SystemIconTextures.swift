@@ -413,17 +413,17 @@ final class SystemIconTextures {
     /// Returns the 32x32 or 16x16 Classic Mac Platinum printer icon for a `ClassicPrinterType`
     /// (ImageWriter II / LQ dot-matrix, StyleWriter / DeskWriter inkjet, or LaserWriter PostScript).
     func printerIcon(for printerType: ClassicPrinterType, large: Bool) -> ImTextureID {
-        switch printerType {
-        case .imageWriterII, .imageWriterLQ:
+        switch printerType.kind {
+        case .dotMatrix:
             let tex = large ? imageWriter32 : imageWriter16
             if tex != ImTextureID_Invalid { return tex }
             return large ? laserWriter32 : laserWriter16
-        case .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter4500, .colorStyleWriter6500:
+        case .inkjet:
             let tex = large ? styleWriter32 : styleWriter16
             if tex != ImTextureID_Invalid { return tex }
             if styleWriter32 != ImTextureID_Invalid { return styleWriter32 }
             return large ? laserWriter32 : laserWriter16
-        case .laserWriter, .laserWriter300:
+        case .laser:
             return large ? laserWriter32 : laserWriter16
         }
     }
@@ -435,11 +435,7 @@ final class SystemIconTextures {
         if let printerType = ClassicPrinterType.from(nbpType: nbpType) {
             return printerIcon(for: printerType, large: large)
         }
-        if NetworkMapSnapshot.isImageWriterNBPType(nbpType) {
-            let tex = large ? imageWriter32 : imageWriter16
-            if tex != ImTextureID_Invalid { return tex }
-        }
-        if VintageHardwareIconCatalog.isStyleWriterOrDeskWriterNBPType(nbpType) {
+        if VintageHardwareIconCatalog.printerIcon(forNBPType: nbpType) == .styleWriter {
             let tex = large ? styleWriter32 : styleWriter16
             if tex != ImTextureID_Invalid { return tex }
             if styleWriter32 != ImTextureID_Invalid { return styleWriter32 }

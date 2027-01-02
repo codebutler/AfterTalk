@@ -224,7 +224,7 @@ public actor PAPMultiPrinterServer {
         case .shared(let source): (source, nil)
         case .host(let host): (host, configuration.slsSocket)
         }
-        guard configuration.printerType.transport == .adspGrayShare else {
+        guard configuration.printerType.virtual?.isSharedByMac == true else {
             return PAPServer(
                 source: source, listeningSocket: socket, configuration: configuration, onJobReceived: onJobReceived
             )

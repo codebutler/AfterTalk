@@ -87,15 +87,9 @@ public struct AirPrintBridgedPrinterConfig: Codable, Equatable, Hashable, Sendab
         Self.deriveUUID(seed: "aftertalk:airprint:\(id):\(appleTalkTarget):\(printerType.rawValue)")
     }
 
-    /// Default color capability hint for each classic printer family.
-    ///
-    /// Off for the Color StyleWriter 4100 and 4500: the 4100 may hold its black cartridge, the network doesn't say, and
-    /// a page in color needs the other one. Whoever shares the printer can turn color on.
+    /// Whether to offer color when whoever shares the printer hasn't chosen.
     public static func defaultColorSupport(for type: ClassicPrinterType) -> Bool {
-        switch type {
-        case .laserWriter, .laserWriter300, .colorStyleWriter4500: return false
-        case .imageWriterII, .imageWriterLQ, .deskWriter, .styleWriter, .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter6500: return true
-        }
+        type.offersColor
     }
 
     /// Convert an arbitrary printer name into a clean lowercase URL slug (`a-z`, `0-9`, `-`).

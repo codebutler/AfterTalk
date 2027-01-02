@@ -299,7 +299,7 @@ public enum PrintOutputBackend {
                 data: data,
                 directory: directory,
                 baseName: baseName,
-                ext: printerType.rawFileExtension,
+                ext: (printerType.virtual ?? .unknown).fileExtension,
                 formatLabel: "Raw"
             ).outputURL
         }
@@ -433,7 +433,7 @@ public enum PrintOutputBackend {
     ) throws -> PrintOutputResult {
         let effectiveTitle = (title?.isEmpty == false) ? title! : "\(printerType.displayName) Job"
         let baseName = makeSafeBaseName(title: effectiveTitle, date: receivedAt)
-        let rawExt = printerType.rawFileExtension
+        let rawExt = (printerType.virtual ?? .unknown).fileExtension
 
         // Raw output saves original wire bytes directly with no decoding.
         if case .saveRaw(let directory) = mode {
@@ -466,26 +466,7 @@ public enum PrintOutputBackend {
             }
         }
 
-        let diagnosticNote: String?
-        let isTruncated: Bool
-        switch printerType {
-        case .imageWriterII, .imageWriterLQ:
-            let model: ImageWriterModel = (printerType == .imageWriterLQ) ? .imageWriterLQ : .imageWriterII
-            isTruncated = try ImageWriterDecoder(
-                options: ImageWriterDecoderOptions(model: model, greenBarPaper: options.greenBarPaper)
-            ).decode(data, limits: .streaming, onPage: output).isTruncated
-            diagnosticNote = nil
-        case .deskWriter:
-            isTruncated = try PCL3Decoder().decode(data, limits: .streaming, onPage: output).isTruncated
-            diagnosticNote = nil
-        case .styleWriter:
-            let res = try StyleWriterDecoder().decode(data, limits: .streaming, onPage: output)
-            isTruncated = res.isTruncated
-            diagnosticNote = res.summary
-        case .laserWriter, .epsonStylus, .epsonShared, .canonShared, .colorStyleWriter4500, .colorStyleWriter6500, .laserWriter300:
-            isTruncated = false
-            diagnosticNote = nil
-        }
+        let (isTruncated, diagnosticNote) = try printerType.virtual?.decode?(data, options, output) ?? (false, nil)
 
         // If the stream is an opaque proprietary binary spool (e.g., ColorShare QuickDraw bands),
         // preserve it losslessly as raw spool bytes.
@@ -696,21 +677,23 @@ public enum PrintOutputBackend {
     }
 
     /// Prepare a local file for transmission to any classic AppleTalk printer over PAP:
-    /// - `.laserWriter`: delegates to ``preparePostScript(from:)``.
-    /// - `.styleWriter`, `.laserWriter300`: throws ``PrintBackendError/printerNotSupported(_:)``. ``StyleWriterPrinterDriver`` makes its jobs.
-    /// - `.imageWriterII`, `.imageWriterLQ`, `.deskWriter`, `.epsonStylus`, `.colorStyleWriter4500`, `.colorStyleWriter6500`:
+    /// - PostScript printers: delegates to ``preparePostScript(from:)``.
+    /// - Printers that a Mac shares: throws ``PrintBackendError/printerNotSupported(_:)``. Their drivers make the jobs.
+    /// - Printers with commands of their own (``RasterPrinterFormat``):
     ///   - Raw printer escape streams (`.iw2`, `.iwlq`, `.pcl`, `.prn`, `.raw`, or leading `ESC`) pass through verbatim.
     ///   - Raster images (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.ppm`, `.tif`, `.tiff`, `.gif`) are decoded to RGBA
-    ///     and encoded with ``VintagePrinterEncoder``.
-    ///   - Plain text files are encoded with ``VintagePrinterEncoder`` for the target printer.
+    ///     and encoded for the printer.
+    ///   - Plain text files are encoded for the printer.
     public static func prepareJob(
         from fileURL: URL,
         for printerType: ClassicPrinterType,
         colorMode: Bool = false
     ) throws -> Data {
-        guard printerType.transport == .pap else { throw PrintBackendError.printerNotSupported(printerType) }
-        if printerType == .laserWriter {
-            return try preparePostScript(from: fileURL, colorMode: colorMode)
+        let format: RasterPrinterFormat
+        switch printerType.jobFormat {
+        case .postScript: return try preparePostScript(from: fileURL, colorMode: colorMode)
+        case .printFile: throw PrintBackendError.printerNotSupported(printerType)
+        case .raster(let raster): format = raster
         }
         let rawData: Data
         do {
@@ -727,54 +710,18 @@ public enum PrintOutputBackend {
 
         #if !os(WASI)
         if imageExts.contains(ext) || rawData.starts(with: Data(RasterPageEncoder.pngSignature)) {
-            let area = printerType.printableArea
-            if let image = loadRasterImage(from: rawData, maxWidth: area.width) {
+            if let image = loadRasterImage(from: rawData, maxWidth: format.width) {
                 // One pixel per point, as on a Mac's screen, or smaller where the page can't hold that.
-                let page = image.sized(maxWidth: area.width, maxHeight: area.height, dpi: area.dpi)
+                let page = image.sized(maxWidth: format.width, maxHeight: format.height, dpi: format.dpi)
                     .dithered(color: colorMode)
-                switch printerType {
-                case .imageWriterII:
-                    return VintagePrinterEncoder.encodeImageForImageWriterII(page, colorMode: colorMode, pitch: .extended72)
-                case .imageWriterLQ:
-                    return VintagePrinterEncoder.encodeImageForImageWriterLQ(page, colorMode: colorMode)
-                case .colorStyleWriter4500:
-                    return VintagePrinterEncoder.encodeImageForColorStyleWriter4500(page, color: colorMode)
-                case .colorStyleWriter6500:
-                    return VintagePrinterEncoder.encodeImageForColorStyleWriter6500(page, color: colorMode)
-                case .deskWriter:
-                    return VintagePrinterEncoder.encodeImageForDeskWriter(
-                        page,
-                        colorMode: colorMode ? .cmy : .monochrome,
-                        compression: .tiffPackBits,
-                        dpi: area.dpi,
-                        setup: VintagePrinterEncoder.pageSetup(nil)
-                    )
-                case .epsonStylus:
-                    return ESCP2Encoder.encodeImage(page, color: colorMode)
-                case .laserWriter, .styleWriter, .epsonShared, .canonShared, .laserWriter300:
-                    break
-                }
+                return format.page(page, colorMode, nil)
             }
         }
         #endif
 
         // Everything that was not decoded above must be text, not binary printed as characters.
         try requirePlainText(rawData, fileExtension: ext)
-        let text = plainText(rawData)
-        switch printerType {
-        case .imageWriterII:
-            return VintagePrinterEncoder.encodeTextForImageWriterII(text)
-        case .imageWriterLQ:
-            return VintagePrinterEncoder.encodeTextForImageWriterLQ(text)
-        case .deskWriter, .colorStyleWriter4500, .colorStyleWriter6500:
-            return VintagePrinterEncoder.encodeTextForDeskWriter(text)
-        case .epsonStylus:
-            return ESCP2Encoder.encodeText(text)
-        case .laserWriter:
-            return try wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
-        case .styleWriter, .epsonShared, .canonShared, .laserWriter300:
-            throw PrintBackendError.printerNotSupported(printerType)
-        }
+        return format.text(plainText(rawData))
     }
 
     /// File name extensions treated as raster images.
@@ -879,7 +826,7 @@ public enum PrintOutputBackend {
         }
 
         #if !os(WASI)
-        let area = ClassicPrinterType.laserWriter.printableArea
+        let area = (width: 1200, height: 1500, dpi: 150) // 8 by 10 inches
         if isImage(rawData, fileExtension: ext), let image = loadRasterImage(from: rawData, maxWidth: area.width) {
             // One pixel per point, as for the other printers, or smaller where the page can't hold that.
             let page = image.sized(maxWidth: area.width, maxHeight: area.height, dpi: area.dpi)

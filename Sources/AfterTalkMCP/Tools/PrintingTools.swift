@@ -6,6 +6,7 @@
 #if !os(WASI)
 import Foundation
 import MCP
+import PAPProtocol
 
 /// `print_printers`: finds printers and asks for their state.
 struct PrintPrintersTool: MCPToolHandler {
@@ -14,7 +15,7 @@ struct PrintPrintersTool: MCPToolHandler {
     var definition: Tool {
         Tool(
             name: "print_printers",
-            description: "Discover AppleTalk printers (LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, EPSON Stylus, Color StyleWriter / GrayShare) via NBP and query live PAP status, or query one specific printer, plus list local CUPS printers.",
+            description: "Discover AppleTalk printers (\(ClassicPrinterType.nameList)) via NBP and query live PAP status, or query one specific printer, plus list local CUPS printers.",
             inputSchema: objSchema(properties: [
                 "printer": ["type": "string", "description": "Optional specific printer NBP name or net.node.socket."],
                 "transport": transportSchema(),
@@ -46,15 +47,15 @@ struct PrintSendTool: MCPToolHandler {
     var definition: Tool {
         Tool(
             name: "print_send",
-            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to a LaserWriter, ImageWriter II/LQ, DeskWriter, EPSON Stylus, Color StyleWriter 4100, 4500 or 6500, or a Mac-shared StyleWriter, LaserWriter 300, EPSON SC 880 or Canon BJC-4550. Only a LaserWriter takes PostScript and PDF.",
+            description: "Send a local file (.ps, .pdf, .txt, .png, .jpg, or raw printer stream), inline text, or PostScript payload to an AppleTalk printer: \(ClassicPrinterType.nameList). Only a LaserWriter takes PostScript and PDF.",
             inputSchema: objSchema(
                 properties: [
                     "printer": ["type": "string"],
                     "local_path": ["type": "string"],
                     "text_content": ["type": "string"],
                     "postscript_content": ["type": "string"],
-                    "printer_type": ["type": "string", "enum": ["laserwriter", "imagewriter", "lq", "deskwriter", "stylewriter", "epson", "sc880", "bjc4550", "csw4500", "csw6500", "lw300"]],
-                    "color": ["type": "boolean", "description": "Enable 4-color CMYK ribbon/ink encoding for ImageWriter II/LQ, DeskWriter or EPSON Stylus, or color for a Color StyleWriter or a color LaserWriter (default false)."],
+                    "printer_type": ["type": "string", "enum": .array(ClassicPrinterType.allCases.map { .string($0.rawValue) })],
+                    "color": ["type": "boolean", "description": "Print in color, if the printer and its ribbon or ink can (default false)."],
                     "transport": transportSchema(),
                     "zone": ["type": "string"],
                 ],

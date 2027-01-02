@@ -407,8 +407,7 @@ extension AppState {
             openNetworkMapInspector(for: matched)
             return
         }
-        let isIW = printer.type.caseInsensitiveCompare("ImageWriter") == .orderedSame
-            || printer.type.caseInsensitiveCompare("LQ") == .orderedSame
+        let isIW = ClassicPrinterType.from(nbpType: printer.type)?.kind == .dotMatrix
         let node = NetworkMapNode(
             id: "chooser:printer:\(printer.id)",
             kind: .localDevice,
