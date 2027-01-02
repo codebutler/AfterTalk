@@ -9,6 +9,7 @@
 
 import AppleTalkCore
 import Foundation
+import Shared
 import Utilities
 
 /// Error thrown in the WASI web demo when a user attempts to connect over TCP/UDP
