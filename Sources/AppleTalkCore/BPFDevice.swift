@@ -5,6 +5,9 @@ import NIOConcurrencyHelpers
 
 /// Berkeley Packet Filter device for raw Ethernet I/O on macOS.
 /// Conforms to RawEthernetIO for use with NIO.
+///
+/// `Sendable` without a check: `init` sets the device up before anyone else has it. Afterwards `fd` and
+/// `pendingFrames` are only used while holding `lock`, and the rest does not change.
 public final class BPFDevice: RawEthernetIO, IPv4FilteringDevice, @unchecked Sendable {
     public enum BPFError: Swift.Error {
         case noAvailableDevice

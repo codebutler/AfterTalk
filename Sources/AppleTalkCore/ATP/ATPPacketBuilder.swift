@@ -259,10 +259,11 @@ extension ATPPacketBuilder {
     }
 }
 
-/// ATP `TRel` release-timer indicator encoded in bits `2..0` of an XO `TReq` control byte
-/// (*Inside AppleTalk, Second Edition*, Ch. 9 Fig. 9-7 & pp. 9-15–9-16; verified in Classic
-/// Mac OS System 7.6.1 `.ATP` `DRVR:10` `0x854..0x86a` and Open Transport 1.1.2 `OTLib$atp`
-/// `CD25:25` `FUN_10001568` / `FUN_10002188`).
+/// How long the other side keeps the response of an exactly-once request.
+///
+/// It is in bits 2 to 0 of the control byte of a `TReq` (*Inside AppleTalk, Second Edition*, Ch. 9 Fig. 9-7 and
+/// pp. 9-15–9-16). System 7.6.1 and Open Transport 1.1.2 do the same:
+/// `docs/reverse-engineering/09-appletalk-core-aurp.md` section 5.1.
 public enum ATPReleaseTimeout: UInt8, Sendable, Equatable, CaseIterable {
     /// Default 30-second responder `TRel` timer (`0b000`).
     case seconds30 = 0

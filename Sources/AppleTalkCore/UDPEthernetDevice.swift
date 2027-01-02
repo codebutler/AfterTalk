@@ -35,7 +35,7 @@ import Glibc
 
 // MARK: - UDPEthernetSpec (WASI-safe)
 
-/// Parsed endpoint specification for a raw-Ethernet-over-UDP (`udp://`) EtherTalk link.
+/// The addresses in a `udp://` interface, which carries Ethernet frames in UDP packets.
 ///
 /// Each UDP datagram on the wire carries one raw IEEE 802.3 / Ethernet II frame
 /// (minimum 14-byte MAC header, zero framing header) matching QEMU's `-netdev dgram`
@@ -377,14 +377,9 @@ public enum UDPEthernetError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Raw Ethernet L2 frame device carried over unprivileged IPv4 UDP datagrams.
+/// An Ethernet device whose frames travel in UDP packets, so that it needs no root rights.
 ///
-/// Conforms to ``RawEthernetIO`` (the same protocol implemented by ``BPFDevice`` on macOS
-/// and ``AFPacketDevice`` on Linux), so every AfterTalk subsystem (`LocalAppleTalkService`,
-/// `EtherTalkRouterPort`, `AppleTalkIOAdapter`, `RawFrameSource`, `AFPServer`, `PAPProtocol`,
-/// `PPCToolbox`, `MacIPGateway`, `TimeServer`, `AppleNetworkAssistant`, `aft talk ...`) works
-/// transparently over `--interface udp://127.0.0.1:<hubPort>` with zero `sudo`, zero
-/// `/dev/bpf`, and zero `vmnet`.
+/// It can be used wherever ``BPFDevice`` and ``AFPacketDevice`` can, with `--interface udp://127.0.0.1:<hubPort>`.
 ///
 /// Wire compatibility:
 /// - Sends and receives raw IEEE 802.3 / Ethernet II frames (14-byte header + payload, no FCS)
@@ -395,10 +390,8 @@ public enum UDPEthernetError: Error, LocalizedError, Sendable {
 ///   on close, transmits ``UDPEthernetSpec/deregistrationMagic`` (`AFTL2BYE`).
 /// - Applies the same EtherTalk Phase 2 LLC/SNAP and Ethernet II AppleTalk/AARP receive
 ///   filter as `BPFDevice` / `AFPacketDevice` when `enableSNAPFilter == true`.
-/// - Implements event-driven ``waitForFrames(until:)`` via `DescriptorReadWaiter` so `LocalAppleTalkService` parks with zero CPU spin
-///   while remaining completely compatible with `RawFrameSource` (which monitors
-///   ``fileDescriptor`` directly and never calls ``waitForFrames(until:)``).
-public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
+/// - `RawFrameSource` watches ``fileDescriptor`` itself and never calls ``waitForFrames(until:)``.
+public final class UDPEthernetDevice: RawEthernetIO, Sendable {
     private static let nextInstanceSequence = NIOLockedValueBox<UInt8>(0)
 
     private static func allocateSequence() -> UInt8 {
@@ -418,11 +411,13 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
     /// Whether incoming frames are filtered to AppleTalk DDP (`0x809B`) and AARP (`0x80F3`).
     public let enableSNAPFilter: Bool
 
-    private let lock = NIOLock()
+    private struct State {
+        var fd: Int32
+        var closed = false
+        var keepaliveTimer: SourceBox<any DispatchSourceTimer>?
+    }
+    private let state: Locked<State>
     private let remoteAddr: sockaddr_in
-    private var fd: Int32 = -1
-    private var closed = false
-    private var keepaliveTimer: (any DispatchSourceTimer)?
     /// Owns and closes the socket.
     private let readWaiter: DescriptorReadWaiter
     private let maxFramesPerRead = 64
@@ -431,7 +426,7 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
 
     /// The underlying non-blocking IPv4 UDP socket descriptor for kqueue/epoll monitoring.
     public var fileDescriptor: Int32 {
-        lock.withLock { fd }
+        state.withLock { $0.fd }
     }
 
     /// Device-owned 6-byte Ethernet MAC address (`02:AF:7A:...`).
@@ -566,7 +561,7 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
                 throw UDPEthernetError.socketFailed(operation: "F_SETFL", errno: errno)
             }
 
-            self.fd = sockFD
+            state = Locked(State(fd: sockFD))
             self.boundLocalPort = assignedPort
             self.readWaiter = DescriptorReadWaiter(
                 descriptor: sockFD, label: "com.codebutler.aftertalk.udpeth.wait.\(assignedPort)"
@@ -583,7 +578,7 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
             // and refresh AFTL2REG every 60s so idle daemons (TimeLord, MacIP, PAP, sniffers)
             // never age out of l2_hub.py's 300s dynamic peer TTL.
             sendControlDatagram(UDPEthernetSpec.registrationMagic, on: sockFD)
-            startKeepaliveTimerLocked()
+            startKeepaliveTimer()
 
             let macString = self.hardwareAddress.map { $0.hex(2) }.joined(separator: ":")
             udpEthLogger.debug("Opened UDP Ethernet device local=\(spec.localHost):\(assignedPort) remote=\(spec.remoteHost):\(spec.remotePort) mac=\(macString)")
@@ -605,7 +600,7 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
     /// When `enableSNAPFilter` is enabled, frames that do not carry EtherTalk DDP (`0x809B`)
     /// or AARP (`0x80F3`) over IEEE 802.3 LLC/SNAP or Ethernet II are filtered out.
     public func readFrames() throws -> [Data] {
-        let currentFD = lock.withLock { fd }
+        let currentFD = state.withLock { $0.fd }
         guard currentFD >= 0 else { throw UDPEthernetError.notOpen }
 
         var frames: [Data] = []
@@ -673,7 +668,7 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
     public func writeFrame(_ frame: Data) throws {
         guard !frame.isEmpty else { return }
         guard frame.count >= UDPEthernetSpec.minimumEthernetFrameLength else { return }
-        let currentFD = lock.withLock { fd }
+        let currentFD = state.withLock { $0.fd }
         guard currentFD >= 0 else { throw UDPEthernetError.notOpen }
 
         var target = remoteAddr
@@ -707,16 +702,16 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
 
     /// Deregisters from the L2 hub, wakes any waiting readers, and releases the UDP socket.
     public func close() {
-        let (openFD, timer): (Int32, (any DispatchSourceTimer)?) = lock.withLock {
-            guard !closed else { return (-1, nil) }
-            closed = true
+        let (openFD, timer): (Int32, SourceBox<any DispatchSourceTimer>?) = state.withLock { state in
+            guard !state.closed else { return (-1, nil) }
+            state.closed = true
             defer {
-                fd = -1
-                keepaliveTimer = nil
+                state.fd = -1
+                state.keepaliveTimer = nil
             }
-            return (fd, keepaliveTimer)
+            return (state.fd, state.keepaliveTimer)
         }
-        timer?.cancel()
+        timer?.value.cancel()
         guard openFD >= 0 else { return }
         sendControlDatagram(UDPEthernetSpec.deregistrationMagic, on: openFD)
         readWaiter.close()
@@ -724,20 +719,21 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
 
     // MARK: - Private Socket Helpers
 
-    private func startKeepaliveTimerLocked() {
+    private func startKeepaliveTimer() {
         let queue = DispatchQueue(label: "com.codebutler.aftertalk.udpeth.keepalive")
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + .seconds(60), repeating: .seconds(60), leeway: .seconds(5))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            // Hold `lock` across the non-blocking 8-byte control sendto so `close()` cannot
+            // Hold the lock across the non-blocking 8-byte control sendto so `close()` cannot
             // close and allow FD reuse while a keepalive sendto is still executing.
-            self.lock.withLock {
-                guard !self.closed, self.fd >= 0 else { return }
-                self.sendControlDatagram(UDPEthernetSpec.registrationMagic, on: self.fd)
+            self.state.withLock { state in
+                guard !state.closed, state.fd >= 0 else { return }
+                self.sendControlDatagram(UDPEthernetSpec.registrationMagic, on: state.fd)
             }
         }
-        keepaliveTimer = timer
+        let box = SourceBox(timer as any DispatchSourceTimer)
+        state.withLock { $0.keepaliveTimer = box }
         timer.resume()
     }
 

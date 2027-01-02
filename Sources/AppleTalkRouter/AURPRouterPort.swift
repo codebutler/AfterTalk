@@ -11,8 +11,9 @@ import Foundation
 import Logging
 public import AppleTalkCore
 
-/// RFC 1504 AURP exterior-router port bridging UDP 387 (or `AURPLoopbackWireLink` /
-/// `WASIAURPUDPWireLink`) directly into `AppleTalkRouter`'s routing table, ZIT, and DDP forwarder.
+/// A router port that leads through an AURP tunnel (RFC 1504) to another router.
+///
+/// The tunnel uses UDP 387, or `AURPLoopbackWireLink` in tests and `WASIAURPUDPWireLink` in the browser.
 public actor AURPRouterPort: RouterPort {
     public nonisolated let id: String
     public nonisolated let config: RouterPortConfig

@@ -12,23 +12,26 @@ import Utilities
 /// to the `transmit` closure. Readers never spin: `waitForFrames(until:)`
 /// parks the calling task until a frame is delivered, its deadline passes or
 /// it is cancelled, so an idle station costs nothing between frames.
-public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
+public final class QueuedFrameDevice: RawFrameDevice, Sendable {
     private struct Waiter {
         let continuation: CheckedContinuation<Bool, any Error>
         let timer: Task<Void, Never>?
     }
 
-    private let lock = PlatformLock()
+    private struct State {
+        var queue: [Data] = []
+        var dropped = 0
+        var waiters: [UInt64: Waiter] = [:]
+        /// Waits cancelled before they parked (the cancellation handler can run
+        /// before the operation registers its continuation).
+        var cancelledBeforePark: Set<UInt64> = []
+        var nextWaiterID: UInt64 = 0
+        var closed = false
+    }
+
+    private let state = Locked(State())
     private let transmit: @Sendable (Data) -> Void
     private let capacity: Int
-    private var queue: [Data] = []
-    private var dropped = 0
-    private var waiters: [UInt64: Waiter] = [:]
-    /// Waits cancelled before they parked (the cancellation handler can run
-    /// before the operation registers its continuation).
-    private var cancelledBeforePark: Set<UInt64> = []
-    private var nextWaiterID: UInt64 = 0
-    private var closed = false
 
     /// - Parameter capacity: frames held while nobody reads (an RX ring):
     ///   past it the oldest is dropped, so a port nobody drains, or a flood,
@@ -39,19 +42,19 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
     }
 
     /// Frames dropped because the queue was full.
-    public var droppedFrames: Int { lock.withLock { dropped } }
+    public var droppedFrames: Int { state.withLock { $0.dropped } }
 
     /// Queue one received frame and wake every waiting reader.
     public func deliver(_ frame: Data) {
-        let woken: [Waiter] = lock.withLock {
-            guard !closed else { return [] }
-            if queue.count >= capacity {
-                queue.removeFirst(queue.count - capacity + 1)
-                dropped += 1
+        let woken: [Waiter] = state.withLock { state in
+            guard !state.closed else { return [] }
+            if state.queue.count >= capacity {
+                state.queue.removeFirst(state.queue.count - capacity + 1)
+                state.dropped += 1
             }
-            queue.append(frame)
-            defer { waiters.removeAll() }
-            return Array(waiters.values)
+            state.queue.append(frame)
+            defer { state.waiters.removeAll() }
+            return Array(state.waiters.values)
         }
         for waiter in woken {
             waiter.timer?.cancel()
@@ -60,15 +63,15 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
     }
 
     public func readFrames() throws -> [Data] {
-        try lock.withLock {
-            if closed { throw AppleTalkIOError.deviceClosed }
-            defer { queue.removeAll() }
-            return queue
+        try state.withLock { state in
+            if state.closed { throw AppleTalkIOError.deviceClosed }
+            defer { state.queue.removeAll() }
+            return state.queue
         }
     }
 
     public func writeFrame(_ frame: Data) throws {
-        let isClosed = lock.withLock { closed }
+        let isClosed = state.withLock { $0.closed }
         if isClosed { throw AppleTalkIOError.deviceClosed }
         transmit(frame)
     }
@@ -76,11 +79,11 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
     /// Close the port: pending frames are dropped and waiting readers get
     /// `AppleTalkIOError.deviceClosed`.
     public func close() {
-        let woken: [Waiter] = lock.withLock {
-            closed = true
-            queue.removeAll()
-            defer { waiters.removeAll() }
-            return Array(waiters.values)
+        let woken: [Waiter] = state.withLock { state in
+            state.closed = true
+            state.queue.removeAll()
+            defer { state.waiters.removeAll() }
+            return Array(state.waiters.values)
         }
         for waiter in woken {
             waiter.timer?.cancel()
@@ -89,18 +92,18 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
     }
 
     public func waitForFrames(until deadline: ContinuousClock.Instant?) async throws -> Bool {
-        let id: UInt64 = lock.withLock {
-            nextWaiterID += 1
-            return nextWaiterID
+        let id: UInt64 = state.withLock { state in
+            state.nextWaiterID += 1
+            return state.nextWaiterID
         }
         // A wait that was already woken can still be cancelled before it returns.
-        defer { lock.withLock { _ = cancelledBeforePark.remove(id) } }
+        defer { state.withLock { _ = $0.cancelledBeforePark.remove(id) } }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, any Error>) in
-                let outcome: FrameWaitOutcome = lock.withLock {
-                    if closed { return .closed }
-                    if !queue.isEmpty { return .ready }
-                    if cancelledBeforePark.remove(id) != nil { return .cancelled }
+                let outcome: FrameWaitOutcome = state.withLock { state in
+                    if state.closed { return .closed }
+                    if !state.queue.isEmpty { return .ready }
+                    if state.cancelledBeforePark.remove(id) != nil { return .cancelled }
                     if let deadline, deadline <= .now { return .ready }
                     let timer = deadline.map { deadline in
                         Task { [weak self] in
@@ -108,7 +111,7 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
                             self?.wake(id, with: .success(true))
                         }
                     }
-                    waiters[id] = Waiter(continuation: continuation, timer: timer)
+                    state.waiters[id] = Waiter(continuation: continuation, timer: timer)
                     return .parked
                 }
                 switch outcome {
@@ -124,9 +127,9 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
     }
 
     private func wake(_ id: UInt64, with result: Result<Bool, any Error>, rememberIfUnparked: Bool = false) {
-        let waiter: Waiter? = lock.withLock {
-            if let waiter = waiters.removeValue(forKey: id) { return waiter }
-            if rememberIfUnparked { cancelledBeforePark.insert(id) }
+        let waiter: Waiter? = state.withLock { state in
+            if let waiter = state.waiters.removeValue(forKey: id) { return waiter }
+            if rememberIfUnparked { state.cancelledBeforePark.insert(id) }
             return nil
         }
         guard let waiter else { return }

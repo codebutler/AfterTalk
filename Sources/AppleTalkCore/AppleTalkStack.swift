@@ -242,8 +242,9 @@ public enum DDPConstants {
     public static let zisSocket: UInt8 = 6
 }
 
-/// Wire-level Name Binding Protocol (NBP) constants per *Inside AppleTalk,
-/// Second Edition*, Chapter 7, Figures 7-1 & 7-2 (pp. 7-14–7-17) and Appendix C (p. C-9).
+/// Constants of the Name Binding Protocol (NBP) on the wire.
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 7, Figures 7-1 and 7-2 (pp. 7-14–7-17), and Appendix C (p. C-9).
 ///
 /// NBP runs over DDP protocol type `2` (`DDPConstants.protocolNBP`) using the
 /// statically assigned Names Information Socket (`NIS = 2`).
@@ -262,8 +263,9 @@ public enum NBPConstants {
     public static let maxNameLength = 32
 }
 
-/// A single NBP address/name tuple per *Inside AppleTalk, Second Edition*, Chapter 7,
-/// Figure 7-2 (pp. 7-15–7-17).
+/// One entry of an NBP packet: a name and the address that has it.
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 7, Figure 7-2 (pp. 7-15–7-17).
 ///
 /// Wire layout (packed, max 104 bytes):
 /// - Bytes 0–1: Network number (`UInt16`, big-endian)
@@ -307,8 +309,9 @@ public struct NBPTuple: Equatable, Hashable, Sendable {
     }
 }
 
-/// Wire packet encoders for NBP `BrRq`, `LkUp`, `FwdReq`, and `LkUp-Reply` packets
-/// per *Inside AppleTalk, Second Edition*, Chapter 7, Figures 7-1 & 7-2 (pp. 7-14–7-17).
+/// Builds NBP packets: `BrRq`, `LkUp`, `FwdReq` and `LkUp-Reply`.
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 7, Figures 7-1 and 7-2 (pp. 7-14–7-17).
 public enum NBPBuilder {
     /// Build an NBP `BrRq` (Broadcast Request, function `1`, tuple count `1`) packet addressed to
     /// `A-ROUTER`'s NIS (*Inside AppleTalk*, 2nd Ed., Ch. 7 p. 7-11).
@@ -486,8 +489,9 @@ public enum NBPBuilder {
     }
 }
 
-/// Wire packet decoders for NBP requests (`BrRq`, `LkUp`, `FwdReq`) and `LkUp-Reply` packets
-/// per *Inside AppleTalk, Second Edition*, Chapter 7, Figures 7-1 & 7-2 (pp. 7-14–7-17).
+/// Reads NBP packets: the requests `BrRq`, `LkUp` and `FwdReq`, and `LkUp-Reply`.
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 7, Figures 7-1 and 7-2 (pp. 7-14–7-17).
 public enum NBPParser {
     /// Parse an NBP single-tuple request (`BrRq` = 1, `LkUp` = 2, or `FwdReq` = 4),
     /// returning its function code, 8-bit NBP ID, and decoded tuple (including enumerator).
@@ -778,9 +782,10 @@ public enum DDPWireDoctor {
     }
 }
 
-/// Decoded 3-byte LLAP header and trailing DDP bytes inside an EtherTalk Phase 1
-/// (`EtherType 0x809B`) Ethernet II payload (*Inside AppleTalk, 1st Ed.*;
-/// *Inside AppleTalk, 2nd Ed.* Ch. 1 Fig. 1-2 p. 1-7 & Ch. 4 pp. 4-14–4-16).
+/// The LLAP header and the DDP bytes inside an EtherTalk Phase 1 frame.
+///
+/// The header has 3 bytes, and the frame is Ethernet II with `EtherType 0x809B` (*Inside AppleTalk, 1st Ed.*;
+/// *Inside AppleTalk, 2nd Ed.*, Ch. 1 Fig. 1-2 p. 1-7 and Ch. 4 pp. 4-14–4-16).
 public struct EtherTalkPhase1LLAPPayload: Equatable, Sendable {
     /// LLAP destination node ID (`0x01...0xFE`, or `0xFF` for broadcast).
     public let destinationNode: UInt8
@@ -800,9 +805,10 @@ public struct EtherTalkPhase1LLAPPayload: Equatable, Sendable {
     }
 }
 
-/// Ethernet L2 framer and parser supporting both EtherTalk Phase 2 (IEEE 802.3 + LLC/SNAP,
-/// *Inside AppleTalk, 2nd Ed.*, Ch. 3 pp. 3-3–3-8) and EtherTalk Phase 1 (Ethernet II
-/// `EtherType 0x809B` with 3-byte LLAP header & `0x80F3` AARP, *Inside AppleTalk, 1st Ed.*).
+/// Builds and reads the Ethernet frames of EtherTalk Phase 1 and Phase 2.
+///
+/// Phase 2 is IEEE 802.3 with LLC/SNAP (*Inside AppleTalk, 2nd Ed.*, Ch. 3 pp. 3-3–3-8). Phase 1 is Ethernet II:
+/// `EtherType 0x809B` with a 3-byte LLAP header, and `0x80F3` for AARP (*Inside AppleTalk, 1st Ed.*).
 public enum EtherTalkFramer {
     /// Build a Phase 2 IEEE 802.3 LLC/SNAP AppleTalk DDP frame (`08:00:07:80:9B`).
     public static func buildAppleTalkFrame(destination: MacAddress, source: MacAddress, payload: Data) -> Data {
@@ -1309,9 +1315,10 @@ public extension Data {
     }
 }
 
-/// Wire encoder/decoder for AppleTalk Address Resolution Protocol (AARP) packets
-/// per *Inside AppleTalk, Second Edition*, Chapter 2 (Fig. 2-2 p. 2-12) and Chapter 3
-/// (Fig. 3-5 pp. 3-11–3-12), as well as EtherTalk Phase 1 AARP (*Inside AppleTalk, 1st Ed.*).
+/// Builds and reads AARP packets, which find the hardware address of a node.
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 2 (Fig. 2-2 p. 2-12) and Chapter 3 (Fig. 3-5 pp. 3-11–3-12), and
+/// EtherTalk Phase 1 AARP (*Inside AppleTalk, 1st Ed.*).
 public enum AARPHelper {
     /// Build a 4-byte EtherTalk Phase 1 AARP protocol address `[0x00, 0x00, 0x00, node]`
     /// (*Inside AppleTalk, 1st Ed.*: upper 3 bytes must be zero on Phase 1 Ethernet II AARP).

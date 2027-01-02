@@ -226,27 +226,31 @@ public enum SerialPortDiscovery {
 
 #if !os(WASI)
 
-/// Cross-platform POSIX serial port implementation using `termios`, RTS/CTS hardware
-/// flow control, high-speed baud configuration (`IOSSIOSPEED` on macOS, `B1000000`
-/// on Linux), and `DispatchSourceRead` for zero-polling asynchronous RX.
-public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
+/// A serial port on macOS and Linux, with RTS/CTS flow control.
+///
+/// It uses `termios`. Speeds above the standard ones need `IOSSIOSPEED` on macOS and `B1000000` on Linux. A
+/// `DispatchSourceRead` reports received bytes without polling.
+public final class POSIXSerialPort: SerialByteStream, Sendable {
     public let path: String
     public let configuration: SerialPortConfiguration
     public var deviceDescription: String { path }
 
-    private let lock = NSLock()
+    private struct State {
+        var fd: Int32 = -1
+        var readSource: SourceBox<any DispatchSourceRead>?
+        var streamContinuation: AsyncStream<Data>.Continuation?
+        var incomingStream: AsyncStream<Data>?
+        /// Descriptors that are open, including one that is still being closed on the queues.
+        var openDescriptors = 0
+        var closeWaiters: [UInt64: CheckedContinuation<Void, Never>] = [:]
+        var nextCloseWaiter: UInt64 = 0
+    }
+
+    private let state = Locked(State())
     private let ioQueue: DispatchQueue
     /// Dedicated serial TX queue separate from `ioQueue` (`DispatchSourceRead`) so CTS
     /// backpressure inside `writeAllBlockingWithPoll` never starves inbound RX reads or EOF.
     private let txQueue: DispatchQueue
-    private var fd: Int32 = -1
-    private var readSource: (any DispatchSourceRead)?
-    private var streamContinuation: AsyncStream<Data>.Continuation?
-    private var incomingStream: AsyncStream<Data>?
-    /// Descriptors that are open, including one that is still being closed on the queues.
-    private var openDescriptors = 0
-    private var closeWaiters: [UInt64: CheckedContinuation<Void, Never>] = [:]
-    private var nextCloseWaiter: UInt64 = 0
 
     /// macOS `IOSSIOSPEED` ioctl request code (`_IOW('T', 2, speed_t)` from `<IOKit/serial/ioss.h>`).
     #if os(macOS)
@@ -279,7 +283,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     public func open() async throws {
         guard !path.isEmpty else { throw SerialPortError.emptyDevicePath }
 
-        let alreadyOpen: Bool = lock.withLock { fd >= 0 }
+        let alreadyOpen: Bool = state.withLock { $0.fd >= 0 }
         if alreadyOpen { return }
 
         // Execute POSIX open(O_NONBLOCK) and termios/ioctl configuration on the dedicated
@@ -301,7 +305,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     }
 
     private func openSyncOnIOQueue() throws {
-        let alreadyOpen: Bool = lock.withLock { fd >= 0 }
+        let alreadyOpen: Bool = state.withLock { $0.fd >= 0 }
         if alreadyOpen { return }
 
         #if canImport(Darwin)
@@ -343,19 +347,21 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
             self?.descriptorDidClose()
         }
 
-        lock.withLock {
-            self.fd = rawFD
-            self.openDescriptors += 1
-            self.readSource = source
-            self.streamContinuation = capturedCont
-            self.incomingStream = stream
+        let box = SourceBox(source as any DispatchSourceRead)
+        let continuation = capturedCont
+        state.withLock { state in
+            state.fd = rawFD
+            state.openDescriptors += 1
+            state.readSource = box
+            state.streamContinuation = continuation
+            state.incomingStream = stream
         }
         source.resume()
     }
 
     public func incomingBytes() async -> AsyncStream<Data> {
-        lock.withLock {
-            if let existing = incomingStream {
+        state.withLock { state in
+            if let existing = state.incomingStream {
                 return existing
             }
             return AsyncStream { $0.finish() }
@@ -364,7 +370,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
 
     public func write(_ data: Data) async throws {
         guard !data.isEmpty else { return }
-        let currentFD: Int32 = lock.withLock { fd }
+        let currentFD: Int32 = state.withLock { $0.fd }
         guard currentFD >= 0 else { throw SerialPortError.notOpen }
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
@@ -391,49 +397,42 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     public func close() async {
         closeSync()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let waiter: UInt64? = lock.withLock {
-                guard openDescriptors > 0 else { return nil }
-                nextCloseWaiter += 1
-                closeWaiters[nextCloseWaiter] = continuation
-                return nextCloseWaiter
+            let waiter: UInt64? = state.withLock { state in
+                guard state.openDescriptors > 0 else { return nil }
+                state.nextCloseWaiter += 1
+                state.closeWaiters[state.nextCloseWaiter] = continuation
+                return state.nextCloseWaiter
             }
             guard let waiter else {
                 continuation.resume()
                 return
             }
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1) { [self] in
-                lock.withLock { closeWaiters.removeValue(forKey: waiter) }?.resume()
+                state.withLock { $0.closeWaiters.removeValue(forKey: waiter) }?.resume()
             }
         }
     }
 
     private func descriptorDidClose() {
-        let waiters = lock.withLock {
-            openDescriptors -= 1
-            guard openDescriptors == 0 else { return [CheckedContinuation<Void, Never>]() }
-            let waiters = Array(closeWaiters.values)
-            closeWaiters = [:]
+        let waiters = state.withLock { state in
+            state.openDescriptors -= 1
+            guard state.openDescriptors == 0 else { return [CheckedContinuation<Void, Never>]() }
+            let waiters = Array(state.closeWaiters.values)
+            state.closeWaiters = [:]
             return waiters
         }
         for waiter in waiters { waiter.resume() }
     }
 
-    /// Uniquely-owned transfer box for cancelling a detached `DispatchSourceRead` on `txQueue`.
-    /// Required on Linux (`swift-corelibs-libdispatch`), where `DispatchSourceRead` does not
-    /// conform to `Sendable` under Swift 6 strict concurrency checking.
-    private struct DetachedReadSourceBox: @unchecked Sendable {
-        let source: any DispatchSourceRead
-    }
-
     private func closeSync() {
-        let (source, cont, rawFD): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?, Int32) = lock.withLock {
-            let s = readSource
-            let c = streamContinuation
-            let f = fd
-            readSource = nil
-            streamContinuation = nil
-            incomingStream = nil
-            fd = -1
+        let (source, cont, rawFD): (SourceBox<any DispatchSourceRead>?, AsyncStream<Data>.Continuation?, Int32) = state.withLock { state in
+            let s = state.readSource
+            let c = state.streamContinuation
+            let f = state.fd
+            state.readSource = nil
+            state.streamContinuation = nil
+            state.incomingStream = nil
+            state.fd = -1
             return (s, c, f)
         }
         cont?.finish()
@@ -441,9 +440,8 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         // serialized after any active `writeAllBlockingWithPoll` on `txQueue` finishes its
         // <=200ms poll cycle and observes `fd == -1`, preventing FD-reuse races.
         if let source {
-            let box = DetachedReadSourceBox(source: source)
             txQueue.async {
-                box.source.cancel()
+                source.value.cancel()
             }
         } else if rawFD >= 0 {
             txQueue.async {
@@ -573,8 +571,8 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     /// Drain all immediately available bytes from the non-blocking serial file descriptor
     /// into the `AsyncStream` continuation whenever `DispatchSourceRead` fires.
     private func drainReadableBytes() {
-        let (currentFD, cont): (Int32, AsyncStream<Data>.Continuation?) = lock.withLock {
-            (fd, streamContinuation)
+        let (currentFD, cont): (Int32, AsyncStream<Data>.Continuation?) = state.withLock { state in
+            (state.fd, state.streamContinuation)
         }
         guard currentFD >= 0, let cont else { return }
 
@@ -612,7 +610,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     /// A device that takes nothing for ``SerialPortConfiguration/writeStallLimit`` counts as lost: the port is
     /// closed as if it had been unplugged, so that the writes waiting behind this one fail too.
     private func writeAllBlockingWithPoll(_ data: Data) throws {
-        let currentFD: Int32 = lock.withLock { fd }
+        let currentFD: Int32 = state.withLock { $0.fd }
         guard currentFD >= 0 else { throw SerialPortError.notOpen }
 
         try unsafe data.withUnsafeBytes { rawBuf in
@@ -653,7 +651,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
                         throw SerialPortError.writeFailed(errno: EIO, message: "Serial device disconnected")
                     }
                     // Verify port wasn't closed while waiting
-                    let stillOpen: Bool = lock.withLock { fd >= 0 }
+                    let stillOpen: Bool = state.withLock { $0.fd >= 0 }
                     guard stillOpen else { throw SerialPortError.notOpen }
                     if pr == 0 { stalled += .milliseconds(200) }
                     if let limit = configuration.writeStallLimit, stalled >= limit {

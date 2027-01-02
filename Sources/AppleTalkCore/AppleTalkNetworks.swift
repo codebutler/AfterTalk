@@ -636,15 +636,14 @@ private func appleTalkNetworkProblem(_ error: any Error) -> String {
 ///
 /// `Server` is what runs on one network. It can be a server object for each network, or just the name of
 /// the interface, if one object serves all networks.
-public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendable {
+public final class AppleTalkNetworkService<Server: Sendable>: Sendable {
     private enum Phase {
         case new, starting, running(Int), stopped
     }
 
     private let networks: AppleTalkNetworks
     private let joining: AppleTalkNetworks.Joining
-    private let lock = PlatformLock()
-    private var phase = Phase.new
+    private let phase = Locked(Phase.new)
 
     /// - Parameters:
     ///   - start: Starts the server on a network. After an error there must be nothing left to stop.
@@ -678,14 +677,14 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
     /// - Throws: `CancellationError` if ``stop()`` was called. With ``AppleTalkNetworks/init(only:make:)``
     ///   also the reason why the server can't run there. It is stopped then.
     public func start() async throws {
-        let isNew = lock.withLock {
+        let isNew = phase.withLock { phase in
             guard case .new = phase else { return false }
             phase = .starting
             return true
         }
         guard isNew else { throw CancellationError() }
         let id = await networks.add(joining)
-        let isWanted = lock.withLock {
+        let isWanted = phase.withLock { phase in
             guard case .starting = phase else { return false }
             phase = .running(id)
             return true
@@ -704,7 +703,7 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
 
     /// Stops the server on all networks. It can't be started again.
     public func stop() async {
-        let id: Int? = lock.withLock {
+        let id: Int? = phase.withLock { phase in
             defer { phase = .stopped }
             if case .running(let id) = phase { return id }
             return nil
@@ -713,7 +712,7 @@ public final class AppleTalkNetworkService<Server: Sendable>: @unchecked Sendabl
     }
 
     private var id: Int? {
-        if case .running(let id) = lock.withLock({ phase }) { id } else { nil }
+        if case .running(let id) = phase.withLock({ $0 }) { id } else { nil }
     }
 
     /// Every network of now, the one that was found first comes first. Empty while the service is stopped.

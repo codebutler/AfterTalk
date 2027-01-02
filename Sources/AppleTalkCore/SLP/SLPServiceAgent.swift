@@ -55,8 +55,9 @@ public struct SLPBusDatagram: Sendable, Equatable {
     }
 }
 
-/// In-memory UDP multicast/unicast packet bus for deterministic SLPv1 & SLPv2 SA ↔ UA tests
-/// without requiring root privileges or binding system UDP port 427.
+/// A network in memory that carries SLP packets between agents in tests.
+///
+/// It needs no root rights and doesn't use the system's UDP port 427.
 public actor SLPPacketBus {
     /// Asynchronous datagram delivery callback awaited directly by `send(_:)` so in-process
     /// request → reply round-trips execute causally without intermediate background task hops
@@ -203,10 +204,10 @@ public enum SLPAgentError: Error, LocalizedError, Sendable {
     }
 }
 
-/// An active IPv4 address and subnet mask pair belonging to a local network interface,
-/// used by `SLPServiceAgent` to select peer-reachable URLs on multi-homed hosts
-/// (RFC 2608 §6.1 & Mac OS 9.2.2 `SLPPlugin 1.1.5` / `NSL UI Library 1.1.3` `MakeURLListNameFromURL`,
-/// `docs/reverse-engineering/07-netboot-slp.md` §3).
+/// An IPv4 address of this computer, with its subnet mask.
+///
+/// `SLPServiceAgent` uses it to pick a URL that the asking computer can reach, when this one is on several networks
+/// (RFC 2608 §6.1; `docs/reverse-engineering/07-netboot-slp.md` §3 for Mac OS 9.2.2).
 public struct SLPIPv4Subnet: Sendable, Equatable, Hashable {
     /// Dotted-quad IPv4 address of the local interface (e.g. `"192.168.105.1"`).
     public let address: String
@@ -238,8 +239,10 @@ public struct SLPIPv4Subnet: Sendable, Equatable, Hashable {
     }
 }
 
-/// Active non-loopback IPv4 interface enumeration and address formatting helpers for
-/// SLP multicast group membership (RFC 2165 §3.6.2, RFC 2608 §6.1) and PRList matching (RFC 2608 §6.3).
+/// Lists this computer's IPv4 addresses for SLP, without loopback.
+///
+/// SLP joins its multicast group on each of them (RFC 2165 §3.6.2, RFC 2608 §6.1) and finds itself in the list of
+/// previous responders (RFC 2608 §6.3).
 public enum SLPNetworkInterfaceHelper {
     /// Whether `address` is self-assigned (`169.254.x.x`, RFC 3927 §2.1). Only computers on the same cable
     /// can reach it, but without a DHCP server it is the only address there is.
@@ -362,7 +365,7 @@ public enum SLPNetworkInterfaceHelper {
 /// across all active IPv4 interfaces, enables `SO_BROADCAST` (RFC 2165 §3.6.1.1, RFC 2608 §6.1),
 /// and requests ancillary destination IP metadata (`IP_RECVDSTADDR` on macOS, `IP_PKTINFO` on Linux)
 /// so SLPv1 multicast requests are accurately identified despite RFC 2165 having no header multicast flag.
-final class SLPServiceAgentSocket: @unchecked Sendable {
+final class SLPServiceAgentSocket: Sendable {
     /// A received UDP datagram along with its peer socket address and multicast-delivery flag.
     struct ReceivedPacket: Sendable {
         let data: Data
@@ -372,15 +375,19 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         let receivedViaMulticast: Bool
     }
 
-    private let lock = NSLock()
-    private var fd: Int32 = -1
-    private var readSource: (any DispatchSourceRead)?
+    private struct State {
+        var fd: Int32 = -1
+        var readSource: SourceBox<any DispatchSourceRead>?
+        var memberships: [String: MulticastMembership] = [:]
+        var interfaceTimer: SourceBox<any DispatchSourceTimer>?
+        var boundPort: UInt16 = 0
+    }
+
+    private let state = Locked(State())
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.slp.sa.rx", qos: .userInitiated)
-    private var memberships: [String: MulticastMembership] = [:]
-    private var interfaceTimer: (any DispatchSourceTimer)?
     private let wantedInterfaces: @Sendable () -> Set<UInt32>
-    /// Actual bound UDP port (non-zero once `open` succeeds; resolves ephemeral port `0`).
-    private(set) var boundPort: UInt16 = 0
+    /// The port it is bound to, or 0 before ``open(port:multicastGroups:onPacket:)``.
+    var boundPort: UInt16 { state.withLock { $0.boundPort } }
 
     /// - Parameter wantedInterfaces: The indexes of the interfaces to listen on now. Tests pass their own.
     init(wantedInterfaces: @escaping @Sendable () -> Set<UInt32> = { MulticastInterfaces.all() }) {
@@ -487,12 +494,14 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             )
             timer.setEventHandler { [weak self] in self?.refreshInterfaces() }
 
-            lock.withLock {
-                self.fd = sockFD
-                self.memberships = memberships
-                self.boundPort = resolvedPort
-                self.readSource = source
-                self.interfaceTimer = timer
+            let readSource = SourceBox(source as any DispatchSourceRead)
+            let interfaceTimer = SourceBox(timer as any DispatchSourceTimer)
+            state.withLock { state in
+                state.fd = sockFD
+                state.memberships = memberships
+                state.boundPort = resolvedPort
+                state.readSource = readSource
+                state.interfaceTimer = interfaceTimer
             }
             source.resume()
             timer.resume()
@@ -528,29 +537,29 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
     /// services are registered or unregistered while the Service Agent is already running).
     func syncMulticastGroups(_ desiredGroups: Set<String>) throws {
         let wanted = wantedInterfaces()
-        try lock.withLock {
-            guard fd >= 0 else { return }
-            for group in Set(memberships.keys).subtracting(desiredGroups) {
-                var left = memberships.removeValue(forKey: group)
-                left?.update(on: fd, wanted: [])
+        try state.withLock { state in
+            guard state.fd >= 0 else { return }
+            for group in Set(state.memberships.keys).subtracting(desiredGroups) {
+                var left = state.memberships.removeValue(forKey: group)
+                left?.update(on: state.fd, wanted: [])
             }
-            let new = desiredGroups.subtracting(memberships.keys)
-            memberships.merge(try Self.join(new, on: fd, interfaces: wanted)) { $1 }
+            let new = desiredGroups.subtracting(state.memberships.keys)
+            state.memberships.merge(try Self.join(new, on: state.fd, interfaces: wanted)) { $1 }
         }
     }
 
     /// Joins the groups on interfaces that came up, and leaves them on those that are gone.
     func refreshInterfaces() {
         let wanted = wantedInterfaces()
-        lock.withLock {
-            guard fd >= 0 else { return }
-            for group in memberships.keys { memberships[group]?.update(on: fd, wanted: wanted) }
+        state.withLock { state in
+            guard state.fd >= 0 else { return }
+            for group in state.memberships.keys { state.memberships[group]?.update(on: state.fd, wanted: wanted) }
         }
     }
 
     /// Unicast an encoded SLP reply back to the requesting UA's source address and port (RFC 2165 §3.6, RFC 2608 §6.1).
     func send(_ data: Data, to address: sockaddr_in) {
-        let sockFD = lock.withLock { fd }
+        let sockFD = state.withLock { $0.fd }
         guard sockFD >= 0 else { return }
         var dst = address
         unsafe data.withUnsafeBytes { rawBuf in
@@ -566,18 +575,18 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
 
     /// Cancel the read source and close the socket, which also leaves its multicast groups.
     func closeSocket() {
-        let (source, timer) = lock.withLock {
+        let (source, timer) = state.withLock { state in
             defer {
-                fd = -1
-                readSource = nil
-                interfaceTimer = nil
-                memberships = [:]
-                boundPort = 0
+                state.fd = -1
+                state.readSource = nil
+                state.interfaceTimer = nil
+                state.memberships = [:]
+                state.boundPort = 0
             }
-            return (readSource, interfaceTimer)
+            return (state.readSource, state.interfaceTimer)
         }
-        timer?.cancel()
-        source?.cancel()
+        timer?.value.cancel()
+        source?.value.cancel()
     }
 
     /// Drain all currently readable datagrams using `recvmsg` to extract both peer address and destination IP.

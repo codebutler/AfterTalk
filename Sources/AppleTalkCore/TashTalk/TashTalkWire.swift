@@ -35,8 +35,7 @@ import Utilities
 
 // MARK: - Constants & URI Spec Parsing
 
-/// Protocol constants, framing limits, and URI/path spec parsers for TashTalk USB
-/// LocalTalk adapters and the LocalTalk Link Access Protocol (LLAP).
+/// Constants of the TashTalk adapter and of LLAP, and the parser for a port's path.
 ///
 /// Authoritative specifications:
 /// - *Inside AppleTalk, Second Edition* (1990), Ch. 1 (LLAP, pp. 1-4–1-15),

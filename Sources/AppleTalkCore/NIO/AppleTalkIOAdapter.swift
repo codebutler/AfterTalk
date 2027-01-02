@@ -6,26 +6,41 @@
 // This allows existing code (like ASPServer) to use the new efficient I/O layer.
 
 public import Foundation
-import NIOConcurrencyHelpers
 import Logging
 import Utilities
 
 /// Adapter that provides AppleTalkDatagramIO and AppleTalkFrameIO interfaces over AppleTalkIOChannel
-public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @unchecked Sendable {
+public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.ioadapter")
-    private let stateLock = NIOLock()
-    private var channel: AppleTalkIOChannel?
-    private var device: (any RawEthernetIO)?
-    private var readBuffer: [AppleTalkDatagram] = []
-    private var readBufferHead = 0
+
+    private struct State {
+        var channel: AppleTalkIOChannel?
+        var device: (any RawEthernetIO)?
+        var readBuffer: [AppleTalkDatagram] = []
+        var readBufferHead = 0
+        /// Copies of the latest raw frames for `readFrame`. The channel is the only reader of the
+        /// device; a second one would steal frames from it.
+        var frameQueue: QueuedFrameDevice?
+        var unreadFrames: [Data] = []
+        var readTask: Task<Void, Never>?
+        var localAddress: AppleTalkAddress?
+        var isOpen = false
+        var openGeneration: UInt64 = 0
+
+        /// Drops what was read already, once that is all or half of the buffer.
+        mutating func compactReadBuffer() {
+            if readBufferHead >= readBuffer.count {
+                readBuffer.removeAll(keepingCapacity: true)
+                readBufferHead = 0
+            } else if readBufferHead >= 256 && readBufferHead * 2 >= readBuffer.count {
+                readBuffer.removeFirst(readBufferHead)
+                readBufferHead = 0
+            }
+        }
+    }
+
+    private let state = Locked(State())
     private let maxBufferedDatagrams = 4096
-    /// Copies of the latest raw frames for `readFrame`. The channel is the only reader of the
-    /// device; a second one would steal frames from it.
-    private var frameQueue: QueuedFrameDevice?
-    private var unreadFrames: [Data] = []
-    private var readTask: Task<Void, Never>?
-    private var localAddress: AppleTalkAddress?
-    private var isOpen = false
     private let openDevice: @Sendable (_ interface: String, _ promiscuous: Bool) async throws -> any RawEthernetIO
     private let reopenInterval: Duration
 
@@ -48,16 +63,16 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
     }
 
     deinit {
-        let (task, chan, dev) = stateLock.withLock { () -> (Task<Void, Never>?, AppleTalkIOChannel?, (any RawEthernetIO)?) in
-            let t = readTask
-            let c = channel
-            let d = device
-            readTask = nil
-            channel = nil
-            device = nil
-            isOpen = false
-            readBuffer.removeAll()
-            readBufferHead = 0
+        let (task, chan, dev) = state.withLock { state -> (Task<Void, Never>?, AppleTalkIOChannel?, (any RawEthernetIO)?) in
+            let t = state.readTask
+            let c = state.channel
+            let d = state.device
+            state.readTask = nil
+            state.channel = nil
+            state.device = nil
+            state.isOpen = false
+            state.readBuffer.removeAll()
+            state.readBufferHead = 0
             return (t, c, d)
         }
         task?.cancel()
@@ -68,16 +83,15 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
         }
     }
 
-    private var openGeneration: UInt64 = 0
 
     public func open(interface: String, promiscuous: Bool) async throws {
         logger.debug("AppleTalkIOAdapter opening on \(interface)")
 
         // Close any previously open resources before re-opening
         await close()
-        let gen: UInt64 = stateLock.withLock {
-            openGeneration &+= 1
-            return openGeneration
+        let gen: UInt64 = state.withLock { state in
+            state.openGeneration &+= 1
+            return state.openGeneration
         }
 
         let sendInterface = AppleTalkInterfaceSpec.parse(interface).sendInterface
@@ -99,9 +113,9 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
             }
         }
 
-        let keepTask: Bool = stateLock.withLock {
-            guard openGeneration == gen else { return false }
-            self.readTask = task
+        let keepTask: Bool = state.withLock { state in
+            guard state.openGeneration == gen else { return false }
+            state.readTask = task
             return true
         }
         if !keepTask {
@@ -128,15 +142,15 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
 
         // Create and start the channel
         let chan = AppleTalkIOChannel(device: rawDevice, sourceMac: sourceMac)
-        let installed: Bool = stateLock.withLock {
-            guard openGeneration == generation else { return false }
-            let frames = frameQueue ?? QueuedFrameDevice(capacity: 64, transmit: { _ in })
-            frameQueue = frames
+        let installed: Bool = state.withLock { state in
+            guard state.openGeneration == generation else { return false }
+            let frames = state.frameQueue ?? QueuedFrameDevice(capacity: 64, transmit: { _ in })
+            state.frameQueue = frames
             chan.setFrameObserver { frames.deliver($0) }
-            device = rawDevice
-            channel = chan
-            isOpen = true
-            if let localAddress {
+            state.device = rawDevice
+            state.channel = chan
+            state.isOpen = true
+            if let localAddress = state.localAddress {
                 chan.setLocalAddress(localAddress)
             }
             return true
@@ -159,10 +173,10 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
     private func reopenChannel(
         on interface: String, promiscuous: Bool, generation: UInt64
     ) async -> AppleTalkIOChannel? {
-        guard stateLock.withLock({ openGeneration == generation }) else { return nil }
+        guard state.withLock({ $0.openGeneration == generation }) else { return nil }
         logger.warning("Reading from \(interface) stopped. Waiting for the interface to come back.")
         while (try? await Task.sleep(for: reopenInterval)) != nil {
-            guard stateLock.withLock({ openGeneration == generation }) else { return nil }
+            guard state.withLock({ $0.openGeneration == generation }) else { return nil }
             do {
                 let chan = try await openChannel(on: interface, promiscuous: promiscuous, generation: generation)
                 logger.notice("Reading from \(interface) again.")
@@ -175,20 +189,20 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
     }
 
     public func close() async {
-        let (task, chan, dev, frames) = stateLock.withLock { () -> (Task<Void, Never>?, AppleTalkIOChannel?, (any RawEthernetIO)?, QueuedFrameDevice?) in
-            openGeneration &+= 1
-            let t = readTask
-            let c = channel
-            let d = device
-            readTask = nil
-            channel = nil
-            device = nil
-            isOpen = false
-            readBuffer.removeAll()
-            readBufferHead = 0
-            let f = frameQueue
-            frameQueue = nil
-            unreadFrames.removeAll()
+        let (task, chan, dev, frames) = state.withLock { state -> (Task<Void, Never>?, AppleTalkIOChannel?, (any RawEthernetIO)?, QueuedFrameDevice?) in
+            state.openGeneration &+= 1
+            let t = state.readTask
+            let c = state.channel
+            let d = state.device
+            state.readTask = nil
+            state.channel = nil
+            state.device = nil
+            state.isOpen = false
+            state.readBuffer.removeAll()
+            state.readBufferHead = 0
+            let f = state.frameQueue
+            state.frameQueue = nil
+            state.unreadFrames.removeAll()
             return (t, c, d, f)
         }
         task?.cancel()
@@ -202,9 +216,9 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
 
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {
         let address = AppleTalkAddress(network: network, node: node, socket: 0)
-        let chan = stateLock.withLock { () -> AppleTalkIOChannel? in
-            localAddress = address
-            return channel
+        let chan = state.withLock { state -> AppleTalkIOChannel? in
+            state.localAddress = address
+            return state.channel
         }
         chan?.setLocalAddress(address)
     }
@@ -215,7 +229,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
         protocolType: UInt8,
         payload: Data
     ) async throws {
-        guard let chan = stateLock.withLock({ channel }) else {
+        guard let chan = state.withLock({ $0.channel }) else {
             throw NSError(domain: "AppleTalkCore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Channel not open"])
         }
         try await chan.sendDDP(
@@ -232,7 +246,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
         protocolType: UInt8,
         payloads: [Data]
     ) async throws {
-        guard let chan = stateLock.withLock({ channel }) else {
+        guard let chan = state.withLock({ $0.channel }) else {
             throw NSError(domain: "AppleTalkCore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Channel not open"])
         }
         try await chan.sendDDPBatch(
@@ -259,7 +273,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
     // MARK: - AppleTalkFrameIO
 
     public func sendFrame(_ frame: Data) async throws {
-        guard let chan = stateLock.withLock({ channel }) else {
+        guard let chan = state.withLock({ $0.channel }) else {
             throw NSError(domain: "AppleTalkCore", code: 6, userInfo: [NSLocalizedDescriptionKey: "Channel not open"])
         }
         try chan.writeRawFrame(frame)
@@ -272,20 +286,20 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
     /// Reads one frame, parking until one arrives or `deadline` passes.
     public func readFrame(until deadline: ContinuousClock.Instant) async throws -> Data? {
         if let frame = try dequeueFrame() { return frame }
-        guard let frames = stateLock.withLock({ frameQueue }) else { return nil }
+        guard let frames = state.withLock({ $0.frameQueue }) else { return nil }
         _ = try await frames.waitForFrames(until: deadline)
         return try dequeueFrame()
     }
 
     private func dequeueFrame() throws -> Data? {
-        try stateLock.withLock {
-            guard let frameQueue else {
+        try state.withLock { state in
+            guard let frameQueue = state.frameQueue else {
                 throw NSError(domain: "AppleTalkCore", code: 7, userInfo: [NSLocalizedDescriptionKey: "Device not open"])
             }
-            if unreadFrames.isEmpty {
-                unreadFrames = try frameQueue.readFrames()
+            if state.unreadFrames.isEmpty {
+                state.unreadFrames = try frameQueue.readFrames()
             }
-            return unreadFrames.isEmpty ? nil : unreadFrames.removeFirst()
+            return state.unreadFrames.isEmpty ? nil : state.unreadFrames.removeFirst()
         }
     }
 
@@ -302,40 +316,31 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
             protocolType: message.protocolType,
             payload: message.payload
         )
-        stateLock.withLock {
-            let bufferedCount = readBuffer.count - readBufferHead
+        state.withLock { state in
+            let bufferedCount = state.readBuffer.count - state.readBufferHead
             if bufferedCount >= maxBufferedDatagrams {
                 // Drop oldest datagram to enforce bounded memory
-                readBufferHead += 1
+                state.readBufferHead += 1
             }
-            readBuffer.append(datagram)
-            compactBufferIfNeededLocked()
+            state.readBuffer.append(datagram)
+            state.compactReadBuffer()
         }
     }
 
     private func dequeueDatagramOrThrowIfClosed() throws -> AppleTalkDatagram? {
-        try stateLock.withLock {
-            if readBufferHead < readBuffer.count {
-                let datagram = readBuffer[readBufferHead]
-                readBufferHead += 1
-                compactBufferIfNeededLocked()
+        try state.withLock { state in
+            if state.readBufferHead < state.readBuffer.count {
+                let datagram = state.readBuffer[state.readBufferHead]
+                state.readBufferHead += 1
+                state.compactReadBuffer()
                 return datagram
             }
-            guard isOpen else {
+            guard state.isOpen else {
                 throw NSError(domain: "AppleTalkCore", code: 2, userInfo: [NSLocalizedDescriptionKey: "Channel not open"])
             }
             return nil
         }
     }
 
-    private func compactBufferIfNeededLocked() {
-        if readBufferHead >= readBuffer.count {
-            readBuffer.removeAll(keepingCapacity: true)
-            readBufferHead = 0
-        } else if readBufferHead >= 256 && readBufferHead * 2 >= readBuffer.count {
-            readBuffer.removeFirst(readBufferHead)
-            readBufferHead = 0
-        }
-    }
 }
 #endif // !os(WASI)

@@ -13,7 +13,7 @@ import Utilities
 ///
 /// The macOS helper has only one socket for each connection to it. There, every socket gets a connection
 /// and thereby a node of its own (``init(interface:openingEachSocket:)``).
-public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable {
+public final class AppleTalkNetwork: AppleTalkSocketSource, Sendable {
     /// The name of the interface, such as `"en0"` or `"ltoudp://239.192.76.84:1954"`.
     public let interface: String
 
@@ -25,15 +25,19 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
     private let connection: Connection
     /// What to pass to `io.open`, when that differs from ``interface``.
     private let openSpec: String
-    private let lock = PlatformLock()
-    private var hiddenNames = AppleTalkHiddenNames.nothing
-    private var isStopped = false
-    /// Nodes of single sockets, and whether each has started.
-    private var hosts: [(host: AppleTalkSocketHost, hasStarted: Bool)] = []
-    private var numbers = DynamicSocketNumbers()
-    /// A socket for this class itself. It is open as long as the network is.
-    private var ownSocket: (any AppleTalkServerSocket)?
-    private var mark: NBPName?
+
+    private struct State {
+        var hiddenNames = AppleTalkHiddenNames.nothing
+        var isStopped = false
+        /// Nodes of single sockets, and whether each has started.
+        var hosts: [(host: AppleTalkSocketHost, hasStarted: Bool)] = []
+        var numbers = DynamicSocketNumbers()
+        /// A socket for this class itself. It is open as long as the network is.
+        var ownSocket: (any AppleTalkServerSocket)?
+        var mark: NBPName?
+    }
+
+    private let state = Locked(State())
 
     /// A network that `io` connects to. Nothing else may read from it.
     public init(interface: String, openSpec: String? = nil, io: any AppleTalkDatagramIO) {
@@ -55,7 +59,7 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
     /// The address of the node, or of the first one if each socket has its own. `nil` when the network is
     /// not open.
     public var address: AppleTalkAddress? {
-        guard let socket = lock.withLock({ ownSocket }), !Self.isClosed(socket) else { return nil }
+        guard let socket = state.withLock({ $0.ownSocket }), !Self.isClosed(socket) else { return nil }
         let address = socket.boundAddress
         return AppleTalkAddress(network: address.network, node: address.node, socket: 0)
     }
@@ -71,7 +75,7 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
     ///
     /// - Parameter mark: See ``networksInReach()``.
     func start(mark: NBPName) async throws {
-        lock.withLock { self.mark = mark }
+        state.withLock { $0.mark = mark }
         do {
             if case .shared(let host) = connection {
                 host.mark = mark
@@ -79,7 +83,7 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
             }
             let socket = try await bindSocket(nil)
             sharedHost?.isOnlyForProbes(socket.boundAddress.socket)
-            lock.withLock { ownSocket = socket }
+            state.withLock { $0.ownSocket = socket }
         } catch {
             await stop()
             throw error
@@ -88,11 +92,11 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
 
     /// Closes all sockets and leaves the network.
     func stop() async {
-        let open = lock.withLock {
-            isStopped = true
-            ownSocket = nil
-            defer { hosts = [] }
-            return hosts
+        let open = state.withLock { state in
+            state.isStopped = true
+            state.ownSocket = nil
+            defer { state.hosts = [] }
+            return state.hosts
         }
         for (host, _) in open { await host.stop() }
         if case .shared(let host) = connection { await host.stop() }
@@ -120,29 +124,30 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
         case .shared(let host):
             return try host.openSocket(number)
         case .perSocket(let makeIO):
-            let number = number ?? lock.withLock { numbers.take { _ in true } } ?? AppleTalkNode.dynamicSockets.lowerBound
+            let number = number ?? state.withLock { state in state.numbers.take { _ in true } }
+                ?? AppleTalkNode.dynamicSockets.lowerBound
             let host = AppleTalkSocketHost(io: try makeIO(number), interface: openSpec, options: Self.oneSocket)
-            let isOpen = lock.withLock {
-                guard !isStopped else { return false }
-                hosts.removeAll { $0.hasStarted && $0.host.address == nil }
-                hosts.append((host, false))
-                host.hidden = hiddenNames
+            let isOpen = state.withLock { state in
+                guard !state.isStopped else { return false }
+                state.hosts.removeAll { $0.hasStarted && $0.host.address == nil }
+                state.hosts.append((host, false))
+                host.hidden = state.hiddenNames
                 // The first socket is that of this class.
-                if ownSocket == nil { host.mark = mark }
+                if state.ownSocket == nil { host.mark = state.mark }
                 return true
             }
             guard isOpen else { throw AppleTalkNodeError.closed }
             do {
                 try await host.start()
                 let socket = try host.openSocket(number)
-                lock.withLock {
-                    guard let index = hosts.firstIndex(where: { $0.host === host }) else { return }
-                    hosts[index].hasStarted = true
+                state.withLock { state in
+                    guard let index = state.hosts.firstIndex(where: { $0.host === host }) else { return }
+                    state.hosts[index].hasStarted = true
                 }
                 return socket
             } catch {
                 await host.stop()
-                lock.withLock { hosts.removeAll { $0.host === host } }
+                state.withLock { state in state.hosts.removeAll { $0.host === host } }
                 throw error
             }
         }
@@ -150,7 +155,7 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
 
     public func isNextCable(_ network: UInt16) -> Bool {
         if let sharedHost { return sharedHost.isNextCable(network) }
-        return lock.withLock { hosts }.contains { $0.host.isNextCable(network) }
+        return state.withLock { $0.hosts }.contains { $0.host.isNextCable(network) }
     }
 
     private static var oneSocket: AppleTalkSocketHost.Options {
@@ -166,14 +171,14 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
 
     /// The names that servers have registered on this network now.
     var registeredNames: [NBPName] {
-        var all = lock.withLock { hosts.map(\.host) }
+        var all = state.withLock { $0.hosts.map(\.host) }
         if let sharedHost { all.append(sharedHost) }
         return all.flatMap(\.registeredNames).map { NBPName(object: $0.object, type: $0.type, zone: $0.zone) }
     }
 
     /// The addresses of this computer's nodes on this network.
     var ownAddresses: [AppleTalkAddress] {
-        var all = lock.withLock { hosts.map(\.host) }
+        var all = state.withLock { $0.hosts.map(\.host) }
         if let sharedHost { all.append(sharedHost) }
         return all.compactMap(\.address)
     }
@@ -181,7 +186,7 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
     /// The nodes that answer for `name`. Call it only while ``networksInReach()`` is not running, because both read
     /// from one socket.
     func nodes(named name: NBPName) async -> [AppleTalkAddress] {
-        guard let socket = lock.withLock({ ownSocket }) else { return [] }
+        guard let socket = state.withLock({ $0.ownSocket }) else { return [] }
         let address = socket.boundAddress
         // A router asks on all cables of the zone, and Macs list the servers of all of them together.
         let router = await AppleTalkZoneDiscovery.probeRouter(
@@ -203,11 +208,11 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
 
     /// For which names on this network lookups stay unanswered (``AppleTalkSocketHost/hidden``).
     var hidden: AppleTalkHiddenNames {
-        get { lock.withLock { hiddenNames } }
+        get { state.withLock { $0.hiddenNames } }
         set {
-            let hosts = lock.withLock {
-                hiddenNames = newValue
-                return self.hosts
+            let hosts = state.withLock { state in
+                state.hiddenNames = newValue
+                return state.hosts
             }
             for (host, _) in hosts { host.hidden = newValue }
             if case .shared(let host) = connection { host.hidden = newValue }
@@ -223,7 +228,7 @@ public final class AppleTalkNetwork: AppleTalkSocketSource, @unchecked Sendable 
     ///
     /// - Returns: Those marks, and which of them are on this very cable.
     func networksInReach() async -> (all: Set<String>, onCable: Set<String>) {
-        let (socket, mark) = lock.withLock { (ownSocket, self.mark) }
+        let (socket, mark) = state.withLock { ($0.ownSocket, $0.mark) }
         guard let socket, let mark else { return ([], []) }
         let address = socket.boundAddress
         let router = await AppleTalkZoneDiscovery.probeRouter(

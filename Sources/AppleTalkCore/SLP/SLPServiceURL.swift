@@ -10,10 +10,11 @@ import Utilities
 
 // MARK: - Service URL Parser & Formatter (RFC 2609, RFC 2165 §4.2, Netatalk / Apple NSL)
 
-/// Parsed SLP service URL supporting RFC 2609 `service:<type>://...`,
-/// legacy Apple / Netatalk `afp://<host>[:<port>]/?NAME=<name>&ZONE=<zone>`,
-/// AppleTalk-transport `service:afpovertcp:/at/<server>:<zone>` / `afp:/at/<server>:<zone>`,
-/// and LPR `service:lpr://<host>[:<port>]/<queue>`.
+/// The parts of an SLP service URL: type, host, port, name and zone.
+///
+/// It reads RFC 2609 `service:<type>://...`, the `afp://<host>[:<port>]/?NAME=<name>&ZONE=<zone>` of Apple and
+/// Netatalk, `service:afpovertcp:/at/<server>:<zone>` and `afp:/at/<server>:<zone>` for AppleTalk, and
+/// `service:lpr://<host>[:<port>]/<queue>`.
 ///
 /// ### Apple & Netatalk Interop Conventions
 /// - Mac OS 8.5–9 Network Browser and Mac OS X 10.0–10.1 NSL (`DSNSLPlugins/SLP/CSLPServiceLookupThread.cpp`)

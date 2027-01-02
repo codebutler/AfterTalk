@@ -12,6 +12,7 @@ import Foundation
 import Dispatch
 #endif
 import Logging
+import Utilities
 
 #if canImport(Darwin)
 import Darwin
@@ -375,8 +376,10 @@ public struct SLPUserAgent: Sendable {
 
     // MARK: - Transport Execution (Per-Query Multicast Convergence over UDP & Bus)
 
-    /// Per-`(version, serviceType)` convergence query descriptor with a stable XID (RFC 2165 §4.1, RFC 2608 §8)
-    /// so each query tracks its own isolated `PRList` across retries (RFC 2608 §6.3).
+    /// One question of a search, for one SLP version and service type.
+    ///
+    /// It keeps its XID (RFC 2165 §4.1, RFC 2608 §8) and its own list of previous responders when it is asked again
+    /// (RFC 2608 §6.3).
     private struct ConvergenceQuery {
         let version: SLPVersion
         let serviceType: String
@@ -836,36 +839,39 @@ public struct SLPUserAgent: Sendable {
     }
 }
 
-/// Thread-safe collector tracking outstanding request XIDs, matching replies, and per-XID responder IPs for `PRList`.
-private final class ReplyCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var expectedXIDs = Set<UInt16>()
-    private var replies: [(packet: SLPPacket, responderHost: String, responderPort: UInt16)] = []
-    private var respondersByXID: [UInt16: Set<String>] = [:]
+/// The replies to the requests of one search, and for each request who has answered it (the `PRList`).
+private final class ReplyCollector: Sendable {
+    private struct State {
+        var expectedXIDs = Set<UInt16>()
+        var replies: [(packet: SLPPacket, responderHost: String, responderPort: UInt16)] = []
+        var respondersByXID: [UInt16: Set<String>] = [:]
+    }
+
+    private let state = Locked(State())
     /// Far more than a local network has servers, while anyone on it can send replies without end.
     private static let maxReplies = 4_096
 
     func expect(xid: UInt16) {
-        lock.withLock { _ = expectedXIDs.insert(xid) }
+        state.withLock { _ = $0.expectedXIDs.insert(xid) }
     }
 
     func record(packet: SLPPacket, host: String, port: UInt16) {
-        lock.withLock {
+        state.withLock { state in
             // RFC 2165 §4.1 & RFC 2608 §8: correlate replies strictly by matching request XID.
-            guard expectedXIDs.contains(packet.xid), replies.count < Self.maxReplies else { return }
-            replies.append((packet, host, port))
+            guard state.expectedXIDs.contains(packet.xid), state.replies.count < Self.maxReplies else { return }
+            state.replies.append((packet, host, port))
             if !host.isEmpty {
-                respondersByXID[packet.xid, default: []].insert(host)
+                state.respondersByXID[packet.xid, default: []].insert(host)
             }
         }
     }
 
     func responderHosts(forXID xid: UInt16) -> [String] {
-        lock.withLock { Array(respondersByXID[xid] ?? []).sorted() }
+        state.withLock { Array($0.respondersByXID[xid] ?? []).sorted() }
     }
 
     func matchingReplies() -> [(packet: SLPPacket, responderHost: String, responderPort: UInt16)] {
-        lock.withLock { replies }
+        state.withLock { $0.replies }
     }
 }
 

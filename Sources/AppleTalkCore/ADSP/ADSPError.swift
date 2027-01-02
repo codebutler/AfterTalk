@@ -10,9 +10,9 @@ public import Foundation
 #endif
 import Utilities
 
-/// Errors surfaced by ``ADSPConnection`` and ``ADSPListener`` across connection
-/// opening, reliable streaming, attention delivery, and teardown (*Inside AppleTalk,
-/// Second Edition*, Ch. 12).
+/// What can go wrong with an ``ADSPConnection`` or an ``ADSPListener``.
+///
+/// *Inside AppleTalk, Second Edition*, Ch. 12.
 public enum ADSPError: Error, Sendable, Equatable, CustomStringConvertible {
     /// The connection has been closed (locally, via remote Close Connection Advice `0x85`,
     /// or because the underlying DDP transport closed; "Connection closing", pp. 12-38–12-39).
@@ -92,14 +92,12 @@ extension ADSPError: LocalizedError {
 
 /// Timing and buffer configuration for ADSP connections and listeners.
 ///
-/// Defaults match *Inside AppleTalk, Second Edition*, Chapter 12 and verified Classic Mac OS
-/// System 7.6.1 `.DSP` (`DRVR:126`, `FUN_0000238e`, `FUN_000019a4`, `FUN_00000f5c`) & Open
-/// Transport 1.1.2 `OTLib$adsp` (`CD30:30`, `FUN_10002b8c`):
+/// The defaults match *Inside AppleTalk, Second Edition*, Chapter 12, and what System 7.6.1 and Open Transport 1.1.2
+/// do (`docs/reverse-engineering/09-appletalk-core-aurp.md` §2.2 and §2.3):
 /// - Connection probe timer: 30 s interval (`0xB4` × 1/6 s), 4 expirations (3 probes + teardown
 ///   at 120 s; "Half-open connections and the connection timer", p. 12-5; Figs. 12-5 & 12-6).
-/// - Initial data retransmit interval: `5.0 s` (`0x1E` × 1/6 s in `.DSP` `FUN_0000238e`),
-///   dynamically updated via Jacobson SRTT/RTTVAR estimation (`.DSP` `FUN_000019a4`,
-///   `OTLib$adsp` `FUN_10002b8c`) with adaptive congestion window (`1...50` packets).
+/// - Initial data retransmit interval: `5.0 s` (`0x1E` × 1/6 s), then adapted to the measured round-trip time
+///   (Jacobson SRTT/RTTVAR), with a congestion window of `1...50` packets.
 /// - Receive buffer window: 16-bit byte count (`1...65535`; "Flow control and windows", p. 12-9).
 /// - Open retry interval and count are client-specified ("Error recovery in the
 ///   connection-opening dialog", p. 12-30).
@@ -108,18 +106,17 @@ extension ADSPError: LocalizedError {
 /// deterministic, fast verification.
 public struct ADSPConfiguration: Sendable, Equatable {
     /// Interval between keepalive Probes (`0xC0`) when no packet is received from the peer
-    /// ("Half-open connections and the connection timer", p. 12-5; `.DSP` `FUN_0000238e`: 30 s).
+    /// ("Half-open connections and the connection timer", p. 12-5).
     public var probeInterval: Duration
 
     /// Number of consecutive probe-timer expirations before declaring the connection
     /// half-open, sending Close Connection Advice (`0x85`), and tearing down
-    /// (p. 12-5 & Fig. 12-6 p. 12-19; `.DSP` `FUN_00000f5c` default: 4, teardown at 2 minutes).
+    /// (p. 12-5 & Fig. 12-6 p. 12-19). With the default of 4, that is after 2 minutes.
     public var maxProbeRetries: Int
 
     /// Initial interval before retransmitting unacknowledged data (starting at `FirstRtmtSeq`;
     /// "Error recovery and acknowledgments", p. 12-8) or probing a zero remote receive window.
-    /// Defaults to `5.0 s` (`0x1E` × 1/6 s in `.DSP` `FUN_0000238e`) and adapts dynamically via
-    /// Jacobson SRTT/RTTVAR (`.DSP` `FUN_000019a4`, `OTLib$adsp` `FUN_10002b8c`).
+    /// Defaults to `5.0 s` and adapts to the measured round-trip time.
     public var retransmitInterval: Duration
 
     /// Lower bound on the dynamically computed retransmission timeout (`RTO`).
@@ -131,12 +128,11 @@ public struct ADSPConfiguration: Sendable, Equatable {
     /// Defaults to `max(retransmitInterval, .seconds(60))`.
     public var maxRetransmitInterval: Duration
 
-    /// Initial adaptive congestion window in ADSP data packets (`1` packet per `.DSP`
-    /// `FUN_000019a4` / `OTLib$adsp` `FUN_10002b8c`, growing by 1 per cleanly ACKed burst).
+    /// Initial adaptive congestion window in ADSP data packets (`1`, growing by 1 per
+    /// cleanly ACKed burst).
     public var initialCongestionWindowPackets: Int
 
-    /// Maximum adaptive congestion window in ADSP data packets (`50` packets per `.DSP`
-    /// `FUN_000019a4` & `OTLib$adsp` `CD30:30` `FUN_10002b8c`).
+    /// Maximum adaptive congestion window in ADSP data packets (`50` in `.DSP`).
     public var maxCongestionWindowPackets: Int
 
     /// Interval between Open Connection Request / Open Request+Ack retransmissions
@@ -169,7 +165,7 @@ public struct ADSPConfiguration: Sendable, Equatable {
     public var maxSendBufferSize: Int
 
     /// Number of consecutive out-of-order Data packets received before emitting
-    /// Retransmit Advice (`0x88`; "Control packets", p. 12-15; `.DSP` `FUN_0000238e`: `badSeqMax = 3`).
+    /// Retransmit Advice (`0x88`; "Control packets", p. 12-15; `badSeqMax = 3` in `.DSP`).
     public var retransmitAdviceThreshold: Int
 
     /// Maximum number of unread incoming Attention messages buffered locally before

@@ -17,8 +17,9 @@ import Logging
 
 private let adspListenerLogger = Logger(label: "com.codebutler.aftertalk.adsp.listener")
 
-/// Lookup key uniquely identifying an established or opening remote connection end on
-/// this listening socket (`(RemAddr, RemConnID)`; "Connection identifiers", p. 12-6).
+/// The far end of a connection on a listening socket: its address and connection ID.
+///
+/// `(RemAddr, RemConnID)` in "Connection identifiers", p. 12-6.
 private struct ADSPPairKey: Hashable, Sendable {
     let remoteAddress: AppleTalkAddress
     let remoteConnID: UInt16
@@ -30,10 +31,10 @@ private struct ADSPAcceptWaiter {
     let continuation: CheckedContinuation<ADSPConnection, any Error>
 }
 
-/// Passive ADSP connection-listening socket implementing *Inside AppleTalk, Second Edition*,
-/// Chapter 12 ("Connection states", p. 12-5; "Connection identifiers", p. 12-6;
-/// "Connection-listening sockets and servers", pp. 12-35–12-36; "Connection-opening filters",
-/// pp. 12-36–12-38).
+/// Accepts ADSP connections on a socket.
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 12 ("Connection states", p. 12-5; "Connection identifiers", p. 12-6;
+/// "Connection-listening sockets and servers", pp. 12-35–12-36; "Connection-opening filters", pp. 12-36–12-38).
 ///
 /// Binds an AppleTalk socket on an ``AppleTalkNode`` (optionally advertising an NBP name)
 /// or any ``AppleTalkDatagramIO``, runs the passive 3-way handshake (`OpenReq 0x81` →

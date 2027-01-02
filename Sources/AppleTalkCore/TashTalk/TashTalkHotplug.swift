@@ -21,8 +21,9 @@ public enum TashTalkLinkState: Equatable, Hashable, Sendable {
     case reconnecting(attempt: Int)
 }
 
-/// Configuration controlling graceful USB hotplug recovery when a TashTalk serial adapter
-/// is unplugged, bumped, or power-cycled (`lampmerchant/tashrouter #12`).
+/// How often and how fast to reconnect to a TashTalk adapter that went away.
+///
+/// It may have been unplugged, bumped or power-cycled (`lampmerchant/tashrouter #12`).
 public struct TashTalkHotplugPolicy: Equatable, Hashable, Sendable {
     /// Whether automatic reconnect recovery is enabled after an unexpected serial EOF/error.
     public var enabled: Bool

@@ -42,14 +42,13 @@ public enum PeerAppleTalkNode {
         return name.dropFirst(prefix.count).lowercased()
     }
 
-    private nonisolated(unsafe) static var currentOwner: (@Sendable (AppleTalkAddress) -> String?)?
+    private static let currentOwner = Locked<(@Sendable (AppleTalkAddress) -> String?)?>(nil)
 
     /// Says which peer has an address now. Set together with ``host``.
     public static var owner: (@Sendable (AppleTalkAddress) -> String?)? {
-        get { ownerLock.withLock { unsafe currentOwner } }
-        set { ownerLock.withLock { unsafe currentOwner = newValue } }
+        get { currentOwner.withLock { $0 } }
+        set { currentOwner.withLock { $0 = newValue } }
     }
-    private static let ownerLock = PlatformLock()
 
     /// Opens a socket with the number `preferred`, or a free one when that is in use or not given. The
     /// caller closes it.
@@ -85,23 +84,27 @@ public enum PeerAppleTalkNode {
     }
 }
 
-/// A place for an AppleTalk node that comes and goes, and for servers that follow it: they start whenever
-/// there is a node, whether that comes before or after them.
+/// A place for an AppleTalk node that comes and goes, and for the servers that follow it.
+///
+/// They start whenever there is a node, whether that comes before or after them.
 public final class AppleTalkHostSlot: Sendable {
-    private let lock = PlatformLock()
-    private nonisolated(unsafe) var current: AppleTalkSocketHost?
-    private nonisolated(unsafe) var observers: [Int: AsyncStream<AppleTalkSocketHost?>.Continuation] = [:]
-    private nonisolated(unsafe) var lastObserver = 0
+    private struct State {
+        var current: AppleTalkSocketHost?
+        var observers: [Int: AsyncStream<AppleTalkSocketHost?>.Continuation] = [:]
+        var lastObserver = 0
+    }
+
+    private let state = Locked(State())
 
     public init() {}
 
     public var host: AppleTalkSocketHost? {
-        get { lock.withLock { unsafe current } }
+        get { state.withLock { $0.current } }
         set {
-            lock.withLock {
-                guard unsafe current !== newValue else { return }
-                unsafe current = newValue
-                for observer in unsafe observers.values { observer.yield(newValue) }
+            state.withLock { state in
+                guard state.current !== newValue else { return }
+                state.current = newValue
+                for observer in state.observers.values { observer.yield(newValue) }
             }
         }
     }
@@ -111,18 +114,18 @@ public final class AppleTalkHostSlot: Sendable {
         let (stream, continuation) = AsyncStream.makeStream(
             of: AppleTalkSocketHost?.self, bufferingPolicy: .bufferingNewest(1)
         )
-        let id = lock.withLock {
-            unsafe lastObserver += 1
-            unsafe observers[lastObserver] = continuation
-            continuation.yield(unsafe current)
-            return unsafe lastObserver
+        let id = state.withLock { state in
+            state.lastObserver += 1
+            state.observers[state.lastObserver] = continuation
+            continuation.yield(state.current)
+            return state.lastObserver
         }
         continuation.onTermination = { [weak self] _ in self?.removeObserver(id) }
         return stream
     }
 
     private func removeObserver(_ id: Int) {
-        lock.withLock { unsafe observers[id] = nil }
+        state.withLock { $0.observers[id] = nil }
     }
 }
 

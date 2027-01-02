@@ -23,22 +23,13 @@ public import AppleTalkCore
 
 private let udpEthPortLogger = Logger(label: "com.codebutler.aftertalk.router.port.udpeth")
 
-/// Zero-root EtherTalk Phase 2 router port over IPv4 UDP raw Ethernet L2 frames.
+/// A router port for EtherTalk Phase 2 whose Ethernet frames travel in UDP packets.
 ///
-/// Wraps ``UDPEthernetDevice`` (or an injected ``RawFrameDevice`` for deterministic
-/// tests and WASI builds) and delegates all IEEE 802.3 / 802.2 LLC/SNAP framing
-/// (`08-00-07 / 0x809B` DDP, `00-00-00 / 0x80F3` AARP), Phase 2 AARP address
-/// acquisition and defense, Address Mapping Table gleaning, ZIP zone multicast
-/// hashing (`09:00:07:00:00:xx`), and optional EtherTalk Phase 1 Ethernet II
-/// transition framing (`0x809B` / `0x80F3`) directly to ``EtherTalkRouterPort`` so
-/// Ethernet wire semantics are never duplicated.
+/// It only opens a ``UDPEthernetDevice``, or takes another ``RawFrameDevice`` in tests and the browser. The
+/// frames, AARP and zone multicasts are the work of ``EtherTalkRouterPort``.
 ///
-/// Because every UDP datagram carries an unmodified IEEE 802.3 frame matching QEMU's
-/// `-netdev dgram` (`net/dgram.c`) and `scripts/vm-lab/l2_hub.py`, Classic Mac VMs
-/// running System 7, Mac OS 8, or Mac OS 9 in QEMU can route seamlessly across
-/// `AppleTalkRouter` to P2P Trusted Peers, physical EtherTalk, LToUDP, TashTalk USB
-/// LocalTalk, ARAP dial-in, and AURP tunnels with zero `sudo`, zero `/dev/bpf`, and
-/// zero `vmnet`.
+/// The frames are the same as those of QEMU's `-netdev dgram` (`net/dgram.c`) and `scripts/vm-lab/l2_hub.py`, so
+/// an emulated Mac can reach every other port of the router without root rights.
 ///
 /// References:
 /// - *Inside AppleTalk, Second Edition*, Ch. 2 (AARP, pp. 2-3–2-16)

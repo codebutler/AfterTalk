@@ -15,10 +15,10 @@ import Utilities
 
 // MARK: - Protocol Constants
 
-/// Wire-format and protocol constants defined by *Inside AppleTalk, Second Edition*,
-/// Chapter 12 ("Packet format", pp. 12-12–12-13; "Control packets", pp. 12-14–12-15;
-/// "Attention messages", pp. 12-19–12-21; "Open-connection Control packet format",
-/// pp. 12-27–12-29).
+/// Constants of ADSP.
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 12 ("Packet format", pp. 12-12–12-13; "Control packets",
+/// pp. 12-14–12-15; "Attention messages", pp. 12-19–12-21; "Open-connection Control packet format", pp. 12-27–12-29).
 public enum ADSPConstants {
     /// DDP protocol type for ADSP (`7`; "Packet format", p. 12-12, Fig. 12-2 p. 12-13).
     public static let ddpType: UInt8 = DDPConstants.protocolADSP // 0x07
@@ -98,8 +98,9 @@ public enum ADSPConstants {
 
 // MARK: - 32-Bit Modular Sequence Arithmetic
 
-/// 32-bit unsigned modular sequence number comparison helpers per *Inside AppleTalk,
-/// Second Edition*, Chapter 12 ("Sequence numbers", p. 12-7; "Attention messages", p. 12-21).
+/// Compares ADSP sequence numbers, which start at 0 again after 32 bits.
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 12 ("Sequence numbers", p. 12-7; "Attention messages", p. 12-21).
 ///
 /// Both data-stream byte sequence numbers (`SendSeq`, `FirstRtmtSeq`, `RecvSeq`, `SendWdwSeq`)
 /// and attention packet sequence numbers (`AttnSendSeq`, `AttnRecvSeq`) are unsigned 32-bit
@@ -155,9 +156,10 @@ public enum ADSPSequence {
 
 // MARK: - Control Codes & Descriptor
 
-/// ADSP control packet codes occupying bits 3..0 of the descriptor byte when
-/// `Control = 1` and `Attention = 0` (*Inside AppleTalk, Second Edition*, Ch. 12,
-/// "Control packets", pp. 12-14–12-15; "Open-connection Control packet format", p. 12-28).
+/// What an ADSP control packet is for.
+///
+/// The code is in bits 3 to 0 of the descriptor when `Control = 1` and `Attention = 0` (*Inside AppleTalk, Second
+/// Edition*, Ch. 12, "Control packets", pp. 12-14–12-15; "Open-connection Control packet format", p. 12-28).
 ///
 /// Control codes `9...15` (`0x9...0xF`) are reserved by Apple and must be rejected as
 /// invalid (p. 12-14).
@@ -209,8 +211,10 @@ public enum ADSPControlCode: UInt8, Sendable, Equatable, Hashable, CaseIterable,
     }
 }
 
-/// 8-bit ADSP descriptor byte at offset 12 of the fixed ADSP header (*Inside AppleTalk,
-/// Second Edition*, Ch. 12, "Packet format", pp. 12-12–12-13, Fig. 12-2 p. 12-13).
+/// The byte of an ADSP header that tells what kind of packet it is.
+///
+/// It is at offset 12 (*Inside AppleTalk, Second Edition*, Ch. 12, "Packet format", pp. 12-12–12-13, Fig. 12-2
+/// p. 12-13).
 ///
 /// Bit layout (MSB = bit 7, LSB = bit 0):
 /// - Bit 7 (`0x80`): `Control`
@@ -342,8 +346,10 @@ public struct ADSPDescriptor: Equatable, Hashable, Sendable, CustomStringConvert
 
 // MARK: - Packet Structures
 
-/// 13-byte fixed ADSP header common to all ADSP packets (*Inside AppleTalk, Second Edition*,
-/// Ch. 12, "Packet format", pp. 12-12–12-13, Fig. 12-2 p. 12-13; Fig. 12-7 p. 12-20).
+/// The 13 bytes that every ADSP packet starts with.
+///
+/// *Inside AppleTalk, Second Edition*, Ch. 12 ("Packet format", pp. 12-12–12-13, Fig. 12-2 p. 12-13; Fig. 12-7
+/// p. 12-20).
 public struct ADSPHeader: Equatable, Sendable {
     /// Bytes `0..1`: Sender's connection identifier (`0` only on Open Connection Denial;
     /// "Connection identifiers", p. 12-6; table p. 12-28).
@@ -383,9 +389,10 @@ public struct ADSPHeader: Equatable, Sendable {
     }
 }
 
-/// 8-byte open-connection parameter payload appended to Open Connection Control packets
-/// (codes `1...4`: `0x81`, `0x82`, `0x83`, `0x84`) per *Inside AppleTalk, Second Edition*,
-/// Ch. 12 ("Open-connection Control packet format", pp. 12-27–12-29, Fig. 12-11 p. 12-29).
+/// The 8 more bytes of a packet that opens an ADSP connection.
+///
+/// Control codes 1 to 4 have them: `0x81`, `0x82`, `0x83` and `0x84` (*Inside AppleTalk, Second Edition*, Ch. 12,
+/// "Open-connection Control packet format", pp. 12-27–12-29, Fig. 12-11 p. 12-29).
 public struct ADSPOpenParameters: Equatable, Sendable {
     /// Bytes `13..14`: ADSP version stamp (`0x0100` for ADSP 1.0; p. 12-28).
     public var version: UInt16
@@ -411,9 +418,9 @@ public struct ADSPOpenParameters: Equatable, Sendable {
     }
 }
 
-/// Out-of-band ADSP Attention message carried by an Attention Data packet (`0x50`) per
-/// *Inside AppleTalk, Second Edition*, Ch. 12 ("Attention messages", pp. 12-19–12-20,
-/// Fig. 12-7 p. 12-20).
+/// A message that goes past the stream of a connection, in a packet `0x50`.
+///
+/// *Inside AppleTalk, Second Edition*, Ch. 12 ("Attention messages", pp. 12-19–12-20, Fig. 12-7 p. 12-20).
 public struct ADSPAttentionMessage: Equatable, Sendable {
     /// Bytes `13..14`: Big-endian 16-bit attention code (`0x0000...0xEFFF` for client use;
     /// `0xF000...0xFFFF` reserved by Apple; p. 12-19).
@@ -429,9 +436,9 @@ public struct ADSPAttentionMessage: Equatable, Sendable {
     }
 }
 
-/// Complete decoded ADSP packet consisting of the 13-byte ``ADSPHeader`` and its
-/// descriptor-matched ``Body`` (*Inside AppleTalk, Second Edition*, Ch. 12,
-/// Figs. 12-2, 12-7, 12-11).
+/// A decoded ADSP packet: the ``ADSPHeader`` and the ``Body`` that its descriptor asks for.
+///
+/// *Inside AppleTalk, Second Edition*, Ch. 12, Figs. 12-2, 12-7 and 12-11.
 public struct ADSPPacket: Equatable, Sendable {
     /// Payload variant corresponding to ``ADSPHeader/descriptor``.
     public enum Body: Equatable, Sendable {
@@ -598,8 +605,8 @@ public enum ADSPWireError: Error, Sendable, Equatable, CustomStringConvertible {
     /// Outbound Attention code falls in Apple's reserved range `0xF000...0xFFFF` (p. 12-19).
     case reservedAttentionCode(UInt16)
     /// Inbound Attention (`0x50`) or Attention Ack (`0x90`) packet had non-zero `PktAttnRecvWdw`
-    /// (*Inside AppleTalk, 2nd Ed.* Ch. 12 Fig. 12-7 p. 12-20, p. 12-21; System 7.6.1 `.DSP`
-    /// `DRVR:126` `FUN_0000185a`; Open Transport 1.1.2 `OTLib$adsp` `CD30:30` `FUN_10002c4c`).
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 12 Fig. 12-7 p. 12-20, p. 12-21).
+    /// See `docs/reverse-engineering/09-appletalk-core-aurp.md` §2.4.
     case nonZeroAttentionRecvWindow(UInt16)
 
     public var description: String {
@@ -628,10 +635,10 @@ extension ADSPWireError: LocalizedError {
 }
 #endif
 
-/// Stateless, slice-safe wire encoder and decoder for ADSP packets (DDP type 7) per
-/// *Inside AppleTalk, Second Edition*, Chapter 12 ("Packet format", pp. 12-12–12-13,
-/// Fig. 12-2; "Attention messages", Fig. 12-7 p. 12-20; "Open-connection Control
-/// packet format", Fig. 12-11 p. 12-29).
+/// Builds and reads ADSP packets (DDP type 7).
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 12 ("Packet format", pp. 12-12–12-13, Fig. 12-2; "Attention messages",
+/// Fig. 12-7 p. 12-20; "Open-connection Control packet format", Fig. 12-11 p. 12-29).
 public enum ADSPWire {
     /// Encode an ``ADSPPacket`` into raw DDP payload bytes.
     ///
@@ -760,8 +767,7 @@ public enum ADSPWire {
         let bodyCount = data.count - ADSPConstants.headerSize
 
         if descriptor.isAttention {
-            // Classic .DSP (DRVR:126, FUN_0000185a) & Open Transport 1.1.2 OTLib$adsp
-            // (CD30:30, FUN_10002c4c) both reject inbound Attention (0x50) and AttentionAck (0x90)
+            // .DSP and Open Transport both reject Attention (0x50) and AttentionAck (0x90)
             // packets if PktAttnRecvWdw != 0 (Inside AppleTalk Ch. 12 Fig. 12-7 p. 12-20, p. 12-21).
             guard recvWindow == 0 else {
                 throw ADSPWireError.nonZeroAttentionRecvWindow(recvWindow)

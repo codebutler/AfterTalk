@@ -10,33 +10,36 @@ import Utilities
 ///
 /// The address to answer comes from the question, so it may not exist. Looking for its hardware address then takes
 /// a second (Ch. 2 p. 2-10), and the answers to everybody else must not wait for that.
-final class AnswerTasks: @unchecked Sendable {
+final class AnswerTasks: Sendable {
     /// Answers under way at a time. An answer normally takes less than a millisecond, so with more than these, the
     /// oldest is one that gets nowhere, and is given up.
     static let limit = 64
 
-    private let lock = PlatformLock()
-    private var running: [(id: UInt64, task: Task<Void, Never>)] = []
-    private var nextID: UInt64 = 0
+    private struct State {
+        var running: [(id: UInt64, task: Task<Void, Never>)] = []
+        var nextID: UInt64 = 0
+    }
+
+    private let state = Locked(State())
 
     func run(_ send: @escaping @Sendable () async -> Void) {
-        let oldest: Task<Void, Never>? = lock.withLock {
-            let id = nextID
-            nextID &+= 1
+        let oldest: Task<Void, Never>? = state.withLock { state in
+            let id = state.nextID
+            state.nextID &+= 1
             // The lock is held until the task is in the list, so it can't end before that.
-            running.append((id, Task {
+            state.running.append((id, Task {
                 if !Task.isCancelled { await send() }
-                self.lock.withLock { self.running.removeAll { $0.id == id } }
+                self.state.withLock { state in state.running.removeAll { $0.id == id } }
             }))
-            return running.count > Self.limit ? running.removeFirst().task : nil
+            return state.running.count > Self.limit ? state.running.removeFirst().task : nil
         }
         oldest?.cancel()
     }
 
     func cancelAll() {
-        let all = lock.withLock {
-            defer { running = [] }
-            return running
+        let all = state.withLock { state in
+            defer { state.running = [] }
+            return state.running
         }
         for (_, task) in all { task.cancel() }
     }

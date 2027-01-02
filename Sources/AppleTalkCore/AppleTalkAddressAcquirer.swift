@@ -4,10 +4,10 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// Acquires a unique provisional AppleTalk Phase 2 node address via AARP probing per
-/// *Inside AppleTalk, Second Edition*, Chapter 2 ("Address Acquisition", pp. 2-12–2-16),
-/// verified against Apple's `EtherTalk Phase 2` (`atlk:10`, `0x134`, `0x7d8..0x816`, `0x43a`,
-/// `0x4b8`) and Open Transport 1.1.2 `OTLib$ddp` (`CD20:20`, `FUN_10007ce4`, `FUN_10007d44`).
+/// Finds a free node address on an EtherTalk Phase 2 network by asking with AARP probes.
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 2 ("Address Acquisition", pp. 2-12–2-16). Checked against Apple's
+/// `EtherTalk Phase 2` and Open Transport 1.1.2: `docs/reverse-engineering/09-appletalk-core-aurp.md` section 4.1.
 public enum AppleTalkAddressAcquirer {
     /// Provisional startup network range when no router is present: `0xFF00...0xFFFE`
     /// (*Inside AppleTalk, 2nd Ed.* Ch. 2 p. 2-12; `OTLib$ddp` `CD20:20` `FUN_10007d44`).

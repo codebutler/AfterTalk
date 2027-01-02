@@ -12,12 +12,16 @@ import Utilities
 
 /// Tells the Macs on the same cable as a server from those behind a router, which can be anywhere: with a
 /// peer, or on a worldwide network.
-public final class CableMembers: @unchecked Sendable {
+public final class CableMembers: Sendable {
     private let socket: any AppleTalkServerSocket
     private let link: AppleTalkServerLink
-    private let lock = PlatformLock()
-    private var range: AppleTalkNetworkRange?
-    private var askedAt: ContinuousClock.Instant?
+
+    private struct State {
+        var range: AppleTalkNetworkRange?
+        var askedAt: ContinuousClock.Instant?
+    }
+
+    private let state = Locked(State())
 
     public init(of socket: any AppleTalkServerSocket, link: AppleTalkServerLink) {
         self.socket = socket
@@ -31,10 +35,12 @@ public final class CableMembers: @unchecked Sendable {
     public func contains(_ network: UInt16) -> Bool {
         // Zero means "this network". Numbers of the startup range are never routed (Ch. 4 p. 4-8).
         if network == 0 || network == socket.boundAddress.network || (0xFF00...0xFFFE).contains(network) { return true }
-        let (isKnown, asks) = lock.withLock {
-            if let range, range.contains(network), range.contains(socket.boundAddress.network) { return (true, false) }
-            if let askedAt, ContinuousClock.now - askedAt < .seconds(30) { return (false, false) }
-            askedAt = .now
+        let (isKnown, asks) = state.withLock { state in
+            if let range = state.range, range.contains(network), range.contains(socket.boundAddress.network) {
+                return (true, false)
+            }
+            if let askedAt = state.askedAt, ContinuousClock.now - askedAt < .seconds(30) { return (false, false) }
+            state.askedAt = .now
             return (false, true)
         }
         if asks { Task { await askRouter() } }
@@ -53,7 +59,7 @@ public final class CableMembers: @unchecked Sendable {
               let socket = try? await source.bindSocket(nil) else { return }
         let router = await AppleTalkZoneDiscovery.probeRouter(io: socket, replySocket: socket.boundAddress.socket)
         await socket.close()
-        if let router { lock.withLock { range = router.networkRange } }
+        if let router { state.withLock { $0.range = router.networkRange } }
     }
 }
 

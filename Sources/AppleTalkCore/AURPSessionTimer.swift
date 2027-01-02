@@ -3,8 +3,9 @@
 //
 // The one timer that drives an `AURPPeerSession`, for `AURPTunnelService` and the router's AURP port.
 
-/// Wakes the owner of an ``AURPPeerSession`` at the session's next deadline: a retransmission, a
-/// `Tickle`, the last-heard-from timeout or a reopen (RFC 1504).
+/// Wakes the owner of an ``AURPPeerSession`` when the session has something to do.
+///
+/// That is a retransmission, a `Tickle`, the last-heard-from timeout or a reopen (RFC 1504).
 ///
 /// The owner re-arms it after each step of the session, and calls ``fired()`` when it was woken.
 public struct AURPSessionTimer {

@@ -178,8 +178,9 @@ public indirect enum SLPPredicateNode: Sendable, Equatable {
     case comparison(tag: String, op: SLPPredicateOperator, pattern: SLPPredicatePattern)
 }
 
-/// Recursive-descent parser for SLPv2 LDAPv3 search filters (RFC 2254 §4, RFC 2608 §8.1)
-/// and SLPv1 `<where>` predicates (RFC 2165 §5.4).
+/// Parses the filter of an SLP service request.
+///
+/// SLPv2 has LDAPv3 search filters (RFC 2254 §4, RFC 2608 §8.1), and SLPv1 has `<where>` predicates (RFC 2165 §5.4).
 ///
 /// Uses an explicit character cursor with zero regexes, respecting version-specific escapes
 /// (`\XX` for SLPv2 per RFC 2608 §6.4; `&#NNN;` for SLPv1 per RFC 2165 §17.1.1) and preserving

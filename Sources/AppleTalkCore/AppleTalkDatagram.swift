@@ -12,14 +12,14 @@ public import Foundation
 #endif
 
 #if canImport(ObjectiveC)
-/// A decoded AppleTalk Datagram Delivery Protocol (DDP) packet carrying source/destination
-/// internet socket addresses, DDP protocol type, and `0...586` bytes of DDP payload
-/// (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-13–4-17, Figs. 4-3 & 4-4).
+/// A decoded DDP packet: source, destination, protocol type and up to 586 bytes of data.
+///
+/// *Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-13–4-17, Figs. 4-3 and 4-4.
 ///
 /// Conforms to `NSSecureCoding` on Darwin platforms so datagrams can cross the XPC boundary
 /// between `AfterTalkFS` / `AfterTalkGUI` and `AfterTalkHelper`.
 @objc(AppleTalkDatagram)
-public final class AppleTalkDatagram: NSObject, NSSecureCoding, @unchecked Sendable {
+public final class AppleTalkDatagram: NSObject, NSSecureCoding, Sendable {
     public static let supportsSecureCoding: Bool = true
 
     /// 16-bit DDP source network number (extended header bytes 6–7, Ch. 4 Fig. 4-4 p. 4-16; `0` for short header).
@@ -113,10 +113,10 @@ public final class AppleTalkDatagram: NSObject, NSSecureCoding, @unchecked Senda
     }
 }
 #else
-/// A decoded AppleTalk Datagram Delivery Protocol (DDP) packet for non-Darwin platforms
-/// (Linux/WASI, without `NSSecureCoding`), per *Inside AppleTalk, 2nd Ed.*, Ch. 4
-/// (pp. 4-13–4-17, Figs. 4-3 & 4-4) and App. C (pp. C-6–C-8).
-public final class AppleTalkDatagram: @unchecked Sendable {
+/// A decoded DDP packet: source, destination, protocol type and up to 586 bytes of data.
+///
+/// *Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-13–4-17, Figs. 4-3 and 4-4.
+public final class AppleTalkDatagram: Sendable {
     /// 16-bit DDP source network number (extended header bytes 6–7, Ch. 4 Fig. 4-4).
     public let sourceNet: UInt16
     /// 8-bit DDP source node ID (extended header byte 9, Ch. 4 Fig. 4-4).

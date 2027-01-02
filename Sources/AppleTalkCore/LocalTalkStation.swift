@@ -11,8 +11,9 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// An end node on a non-extended LocalTalk link: its address, its router, and how it packs, addresses
-/// and unpacks DDP packets (*Inside AppleTalk, 2nd Ed.*, Ch. 1 and Ch. 4).
+/// An end node on a LocalTalk link: its address, its router, and how it packs DDP packets.
+///
+/// *Inside AppleTalk, 2nd Ed.*, Ch. 1 and Ch. 4.
 struct LocalTalkStation: Sendable {
     /// Our address, once a node ID has been acquired. The network number is 0 while it is unknown.
     var address: AppleTalkAddress?

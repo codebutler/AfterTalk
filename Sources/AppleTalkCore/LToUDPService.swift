@@ -243,24 +243,28 @@ private func closeDescriptor(_ descriptor: Int32) {
     close(descriptor)
 }
 
-/// Low-level POSIX UDP multicast socket wrapper using `DispatchSourceRead` for
-/// zero-polling, sub-millisecond packet delivery on both macOS and Linux.
+/// A UDP multicast socket for LocalTalk over UDP, on macOS and Linux.
+///
+/// A `DispatchSourceRead` reports each packet at once, without polling.
 ///
 /// Joins the group on both the active LAN interface and `127.0.0.1` (`lo0`), follows when another LAN
 /// interface becomes the active one or the first one comes up, and maintains a loopback multicast fallback sender so same-host LToUDP peers
 /// (Mini vMac, Snow, GSport, TashRouter) continue to interoperate even when macOS Local
 /// Network Privacy / Application Firewall drops `en0` multicast loopback or no LAN is up.
-public final class LToUDPMulticastSocket: @unchecked Sendable {
-    private let lock = NSLock()
-    private var fd: Int32 = -1
-    private var loopbackSendFD: Int32 = -1
-    private var ownSenderIDPrefix: UInt32?
-    private var defaultInterfaceLoopbackVerified = false
-    private var readSource: (any DispatchSourceRead)?
+public final class LToUDPMulticastSocket: Sendable {
+    private struct State {
+        var fd: Int32 = -1
+        var loopbackSendFD: Int32 = -1
+        var ownSenderIDPrefix: UInt32?
+        var defaultInterfaceLoopbackVerified = false
+        var readSource: SourceBox<any DispatchSourceRead>?
+        var groupAddr = sockaddr_in()
+        var membership: MulticastMembership?
+        var interfaceTimer: SourceBox<any DispatchSourceTimer>?
+    }
+
+    private let state = Locked(State())
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.ltoudp.rx", qos: .userInitiated)
-    private var groupAddr = sockaddr_in()
-    private var membership: MulticastMembership?
-    private var interfaceTimer: (any DispatchSourceTimer)?
     private let wantedInterfaces: @Sendable (in_addr) -> Set<UInt32>
 
     public convenience init() {
@@ -325,15 +329,18 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             )
             timer.setEventHandler { [weak self] in self?.refreshInterfaces() }
 
-            lock.withLock {
-                self.fd = sockFD
-                self.loopbackSendFD = loFD
-                self.ownSenderIDPrefix = nil
-                self.defaultInterfaceLoopbackVerified = false
-                self.groupAddr = Self.socketAddress(membership.group, port: port)
-                self.membership = membership
-                self.readSource = source
-                self.interfaceTimer = timer
+            let readSource = SourceBox(source)
+            let interfaceTimer = SourceBox(timer as any DispatchSourceTimer)
+            let joined = membership
+            state.withLock { state in
+                state.fd = sockFD
+                state.loopbackSendFD = loFD
+                state.ownSenderIDPrefix = nil
+                state.defaultInterfaceLoopbackVerified = false
+                state.groupAddr = Self.socketAddress(joined.group, port: port)
+                state.membership = joined
+                state.readSource = readSource
+                state.interfaceTimer = interfaceTimer
             }
             source.resume()
             timer.resume()
@@ -448,9 +455,9 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
                             | (UInt32(buf[1]) << 16)
                             | (UInt32(buf[2]) << 8)
                             | UInt32(buf[3])
-                        self.lock.withLock {
-                            if self.ownSenderIDPrefix == rxPrefix {
-                                self.defaultInterfaceLoopbackVerified = true
+                        self.state.withLock { state in
+                            if state.ownSenderIDPrefix == rxPrefix {
+                                state.defaultInterfaceLoopbackVerified = true
                             }
                         }
                     }
@@ -469,28 +476,28 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 
     /// Joins the group on the interfaces that packets go out on now, and leaves it on the others.
     func refreshInterfaces() {
-        guard let group = lock.withLock({ membership?.group }) else { return }
+        guard let group = state.withLock({ $0.membership?.group }) else { return }
         let wanted = wantedInterfaces(group)
-        lock.withLock {
-            guard fd >= 0, membership?.update(on: fd, wanted: wanted) == true else { return }
+        state.withLock { state in
+            guard state.fd >= 0, state.membership?.update(on: state.fd, wanted: wanted) == true else { return }
             // Whether the new interface hands our own packets back is not known.
-            defaultInterfaceLoopbackVerified = false
-            ltoUDPLogger.debug("LToUDP now listens on interfaces \(membership?.interfaces.sorted() ?? [])")
+            state.defaultInterfaceLoopbackVerified = false
+            ltoUDPLogger.debug("LToUDP now listens on interfaces \(state.membership?.interfaces.sorted() ?? [])")
         }
     }
 
     /// Transmit an LToUDP datagram to the configured multicast group, using the `lo0` fallback
     /// sender when the default LAN interface has not been observed looping back multicast.
     public func send(_ data: Data) throws {
-        let (sockFD, loFD, sendOnLoopback, dest) = lock.withLock { () -> (Int32, Int32, Bool, sockaddr_in) in
-            if ownSenderIDPrefix == nil, data.count >= 4 {
+        let (sockFD, loFD, sendOnLoopback, dest) = state.withLock { state -> (Int32, Int32, Bool, sockaddr_in) in
+            if state.ownSenderIDPrefix == nil, data.count >= 4 {
                 let b = data.startIndex
-                ownSenderIDPrefix = (UInt32(data[b]) << 24)
+                state.ownSenderIDPrefix = (UInt32(data[b]) << 24)
                     | (UInt32(data[b + 1]) << 16)
                     | (UInt32(data[b + 2]) << 8)
                     | UInt32(data[b + 3])
             }
-            return (fd, loopbackSendFD, !defaultInterfaceLoopbackVerified, groupAddr)
+            return (state.fd, state.loopbackSendFD, !state.defaultInterfaceLoopbackVerified, state.groupAddr)
         }
         guard sockFD >= 0 else {
             throw AppleTalkIOError.deviceNotOpen
@@ -526,7 +533,7 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
         let isTransientMain = (errMain == EAGAIN || errMain == EWOULDBLOCK || errMain == ENOBUFS)
         if sentMain < 0, !isTransientMain, !sendOnLoopback, loFD >= 0 {
             // The LAN interface is gone, and with it the copies that programs on this computer got.
-            lock.withLock { defaultInterfaceLoopbackVerified = false }
+            state.withLock { $0.defaultInterfaceLoopbackVerified = false }
             (sentLo, errLo) = sendOn(loFD)
         }
         if sentMain < 0 && sentLo < 0 {
@@ -543,22 +550,22 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 
     /// Close the multicast socket and cancel its read dispatch source.
     public func close() {
-        let (sourceToCancel, timerToCancel) = lock.withLock {
+        let (sourceToCancel, timerToCancel) = state.withLock { state in
             defer {
-                readSource = nil
-                interfaceTimer = nil
-                membership = nil
-                fd = -1
-                loopbackSendFD = -1
+                state.readSource = nil
+                state.interfaceTimer = nil
+                state.membership = nil
+                state.fd = -1
+                state.loopbackSendFD = -1
             }
-            return (readSource, interfaceTimer)
+            return (state.readSource, state.interfaceTimer)
         }
-        timerToCancel?.cancel()
-        sourceToCancel?.cancel()
+        timerToCancel?.value.cancel()
+        sourceToCancel?.value.cancel()
     }
 }
 
-/// Zero-privilege LocalTalk over UDP (`239.192.76.84:1954`) AppleTalk datagram service.
+/// AppleTalk over LocalTalk over UDP (`239.192.76.84:1954`), which needs no special rights.
 ///
 /// Conforms to `AppleTalkDatagramIO`, `AppleTalkSelfAddressingIO`, and
 /// `AppleTalkRouterConfigurable` so `AFPClient`, `AFPServerCore`, `NBPBrowseService`,

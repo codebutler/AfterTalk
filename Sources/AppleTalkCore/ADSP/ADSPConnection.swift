@@ -55,8 +55,9 @@ enum ADSPConnectionTransport: Sendable {
     }
 }
 
-/// Allocates non-zero 16-bit ADSP connection identifiers (`1...0xFFFF`) per *Inside AppleTalk,
-/// Second Edition*, Ch. 12 ("Connection identifiers", p. 12-6).
+/// Hands out ADSP connection IDs, which are 16 bits and never zero.
+///
+/// *Inside AppleTalk, Second Edition*, Ch. 12 ("Connection identifiers", p. 12-6).
 ///
 /// Initializes `LastConnID` randomly and increments modulo `0xFFFF`, wrapping `0xFFFF -> 1`
 /// and skipping `0` (reserved as "unknown") as well as any ConnID currently open on the socket.
@@ -106,8 +107,9 @@ private struct ADSPFlushWaiter {
     let continuation: CheckedContinuation<Void, any Error>
 }
 
-/// Active in-flight ``ADSPConnection/sendAttention(code:data:)`` waiter tracked by ID so
-/// task cancellation resumes the caller immediately while keeping wire retransmission intact.
+/// A caller of ``ADSPConnection/sendAttention(code:data:)`` that waits for the acknowledgement.
+///
+/// It has an ID, so that cancelling its task ends the wait at once while the message is still sent again.
 private struct ADSPInFlightAttentionWaiter {
     let id: UUID
     let continuation: CheckedContinuation<Void, any Error>
@@ -127,10 +129,11 @@ private struct ADSPPendingAttention {
     let continuation: CheckedContinuation<Void, any Error>
 }
 
-/// A full-duplex, reliable, ordered, flow-controlled ADSP connection (DDP type 7) per
-/// *Inside AppleTalk, Second Edition*, Chapter 12 ("ADSP services", p. 12-4; "Connections",
-/// pp. 12-4–12-6; "Data flow", pp. 12-6–12-11; "Attention messages", pp. 12-19–12-22;
-/// "Connection opening", pp. 12-22–12-38; "Connection closing", pp. 12-38–12-39).
+/// An ADSP connection: a reliable stream of bytes in both directions (DDP type 7).
+///
+/// *Inside AppleTalk, Second Edition*, Chapter 12 ("ADSP services", p. 12-4; "Connections", pp. 12-4–12-6; "Data
+/// flow", pp. 12-6–12-11; "Attention messages", pp. 12-19–12-22; "Connection opening", pp. 12-22–12-38; "Connection
+/// closing", pp. 12-38–12-39).
 ///
 /// Wraps ``ADSPStateMachine`` in a Swift `actor` with deadline-driven `ContinuousClock`
 /// timers (open retry, data retransmit/zero-window probe, 30 s keepalive probe, Attention
@@ -201,8 +204,7 @@ public actor ADSPConnection {
     private var closeDrainLimit: ContinuousClock.Instant?
     private var scheduledWakeup: ContinuousClock.Instant?
     /// Active unambiguous RTT timing sample (Karn's algorithm: cleared on retransmit so only
-    /// first-transmission ACKs feed ``ADSPStateMachine/recordRTTSample(_:)``; `.DSP` `FUN_000019a4`,
-    /// `OTLib$adsp` `CD30:30` `FUN_10002b8c`).
+    /// first-transmission ACKs feed ``ADSPStateMachine/recordRTTSample(_:)``).
     private var rttMeasurement: (targetSeq: UInt32, sentAt: ContinuousClock.Instant)?
 
     private var openWaiters: [CheckedContinuation<Void, any Error>] = []
@@ -404,7 +406,7 @@ public actor ADSPConnection {
         let actions = stateMachine.receive(packet: packet, from: source)
 
         // Feed unambiguous RTT sample to Jacobson SRTT/RTTVAR estimator when our timed
-        // segment is acknowledged (Karn's algorithm; .DSP FUN_000019a4, OTLib$adsp FUN_10002b8c).
+        // segment is acknowledged (Karn's algorithm).
         if stateMachine.firstRtmtSeq != prevFirstRtmt,
            let sample = rttMeasurement,
            ADSPSequence.greaterThanOrEqual(stateMachine.firstRtmtSeq, sample.targetSeq) {
@@ -910,7 +912,7 @@ public actor ADSPConnection {
 
         if let deadline = retransmitDeadline, now >= deadline {
             // Karn's algorithm: discard in-flight RTT measurement upon retransmission so
-            // ambiguous ACKs never corrupt SRTT/RTTVAR (.DSP FUN_000019a4, OTLib$adsp FUN_10002b8c).
+            // ambiguous ACKs never corrupt SRTT/RTTVAR.
             rttMeasurement = nil
             let actions = stateMachine.onRetransmitTimerExpired()
             retransmitDeadline = stateMachine.needsRetransmitTimer ? now.advanced(by: stateMachine.currentRetransmitInterval) : nil

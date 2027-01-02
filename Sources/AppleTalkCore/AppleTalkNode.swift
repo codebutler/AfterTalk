@@ -70,10 +70,10 @@ public protocol AppleTalkDeliveryFeedback: Sendable {
     func deliveryFailed(to address: AppleTalkAddress) async
 }
 
-/// An IO that can send the reply to one received datagram straight to the
-/// hardware address that datagram came from (its `linkSource`), without
-/// consulting or changing the address mapping table. Only for the reply to
-/// THAT request: the requester proved its hardware address with that frame.
+/// An I/O that can answer a datagram at the hardware address it came from.
+///
+/// It uses the datagram's `linkSource`, without consulting or changing the address mapping table. Only for the
+/// reply to THAT request: the requester proved its hardware address with that frame.
 public protocol AppleTalkDirectReplying: Sendable {
     func sendDDPReplies(
         destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
@@ -148,10 +148,11 @@ public protocol AppleTalkNameRegistering: Sendable {
     func registerNBPName(object: String, type: String, zone: String) throws
 }
 
-/// One AppleTalk node that several services share: it owns the address and the link, hands datagrams to
-/// the socket they are for, and answers NBP lookups and AEP echoes itself (*Inside AppleTalk, 2nd Ed.*,
-/// Ch. 4, 6 and 7).
-public final class AppleTalkNode: @unchecked Sendable {
+/// One AppleTalk node that several services share.
+///
+/// It owns the address and the link, hands datagrams to the socket they are for, and answers NBP lookups and AEP
+/// echoes itself (*Inside AppleTalk, 2nd Ed.*, Ch. 4, 6 and 7).
+public final class AppleTalkNode: Sendable {
     public struct Limits: Sendable {
         /// Datagrams a bound socket holds while its reader is busy.
         public var socketQueue = 64
@@ -198,22 +199,37 @@ public final class AppleTalkNode: @unchecked Sendable {
 
     public let limits: Limits
     let service: LocalAppleTalkService
-    private let lock = PlatformLock()
+
+    private struct State {
+        var sockets: [UInt8: AppleTalkSocket] = [:]
+        var names: NBPNameTable
+        var lookups: [UInt8: LookupCollector] = [:]
+        var dynamicNumbers = DynamicSocketNumbers()
+        var acquisition: Task<AppleTalkAddress, any Error>?
+        var currentAddress: AppleTalkAddress?
+        var routerInfo: AppleTalkRouterInfo?
+        var routerExpiresAt: ContinuousClock.Instant?
+        var tasks: [Task<Void, Never>] = []
+        var isClosed = false
+        var isAskingForZone = false
+        var neighbors = NeighborCables()
+        var stats = Statistics()
+
+        mutating func freeSocketNumber() -> UInt8? {
+            let sockets = sockets
+            return dynamicNumbers.take { sockets[$0] == nil }
+        }
+
+        mutating func forgetExpiredRouter() {
+            guard let routerExpiresAt, ContinuousClock.now >= routerExpiresAt else { return }
+            routerInfo = nil
+            self.routerExpiresAt = nil
+        }
+    }
+
+    private let state: Locked<State>
     private let servicesQueue: DatagramQueue
 
-    private var sockets: [UInt8: AppleTalkSocket] = [:]
-    private var names: NBPNameTable
-    private var lookups: [UInt8: LookupCollector] = [:]
-    private var dynamicNumbers = DynamicSocketNumbers()
-    private var acquisition: Task<AppleTalkAddress, any Error>?
-    private var currentAddress: AppleTalkAddress?
-    private var routerInfo: AppleTalkRouterInfo?
-    private var routerExpiresAt: ContinuousClock.Instant?
-    private var tasks: [Task<Void, Never>] = []
-    private var isClosed = false
-    private var isAskingForZone = false
-    private var neighbors = NeighborCables()
-    private var stats = Statistics()
     private let trafficTracker = AppleTalkTrafficTracker()
 
     /// - Parameters:
@@ -224,7 +240,7 @@ public final class AppleTalkNode: @unchecked Sendable {
         isDirectNetwork: @escaping @Sendable (UInt16) -> Bool = { _ in false }
     ) {
         self.limits = limits
-        self.names = NBPNameTable(limit: limits.names)
+        self.state = Locked(State(names: NBPNameTable(limit: limits.names)))
         // AppleTalkNode runs its own Echoer in `runServices()` (supporting intranode echoes and stats).
         self.service = LocalAppleTalkService(
             device: device, mac: mac, autoRespondToAEP: false, isDirectNetwork: isDirectNetwork
@@ -235,25 +251,22 @@ public final class AppleTalkNode: @unchecked Sendable {
     }
 
     /// The node address, once acquired.
-    public var address: AppleTalkAddress? { lock.withLock { currentAddress } }
+    public var address: AppleTalkAddress? { state.withLock { $0.currentAddress } }
 
     /// The discovered local AppleTalk router (`A-ROUTER`), if any (nil if aged out).
     public var router: AppleTalkRouterInfo? {
-        lock.withLock {
-            if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
-                routerInfo = nil
-                routerExpiresAt = nil
-            }
-            return routerInfo
+        state.withLock { state in
+            state.forgetExpiredRouter()
+            return state.routerInfo
         }
     }
 
     /// Configure the local AppleTalk router (`A-ROUTER`) for NBP `BrRq` and off-network DDP routing.
     /// Pass `expiresAfter` for dynamically learned routers (e.g., 50s RTMP aging) or `nil` to pin.
     public func setRouter(_ router: AppleTalkRouterInfo?, expiresAfter: Duration? = nil) async {
-        lock.withLock {
-            routerInfo = router
-            routerExpiresAt = (router != nil) ? expiresAfter.map { ContinuousClock.now + $0 } : nil
+        state.withLock { state in
+            state.routerInfo = router
+            state.routerExpiresAt = (router != nil) ? expiresAfter.map { ContinuousClock.now + $0 } : nil
         }
         await service.setRouter(router, expiresAfter: expiresAfter)
     }
@@ -294,12 +307,12 @@ public final class AppleTalkNode: @unchecked Sendable {
         return result
     }
 
-    public func isNextCable(_ network: UInt16) -> Bool { lock.withLock { neighbors.contains(network) } }
+    public func isNextCable(_ network: UInt16) -> Bool { state.withLock { $0.neighbors.contains(network) } }
 
     public var statistics: Statistics {
-        lock.withLock {
-            var stats = stats
-            stats.overflowed += servicesQueue.dropped + sockets.values.reduce(0) { $0 + $1.queue.dropped }
+        state.withLock { state in
+            var stats = state.stats
+            stats.overflowed += servicesQueue.dropped + state.sockets.values.reduce(0) { $0 + $1.queue.dropped }
             return stats
         }
     }
@@ -421,7 +434,7 @@ public final class AppleTalkNode: @unchecked Sendable {
     }
 
     /// Socket numbers bound now.
-    public var boundSockets: [UInt8] { lock.withLock { sockets.keys.sorted() } }
+    public var boundSockets: [UInt8] { state.withLock { $0.sockets.keys.sorted() } }
 
     /// Acquire the node address (AARP probes, once; concurrent callers share
     /// the attempt) and start routing. A failed attempt may be retried.
@@ -432,17 +445,17 @@ public final class AppleTalkNode: @unchecked Sendable {
     ///   range `0xFF00...0xFFFE` (Ch. 2 p. 2-12).
     @discardableResult
     public func start(networkRange: ClosedRange<UInt16>? = nil) async throws -> AppleTalkAddress {
-        let attempt: Task<AppleTalkAddress, any Error> = try lock.withLock {
-            if isClosed { throw AppleTalkNodeError.closed }
-            if let acquisition { return acquisition }
+        let attempt: Task<AppleTalkAddress, any Error> = try state.withLock { state in
+            if state.isClosed { throw AppleTalkNodeError.closed }
+            if let running = state.acquisition { return running }
             let attempt = Task { try await self.acquire(networkRange: networkRange) }
-            acquisition = attempt
+            state.acquisition = attempt
             return attempt
         }
         do {
             return try await attempt.value
         } catch {
-            lock.withLock { if currentAddress == nil { acquisition = nil } }
+            state.withLock { if $0.currentAddress == nil { $0.acquisition = nil } }
             throw error
         }
     }
@@ -458,10 +471,10 @@ public final class AppleTalkNode: @unchecked Sendable {
             networkRange: networkRange ?? AppleTalkAddressAcquirer.startupNetworkRange
         )
         try await service.setLocalAddress(network: acquired.network, node: acquired.node)
-        try lock.withLock {
-            if isClosed { throw AppleTalkNodeError.closed }
-            currentAddress = acquired
-            tasks = [Task { await self.pump() }, Task { await self.runServices() }]
+        try state.withLock { state in
+            if state.isClosed { throw AppleTalkNodeError.closed }
+            state.currentAddress = acquired
+            state.tasks = [Task { await self.pump() }, Task { await self.runServices() }]
         }
         logger.debug("node \(acquired.network).\(acquired.node) up")
         return acquired
@@ -470,15 +483,15 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// Bind `number`, or the next free dynamic socket when nil.
     public func openSocket(_ number: UInt8? = nil, capacity: Int? = nil) async throws -> AppleTalkSocket {
         let address = try await start()
-        return try lock.withLock {
-            if isClosed { throw AppleTalkNodeError.closed }
+        return try state.withLock { state in
+            if state.isClosed { throw AppleTalkNodeError.closed }
             let chosen: UInt8
             if let number {
                 guard Self.canBind(number) else { throw AppleTalkNodeError.invalidSocket(number) }
-                guard sockets[number] == nil else { throw AppleTalkNodeError.socketInUse(number) }
+                guard state.sockets[number] == nil else { throw AppleTalkNodeError.socketInUse(number) }
                 chosen = number
             } else {
-                guard let free = dynamicNumbers.take(where: { sockets[$0] == nil }) else {
+                guard let free = state.freeSocketNumber() else {
                     throw AppleTalkNodeError.noFreeSocket
                 }
                 chosen = free
@@ -488,41 +501,41 @@ public final class AppleTalkNode: @unchecked Sendable {
                 address: AppleTalkAddress(network: address.network, node: address.node, socket: chosen),
                 capacity: capacity ?? limits.socketQueue
             )
-            sockets[chosen] = socket
+            state.sockets[chosen] = socket
             return socket
         }
     }
 
     func release(_ socket: AppleTalkSocket) {
-        lock.withLock {
-            if sockets[socket.address.socket] === socket {
-                sockets[socket.address.socket] = nil
+        state.withLock { state in
+            if state.sockets[socket.address.socket] === socket {
+                state.sockets[socket.address.socket] = nil
             }
-            names.removeAll(socket: socket.address.socket)
+            state.names.removeAll(socket: socket.address.socket)
         }
         socket.queue.close()
     }
 
     /// Changes the names of a socket that is still bound.
     func changeNames(of socket: AppleTalkSocket, _ change: (inout NBPNameTable) throws -> Void) throws {
-        try lock.withLock {
-            guard sockets[socket.address.socket] === socket else { throw AppleTalkNodeError.closed }
-            try change(&names)
+        try state.withLock { state in
+            guard state.sockets[socket.address.socket] === socket else { throw AppleTalkNodeError.closed }
+            try change(&state.names)
         }
     }
 
     /// Close every socket, stop routing and fail pending lookups. The device
     /// stays open (its owner closes it).
     public func close() {
-        let (open, running, attempt): ([AppleTalkSocket], [Task<Void, Never>], Task<AppleTalkAddress, any Error>?) = lock.withLock {
-            isClosed = true
+        let (open, running, attempt): ([AppleTalkSocket], [Task<Void, Never>], Task<AppleTalkAddress, any Error>?) = state.withLock { state in
+            state.isClosed = true
             defer {
-                sockets.removeAll()
-                names.removeAll()
-                tasks.removeAll()
-                acquisition = nil
+                state.sockets.removeAll()
+                state.names.removeAll()
+                state.tasks.removeAll()
+                state.acquisition = nil
             }
-            return (Array(sockets.values), tasks, acquisition)
+            return (Array(state.sockets.values), state.tasks, state.acquisition)
         }
         attempt?.cancel()
         running.forEach { $0.cancel() }
@@ -549,8 +562,8 @@ public final class AppleTalkNode: @unchecked Sendable {
         from socket: UInt8, to destination: AppleTalkAddress, protocolType: UInt8, payload: Data,
         replyingTo hardwareAddress: [UInt8]? = nil
     ) async throws {
-        let local: AppleTalkAddress = try lock.withLock {
-            guard !isClosed, let currentAddress else { throw AppleTalkNodeError.closed }
+        let local: AppleTalkAddress = try state.withLock { state in
+            guard !state.isClosed, let currentAddress = state.currentAddress else { throw AppleTalkNodeError.closed }
             return currentAddress
         }
         if destination.node == local.node, destination.network == local.network || destination.network == 0 {
@@ -603,29 +616,26 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// true for everything it reads, and only `send` (intranode delivery)
     /// passes false.
     func route(_ datagram: AppleTalkDatagram, fromWire: Bool) {
-        let target: DatagramQueue? = lock.withLock {
-            guard let local = currentAddress, !isClosed else { return nil }
-            if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
-                routerInfo = nil
-                routerExpiresAt = nil
-            }
-            if fromWire && !AppleTalkNodeRouting.accepts(datagram, at: local, networkRange: routerInfo?.networkRange) {
-                stats.filtered += 1
+        let target: DatagramQueue? = state.withLock { state in
+            guard let local = state.currentAddress, !state.isClosed else { return nil }
+            state.forgetExpiredRouter()
+            if fromWire && !AppleTalkNodeRouting.accepts(datagram, at: local, networkRange: state.routerInfo?.networkRange) {
+                state.stats.filtered += 1
                 return nil
             }
             switch AppleTalkNodeRouting.destination(of: datagram) {
             case .services:
-                stats.routed += 1
+                state.stats.routed += 1
                 return servicesQueue
             case .socket(let number):
-                guard let socket = sockets[number] else {
-                    stats.unbound += 1
+                guard let socket = state.sockets[number] else {
+                    state.stats.unbound += 1
                     return nil
                 }
-                stats.routed += 1
+                state.stats.routed += 1
                 return socket.queue
             case .drop:
-                stats.filtered += 1
+                state.stats.filtered += 1
                 return nil
             }
         }
@@ -665,15 +675,12 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// Learns or refreshes `A-ROUTER` from RTMP Data broadcasts and resets the 50s aging timer.
     /// Rejects RTMP Data whose cable range disagrees with an already-established `THIS-NET-RANGE`.
     private func handleRTMPData(_ datagram: AppleTalkDatagram) async {
-        lock.withLock { neighbors.note(datagram) }
+        state.withLock { $0.neighbors.note(datagram) }
         guard let rtmp = RTMPParser.parseData(datagram.payload) else { return }
         let aging = Duration.seconds(Int64(RTMPConstants.agingTimeout))
-        let updated: AppleTalkRouterInfo? = lock.withLock {
-            if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
-                routerInfo = nil
-                routerExpiresAt = nil
-            }
-            if let existing = routerInfo {
+        let updated: AppleTalkRouterInfo? = state.withLock { state in
+            state.forgetExpiredRouter()
+            if let existing = state.routerInfo {
                 guard rtmp.networkRange == existing.networkRange else { return nil }
                 let refreshed = AppleTalkRouterInfo(
                     address: rtmp.routerAddress,
@@ -684,9 +691,9 @@ public final class AppleTalkNode: @unchecked Sendable {
                     onlyOneZone: existing.onlyOneZone,
                     useBroadcast: existing.useBroadcast
                 )
-                routerInfo = refreshed
-                if routerExpiresAt != nil {
-                    routerExpiresAt = ContinuousClock.now + aging
+                state.routerInfo = refreshed
+                if state.routerExpiresAt != nil {
+                    state.routerExpiresAt = ContinuousClock.now + aging
                 }
                 return refreshed
             } else {
@@ -695,13 +702,13 @@ public final class AppleTalkNode: @unchecked Sendable {
                     networkRange: rtmp.networkRange,
                     isExtended: rtmp.isExtended
                 )
-                routerInfo = learned
-                routerExpiresAt = ContinuousClock.now + aging
+                state.routerInfo = learned
+                state.routerExpiresAt = ContinuousClock.now + aging
                 return learned
             }
         }
         if let updated {
-            let expires: Duration? = lock.withLock { routerExpiresAt != nil ? aging : nil }
+            let expires: Duration? = state.withLock { $0.routerExpiresAt != nil ? aging : nil }
             await service.setRouter(updated, expiresAfter: expires)
             if updated.isExtended, updated.defaultZone == nil { askForZone(in: updated.networkRange) }
         }
@@ -711,12 +718,12 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// lookups for a named zone go unanswered. A node may ask at any time (*Inside AppleTalk, 2nd Ed.*,
     /// Ch. 8 p. 8-9). If no answer comes, the next RTMP Data asks again.
     private func askForZone(in range: AppleTalkNetworkRange) {
-        guard lock.withLock({ () -> Bool in
-            defer { isAskingForZone = true }
-            return !isAskingForZone && !isClosed
+        guard state.withLock({ state -> Bool in
+            defer { state.isAskingForZone = true }
+            return !state.isAskingForZone && !state.isClosed
         }) else { return }
         Task {
-            defer { lock.withLock { isAskingForZone = false } }
+            defer { state.withLock { $0.isAskingForZone = false } }
             guard let socket = try? await openSocket() else { return }
             let found = await AppleTalkZoneDiscovery.probeRouter(io: socket, replySocket: socket.number)
             socket.closeNow()
@@ -735,7 +742,7 @@ public final class AppleTalkNode: @unchecked Sendable {
         let payload = Data(datagram.payload)
         guard payload.count >= 2 else { return }
         let tuples = NBPParser.parseLookupReply(payload)
-        lock.withLock { lookups[payload[1]]?.add(tuples) }
+        state.withLock { $0.lookups[payload[1]]?.add(tuples) }
     }
 
     private func answerLookup(_ datagram: AppleTalkDatagram) async {
@@ -779,13 +786,10 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// This node's address, the name of its zone if a router told it, and its names table. `nil`
     /// before the node has an address.
     private func namesTable() -> (address: AppleTalkAddress, localZone: String?, names: NBPNameTable)? {
-        lock.withLock {
-            guard let local = currentAddress else { return nil }
-            if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
-                routerInfo = nil
-                routerExpiresAt = nil
-            }
-            return (local, routerInfo?.defaultZone, names)
+        state.withLock { state in
+            guard let local = state.currentAddress else { return nil }
+            state.forgetExpiredRouter()
+            return (local, state.routerInfo?.defaultZone, state.names)
         }
     }
 
@@ -815,24 +819,24 @@ public final class AppleTalkNode: @unchecked Sendable {
         }
         let local = try await start()
         let collector = LookupCollector(limit: limit)
-        let id: UInt8 = try lock.withLock {
-            guard !isClosed else { throw AppleTalkNodeError.closed }
-            guard lookups.count < limits.lookups else { throw AppleTalkNodeError.limitReached }
+        let id: UInt8 = try state.withLock { state in
+            guard !state.isClosed else { throw AppleTalkNodeError.closed }
+            guard state.lookups.count < limits.lookups else { throw AppleTalkNodeError.limitReached }
             let start = UInt8.random(in: 1...255)
             for step in 0..<255 {
                 let candidate = UInt8((Int(start) - 1 + step) % 255 + 1)
-                if lookups[candidate] == nil {
-                    lookups[candidate] = collector
+                if state.lookups[candidate] == nil {
+                    state.lookups[candidate] = collector
                     return candidate
                 }
             }
             throw AppleTalkNodeError.limitReached
         }
-        defer { lock.withLock { _ = lookups.removeValue(forKey: id) } }
+        defer { state.withLock { _ = $0.lookups.removeValue(forKey: id) } }
 
         let own = localMatches(object: object, type: type, zone: zone)
-        lock.withLock { collector.add(own) }
-        let activeRouter = lock.withLock { routerInfo }
+        state.withLock { $0.lookups[id]?.add(own) }
+        let activeRouter = state.withLock { $0.routerInfo }
         let replyAddr = AppleTalkAddress(network: local.network, node: local.node, socket: NBPConstants.nisSocket)
         let packet: Data
         let destination: AppleTalkAddress
@@ -853,7 +857,7 @@ public final class AppleTalkNode: @unchecked Sendable {
             destination = AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket)
         }
         let end = ContinuousClock.now + timeout
-        while ContinuousClock.now < end, address != nil, lock.withLock({ !isClosed }) {
+        while ContinuousClock.now < end, address != nil, state.withLock({ !$0.isClosed }) {
             try await service.sendDDP(
                 destination: destination,
                 sourceSocket: NBPConstants.nisSocket, protocolType: DDPConstants.protocolNBP, payload: packet
@@ -862,7 +866,7 @@ public final class AppleTalkNode: @unchecked Sendable {
             trafficTracker.recordTx(destinationNetwork: destination.network, destinationNode: destination.node)
             try await Task.sleep(until: min(end, ContinuousClock.now + interval), clock: .continuous)
         }
-        return lock.withLock { collector.results }
+        return state.withLock { $0.lookups[id]?.results ?? [] }
     }
 }
 
@@ -957,14 +961,14 @@ public enum NBPNameMatcher {
     }
 }
 
-/// Distinct entities a lookup has found, capped. Mutated under the node lock.
-final class LookupCollector {
+/// Distinct entities a lookup has found, capped.
+struct LookupCollector {
     let limit: Int
     private var found: [String: NBPTuple] = [:]
 
     init(limit: Int) { self.limit = max(0, limit) }
 
-    func add(_ tuples: [NBPTuple]) {
+    mutating func add(_ tuples: [NBPTuple]) {
         for tuple in tuples {
             let key = "\(tuple.object):\(tuple.type)@\(tuple.zone)"
             if found[key] != nil || found.count < limit { found[key] = tuple }
@@ -978,12 +982,11 @@ final class LookupCollector {
 /// it; sends leave from it. `close()` releases the number; later reads and
 /// sends throw `AppleTalkIOError.deviceClosed`.
 public final class AppleTalkSocket: AppleTalkServerSocket, AppleTalkDeliveryFeedback, AppleTalkLinkVerifying,
-    @unchecked Sendable {
+    Sendable {
     public let address: AppleTalkAddress
     let queue: DatagramQueue
-    private weak var node: AppleTalkNode?
-    private let paceLock = PlatformLock()
-    private var pacer = BurstPacer()
+    private weak let node: AppleTalkNode?
+    private let pacer = Locked(BurstPacer())
 
     init(node: AppleTalkNode, address: AppleTalkAddress, capacity: Int) {
         self.node = node
@@ -1041,7 +1044,7 @@ public final class AppleTalkSocket: AppleTalkServerSocket, AppleTalkDeliveryFeed
     /// `AppleTalkIOError.deviceClosed` once the socket is closed.
     public func readDDP() async throws -> AppleTalkDatagram? {
         let datagram = try await queue.pop()
-        let yieldNow = paceLock.withLock { pacer.count() }
+        let yieldNow = pacer.withLock { $0.count() }
         if yieldNow { await Task.yield() }
         return datagram
     }
