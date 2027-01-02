@@ -288,14 +288,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Ensure XcodeGen is installed
+      - name: Install XcodeGen
         id: swift
         run: |
           echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          fi
-          xcodegen --version
+          .github/scripts/install-xcodegen.sh "${RUNNER_TEMP}/xcodegen"
+          echo "${RUNNER_TEMP}/xcodegen/bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/xcodegen/bin/xcodegen" --version
           swift --version
           xcodebuild -version
 

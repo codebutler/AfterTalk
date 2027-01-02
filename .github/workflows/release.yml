@@ -126,12 +126,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Ensure XcodeGen is installed
+      - name: Install XcodeGen
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          fi
-          xcodegen --version
+          .github/scripts/install-xcodegen.sh "${RUNNER_TEMP}/xcodegen"
+          echo "${RUNNER_TEMP}/xcodegen/bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/xcodegen/bin/xcodegen" --version
           swift --version
           xcodebuild -version
 
@@ -239,7 +238,7 @@ jobs:
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security import "$CERT_PATH" \
             -P "$MACOS_CERT_PASSWORD" \
-            -A \
+            -T /usr/bin/codesign \
             -t cert \
             -f pkcs12 \
             -k "$KEYCHAIN_PATH"
@@ -440,7 +439,10 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
             libdbus-1-dev libfuse3-dev libpng-dev
 
+      # The checksums are compared when something is downloaded, not when it comes from the cache. So a
+      # publishing release downloads and builds its tools itself.
       - name: Cache SDL3
+        if: ${{ needs.prepare.outputs.dry_run == 'true' }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /root/.local/sdl3
@@ -587,7 +589,9 @@ jobs:
       - name: Install build tools
         run: apt-get update -qq && apt-get install -y --no-install-recommends curl ca-certificates zstd
 
+      # Like SDL3 above: a publishing release downloads its tools, so that their checksums are compared.
       - name: Cache Swift WASI SDK
+        if: ${{ needs.prepare.outputs.dry_run == 'true' }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /root/.swiftpm/swift-sdks
@@ -602,6 +606,7 @@ jobs:
           fi
 
       - name: Cache wasm-opt (binaryen)
+        if: ${{ needs.prepare.outputs.dry_run == 'true' }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /tmp/binaryen-version_132

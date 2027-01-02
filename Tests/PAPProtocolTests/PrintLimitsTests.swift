@@ -374,6 +374,35 @@ struct PrintLimitsTests {
         #expect(GrayShareReplyHeader.decode(commit.replyFrame)?.errorCode == GrayShareErrorCode.badPassword)
     }
 
+    @Test("A computer that guesses GrayShare passwords is locked out, and others are not")
+    func grayShareWrongPasswords() throws {
+        let throttle = LoginThrottle()
+        /// The server's answer to one password, in a new session of the computer with this node number.
+        func answer(node: UInt8, socket: UInt8, password: String) throws -> Int16? {
+            var handler = GrayShareSessionHandler(
+                configuration: GrayShareServerConfiguration(printerName: "StyleWriter", password: "secret"),
+                sourceAddress: AppleTalkAddress(network: 1, node: node, socket: socket),
+                loginThrottle: throttle
+            )
+            func send(_ opcode: GrayShareOpcode, _ payload: Data) -> GrayShareSessionHandler.DispatchResult? {
+                handler.handleMessage(
+                    GrayShareRequestHeader(opcode: opcode, txID: 1, payloadLength: UInt32(payload.count)).encode() + payload
+                )
+            }
+            _ = try #require(send(.openRequest, Data()))
+            let token = Data([0x47, 0x53, 0, 1])
+            let scrambled = GraySharePasswordCipher.transform(encodePascalStr32(password), seed: 0x4753_0001)
+            let reply = try #require(send(.authenticateRequest, token + encodePascalStr32("Mac") + scrambled))
+            return GrayShareReplyHeader.decode(reply.replyFrame)?.errorCode
+        }
+        #expect(try answer(node: 2, socket: 130, password: "Secret") == GrayShareErrorCode.noError)
+        for socket in 0..<UInt8(LoginThrottle.maxFailuresPerClient) {
+            #expect(try answer(node: 2, socket: 131 + socket, password: "wrong") == GrayShareErrorCode.badPassword)
+        }
+        #expect(try answer(node: 2, socket: 150, password: "secret") == GrayShareErrorCode.badPassword)
+        #expect(try answer(node: 3, socket: 150, password: "secret") == GrayShareErrorCode.noError)
+    }
+
     @Test("A GrayShare client that writes more than the spool limit loses its session")
     func grayShareSpoolLimit() throws {
         var handler = GrayShareSessionHandler(
