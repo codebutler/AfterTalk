@@ -92,23 +92,35 @@ struct EpsonSharedPrinterDriver: PrinterDriver {
         request.replaceSubrange(148..<212, with: name.pascalField(64))
         let reply = try await ask(request, printer, link, transactionID: ids.next())
         guard reply.count == 4, reply.suffix(2) == Data([0, 0]) else { throw Failure.rejected }
-        try await transfer(spool, id: Data(reply.prefix(2)), printer: printer, link: link, progress: progress)
+        let released = try await transfer(
+            spool, id: Data(reply.prefix(2)), printer: printer, link: link, progress: progress
+        )
+        guard !released else { return }
+        // ATP sends the release once (ch. 9, p. 9-7), and after the last block no new request shows that it
+        // arrived. A Mac that is still there would have asked again for what it missed, so if it answers now,
+        // it has the whole job. If it doesn't, the connection broke and the job may be incomplete.
+        do {
+            _ = try await query(printer, link, transactionID: ids.next())
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            throw Failure.transferInterrupted
+        }
     }
 
     /// One outstanding host pull at a time. Retain each response until release, and
     /// honour selective retransmission (Inside AppleTalk, pp. 9-6–9-10).
+    /// Returns false if the last block was sent but its release never came.
     private func transfer(
         _ spool: EpsonSpool, id: Data, printer: AppleTalkAddress, link: PrinterLink,
         progress: (@Sendable (Int, Int) -> Void)?
-    ) async throws {
+    ) async throws -> Bool {
         var peer: AppleTalkAddress?
         var lastID: UInt16?
         var pending: AppleTalkDatagram?
         var completed = 0
         let total = spool.data.count + spool.resources.count
-        // ATP sends the release once (ch. 9, p. 9-7), and after the last block no new request shows that it
-        // arrived. A Mac that misses a part of the response asks again, so silence after that block means it
-        // has the whole job. Reporting a failure here would make people print it twice.
+        var released = false
         for fork in [spool.data, spool.resources] {
             // §4.7: 4,616 file bytes, plus transfer ID and fork flags, per response.
             for start in stride(from: 0, to: fork.count, by: 4616) {
@@ -140,7 +152,10 @@ struct EpsonSharedPrinterDriver: PrinterDriver {
                           let header = ATPHeader(data: packet.payload) else { continue }
                     let sender = AppleTalkAddress(network: printer.network, node: printer.node, socket: packet.sourceSocket)
                     guard peer == nil || peer == sender else { continue }
-                    if header.isRelease, transaction == header.transactionID { break }
+                    if header.isRelease, transaction == header.transactionID {
+                        released = isLast
+                        break
+                    }
                     guard header.isRequest, header.isExactlyOnce, header.payload == Data(count: 4),
                           header.bitmapOrSeq != 0, header.transactionID != lastID else { continue }
                     // The Mac issues pulls serially (§4.7). A new request can beat
@@ -167,5 +182,6 @@ struct EpsonSharedPrinterDriver: PrinterDriver {
                 progress?(completed, total)
             }
         }
+        return released
     }
 }

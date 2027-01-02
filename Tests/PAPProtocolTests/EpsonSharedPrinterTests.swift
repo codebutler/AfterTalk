@@ -52,26 +52,29 @@ import Utilities
 /// Regression for the two independent boundaries, ATP EOM and EPSON end of fork (§4.7).
 private actor SC880Host: AppleTalkDatagramIO {
     static let server = AppleTalkAddress(network: 1, node: 9, socket: 244)
-    private let (incoming, writer) = AsyncStream<AppleTalkDatagram>.makeStream()
+    private var incoming: [AppleTalkDatagram] = []
     private(set) var blocks: [Data] = []
     private var current = Data()
     private var retried = false
-    private let losesLastRelease: Bool
+    private let ending: Ending
 
-    init(losesLastRelease: Bool = false) { self.losesLastRelease = losesLastRelease }
+    /// What happens after the last block.
+    enum Ending: CaseIterable { case released, releaseLost, disconnected }
+
+    init(ending: Ending) { self.ending = ending }
 
     func open(interface: String, promiscuous: Bool) async throws {}
     func setLocalAddress(network: UInt16, node: UInt8) async throws {}
-    func close() async { writer.finish() }
+    func close() async {}
     func readDDP() async throws -> AppleTalkDatagram? {
-        var iterator = incoming.makeAsyncIterator()
-        return await iterator.next()
+        // Not an AsyncStream: a read that runs out of time would end the stream for good.
+        incoming.isEmpty ? nil : incoming.removeFirst()
     }
 
     func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
         let header = try #require(ATPHeader(data: payload))
         func reply(_ bytes: Data, socket: UInt8 = 243) {
-            writer.yield(AppleTalkDatagram(
+            incoming.append(AppleTalkDatagram(
                 sourceNet: 1, sourceNode: 9, sourceSocket: socket, destinationNet: 1, destinationNode: 2,
                 destinationSocket: sourceSocket, protocolType: protocolType, payload: bytes
             ))
@@ -80,6 +83,7 @@ private actor SC880Host: AppleTalkDatagramIO {
             reply(ATPPacketBuilder.requestPacket(transactionID: id, userBytes: 0, payload: Data(count: 4), bitmap: bitmap))
         }
         if header.isRequest {
+            if ending == .disconnected, blocks.count == 3 { return }
             #expect(destination == Self.server)
             #expect(header.payload.dropFirst(2).prefix(7) == Data([6]) + Data("Studio".utf8))
             let submit = header.payload.first == 1
@@ -107,7 +111,7 @@ private actor SC880Host: AppleTalkDatagramIO {
             retried = true
             pull(1, bitmap: 2)
         } else {
-            if blocks.count < 3 || !losesLastRelease {
+            if blocks.count < 3 || ending == .released {
                 reply(ATPPacketBuilder.releasePacket(transactionID: header.transactionID))
             }
             if blocks.count < 3 { pull(header.transactionID + 1) }
@@ -116,15 +120,23 @@ private actor SC880Host: AppleTalkDatagramIO {
 }
 
 extension EpsonSharedPrinterTests {
-    @Test("Selective retry and lost releases preserve both SC 880 forks", arguments: [false, true])
-    func pulls(losesLastRelease: Bool) async throws {
+    @Test("Selective retry and lost releases preserve both SC 880 forks", arguments: SC880Host.Ending.allCases)
+    fileprivate func pulls(ending: SC880Host.Ending) async throws {
         var pages = StyleWriterPrintFile()
         try pages.appendText(String(repeating: "abcdefghijklmnopqrstuvwxyz0123456789\n", count: 120))
         let job = pages.job(title: "report")
         let spool = try EpsonSpool(job: job, object: "Studio")
-        let host = SC880Host(losesLastRelease: losesLastRelease)
+        let host = SC880Host(ending: ending)
         let link = PrinterLink(io: host, localAddress: AppleTalkAddress(network: 1, node: 2, socket: 251), object: "Studio")
-        try await EpsonSharedPrinterDriver(lastReleaseWait: .milliseconds(300)).send(job, to: SC880Host.server, over: link, status: nil, progress: nil)
+        let driver = EpsonSharedPrinterDriver(lastReleaseWait: .milliseconds(300))
+        if ending == .disconnected {
+            // Nobody knows whether the last block arrived, so the job must not count as printed.
+            await #expect(throws: EpsonSharedPrinterDriver.Failure.transferInterrupted) {
+                try await driver.send(job, to: SC880Host.server, over: link, status: nil, progress: nil)
+            }
+        } else {
+            try await driver.send(job, to: SC880Host.server, over: link, status: nil, progress: nil)
+        }
         let blocks = await host.blocks
         try #require(blocks.count == 3)
         #expect(blocks[0] == Data([0, 6, 0, 0]) + spool.data.prefix(4616))
