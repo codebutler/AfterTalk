@@ -185,7 +185,8 @@ struct AURPTunnelTests {
         link.repair()
         let service = AURPTunnelService(peerHost: "10.0.0.1", handshakeTimeout: .seconds(60), link: far)
         try await service.open(interface: "aurp://10.0.0.1", promiscuous: true)
-        #expect(await problem(of: "t", in: router) == nil)
+        // The port answers its peer as soon as its link is open, which can be before the router hears about that.
+        #expect(await eventually(within: .seconds(60)) { await problem(of: "t", in: router) == nil })
         #expect(try await echo(service, tag: 1) == [2, 1])
         await service.close()
         await router.stop()
