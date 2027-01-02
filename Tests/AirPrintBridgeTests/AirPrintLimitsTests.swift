@@ -312,6 +312,31 @@ struct AirPrintLimitsTests {
         }
     }
 
+    @Test("A numeric SC 880 queue stays on the cable that answered discovery")
+    func sc880Interface() async throws {
+        let printer = AirPrintBridgedPrinterConfig(
+            displayName: "Lab", appleTalkTarget: "0.50.251", printerType: .epsonShared,
+            interface: "lab", colorSupported: false, enabled: true
+        )
+        let lab = SilentIO()
+        let office = SilentIO()
+        let address = AppleTalkAddress(network: 65_280, node: 1, socket: 0x24)
+        let bridge = AirPrintBridge(
+            configuration: try AirPrintBridgeConfiguration.build(
+                bindHost: "127.0.0.1", port: 0, enableBonjour: false, printers: [printer]
+            ),
+            clients: [
+                AppleTalkClient(io: office, interface: "office", address: address),
+                AppleTalkClient(io: lab, interface: "lab", address: address),
+            ]
+        )
+        _ = try await bridge.start()
+        _ = await bridge.probeAppleTalkPrinterStatus(printer)
+        await bridge.stop()
+        #expect(await !lab.contactedNodes.isEmpty)
+        #expect(await office.contactedNodes.isEmpty)
+    }
+
     @Test("Jobs for two printers use the shared reply socket one after the other", .timeLimit(.minutes(1)))
     func serializedPAPAccess() async throws {
         let printers = [50, 51].map { node in
@@ -618,6 +643,23 @@ struct AirPrintLimitsTests {
                 targetPrinterType: .styleWriter, colorMode: false
             )
             #expect(text.pageCount == 2)
+        }
+    }
+
+    @Test("SC 880 keeps marks inside its advertised Letter margins")
+    func sc880Sheet() async throws {
+        try await onOwnThreads {
+            var sheet = RasterPage(width: 612, height: 792, dpiX: 72, dpiY: 72)
+            for y in 12..<17 { for x in 12..<17 { sheet.setPixel(x: x, y: y, color: .pureBlack) } }
+            let job = try AirPrintJobRenderer.render(
+                documentData: PWGRasterCodec.encode([sheet], colorSpace: .sRGB, bitsPerColor: 8),
+                declaredMimeType: "image/pwg-raster", title: "Sheet", targetPrinterType: .epsonShared, colorMode: false
+            )
+            let file = try #require(StyleWriterPrintFile(dataFork: job.wireData))
+            #expect(file.model == .epsonShared)
+            let picture = try #require(MacPICTDecoder.decode(file.pages[0]))
+            #expect(picture.width == 594 && picture.height == 743)
+            #expect(picture.rgba[(5 * picture.width + 5) * 4] < 128)
         }
     }
 

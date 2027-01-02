@@ -312,7 +312,7 @@ extension PrintSharingService {
                         initialDetail = "DeskWriter PCL3 job produced no printable pages."
                         conversionError = initialDetail
                     }
-                case .epsonStylus, .colorStyleWriter6500, .laserWriter300:
+                case .epsonStylus, .epsonShared, .colorStyleWriter6500, .laserWriter300:
                     // AfterTalk never pretends to be one (``ClassicPrinterType/canBeHosted``), so no job arrives.
                     payloadKind = "error"
                     payloadData = Data()

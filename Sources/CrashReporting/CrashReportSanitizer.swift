@@ -56,7 +56,7 @@ public enum CrashReportSanitizer {
         "imagewriter",
         "deskwriter",
         "stylewriter",
-        "epsonlq2",
+        "epsonlq2", "epson stylus color 880",
         "colorstylewriter6000",
         "lwselect300",
         "workstation",
