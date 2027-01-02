@@ -400,6 +400,9 @@ final class QuickLookController {
         QuickLookSoundEntry(id: id, name: name, decoded: decoded, peaks: decoded.waveformPeaks(bucketCount: 160))
     }
 
+    /// Reads a file and shows its preview, unless another file was chosen in the meantime.
+    ///
+    /// The kind that the name and type promise is tried first, then what the contents look like.
     private func decodeAndPopulate(
         item: AFPFileInfo,
         category: QuickLookPreviewCategory,
@@ -408,237 +411,217 @@ final class QuickLookController {
         fullFile: Bool,
         generation gen: UInt64
     ) async {
-        // 1. Classic Mac Audio ('sfil' System 7 Sound & standalone 'snd ')
+        func fallback(_ note: String? = nil) -> QuickLookPreviewContent {
+            .fallbackInfo(QuickLookFallbackInfo(item: item, wherePath: wherePath, note: note))
+        }
+
         if category == .sound {
-            var soundEntries: [QuickLookSoundEntry] = []
-            if item.resourceForkLength > 0,
-               let rsrcData = await reader.readResourceFork(item, ResourceFork.maxForkSize),
-               !Task.isCancelled, gen == loadGeneration {
-                soundEntries = await Self.inBackground { Self.soundEntries(inResourceFork: rsrcData) }
-            }
-            if soundEntries.isEmpty, item.dataForkLength > 0,
-               let data = await reader.readDataFork(item, 4 * 1024 * 1024),
-               !Task.isCancelled, gen == loadGeneration {
-                let name = item.name
-                soundEntries = await Self.inBackground {
-                    MacSoundDecoder.decode(data).map { [Self.soundEntry(id: 128, name: name, decoded: $0)] } ?? []
-                }
-            }
-            guard !Task.isCancelled, gen == loadGeneration else { return }
-            if !soundEntries.isEmpty {
-                let totalBytes = item.totalForkLength
-                content = .sound(QuickLookSoundPreview(entries: soundEntries, totalBytes: totalBytes))
-            } else {
-                content = .fallbackInfo(QuickLookFallbackInfo(item: item, wherePath: wherePath, note: nil))
-            }
+            let sound = await soundPreview(of: item, reader: reader, generation: gen)
+            guard isCurrent(gen) else { return }
+            content = sound ?? fallback()
             return
         }
 
-        // 2. Determine fork read cap based on category
-        let capBytes: Int = {
-            if fullFile { return 16 * 1024 * 1024 }
-            switch category {
-            case .pict, .macPaint, .rasterImage:
-                return 8 * 1024 * 1024
-            case .hyperCard, .archive, .diskImage:
-                return 16 * 1024 * 1024
-            case .plainText, .styledText:
-                return 256 * 1024
-            default:
-                return 256 * 1024
-            }
-        }()
-
-        let data: Data
+        var data = Data()
         if item.dataForkLength > 0 {
-            guard let read = await reader.readDataFork(item, capBytes) else {
-                guard !Task.isCancelled, gen == loadGeneration else { return }
-                content = .fallbackInfo(QuickLookFallbackInfo(
-                    item: item,
-                    wherePath: wherePath,
-                    note: "Could not read file contents."
-                ))
+            let read = await reader.readDataFork(item, Self.readLimit(for: category, fullFile: fullFile))
+            guard isCurrent(gen) else { return }
+            guard let read else {
+                content = fallback("Could not read file contents.")
                 return
             }
             data = read
-        } else {
-            data = Data()
         }
-        guard !Task.isCancelled, gen == loadGeneration else { return }
+        guard isCurrent(gen) else { return }
 
-        let isTruncated = Int64(data.count) < item.dataForkLength
-
-        // 3. Archives & Disk Images
-        if case .archive(let fmt) = category {
-            let inspected = await Self.inspectArchive(data, filename: item.name, formatHint: fmt)
-            guard !Task.isCancelled, gen == loadGeneration else { return }
-            if let inspected {
-                content = .archive(QuickLookArchivePreview(
-                    summary: inspected.summary,
-                    parsedVolume: inspected.volume,
-                    totalBytes: item.dataForkLength
-                ))
-                return
-            }
-            content = .fallbackInfo(QuickLookFallbackInfo(item: item, wherePath: wherePath, note: nil))
+        if let format = Self.archiveFormat(of: category) {
+            let archive = await archivePreview(of: item, data: data, format: format, reader: reader, generation: gen)
+            guard isCurrent(gen) else { return }
+            content = archive ?? fallback()
             return
         }
-        if category == .diskImage {
+
+        let picture = await Self.picturePreview(of: item, data: data, category: category)
+        guard isCurrent(gen) else {
+            if let picture { Self.releaseResources(of: picture) }
+            return
+        }
+        if let picture {
+            content = picture
+            return
+        }
+
+        if category == .binaryFallback {
+            let archive = await archivePreview(of: item, data: data, format: nil, reader: reader, generation: gen)
+            guard isCurrent(gen) else { return }
+            if let archive {
+                content = archive
+                return
+            }
+        }
+
+        if category == .plainText || category == .styledText
+            || (!data.isEmpty && QuickLookClassifier.looksLikePlainText(data)) {
+            let styled = await styledText(of: item, data: data, reader: reader, generation: gen)
+            guard isCurrent(gen) else { return }
+            showText(data, styled: styled, of: item)
+            return
+        }
+
+        // A file without a data fork and of unknown type can still hold a sound.
+        if data.isEmpty && item.resourceForkLength > 0 {
+            let entries = await soundEntriesInResourceFork(of: item, reader: reader, generation: gen)
+            guard isCurrent(gen) else { return }
+            if !entries.isEmpty {
+                content = .sound(QuickLookSoundPreview(entries: entries, totalBytes: item.resourceForkLength))
+                return
+            }
+        }
+
+        content = fallback(
+            Self.isRasterImage(data, category: category)
+                ? "This picture can't be shown. It is damaged, too large or of an unknown kind." : nil
+        )
+    }
+
+    /// Whether the file that `generation` was started for is still the one to show.
+    private func isCurrent(_ generation: UInt64) -> Bool {
+        !Task.isCancelled && generation == loadGeneration
+    }
+
+    /// How much of a data fork is read for a preview.
+    private static func readLimit(for category: QuickLookPreviewCategory, fullFile: Bool) -> Int {
+        if fullFile { return 16 * 1024 * 1024 }
+        switch category {
+        case .pict, .macPaint, .rasterImage: return 8 * 1024 * 1024
+        case .hyperCard, .archive, .diskImage: return 16 * 1024 * 1024
+        default: return 256 * 1024
+        }
+    }
+
+    /// The sounds of a System 7 sound file, or of a file that holds one sound in its data fork.
+    private func soundPreview(
+        of item: AFPFileInfo, reader: QuickLookForkReader, generation gen: UInt64
+    ) async -> QuickLookPreviewContent? {
+        var entries: [QuickLookSoundEntry] = []
+        if item.resourceForkLength > 0 {
+            entries = await soundEntriesInResourceFork(of: item, reader: reader, generation: gen)
+        }
+        if entries.isEmpty, item.dataForkLength > 0,
+           let data = await reader.readDataFork(item, 4 * 1024 * 1024), isCurrent(gen) {
+            let name = item.name
+            entries = await Self.inBackground {
+                MacSoundDecoder.decode(data).map { [Self.soundEntry(id: 128, name: name, decoded: $0)] } ?? []
+            }
+        }
+        if entries.isEmpty { return nil }
+        return .sound(QuickLookSoundPreview(entries: entries, totalBytes: item.totalForkLength))
+    }
+
+    private func soundEntriesInResourceFork(
+        of item: AFPFileInfo, reader: QuickLookForkReader, generation gen: UInt64
+    ) async -> [QuickLookSoundEntry] {
+        guard let fork = await reader.readResourceFork(item, ResourceFork.maxForkSize), isCurrent(gen) else { return [] }
+        return await Self.inBackground { Self.soundEntries(inResourceFork: fork) }
+    }
+
+    private static func archiveFormat(of category: QuickLookPreviewCategory) -> ClassicMacArchiveFormat? {
+        switch category {
+        case .archive(let format): format
+        case .diskImage: .diskImage
+        default: nil
+        }
+    }
+
+    /// The contents of an archive or disk image, or nil if the file is neither. Without a `format`, the data tells.
+    private func archivePreview(
+        of item: AFPFileInfo, data: Data, format: ClassicMacArchiveFormat?, reader: QuickLookForkReader, generation gen: UInt64
+    ) async -> QuickLookPreviewContent? {
+        var resourceFork: Data?
+        if format == .diskImage, item.resourceForkLength > 0 {
             // The chunk map of a Disk Copy 6 (NDIF) image is there.
-            let resourceFork = item.resourceForkLength > 0
-                ? await reader.readResourceFork(item, ResourceFork.maxForkSize)
-                : nil
-            guard !Task.isCancelled, gen == loadGeneration else { return }
-            let inspected = await Self.inspectArchive(
-                data, resourceFork: resourceFork, filename: item.name, formatHint: .diskImage
-            )
-            guard !Task.isCancelled, gen == loadGeneration else { return }
-            if let inspected {
-                content = .archive(QuickLookArchivePreview(
-                    summary: inspected.summary,
-                    parsedVolume: inspected.volume,
-                    totalBytes: item.dataForkLength
-                ))
-                return
-            }
-            content = .fallbackInfo(QuickLookFallbackInfo(item: item, wherePath: wherePath, note: nil))
-            return
+            resourceFork = await reader.readResourceFork(item, ResourceFork.maxForkSize)
+            guard isCurrent(gen) else { return nil }
         }
-
-        // 3b. HyperCard 1.x / 2.x Stack ('STAK')
-        if (category == .hyperCard || HyperCardStackDecoder.looksLikeHyperCardStack(data)),
-           let hcPreview = Self.decodeAndUploadHyperCard(data, totalBytes: item.dataForkLength) {
-            content = .hyperCard(hcPreview)
-            return
-        }
-
-        // 3c. MacPaint ('PNTG') 1-bit monochrome bitmap
-        if (category == .macPaint || MacPaintDecoder.looksLikeMacPaint(data)),
-           let mp = MacPaintDecoder.decode(data),
-           let texID = Self.uploadRGBATexture(mp.rgba, width: mp.width, height: mp.height) {
-            content = .image(QuickLookImagePreview(
-                textureID: texID,
-                width: mp.width,
-                height: mp.height,
-                rgba: mp.rgba,
-                formatLabel: mp.hasCustomPatterns ? "MacPaint (v\(mp.version))" : "MacPaint",
-                totalBytes: item.dataForkLength
-            ))
-            return
-        }
-
-        // 4. QuickDraw PICT (v1/v2)
-        if (category == .pict || MacPICTDecoder.looksLikePICT(data)),
-           let decoded = await Self.decodeAndUploadPICTAsync(data, hasFileHeader: nil) {
-            let preview = QuickLookPreviewContent.image(QuickLookImagePreview(
-                textureID: decoded.texID,
-                width: decoded.width,
-                height: decoded.height,
-                rgba: decoded.rgba,
-                formatLabel: decoded.formatLabel,
-                totalBytes: item.dataForkLength
-            ))
-            guard !Task.isCancelled, gen == loadGeneration else {
-                Self.releaseResources(of: preview)
-                return
-            }
-            content = preview
-            return
-        }
-        guard !Task.isCancelled, gen == loadGeneration else { return }
-
-        // 5. Standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF)
-        let detectedImgFmt = QuickLookClassifier.detectStandardImageFormat(data)
-        let isRasterImage = if case .rasterImage = category { true } else { detectedImgFmt != nil }
-        if isRasterImage,
-           let (rgba, w, h) = await PlatformBridge.decodeImageAsync(data),
-           !Task.isCancelled, gen == loadGeneration,
-           let texID = Self.uploadRGBATexture(rgba, width: w, height: h) {
-            content = .image(QuickLookImagePreview(
-                textureID: texID,
-                width: w,
-                height: h,
-                rgba: rgba,
-                formatLabel: detectedImgFmt ?? "Image",
-                totalBytes: item.dataForkLength
-            ))
-            return
-        }
-
-        guard !Task.isCancelled, gen == loadGeneration else { return }
-
-        // 6. Content-sniffed archive on untyped files
-        if category == .binaryFallback,
-           let sniffedArchive = await Self.inspectArchive(data, filename: item.name, formatHint: nil),
-           !Task.isCancelled, gen == loadGeneration {
-            content = .archive(QuickLookArchivePreview(
-                summary: sniffedArchive.summary,
-                parsedVolume: sniffedArchive.volume,
-                totalBytes: item.dataForkLength
-            ))
-            return
-        }
-
-        guard !Task.isCancelled, gen == loadGeneration else { return }
-
-        // 7. Plain Text & SimpleText ('TEXT' + 'styl') — only if explicitly text or passes plain-text heuristic
-        let shouldShowText = (category == .plainText || category == .styledText)
-            || (!data.isEmpty && QuickLookClassifier.looksLikePlainText(data))
-
-        if shouldShowText {
-            let decodedText = Self.decodeText(data, encoding: encoding, isCut: isTruncated)
-            var styledDoc: DecodedMacStyledText?
-            if item.resourceForkLength > 0,
-               let rsrcData = await reader.readResourceFork(item, 1024 * 1024),
-               !Task.isCancelled, gen == loadGeneration,
-               let parsed = ResourceFork.parse(rsrcData) {
-                let stylResources = parsed.filter { $0.type.stringValue == "styl" }
-                if let stylRes = stylResources.first(where: { $0.id == 128 }) ?? stylResources.first,
-                   let styled = MacStyledTextDecoder.decode(textData: data, stylData: stylRes.data),
-                   !styled.runs.isEmpty {
-                    styledDoc = styled
-                }
-            }
-            guard !Task.isCancelled, gen == loadGeneration else { return }
-
-            let payload = QuickLookTextPreview(
-                rawData: data,
-                text: decodedText,
-                styledDocument: styledDoc,
-                totalBytes: item.dataForkLength,
-                isTruncated: isTruncated
-            )
-            if styledDoc != nil {
-                showStyledText = true
-                content = .styledText(payload)
-            } else {
-                content = .plainText(payload)
-            }
-            return
-        }
-
-        // 8. Check if an untyped empty-data-fork file carries a playable 'snd ' resource
-        if data.isEmpty && item.resourceForkLength > 0,
-           let rsrcData = await reader.readResourceFork(item, ResourceFork.maxForkSize),
-           !Task.isCancelled, gen == loadGeneration {
-            let sndEntries = await Self.inBackground { Self.soundEntries(inResourceFork: rsrcData) }
-            guard !Task.isCancelled, gen == loadGeneration else { return }
-            if !sndEntries.isEmpty {
-                content = .sound(QuickLookSoundPreview(
-                    entries: sndEntries,
-                    totalBytes: item.resourceForkLength
-                ))
-                return
-            }
-        }
-
-        guard !Task.isCancelled, gen == loadGeneration else { return }
-
-        // 9. Classic Mac Fallback Info Card for unknown/binary files
-        content = .fallbackInfo(QuickLookFallbackInfo(
-            item: item, wherePath: wherePath,
-            note: isRasterImage ? "This picture can't be shown. It is damaged, too large or of an unknown kind." : nil
+        guard let inspected = await Self.inspectArchive(
+            data, resourceFork: resourceFork, filename: item.name, formatHint: format
+        ) else { return nil }
+        return .archive(QuickLookArchivePreview(
+            summary: inspected.summary,
+            parsedVolume: inspected.volume,
+            totalBytes: item.dataForkLength
         ))
+    }
+
+    /// A HyperCard stack, MacPaint picture, QuickDraw picture or a modern picture such as PNG, or nil if it is none.
+    private static func picturePreview(
+        of item: AFPFileInfo, data: Data, category: QuickLookPreviewCategory
+    ) async -> QuickLookPreviewContent? {
+        func image(_ texture: ImTextureID, _ width: Int, _ height: Int, _ rgba: [UInt8], _ label: String) -> QuickLookPreviewContent {
+            .image(QuickLookImagePreview(
+                textureID: texture, width: width, height: height, rgba: rgba, formatLabel: label,
+                totalBytes: item.dataForkLength
+            ))
+        }
+
+        if category == .hyperCard || HyperCardStackDecoder.looksLikeHyperCardStack(data),
+           let stack = decodeAndUploadHyperCard(data, totalBytes: item.dataForkLength) {
+            return .hyperCard(stack)
+        }
+        if category == .macPaint || MacPaintDecoder.looksLikeMacPaint(data),
+           let paint = MacPaintDecoder.decode(data),
+           let texture = uploadRGBATexture(paint.rgba, width: paint.width, height: paint.height) {
+            return image(
+                texture, paint.width, paint.height, paint.rgba,
+                paint.hasCustomPatterns ? "MacPaint (v\(paint.version))" : "MacPaint"
+            )
+        }
+        if category == .pict || MacPICTDecoder.looksLikePICT(data),
+           let pict = await decodeAndUploadPICTAsync(data, hasFileHeader: nil) {
+            return image(pict.texID, pict.width, pict.height, pict.rgba, pict.formatLabel)
+        }
+        if isRasterImage(data, category: category),
+           let (rgba, width, height) = await PlatformBridge.decodeImageAsync(data),
+           let texture = uploadRGBATexture(rgba, width: width, height: height) {
+            return image(texture, width, height, rgba, QuickLookClassifier.detectStandardImageFormat(data) ?? "Image")
+        }
+        return nil
+    }
+
+    private static func isRasterImage(_ data: Data, category: QuickLookPreviewCategory) -> Bool {
+        if case .rasterImage = category { return true }
+        return QuickLookClassifier.detectStandardImageFormat(data) != nil
+    }
+
+    /// The fonts and styles of a SimpleText document, from its `styl` resource (128, or the first one).
+    private func styledText(
+        of item: AFPFileInfo, data: Data, reader: QuickLookForkReader, generation gen: UInt64
+    ) async -> DecodedMacStyledText? {
+        guard item.resourceForkLength > 0,
+              let fork = await reader.readResourceFork(item, 1024 * 1024), isCurrent(gen),
+              let resources = ResourceFork.parse(fork)?.filter({ $0.type.stringValue == "styl" }),
+              let style = resources.first(where: { $0.id == 128 }) ?? resources.first,
+              let styled = MacStyledTextDecoder.decode(textData: data, stylData: style.data),
+              !styled.runs.isEmpty
+        else { return nil }
+        return styled
+    }
+
+    private func showText(_ data: Data, styled: DecodedMacStyledText?, of item: AFPFileInfo) {
+        let isTruncated = Int64(data.count) < item.dataForkLength
+        let preview = QuickLookTextPreview(
+            rawData: data,
+            text: Self.decodeText(data, encoding: encoding, isCut: isTruncated),
+            styledDocument: styled,
+            totalBytes: item.dataForkLength,
+            isTruncated: isTruncated
+        )
+        if styled != nil {
+            showStyledText = true
+            content = .styledText(preview)
+        } else {
+            content = .plainText(preview)
+        }
     }
 
     // MARK: - Synthetic / QA Direct Loaders
