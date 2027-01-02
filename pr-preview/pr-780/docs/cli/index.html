@@ -399,7 +399,7 @@
 </div></div><div class="ec-line"><div class="code"><span style="--0:#919F9F;--1:#5F636F"># List snapshots and check overdue health</span></div></div><div class="ec-line"><div class="code"><span style="--0:#82AAFF;--1:#3B61B0">aft</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">afp</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">backup</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--dest</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#ECC48D;--1:#3B61B0">/srv/backups/g4</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--list-snapshots</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--overdue-hours</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#F78C6C;--1:#AA0982">36</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--json</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="aft afp backup --host 192.168.1.54 --user alex --password-stdin \  --volume &#x22;Macintosh HD&#x22; --dest &#x22;$HOME/Vintage Backups/G4&#x22; --keep 14aft afp backup --transport ethertalk --interface en0 --host 65280.88.250 \  --guest --volume &#x22;Macintosh HD&#x22; --dest &#x22;$HOME/Vintage Backups/Quadra800&#x22; --dry-runAFTERTALK_PASSWORD=&#x22;secret&#x22; aft afp backup --host 192.168.1.54 --user alex \  --volume &#x22;Macintosh HD&#x22; --dest /srv/backups/g4 --schedule daily --keep 30aft afp backup --dest /srv/backups/g4 --list-snapshots --overdue-hours 36 --json"><div></div></button></div></figure></div>
 <hr>
 <div class="sl-heading-wrapper level-h2"><h2 id="aft-print--appletalk-pap-lpr--airprint"><code dir="auto">aft print</code> — AppleTalk PAP, LPR &#x26; AirPrint</h2><a class="sl-anchor-link" href="#aft-print--appletalk-pap-lpr--airprint"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore="">Section titled “aft print — AppleTalk PAP, LPR &#x26; AirPrint”</span></a></div>
-<p>Discover classic AppleTalk printers, send files to vintage printers, host virtual PostScript, ImageWriter, DeskWriter, StyleWriter, and LPR printers, or bridge physical AppleTalk printers onto AirPrint / IPP 2.0.</p>
+<p>Discover classic AppleTalk printers, send files to vintage printers, host virtual PostScript, ImageWriter, DeskWriter, StyleWriter, and LPR printers, or bridge physical AppleTalk printers onto AirPrint / IPP 2.0. <code dir="auto">aft print list --help</code> shows the short names of printers for <code dir="auto">--type</code>.</p>
 <table>
 <thead>
 <tr>
@@ -412,7 +412,7 @@
 <tr>
 <td><code dir="auto">aft print list</code> <em>(alias: <code dir="auto">discover</code>)</em></td>
 <td>Discover AppleTalk printers via NBP and query live PAP status</td>
-<td><code dir="auto">--zone &#x3C;zone></code>, <code dir="auto">--timeout &#x3C;sec></code>, <code dir="auto">--type &#x3C;laserwriter|imagewriter|lq|deskwriter|epson|sc880|bjc4550|csw4500|csw6500|stylewriter|lw300></code></td>
+<td><code dir="auto">--zone &#x3C;zone></code>, <code dir="auto">--timeout &#x3C;sec></code>, <code dir="auto">--type &#x3C;printer></code></td>
 </tr>
 <tr>
 <td><code dir="auto">aft print status &#x3C;printer></code></td>
@@ -432,12 +432,12 @@
 <tr>
 <td><code dir="auto">aft print airprint</code> <em>(default: <code dir="auto">start</code>)</em></td>
 <td>Bridge AppleTalk printers to AirPrint / IPP 2.0 &#x26; IPP Everywhere over HTTP &#x26; Bonjour (<code dir="auto">_ipp._tcp</code>)</td>
-<td><code dir="auto">--bind &#x3C;0.0.0.0></code>, <code dir="auto">--port &#x3C;8631></code>, <code dir="auto">-p, --printer &#x3C;name|object:Type|net.node.socket></code> (repeatable; skips auto-discovery unless <code dir="auto">--all</code> is passed), <code dir="auto">--all</code>, <code dir="auto">--type &#x3C;laserwriter|imagewriter|lq|deskwriter|stylewriter|epson|sc880|bjc4550|csw4500|csw6500|lw300></code> (repeatable), <code dir="auto">--name &#x3C;name></code>, <code dir="auto">--color</code> / <code dir="auto">--no-color</code>, <code dir="auto">--bonjour</code> / <code dir="auto">--no-bonjour</code>, <code dir="auto">--zone &#x3C;*></code>, <code dir="auto">--timeout &#x3C;3.0></code></td>
+<td><code dir="auto">--bind &#x3C;0.0.0.0></code>, <code dir="auto">--port &#x3C;8631></code>, <code dir="auto">-p, --printer &#x3C;name|object:Type|net.node.socket></code> (repeatable; skips auto-discovery unless <code dir="auto">--all</code> is passed), <code dir="auto">--all</code>, <code dir="auto">--type &#x3C;printer></code> (repeatable), <code dir="auto">--name &#x3C;name></code>, <code dir="auto">--color</code> / <code dir="auto">--no-color</code>, <code dir="auto">--bonjour</code> / <code dir="auto">--no-bonjour</code>, <code dir="auto">--zone &#x3C;*></code>, <code dir="auto">--timeout &#x3C;3.0></code></td>
 </tr>
 <tr>
 <td><code dir="auto">aft print airprint list</code></td>
 <td>Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys</td>
-<td><code dir="auto">--zone &#x3C;*></code>, <code dir="auto">--timeout &#x3C;3.0></code>, <code dir="auto">--type &#x3C;laserwriter|imagewriter|lq|deskwriter|stylewriter|epson|sc880|bjc4550|csw4500|csw6500|lw300></code>, <code dir="auto">--port &#x3C;8631></code></td>
+<td><code dir="auto">--zone &#x3C;*></code>, <code dir="auto">--timeout &#x3C;3.0></code>, <code dir="auto">--type &#x3C;printer></code>, <code dir="auto">--port &#x3C;8631></code></td>
 </tr>
 <tr>
 <td><code dir="auto">aft print cups</code></td>
