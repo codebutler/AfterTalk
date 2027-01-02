@@ -37,16 +37,15 @@ public actor TashTalkSerialLink {
     private var nodeIDs = TashTalkNodeBitmap()
     private var isAutomatic = false
     /// Serial ports of other devices, seen when the adapter was unplugged. `auto` must not take them for its return.
-    private var otherPorts: Set<String> = []
+    private var otherPorts: Set<String> = [] {
+        didSet { updateSearch() }
+    }
     /// Changes on every open and close, so that work begun before notices.
     private var generation: UInt64 = 0
 
     /// Whether the adapter is connected, being looked for again, or closed.
     public private(set) var state: TashTalkLinkState = .disconnected {
-        didSet {
-            let isSearching = if case .reconnecting = state { isAutomatic } else { false }
-            place.withLock { $0.isSearching = isSearching }
-        }
+        didSet { updateSearch() }
     }
     /// Times the connection was restored after an unplug.
     public private(set) var reconnectCount: UInt64 = 0
@@ -60,11 +59,17 @@ public actor TashTalkSerialLink {
     struct Place {
         /// The same as ``TashTalkSerialLink/devicePath``.
         var path = ""
-        /// Whether an adapter that was opened with `auto` is unplugged, so that it may return under any path.
-        var isSearching = false
+        /// While an adapter that was opened with `auto` is unplugged, the paths of other devices. It may return under
+        /// any path but these.
+        var searchedBesides: Set<String>?
     }
 
     nonisolated let place = Locked(Place())
+
+    private func updateSearch() {
+        let others: Set<String>? = if case .reconnecting = state, isAutomatic { otherPorts } else { nil }
+        place.withLock { $0.searchedBesides = others }
+    }
 
     /// - Parameters:
     ///   - name: Names the link in log messages.
@@ -291,8 +296,8 @@ public actor TashTalkSerialLink {
         }
         // While a reconnect is still running, it notices by itself that its stream is gone.
         if reconnectTask == nil, state == .connected {
-            state = .reconnecting(attempt: 1)
             otherPorts = Set(SerialPortDiscovery.availableDevices().map(\.path)).subtracting([devicePath])
+            state = .reconnecting(attempt: 1)
             linkLogger.warning("TashTalk '\(name)' was disconnected (\(failed.deviceDescription)); waiting for it to return")
             let mine = generation
             reconnectTask = Task { [weak self] in

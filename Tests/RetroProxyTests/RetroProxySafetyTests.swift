@@ -419,8 +419,10 @@ struct RetroProxyAccessControlTests {
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandlers([
                         NIOSSLServerHandler(context: sslContext),
-                        Scripted { _ in
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: b=2\r\nContent-Length: 2\r\n\r\nin"
+                        Scripted { request in
+                            // The site wants its new cookie right away, and no old one of that name.
+                            #expect(request.contains("\r\nCookie: c=3; a=1; d=4\r\n"), "\(request)")
+                            return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: b=2\r\nContent-Length: 2\r\n\r\nin"
                         },
                     ])
                 }
@@ -429,7 +431,8 @@ struct RetroProxyAccessControlTests {
         let securePort = UInt16(secure.localAddress!.port!)
         let plain = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { $0.pipeline.addHandler(Scripted { _ in
-                "HTTP/1.1 302 Found\r\nLocation: https://2130706433:\(securePort)/\r\nSet-Cookie: a=1\r\nContent-Length: 0\r\n\r\n"
+                "HTTP/1.1 302 Found\r\nLocation: https://2130706433:\(securePort)/\r\nSet-Cookie: a=1; path=/\r\nSet-Cookie: d=4; Secure\r\n"
+                    + "Set-Cookie: e=5; Path=/other\r\nSet-Cookie: old=; Expires=Thu, 01-Jan-1970 00:00:00 GMT\r\nContent-Length: 0\r\n\r\n"
             }) }
             .bind(host: "127.0.0.1", port: 0).get()
         let plainPort = UInt16(plain.localAddress!.port!)
@@ -437,10 +440,10 @@ struct RetroProxyAccessControlTests {
             bindHost: "127.0.0.1", port: 0, allowInsecureUpstreamTLS: true, allowLocalDestinations: true
         ))
         let port = try await proxy.start()
-        let answer = try await get("http://2130706433:\(plainPort)/", through: port)
+        let answer = try await get("http://2130706433:\(plainPort)/", headers: "Cookie: a=0; c=3; old=1\r\n", through: port)
         #expect(answer.hasSuffix("\r\n\r\nin"), "\(answer)")
         let cookies = answer.split(separator: "\r\n").filter { $0.lowercased().hasPrefix("set-cookie:") }
-        #expect(cookies.count == 2 && cookies[0].contains("a=1") && cookies[1].contains("b=2"), "\(cookies)")
+        #expect(cookies.count == 5 && cookies[0].contains("a=1") && cookies[4].contains("b=2"), "\(cookies)")
         await proxy.stop()
         try await plain.close()
         try await secure.close()

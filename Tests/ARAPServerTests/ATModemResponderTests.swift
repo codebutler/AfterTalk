@@ -151,7 +151,8 @@ struct ATModemResponderTests {
         var sent = Data()
         for byte in noise + start where modem.state == .command { sent += modem.feed(Data([byte])).trailingDataBytes }
         #expect(modem.state == .onlineData)
-        #expect(!sent.isEmpty)
+        // Of the noise, nothing is taken for the start of a call of the other kind.
+        #expect(sent.first == start[0])
     }
 
     @Test("A tilde in a command is not a PPP call")

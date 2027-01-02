@@ -166,8 +166,10 @@ private actor SharedTashTalkAdapter {
             if let same = known.first(where: { ($0.place.path.isEmpty ? $0.adapter.firstPath : $0.place.path) == path }) {
                 return same.adapter
             }
-            // The only device is the one that another link is waiting for.
-            if onlyPath != nil, let waiting = known.first(where: \.place.isSearching) { return waiting.adapter }
+            // The only device is the one that another link is waiting for, unless it was there beside that one.
+            if let onlyPath, let waiting = known.first(where: { $0.place.searchedBesides?.contains(onlyPath) == false }) {
+                return waiting.adapter
+            }
             let adapter = SharedTashTalkAdapter(link: link(), firstPath: path)
             adapters.append(Weak(adapter: adapter))
             return adapter

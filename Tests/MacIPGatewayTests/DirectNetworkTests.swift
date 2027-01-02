@@ -521,6 +521,12 @@ struct DirectNetworkTests {
         #expect(setup.network.table.holdings.count == 1)
         #expect(await !setup.lan.isClosed)
         #expect(await setup.network.host?.dnsServer == server)
+
+        // A new router with the address of a Mac
+        setup.place.withLock { $0?.router = ip(100) }
+        await setup.network.checkNetwork()
+        #expect(setup.moves.withLock { $0 } == 1)
+        #expect(setup.network.table.holdings.isEmpty)
         await setup.network.stop()
     }
 

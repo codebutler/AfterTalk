@@ -189,18 +189,26 @@ public struct ATModemResponder: Sendable {
     // MARK: - Raw Apple AR2 / MNP4 / PPP Auto-Detection
 
     /// Detect direct binary framing without AT commands (`Null Modem` CCL scripts):
-    /// - RFC 1662 PPP Flag Sequence `0x7E`
+    /// - RFC 1662 PPP Flag Sequence `0x7E` and the address `0xFF`
     /// - Apple `OTLib$AR2` start delimiter `SOH (0x01) ESC (0x1B) STX (0x02)` (`OTLib_AR2.pef` `FUN_100004f4`)
     /// - Standard ITU-T V.42 Annex A MNP4 start delimiter `SYN (0x16) DLE (0x10) STX (0x02)`
     private mutating func tryAutoDetectDirectFrame(byte: UInt8, result: inout ATModemStepResult) -> Bool {
-        // RFC 1662 §3.1 PPP Flag Sequence (`0x7E`, '~') is in no Hayes command, but may be in a dialed text.
-        if byte == PPPConstants.flagSequence, !isTypingCommand {
+        // A PPP frame starts with a flag and the address 0xFF, which LCP sends unescaped and uncompressed
+        // (RFC 1662 §3.1, §7.1). A flag alone can also be the end of a frame that someone cut off.
+        if mnpDetectBytes == [PPPConstants.flagSequence] {
+            if byte == PPPConstants.flagSequence { return true }
             mnpDetectBytes.removeAll(keepingCapacity: true)
+            guard byte == 0xFF else { return tryAutoDetectDirectFrame(byte: byte, result: &result) }
             lineBuffer.removeAll(keepingCapacity: true)
             state = .onlineData
             result.enteredDataMode = true
             result.connectSpeed = advertisedBaudRate
-            result.trailingDataBytes.append(byte)
+            result.trailingDataBytes.append(contentsOf: [PPPConstants.flagSequence, byte])
+            return true
+        }
+        // '~' is in no Hayes command, but may be in a dialed text.
+        if byte == PPPConstants.flagSequence, !isTypingCommand {
+            mnpDetectBytes = [byte]
             return true
         }
 

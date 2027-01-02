@@ -232,6 +232,41 @@ extension HTTPRequest {
     }
 }
 
+extension HTTPRequest {
+    /// Puts cookies into the request as a browser does that got them from `endpoint` and asks for the same address
+    /// again (RFC 6265 §5.3 and §5.4).
+    ///
+    /// - Parameter headers: The values of `Set-Cookie` headers.
+    mutating func takeCookies(_ headers: [String], from endpoint: HTTPTargetEndpoint) {
+        func trimmed(_ text: some StringProtocol) -> String { text.trimmingCharacters(in: .whitespaces) }
+        func name(of pair: String) -> Substring { pair.prefix { $0 != "=" } }
+        var pairs = (headerValue(named: "Cookie") ?? "").split(separator: ";").map(trimmed)
+        let path = endpoint.pathAndQuery.prefix { $0 != "?" }
+        let host = "." + endpoint.host.lowercased()
+        for header in headers {
+            let parts = header.split(separator: ";").map(trimmed)
+            guard let pair = parts.first, pair.contains("=") else { continue }
+            var attributes: [String: String] = [:]
+            for part in parts.dropFirst() {
+                let (key, value) = (name(of: part), part.drop { $0 != "=" }.dropFirst())
+                attributes[trimmed(key).lowercased()] = trimmed(value)
+            }
+            if let cookiePath = attributes["path"], cookiePath.hasPrefix("/"), path != cookiePath,
+               !path.hasPrefix(cookiePath.hasSuffix("/") ? cookiePath : cookiePath + "/") { continue }
+            if let domain = attributes["domain"]?.lowercased(), !domain.isEmpty,
+               !host.hasSuffix(domain.hasPrefix(".") ? domain : "." + domain) { continue }
+            // The year is enough to tell a cookie that the site deletes, as it dates those far back.
+            let year = attributes["expires"]?.split { !$0.isNumber }.first { $0.count == 4 }.flatMap { Int($0) }
+            let isDeleted = attributes["max-age"].map { (Int($0) ?? 1) <= 0 }
+                ?? year.map { $0 < Calendar(identifier: .gregorian).component(.year, from: Date()) } ?? false
+            pairs.removeAll { name(of: $0) == name(of: pair) }
+            if !isDeleted { pairs.append(attributes["secure"] != nil ? SecureCookie.marked(pair) : pair) }
+        }
+        self.headers.removeAll { $0.name.lowercased() == "cookie" }
+        if !pairs.isEmpty { self.headers.append(("Cookie", pairs.joined(separator: "; "))) }
+    }
+}
+
 /// Cookies that a site wants to get over HTTPS only (`Secure`, RFC 6265 §4.1.2.5).
 ///
 /// The browser talks plain HTTP to the proxy, so it must not see `Secure`, or it would never send the cookie. Instead

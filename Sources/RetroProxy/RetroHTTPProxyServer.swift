@@ -404,6 +404,8 @@ public actor RetroHTTPProxyServer {
         var endpoint: HTTPTargetEndpoint
         /// Whether the last fetch left out cookies and passwords; a repeat of it must do the same.
         var strippedCredentials: Bool
+        /// The browser's request, with the cookies of redirects that the proxy followed.
+        var request: HTTPRequest
     }
 
     /// Fetches from origins with the settings of one request.
@@ -583,7 +585,7 @@ public actor RetroHTTPProxyServer {
                 // It works over HTTPS, so from now on it must.
                 rememberHTTPSAuthority(HTTPSAuthorityKey(host: originalEndpoint.host, port: originalEndpoint.port))
             }
-            return Answer(response: response, endpoint: route.endpoint, strippedCredentials: exchange.stripsCredentials)
+            return Answer(response: response, endpoint: route.endpoint, strippedCredentials: exchange.stripsCredentials, request: exchange.request)
         } catch {
             try Task.checkCancellation()
             // Without a connection or a TLS session nothing was sent, so any request may be tried again. But a form
@@ -607,7 +609,7 @@ public actor RetroHTTPProxyServer {
                 throw route.isLinked ? error : plainError
             }
             if failure == .connection { rememberPlainHTTP(Self.plainKey(of: originalEndpoint)) }
-            return Answer(response: response, endpoint: originalEndpoint, strippedCredentials: strippedCredentials)
+            return Answer(response: response, endpoint: originalEndpoint, strippedCredentials: strippedCredentials, request: exchange.request)
         }
     }
 
@@ -658,14 +660,16 @@ public actor RetroHTTPProxyServer {
             }
             if isReturnToHTTP { rememberPlainHTTP(originalEndpoint.absoluteURLString) }
             if !exchange.stripsCredentials {
-                earlierCookies += answer.response.headers.filter { $0.name.lowercased() == "set-cookie" }
+                let cookies = answer.response.headers.filter { $0.name.lowercased() == "set-cookie" }
+                earlierCookies += cookies
+                answer.request.takeCookies(cookies.map(\.value), from: current)
             }
             answer.endpoint = redirect
             // Cookies and passwords of a host known to use HTTPS never go out in the clear.
             let mustStrip = isReturnToHTTP && usesHTTPS(host: originalEndpoint.host, port: originalEndpoint.port)
             answer.strippedCredentials = exchange.stripsCredentials || mustStrip
             answer.response = try await exchange.origin.fetch(
-                exchange.request, from: redirect, stripCredentials: answer.strippedCredentials
+                answer.request, from: redirect, stripCredentials: answer.strippedCredentials
             )
             if isSameHostHTTPSUpgrade {
                 // A redirect to another port says nothing about the other pages of the site: a router may move
@@ -702,7 +706,7 @@ public actor RetroHTTPProxyServer {
     /// being asked to: then its offsets count compressed bytes.
     private func fetchWholeIfRewritten(_ answer: inout Answer, for exchange: Exchange) async throws {
         guard await isPartOfRewrittenPage(answer, for: exchange) else { return }
-        var wholePageRequest = exchange.request
+        var wholePageRequest = answer.request
         wholePageRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
         var whole = try await exchange.origin.fetch(
             wholePageRequest, from: answer.endpoint, stripCredentials: answer.strippedCredentials
@@ -733,7 +737,7 @@ public actor RetroHTTPProxyServer {
         // error (416) says nothing about the file: the original may just be shorter than the page.
         // Only the start of a photo tells whether it is turned. That stands in a segment of up to 64 KB,
         // usually the first or second one.
-        var startRequest = exchange.request
+        var startRequest = answer.request
         startRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
         startRequest.headers.append((name: "Range", value: "bytes=0-131071"))
         // If it can't be read, the browser gets the part it asked for.

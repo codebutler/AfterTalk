@@ -226,7 +226,9 @@ actor DirectNetwork {
             problem = Self.text(of: DirectNetworkError.noNetwork(interface: settings.interface))
             return
         }
-        let moved = host.map { !now.isSamePlace(as: $0) } ?? true
+        // A router that took a Mac's address could not be reached while that Mac keeps it.
+        let isRouterHeld = now.router != host?.router && now.router.map { table.holding(of: $0) != nil || claimed.contains($0) } == true
+        let moved = host.map { !now.isSamePlace(as: $0) } ?? true || isRouterHeld
         guard moved || port == nil else {
             // The router or the DNS server may be another one.
             host = now
