@@ -579,7 +579,9 @@ public struct ANACopyItem: Sendable, Equatable {
                     continue
                 }
                 // An AppleDouble file belongs to the file beside it. Other files and folders can have such a name too.
-                if entry.hasPrefix("._"), targetType == .typeRegular, try startsWithAppleDoubleMagic(target) { continue }
+                // One that can't be read is taken for an AppleDouble file, so that it doesn't stop the others.
+                if entry.hasPrefix("._"), targetType == .typeRegular,
+                   (try? startsWithAppleDoubleMagic(target)) ?? true { continue }
                 kids.append(try load(from: isLink ? target : child, name: entry, readsDataForkLater: true, mayRead: mayRead))
             }
             return ANACopyItem(

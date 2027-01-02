@@ -655,6 +655,12 @@ struct AFPBackupTests {
         #expect(AFPBackupEngine.listSnapshotsSync(in: dest.path).map(\.id) == [
             "2025-10-03_000000", "2025-10-01_000000", "2099-01-02_000000",
         ])
+        // A broken-off run that looks like one from the future still has files that only it has.
+        _ = try makeManifest(
+            in: dest, id: "2099-01-03_000000", jobID: "mine", status: .failed, completedAt: now.addingTimeInterval(402 * 86_400))
+        #expect(AFPBackupEngine.findReusableSnapshotsSync(in: dest.path, source: .init(of: newest)).map(\.id) == [
+            "2025-10-03_000000", "2099-01-03_000000",
+        ])
     }
 
     @Test("Pruning keeps other jobs' snapshots, and a run with errors never removes a clean one")
