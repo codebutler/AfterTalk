@@ -214,6 +214,20 @@ Direct 68k disassembly of System 7.6.1 `.XPP` (`DRVR_40_XPP_full.asm`) uncovered
   - ASP sequence numbers start at `0`, post-incremented (`0x6c0..0x6c4`: MATCH).
   - `aspMaxCmdSize = 578` (`0x242`), `aspQuantumSize = 4624` (`0x1210` = 8 × 578) (MATCH).
 
+### 5.3 A fast Write reply can freeze System 7.5.5
+Read from the memory of a frozen emulated Mac (System 7.5.5, `.XPP` version 58.1.3; offsets count from the driver's header). The Mac sends nothing any more, its clock stops, and the processor is always busy.
+
+A Write ends when two things have happened: the server has released the write data (ATP TRel for the WriteContinue), and its reply has arrived. Each has a completion routine, and the later one finishes the Write:
+
+- The reply's routine (`0x748`, at `0x782`) sets a flag in the Write's parameter block (offset `0x1f`). If the WriteContinue's `ioResult` is no longer above 0, it finishes the Write.
+- The release's routine (`0xc04`) finishes the Write if that flag is set.
+
+The system stores the WriteContinue's `ioResult` just before it calls the release's routine. When the reply arrives between the two, the reply's routine finishes the Write, and then the release's routine finishes it again. To finish a Write, the driver takes it out of a list (`0x4e2`) with interrupts off, and the search (`0x4f2..0x4f8`) has no end for an entry that is not in the list.
+
+So the server sends the reply first and the release after it (`ASPServerSessionImpl.releaseWriteData`). Then the reply's routine cannot run between the two steps of the release. *Inside AppleTalk* sets no order between the two transactions.
+
+Checked with a Basilisk II that waits up to 5 ms for the next packet before the release's routine starts: with the release first, the Mac froze in its first upload (2 of 2).
+
 ---
 
 ## 6. Diff Table vs Current AfterTalk (`Sources/AppleTalkCore/` & `Sources/AFPProtocol/AppleTalk/`)

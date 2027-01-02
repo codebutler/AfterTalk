@@ -189,6 +189,7 @@ actor ASPServerSessionImpl: AFPServerSession {
         guard !draining, !isClosed else {
             currentTransaction = nil
             if draining { await answerDraining(cmd) }
+            await releaseWriteData()
             throw ASPServerError.sessionClosed
         }
         return command
@@ -269,6 +270,7 @@ actor ASPServerSessionImpl: AFPServerSession {
         try await server.sendResponse(
             to: transaction.request, errorCode: response.errorCode, payload: response.payload
         )
+        await releaseWriteData()
 
         currentTransaction = nil
     }
@@ -504,10 +506,22 @@ actor ASPServerSessionImpl: AFPServerSession {
             logger.error("WriteContinue tid=\(tid): no complete response")
             return Data()
         }
-        // Inside AppleTalk Ch. 9 p. 9-23 Step 7: send TRel to the responder's ATP socket
+        // Inside AppleTalk Ch. 9 p. 9-23 Step 7: TRel goes to the responder's ATP socket
         // (`TResp.source`), falling back to `source` (WSS) only if unavailable.
-        let releaseDestination = response.responderAddress ?? source
-        try? await server.sendRelease(to: releaseDestination, link: link, transactionID: tid)
+        await releaseWriteData()
+        unreleased = (response.responderAddress ?? source, tid)
         return response.data.prefix(totalSize)
+    }
+
+    /// The transaction that brought the data of the Write in progress, until its TRel is sent.
+    private var unreleased: (responder: AppleTalkAddress, transactionID: UInt16)?
+
+    /// Releases the data of a Write (ATP TRel). This must come after the Write's reply: System 7.5.5
+    /// freezes for good when the reply arrives while its ASP driver is still handling the release
+    /// (docs/reverse-engineering/09-appletalk-core-aurp.md, section 5.3).
+    private func releaseWriteData() async {
+        guard let (responder, transactionID) = unreleased else { return }
+        unreleased = nil
+        try? await server?.sendRelease(to: responder, link: link, transactionID: transactionID)
     }
 }
