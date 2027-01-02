@@ -135,6 +135,8 @@ public enum NetworkMapIconKind: String, Codable, Sendable, Hashable {
     case tcpIPPort
     case p2pPeer
     case routerGateway
+    case tunnelGroup
+    case zone
     case arapClient
     case macSystem6
     case macSystem7
@@ -254,7 +256,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
     }
 }
 
-/// Topological placement category of a Network Map node across the strict 3-level tree.
+/// What a Network Map node is, which also says where it is in the tree.
 public enum NetworkMapNodeKind: String, Codable, Sendable, Hashable {
     /// Level 1: Local system hub card.
     case hub
@@ -262,10 +264,14 @@ public enum NetworkMapNodeKind: String, Codable, Sendable, Hashable {
     case localPort
     /// Level 2: Active connected P2P WebRTC peer gateway.
     case p2pPeer
-    /// Level 2: Active RTMP / AURP router gateway.
+    /// A router: an AURP tunnel at Level 2, or a router found by RTMP below the local port it is attached to.
     case routerGateway
     /// Level 2: Active ARAP / PPP Dial-In gateway.
     case arapGateway
+    /// Level 2: All AURP tunnels in one item, when there are many.
+    case tunnelGroup
+    /// A zone below a `tunnelGroup` or a `routerGateway`, with its devices below it.
+    case zone
     /// Level 3: Local LAN device hanging from a `localPort`.
     case localDevice
     /// Level 3: Remote device or zone hanging from a `p2pPeer` or `routerGateway`.
@@ -273,12 +279,12 @@ public enum NetworkMapNodeKind: String, Codable, Sendable, Hashable {
     /// Level 3: Active ARAP / PPP Dial-In client hanging from `arapGateway`.
     case arapClient
 
-    /// Whether this node sits at Level 2 (gateway / port / peer / router / dial-in).
+    /// Whether this node leads to a network: a port, peer, router, dial-in server or group of tunnels.
     public var isGateway: Bool {
         switch self {
-        case .localPort, .p2pPeer, .routerGateway, .arapGateway:
+        case .localPort, .p2pPeer, .routerGateway, .arapGateway, .tunnelGroup:
             return true
-        case .hub, .localDevice, .remoteDevice, .arapClient:
+        case .hub, .zone, .localDevice, .remoteDevice, .arapClient:
             return false
         }
     }
@@ -288,7 +294,7 @@ public enum NetworkMapNodeKind: String, Codable, Sendable, Hashable {
         switch self {
         case .localDevice, .remoteDevice, .arapClient:
             return true
-        case .hub, .localPort, .p2pPeer, .routerGateway, .arapGateway:
+        case .hub, .localPort, .p2pPeer, .routerGateway, .arapGateway, .tunnelGroup, .zone:
             return false
         }
     }
@@ -332,7 +338,12 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
     public let gameLobbies: [NetworkMapGameLobby]
     /// Live AEP Echo latency & jitter measurement for active game traffic on this host or gateway link.
     public let gameLatency: NetworkMapGameLatencyMetrics?
-    public let parentID: String?
+    /// The node that this one hangs from, `nil` for the hub.
+    public internal(set) var parentID: String?
+    /// Whether the nodes below this one are shown. `nil` for a node that can't be closed.
+    public internal(set) var isOpen: Bool?
+    /// The names of the tunnels that a `tunnelGroup` stands for.
+    public let tunnelNames: [String]
     public let isOnline: Bool
     public let packetCounter: UInt64
     public let rxPacketCounter: UInt64
@@ -382,6 +393,8 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         gameLobbies: [NetworkMapGameLobby] = [],
         gameLatency: NetworkMapGameLatencyMetrics? = nil,
         parentID: String? = nil,
+        isOpen: Bool? = nil,
+        tunnelNames: [String] = [],
         isOnline: Bool = true,
         packetCounter: UInt64 = 0,
         rxPacketCounter: UInt64 = 0,
@@ -428,6 +441,8 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         self.gameLobbies = gameLobbies
         self.gameLatency = gameLatency
         self.parentID = parentID
+        self.isOpen = isOpen
+        self.tunnelNames = tunnelNames
         self.isOnline = isOnline
         self.packetCounter = max(packetCounter, rxPacketCounter &+ txPacketCounter)
         self.rxPacketCounter = rxPacketCounter
@@ -518,7 +533,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
     /// - Non-peer gateways (EtherTalk, LocalTalk, AURP, ARAP) render clean Icon + Title with no mini service icons.
     /// - Combined `.ana` + `.timbuktu` collapses to one Remote Control icon slot.
     public var visibleCardServices: [NetworkMapServiceCapability] {
-        guard !kind.isGateway || kind == .p2pPeer else { return [] }
+        guard kind != .zone, !kind.isGateway || kind == .p2pPeer else { return [] }
         if isDedicatedPrinter { return [] }
 
         var result: [NetworkMapServiceCapability] = []
@@ -632,6 +647,9 @@ public struct NetworkMapResolvedPeerFlow: Equatable, Sendable, Codable {
 public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
     public static let hubNodeID = "hub:aftertalk"
     public static let arapGatewayNodeID = "gw:arap"
+    public static let tunnelGroupNodeID = "gw:tunnels"
+    /// What the item with all AURP tunnels is called until the user names it.
+    public static let defaultTunnelGroupName = "AURP Tunnels"
 
     public let hub: NetworkMapNode
     public let nodes: [NetworkMapNode]
@@ -642,6 +660,10 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
     public let zoneCount: Int
     /// Resolved direct `Node A -> Node B` third-party and routed AppleTalk flows.
     public let peerFlows: [NetworkMapResolvedPeerFlow]
+    /// The parent of each node, without the hub's children.
+    private let parentByID: [String: String]
+    /// The closed node that stands for each hidden node.
+    private let closedNodeByHiddenID: [String: String]
 
     public init(
         hub: NetworkMapNode,
@@ -661,6 +683,53 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
         self.deviceCount = deviceCount
         self.zoneCount = zoneCount
         self.peerFlows = peerFlows
+
+        var parents: [String: String] = [:]
+        for node in nodes {
+            if let parentID = node.parentID, parentID != hub.id { parents[node.id] = parentID }
+        }
+        parentByID = parents
+        let closed = Set(nodes.filter { $0.isOpen == false }.map(\.id))
+        var hidden: [String: String] = [:]
+        if !closed.isEmpty {
+            for node in nodes {
+                // The outermost closed node is the one that is visible.
+                if let shown = Self.ancestors(of: node.id, in: parents).last(where: closed.contains) {
+                    hidden[node.id] = shown
+                }
+            }
+        }
+        closedNodeByHiddenID = hidden
+    }
+
+    /// The nodes above `nodeID`, the nearest first, without the hub.
+    public func ancestors(of nodeID: String) -> [String] {
+        Self.ancestors(of: nodeID, in: parentByID)
+    }
+
+    private static func ancestors(of nodeID: String, in parents: [String: String]) -> [String] {
+        var result: [String] = []
+        var current = nodeID
+        while let parent = parents[current], !result.contains(parent) {
+            result.append(parent)
+            current = parent
+        }
+        return result
+    }
+
+    /// `nodeID`, or the closed node that hides it.
+    public func shownNodeID(for nodeID: String) -> String {
+        closedNodeByHiddenID[nodeID] ?? nodeID
+    }
+
+    /// Whether `nodeID` is inside a closed node.
+    public func isHidden(_ nodeID: String) -> Bool {
+        closedNodeByHiddenID[nodeID] != nil
+    }
+
+    /// The devices anywhere below a node.
+    public func devices(below nodeID: String) -> [NetworkMapNode] {
+        nodes.filter { $0.kind.isDevice && ancestors(of: $0.id).contains(nodeID) }
     }
 
     public func node(withID id: String) -> NetworkMapNode? {
@@ -677,7 +746,7 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
     /// hosts no active game lobbies.
     public func activeGameLobbyLatency(forGatewayID gatewayID: String) -> NetworkMapGameLatencyMetrics? {
         guard let gw = node(withID: gatewayID) else { return nil }
-        let childNodes = nodes.filter { $0.parentID == gatewayID && $0.hasActiveGameLobby }
+        let childNodes = devices(below: gatewayID).filter(\.hasActiveGameLobby)
         let hasGames = gw.hasActiveGameLobby || !childNodes.isEmpty
         guard hasGames else { return nil }
 
@@ -702,7 +771,7 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
         if let gw = node(withID: gatewayID) {
             result.append(contentsOf: gw.gameLobbies)
         }
-        for child in nodes where child.parentID == gatewayID {
+        for child in devices(below: gatewayID) {
             result.append(contentsOf: child.gameLobbies)
         }
         return result

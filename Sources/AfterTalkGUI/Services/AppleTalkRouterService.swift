@@ -325,6 +325,8 @@ final class AppleTalkRouterService {
     @State var autoStart: Bool = false
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
+    /// Whether the AURP tunnels belong to the router now.
+    var usesTunnels: Bool { isStarting || isRunning }
     @State var errorMessage: String = ""
     /// The error, or else why a tunnel can't connect.
     var tunnelMessage: String {
@@ -735,10 +737,10 @@ final class AppleTalkRouterService {
         previousZoneNames.removeAll()
         previousActivePorts.removeAll()
         router = nil
-        onRouterStateChanged?(nil)
         isStarting = false
         isRunning = false
         snapshot = .stopped
+        onRouterStateChanged?(nil)
     }
 
     func broadcastRTMPNow() async {

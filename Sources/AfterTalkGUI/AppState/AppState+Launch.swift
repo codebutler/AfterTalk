@@ -24,7 +24,10 @@ extension AppState {
         }
         if !isCapturing {
             #if os(Linux)
-            if !isInteractiveMockMode && !isWaylandDemo { followInterfaces() }
+            if !isInteractiveMockMode && !isWaylandDemo {
+                followInterfaces()
+                saveSettingsRegularly()
+            }
             #endif
             p2pService.localInterfacesProvider = { [weak self] in
                 guard let self else { return [] }
@@ -36,11 +39,13 @@ extension AppState {
                 return normalized.isEmpty ? P2PAutoLANBridgeBuilder.defaultLocalInterfaces() : normalized
             }
             routerService.onRouterWillStart = { [weak self] in
+                self?.updatePausedTunnels()
                 await self?.p2pService.prepareForUserRouterStart()
             }
             routerService.onRouterStateChanged = { [weak self] router in
                 self?.p2pService.attachRouter(router)
                 self?.arapService.followRouter()
+                self?.tunnelsDidChangeHands()
             }
             fileSharingService.onServerStateChanged = { [weak self] core in
                 self?.p2pService.attachAFPServer(core)
@@ -68,10 +73,11 @@ extension AppState {
                     servicesHeldForSetup = true
                     openSetupWizard(hideMainWindows: true)
                 } else {
+                    // The router first, so that the search for servers leaves the AURP tunnels to it.
+                    startPersistedBackgroundServices()
                     if isChooserBodyVisible {
                         autoStartDiscoveryIfNeeded()
                     }
-                    startPersistedBackgroundServices()
                 }
             }
         }
@@ -88,6 +94,9 @@ extension AppState {
             netBootService.flushPendingApple2AFPPasswordIfNeeded()
             fileSharingService.persistConfig()
             arapService.persistConfig()
+            #if os(Linux)
+            UserDefaults.standard.synchronize()
+            #endif
         }
         stopStatusBar()
         stopTelemetryHeartbeat()
@@ -108,6 +117,18 @@ extension AppState {
     }
 
     #if os(Linux)
+    /// Writes changed settings to the disk. On Linux, Foundation does that only when it is asked to, and there
+    /// is no notification of a change either. Without changes, nothing is written.
+    private func saveSettingsRegularly() {
+        Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !self.isQuitting else { return }
+                UserDefaults.standard.synchronize()
+            }
+        }
+    }
+
     /// Notices Ethernet interfaces that come and go. macOS tells the app itself.
     private func followInterfaces() {
         Task { @MainActor [weak self] in

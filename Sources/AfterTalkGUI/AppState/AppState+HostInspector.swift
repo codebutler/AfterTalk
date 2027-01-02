@@ -29,8 +29,7 @@ extension AppState {
         let iface = target.interfaceName ?? ""
         let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
         let skipLive = isInteractiveMockMode
-            || node.kind == .hub
-            || node.kind.isGateway
+            || !node.kind.isDevice
             || (anaService.isDemoMode && ppcService.isDemoMode)
         networkMapState.remoteHostInspector.inspect(
             target: target,
@@ -49,7 +48,7 @@ extension AppState {
         let target = buildRemoteHostProbeTarget(for: node)
         let iface = target.interfaceName ?? ""
         let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
-        let skipLive = isInteractiveMockMode || node.kind == .hub || node.kind.isGateway
+        let skipLive = isInteractiveMockMode || !node.kind.isDevice
         networkMapState.remoteHostInspector.inspect(
             target: target,
             standaloneNode: isStandalone ? node : nil,
@@ -157,7 +156,7 @@ extension AppState {
         for p in chooserPrinters.printers {
             ingestEntity(object: p.object, type: p.type, zone: p.zone, network: p.network, node: p.node, socket: p.socket)
         }
-        for e in discovery.nbp.allEntries {
+        for e in discovery.nbp.allEntries + discovery.nbp.entriesInOtherZones {
             ingestEntity(object: e.object, type: e.type, zone: e.zone, network: e.network, node: e.node, socket: e.socket)
         }
         for e in networkInspector.inspection.entities {

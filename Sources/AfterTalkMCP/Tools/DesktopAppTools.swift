@@ -35,7 +35,7 @@ struct GUIDispatchTool: MCPToolHandler {
     static let actions = [
         "open_window", "focus_window", "close_window", "navigate", "select", "quick_look", "refresh", "patch_settings",
         "set_view", "set_main_view", "toggle_compact_mode", "chooser.connect_saved", "network_map.set_orientation",
-        "network_map.select_node", "network_map.open_inspector", "network_map.close_inspector",
+        "network_map.select_node", "network_map.set_open", "network_map.open_inspector", "network_map.close_inspector",
         "network_map.refresh_inspector", "network_map.set_host_icon", "network_map.open_icon_picker", "dismiss_alert",
         "clipboard_pull", "clipboard_push", "clipboard_type", "remote_send_key", "remote_screenshot",
         "remote_record_start", "remote_record_stop",
@@ -50,7 +50,7 @@ struct GUIDispatchTool: MCPToolHandler {
             inputSchema: objSchema(
                 properties: [
                     "action": ["type": "string", "enum": .array(Self.actions.map { .string($0) })],
-                    "params": ["type": "object", "description": "{window, tab} for open_window, focus_window and close_window; {view: 'map'|'chooser'} for set_main_view; {node_id} (or title) for network_map.select_node, .open_inspector, .open_icon_picker and .set_host_icon (+ {icon}, 'automatic' to reset); {orientation: 'topDown'|'leftToRight'} for network_map.set_orientation; {compact} for toggle_compact_mode; {item} or {step} or {close} for quick_look; {items} or {clear} for select; {view: 'icon'|'list'} for set_view."],
+                    "params": ["type": "object", "description": "{window, tab} for open_window, focus_window and close_window; {view: 'map'|'chooser'} for set_main_view; {node_id} (or title) for network_map.select_node, .open_inspector, .open_icon_picker and .set_host_icon (+ {icon}, 'automatic' to reset); {node_id, open} for network_map.set_open, which opens or closes a zone, a router or the item with all AURP tunnels (nodes with an 'open' state); {orientation: 'topDown'|'leftToRight'} for network_map.set_orientation; {compact} for toggle_compact_mode; {item} or {step} or {close} for quick_look; {items} or {clear} for select; {view: 'icon'|'list'} for set_view."],
                 ],
                 required: ["action"]
             ),

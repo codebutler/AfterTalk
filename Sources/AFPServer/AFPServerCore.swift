@@ -786,6 +786,10 @@ public actor AFPServerCore {
         let tcpPort = try await startTCPListener()
         if stopping || stopped { return await endInterruptedStart() }
         prepareSharedState(tcpPort: tcpPort)
+        #if !os(WASI)
+        await dsiTransport?.setServerInfo { [shared] in shared.serverInfo(on: .tcp, isP2P: false) ?? Data() }
+        if stopping || stopped { return await endInterruptedStart() }
+        #endif
 
         do {
             if let aspTransport {
@@ -804,7 +808,6 @@ public actor AFPServerCore {
         }
 
         #if !os(WASI)
-        await dsiTransport?.setServerInfo { [shared] in shared.serverInfo(on: .tcp, isP2P: false) ?? Data() }
         if let tcpPort, tcpPort > 0 {
             startBonjour(port: tcpPort)
             await startSLPAgent(port: tcpPort)

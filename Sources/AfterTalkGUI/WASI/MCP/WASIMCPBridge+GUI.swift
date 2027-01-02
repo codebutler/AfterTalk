@@ -173,8 +173,20 @@ extension WASIMCPBridge {
             guard let matched = snap.nodes.first(where: { $0.id == query || $0.title.caseInsensitiveCompare(query) == .orderedSame }) else {
                 throw WASIMCPError.notFound("Network Map node '\(query)' not found.")
             }
+            appState.revealNetworkMapNode(matched.id)
             appState.networkMapState.selectedNodeID = matched.id
             return .successJSON(.object(["action": "select_map_node", "node_id": .string(matched.id), "ok": true]))
+
+        case "set_map_node_open":
+            let query = args["node"]?.stringValue ?? args["id"]?.stringValue ?? appState.networkMapState.selectedNodeID ?? ""
+            let snap = appState.buildNetworkMapSnapshot()
+            guard let matched = snap.nodes.first(where: { $0.id == query || $0.title.caseInsensitiveCompare(query) == .orderedSame }),
+                  let isOpen = matched.isOpen else {
+                throw WASIMCPError.notFound("No Network Map node '\(query)' that can be opened or closed.")
+            }
+            let open = args["open"]?.boolValue ?? !isOpen
+            appState.setNetworkMapNode(matched.id, open: open)
+            return .successJSON(.object(["action": "set_map_node_open", "node_id": .string(matched.id), "open": .bool(open), "ok": true]))
 
         case "open_map_inspector":
             let query = args["node"]?.stringValue ?? args["id"]?.stringValue ?? appState.networkMapState.selectedNodeID ?? ""

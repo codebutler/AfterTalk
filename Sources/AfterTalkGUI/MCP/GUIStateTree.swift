@@ -245,7 +245,10 @@ struct GUIStateTree {
                 .object([
                     "id": .string(n.id),
                     "title": .string(n.title),
+                    "subtitle": .string(n.subtitle),
                     "kind": .string(n.kind.rawValue),
+                    "parent_id": n.parentID.map { .string($0) } ?? .null,
+                    "open": n.isOpen.map { .bool($0) } ?? .null,
                     "icon": .string(n.icon.rawValue),
                     "is_manual_icon_override": .bool(n.isManualIconOverride),
                 ])

@@ -245,6 +245,35 @@ struct AirPrintJobRendererTests {
         }
     }
 
+    @Test("A Color StyleWriter 4100 or 4500, which may hold only black ink, is shared in black unless color is turned on")
+    func colorStyleWriter4500Color() {
+        func shared(_ color: Bool?) -> Bool {
+            AirPrintBridgedPrinterConfig(
+                displayName: "Den", appleTalkTarget: "Den:ColorStyleWriter4000", printerType: .colorStyleWriter4500,
+                colorSupported: color
+            ).colorSupported
+        }
+        #expect(!shared(nil))
+        #expect(shared(true))
+    }
+
+    /// Letter at 300 dpi loses 150 rows in black and 189 in color, where a DeskJet 600 can't print as far down.
+    @Test("A page fits the sheet of a Color StyleWriter 4100 or 4500", arguments: [(false, 3150), (true, 3111)])
+    func colorStyleWriter4500SheetHeight(_ color: Bool, _ expected: Int) async throws {
+        try await onOwnThreads {
+            var page = RasterPage(width: 80, height: 3300, dpiX: 300, dpiY: 300)
+            for x in 0..<80 { page.setPixel(x: x, y: 3299, color: .pureBlack) }
+            let job = [UInt8](try AirPrintJobRenderer.render(
+                documentData: AppleURFCodec.encode([page], colorSpace: .sRGB), declaredMimeType: "image/urf",
+                title: "Footer", targetPrinterType: .colorStyleWriter4500, colorMode: color
+            ).wireData)
+            // One `ESC * b 2 M` for the compression, then one command for each ink of each row.
+            let sent = job.indices.count { job[$0...].starts(with: Array("\u{1B}*b".utf8)) } - 1
+            #expect(sent == expected * (color ? 3 : 1))
+            #expect(Data(job).starts(with: Data("\u{1B}E\u{1B}&l2A\u{1B}&l0L\u{1B}*p0Y".utf8)))
+        }
+    }
+
     /// 26 is A4 and 3 Legal: the long edge of the page names the paper.
     @Test("A landscape page keeps its paper on a Color StyleWriter 6500", arguments: [(877, 620, 26), (1050, 637, 3)])
     func colorStyleWriter6500Landscape(_ width: Int, _ height: Int, _ paper: Int) async throws {

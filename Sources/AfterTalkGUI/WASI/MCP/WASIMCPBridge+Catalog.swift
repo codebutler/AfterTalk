@@ -322,15 +322,22 @@ extension WASIMCPBridge {
         ),
         WASIMCPToolDescriptor(
             name: "gui_action",
-            description: "Perform an action in the live AfterTalk Platinum GUI (open_window, close_window, quick_look, refresh_nbp, set_appearance).",
+            description: "Perform an action in the live AfterTalk Platinum GUI (windows, Network Map, quick_look, refresh_nbp, set_appearance).",
             inputSchema: objSchema(
                 properties: [
-                    "action": ["type": "string", "enum": ["open_window", "close_window", "quick_look", "refresh_nbp", "set_appearance"]],
+                    "action": ["type": "string", "enum": [
+                        "open_window", "close_window", "quick_look", "refresh_nbp", "set_appearance", "set_main_view",
+                        "set_map_orientation", "select_map_node", "set_map_node_open", "open_map_inspector", "close_map_inspector",
+                    ]],
                     "window": ["type": "string", "description": "Window name for open_window/close_window: chooser, mcp_activity, settings, mcp_settings, appletalk_tools, script_editor, about."],
                     "item": ["type": "string", "description": "Optional item name for quick_look."],
                     "step": ["type": "integer", "description": "Optional relative step (-1 or +1) for quick_look."],
                     "close": ["type": "boolean", "description": "Close Quick Look when true."],
                     "mode": ["type": "string", "enum": ["light", "dark", "system"], "description": "Appearance mode for set_appearance."],
+                    "view": ["type": "string", "enum": ["map", "chooser"], "description": "View for set_main_view."],
+                    "orientation": ["type": "string", "enum": ["topDown", "leftToRight"], "description": "Orientation for set_map_orientation."],
+                    "node": ["type": "string", "description": "ID or title of a Network Map node for select_map_node, set_map_node_open and open_map_inspector."],
+                    "open": ["type": "boolean", "description": "Whether set_map_node_open opens or closes the node. Without it, the node changes."],
                 ],
                 required: ["action"]
             ),

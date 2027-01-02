@@ -321,7 +321,7 @@ struct NetworkMapInspectorDialog: Screen {
 
     /// The AppleTalk games on this computer, or behind it if it is a gateway.
     @UIBuilder private func renderGameLobbies(of node: NetworkMapNode, snapshot: NetworkMapSnapshot) -> Void {
-        let activeLobbies = (node.kind == .p2pPeer || node.kind == .routerGateway)
+        let activeLobbies = [.p2pPeer, .routerGateway, .tunnelGroup, .zone].contains(node.kind)
             ? snapshot.activeGameLobbies(forGatewayID: node.id)
             : node.gameLobbies
         if !activeLobbies.isEmpty {
@@ -480,6 +480,10 @@ struct NetworkMapInspectorDialog: Screen {
                 : "Peer (Direct)"
         case .routerGateway:
             return "AppleTalk Router / AURP Gateway"
+        case .tunnelGroup:
+            return "All AURP Tunnels"
+        case .zone:
+            return "AppleTalk Zone"
         case .arapGateway:
             return "ARAP / PPP Dial-In Gateway"
         case .arapClient:
@@ -527,8 +531,14 @@ struct NetworkMapInspectorDialog: Screen {
             if !node.zone.isEmpty {
                 rows.append(("Remote Zone:", node.zone))
             }
-            let childCount = snapshot.nodes.filter { $0.parentID == node.id }.count
+            let childCount = snapshot.devices(below: node.id).count
             rows.append(("Devices:", "\(childCount)"))
+
+        case .tunnelGroup, .zone:
+            rows.append(("Contents:", node.subtitle))
+            if !node.tunnelNames.isEmpty {
+                rows.append(("Tunnels:", node.tunnelNames.joined(separator: ", ")))
+            }
 
         case .localPort, .routerGateway, .arapGateway:
             rows.append(("Fabric:", node.fabric.displayName))
@@ -544,7 +554,7 @@ struct NetworkMapInspectorDialog: Screen {
             if !node.zone.isEmpty && node.zone != "*" {
                 rows.append(("Zone:", node.zone))
             }
-            let childCount = snapshot.nodes.filter { $0.parentID == node.id }.count
+            let childCount = snapshot.devices(below: node.id).count
             rows.append(("Status:", "Active, \(PlatinumForm.plural(childCount, "device"))"))
 
         case .localDevice, .remoteDevice, .arapClient:
@@ -751,7 +761,7 @@ struct NetworkMapInspectorDialog: Screen {
         if let nbpList = info?.nbpEntities {
             let knownTypes: Set<String> = [
                 "afpserver", "mls 2.0", "mls 1.0", "ppctoolbox", "workstation",
-                "laserwriter", "imagewriter", "lq", "deskwriter", "epsonlq2", "epson stylus color 880", "colorstylewriter6000", "lwselect300", "timelord",
+                "laserwriter", "imagewriter", "lq", "deskwriter", "epsonlq2", "epson stylus color 880", "colorstylewriter4000", "colorstylewriter6000", "lwselect300", "timelord",
                 "ipgateway", "ipaddress", "timbuktu host", "timbuktu host windows", "timbuktu",
             ]
             let gameTypes = Set(node.gameLobbies.map { $0.nbpType.lowercased() })
@@ -881,6 +891,19 @@ struct NetworkMapInspectorDialog: Screen {
                     state.disconnectP2PPeerFromNetworkMap(node)
                 },
             ]
+
+        case .tunnelGroup, .zone:
+            guard let isOpen = node.isOpen else { return [] }
+            var items = [ActionItem(label: isOpen ? "Close" : "Open") {
+                state.setNetworkMapNode(node.id, open: !isOpen)
+            }]
+            if node.kind == .tunnelGroup {
+                items.append(ActionItem(label: "Router Settings...") {
+                    state.closeNetworkMapInspector()
+                    state.openSettingsForNetworkMapGateway(node)
+                })
+            }
+            return items
 
         case .localPort, .routerGateway, .arapGateway:
             let settingsLabel: String = switch node.kind {

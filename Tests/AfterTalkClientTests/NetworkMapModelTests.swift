@@ -550,7 +550,7 @@ struct NetworkMapModelTests {
         #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "port:etherTalk:en0" }?.style) == .solid)
         #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "port:localTalk:tt0" }?.style) == .solid)
         #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "port:tcpIP:tcp" }?.style) == .solid)
-        #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw2" }?.style) == .solid)
+        #expect((snap.edges.first { $0.fromNodeID == "port:etherTalk:en0" && $0.toNodeID == "router:gw2" }?.style) == .solid)
         #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:direct" }?.style) == .dashed)
         #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw1" }?.style) == .dashed)
         #expect((snap.edges.first { $0.isTrunk && $0.toNodeID == NetworkMapSnapshot.arapGatewayNodeID }?.style) == .dashed)
@@ -561,11 +561,11 @@ struct NetworkMapModelTests {
         for orientation in NetworkMapOrientation.allCases {
             let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
 
-            // Hub -> local interfaces & local non-tunneled RTMP router stubs are SOLID
+            // Hub -> local interfaces, and the router on the Ethernet, are SOLID
             #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:etherTalk:en0" }?.edge.style) == .solid, "EtherTalk stub in \(orientation)")
             #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:localTalk:tt0" }?.edge.style) == .solid, "LocalTalk stub in \(orientation)")
             #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:tcpIP:tcp" }?.edge.style) == .solid, "TCP/IP stub in \(orientation)")
-            #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "router:gw2" }?.edge.style) == .solid, "Local RTMP router stub in \(orientation)")
+            #expect((layout.edges.first { $0.edge.fromNodeID == "port:etherTalk:en0" && $0.edge.toNodeID == "router:gw2" }?.edge.style) == .solid, "Local RTMP router stub in \(orientation)")
 
             // Hub -> Direct P2P / AURP Router / ARAP Dial-In stubs are DASHED
             #expect((layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:direct" }?.edge.style) == .dashed, "Direct P2P stub in \(orientation)")
