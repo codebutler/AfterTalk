@@ -133,11 +133,15 @@ public enum ClassicMacAFPUnpackUploader {
         var foldersToMerge: [(id: UInt32, name: String)] = []
 
         /// Takes the folder of this name out of ``foldersToMerge``. A server on Linux can have one more whose name
-        /// differs only in case, so the exact name goes first.
+        /// differs only in case. The exact name goes first, and the others are no longer a match after that: the next
+        /// unpacked folder whose name is the same once it is cut needs a number.
         mutating func takeFolderToMerge(named name: String) -> (id: UInt32, name: String)? {
             let index = foldersToMerge.firstIndex { $0.name == name }
                 ?? foldersToMerge.firstIndex { $0.name.lowercased() == name.lowercased() }
-            return index.map { foldersToMerge.remove(at: $0) }
+            guard let index else { return nil }
+            let folder = foldersToMerge[index]
+            foldersToMerge.removeAll { $0.name.lowercased() == name.lowercased() }
+            return folder
         }
     }
 
