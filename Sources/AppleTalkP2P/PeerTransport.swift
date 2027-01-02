@@ -131,6 +131,7 @@ public final class InMemoryPeerChannelLink: PeerChannelLink, Sendable {
 /// Shared in-memory peer link rendezvous so two `P2PManager` actors in tests can
 /// establish live bidirectional `InMemoryPeerChannelLink` pairs with zero real sockets.
 public actor InMemoryPeerNetwork {
+    /// Two linked ends. Each waits for its peer to take it.
     private struct PendingPair {
         let aPeerID: String
         let bPeerID: String

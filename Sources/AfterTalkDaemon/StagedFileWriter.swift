@@ -19,6 +19,7 @@ final class StagedFileWriter: Sendable {
     private let temporaryURL: URL
     private let queue = DispatchQueue(label: "com.codebutler.aftertalk.daemon.filetransfer.staged", qos: .utility)
 
+    /// The open temporary file and what was written to it.
     private struct Transfer {
         var handle: FileHandle?
         var hasher = SHA256()

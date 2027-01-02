@@ -182,6 +182,7 @@ public struct P2PSnapshot: Equatable, Sendable {
 /// `P2PRouterPort`. Both drop datagrams from any other source network, so an address outside
 /// the table did not come from a peer.
 final class PeerOriginTable: Sendable {
+    /// The networks that one peer owns here.
     private struct Entry {
         var origin: AFPSessionOrigin?
         var serviceRanges: [AppleTalkNetworkRange] = []
@@ -196,6 +197,7 @@ final class PeerOriginTable: Sendable {
         }
     }
 
+    /// The networks that a peer owned on a link that has ended.
     private struct Former {
         var ranges: [AppleTalkNetworkRange]
         var origin: AFPSessionOrigin?

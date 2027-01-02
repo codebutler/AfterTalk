@@ -386,6 +386,7 @@ extension TalkCommand {
             return "\(displayName)  \(addr)  [Bonjour]"
         }
 
+        /// The list that `aft talk discover --watch` keeps on the screen.
         private actor WatchRenderState {
             var entities: [NBPZoneEntity] = []
             var slpServers: [SLPDiscoveredServer] = []

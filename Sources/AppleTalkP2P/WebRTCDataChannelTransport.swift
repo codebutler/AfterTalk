@@ -32,6 +32,7 @@ private let webrtcLogger = Logger(label: "com.codebutler.aftertalk.p2p.webrtc")
 
 // MARK: - One-Time Global libdatachannel Logger Initialization
 
+/// Passes the log of libdatachannel on to ours. Done once in a process.
 private enum LibDataChannelGlobalInit {
     private static let initialized: Bool = {
         let level: rtcLogLevel = ProcessInfo.processInfo.environment["AFTERTALK_WEBRTC_DEBUG"] == "1"
@@ -71,6 +72,7 @@ private final class InboundBudget: Sendable {
 
     private let state = Locked(State())
 
+    /// What happens to a message.
     enum Outcome { case accepted, overflow, ignored }
 
     /// Counts a message. The first one over the limit reports `overflow`, and all later ones are
@@ -117,6 +119,7 @@ private final class InboundBudget: Sendable {
 /// Reference-counted callback bridge stored in ``WebRTCCallbackRegistry`` keyed by
 /// `libdatachannel` integer handles (`pc` / `dc`), preventing any raw pointer UAF.
 private final class WebRTCCallbackBox: Sendable {
+    /// Holds the transport without keeping it alive.
     private struct Owner {
         weak var transport: WebRTCDataChannelTransport?
     }
@@ -157,6 +160,7 @@ private final class WebRTCCallbackBox: Sendable {
     }
 }
 
+/// Finds the transport that a callback of libdatachannel, which knows only a number, is for.
 private enum WebRTCCallbackRegistry {
     private static let boxesByHandle = Locked([Int32: WebRTCCallbackBox]())
 

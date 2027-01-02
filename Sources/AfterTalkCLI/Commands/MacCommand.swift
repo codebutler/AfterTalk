@@ -1069,7 +1069,9 @@ struct ExtractionFolder {
     }
 }
 
+/// Reads Mac files for the `aft mac` commands.
 enum MacCommandHelpers {
+    /// A Mac file, taken out of its archive or encoding.
     struct LoadedForks {
         let displayName: String
         let dataFork: Data

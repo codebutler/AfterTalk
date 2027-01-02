@@ -48,6 +48,7 @@ private struct KnownSockets {
         case printClient
     }
 
+    /// What a peer may start with a service here: a session (ASP) or a connection to a printer (PAP).
     private enum Contact { case openSession, openConnection }
 
     /// An ATP transaction that the peer started: the server's address, its own node and socket, and the ID.

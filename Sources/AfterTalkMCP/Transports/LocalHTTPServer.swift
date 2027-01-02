@@ -25,6 +25,7 @@ import Utilities
 /// Every request needs `Authorization: Bearer <token>` (RFC 6750 §2.1), also on loopback: any program or
 /// user account on this computer can open a loopback port, and the MCP tools can read and write files.
 public actor LocalMCPHTTPServer {
+    /// The MCP server of one client.
     private struct SessionEntry {
         let server: Server
         let transport: StatefulHTTPServerTransport

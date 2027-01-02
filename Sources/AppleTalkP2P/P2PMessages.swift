@@ -290,6 +290,7 @@ public struct InboxMessage: Codable, Equatable, Sendable {
 /// Offer and answer also agree on the keys of the connection's own encryption (§4.4): the offer
 /// brings a one-time X-Wing public key, the answer a ciphertext for it.
 public struct PairwiseSignal: Codable, Equatable, Sendable {
+    /// What the signal is for.
     public enum Kind: String, Codable, Sendable {
         case offer, answer, bye
     }

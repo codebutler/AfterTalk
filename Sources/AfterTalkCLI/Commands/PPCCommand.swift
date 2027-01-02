@@ -625,6 +625,7 @@ extension PPCCommand {
             subcommands: [Get.self, Set.self]
         )
 
+        /// What to take from the clipboard.
         enum ClipboardTypeArg: String, ExpressibleByArgument, CaseIterable {
             case auto
             case text

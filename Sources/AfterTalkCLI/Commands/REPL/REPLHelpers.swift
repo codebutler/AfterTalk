@@ -13,6 +13,7 @@ import Glibc
 
 // MARK: - CLI Helpers
 
+/// What several commands of `aft afp connect` need.
 enum REPLHelpers {
     /// Check if stdout is connected to an interactive terminal
     static func isInteractiveMode() -> Bool {

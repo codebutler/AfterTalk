@@ -23,6 +23,7 @@ import Utilities
 ///   enforcement separating bridged trusted/room peers from standalone Public Guests
 ///   (`docs/P2P_PROTOCOL.md` §7.2, §7.3).
 extension P2PManager {
+    /// A linked peer: who it is, its link and its port on the router.
     struct PeerSession {
         let peerID: String
         var displayName: String

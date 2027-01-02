@@ -16,6 +16,7 @@ import Network
 #endif
 
 extension P2PManager {
+    /// A linked peer: who it is, its link and its port on the router.
     struct PeerSession {
         let peerID: String
         let displayName: String
@@ -68,6 +69,7 @@ extension P2PManager {
         var attempts = 0
     }
 
+    /// A connection to a peer that is still being set up.
     struct PendingWebRTC {
         let nonce: String
         let transport: WebRTCDataChannelTransport
@@ -83,6 +85,7 @@ extension P2PManager {
         let createdAt = ContinuousClock.now
     }
 
+    /// The port that a peer has on a router, so that it can be taken off again.
     struct TrackedRouterPort {
         let peerKey: String
         let port: P2PRouterPort

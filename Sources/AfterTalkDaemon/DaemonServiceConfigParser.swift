@@ -314,6 +314,7 @@ public enum DaemonServiceConfigParser {
         )
     }
 
+    /// The checked settings of the file server.
     public struct ParsedAFPServerConfig: Sendable {
         public let config: AFPServerConfig
         public let volumes: [AFPSharedVolumeConfig]
@@ -573,6 +574,7 @@ public enum DaemonServiceConfigParser {
 
     // MARK: 2. Retro Proxy & TLS Bridge
 
+    /// The checked settings of the web proxy for old browsers.
     public struct ParsedRetroProxyConfig: Sendable {
         public let enableHTTP: Bool
         public let httpConfig: RetroHTTPProxyConfiguration
@@ -643,6 +645,7 @@ public enum DaemonServiceConfigParser {
 
     // MARK: 3. Virtual Print Server (PAP + GrayShare ADSP + RFC 1179 LPR)
 
+    /// The checked settings of the printers shared with Macs.
     public struct ParsedPrintServerConfig: Sendable {
         public let serviceConfig: PrintServerServiceConfiguration
         public let outputMode: PrintOutputMode
@@ -723,6 +726,7 @@ public enum DaemonServiceConfigParser {
 
     // MARK: 4. Time Server (TimeLord ATP + SNTP UDP 123)
 
+    /// The checked settings of the time server.
     public struct ParsedTimeServerConfig: Sendable {
         public let serviceConfig: TimeServerServiceConfiguration
         public let transportSpec: DaemonTransportSpec?
@@ -784,6 +788,7 @@ public enum DaemonServiceConfigParser {
 
     // MARK: 5. MacIP Gateway
 
+    /// The checked settings of the MacIP gateway.
     public struct ParsedMacIPConfig: Sendable {
         public let config: MacIPGatewayConfiguration
         public let transportSpec: DaemonTransportSpec?
@@ -844,6 +849,7 @@ public enum DaemonServiceConfigParser {
 
     // MARK: 6. ARAP Dial-In Server
 
+    /// The checked settings of the dial-in server.
     public struct ParsedARAPConfig: Sendable {
         public let config: ARAPServerConfiguration
         public let bridgePortSpecs: [String]
@@ -1216,6 +1222,7 @@ public enum DaemonServiceConfigParser {
 
     // MARK: 9. AirPrint / IPP 2.0 Printer Bridge
 
+    /// The checked settings of the AirPrint bridge.
     public struct ParsedAirPrintBridgeConfig: Sendable {
         public let config: AirPrintBridgeConfiguration
         public let transportSpec: DaemonTransportSpec?

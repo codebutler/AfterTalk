@@ -1037,6 +1037,7 @@ public final class TrustStore: Sendable {
         var hasNewBlocks = false
     }
 
+    /// Tells whether another process has replaced the file.
     private struct FileStamp: Equatable {
         let inode: UInt64
         let size: UInt64
@@ -1070,6 +1071,7 @@ public final class TrustStore: Sendable {
 }
 
 extension TrustStore {
+    /// What the file holds, as JSON.
     private struct PersistedState: Codable {
         static let currentVersion = 2
 
@@ -1187,6 +1189,7 @@ extension TrustStore {
 
         // MARK: The file
 
+        /// The file is from another version and can't be read.
         private struct OtherVersion: LocalizedError {
             var errorDescription: String? { "it is from another version of AfterTalk" }
         }

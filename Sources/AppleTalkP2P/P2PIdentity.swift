@@ -212,6 +212,7 @@ public struct NodeIdentity: Sendable, Equatable {
 
     // MARK: - Passphrase-Protected Export / Import (PBKDF2-HMAC-SHA256 + AES-256-GCM)
 
+    /// The file of an exported identity, encrypted with a passphrase.
     private struct EncryptedIdentityBackup: Codable {
         let version: Int
         let kdf: String
@@ -260,6 +261,7 @@ public struct NodeIdentity: Sendable, Equatable {
 
     // MARK: - Local File Persistence
 
+    /// The file that keeps this computer's identity.
     private struct StoredIdentityFile: Codable {
         static let currentVersion = 1
 
@@ -563,6 +565,7 @@ public enum Secp256k1Schnorr {
         }
     }
 
+    /// A point of the secp256k1 curve in Jacobian coordinates, which need no division to add.
     struct JacobianPoint {
         var x: U256
         var y: U256

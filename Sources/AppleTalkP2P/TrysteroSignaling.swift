@@ -108,6 +108,7 @@ public extension SignalingTransport {
 /// In-memory Nostr-like pub/sub hub supporting retained inbox events (offline delivery)
 /// and ephemeral presence/signaling fan-out across multiple `P2PManager` actors in tests.
 public actor InMemorySignalingHub {
+    /// A client and the topics that it listens to.
     private struct Subscriber {
         let id: UUID
         var topics: Set<String>
@@ -548,6 +549,7 @@ final class NostrWSHandler: ChannelInboundHandler, RemovableChannelHandler, @unc
     }
 }
 
+/// Sends the request that turns the connection to a relay into a WebSocket.
 private final class NostrHTTPUpgradeHandler: ChannelInboundHandler, RemovableChannelHandler, Sendable {
     typealias InboundIn = HTTPClientResponsePart
     typealias OutboundOut = HTTPClientRequestPart

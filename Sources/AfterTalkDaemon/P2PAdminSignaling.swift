@@ -87,6 +87,7 @@ struct AdminSignal: Codable, Sendable {
     /// Largest SDP accepted. Real ones are a few kilobytes.
     private static let maximumSDPLength = 64 * 1024
 
+    /// Which way the signal goes.
     enum Kind: String, Codable {
         /// Client to daemon, with the client's keys: the daemon may not know them yet.
         case offer = "admin_offer"

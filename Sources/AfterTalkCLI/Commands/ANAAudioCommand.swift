@@ -394,6 +394,7 @@ private struct TalkSender {
     }
 }
 
+/// Plays or keeps the sound that the other side sends during a talk.
 private actor TalkRXCollector {
     private let compression: ANAAudioCompression
     private let player: ANAAudioPlayer?

@@ -19,6 +19,7 @@ import Glibc
 
 // MARK: - Terminal Helpers
 
+/// Reads from the terminal without blocking Swift's thread pool.
 enum TerminalHelpers {
     /// Dedicated serial GCD queue for blocking `STDIN_FILENO` reads (`read`, `readLine`, `LineNoise.getLine`)
     /// so interactive CLI input and Tab-completion callbacks never occupy Swift's cooperative thread pool.
@@ -141,6 +142,7 @@ enum TerminalHelpers {
 
 // MARK: - Command Helpers
 
+/// Runs one line typed into `aft afp connect`, and completes names in it.
 enum REPLRunner {
     /// Puts `--` in front of the first negative number. ArgumentParser would take it for options, and
     /// resource IDs are often negative (`resdump "Some App" icl8 -16455`).

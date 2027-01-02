@@ -13,6 +13,7 @@ struct REPLExit: Error {}
 
 // MARK: - REPL Root
 
+/// The commands that `aft afp connect` takes, such as `ls` and `get`.
 enum REPLCommands {
     /// The session that the next command works on. Set before each command runs, because ArgumentParser makes
     /// the commands and can't pass it to them.

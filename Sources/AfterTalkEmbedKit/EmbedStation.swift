@@ -52,7 +52,9 @@ struct EmbedFailure: Error {
     let message: String
 }
 
+/// A computer on the host program's AppleTalk network that serves files and connects to other servers.
 public final class EmbedStation: VolumeCalling, Sendable {
+    /// Limits and timing of a station.
     public struct Options: Sendable {
         /// ASP tickle interval and session maintenance timeout.
         public var sessionTiming = ASPSessionTiming.standard
@@ -83,6 +85,7 @@ public final class EmbedStation: VolumeCalling, Sendable {
     private let device: QueuedFrameDevice
     public let node: AppleTalkNode
     private let host: EmbedHost
+    /// Whether the file server runs, with what stops it.
     private enum ServerState {
         case stopped
         case starting
@@ -750,6 +753,7 @@ public final class EmbedStation: VolumeCalling, Sendable {
 /// waiting on it. Requests run one at a time in arrival order; each can be
 /// failed early (session lost or released) while its work unwinds.
 final class ClientSession: Sendable {
+    /// What the list of sessions shows.
     struct Snapshot {
         var state: EmbedSessionState
         var name: String

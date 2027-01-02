@@ -298,6 +298,7 @@ public actor RemoteAdminDispatcher {
         case p2p
     }
 
+    /// A connection whose client has not proved yet who it is.
     private struct PendingHandshake {
         let id: UUID
         let origin: HandshakeOrigin

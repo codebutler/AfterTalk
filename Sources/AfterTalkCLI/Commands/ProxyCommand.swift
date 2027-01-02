@@ -28,6 +28,7 @@ struct ProxyCommand: AsyncParsableCommand {
 
     // MARK: - Shared HTTP Proxy Options
 
+    /// The options of the web proxy.
     struct HTTPProxyOptions: ParsableArguments {
         @Option(name: .long,
                 help: "Local address to bind HTTP proxy (default: 0.0.0.0)")
@@ -96,6 +97,7 @@ struct ProxyCommand: AsyncParsableCommand {
 
     // MARK: - Shared TLS Bridge Options
 
+    /// The options of the bridges that add modern encryption to a connection.
     struct TLSBridgeOptions: ParsableArguments {
         @Option(name: .long,
                 help: "Local address to bind TLS bridge listeners (default: 0.0.0.0)")

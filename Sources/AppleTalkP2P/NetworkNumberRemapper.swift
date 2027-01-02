@@ -344,6 +344,7 @@ struct DepartedNetworks {
     /// Most guests whose networks are kept. Then the one that left first loses them.
     static let maxGuests = 256
 
+    /// The networks of one peer that left, and when.
     private struct Entry {
         let aliases: [NetworkRangeAlias]
         let isGuest: Bool
@@ -383,6 +384,7 @@ struct DepartedNetworks {
 /// second route then replaced the first, so one peer's zones disappeared
 /// (`docs/P2P_PROTOCOL.md` §7.1). Ports that share a router must share one registry.
 public final class NetworkAliasRegistry: Sendable {
+    /// The networks that one port of the router uses.
     private struct Claim {
         /// The remapper that made the claim, so a closed port can't release its replacement's.
         let owner: ObjectIdentifier

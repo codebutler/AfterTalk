@@ -8,6 +8,7 @@ import Utilities
 
 /// The last 100 jobs that the daemon's printers received, newest first, for the list of print jobs.
 public final class DaemonPrintJobRecorder: Sendable {
+    /// One print job.
     public struct Entry: Codable, Sendable, Equatable {
         public let id: String
         public let title: String
