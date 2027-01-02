@@ -25,6 +25,8 @@ struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
 /// Runs the time server and keeps its settings.
 @MainActor
 final class TimeServerService {
+    let activityWindow = ActivityWindow(name: "time_activity", title: "Time Activity")
+
     static let settings = StoredSettings<TimeServerService>(
         key: "AfterTalkGUI.TimeServerConfig.v1",
         fields: [

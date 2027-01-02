@@ -43,7 +43,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Dial-In Activity") { [self] in
-                appState.openARAPActivityWindow()
+                appState.openActivityWindow(of: appState.arapService)
             },
             serviceControl: control
         )

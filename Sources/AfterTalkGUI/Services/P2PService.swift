@@ -43,6 +43,8 @@ struct P2PActivityLogEntry: Identifiable, Sendable {
 /// Runs the connections to peers and keeps their settings.
 @MainActor
 final class P2PService {
+    let activityWindow = ActivityWindow(name: "p2p_activity", title: "Peers Activity", otherNames: ["peers_activity"])
+
     static let settings = StoredSettings<P2PService>(
         key: "AfterTalkGUI.P2PPreferences.v1",
         fields: [

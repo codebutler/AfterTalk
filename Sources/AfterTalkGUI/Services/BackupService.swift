@@ -61,6 +61,8 @@ private final class WeakBackupServiceBox {
 /// Runs the scheduled backups and keeps their settings.
 @MainActor
 final class BackupService {
+    let activityWindow = ActivityWindow(name: "backup_activity", title: "Backup Activity", otherNames: ["backups_activity"])
+
     private static let autoStartDefaultsKey = "AfterTalkGUI.BackupSchedulerAutoStart.v1"
 
     /// Shared core manager actor (all business logic lives in `AfterTalkClient`).

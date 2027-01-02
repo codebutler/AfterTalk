@@ -36,14 +36,14 @@ struct TimeActivityScreen: Screen {
     }
 
     @UIBuilder var body: Void {
-        Window("Time Activity\(AfterTalkWindowID.timeActivity)",
+        Window(timeServer.activityWindow.titleAndID,
                style: .utility,
-               open: appState.$showTimeActivity,
+               open: timeServer.activityWindow.$isOpen,
                size: ImVec2(680, 340),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(500, 240),
                maxSize: ImVec2(1400, 1000)) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .timeActivity }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(timeServer.activityWindow) }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
             ContentRegion { [self] avail in
@@ -77,7 +77,7 @@ struct TimeActivityScreen: Screen {
                     subtitle: headerSubtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Time Settings") { [self] in
-                        appState.openTimeSettingsWindow()
+                        appState.openSettingsWindow(.time)
                     },
                     serviceControl: headerControl
                 )

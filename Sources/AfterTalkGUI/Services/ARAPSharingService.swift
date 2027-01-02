@@ -75,6 +75,8 @@ enum ARAPBaudRatePreset: Int32, CaseIterable {
 /// Runs the dial-in server and keeps its settings.
 @MainActor
 final class ARAPSharingService {
+    let activityWindow = ActivityWindow(name: "arap_activity", title: "Dial-In Activity")
+
     static let settings = StoredSettings<ARAPSharingService>(
         key: "AfterTalkGUI.ARAPConfig.v1",
         fields: [

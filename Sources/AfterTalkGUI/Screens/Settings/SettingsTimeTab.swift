@@ -46,7 +46,7 @@ extension SettingsScreen {
             subtitle: subtitle,
             width: width,
             monitor: SettingsMonitorAction("Activity...", tooltip: "Open Time Activity") { [self] in
-                appState.openTimeActivityWindow()
+                appState.openActivityWindow(of: appState.timeServerService)
             },
             serviceControl: control
         )

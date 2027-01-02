@@ -101,7 +101,7 @@ extension ScreenshotCapture {
         appState.printSharingService.destinationKind = PrintDestinationKind.savePDF.rawValue
         appState.printSharingService.outputDirectory = serverOutDir
         appState.printSharingService.clearJobHistory()
-        appState.openPrintingSettingsWindow()
+        appState.openSettingsWindow(.printing)
         await waitFrames(250)
         SetWindowCollapsed.now("Settings\(AfterTalkWindowID.settings)", collapsed: false)
         await waitFrames(150)
@@ -463,7 +463,7 @@ extension ScreenshotCapture {
         appState.networkMapState.requestFit()
 
         // 2. Peers Activity window (deterministic Peer ID, 2 peers online, 3 relays connected)
-        appState.showP2PActivity = true
+        appState.p2pService.activityWindow.isOpen = true
 
         // 3. Quadra 800 remote screen window with genuine Mac OS 8.1 framebuffer
         let ana = appState.anaService
@@ -562,7 +562,7 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("aligned-aftertalk.png", in: outputDir, focusedOnly: true)
 
-        SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
+        SetWindowFocus.now(appState.p2pService.activityWindow.id)
         await waitFrames(300)
         await snap("aligned-peers.png", in: outputDir, focusedOnly: true)
 

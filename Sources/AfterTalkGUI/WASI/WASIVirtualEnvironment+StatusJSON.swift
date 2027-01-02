@@ -596,7 +596,7 @@ extension WASIVirtualEnvironment {
                 apiVariant: mcp.webMCPAPIVariant,
                 registeredToolCount: mcp.registeredToolCount,
                 statusMessage: mcp.statusMessage,
-                showActivityWindow: appState?.showMCPActivity ?? false,
+                showActivityWindow: appState?.mcpService.activityWindow.isOpen ?? false,
                 activityCount: mcp.recentActivity.count,
                 recentActivity: mcp.recentActivity.prefix(20).map { entry in
                     WebMCPActivitySnapshot(

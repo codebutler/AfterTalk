@@ -1096,20 +1096,10 @@ func wasi_gui_init(
                 appState.showProgramLinking = false
                 appState.showScriptEditor = false
                 appState.showHelperMonitor = false
-                appState.showP2PActivity = false
-                appState.showAppleShareActivity = false
-                appState.showBackupActivity = false
-                appState.showPrinters = false
-                appState.showRouterActivity = false
-                appState.showRetroProxyLog = false
-                appState.showTimeActivity = false
-                appState.showChatActivity = false
+                for service in appState.activityServices { service.activityWindow.isOpen = false }
                 for window in appState.chatRoomService.windows { window.isOpen = false }
                 for info in appState.chatRoomService.infos { info.isOpen = false }
                 for transfer in appState.chatRoomService.transfers { transfer.isOpen = false }
-                appState.showNetBootActivity = false
-                appState.showARAPActivity = false
-                appState.showMCPActivity = false
                 appState.closeMCPAgentInstructions()
                 appState.showUpdateDialog = false
                 appState.showLaserWriterUtility = false
@@ -1467,6 +1457,10 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
 /// Closes a window that the app has only once.
 @MainActor
 private func closeSingleWindow(_ idSuffix: String, appState: AppState) -> Bool {
+    if let service = appState.activityServices.first(where: { $0.activityWindow.id == idSuffix }) {
+        service.activityWindow.isOpen = false
+        return true
+    }
     switch idSuffix {
     case AfterTalkWindowID.main:
         appState.hideMainWindow()
@@ -1489,12 +1483,6 @@ private func closeSingleWindow(_ idSuffix: String, appState: AppState) -> Bool {
         appState.dismissVolumeSelect()
     case AfterTalkWindowID.settings:
         appState.showSettings = false
-    case AfterTalkWindowID.appleShareActivity:
-        appState.showAppleShareActivity = false
-    case AfterTalkWindowID.backupActivity:
-        appState.showBackupActivity = false
-    case AfterTalkWindowID.printers:
-        appState.showPrinters = false
     case AfterTalkWindowID.laserWriterUtility:
         appState.showLaserWriterUtility = false
     case AfterTalkWindowID.networkMapInspector:
@@ -1528,8 +1516,6 @@ private func closeSingleWindow(_ idSuffix: String, appState: AppState) -> Bool {
         appState.pingService.stop()
         appState.networkInspector.stopAll()
         appState.packetMonitor.stop()
-    case AfterTalkWindowID.routerActivity:
-        appState.showRouterActivity = false
     case AfterTalkWindowID.programLinking:
         appState.showProgramLinking = false
         appState.ppcService.stop()
@@ -1539,20 +1525,6 @@ private func closeSingleWindow(_ idSuffix: String, appState: AppState) -> Bool {
     case AfterTalkWindowID.helperMonitor:
         appState.showHelperMonitor = false
         appState.helperMonitor.disconnect()
-    case AfterTalkWindowID.p2pActivity:
-        appState.showP2PActivity = false
-    case AfterTalkWindowID.retroProxyLog:
-        appState.showRetroProxyLog = false
-    case AfterTalkWindowID.timeActivity:
-        appState.showTimeActivity = false
-    case AfterTalkWindowID.chatActivity:
-        appState.showChatActivity = false
-    case AfterTalkWindowID.netBootActivity:
-        appState.showNetBootActivity = false
-    case AfterTalkWindowID.arapActivity:
-        appState.showARAPActivity = false
-    case AfterTalkWindowID.mcpActivity:
-        appState.showMCPActivity = false
     case AfterTalkWindowID.mcpAgentInstructions:
         appState.closeMCPAgentInstructions()
     case AfterTalkWindowID.setupWizard:

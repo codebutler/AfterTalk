@@ -18,5 +18,5 @@ final class AirPrintAppService: AppService {
         printing.startAirPrintBridge(on: app.serviceNetworks)
     }
 
-    func stop(persistStop: Bool) { printing.stopAirPrintBridge(persistStop: persistStop) }
+    func stopForQuitting() { printing.stopAirPrintBridge(persistStop: false) }
 }

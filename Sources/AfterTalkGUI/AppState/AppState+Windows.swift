@@ -41,7 +41,7 @@ extension AppState {
     func handleDroppedFiles(_ urls: [URL], onWindow windowKey: String?, at position: ImVec2?) {
         if handleExternalFileDropOnNetworkMap(urls: urls, windowKey: windowKey, position: position) { return }
         var rest = urls
-        if showSettings, selectedSettingsTab == SettingsPane.appleShare.rawValue, isSettingsDropTarget(windowKey) {
+        if showSettings, selectedSettingsPane == .appleShare, isSettingsDropTarget(windowKey) {
             rest.removeAll { fileSharingService.addDroppedURL($0) }
         } else if let chat = chatWindow(forDropOnWindow: windowKey) {
             if chat.correspondent != nil {
@@ -150,26 +150,16 @@ extension AppState {
             (volumeSelectState != nil, "Select Volume", AfterTalkWindowID.volumeSelect),
             (showSettings, "Settings", AfterTalkWindowID.settings),
             (showCustomizeToolbar, "Customize Toolbar", AfterTalkWindowID.customizeToolbar),
-            (showAppleShareActivity, "AppleShare Activity", AfterTalkWindowID.appleShareActivity),
-            (showBackupActivity, "Backup Activity", AfterTalkWindowID.backupActivity),
-            (showPrinters, "Printing Activity", AfterTalkWindowID.printers),
             (showLaserWriterUtility, "LaserWriter Utility", AfterTalkWindowID.laserWriterUtility),
             (showMountedVolumes, "Mounted Volumes", AfterTalkWindowID.mountedVolumes),
             (showAppleTalkTools, "AppleTalk Tools", AfterTalkWindowID.appleTalkTools),
-            (showP2PActivity, "Peers Activity", AfterTalkWindowID.p2pActivity),
-            (showRouterActivity, "Router Activity", AfterTalkWindowID.routerActivity),
-            (showRetroProxyLog, "Proxy Activity", AfterTalkWindowID.retroProxyLog),
-            (showTimeActivity, "Time Activity", AfterTalkWindowID.timeActivity),
-            (showChatActivity, "Chat Activity", AfterTalkWindowID.chatActivity),
-            (showNetBootActivity, "NetBoot Activity", AfterTalkWindowID.netBootActivity),
-            (showARAPActivity, "Dial-In Activity", AfterTalkWindowID.arapActivity),
-            (showMCPActivity, "MCP Activity", AfterTalkWindowID.mcpActivity),
             (showMCPAgentInstructions, "Agent Setup Instructions", AfterTalkWindowID.mcpAgentInstructions),
             (showProgramLinking, "Program Linking", AfterTalkWindowID.programLinking),
             (showScriptEditor, "Script Editor", AfterTalkWindowID.scriptEditor),
             (showHelperMonitor, "Helper Monitor", AfterTalkWindowID.helperMonitor),
         ]
         var windows = utilities.filter(\.isOpen).map { (title: $0.title, id: $0.id) }
+        windows += activityServices.map(\.activityWindow).filter(\.isOpen).map { ($0.title, $0.id) }
         windows += anaService.remoteWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
         windows += anaService.chatWindows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
         windows += chatRoomService.windows.filter(\.isOpen).map { ($0.windowTitle, $0.windowID) }
@@ -209,21 +199,11 @@ extension AppState {
         case .volumeSelect: AfterTalkWindowID.volumeSelect
         case .settings: AfterTalkWindowID.settings
         case .customizeToolbar: AfterTalkWindowID.customizeToolbar
-        case .appleShareActivity: AfterTalkWindowID.appleShareActivity
-        case .backupActivity: AfterTalkWindowID.backupActivity
-        case .printers: AfterTalkWindowID.printers
+        case .activity(let window): window.id
         case .laserWriterUtility: AfterTalkWindowID.laserWriterUtility
         case .mountedVolumes: AfterTalkWindowID.mountedVolumes
         case .appleTalkTools: AfterTalkWindowID.appleTalkTools
-        case .p2pActivity: AfterTalkWindowID.p2pActivity
-        case .routerActivity: AfterTalkWindowID.routerActivity
-        case .retroProxyLog: AfterTalkWindowID.retroProxyLog
-        case .timeActivity: AfterTalkWindowID.timeActivity
-        case .chatActivity: AfterTalkWindowID.chatActivity
         case .chatRoom(let window): window.windowID
-        case .netBootActivity: AfterTalkWindowID.netBootActivity
-        case .arapActivity: AfterTalkWindowID.arapActivity
-        case .mcpActivity: AfterTalkWindowID.mcpActivity
         case .mcpAgentInstructions: AfterTalkWindowID.mcpAgentInstructions
         case .programLinking: AfterTalkWindowID.programLinking
         case .scriptEditor: AfterTalkWindowID.scriptEditor
@@ -380,14 +360,8 @@ extension AppState {
         case .settings:
             showSettings = false
             _focusedWindow = nil
-        case .appleShareActivity:
-            showAppleShareActivity = false
-            _focusedWindow = nil
-        case .backupActivity:
-            showBackupActivity = false
-            _focusedWindow = nil
-        case .printers:
-            showPrinters = false
+        case .activity(let window):
+            window.isOpen = false
             _focusedWindow = nil
         case .laserWriterUtility:
             showLaserWriterUtility = false
@@ -402,9 +376,6 @@ extension AppState {
             networkInspector.stopAll()
             packetMonitor.stop()
             _focusedWindow = nil
-        case .routerActivity:
-            showRouterActivity = false
-            _focusedWindow = nil
         case .programLinking:
             showProgramLinking = false
             ppcService.stop()
@@ -417,29 +388,8 @@ extension AppState {
             showHelperMonitor = false
             helperMonitor.disconnect()
             _focusedWindow = nil
-        case .p2pActivity:
-            showP2PActivity = false
-            _focusedWindow = nil
-        case .retroProxyLog:
-            showRetroProxyLog = false
-            _focusedWindow = nil
-        case .timeActivity:
-            showTimeActivity = false
-            _focusedWindow = nil
-        case .chatActivity:
-            showChatActivity = false
-            _focusedWindow = nil
         case .chatRoom(let window):
             window.isOpen = false
-            _focusedWindow = nil
-        case .netBootActivity:
-            showNetBootActivity = false
-            _focusedWindow = nil
-        case .arapActivity:
-            showARAPActivity = false
-            _focusedWindow = nil
-        case .mcpActivity:
-            showMCPActivity = false
             _focusedWindow = nil
         case .mcpAgentInstructions:
             closeMCPAgentInstructions()
@@ -476,11 +426,11 @@ extension AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSetupWizard || showAbout || showUpdateDialog || showCustomizeToolbar || showSettings || showAppleShareActivity || showBackupActivity || showPrinters || showLaserWriterUtility
+        showWidgetGallery || showSetupWizard || showAbout || showUpdateDialog || showCustomizeToolbar || showSettings || showLaserWriterUtility
+            || activityServices.contains(where: \.activityWindow.isOpen)
             || networkMapState.isInspectorOpen
-            || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
-            || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog || showTimeActivity || showChatActivity
-            || showNetBootActivity || showARAPActivity || showMCPActivity || showMCPAgentInstructions
+            || showMountedVolumes || showAppleTalkTools
+            || showProgramLinking || showScriptEditor || showHelperMonitor || showMCPAgentInstructions
             || anaService.remoteWindows.contains(where: \.isOpen)
             || anaService.chatWindows.contains(where: \.isOpen)
             || chatRoomService.windows.contains(where: \.isOpen)
@@ -550,27 +500,19 @@ extension AppState {
         openMainWindow(compact: false, viewMode: .map)
     }
 
-    func selectSettingsPane(_ tab: Int32) {
-        selectedSettingsTab = tab
-        if (tab == 0 || tab == 2 || tab == 3 || tab == 4 || tab == 5 || tab == 12) && links.interfaces.isEmpty {
-            refreshInterfaces()
-        }
-        if tab == 0 || tab == 8 || tab == 12 {
+    func selectSettingsPane(_ pane: SettingsPane) {
+        selectedSettingsPane = pane
+        switch pane {
+        case .appleTalk:
+            if links.interfaces.isEmpty { refreshInterfaces() }
             refreshSerialDevices()
-        }
-        if tab == 1 {
+        case .finder:
             fskitService.refreshAll()
-        } else if tab == 3 {
-            printSharingService.refreshCUPSPrinters()
-        } else if tab == 7 {
-            netBootService.rescanImages()
-        } else if tab == 9 {
+        case .appearance:
             appearance.refreshOmarchyThemeAccent()
             refreshLoginItemState()
-        } else if tab == 10 {
-            Task { await mcpService.refreshApprovalSnapshot() }
-        } else if tab == 12 {
-            routerService.ensureDefaultPorts(defaultInterface: links.defaultInterface)
+        default:
+            service(for: pane)?.prepareSettings(in: self)
         }
     }
 
@@ -589,74 +531,11 @@ extension AppState {
         #endif
     }
 
-    func openSettingsWindow(tab: Int32? = nil) {
-        if let tab {
-            selectSettingsPane(tab)
-        } else {
-            selectSettingsPane(selectedSettingsTab)
-        }
+    /// Opens the Settings window on a page, or on the one that it showed last.
+    func openSettingsWindow(_ pane: SettingsPane? = nil) {
+        selectSettingsPane(pane ?? selectedSettingsPane)
         showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
-    }
-
-    func openAppleTalkSettingsWindow() {
-        openSettingsWindow(tab: 0)
-    }
-
-    func openFinderIntegrationWindow() {
-        openSettingsWindow(tab: 1)
-    }
-
-    func openAppleShareSettingsWindow() {
-        openSettingsWindow(tab: 2)
-    }
-
-    func openPrintingSettingsWindow() {
-        openSettingsWindow(tab: 3)
-    }
-
-    func openMacIPSettingsWindow() {
-        openSettingsWindow(tab: 4)
-    }
-
-    func openTimeSettingsWindow() {
-        openSettingsWindow(tab: 5)
-    }
-
-    func openTimeActivityWindow() {
-        showTimeActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.timeActivity)
-    }
-
-    func openRetroProxySettingsWindow() {
-        openSettingsWindow(tab: 6)
-    }
-
-    func openRetroProxyLogWindow() {
-        showRetroProxyLog = true
-        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
-    }
-    func openAppleShareActivityWindow() {
-        showAppleShareActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
-    }
-
-    func openBackupsSettingsWindow() {
-        openSettingsWindow(tab: 13)
-    }
-
-    func openBackupActivityWindow() {
-        showBackupActivity = true
-        backupService.refreshFromDisk()
-        SetWindowFocus.now(AfterTalkWindowID.backupActivity)
-    }
-
-    func openPrintersWindow() {
-        if links.interfaces.isEmpty {
-            refreshInterfaces()
-        }
-        showPrinters = true
-        SetWindowFocus.now(AfterTalkWindowID.printers)
     }
 
     func openLaserWriterUtilityWindow(for printer: DiscoveredServer? = nil) {
@@ -702,20 +581,6 @@ extension AppState {
         openAppleTalkToolsWindow(tab: 5)
     }
 
-    func openRouterSettingsWindow() {
-        openSettingsWindow(tab: 12)
-    }
-
-    func openRouterActivityWindow(tab: Int32? = nil) {
-        if links.interfaces.isEmpty { refreshInterfaces() }
-        routerService.ensureDefaultPorts(defaultInterface: links.defaultInterface)
-        if let tab {
-            routerService.selectedTabIndex = tab
-        }
-        showRouterActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.routerActivity)
-    }
-
     func openHelperMonitorWindow() {
         guard mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper else { return }
         showHelperMonitor = true
@@ -727,15 +592,7 @@ extension AppState {
         if let tab {
             p2pService.selectedPeersTab = tab
         }
-        openSettingsWindow(tab: 11)
-    }
-
-    func openP2PActivityWindow(tab: Int32? = nil) {
-        if let tab {
-            p2pService.selectedActivityTab = tab
-        }
-        showP2PActivity = true
-        SetWindowFocus.now(AfterTalkWindowID.p2pActivity)
+        openSettingsWindow(.p2p)
     }
 
     func openChooserForP2PPeer(peerID: String, displayName: String) {

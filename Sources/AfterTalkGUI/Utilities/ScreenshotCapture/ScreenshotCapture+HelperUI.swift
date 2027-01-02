@@ -68,7 +68,7 @@ extension ScreenshotCapture {
             await waitFrames(150)
 
             // 2. Settings > Finder across helper states
-            appState.selectedSettingsTab = 1
+            appState.selectedSettingsPane = .finder
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
 

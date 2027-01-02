@@ -8,7 +8,11 @@ extension ToolbarServiceButton {
     static let proxy = Self(id: "proxy", toolbarLabel: "Proxy", menuTitle: "Retro Proxy")
 }
 
-extension RetroProxyService: ToolbarService {
+extension SettingsPane {
+    static let proxy = Self(rawValue: 6)
+}
+
+extension RetroProxyService: ToolbarService, ActivityService {
     var button: ToolbarServiceButton { .proxy }
     var icon: ServiceIcon { ServiceIcon(small: \.proxy16, large: \.proxy32, largeOff: \.proxy32Disabled) }
     var isRunning: Bool { isAnyRunning }
@@ -21,13 +25,17 @@ extension RetroProxyService: ToolbarService {
     func stop(persistStop: Bool) { stopAll(persistStop: persistStop) }
     func isOn(in draft: SetupWizardDraft) -> Bool { draft.enableHTTPProxy || draft.enableTLSBridge }
 
-    @UIBuilder func menuItems(in app: AppState) -> Void {
-        MenuItem("Proxy Activity...") {
-            app.openRetroProxyLogWindow()
-        }
-        Separator()
-        MenuItem("Retro Proxy Settings...") {
-            app.openRetroProxySettingsWindow()
-        }
+    func activityScreen(in app: AppState) -> any Screen { ProxyActivityScreen(appState: app) }
+
+    var settingsPane: SettingsPane { .proxy }
+    var settingsTitle: String { "Proxy" }
+    var settingsMenuTitle: String { "Retro Proxy Settings..." }
+
+    @UIBuilder func settingsHeader(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderProxyHeader(width: width)
+    }
+
+    @UIBuilder func settingsBody(in screen: SettingsScreen, width: Float) -> Void {
+        screen.renderProxyBody(width: width)
     }
 }

@@ -147,7 +147,7 @@ func aftertalk_mcp_set_browser_status(
 func aftertalk_open_mcp_activity() {
     guard wasiRuntimeReady else { return }
     MainActor.assumeIsolated {
-        wasiAppState?.openMCPActivityWindow()
+        if let app = wasiAppState { app.openActivityWindow(of: app.mcpService) }
     }
     _ = ReactorExecutor.shared.poll(budget: 1_000)
 }

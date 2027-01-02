@@ -30,14 +30,14 @@ struct RouterActivityScreen: Screen {
     }()
 
     @UIBuilder var body: Void {
-        Window("Router Activity\(AfterTalkWindowID.routerActivity)",
+        Window(router.activityWindow.titleAndID,
                style: .utility,
-               open: appState.$showRouterActivity,
+               open: router.activityWindow.$isOpen,
                size: ImVec2(840, 500),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(640, 400),
                maxSize: ImVec2(1400, 1000)) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .routerActivity }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(router.activityWindow) }
 
             // Consistent Activity window header: icon + status + Settings... + Start/Stop
             ContentRegion { [self] avail in
@@ -70,7 +70,7 @@ struct RouterActivityScreen: Screen {
                     subtitle: headerSubtitle,
                     width: avail.x,
                     secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Router Settings") { [self] in
-                        appState.openRouterSettingsWindow()
+                        appState.openSettingsWindow(.router)
                     },
                     serviceControl: headerControl
                 )

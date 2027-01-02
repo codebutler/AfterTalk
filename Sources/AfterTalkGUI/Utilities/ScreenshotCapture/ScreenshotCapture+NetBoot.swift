@@ -59,7 +59,7 @@ extension ScreenshotCapture {
             // 1. Settings -> NetBoot -> PowerPC Macs tab (Active ProxyDHCP BSDP + TFTP + AFP)
             nb.seedDemo(withNetBoot1: false, withApple2: true)
             nb.selectedModeTab = 0
-            appState.selectedSettingsTab = 7
+            appState.selectedSettingsPane = .netBoot
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(350)
@@ -104,11 +104,11 @@ extension ScreenshotCapture {
             appState.showSettings = false
             nb.seedDemo(withNetBoot1: true, withApple2: true)
             nb.activityFilterIndex = 0
-            appState.showNetBootActivity = true
-            SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+            appState.netBootService.activityWindow.isOpen = true
+            SetWindowFocus.now(appState.netBootService.activityWindow.id)
             await waitFrames(350)
             await snap("netboot-activity.png", in: themeDir, focusedOnly: true)
-            appState.showNetBootActivity = false
+            appState.netBootService.activityWindow.isOpen = false
 
             // 5. Settings -> NetBoot (Idle / Stopped state)
             nb.clearDemo()

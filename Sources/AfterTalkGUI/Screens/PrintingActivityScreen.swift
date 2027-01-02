@@ -28,14 +28,14 @@ struct PrintingActivityScreen: Screen {
     }()
 
     @UIBuilder var body: Void {
-        Window("Printing Activity\(AfterTalkWindowID.printers)",
+        Window(printing.activityWindow.titleAndID,
                style: .utility,
-               open: appState.$showPrinters,
+               open: printing.activityWindow.$isOpen,
                size: ImVec2(760, 460),
                sizeCondition: .firstUseEver,
                minSize: ImVec2(640, 360),
                maxSize: ImVec2(1400, 1000)) { [self] in
-            OnWindowFocused { [self] in appState._focusedWindow = .printers }
+            OnWindowFocused { [self] in appState._focusedWindow = .activity(printing.activityWindow) }
 
             let destKind = PrintDestinationKind(rawValue: printing.destinationKind) ?? .savePDF
 
@@ -166,7 +166,7 @@ struct PrintingActivityScreen: Screen {
                 subtitle: headerSubtitle,
                 width: avail.x,
                 secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open Printing Settings") { [self] in
-                    appState.openPrintingSettingsWindow()
+                    appState.openSettingsWindow(.printing)
                 },
                 serviceControl: headerControl
             )

@@ -247,7 +247,7 @@ struct MainToolbarStrip: Screen {
         }
         Separator()
         MenuItem(labels.toolbarSettingsItem) {
-            appState.openFinderIntegrationWindow()
+            appState.openSettingsWindow(.finder)
         }
     }
 

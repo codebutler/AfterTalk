@@ -323,24 +323,15 @@ enum FocusedWindowKind {
     case closeDuringTransfer
     case widgetGallery
     case settings
-    case appleShareActivity
-    case backupActivity
-    case printers
+    /// The window of a service, such as "Time Activity".
+    case activity(ActivityWindow)
     case laserWriterUtility
     case mountedVolumes
     case appleTalkTools
-    case routerActivity
     case programLinking
     case scriptEditor
     case helperMonitor
-    case p2pActivity
-    case retroProxyLog
-    case timeActivity
-    case chatActivity
     case chatRoom(ChatWindow)
-    case netBootActivity
-    case arapActivity
-    case mcpActivity
     case mcpAgentInstructions
     case anaRemoteScreen(ANARemoteScreenWindow)
     case anaTextChat(ANAChatWindow)
@@ -371,23 +362,12 @@ enum AfterTalkWindowID {
     static let closeDuringTransfer = "###close_during_transfer"
     static let volumeSelect = "###volume_select"
     static let settings = "###settings"
-    static let appleShareActivity = "###appleshare_activity"
-    static let backupActivity = "###backup_activity"
-    static let printers = "###printers"
     static let laserWriterUtility = "###laserwriter_utility"
     static let mountedVolumes = "###mounted_volumes"
     static let appleTalkTools = "###appletalk_tools"
-    static let routerActivity = "###router_activity"
     static let programLinking = "###program_linking"
     static let scriptEditor = "###script_editor"
     static let helperMonitor = "###helper_monitor"
-    static let p2pActivity = "###p2p_activity"
-    static let retroProxyLog = "###retro_proxy_log"
-    static let timeActivity = "###time_activity"
-    static let chatActivity = "###chat_activity"
-    static let netBootActivity = "###netboot_activity"
-    static let arapActivity = "###arap_activity"
-    static let mcpActivity = "###mcp_activity"
     static let mcpAgentInstructions = "###mcp_agent_instructions"
     static let setupWizard = "###setup_wizard"
     static let about = "###about_aftertalk"
