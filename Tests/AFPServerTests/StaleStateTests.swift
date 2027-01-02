@@ -62,7 +62,7 @@ struct StaleStateTests {
     func applicationOfCreator() async throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
-        let creator = FourCharCode("ttxt")
+        let creator = ClassicMacFormats.FourCharCode("ttxt")
         try await serving(LocalFilesystemVolume(name: "Disk", volumeID: 1, rootPath: root)) { client, _ in
             let volume = try await client.openVolume(name: "Disk")
             let desktop = try await client.openDT(volumeID: volume)

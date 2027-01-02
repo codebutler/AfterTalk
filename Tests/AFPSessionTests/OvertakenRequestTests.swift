@@ -105,15 +105,15 @@ struct OvertakenRequestTests {
             let data = try await helper.readAppleDouble(volumeID: volumeID, directoryID: 2, filename: "Note")
             return data.flatMap { AppleDouble.parse($0)?.finderInfo }.map { FinderInfo(data: $0).fileType.stringValue }
         }
-        func setType(_ type: FourCharCode) async throws {
+        func setType(_ type: ClassicMacFormats.FourCharCode) async throws {
             var info = FinderInfo()
             info.fileType = type
             try await client.setFileDirParams(volumeID: volumeID, directoryID: 2, path: "Note", finderInfo: info)
             await helper.invalidateCache(volumeID: volumeID, directoryID: 2, filename: "Note")
         }
-        try await setType(FourCharCode("TEXT"))
+        try await setType(ClassicMacFormats.FourCharCode("TEXT"))
         let early = await transport.hold(.getFileDirParams) { try await read() }
-        try await setType(FourCharCode("PICT"))
+        try await setType(ClassicMacFormats.FourCharCode("PICT"))
         await transport.letGo()
         #expect(try await early.value == "TEXT")
         #expect(try await read() == "PICT")
