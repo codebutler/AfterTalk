@@ -2232,7 +2232,7 @@ struct KeyboardNavigationTests {
         }
     }
 
-    @Test("SelectableList rows with their own IDs keep them from frame to frame")
+    @Test("SelectableList rows keep their own IDs from frame to frame, also with ### in a name")
     func selectableListRowIDsAreStable() {
         withHeadlessImGuiContext {
             var ids: [Int: Set<ImGuiID>] = [:]
@@ -2246,7 +2246,7 @@ struct KeyboardNavigationTests {
                         Text("Server \(i)")
                     }
                     .rowID { i in
-                        strings.append("a file server with a long name, number \(i)")
+                        strings.append("a file server with a long name, number \(i)###Files")
                         return strings[strings.count - 1]
                     }
                 }

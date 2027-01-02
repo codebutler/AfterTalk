@@ -162,8 +162,8 @@ public struct SelectableList: UIComponent {
 
             for i in 0..<count {
                 if let id = _rowID?(i) {
-                    // With one argument, Swift picks the PushID that hashes the address, which differs in each frame.
-                    id.withCString { ImGui.PushID($0, $0 + strlen($0)) }
+                    // As in ForEach. PushID with text would leave out what comes before a "###" in the name of a server.
+                    ImGui.PushID(Int32(truncatingIfNeeded: id.hashValue))
                 } else {
                     ImGui.PushID(Int32(i))
                 }
