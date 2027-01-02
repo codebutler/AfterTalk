@@ -279,7 +279,9 @@ final class LaserWriterUtilityService {
     func selectPrinter(_ server: DiscoveredServer, appState: AppState) {
         let addr = AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
         let printers = availablePrinters(from: appState)
-        if let idx = printers.firstIndex(where: { $0.address == addr }) {
+        // Two networks can use the same addresses.
+        if let idx = printers.firstIndex(where: { $0.id == "nbp:\(server.id)" })
+            ?? printers.firstIndex(where: { $0.address == addr }) {
             selectedPrinterIndex = Int32(idx)
             selectedPrinterID = printers[idx].id
         } else {
