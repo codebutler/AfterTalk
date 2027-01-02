@@ -441,135 +441,19 @@ extension P2PManager {
             if disconnectedPeers.contains(peerID) {
                 // The user disconnected this peer. It learns that, and does not offer again on its own.
                 await publishSignal(PairwiseSignal(kind: .bye, sessionNonce: signal.sessionNonce), to: peerID)
-                return
-            }
-            if inMemoryPeerNetwork != nil {
-                if activeSessions[peerID] == nil {
-                    await establishInMemorySession(
-                        peerID: peerID,
-                        displayName: displayName,
-                        isPublicGuest: isPublicGuest,
-                        sessionNonce: signal.sessionNonce
-                    )
-                }
-                return
-            }
-
-            guard let remoteSDP = signal.sdp, !remoteSDP.isEmpty, let remoteKey = signal.keyExchange else {
-                p2pLogger.debug("Ignoring incomplete pairwise offer from \(peerID.prefix(12))")
-                return
-            }
-
-            // Standard WebRTC glare resolution: higher peerID (impolite initiator) wins;
-            // lower peerID (polite peer) yields and answers the initiator's offer.
-            if let existing = pendingWebRTCTransports[peerID] {
-                if existing.nonce == signal.sessionNonce && existing.answered {
-                    return
-                }
-                // The peer gave this offer up when it answered ours; relays do not keep the order
-                // (NIP-01). Both times are from the peer's clock.
-                if let answered = existing.answerTimestamp, signal.timestamp <= answered {
-                    p2pLogger.debug("Ignoring an offer from \(peerID.prefix(12)) that is older than its answer")
-                    return
-                }
-                if existing.isOfferer && !existing.answered {
-                    let iAmInitiator = TrysteroTopics.isInitiator(localPeerID: identity.peerID, remotePeerID: peerID)
-                    if iAmInitiator {
-                        if ContinuousClock.now - existing.createdAt > Self.offerLifetime {
-                            // The peer was offline when this offer was made.
-                            await replaceLink(
-                                peerID: peerID,
-                                displayName: displayName,
-                                isPublicGuest: isPublicGuest
-                            )
-                            return
-                        }
-                        if let myOffer = existing.offer {
-                            await publishSignal(myOffer, to: peerID)
-                        }
-                        // Ignore polite peer's offer while our impolite offer is ready or still gathering ICE.
-                        return
-                    }
-                }
-                // Tear down superseded transport before answering the new offer
-                pendingWebRTCTransports.removeValue(forKey: peerID)
-                await existing.transport.close()
-                if let old = activeSessions.removeValue(forKey: peerID) {
-                    await teardownSession(old)
-                }
-                guard isCurrent(generation, for: peerID), mayLink(to: peerID, isPublicGuest: isPublicGuest),
-                      // Another offer came meanwhile.
-                      pendingWebRTCTransports[peerID] == nil else { return }
-            }
-
-            let transport = WebRTCDataChannelTransport(
-                localPeerID: identity.peerID,
-                remotePeerID: peerID,
-                sessionNonce: signal.sessionNonce,
-                turnConfig: config.turnServer.forConnections,
-                enableSTUN: enableSTUN
-            )
-            pendingWebRTCTransports[peerID] = PendingWebRTC(
-                nonce: signal.sessionNonce,
-                transport: transport,
-                isOfferer: false,
-                answered: true
-            )
-
-            // Gathering ICE candidates can take seconds. Do it outside the signaling loop, so
-            // that other peers' messages are not held up.
-            Task {
-                await self.answerOffer(
-                    remoteSDP,
-                    remoteKey: remoteKey,
-                    offerHash: signalHash,
-                    sessionNonce: signal.sessionNonce,
-                    transport: transport,
-                    peerID: peerID,
-                    displayName: displayName,
-                    isPublicGuest: isPublicGuest,
+            } else if inMemoryPeerNetwork != nil {
+                await linkInMemory(signal, peerID: peerID, displayName: displayName, isPublicGuest: isPublicGuest)
+            } else {
+                await handleOffer(
+                    signal, offerHash: signalHash, peerID: peerID, displayName: displayName, isPublicGuest: isPublicGuest,
                     generation: generation
                 )
             }
-
         case .answer:
             if inMemoryPeerNetwork != nil {
-                if activeSessions[peerID] == nil {
-                    await establishInMemorySession(
-                        peerID: peerID,
-                        displayName: displayName,
-                        isPublicGuest: isPublicGuest,
-                        sessionNonce: signal.sessionNonce
-                    )
-                }
-                return
-            }
-
-            guard let remoteSDP = signal.sdp, !remoteSDP.isEmpty,
-                  var existing = pendingWebRTCTransports[peerID],
-                  existing.nonce == signal.sessionNonce,
-                  existing.isOfferer,
-                  !existing.answered,
-                  let offer = existing.offer, let offerKey = existing.offerKey,
-                  signal.offerHash == offer.hash,
-                  let ciphertext = signal.keyExchange,
-                  let sharedSecret = try? offerKey.decapsulate(ciphertext) else {
-                return
-            }
-            existing.answered = true
-            existing.answerTimestamp = signal.timestamp
-            // Needed only once. Without it, a later leak does not open this connection's traffic.
-            existing.offerKey = nil
-            pendingWebRTCTransports[peerID] = existing
-            do {
-                await existing.transport.secure(with: P2PKeyAgreement.secrets(
-                    sharedSecret: sharedSecret, offerHash: offer.hash, answerHash: signalHash
-                ), as: .initiator)
-                try await existing.transport.applyAnswerSDP(remoteSDP)
-            } catch {
-                p2pLogger.warning("Failed to apply WebRTC answer from \(peerID.prefix(12)): \(error.localizedDescription)")
-                // Shows the link as down, so that `recoverLinks` makes a new one.
-                await existing.transport.close()
+                await linkInMemory(signal, peerID: peerID, displayName: displayName, isPublicGuest: isPublicGuest)
+            } else {
+                await handleAnswer(signal, answerHash: signalHash, from: peerID)
             }
 
         case .bye:
@@ -578,6 +462,157 @@ extension P2PManager {
             guard signal.sessionNonce == current else { return }
             await endSession(peerID: peerID)
             notifCont.yield(.snapshotChanged)
+        }
+    }
+
+    /// Links two peers of a test, which exchange no WebRTC descriptions.
+    private func linkInMemory(
+        _ signal: PairwiseSignal,
+        peerID: String,
+        displayName: String,
+        isPublicGuest: Bool
+    ) async {
+        if activeSessions[peerID] == nil {
+            await establishInMemorySession(
+                peerID: peerID,
+                displayName: displayName,
+                isPublicGuest: isPublicGuest,
+                sessionNonce: signal.sessionNonce
+            )
+        }
+    }
+
+    private func handleOffer(
+        _ signal: PairwiseSignal,
+        offerHash: Data,
+        peerID: String,
+        displayName: String,
+        isPublicGuest: Bool,
+        generation: SessionGeneration
+    ) async {
+        guard let remoteSDP = signal.sdp, !remoteSDP.isEmpty, let remoteKey = signal.keyExchange else {
+            p2pLogger.debug("Ignoring incomplete pairwise offer from \(peerID.prefix(12))")
+            return
+        }
+
+        if let existing = pendingWebRTCTransports[peerID] {
+            guard await giveWay(
+                existing, to: signal, peerID: peerID, displayName: displayName, isPublicGuest: isPublicGuest,
+                generation: generation
+            ) else { return }
+        }
+
+        let transport = WebRTCDataChannelTransport(
+            localPeerID: identity.peerID,
+            remotePeerID: peerID,
+            sessionNonce: signal.sessionNonce,
+            turnConfig: config.turnServer.forConnections,
+            enableSTUN: enableSTUN
+        )
+        pendingWebRTCTransports[peerID] = PendingWebRTC(
+            nonce: signal.sessionNonce,
+            transport: transport,
+            isOfferer: false,
+            answered: true
+        )
+
+        // Gathering ICE candidates can take seconds. Do it outside the signaling loop, so
+        // that other peers' messages are not held up.
+        Task {
+            await self.answerOffer(
+                remoteSDP,
+                remoteKey: remoteKey,
+                offerHash: offerHash,
+                sessionNonce: signal.sessionNonce,
+                transport: transport,
+                peerID: peerID,
+                displayName: displayName,
+                isPublicGuest: isPublicGuest,
+                generation: generation
+            )
+        }
+    }
+
+    /// Decides whether a peer's offer replaces the connection that is already being made with it, and
+    /// if so ends that one.
+    ///
+    /// This is WebRTC's usual way to settle two offers at once: the one of the peer with the higher
+    /// ID counts, and the other peer gives up its own and answers.
+    ///
+    /// - Returns: Whether to answer the offer.
+    private func giveWay(
+        _ existing: PendingWebRTC,
+        to signal: PairwiseSignal,
+        peerID: String,
+        displayName: String,
+        isPublicGuest: Bool,
+        generation: SessionGeneration
+    ) async -> Bool {
+        if existing.nonce == signal.sessionNonce && existing.answered {
+            return false
+        }
+        // The peer gave this offer up when it answered ours; relays do not keep the order
+        // (NIP-01). Both times are from the peer's clock.
+        if let answered = existing.answerTimestamp, signal.timestamp <= answered {
+            p2pLogger.debug("Ignoring an offer from \(peerID.prefix(12)) that is older than its answer")
+            return false
+        }
+        if existing.isOfferer && !existing.answered {
+            let iAmInitiator = TrysteroTopics.isInitiator(localPeerID: identity.peerID, remotePeerID: peerID)
+            if iAmInitiator {
+                if ContinuousClock.now - existing.createdAt > Self.offerLifetime {
+                    // The peer was offline when this offer was made.
+                    await replaceLink(
+                        peerID: peerID,
+                        displayName: displayName,
+                        isPublicGuest: isPublicGuest
+                    )
+                    return false
+                }
+                if let myOffer = existing.offer {
+                    await publishSignal(myOffer, to: peerID)
+                }
+                // Ignore polite peer's offer while our impolite offer is ready or still gathering ICE.
+                return false
+            }
+        }
+        // Tear down superseded transport before answering the new offer
+        pendingWebRTCTransports.removeValue(forKey: peerID)
+        await existing.transport.close()
+        if let old = activeSessions.removeValue(forKey: peerID) {
+            await teardownSession(old)
+        }
+        return isCurrent(generation, for: peerID) && mayLink(to: peerID, isPublicGuest: isPublicGuest)
+            // Otherwise another offer came meanwhile.
+            && pendingWebRTCTransports[peerID] == nil
+    }
+
+    private func handleAnswer(_ signal: PairwiseSignal, answerHash: Data, from peerID: String) async {
+        guard let remoteSDP = signal.sdp, !remoteSDP.isEmpty,
+              var existing = pendingWebRTCTransports[peerID],
+              existing.nonce == signal.sessionNonce,
+              existing.isOfferer,
+              !existing.answered,
+              let offer = existing.offer, let offerKey = existing.offerKey,
+              signal.offerHash == offer.hash,
+              let ciphertext = signal.keyExchange,
+              let sharedSecret = try? offerKey.decapsulate(ciphertext) else {
+            return
+        }
+        existing.answered = true
+        existing.answerTimestamp = signal.timestamp
+        // Needed only once. Without it, a later leak does not open this connection's traffic.
+        existing.offerKey = nil
+        pendingWebRTCTransports[peerID] = existing
+        do {
+            await existing.transport.secure(with: P2PKeyAgreement.secrets(
+                sharedSecret: sharedSecret, offerHash: offer.hash, answerHash: answerHash
+            ), as: .initiator)
+            try await existing.transport.applyAnswerSDP(remoteSDP)
+        } catch {
+            p2pLogger.warning("Failed to apply WebRTC answer from \(peerID.prefix(12)): \(error.localizedDescription)")
+            // Shows the link as down, so that `recoverLinks` makes a new one.
+            await existing.transport.close()
         }
     }
 
