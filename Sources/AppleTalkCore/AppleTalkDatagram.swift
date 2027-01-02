@@ -19,7 +19,7 @@ public import Foundation
 /// Conforms to `NSSecureCoding` on Darwin platforms so datagrams can cross the XPC boundary
 /// between `AfterTalkFS` / `AfterTalkGUI` and `AfterTalkHelper`.
 @objc(AppleTalkDatagram)
-public final class AppleTalkDatagram: NSObject, NSSecureCoding, @unchecked Sendable {
+public final class AppleTalkDatagram: NSObject, NSSecureCoding, Sendable {
     public static let supportsSecureCoding: Bool = true
 
     /// 16-bit DDP source network number (extended header bytes 6–7, Ch. 4 Fig. 4-4 p. 4-16; `0` for short header).
@@ -116,7 +116,7 @@ public final class AppleTalkDatagram: NSObject, NSSecureCoding, @unchecked Senda
 /// A decoded DDP packet: source, destination, protocol type and up to 586 bytes of data.
 ///
 /// *Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-13–4-17, Figs. 4-3 and 4-4.
-public final class AppleTalkDatagram: @unchecked Sendable {
+public final class AppleTalkDatagram: Sendable {
     /// 16-bit DDP source network number (extended header bytes 6–7, Ch. 4 Fig. 4-4).
     public let sourceNet: UInt16
     /// 8-bit DDP source node ID (extended header byte 9, Ch. 4 Fig. 4-4).

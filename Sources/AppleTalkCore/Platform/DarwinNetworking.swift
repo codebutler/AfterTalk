@@ -213,6 +213,8 @@ public enum DarwinPlatformServices: PlatformServices {
 ///
 /// It watches these `SCDynamicStore` keys: `State:/Network/Interface`, `State:/Network/Global/IPv4` and
 /// `State:/Network/Interface/.*/Link`.
+///
+/// `Sendable` without a check: `SCDynamicStore` is an Apple class, and everything that changes is only used on `queue`.
 public final class DarwinNetworkInterfaceMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.aftertalk.network-monitor")
     /// Set on `queue`, to tell whether the code runs on it.

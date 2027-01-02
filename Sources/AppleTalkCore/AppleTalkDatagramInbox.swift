@@ -10,11 +10,15 @@ import Utilities
 ///
 /// The transport then never has two reads pending, and a deadline does not depend on whether its
 /// `readDDP()` can be broken off.
-final class AppleTalkDatagramInbox: @unchecked Sendable {
+final class AppleTalkDatagramInbox: Sendable {
     private let io: any AppleTalkDatagramIO
     private let queue: DatagramQueue
-    private let lock = PlatformLock()
-    private var reader: Task<Void, Never>?
+
+    private struct State {
+        var reader: Task<Void, Never>?
+    }
+
+    private let state = Locked(State())
 
     /// - Parameter capacity: Datagrams kept while the caller does something else. When there are more,
     ///   the newest are dropped: replies to the caller's question come first.
@@ -23,15 +27,15 @@ final class AppleTalkDatagramInbox: @unchecked Sendable {
         self.queue = DatagramQueue(capacity: capacity, whenFull: .dropNewest)
     }
 
-    deinit { reader?.cancel() }
+    deinit { state.withLock { $0.reader }?.cancel() }
 
     /// Starts reading. Returns once the loop runs, so that a question sent right afterwards does not
     /// wait for it.
     func start() async {
         await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
-            let isFirst: Bool = lock.withLock {
-                guard reader == nil, !queue.isClosed else { return false }
-                reader = Task(priority: .userInitiated) { [io, queue] in
+            let isFirst: Bool = state.withLock { state in
+                guard state.reader == nil, !queue.isClosed else { return false }
+                state.reader = Task(priority: .userInitiated) { [io, queue] in
                     started.resume()
                     await Self.read(from: io, into: queue)
                 }
@@ -85,9 +89,9 @@ final class AppleTalkDatagramInbox: @unchecked Sendable {
     }
 
     private func endReading() -> Task<Void, Never>? {
-        let ended: Task<Void, Never>? = lock.withLock {
-            defer { reader = nil }
-            return reader
+        let ended: Task<Void, Never>? = state.withLock { state in
+            defer { state.reader = nil }
+            return state.reader
         }
         ended?.cancel()
         queue.close(keepingQueued: true)

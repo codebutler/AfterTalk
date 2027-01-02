@@ -6,6 +6,9 @@ import NIOConcurrencyHelpers
 
 /// AF_PACKET raw socket device for raw Ethernet I/O on Linux.
 /// Conforms to RawEthernetIO for use with NIO.
+///
+/// `Sendable` without a check: `init` sets the socket up before anyone else has it. Afterwards `fd` and
+/// `pendingFrames` are only used while holding `lock`, and the rest does not change.
 public final class AFPacketDevice: RawEthernetIO, IPv4FilteringDevice, @unchecked Sendable {
     public enum AFPacketError: Swift.Error {
         case socketCreationFailed(Int32)
