@@ -40,6 +40,9 @@ extension StyleWriterPrintFile.Model {
 struct CanonSharedPrinterDriver: PrinterDriver {
     let printers = [ClassicPrinterType.canonShared]
 
+    /// How long the Mac may take to answer, or to report progress with the jobs before this one. Tests shorten it.
+    var answerWait: Duration = .seconds(300)
+
     /// Makes the same kind of job as for a StyleWriter. ``send(_:to:over:status:progress:)`` turns it into Canon's.
     func makeJob(from file: URL, for printer: ClassicPrinterType, color: Bool) async throws -> Data {
         try await StyleWriterPrinterDriver.makePrintFile(from: file, for: printer, color: color)
@@ -82,6 +85,8 @@ struct CanonSharedPrinterDriver: PrinterDriver {
             try await session.send(.check, argument: UInt32(spool.data.count))
             _ = try await session.jobsAhead()
             try await session.send(.print)
+            // Nothing answers this. Only the acknowledgement tells that the Mac got it.
+            try await session.connection.flush()
         }
     }
 
@@ -90,6 +95,8 @@ struct CanonSharedPrinterDriver: PrinterDriver {
         case invalidJob
         /// The Mac ended the connection or sent something else than `BJ Backgrounder` does.
         case unexpectedReply
+        /// The Mac is connected, but the jobs before this one don't move on.
+        case queueStuck
         /// The Mac could not store the job. The number is a Mac OS error, such as -34 for a full disk.
         case macError(Int)
 
@@ -97,6 +104,7 @@ struct CanonSharedPrinterDriver: PrinterDriver {
             switch self {
             case .invalidJob: "This file is not a print job for a shared Canon printer."
             case .unexpectedReply: "The Mac that shares this printer ended the connection or sent a wrong reply."
+            case .queueStuck: "The Mac that shares this printer is busy with another job. Look at its screen and try again."
             case .macError(let code): "The Mac that shares this printer could not store the job (error \(code))."
             }
         }
@@ -115,7 +123,7 @@ struct CanonSharedPrinterDriver: PrinterDriver {
             return message
         }
         do {
-            try await body(Session(connection: connection))
+            try await body(Session(connection: connection, answerWait: answerWait))
             await connection.close()
             problem.cancel()
         } catch {
@@ -159,6 +167,7 @@ struct CanonSharedPrinterDriver: PrinterDriver {
         }
 
         let connection: ADSPConnection
+        let answerWait: Duration
 
         func send(
             _ command: Command, argument: UInt32 = 0, user: String = "", document: String = "", body: Data = Data()
@@ -179,7 +188,22 @@ struct CanonSharedPrinterDriver: PrinterDriver {
         /// Reads the Mac's answer, command 4, and returns how many jobs it takes before this one.
         ///
         /// While it is not 0, the Mac sends another answer each time the number changes.
+        ///
+        /// Throws ``Failure/queueStuck`` if none comes within ``answerWait``.
         func jobsAhead() async throws -> Int {
+            try await withThrowingTaskGroup(of: Int?.self) { group in
+                group.addTask { try await self.nextAnswer() }
+                group.addTask {
+                    try await Task.sleep(for: self.answerWait)
+                    return nil
+                }
+                defer { group.cancelAll() }
+                guard let first = try await group.next(), let count = first else { throw Failure.queueStuck }
+                return count
+            }
+        }
+
+        private func nextAnswer() async throws -> Int {
             var reply = Data()
             while true {
                 guard let part = try await connection.receive() else { throw Failure.unexpectedReply }

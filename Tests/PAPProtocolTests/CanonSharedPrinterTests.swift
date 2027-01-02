@@ -75,8 +75,19 @@ import Testing
         }
     }
 
-    @Test("Files that are no print jobs are refused")
-    func invalidJob() {
+    @Test("Files that are no print jobs, or have too many pages, are refused")
+    func invalidJob() throws {
+        // A saved file with 501 empty pages, each a 0, a picture of 2 bytes and the offset of the page.
+        var file = Data(StyleWriterPrintFile(for: .canonShared).dataFork())
+        for _ in 0...500 {
+            let start = UInt32(file.count)
+            file.append(Data(count: 6))
+            file.append(contentsOf: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: start >> UInt32($0)) })
+        }
+        file.replaceSubrange(2..<6, with: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: file.count >> $0) })
+        file.replaceSubrange(10..<12, with: [1, 0xF5])
+        #expect(StyleWriterPrintFile(dataFork: file)?.pages.count == 501)
+        #expect(throws: CanonSharedPrinterDriver.Failure.invalidJob) { try CanonSpool(job: file) }
         #expect(throws: CanonSharedPrinterDriver.Failure.invalidJob) { try CanonSpool(job: Data("text".utf8)) }
     }
 
@@ -136,6 +147,18 @@ import Testing
         }
     }
 
+    @Test("A queue that doesn't move on ends the job instead of blocking other printers", .timeLimit(.minutes(5)))
+    func stuckQueue() async throws {
+        let job = try Self.job()
+        try await withMac(answerWait: .milliseconds(200)) { driver, printer, link, mac in
+            let sent = Task { try await driver.send(job, to: printer, over: link, status: nil, progress: nil) }
+            let connection = try await mac.listener.accept()
+            _ = try await message(from: connection)
+            try await reply(jobsAhead: 1, on: connection)
+            await #expect(throws: CanonSharedPrinterDriver.Failure.queueStuck) { try await sent.value }
+        }
+    }
+
     // MARK: - A pretend Mac
 
     private final class Mac: Sendable {
@@ -150,6 +173,7 @@ import Testing
     }
 
     private func withMac(
+        answerWait: Duration = .seconds(60),
         _ body: (CanonSharedPrinterDriver, AppleTalkAddress, PrinterLink, Mac) async throws -> Void
     ) async throws {
         let hub = VirtualEthernet()
@@ -164,7 +188,7 @@ import Testing
         let listener = await ADSPListener.listen(on: listening)
         let socket = try await client.openSocket()
         try await body(
-            CanonSharedPrinterDriver(), listening.address, PrinterLink(io: socket, localAddress: socket.address),
+            CanonSharedPrinterDriver(answerWait: answerWait), listening.address, PrinterLink(io: socket, localAddress: socket.address),
             Mac(listener: listener)
         )
         await listener.close()

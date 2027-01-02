@@ -35,10 +35,10 @@ struct CanonSpool: Equatable {
 
     /// Turns a job in AfterTalk's own form (``StyleWriterPrintFile/job(title:)``) into one for `BJ Backgrounder`.
     ///
-    /// Throws if it isn't one, or has no pages.
+    /// Throws if it isn't one, or has no pages or more than ``StyleWriterPrintFile/maxPages``.
     init(job: Data) throws {
         guard let file = StyleWriterPrintFile(dataFork: job), let forks = StyleWriterPrintFile.forks(of: job),
-              !file.pages.isEmpty else { throw CanonSharedPrinterDriver.Failure.invalidJob }
+              (1...StyleWriterPrintFile.maxPages).contains(file.pages.count) else { throw CanonSharedPrinterDriver.Failure.invalidJob }
         let names = StyleWriterPrintFile.names(inResourceFork: forks.resources)
         title = names.title ?? "Untitled"
         user = names.user ?? "AfterTalk"
