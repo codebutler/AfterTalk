@@ -1,0 +1,33 @@
+// ARAPSharingService+AppService.swift
+// AfterTalkGUI
+
+import AfterTalkClient
+import SwiftImGui
+
+extension ToolbarServiceButton {
+    static let dialIn = Self(id: "dialIn", toolbarLabel: "Dial-In", menuTitle: "Dial-In Server")
+}
+
+extension ARAPSharingService: ToolbarService {
+    var button: ToolbarServiceButton { .dialIn }
+    var icon: ServiceIcon { ServiceIcon(small: \.modem16, large: \.modem32, largeOff: \.modem32Disabled) }
+    var hasError: Bool { !errorMessage.isEmpty }
+
+    func canStart(in app: AppState) -> Bool { canStart }
+    func start(in app: AppState) { start() }
+    func startAtLaunch(in app: AppState) {
+        if autoStart, !isRunning, !isStarting { start(in: app) }
+    }
+
+    func isOn(in draft: SetupWizardDraft) -> Bool { draft.enableARAPServer }
+
+    @UIBuilder func menuItems(in app: AppState) -> Void {
+        MenuItem("Dial-In Activity...") {
+            app.openARAPActivityWindow()
+        }
+        Separator()
+        MenuItem("Dial-In Settings...") {
+            app.openARAPSettingsWindow()
+        }
+    }
+}

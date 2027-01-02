@@ -457,20 +457,10 @@ extension AppState: LoginHost {
         networkMonitor = nil
         #endif
         discovery.stop()
-        fileSharingService.stop(persistStop: false)
-        printSharingService.stopAllPrintServices(persistStop: false)
-        macIPGatewayService.stop(persistStop: false)
-        timeServerService.stop(persistStop: false)
-        chatRoomService.stop(persistStop: false)
-        chatRoomService.leaveAllRooms()
-        netBootService.stop(persistStop: false)
-        arapService.stop(persistStop: false)
-        retroProxyService.stopAll(persistStop: false)
-        routerService.stop(persistStop: false)
         #if !os(WASI)
         let lobby = p2pService.manager?.lobby
         #endif
-        p2pService.stop(persistStop: false)
+        stopServicesForQuitting()
         let mounts = fskitService.stopAllManagedMounts()
         let remoteScreens = [anaService.stopAll(), timbuktuService.stopAll()]
         helperMonitor.disconnect()

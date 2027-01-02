@@ -70,7 +70,7 @@ extension ScreenshotCapture {
         let ana = appState.anaService
         ana.seedDemoLab()
         appState.backupService.seedDemo()
-        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+        appState.pinnedToolbarServices = appState.defaultPinnedToolbarServices
 
         await captureSuite(in: lightDir, mode: .light, appState: appState)
         await captureSuite(in: darkDir, mode: .dark, appState: appState)
@@ -118,7 +118,7 @@ extension ScreenshotCapture {
         await waitFrames(150)
 
         // 2. Customize Toolbar dialog
-        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+        appState.pinnedToolbarServices = appState.defaultPinnedToolbarServices
         appState.showCustomizeToolbar = true
         SetWindowFocus.now(AfterTalkWindowID.customizeToolbar)
         await waitFrames(350)

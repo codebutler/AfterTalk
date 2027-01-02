@@ -395,7 +395,7 @@ final class SetupWizardState {
 
         // Pin every service enabled in the Setup Assistant onto the floating toolbar
         // so anything enabled during first-run setup stays visible even if later toggled off.
-        appState.pinToolbarServices(ToolbarServiceButton.servicesEnabled(in: draft))
+        appState.pinToolbarServices(Set(appState.toolbarServices.filter { $0.isOn(in: draft) }.map(\.button)))
 
         // Mark completed, close wizard, and bring up main AfterTalk windows
         appState.completeSetupWizard()

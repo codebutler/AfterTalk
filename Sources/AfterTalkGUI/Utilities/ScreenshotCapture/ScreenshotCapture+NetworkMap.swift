@@ -382,7 +382,7 @@ extension ScreenshotCapture {
         appState.appearance.selectScheme(10, persist: false) // Classic Mac OS 9 Lavender
         appState.showSettings = false
         appState.showCustomizeToolbar = false
-        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+        appState.pinnedToolbarServices = appState.defaultPinnedToolbarServices
         seedCanonicalMockTopology(appState: appState)
 
         // Snug crisp window size so the 3-branch orthogonal tree fits at 1.0x zoom with clean breathing room

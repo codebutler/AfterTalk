@@ -6,96 +6,41 @@ import Testing
 @testable import AfterTalkClient
 
 struct ToolbarAndMenuBarTests {
-    // MARK: - ToolbarServiceButton Visibility Logic
+    private static let appleShare = ToolbarServiceButton(
+        id: "appleShare", toolbarLabel: "AppleShare", menuTitle: "AppleShare", isPinnedByDefault: true
+    )
+    private static let printing = ToolbarServiceButton(
+        id: "printing", toolbarLabel: "Virtual Printers", menuTitle: "Virtual Printers", isPinnedByDefault: true
+    )
+    private static let proxy = ToolbarServiceButton(id: "proxy", toolbarLabel: "Proxy", menuTitle: "Retro Proxy")
+    private static let all = [appleShare, printing, proxy]
 
-    @Test func defaultPinnedSetContainsCoreServicesOnly() {
-        #expect(ToolbarServiceButton.defaultPinned == [.appleShare, .printing, .peers])
-
-        let visibleWhenAllStopped = ToolbarServiceButton.visibleServices(
-            pinned: ToolbarServiceButton.defaultPinned,
-            states: [:]
-        )
-        #expect(visibleWhenAllStopped == [.appleShare, .printing, .peers])
+    @Test("A service shows itself while it is on or needs attention")
+    func autoShow() {
+        #expect(ToolbarServiceRuntimeState(isRunning: true).shouldAutoShow)
+        #expect(ToolbarServiceRuntimeState(isStarting: true).shouldAutoShow)
+        #expect(ToolbarServiceRuntimeState(hasError: true).shouldAutoShow)
+        #expect(ToolbarServiceRuntimeState(pendingBadgeCount: 2).shouldAutoShow)
+        #expect(!ToolbarServiceRuntimeState().shouldAutoShow)
+        // The icon has its colors only while the service is on.
+        #expect(ToolbarServiceRuntimeState(isRunning: true).isActiveForIcon)
+        #expect(ToolbarServiceRuntimeState(isStarting: true).isActiveForIcon)
+        #expect(!ToolbarServiceRuntimeState(hasError: true).isActiveForIcon)
+        #expect(!ToolbarServiceRuntimeState(pendingBadgeCount: 2).isActiveForIcon)
     }
 
-    @Test func setupWizardEnabledServicesPinning() {
-        // Default Setup Assistant draft enables AppleShare, Printing, Proxy (HTTP), Peers, Chat, and MCP
-        let recommended = SetupWizardDefaults.makeRecommendedDraft(hostName: "Quadra 800")
-        #expect(ToolbarServiceButton.servicesEnabled(in: recommended) == [.appleShare, .printing, .peers, .proxy, .chat, .mcp])
-
-        // Enabling optional extras + TLS bridge pins those services too
-        var allEnabled = recommended
-        allEnabled.enableRouter = true
-        allEnabled.enableMacIPGateway = true
-        allEnabled.enableTimeServer = true
-        allEnabled.enableChatRoom = true
-        allEnabled.enableNetBootServer = true
-        allEnabled.enableARAPServer = true
-        allEnabled.enableHTTPProxy = false
-        allEnabled.enableTLSBridge = true
-        #expect(ToolbarServiceButton.servicesEnabled(in: allEnabled) == Set(ToolbarServiceButton.allCases))
-
-        // Disabling everything yields an empty set
-        var allDisabled = recommended
-        allDisabled.enableFileSharing = false
-        allDisabled.enablePrinting = false
-        allDisabled.enableP2P = false
-        allDisabled.enableHTTPProxy = false
-        allDisabled.enableTLSBridge = false
-        allDisabled.enableChatRoom = false
-        allDisabled.enableMCP = false
-        #expect(ToolbarServiceButton.servicesEnabled(in: allDisabled).isEmpty)
-    }
-
-    @Test func autoShowWhenRunningStartingErrorOrPendingBadge() {
-        let pinned = ToolbarServiceButton.defaultPinned
-
-        // Unpinned services appear automatically while active, starting, errored, or badged
-        let states: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [
-            .proxy: ToolbarServiceRuntimeState(isRunning: true),
-            .router: ToolbarServiceRuntimeState(isStarting: true),
-            .dialIn: ToolbarServiceRuntimeState(hasError: true),
-            .mcp: ToolbarServiceRuntimeState(pendingBadgeCount: 2),
-        ]
-
-        let visible = ToolbarServiceButton.visibleServices(pinned: pinned, states: states)
-        #expect(visible == [.appleShare, .printing, .peers, .proxy, .router, .dialIn, .mcp])
-
-        // Full-color icon applies only while running or starting (not errored/stopped)
-        #expect(states[.proxy]!.isActiveForIcon)
-        #expect(states[.router]!.isActiveForIcon)
-        #expect(!states[.dialIn]!.isActiveForIcon)
-        #expect(!states[.mcp]!.isActiveForIcon)
-
-        // Once stopped with no error or badge, unpinned services disappear again
-        let stoppedStates: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [
-            .proxy: .stopped,
-            .router: .stopped,
-            .dialIn: .stopped,
-            .mcp: .stopped,
-        ]
-        #expect(ToolbarServiceButton.visibleServices(pinned: pinned, states: stoppedStates) == [.appleShare, .printing, .peers])
-    }
-
-    @Test func pinnedToolbarServicesUserDefaultsPersistence() {
+    @Test("The pinned services are kept, also when there are none")
+    func pinnedServices() throws {
         let suiteName = "AfterTalkTests.ToolbarPinned.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suiteName) else {
-            Issue.record("Failed to create isolated UserDefaults suite")
-            return
-        }
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
+        func pinned() -> Set<ToolbarServiceButton> { ToolbarServiceButton.loadPinned(from: defaults, of: Self.all) }
 
-        // Missing key returns defaultPinned
-        #expect(ToolbarServiceButton.loadPinned(from: defaults) == ToolbarServiceButton.defaultPinned)
-
-        // Saving custom set round-trips cleanly
-        let custom: Set<ToolbarServiceButton> = [.appleShare, .proxy, .router, .mcp]
-        ToolbarServiceButton.savePinned(custom, to: defaults)
-        #expect(ToolbarServiceButton.loadPinned(from: defaults) == custom)
-
-        // Saving an explicitly empty set is preserved (does not silently revert to defaults)
+        #expect(pinned() == [Self.appleShare, Self.printing])
+        ToolbarServiceButton.savePinned([Self.appleShare, Self.proxy], to: defaults)
+        #expect(pinned() == [Self.appleShare, Self.proxy])
         ToolbarServiceButton.savePinned([], to: defaults)
-        #expect(ToolbarServiceButton.loadPinned(from: defaults) == [])
+        #expect(pinned() == [])
     }
 
     // MARK: - StatusBarMenuBuilder Section Headers & Flat Layout
@@ -104,11 +49,10 @@ struct ToolbarAndMenuBarTests {
         let snapshot = StatusBarMenuSnapshot(
             isMainWindowVisible: true,
             savedServers: [],
-            visibleServices: [.appleShare, .printing, .peers],
-            serviceStates: [
-                .appleShare: ToolbarServiceRuntimeState(isRunning: true, canToggle: true),
-                .printing: ToolbarServiceRuntimeState(isStarting: true, canToggle: true),
-                .peers: ToolbarServiceRuntimeState(isRunning: false, canToggle: true),
+            services: [
+                .init(button: Self.appleShare, state: ToolbarServiceRuntimeState(isRunning: true)),
+                .init(button: Self.printing, state: ToolbarServiceRuntimeState(isStarting: true)),
+                .init(button: Self.proxy, state: ToolbarServiceRuntimeState(canToggle: false)),
             ]
         )
 
@@ -126,9 +70,9 @@ struct ToolbarAndMenuBarTests {
         #expect(items[1] == .sectionHeader(title: "Services"))
 
         // Services section mirrors toolbar list with running checkmark & starting suffix
-        #expect(items.contains(.action(id: .toggleService(.appleShare), title: "AppleShare", isChecked: true, isEnabled: true)))
-        #expect(items.contains(.action(id: .toggleService(.printing), title: "Virtual Printers (Starting...)", isChecked: false, isEnabled: true)))
-        #expect(items.contains(.action(id: .toggleService(.peers), title: "Peer Sharing", isChecked: false, isEnabled: true)))
+        #expect(items.contains(.action(id: .toggleService(Self.appleShare), title: "AppleShare", isChecked: true, isEnabled: true)))
+        #expect(items.contains(.action(id: .toggleService(Self.printing), title: "Virtual Printers (Starting...)", isChecked: false, isEnabled: true)))
+        #expect(items.contains(.action(id: .toggleService(Self.proxy), title: "Retro Proxy", isChecked: false, isEnabled: false)))
 
         let allTitles = items.compactMap { item -> String? in
             switch item {
@@ -167,20 +111,14 @@ struct ToolbarAndMenuBarTests {
         ])
     }
 
-    @Test func statusBarMenuIncludesSavedServersSectionAllTenServicesAndUncheckedShowAfterTalk() {
-        let allStates = Dictionary(
-            uniqueKeysWithValues: ToolbarServiceButton.allCases.map {
-                ($0, ToolbarServiceRuntimeState(isRunning: $0 == .mcp, canToggle: true))
-            }
-        )
+    @Test func statusBarMenuIncludesSavedServersSectionAllServicesAndUncheckedShowAfterTalk() {
         let snapshot = StatusBarMenuSnapshot(
             isMainWindowVisible: false,
             savedServers: [
                 StatusBarMenuItemRef(id: "s1", title: "Quadra 800"),
                 StatusBarMenuItemRef(id: "s2", title: "PowerMac G4"),
             ],
-            visibleServices: ToolbarServiceButton.allCases,
-            serviceStates: allStates
+            services: Self.all.map { .init(button: $0, state: ToolbarServiceRuntimeState()) }
         )
 
         let items = StatusBarMenuBuilder.buildDescriptors(from: snapshot)
@@ -198,11 +136,11 @@ struct ToolbarAndMenuBarTests {
         #expect(items[2] == .action(id: .connectSavedServer(index: 0), title: "Quadra 800", isChecked: nil, isEnabled: true))
         #expect(items[3] == .action(id: .connectSavedServer(index: 1), title: "PowerMac G4", isChecked: nil, isEnabled: true))
 
-        // All 10 services present in canonical order
+        // All services, in the same order
         let serviceActions = items.compactMap { item -> ToolbarServiceButton? in
             if case .action(.toggleService(let service), _, _, _) = item { return service }
             return nil
         }
-        #expect(serviceActions == ToolbarServiceButton.allCases)
+        #expect(serviceActions == Self.all)
     }
 }
