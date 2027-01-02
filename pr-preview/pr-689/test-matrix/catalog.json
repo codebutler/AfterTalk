@@ -2918,7 +2918,7 @@
         "macos922"
       ],
       "defaultStatus": "untested",
-      "command": "aft-vm-lab up --vms macos922 --cold-boot",
+      "command": "aft-vm-lab up --vms macos922",
       "swiftTestFilters": [],
       "automation": "vm-assisted",
       "topology": "shared",
