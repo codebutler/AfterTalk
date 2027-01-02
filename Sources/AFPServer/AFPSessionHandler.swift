@@ -410,8 +410,8 @@ public actor AFPSessionHandler {
         }
     }
 
-    /// Close every open fork exactly once, in fork reference order, each
-    /// after the previous one's close completed. The forks are taken out of
+    /// Close every open fork exactly once, those of one volume in fork reference
+    /// order, each after the previous one's close completed. The forks are taken out of
     /// the table first, so nothing can close them again; a caller arriving
     /// while they close waits for the same closes, and forks opened since
     /// (by a command that finished late) are closed after them.
@@ -437,14 +437,16 @@ public actor AFPSessionHandler {
             openVolumes.removeAll()
             forkClosingTurn += 1
             forkClosing = (forkClosingTurn, Task {
-                // All volumes at once, so that one that doesn't answer holds no locks on others. On one volume in
-                // turn: the browser stores a whole file for each write, so two at once could undo each other.
+                // Each volume by itself, so that one that doesn't answer holds up no other. On one volume in turn: the
+                // browser stores a whole file for each write, so two at once could undo each other.
                 await withTaskGroup { group in
                     for forks in Dictionary(grouping: forks, by: \.value.volumeID).values {
-                        group.addTask { for (ref, fork) in forks { await self.endLocks(of: fork, ref) } }
+                        group.addTask {
+                            for (ref, fork) in forks { await self.endLocks(of: fork, ref) }
+                            for (ref, fork) in forks { try? await self.close(fork, ref, reason: .cleanup) }
+                        }
                     }
                 }
-                for (ref, fork) in forks { try? await close(fork, ref, reason: .cleanup) }
             })
         }
     }
