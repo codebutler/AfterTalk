@@ -105,7 +105,7 @@ public enum ClassicMacAFPUnpackUploader {
         }
 
         var rootNames: [String] = []
-        if let folderName, let existing = target.foldersToMerge[folderName.lowercased()] {
+        if let folderName, let existing = target.takeFolderToMerge(named: folderName) {
             target = try await run.existingFolder(existing.id)
             rootNames = [existing.name]
         } else if folderName != nil || (wrapMultipleRoots && result.nodes.count > 1) {
@@ -129,8 +129,16 @@ public enum ClassicMacAFPUnpackUploader {
         let id: UInt32
         /// Lowercased names of what is in it. Different names can become the same once they are cut to 31 characters.
         var usedNames: Set<String> = []
-        /// The folders, by lowercased name, that were in it before and that no unpacked folder was added to yet.
-        var foldersToMerge: [String: (id: UInt32, name: String)] = [:]
+        /// The folders that were in it before and that no unpacked folder was added to yet.
+        var foldersToMerge: [(id: UInt32, name: String)] = []
+
+        /// Takes the folder of this name out of ``foldersToMerge``. A server on Linux can have one more whose name
+        /// differs only in case, so the exact name goes first.
+        mutating func takeFolderToMerge(named name: String) -> (id: UInt32, name: String)? {
+            let index = foldersToMerge.firstIndex { $0.name == name }
+                ?? foldersToMerge.firstIndex { $0.name.lowercased() == name.lowercased() }
+            return index.map { foldersToMerge.remove(at: $0) }
+        }
     }
 
     /// One upload and what it has written so far.
@@ -157,9 +165,7 @@ public enum ClassicMacAFPUnpackUploader {
             var folder = Folder(id: id)
             for item in try await client.enumerate(volumeID: volumeID, directoryID: id) {
                 folder.usedNames.insert(item.name.lowercased())
-                if mergesFolders, item.isDirectory {
-                    folder.foldersToMerge[item.name.lowercased()] = (item.nodeID, item.name)
-                }
+                if mergesFolders, item.isDirectory { folder.foldersToMerge.append((item.nodeID, item.name)) }
             }
             return folder
         }
@@ -188,10 +194,10 @@ public enum ClassicMacAFPUnpackUploader {
                 return name
 
             case .directory(let directory):
-                let wantedName = MacRomanCodec.sanitizeFilename(directory.name, forHFSPlus: false).lowercased()
+                let wantedName = MacRomanCodec.sanitizeFilename(directory.name, forHFSPlus: false)
                 let name: String
                 var inner: Folder
-                if let existing = folder.foldersToMerge.removeValue(forKey: wantedName) {
+                if let existing = folder.takeFolderToMerge(named: wantedName) {
                     name = existing.name
                     inner = try await existingFolder(existing.id)
                 } else {
