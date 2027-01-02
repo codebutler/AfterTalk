@@ -31,9 +31,11 @@ export async function applyDiskChanges(disk, changes) {
   if (!changes) return false;
   const end = changes.indexOf(0x0a);
   const { diskBytes, before, ranges } = JSON.parse(new TextDecoder().decode(changes.subarray(0, end)));
-  const held = new Uint8Array(ranges.reduce((sum, [, length]) => sum + length, 0));
-  let fits = disk.byteLength === diskBytes && changes.byteLength === end + 1 + held.byteLength;
+  const size = ranges.reduce((sum, [, length]) => sum + length, 0);
+  let fits = disk.byteLength === diskBytes && changes.byteLength === end + 1 + size
+    && ranges.every(([offset, length]) => offset >= 0 && length >= 0 && offset + length <= diskBytes);
   if (fits) {
+    const held = new Uint8Array(size);
     let at = 0;
     for (const [offset, length] of ranges) {
       held.set(disk.subarray(offset, offset + length), at);
