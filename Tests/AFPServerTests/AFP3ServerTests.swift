@@ -51,6 +51,9 @@ struct AFP3ServerTests {
         /// Forks that wait to be closed, while the volume doesn't answer.
         private var closing: [CheckedContinuation<Void, Never>]?
 
+        private var failsNextWrite = false
+
+        func failNextWrite() { failsNextWrite = true }
         func holdCloses() { closing = [] }
         func letCloses() { closing?.forEach { $0.resume() }; closing = nil }
         func waitToClose() async {
@@ -168,8 +171,12 @@ struct AFP3ServerTests {
             return out
         }
 
-        func writeSparse(key: String, isResource: Bool, offset: Int64, data: Data) async -> Int64 {
+        func writeSparse(key: String, isResource: Bool, offset: Int64, data: Data) async throws -> Int64 {
             await beforeWrite?()
+            if failsNextWrite {
+                failsNextWrite = false
+                throw AFPVolumeError.diskFull
+            }
             let storeKey = isResource ? "\(key)#rsrc" : key
             chunks[storeKey, default: []].append((offset: offset, data: data))
             let newEnd = offset + Int64(data.count)
@@ -204,7 +211,7 @@ struct AFP3ServerTests {
         }
 
         func write(offset: Int64, data: Data) async throws -> Int64 {
-            await volume.writeSparse(key: key, isResource: isResourceFork, offset: offset, data: data)
+            try await volume.writeSparse(key: key, isResource: isResourceFork, offset: offset, data: data)
         }
 
         func getLength() async throws -> Int64 {
@@ -762,7 +769,7 @@ struct AFP3ServerTests {
     func readUsesTransportQuantum(quantum: Int) async throws {
         let volume = Sparse64Volume(name: "Vol", volumeID: 1, freeBytes: 1 << 30, totalBytes: 1 << 30, blockSize: 4096)
         let contents = Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 3) })
-        _ = await volume.writeSparse(key: "huge.bin", isResource: false, offset: 0, data: contents)
+        _ = try await volume.writeSparse(key: "huge.bin", isResource: false, offset: 0, data: contents)
         let config = AFPServerConfig(serverName: "Host", enableAppleTalk: false, enableTCP: true, allowGuest: true)
         let shared = AFPServerSharedState(volumes: [volume], volumeAccess: config.volumeAccess)
         let session = StubSession(maxReplyQuantum: quantum)
@@ -939,7 +946,7 @@ struct AFP3ServerTests {
         #expect(eofUnlockResp.errorCode == 0)
     }
 
-    private enum LockEnd: CaseIterable { case unlock, close, session }
+    private enum LockEnd: CaseIterable { case unlock, close, closeAfterFailure, session, sessionAfterFailure }
 
     @Test("Locked bytes are stored before the lock ends", arguments: LockEnd.allCases)
     private func lockOutlivesCollectedWrites(end: LockEnd) async throws {
@@ -979,13 +986,15 @@ struct AFP3ServerTests {
         let write = [0x3D, 0] + be16(forks[0]) + be64(0) + be64(3)
         #expect(await send(write, writeData: Data("new".utf8), by: 0).errorCode == 0)
         #expect(results.withLock { $0 }.isEmpty)
+        if end == .closeAfterFailure || end == .sessionAfterFailure { await volume.failNextWrite() }
         switch end {
         case .unlock: #expect(await lock(forks[0], unlock: true, by: 0) == 0)
-        case .close: #expect(await send([0x04, 0] + be16(forks[0]), by: 0).errorCode == 0)
-        case .session: await handlers[0].closeForks()
+        case .close, .closeAfterFailure: #expect(await send([0x04, 0] + be16(forks[0]), by: 0).errorCode == 0)
+        case .session, .sessionAfterFailure: await handlers[0].closeForks()
         }
         // The other Mac asked while the bytes were on their way.
-        #expect(results.withLock { $0 } == [AFPResultCode.lockErr.rawValue])
+        #expect(!results.withLock { $0 }.isEmpty)
+        #expect(results.withLock { $0 }.allSatisfy { $0 == AFPResultCode.lockErr.rawValue })
         #expect(await lock(forks[1], by: 1) == 0)
         #expect(await send([0x3C, 0] + be16(forks[1]) + be64(0) + be64(3), by: 1).payload == Data("new".utf8))
     }

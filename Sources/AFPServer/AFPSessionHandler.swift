@@ -242,14 +242,14 @@ public actor AFPSessionHandler {
     /// (*Inside AppleTalk, 2nd Ed.*, p. 13-56).
     func close(_ fork: OpenFork, _ forkRef: UInt16, reason: ForkCloseReason) async throws {
         await endLocks(of: fork, forkRef)
+        defer { shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef) }
         try await fork.handle.close(reason: reason)
     }
 
-    /// Whoever gets a lock next must read what was written under it, so collected writes go first. What can't be
-    /// written is tried again, and reported, when the fork is closed. The locks don't wait for that: a volume may never
-    /// answer.
+    /// Whoever gets a lock next must read what was written under it, so collected writes go first. The locks don't wait
+    /// for the close itself, which a volume may never answer, unless it has to try a failed write again.
     private func endLocks(of fork: OpenFork, _ forkRef: UInt16) async {
-        try? await fork.handle.writePending()
+        do { try await fork.handle.writePending() } catch { return }
         shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
     }
 
@@ -437,11 +437,14 @@ public actor AFPSessionHandler {
             openVolumes.removeAll()
             forkClosingTurn += 1
             forkClosing = (forkClosingTurn, Task {
-                // All at once, so that one volume that doesn't answer holds no locks on others.
+                // All volumes at once, so that one that doesn't answer holds no locks on others. On one volume in
+                // turn: the browser stores a whole file for each write, so two at once could undo each other.
                 await withTaskGroup { group in
-                    for (ref, fork) in forks { group.addTask { await self.endLocks(of: fork, ref) } }
+                    for forks in Dictionary(grouping: forks, by: \.value.volumeID).values {
+                        group.addTask { for (ref, fork) in forks { await self.endLocks(of: fork, ref) } }
+                    }
                 }
-                for (_, fork) in forks { try? await fork.handle.close(reason: .cleanup) }
+                for (ref, fork) in forks { try? await close(fork, ref, reason: .cleanup) }
             })
         }
     }
