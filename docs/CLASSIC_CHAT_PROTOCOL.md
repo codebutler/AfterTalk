@@ -25,7 +25,7 @@ GlobalTalk Chat, which speak another protocol and find a room by another type of
 | # | Name | ATP | Request | Answer |
 |---|------|-----|---------|--------|
 | 1 | Info | ALO | nothing | kind (1: 1 Lobby, 2 room), people (2), name (`pstr`), note (`text`) |
-| 2 | Join | XO | nonce (4), nickname (`pstr`), Mac model (`pstr`, may be empty) | session (4), me (4), run (4), start (4), note (`text`) |
+| 2 | Join | XO | nonce (4), nickname (`pstr`), Mac model (`pstr`, may be empty) | session (4), me (4), run (4), start (4), newest (4), note (`text`) |
 | 3 | Poll | ALO | session (4), run (4), after (4), people version (4), wait (1, seconds, at most 20), flags (1, bit 0 = idle), typing mark (4) | run (4), people version (4), more (1), count (1), events, typing mark (4), writers (1, at most 8), then for each person (4), to me (1) |
 | 4 | Post | XO | session (4), number (4), to (4, 0 = the room), about (4, an event or 0), kind (1: 0 message, 1 action, 2 reaction, 3 picture, 4 file), text (`text`), styles, for a picture its number (4), for a file its size (4), type (4) and creator (4) | event (4) |
 | 5 | People | ALO | session (4), version (4), from (2) | version (4), total (2), count (2), entries |
@@ -77,6 +77,8 @@ Results: 1 wrong version, 2 no such session, 3 nickname not allowed, 4 too fast,
   events that it may see.
 - After a lost session the Mac joins again and polls `after` its last event. If `run` is the same, it goes
   on without a gap.
+- `newest` is the last event at the time of the join. What a new Mac gets up to there was said before it came, so it
+  shows that without a sound or a notice.
 - `run` is random at each start of the room. If it differs, the Mac clears its list of event numbers.
 
 ## 4. Messages to one person

@@ -82,7 +82,7 @@ struct Connection {
     char entity[100], results[104];
 
     unsigned long nonce, session, run, lastEvent;
-    Boolean isCatchingUp;       // What the room tells was said before we came
+    unsigned long newestOld;    // The last event that was there before we came into this run of the room
     long me;
     unsigned long peopleVersion;   // Of the list that is shown or loading
     unsigned long newestPeople;    // The last one that the room told about
@@ -458,13 +458,14 @@ static void RunFinding(Connection *connection) {
 }
 
 static void Joined(Connection *connection, Reader *answer) {
-    unsigned long run, start;
+    unsigned long run, start, newest;
     short length;
     const unsigned char *note;
     connection->session = Get(answer, 4);
     connection->me = Get(answer, 4);
     run = Get(answer, 4);
     start = Get(answer, 4);
+    newest = Get(answer, 4);
     note = GetText(answer, &length);
     if (answer->isBad) {
         LookAgain(connection, 5);
@@ -476,10 +477,10 @@ static void Joined(Connection *connection, Reader *answer) {
         ForgetLines(connection);
         for (i = 0; i < connection->queued; i++) connection->queue[i].about = 0;
         connection->upload.about = 0;
-        connection->isCatchingUp = true;
         connection->run = run;
         connection->newestPeople = 0;
         connection->lastEvent = start;
+        connection->newestOld = newest;
         if (length > 0) {
             ChatEvent event;
             Clear(&event, sizeof event);
@@ -571,7 +572,7 @@ static void Failed(Connection *connection) {
 static void ReadNews(Connection *connection, Reader *answer) {
     unsigned long run = Get(answer, 4), people = Get(answer, 4);
     short count;
-    Boolean hasMore = Get(answer, 1) != 0;  // The next poll comes at once anyway
+    Get(answer, 1);  // Whether there is more. The next poll comes at once anyway
     count = Get(answer, 1);
     if (answer->isBad || run != connection->run) {
         SessionEnded(connection);
@@ -601,13 +602,12 @@ static void ReadNews(Connection *connection, Reader *answer) {
         if (event.kind == kEventFile) Get(answer, 4);  // Its creator, which the file brings along
         event.step = event.kind == kEventFileStep ? Get(answer, 1) : 0;
         if (answer->isBad) return;
-        event.isOld = connection->isCatchingUp;
+        event.isOld = event.number <= connection->newestOld;
         // Never twice, whatever the room sends.
         if (event.number <= connection->lastEvent) continue;
         connection->lastEvent = event.number;
         ShowEvent(connection, &event, event.kind >= kEventFile ? NoteFile(connection, &event) : kFileIsUnknown);
     }
-    if (!hasMore) connection->isCatchingUp = false;
     ReadWriters(connection, answer);
 }
 
@@ -861,8 +861,7 @@ static void RunJoined(Connection *connection) {
         Put(request, connection->run, 4);
         Put(request, connection->lastEvent, 4);
         Put(request, connection->newestPeople, 4);
-        // While we catch up the room answers at once, so that nothing new is among the old.
-        Put(request, connection->isCatchingUp ? 0 : kPollSeconds, 1);
+        Put(request, kPollSeconds, 1);
         Put(request, IsUnattended(), 1);
         Put(request, connection->writersMark, 4);
         if (Start(connection, request, kPoll, false) != noErr) {

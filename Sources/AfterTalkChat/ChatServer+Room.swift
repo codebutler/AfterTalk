@@ -256,7 +256,8 @@ extension ChatServer {
         }
         await answer(RoomAnswer.join(
             session: session.id, me: desk.visits[client]?.person ?? 0, run: desk.run,
-            start: start(for: client, user: session.user), note: configuration.sharedNote ?? ""
+            start: start(for: client, user: session.user), newest: room.lastNumber,
+            note: configuration.sharedNote ?? ""
         ), to: question)
     }
 
