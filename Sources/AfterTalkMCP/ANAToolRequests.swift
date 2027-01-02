@@ -33,8 +33,8 @@ public struct ANAScreenshotRequest: Sendable {
         timeoutSeconds = MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 4.0)
         maxWidth = args["max_width"]?.intValue
         maxHeight = args["max_height"]?.intValue
-        transport = try MCPToolRegistrar.decodeOpt(TransportSpec.self, args["transport"])
-        credentials = try MCPToolRegistrar.decodeOpt(CredentialRef.self, args["credentials"])
+        transport = try decodeOpt(TransportSpec.self, args["transport"])
+        credentials = try decodeOpt(CredentialRef.self, args["credentials"])
     }
 }
 
@@ -63,7 +63,7 @@ public struct ANAInputRequest: Sendable {
     init(_ args: [String: Value]) throws {
         target = args["target"]?.stringValue
         anaSessionID = args["ana_session_id"]?.stringValue
-        action = try MCPToolRegistrar.reqString(args, "action")
+        action = try reqString(args, "action")
         x = args["x"]?.intValue
         y = args["y"]?.intValue
         toX = args["to_x"]?.intValue
@@ -77,8 +77,8 @@ public struct ANAInputRequest: Sendable {
         keepSession = args["keep_session"]?.boolValue ?? true
         maxWidth = args["max_width"]?.intValue
         maxHeight = args["max_height"]?.intValue
-        transport = try MCPToolRegistrar.decodeOpt(TransportSpec.self, args["transport"])
-        credentials = try MCPToolRegistrar.decodeOpt(CredentialRef.self, args["credentials"])
+        transport = try decodeOpt(TransportSpec.self, args["transport"])
+        credentials = try decodeOpt(CredentialRef.self, args["credentials"])
         timeoutSeconds = MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 4.0)
     }
 }
@@ -120,8 +120,8 @@ public struct ANAShareScreenRequest: Sendable {
         durationSeconds = MCPArgument.boundedSeconds(args["duration_seconds"]?.numericDoubleValue ?? 3.0)
         scaleToFit = args["scale_to_fit"]?.boolValue ?? true
         keepSession = args["keep_session"]?.boolValue ?? false
-        transport = try MCPToolRegistrar.decodeOpt(TransportSpec.self, args["transport"])
-        credentials = try MCPToolRegistrar.decodeOpt(CredentialRef.self, args["credentials"])
+        transport = try decodeOpt(TransportSpec.self, args["transport"])
+        credentials = try decodeOpt(CredentialRef.self, args["credentials"])
         timeoutSeconds = MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 5.0)
     }
 }
@@ -151,8 +151,8 @@ public struct ANACopyItemsRequest: Sendable {
         unwrapArchives = args["unwrap_archives"]?.boolValue ?? true
         fileType = args["file_type"]?.stringValue
         creator = args["creator"]?.stringValue
-        transport = try MCPToolRegistrar.decodeOpt(TransportSpec.self, args["transport"])
-        credentials = try MCPToolRegistrar.decodeOpt(CredentialRef.self, args["credentials"])
+        transport = try decodeOpt(TransportSpec.self, args["transport"])
+        credentials = try decodeOpt(CredentialRef.self, args["credentials"])
         timeoutSeconds = MCPArgument.boundedSeconds(args["timeout_seconds"]?.numericDoubleValue ?? 10.0)
     }
 }

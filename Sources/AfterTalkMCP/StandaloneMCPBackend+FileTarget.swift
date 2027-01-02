@@ -43,125 +43,138 @@ extension StandaloneMCPBackend {
     public func listFiles(target: FileTarget, includeHidden: Bool) async throws -> Value {
         switch target {
         case .afp(let sid, let volume, let path):
-            let (volName, normPath, result) = try await withAFPVolume(sid, volume: volume) { session, volName in
-                let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
-                let result = try await self.withRemoteDirectory(session: session, slashPath: normPath) {
-                    try await session.listDirectory(nil)
-                }
-                return (volName, normPath, result)
-            }
-            let filtered = includeHidden ? result.items : result.items.filter { !($0.finderInfo?.finderFlags.contains(FinderFlags(rawValue: 0x4000)) ?? false) && !$0.name.hasPrefix(".") }
-            let baseComps = Self.components(of: normPath)
-            return .object([
-                "kind": .string("afp"),
-                "session_id": .string(sid),
-                "volume": .string(volName),
-                "path": .string(normPath),
-                "hfs_path": .string(MCPPathNormalizer.hfsPath(volumeName: volName, components: baseComps, isDirectory: true)),
-                "count": .int(filtered.count),
-                "entries": .array(filtered.map { Self.encodeAFPFileInfo($0, volumeName: volName, parentComponents: baseComps) }),
-            ])
-
+            try await listServerFolder(sessionID: sid, volume: volume, path: path, includeHidden: includeHidden)
         case .local(let rawPath):
-            let expanded = try resolveLocalPath(rawPath)
-            let url = URL(fileURLWithPath: expanded)
-            let contents = try FileManager.default.contentsOfDirectory(
-                at: url,
-                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
-                options: includeHidden ? [] : [.skipsHiddenFiles]
-            )
-            let entries: [Value] = contents.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { item in
-                let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
-                let fi = MetadataPreserver.getFinderInfo(at: item.path)
-                let rsrcLen = MetadataPreserver.readResourceFork(at: item.path)?.count ?? 0
-                return .object([
-                    "display_name": .string(item.lastPathComponent),
-                    "raw_path": .string(item.path),
-                    "is_directory": .bool(vals?.isDirectory ?? false),
-                    "data_fork_bytes": .int(vals?.fileSize ?? 0),
-                    "resource_fork_bytes": .int(rsrcLen),
-                    "file_type": fi.map { .string($0.fileType.stringValue) } ?? .null,
-                    "creator": fi.map { .string($0.creator.stringValue) } ?? .null,
-                ])
-            }
-            return .object([
-                "kind": .string("local"),
-                "path": .string(expanded),
-                "count": .int(entries.count),
-                "entries": .array(entries),
-            ])
-
+            try listLocalFolder(rawPath, includeHidden: includeHidden)
         case .diskImage(let source, let innerPath):
-            let volume = try await openDiskImage(target: source)
-            let dirID = try volume.directoryID(at: MCPPathNormalizer.normalizeComponents(innerPath, volumeName: volume.volumeName))
-            let items = volume.contents(ofDirectoryID: dirID)
-            let filtered = includeHidden ? items : items.filter { !$0.finderInfo.finderFlags.contains(FinderFlags(rawValue: 0x4000)) }
-            var entries: [Value] = []
-            for item in filtered {
-                entries.append(.object([
-                    "display_name": .string(item.name),
-                    "node_id": .int(Int(item.nodeID)),
-                    "is_directory": .bool(item.isDirectory),
-                    "data_fork_bytes": .int(Int(item.dataForkLength)),
-                    "resource_fork_bytes": .int(Int(item.resourceForkLength)),
-                    "file_type": .string(item.finderInfo.fileType.stringValue),
-                    "creator": .string(item.finderInfo.creator.stringValue),
-                ]))
-            }
-            return .object([
-                "kind": .string("disk_image"),
-                "volume_name": .string(volume.volumeName),
-                "path": .string(innerPath),
-                "count": .int(entries.count),
-                "entries": .array(entries),
-            ])
-
+            try await listDiskImage(source, innerPath: innerPath, includeHidden: includeHidden)
         case .archive(let source, let innerPath):
-            let archiveData = try await loadRawDataFork(target: source)
-            if let sit = try? StuffItArchive.parse(archiveData) {
-                let folder = innerPath.map { MCPPathNormalizer.normalizeComponents($0) } ?? []
-                let matching = sit.entries.filter { $0.pathComponents.starts(with: folder) }
-                var entries: [Value] = []
-                for e in matching {
-                    let entryPath = MCPPathNormalizer.slashPath(components: e.pathComponents)
-                    entries.append(.object([
-                        "path": .string(entryPath),
-                        "display_name": .string(e.name),
-                        "is_directory": .bool(e.isDirectory),
-                        "data_fork_bytes": .int(e.dataUncompressedLength),
-                        "resource_fork_bytes": .int(e.resourceUncompressedLength),
-                        "file_type": .string(e.fileType.stringValue),
-                        "creator": .string(e.creator.stringValue),
-                    ]))
-                }
-                var listing: [String: Value] = [
-                    "kind": .string("archive"),
-                    "format": .string("stuffit"),
-                    "count": .int(entries.count),
-                    "entries": .array(entries),
-                ]
-                if let truncation = sit.truncation {
-                    listing["warning"] = .string(truncation.localizedDescription)
-                }
-                return .object(listing)
+            try await listArchive(source, innerPath: innerPath)
+        }
+    }
+
+    private func listServerFolder(sessionID sid: String, volume: String?, path: String, includeHidden: Bool) async throws -> Value {
+        let (volName, normPath, result) = try await withAFPVolume(sid, volume: volume) { session, volName in
+            let normPath = MCPPathNormalizer.slashPath(path, volumeName: volName)
+            let result = try await self.withRemoteDirectory(session: session, slashPath: normPath) {
+                try await session.listDirectory(nil)
             }
-            let decoded = try decodeSingleFileArchive(archiveData)
+            return (volName, normPath, result)
+        }
+        let filtered = includeHidden ? result.items : result.items.filter { !($0.finderInfo?.finderFlags.contains(FinderFlags(rawValue: 0x4000)) ?? false) && !$0.name.hasPrefix(".") }
+        let baseComps = Self.components(of: normPath)
+        return .object([
+            "kind": .string("afp"),
+            "session_id": .string(sid),
+            "volume": .string(volName),
+            "path": .string(normPath),
+            "hfs_path": .string(MCPPathNormalizer.hfsPath(volumeName: volName, components: baseComps, isDirectory: true)),
+            "count": .int(filtered.count),
+            "entries": .array(filtered.map { Self.encodeAFPFileInfo($0, volumeName: volName, parentComponents: baseComps) }),
+        ])
+    }
+
+    private func listLocalFolder(_ rawPath: String, includeHidden: Bool) throws -> Value {
+        let expanded = try resolveLocalPath(rawPath)
+        let url = URL(fileURLWithPath: expanded)
+        let contents = try FileManager.default.contentsOfDirectory(
+            at: url,
+            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
+            options: includeHidden ? [] : [.skipsHiddenFiles]
+        )
+        let entries: [Value] = contents.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { item in
+            let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+            let fi = MetadataPreserver.getFinderInfo(at: item.path)
+            let rsrcLen = MetadataPreserver.readResourceFork(at: item.path)?.count ?? 0
             return .object([
-                "kind": .string("archive"),
-                "format": .string("single_file"),
-                "count": .int(1),
-                "entries": .array([
-                    .object([
-                        "display_name": .string(decoded.filename),
-                        "is_directory": .bool(false),
-                        "data_fork_bytes": .int(decoded.dataFork.count),
-                        "resource_fork_bytes": .int(decoded.resourceFork.count),
-                        "file_type": .string(decoded.fileType.stringValue),
-                        "creator": .string(decoded.creator.stringValue),
-                    ])
-                ]),
+                "display_name": .string(item.lastPathComponent),
+                "raw_path": .string(item.path),
+                "is_directory": .bool(vals?.isDirectory ?? false),
+                "data_fork_bytes": .int(vals?.fileSize ?? 0),
+                "resource_fork_bytes": .int(rsrcLen),
+                "file_type": fi.map { .string($0.fileType.stringValue) } ?? .null,
+                "creator": fi.map { .string($0.creator.stringValue) } ?? .null,
             ])
         }
+        return .object([
+            "kind": .string("local"),
+            "path": .string(expanded),
+            "count": .int(entries.count),
+            "entries": .array(entries),
+        ])
+    }
+
+    private func listDiskImage(_ source: FileTarget, innerPath: String, includeHidden: Bool) async throws -> Value {
+        let volume = try await openDiskImage(target: source)
+        let dirID = try volume.directoryID(at: MCPPathNormalizer.normalizeComponents(innerPath, volumeName: volume.volumeName))
+        let items = volume.contents(ofDirectoryID: dirID)
+        let filtered = includeHidden ? items : items.filter { !$0.finderInfo.finderFlags.contains(FinderFlags(rawValue: 0x4000)) }
+        var entries: [Value] = []
+        for item in filtered {
+            entries.append(.object([
+                "display_name": .string(item.name),
+                "node_id": .int(Int(item.nodeID)),
+                "is_directory": .bool(item.isDirectory),
+                "data_fork_bytes": .int(Int(item.dataForkLength)),
+                "resource_fork_bytes": .int(Int(item.resourceForkLength)),
+                "file_type": .string(item.finderInfo.fileType.stringValue),
+                "creator": .string(item.finderInfo.creator.stringValue),
+            ]))
+        }
+        return .object([
+            "kind": .string("disk_image"),
+            "volume_name": .string(volume.volumeName),
+            "path": .string(innerPath),
+            "count": .int(entries.count),
+            "entries": .array(entries),
+        ])
+    }
+
+    private func listArchive(_ source: FileTarget, innerPath: String?) async throws -> Value {
+        let archiveData = try await loadRawDataFork(target: source)
+        if let sit = try? StuffItArchive.parse(archiveData) {
+            let folder = innerPath.map { MCPPathNormalizer.normalizeComponents($0) } ?? []
+            let matching = sit.entries.filter { $0.pathComponents.starts(with: folder) }
+            var entries: [Value] = []
+            for e in matching {
+                let entryPath = MCPPathNormalizer.slashPath(components: e.pathComponents)
+                entries.append(.object([
+                    "path": .string(entryPath),
+                    "display_name": .string(e.name),
+                    "is_directory": .bool(e.isDirectory),
+                    "data_fork_bytes": .int(e.dataUncompressedLength),
+                    "resource_fork_bytes": .int(e.resourceUncompressedLength),
+                    "file_type": .string(e.fileType.stringValue),
+                    "creator": .string(e.creator.stringValue),
+                ]))
+            }
+            var listing: [String: Value] = [
+                "kind": .string("archive"),
+                "format": .string("stuffit"),
+                "count": .int(entries.count),
+                "entries": .array(entries),
+            ]
+            if let truncation = sit.truncation {
+                listing["warning"] = .string(truncation.localizedDescription)
+            }
+            return .object(listing)
+        }
+        let decoded = try decodeSingleFileArchive(archiveData)
+        return .object([
+            "kind": .string("archive"),
+            "format": .string("single_file"),
+            "count": .int(1),
+            "entries": .array([
+                .object([
+                    "display_name": .string(decoded.filename),
+                    "is_directory": .bool(false),
+                    "data_fork_bytes": .int(decoded.dataFork.count),
+                    "resource_fork_bytes": .int(decoded.resourceFork.count),
+                    "file_type": .string(decoded.fileType.stringValue),
+                    "creator": .string(decoded.creator.stringValue),
+                ])
+            ]),
+        ])
     }
 
     public func statFile(target: FileTarget, includeRecursiveSize: Bool) async throws -> Value {
@@ -503,127 +516,36 @@ extension StandaloneMCPBackend {
             if clearHasBeenInited && finderInfo.fileType.stringValue == "APPL" {
                 finderInfo.finderFlags.remove(.hasBeenInited)
             }
-            let finalFinderInfo = finderInfo
-            let rsrcToWrite = preserveMetadata ? classicFile.resourceFork : Data()
-            let totalBytes = Int64(classicFile.dataFork.count + rsrcToWrite.count)
+            let item = TransferredFile(
+                filename: classicFile.filename,
+                dataFork: classicFile.dataFork,
+                resourceFork: preserveMetadata ? classicFile.resourceFork : Data(),
+                finderInfo: finderInfo,
+                keepsMetadata: preserveMetadata,
+                isDownloaded: source.isOnServer
+            )
 
             switch destination {
             case .afp(let sid, let volume, let rawPath):
-                // Shown while uploading; the exact path is resolved once the volume is selected.
-                let requestedPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volume)
-                let displayPath = requestedPath == "/" ? classicFile.filename : requestedPath
-
-                await transferTracker.update(
+                return try await upload(
+                    item,
+                    sessionID: sid,
+                    volume: volume,
+                    rawPath: rawPath,
+                    overwrite: overwrite,
+                    createParents: createParents,
                     transferID: transferID,
-                    bytesTransferred: 0,
-                    totalBytes: totalBytes,
-                    phase: "uploading",
-                    forceNotify: true
+                    progress: progress
                 )
-                if let progress {
-                    await progress(0, Double(totalBytes), "Uploading \(displayPath) (\(totalBytes) bytes)")
-                }
-
-                let uploadBridge = MCPAFPProgressBridge(
-                    transferID: transferID,
-                    phaseLabel: "uploading",
-                    tracker: transferTracker,
-                    reporter: progress
-                )
-
-                let payload: Value = try await withAFPVolume(sid, volume: volume) { session, volName in
-                    // A file name may itself contain "/", so the source's own name stays one component.
-                    let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
-                    let components = normPath == "/" ? [classicFile.filename] : Self.components(of: normPath)
-                    let finalPath = MCPPathNormalizer.slashPath(components: components)
-                    try await self.withRemoteParent(session: session, components: components, createParents: createParents) { leaf in
-                        let upload: @Sendable (String) async throws -> Void = { name in
-                            try await session.upload(
-                                classicFile.dataFork,
-                                resourceFork: rsrcToWrite,
-                                finderInfo: preserveMetadata ? finalFinderInfo : nil,
-                                to: name,
-                                progress: uploadBridge
-                            )
-                        }
-                        if overwrite {
-                            try await session.replaceFile(leaf, upload: upload)
-                        } else {
-                            try await upload(leaf)
-                        }
-                    }
-                    return .object([
-                        "transfer_id": .string(transferID),
-                        "direction": .string("to_afp"),
-                        "session_id": .string(sid),
-                        "destination_path": .string(finalPath),
-                        "data_fork_bytes": .int(classicFile.dataFork.count),
-                        "resource_fork_bytes": .int(rsrcToWrite.count),
-                        "file_type": .string(finalFinderInfo.fileType.stringValue),
-                        "creator": .string(finalFinderInfo.creator.stringValue),
-                    ])
-                }
-
-                await transferTracker.complete(transferID: transferID, finalBytes: totalBytes)
-                if let progress {
-                    await progress(Double(totalBytes), Double(totalBytes), "Completed upload of \(displayPath)")
-                }
-                return payload
-
             case .local(let rawPath):
-                let expanded = try resolveLocalPath(rawPath)
-                let dstURL = URL(fileURLWithPath: expanded)
-                await transferTracker.update(
+                return try await writeLocally(
+                    item,
+                    rawPath: rawPath,
+                    overwrite: overwrite,
+                    createParents: createParents,
                     transferID: transferID,
-                    bytesTransferred: 0,
-                    totalBytes: totalBytes,
-                    phase: "writing_local",
-                    forceNotify: true
+                    progress: progress
                 )
-                if createParents {
-                    try FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                }
-                if overwrite {
-                    try classicFile.dataFork.write(to: dstURL, options: .atomic)
-                    #if os(Linux)
-                    // It belongs to the file that was there.
-                    try MetadataPreserver.removeSidecar(at: expanded)
-                    #endif
-                } else {
-                    // Checked again: the file may have appeared during the transfer.
-                    try Self.requireAbsent(expanded)
-                    try classicFile.dataFork.write(to: dstURL, options: .withoutOverwriting)
-                }
-                if source.isOnServer { dstURL.markAsDownloaded() }
-                if preserveMetadata {
-                    #if os(macOS)
-                    if !classicFile.resourceFork.isEmpty {
-                        let rsrcPath = expanded + "/..namedfork/rsrc"
-                        try classicFile.resourceFork.write(to: URL(fileURLWithPath: rsrcPath))
-                    }
-                    guard MetadataPreserver.setFinderInfo(finderInfo, at: expanded) else {
-                        throw AfterTalkMCPError.operationFailed("Could not save the file type of '\(expanded)'.")
-                    }
-                    #elseif os(Linux)
-                    if !classicFile.resourceFork.isEmpty || finderInfo.fileType.value != 0 {
-                        try MetadataPreserver.writeResourceFork(classicFile.resourceFork, at: expanded, finderInfo: finderInfo)
-                    }
-                    #endif
-                }
-                await transferTracker.complete(transferID: transferID, finalBytes: totalBytes)
-                if let progress {
-                    await progress(Double(totalBytes), Double(totalBytes), "Completed transfer to \(expanded)")
-                }
-                return .object([
-                    "transfer_id": .string(transferID),
-                    "direction": .string("to_local"),
-                    "destination_path": .string(expanded),
-                    "data_fork_bytes": .int(classicFile.dataFork.count),
-                    "resource_fork_bytes": .int(rsrcToWrite.count),
-                    "file_type": .string(finderInfo.fileType.stringValue),
-                    "creator": .string(finderInfo.creator.stringValue),
-                ])
-
             case .diskImage, .archive:
                 throw AfterTalkMCPError.invalidArgument("Destination must be 'afp' or 'local'. Use mac_encode_archive to write .bin/.hqx.")
             }
@@ -631,6 +553,141 @@ extension StandaloneMCPBackend {
             await transferTracker.fail(transferID: transferID, error: error.localizedDescription)
             throw error
         }
+    }
+
+    /// Writes a file to a server, over the one that is there if `overwrite` is set.
+    private func upload(
+        _ item: TransferredFile,
+        sessionID sid: String,
+        volume: String?,
+        rawPath: String,
+        overwrite: Bool,
+        createParents: Bool,
+        transferID: String,
+        progress: MCPProgressReporter?
+    ) async throws -> Value {
+        // Shown while uploading; the exact path is resolved once the volume is selected.
+        let requestedPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volume)
+        let displayPath = requestedPath == "/" ? item.filename : requestedPath
+
+        await transferTracker.update(
+            transferID: transferID,
+            bytesTransferred: 0,
+            totalBytes: item.totalBytes,
+            phase: "uploading",
+            forceNotify: true
+        )
+        if let progress {
+            await progress(0, Double(item.totalBytes), "Uploading \(displayPath) (\(item.totalBytes) bytes)")
+        }
+
+        let uploadBridge = MCPAFPProgressBridge(
+            transferID: transferID,
+            phaseLabel: "uploading",
+            tracker: transferTracker,
+            reporter: progress
+        )
+
+        let payload: Value = try await withAFPVolume(sid, volume: volume) { session, volName in
+            // A file name may itself contain "/", so the source's own name stays one component.
+            let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
+            let components = normPath == "/" ? [item.filename] : Self.components(of: normPath)
+            let finalPath = MCPPathNormalizer.slashPath(components: components)
+            try await self.withRemoteParent(session: session, components: components, createParents: createParents) { leaf in
+                let upload: @Sendable (String) async throws -> Void = { name in
+                    try await session.upload(
+                        item.dataFork,
+                        resourceFork: item.resourceFork,
+                        finderInfo: item.keepsMetadata ? item.finderInfo : nil,
+                        to: name,
+                        progress: uploadBridge
+                    )
+                }
+                if overwrite {
+                    try await session.replaceFile(leaf, upload: upload)
+                } else {
+                    try await upload(leaf)
+                }
+            }
+            return .object([
+                "transfer_id": .string(transferID),
+                "direction": .string("to_afp"),
+                "session_id": .string(sid),
+                "destination_path": .string(finalPath),
+                "data_fork_bytes": .int(item.dataFork.count),
+                "resource_fork_bytes": .int(item.resourceFork.count),
+                "file_type": .string(item.finderInfo.fileType.stringValue),
+                "creator": .string(item.finderInfo.creator.stringValue),
+            ])
+        }
+
+        await transferTracker.complete(transferID: transferID, finalBytes: item.totalBytes)
+        if let progress {
+            await progress(Double(item.totalBytes), Double(item.totalBytes), "Completed upload of \(displayPath)")
+        }
+        return payload
+    }
+
+    private func writeLocally(
+        _ item: TransferredFile,
+        rawPath: String,
+        overwrite: Bool,
+        createParents: Bool,
+        transferID: String,
+        progress: MCPProgressReporter?
+    ) async throws -> Value {
+        let expanded = try resolveLocalPath(rawPath)
+        let dstURL = URL(fileURLWithPath: expanded)
+        await transferTracker.update(
+            transferID: transferID,
+            bytesTransferred: 0,
+            totalBytes: item.totalBytes,
+            phase: "writing_local",
+            forceNotify: true
+        )
+        if createParents {
+            try FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        if overwrite {
+            try item.dataFork.write(to: dstURL, options: .atomic)
+            #if os(Linux)
+            // It belongs to the file that was there.
+            try MetadataPreserver.removeSidecar(at: expanded)
+            #endif
+        } else {
+            // Checked again: the file may have appeared during the transfer.
+            try Self.requireAbsent(expanded)
+            try item.dataFork.write(to: dstURL, options: .withoutOverwriting)
+        }
+        if item.isDownloaded { dstURL.markAsDownloaded() }
+        if item.keepsMetadata {
+            #if os(macOS)
+            if !item.resourceFork.isEmpty {
+                let rsrcPath = expanded + "/..namedfork/rsrc"
+                try item.resourceFork.write(to: URL(fileURLWithPath: rsrcPath))
+            }
+            guard MetadataPreserver.setFinderInfo(item.finderInfo, at: expanded) else {
+                throw AfterTalkMCPError.operationFailed("Could not save the file type of '\(expanded)'.")
+            }
+            #elseif os(Linux)
+            if !item.resourceFork.isEmpty || item.finderInfo.fileType.value != 0 {
+                try MetadataPreserver.writeResourceFork(item.resourceFork, at: expanded, finderInfo: item.finderInfo)
+            }
+            #endif
+        }
+        await transferTracker.complete(transferID: transferID, finalBytes: item.totalBytes)
+        if let progress {
+            await progress(Double(item.totalBytes), Double(item.totalBytes), "Completed transfer to \(expanded)")
+        }
+        return .object([
+            "transfer_id": .string(transferID),
+            "direction": .string("to_local"),
+            "destination_path": .string(expanded),
+            "data_fork_bytes": .int(item.dataFork.count),
+            "resource_fork_bytes": .int(item.resourceFork.count),
+            "file_type": .string(item.finderInfo.fileType.stringValue),
+            "creator": .string(item.finderInfo.creator.stringValue),
+        ])
     }
 
     public func manageEntry(
@@ -1122,5 +1179,18 @@ extension StandaloneMCPBackend {
         }
         return bad * 10 < sample.count
     }
+}
+
+/// A file on its way to a server or a local folder.
+private struct TransferredFile: Sendable {
+    let filename: String
+    let dataFork: Data
+    let resourceFork: Data
+    let finderInfo: FinderInfo
+    /// Whether type, creator and resource fork go along. Without them only the data fork is written.
+    let keepsMetadata: Bool
+    let isDownloaded: Bool
+
+    var totalBytes: Int64 { Int64(dataFork.count + resourceFork.count) }
 }
 #endif

@@ -130,9 +130,9 @@ struct ToolArgumentTests {
 
     @Test("Only an argument that may be empty is accepted empty")
     func emptyArgument() throws {
-        #expect(try MCPToolRegistrar.reqString(["content": ""], "content", allowingEmpty: true) == "")
-        #expect(throws: AfterTalkMCPError.self) { try MCPToolRegistrar.reqString(["path": ""], "path") }
-        #expect(throws: AfterTalkMCPError.self) { try MCPToolRegistrar.reqString([:], "content", allowingEmpty: true) }
+        #expect(try reqString(["content": ""], "content", allowingEmpty: true) == "")
+        #expect(throws: AfterTalkMCPError.self) { try reqString(["path": ""], "path") }
+        #expect(throws: AfterTalkMCPError.self) { try reqString([:], "content", allowingEmpty: true) }
     }
 }
 

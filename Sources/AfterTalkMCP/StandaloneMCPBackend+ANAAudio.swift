@@ -50,66 +50,35 @@ extension StandaloneMCPBackend {
             paceRealTime: paceRealTime
         )
 
-        // Load WAV file up front before acquiring the remote session so invalid paths fail fast.
-        let wavData: Data?
-        let sourceKind: String
-        if let filePath, !filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let expanded = try resolveLocalPath(filePath)
-            let url = URL(fileURLWithPath: expanded)
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                throw AfterTalkMCPError.invalidArgument("Audio WAV file not found at '\(expanded)'.")
-            }
-            wavData = try Self.readLocalFile(url.path)
-            sourceKind = "wav:\(url.lastPathComponent)"
-        } else if let toneHz {
-            guard toneHz.isFinite, (1.0...22_050.0).contains(toneHz) else {
-                throw AfterTalkMCPError.invalidArgument("'tone_hz' must be between 1 and 22050.")
-            }
-            wavData = nil
-            sourceKind = "tone:\(Int(toneHz.rounded()))Hz"
-        } else {
-            wavData = nil
-            sourceKind = chime ? "chime" : "chime"
-        }
-
-        let shouldPersist = (anaSessionID != nil && !anaSessionID!.isEmpty)
-        let (managed, createdTemporary, isNew) = try await acquireANASession(
+        // Before the session, so a wrong path fails at once.
+        let source = try announcementSource(filePath: filePath, toneHz: toneHz)
+        return try await withANASession(
             target: target,
             anaSessionID: anaSessionID,
             transport: transport,
             credentials: credentials,
             timeoutSeconds: timeoutSeconds,
-            keepSession: shouldPersist
-        )
-
-        do {
-            let machineKey = "ana:\(managed.target)"
-            let stats: ANAAudioSessionStats = try await coordinator.withExclusiveAccess(for: machineKey) {
-                if let wavData {
-                    return try await managed.session.announceWAVData(wavData, config: config)
-                } else if let toneHz {
-                    return try await managed.session.announceTone(
-                        frequencyHz: max(80.0, min(8000.0, toneHz)),
-                        durationSeconds: max(0.05, min(30.0, durationSeconds ?? 0.75)),
-                        chime: false,
-                        config: config
-                    )
-                } else {
-                    return try await managed.session.announceTone(
-                        chime: true,
-                        config: config
-                    )
-                }
+            keepSession: anaSessionID?.isEmpty == false
+        ) { managed in
+            let stats: ANAAudioSessionStats
+            switch source {
+            case .wav(let data, _):
+                stats = try await managed.session.announceWAVData(data, config: config)
+            case .tone(let hz):
+                stats = try await managed.session.announceTone(
+                    frequencyHz: max(80.0, min(8000.0, hz)),
+                    durationSeconds: max(0.05, min(30.0, durationSeconds ?? 0.75)),
+                    chime: false,
+                    config: config
+                )
+            case .chime:
+                stats = try await managed.session.announceTone(chime: true, config: config)
             }
-            if createdTemporary {
-                await managed.session.disconnect()
-            }
-
             return .object([
                 "ok": .bool(true),
                 "target": .string(managed.target),
                 "transport": .string(managed.transportType),
-                "source": .string(sourceKind),
+                "source": .string(source.label),
                 "mode": .string(stats.mode),
                 "codec": .string(stats.codec),
                 "sample_rate_hz": .double(stats.sampleRateHz),
@@ -117,11 +86,41 @@ extension StandaloneMCPBackend {
                 "bytes_sent": .int(stats.bytesSent),
                 "duration_seconds": .double((stats.durationSeconds * 1000.0).rounded() / 1000.0),
             ])
-        } catch {
-            if isNew {
-                await endANASession(managed)
+        }
+    }
+
+    /// What to play. Without a file or a tone it is the chime.
+    private func announcementSource(filePath: String?, toneHz: Double?) throws -> AnnouncementSource {
+        if let filePath, !filePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let expanded = try resolveLocalPath(filePath)
+            let url = URL(fileURLWithPath: expanded)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw AfterTalkMCPError.invalidArgument("Audio WAV file not found at '\(expanded)'.")
             }
-            throw error
+            return .wav(try Self.readLocalFile(url.path), name: url.lastPathComponent)
+        }
+        if let toneHz {
+            guard toneHz.isFinite, (1.0...22_050.0).contains(toneHz) else {
+                throw AfterTalkMCPError.invalidArgument("'tone_hz' must be between 1 and 22050.")
+            }
+            return .tone(hz: toneHz)
+        }
+        return .chime
+    }
+}
+
+/// What `ana_announce_audio` plays on a Mac.
+private enum AnnouncementSource {
+    case wav(Data, name: String)
+    case tone(hz: Double)
+    case chime
+
+    /// How the tool's answer names it.
+    var label: String {
+        switch self {
+        case .wav(_, let name): "wav:\(name)"
+        case .tone(let hz): "tone:\(Int(hz.rounded()))Hz"
+        case .chime: "chime"
         }
     }
 }

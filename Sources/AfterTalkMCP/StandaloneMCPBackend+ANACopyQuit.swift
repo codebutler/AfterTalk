@@ -50,36 +50,28 @@ extension StandaloneMCPBackend {
             items.append(loaded)
         }
 
-        let (managed, createdTemporary, isNew) = try await acquireANASession(
+        let itemsToCopy = items
+        return try await withANASession(
             target: request.target,
             anaSessionID: request.anaSessionID,
             transport: request.transport,
             credentials: request.credentials,
             timeoutSeconds: request.timeoutSeconds,
             keepSession: request.anaSessionID?.isEmpty == false
-        )
-
-        let itemsToCopy = items
-        do {
-            let machineKey = "ana:\(managed.target)"
-            let result = try await coordinator.withExclusiveAccess(for: machineKey) {
-                try await managed.session.copyItems(
-                    itemsToCopy,
-                    to: dest,
-                    conflictPolicy: policy,
-                    copyAndOpen: request.copyAndOpen
-                )
-            }
-            if createdTemporary {
-                await managed.session.disconnect()
-            }
+        ) { managed in
+            let result = try await managed.session.copyItems(
+                itemsToCopy,
+                to: dest,
+                conflictPolicy: policy,
+                copyAndOpen: request.copyAndOpen
+            )
             return .object([
                 "ok": .bool(true),
                 "target": .string(managed.target),
                 "transport": .string(managed.transportType),
                 "destination": .string(result.destination),
                 "items_copied": .int(result.itemsCopied),
-                "item_names": .array(items.map { .string($0.name) }),
+                "item_names": .array(itemsToCopy.map { .string($0.name) }),
                 "data_fork_bytes": .int(Int(result.totalDataForkBytes)),
                 "resource_fork_bytes": .int(Int(result.totalResourceForkBytes)),
                 "total_bytes": .int(Int(result.totalBytesTransferred)),
@@ -88,11 +80,6 @@ extension StandaloneMCPBackend {
                 "opened_after_copy": .bool(result.openedAfterCopy),
                 "replaced_existing": .bool(result.replacedExisting),
             ])
-        } catch {
-            if isNew {
-                await endANASession(managed)
-            }
-            throw error
         }
     }
 
@@ -114,23 +101,15 @@ extension StandaloneMCPBackend {
             )
         }
 
-        let (managed, createdTemporary, isNew) = try await acquireANASession(
+        return try await withANASession(
             target: target,
             anaSessionID: anaSessionID,
             transport: transport,
             credentials: credentials,
             timeoutSeconds: timeoutSeconds,
             keepSession: anaSessionID?.isEmpty == false
-        )
-
-        do {
-            let machineKey = "ana:\(managed.target)"
-            let quitResult = try await coordinator.withExclusiveAccess(for: machineKey) {
-                try await managed.session.quitApplications(.allApplications)
-            }
-            if createdTemporary {
-                await managed.session.disconnect()
-            }
+        ) { managed in
+            let quitResult = try await managed.session.quitApplications(.allApplications)
             return .object([
                 "ok": .bool(true),
                 "target": .string(managed.target),
@@ -139,11 +118,6 @@ extension StandaloneMCPBackend {
                 "status_code": .int(Int(quitResult.statusCode)),
                 "message": .string(quitResult.message),
             ])
-        } catch {
-            if isNew {
-                await endANASession(managed)
-            }
-            throw error
         }
     }
 }

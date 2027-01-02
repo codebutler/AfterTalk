@@ -12,100 +12,95 @@ public import MCP
 /// Registers all `aftertalk://` resources and URI templates on `MCP.Server`.
 public enum MCPResourceRegistrar {
     public static func registerAll(on server: Server, backend: any AfterTalkMCPBackend) async {
+        await registerResources(on: server, backend: backend)
+        await registerTemplates(on: server, backend: backend)
+    }
+
+    private static func registerResources(on server: Server, backend: any AfterTalkMCPBackend) async {
         let standalone = backend.standalone
         let profiles = standalone.configuration.enabledProfiles
 
-        // MARK: - Static Resources
-
-        await server.addResource(Resource(
+        await addJSON(
+            to: server,
             name: "capabilities",
             uri: "aftertalk://capabilities",
             title: "AfterTalk MCP Capabilities",
-            description: "Runtime mode (gui-attached vs standalone), enabled profiles, platform, supported transports, and version.",
-            mimeType: "application/json"
-        )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await backend.capabilitiesSnapshot())
-            return ReadResource.Result(contents: [.text(json, uri: "aftertalk://capabilities", mimeType: "application/json")])
+            description: "Runtime mode (gui-attached vs standalone), enabled profiles, platform, supported transports, and version."
+        ) {
+            await backend.capabilitiesSnapshot()
         }
 
-        await server.addResource(Resource(
+        await addJSON(
+            to: server,
             name: "interfaces",
             uri: "aftertalk://interfaces",
             title: "Network Interfaces & Serial Devices",
-            description: "Local Ethernet interfaces, BPF/AF_PACKET/XPC status, and USB serial devices (TashTalk & ARAP).",
-            mimeType: "application/json"
-        )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await standalone.listInterfaces())
-            return ReadResource.Result(contents: [.text(json, uri: "aftertalk://interfaces", mimeType: "application/json")])
+            description: "Local Ethernet interfaces, BPF/AF_PACKET/XPC status, and USB serial devices (TashTalk & ARAP)."
+        ) {
+            await standalone.listInterfaces()
         }
 
-        await server.addResource(Resource(
+        await addJSON(
+            to: server,
             name: "saved-servers",
             uri: "aftertalk://saved-servers",
             title: "Saved AFP Servers",
-            description: "Sanitized SavedServerStore entries (never includes passwords).",
-            mimeType: "application/json"
-        )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await standalone.savedServersSnapshot())
-            return ReadResource.Result(contents: [.text(json, uri: "aftertalk://saved-servers", mimeType: "application/json")])
+            description: "Sanitized SavedServerStore entries (never includes passwords)."
+        ) {
+            await standalone.savedServersSnapshot()
         }
 
-        await server.addResource(Resource(
+        await addJSON(
+            to: server,
             name: "sessions",
             uri: "aftertalk://sessions",
             title: "Active AFP Sessions",
-            description: "Open AFP sessions, open volumes, and active AFP Attention shutdown warning state.",
-            mimeType: "application/json"
-        )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await backend.sessionsSnapshot())
-            return ReadResource.Result(contents: [.text(json, uri: "aftertalk://sessions", mimeType: "application/json")])
+            description: "Open AFP sessions, open volumes, and active AFP Attention shutdown warning state."
+        ) {
+            await backend.sessionsSnapshot()
         }
 
-        await server.addResource(Resource(
+        await addJSON(
+            to: server,
             name: "transfers",
             uri: "aftertalk://transfers",
             title: "Active & Recent File Transfers",
-            description: "Live byte progress, throughput, and completion history for afp_transfer uploads and downloads.",
-            mimeType: "application/json"
-        )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await standalone.transfersSnapshot())
-            return ReadResource.Result(contents: [.text(json, uri: "aftertalk://transfers", mimeType: "application/json")])
+            description: "Live byte progress, throughput, and completion history for afp_transfer uploads and downloads."
+        ) {
+            await standalone.transfersSnapshot()
         }
 
-        await server.addResource(Resource(
+        await addJSON(
+            to: server,
             name: "services",
             uri: "aftertalk://services",
             title: "Managed AfterTalk Services",
-            description: "Running and configured AfterTalk daemons across all 10 service kinds.",
-            mimeType: "application/json"
-        )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await backend.listServices(kind: nil))
-            return ReadResource.Result(contents: [.text(json, uri: "aftertalk://services", mimeType: "application/json")])
+            description: "Running and configured AfterTalk daemons across all 10 service kinds."
+        ) {
+            await backend.listServices(kind: nil)
         }
 
         // Captured packets, as `talk_packets` shows them (``MCPConfiguration/allowsConnections``).
         if standalone.configuration.allowsConnections {
-            await server.addResource(Resource(
+            await addJSON(
+                to: server,
                 name: "packets",
                 uri: "aftertalk://packets",
                 title: "Live AppleTalk Packet Monitor",
-                description: "Packet Monitor capture state, filters, selected_packet_id (when GUI-attached), and recent summaries.",
-                mimeType: "application/json"
-            )) { _ in
-                let json = MCPValueCodec.encodePrettyJSON(await backend.packetsResourceSnapshot())
-                return ReadResource.Result(contents: [.text(json, uri: "aftertalk://packets", mimeType: "application/json")])
+                description: "Packet Monitor capture state, filters, selected_packet_id (when GUI-attached), and recent summaries."
+            ) {
+                await backend.packetsResourceSnapshot()
             }
         }
 
-        await server.addResource(Resource(
+        await addJSON(
+            to: server,
             name: "network-topology",
             uri: "aftertalk://network/topology",
             title: "AppleTalk Network Topology",
-            description: "Unified InterPoll-style snapshot of zones, discovered entities, router tables, MacIP leases, and P2P peers.",
-            mimeType: "application/json"
-        )) { _ in
-            let json = MCPValueCodec.encodePrettyJSON(await standalone.networkTopologySnapshot())
-            return ReadResource.Result(contents: [.text(json, uri: "aftertalk://network/topology", mimeType: "application/json")])
+            description: "Unified InterPoll-style snapshot of zones, discovered entities, router tables, MacIP leases, and P2P peers."
+        ) {
+            await standalone.networkTopologySnapshot()
         }
 
         await server.addResource(Resource(
@@ -121,70 +116,68 @@ public enum MCPResourceRegistrar {
         }
 
         if profiles.contains(.p2p) {
-            await server.addResource(Resource(
+            await addJSON(
+                to: server,
                 name: "p2p-state",
                 uri: "aftertalk://p2p/state",
                 title: "Peer Sharing State",
-                description: "Local peer code/fingerprint, visibility, trusted peers, pending requests, and directory cache.",
-                mimeType: "application/json"
-            )) { _ in
-                let val = try await backend.p2pStatus(includeDirectory: true, query: nil, accessFilter: nil)
-                let json = MCPValueCodec.encodePrettyJSON(val)
-                return ReadResource.Result(contents: [.text(json, uri: "aftertalk://p2p/state", mimeType: "application/json")])
+                description: "Local peer code/fingerprint, visibility, trusted peers, pending requests, and directory cache."
+            ) {
+                try await backend.p2pStatus(includeDirectory: true, query: nil, accessFilter: nil)
             }
         }
 
         if profiles.contains(.gui) {
-            await server.addResource(Resource(
+            await addJSON(
+                to: server,
                 name: "gui-state",
                 uri: "aftertalk://gui/state",
                 title: "AfterTalk Generic State Tree",
-                description: "Full snapshot of the running AfterTalk desktop app state.",
-                mimeType: "application/json"
-            )) { _ in
-                let val = try await backend.guiGetState(path: nil)
-                let json = MCPValueCodec.encodePrettyJSON(val)
-                return ReadResource.Result(contents: [.text(json, uri: "aftertalk://gui/state", mimeType: "application/json")])
+                description: "Full snapshot of the running AfterTalk desktop app state."
+            ) {
+                try await backend.guiGetState(path: nil)
             }
         }
+    }
 
-        // MARK: - Parameterized Resource Templates
+    /// Registers the resources whose address has parts that the client fills in.
+    private static func registerTemplates(on server: Server, backend: any AfterTalkMCPBackend) async {
+        let standalone = backend.standalone
+        let profiles = standalone.configuration.enabledProfiles
 
-        _ = try? await server.addResourceTemplate(Resource.Template(
+        await addJSONTemplate(
+            to: server,
             uriTemplate: "aftertalk://sessions/{session_id}/messages",
             name: "session-messages",
             title: "AFP Session Server Messages & Notices",
-            description: "Login greeting, live AFP server broadcast messages, and ASP/DSI Attention shutdown warnings.",
-            mimeType: "application/json"
-        )) { uri, vars, _ in
+            description: "Login greeting, live AFP server broadcast messages, and ASP/DSI Attention shutdown warnings."
+        ) { vars in
             let sid = vars["session_id"] ?? ""
-            let val = try await standalone.sessionMessagesSnapshot(sessionID: sid)
-            return ReadResource.Result(contents: [.text(MCPValueCodec.encodePrettyJSON(val), uri: uri, mimeType: "application/json")])
+            return try await standalone.sessionMessagesSnapshot(sessionID: sid)
         }
 
-        _ = try? await server.addResourceTemplate(Resource.Template(
+        await addJSONTemplate(
+            to: server,
             uriTemplate: "aftertalk://services/{service_id}/snapshot",
             name: "service-snapshot",
             title: "Managed Service Live Snapshot",
-            description: "Detailed typed runtime snapshot for one managed AfterTalk service.",
-            mimeType: "application/json"
-        )) { uri, vars, _ in
+            description: "Detailed typed runtime snapshot for one managed AfterTalk service."
+        ) { vars in
             let sid = vars["service_id"] ?? ""
-            let val = try await backend.serviceStatus(serviceID: sid)
-            return ReadResource.Result(contents: [.text(MCPValueCodec.encodePrettyJSON(val), uri: uri, mimeType: "application/json")])
+            return try await backend.serviceStatus(serviceID: sid)
         }
 
         // Captured packets, as `talk_packets` shows them (``MCPConfiguration/allowsConnections``).
         if standalone.configuration.allowsConnections {
-            _ = try? await server.addResourceTemplate(Resource.Template(
+            await addJSONTemplate(
+                to: server,
                 uriTemplate: "aftertalk://packets/{packet_id}",
                 name: "packet-detail",
                 title: "Captured Packet Detail",
-                description: "Full protocol dissection and redacted hex/ASCII dump for one captured AppleTalk packet.",
-                mimeType: "application/json"
-            )) { uri, vars, _ in
+                description: "Full protocol dissection and redacted hex/ASCII dump for one captured AppleTalk packet."
+            ) { vars in
                 let pid = vars["packet_id"] ?? ""
-                let val = try await backend.queryPackets(
+                return try await backend.queryPackets(
                     packetID: pid,
                     protocols: nil,
                     search: nil,
@@ -196,21 +189,19 @@ public enum MCPResourceRegistrar {
                     includeHex: true,
                     redactCredentials: true
                 )
-                return ReadResource.Result(contents: [.text(MCPValueCodec.encodePrettyJSON(val), uri: uri, mimeType: "application/json")])
             }
         }
 
         if profiles.contains(.gui) {
-            _ = try? await server.addResourceTemplate(Resource.Template(
+            await addJSONTemplate(
+                to: server,
                 uriTemplate: "aftertalk://gui/state/{+path}",
                 name: "gui-state-slice",
                 title: "AfterTalk State Tree Slice",
-                description: "JSON-pointer slice of any namespace in the AfterTalk desktop app.",
-                mimeType: "application/json"
-            )) { uri, vars, _ in
+                description: "JSON-pointer slice of any namespace in the AfterTalk desktop app."
+            ) { vars in
                 let path = vars["path"]
-                let val = try await backend.guiGetState(path: path)
-                return ReadResource.Result(contents: [.text(MCPValueCodec.encodePrettyJSON(val), uri: uri, mimeType: "application/json")])
+                return try await backend.guiGetState(path: path)
             }
         }
 
@@ -239,6 +230,45 @@ public enum MCPResourceRegistrar {
             return Self.fileContents(try await standalone.readWholeFile(.diskImage(source: .local(path: imagePath), path: innerPath)), uri: uri)
         }
     }
+
+    /// Registers a resource that answers with `payload` as JSON.
+    private static func addJSON(
+        to server: Server,
+        name: String,
+        uri: String,
+        title: String,
+        description: String,
+        payload: @escaping @Sendable () async throws -> Value
+    ) async {
+        let resource = Resource(name: name, uri: uri, title: title, description: description, mimeType: jsonType)
+        await server.addResource(resource) { _ in
+            let json = MCPValueCodec.encodePrettyJSON(try await payload())
+            return ReadResource.Result(contents: [.text(json, uri: uri, mimeType: jsonType)])
+        }
+    }
+
+    /// Registers a template that answers with `payload` as JSON. `payload` gets the parts of the address.
+    private static func addJSONTemplate(
+        to server: Server,
+        uriTemplate: String,
+        name: String,
+        title: String,
+        description: String,
+        payload: @escaping @Sendable ([String: String]) async throws -> Value
+    ) async {
+        _ = try? await server.addResourceTemplate(Resource.Template(
+            uriTemplate: uriTemplate,
+            name: name,
+            title: title,
+            description: description,
+            mimeType: jsonType
+        )) { uri, vars, _ in
+            let json = MCPValueCodec.encodePrettyJSON(try await payload(vars))
+            return ReadResource.Result(contents: [.text(json, uri: uri, mimeType: jsonType)])
+        }
+    }
+
+    private static let jsonType = "application/json"
 
     private static func fileContents(_ file: (data: Data, text: String?), uri: String) -> ReadResource.Result {
         if let text = file.text {
