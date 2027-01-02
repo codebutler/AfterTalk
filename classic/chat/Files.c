@@ -419,6 +419,15 @@ static Boolean MakePart(Offer *offer) {
     return false;
 }
 
+// Whether another file gets this name once it is complete. Nobody has agreed to replace that one.
+static Boolean IsTaken(short volume, ConstStringPtr name) {
+    const Offer *offer;
+    for (offer = gFirst; offer != NULL; offer = offer->next) {
+        if (offer->part[0] != 0 && offer->volume == volume && EqualString(offer->name, name, false, true)) return true;
+    }
+    return false;
+}
+
 void SaveFile(Connection *connection, long person, unsigned long event) {
     Offer *offer = WaitingOffer(connection, person, event);
     SFReply reply;
@@ -435,6 +444,10 @@ void SaveFile(Connection *connection, long person, unsigned long event) {
     if (!reply.good) return;
     if (!HasRoom(reply.vRefNum, offer->size)) {
         Tell("\pThere is not enough room on this disk for the file.", "\p");
+        return;
+    }
+    if (IsTaken(reply.vRefNum, reply.fName)) {
+        Tell("\pAnother file is being saved with this name.", "\p Choose another name.");
         return;
     }
     CopyString(offer->name, reply.fName, 31);
