@@ -3,8 +3,8 @@
 //
 // Why a TCP connection to a server could not be made, in words.
 
-import Foundation
 #if !os(WASI)
+import Foundation
 import NIOCore
 import NIOPosix
 #endif
