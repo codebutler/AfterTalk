@@ -204,7 +204,7 @@
 </tr>
 <tr>
 <td><code dir="auto">aft talk resolve &#x3C;target></code></td>
-<td>Resolve an NBP name or <code dir="auto">net.node</code> address to its MAC address via AARP</td>
+<td>Resolve an NBP name or <code dir="auto">net.node</code> address to its MAC address via AARP. Exits with 1 when nothing answers</td>
 <td><code dir="auto">--local-node &#x3C;1-254></code></td>
 </tr>
 <tr>
@@ -957,7 +957,7 @@ Shared auth flags: <code dir="auto">-u/--user</code>, <code dir="auto">--passwor
 <tr>
 <td><code dir="auto">aft daemon run</code></td>
 <td>Run the multi-service daemon supervisor in the foreground (<code dir="auto">SIGHUP</code> hot-reload, <code dir="auto">SIGTERM</code> clean shutdown)</td>
-<td><code dir="auto">--config &#x3C;path></code>, <code dir="auto">--status-file &#x3C;path></code>, <code dir="auto">--interface &#x3C;iface></code>, <code dir="auto">--admin-port &#x3C;port></code>, <code dir="auto">--admin-bind &#x3C;host></code>, <code dir="auto">--listen &#x3C;host:port></code>, <code dir="auto">--tls-mode &#x3C;auto|custom|proxy></code>, <code dir="auto">--tls-cert &#x3C;pem></code>, <code dir="auto">--tls-key &#x3C;pem></code>, <code dir="auto">--admin-assets-dir &#x3C;dir></code>, <code dir="auto">--auto-init</code></td>
+<td><code dir="auto">--config &#x3C;path></code>, <code dir="auto">--status-file &#x3C;path></code>, <code dir="auto">--interface &#x3C;iface></code>, <code dir="auto">--admin-port &#x3C;port></code>, <code dir="auto">--admin-bind &#x3C;host></code>, <code dir="auto">--listen &#x3C;host:port></code> (an IPv6 address goes in brackets, <code dir="auto">[::1]:8749</code>), <code dir="auto">--tls-mode &#x3C;auto|custom|proxy></code>, <code dir="auto">--tls-cert &#x3C;pem></code>, <code dir="auto">--tls-key &#x3C;pem></code>, <code dir="auto">--admin-assets-dir &#x3C;dir></code>, <code dir="auto">--auto-init</code></td>
 </tr>
 <tr>
 <td><code dir="auto">aft daemon status</code></td>
