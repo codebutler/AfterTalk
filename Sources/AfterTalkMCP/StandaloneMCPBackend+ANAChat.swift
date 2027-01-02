@@ -4,6 +4,7 @@
 // Text chat with the person at a Mac (`ana_chat`, opcodes `0x0035` and `0x0036`).
 
 #if !os(WASI)
+public import AfterTalkDaemon
 import AppleNetworkAssistant
 import Foundation
 public import MCP

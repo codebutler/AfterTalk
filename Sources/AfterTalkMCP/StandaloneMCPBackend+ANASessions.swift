@@ -4,6 +4,8 @@
 // Opens, keeps and closes the Network Assistant sessions that the `ana_*` tools use.
 
 #if !os(WASI)
+import AfterTalkClient
+import AfterTalkDaemon
 import AppleNetworkAssistant
 import AppleTalkCore
 import Foundation

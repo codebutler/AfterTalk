@@ -4,7 +4,7 @@
 // Packs classic Mac files (`mac_encode_archive`) and unpacks archives (`mac_unpack_archive`).
 
 #if !os(WASI)
-public import Foundation
+import Foundation
 public import MCP
 import AFPProtocol
 import AFPSession

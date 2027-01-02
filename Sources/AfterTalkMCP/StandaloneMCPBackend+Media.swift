@@ -4,8 +4,9 @@
 // Reads MacPaint, HyperCard and PICT documents (`mac_decode_media`).
 
 #if !os(WASI)
-public import Foundation
+import Foundation
 public import MCP
+import ClassicMacArchives
 import Utilities
 
 extension StandaloneMCPBackend {
