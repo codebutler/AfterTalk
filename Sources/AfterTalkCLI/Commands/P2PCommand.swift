@@ -43,7 +43,7 @@ extension TrustStore {
 func resolvePeer<Peer>(
     _ query: String, in peers: [Peer], called kind: String, as named: (Peer) -> any NamedPeer
 ) throws -> Peer {
-    let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let wanted = query.trimmingWhitespace().lowercased()
     guard !wanted.isEmpty else { throw ValidationError("Name a \(kind): its ID, fingerprint or display name.") }
     var matches = peers.filter { named($0).peerID.lowercased() == wanted || named($0).fingerprint.lowercased() == wanted }
     if matches.isEmpty {

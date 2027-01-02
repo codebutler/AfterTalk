@@ -3,7 +3,6 @@
 //
 // What a person types in the Lobby of `aft p2p run`.
 
-import Foundation
 import Utilities
 
 /// A command typed in the Lobby: `/name computer text`. A computer with spaces in its name is in quotes.
@@ -14,7 +13,7 @@ struct LobbyCommand {
     var text = ""
 
     init(_ line: String) {
-        let line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = line.trimmingWhitespace()
         guard line.hasPrefix("/") else { return }
         let parts = line.dropFirst().split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: \.isWhitespace)
         let word = parts.first ?? ""

@@ -4,22 +4,12 @@
 // `aft p2p run`: the connection to trusted peers while the command runs.
 
 import AFPServer
-import AfterTalkChat
 import AppleTalkCore
 import AppleTalkP2P
 import ArgumentParser
 import Foundation
 import Utilities
 
-
-/// The first error of work that another task does.
-private final class FirstError: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: (any Error)?
-
-    var error: (any Error)? { lock.withLock { stored } }
-    func record(_ error: any Error) { lock.withLock { stored = stored ?? error } }
-}
 
 /// Which incoming Trust Requests `aft p2p run` approves by itself.
 ///
@@ -183,10 +173,71 @@ extension P2PCommand {
             if let warning = autoApproval.warning {
                 FileHandle.standardError.write(Data((warning + "\n").utf8))
             }
-            guard let vis = PeerVisibility(rawValue: visibility.lowercased()) else {
+            let config = try nodeConfig()
+            let (identity, trustStore) = try identityAndTrustStore()
+            let manager = P2PManager(identity: identity, trustStore: trustStore, config: config, enableSTUN: !noStun)
+
+            let shutdown = ShutdownSignal()
+            let fileServer = share.isEmpty ? nil : try await startFileServer(
+                for: manager, identity: identity, isPublic: config.visibility == .publicOpen
+            )
+            let lobbyNetworks = try globalOptions.networks(interfaces: interface)
+            await manager.start()
+
+            let output = P2PRunOutput(isJSON: statusJson)
+            await sendTrustRequests(from: manager, output)
+            let bridgeStatus = await manager.snapshot().autoLANBridgeStatus
+            reportReady(identity: identity, visibility: config.visibility, bridgeStatus: bridgeStatus, output)
+            let events = Task {
+                var reporter = PeerEventReporter(
+                    manager: manager, output: output, autoApproval: autoApproval,
+                    bridgesApprovedPeers: bridgeLan, bridgeStatus: bridgeStatus
+                )
+                for await event in manager.notifications {
+                    await reporter.report(event)
+                }
+            }
+            var lobbyTasks: [Task<Void, Never>] = []
+            if lobby {
+                let room = await manager.openLobbyRoom(on: lobbyNetworks)
+                if joinLobby { lobbyTasks = try await LobbyTerminal(manager: manager, room: room, output: output).enter() }
+            }
+            await CLIServerTelemetry.withHeartbeat {
+                await shutdown.wait()
+            }
+
+            for task in lobbyTasks { task.cancel() }
+            // The file server goes first, while its clients can still hear it say goodbye.
+            events.cancel()
+            await fileServer?.stop()
+            await manager.stop()
+        }
+
+        /// The settings of this node, from the options.
+        private func nodeConfig() throws -> P2PNodeConfig {
+            guard let visibility = PeerVisibility(rawValue: visibility.lowercased()) else {
                 let choices = PeerVisibility.allCases.map(\.rawValue).joined(separator: ", ")
                 throw ValidationError("Invalid --visibility '\(visibility)'. Use one of: \(choices).")
             }
+            return P2PNodeConfig(
+                displayName: name,
+                zoneName: zone,
+                note: note,
+                visibility: visibility,
+                relays: relay.isEmpty ? TrysteroTopics.defaultRelays : relay,
+                turnServer: try turnServerConfig(),
+                powDifficulty: pow,
+                autoLANBridge: P2PAutoLANBridgeConfig(
+                    enabled: autoLanBridge,
+                    interfaces: interface,
+                    fallbackZoneName: zone
+                ),
+                lobbyEnabled: lobby,
+                lobbyMessagesFromAnyone: lobbyMessagesFromAnyone
+            )
+        }
+
+        private func turnServerConfig() throws -> TURNServerConfig {
             // Other users of this computer can read the arguments of a program.
             if let turnServer, TURNServerConfig.parseAddress(turnServer)?.password != nil {
                 throw ValidationError("Put the TURN password in AFTERTALK_TURN_PASSWORD instead of --turn-server.")
@@ -205,459 +256,126 @@ extension P2PCommand {
             guard turn.isConfigured || !relayOnly else {
                 throw ValidationError("--relay-only needs a --turn-server.")
             }
-            let identity: NodeIdentity
-            let store: TrustStore
-            if let hex = seedHex {
-                guard let seedData = Data(p2pHexString: hex), seedData.count == 32 else {
-                    throw ValidationError("--seed-hex must be 64 hexadecimal digits.")
-                }
-                identity = try NodeIdentity(seed: seedData)
-                store = TrustStore(storageURL: nil)
-            } else {
-                identity = try NodeIdentity.loadOrCreate()
-                store = TrustStore()
-            }
-            let cfg = P2PNodeConfig(
-                displayName: name,
-                zoneName: zone,
-                note: note,
-                visibility: vis,
-                relays: relay.isEmpty ? TrysteroTopics.defaultRelays : relay,
-                turnServer: turn,
-                powDifficulty: pow,
-                autoLANBridge: P2PAutoLANBridgeConfig(
-                    enabled: autoLanBridge,
-                    interfaces: interface,
-                    fallbackZoneName: zone
-                ),
-                lobbyEnabled: lobby,
-                lobbyMessagesFromAnyone: lobbyMessagesFromAnyone
-            )
-            let manager = P2PManager(
-                identity: identity,
-                trustStore: store,
-                config: cfg,
-                enableSTUN: !noStun
-            )
-
-            let shutdown = ShutdownSignal()
-            // Optionally host real AFPServerCore volumes on this node's own AppleTalk address.
-            var afpServer: AFPServerCore?
-            if !share.isEmpty {
-                var volumes: [LocalFilesystemVolume] = []
-                var volumeMeta: [UInt16: (name: String, audience: AFPP2PAudience)] = [:]
-                let audience: AFPP2PAudience = (vis == .publicOpen) ? .publicReadOnly : .trustedReadWrite
-                for (idx, spec) in share.enumerated() {
-                    let volID = UInt16(idx + 1)
-                    let parts = spec.split(separator: "=", maxSplits: 1).map(String.init)
-                    let volName: String
-                    let dirPath: String
-                    if parts.count == 2 {
-                        volName = parts[0]
-                        dirPath = parts[1]
-                    } else {
-                        dirPath = spec
-                        volName = URL(fileURLWithPath: spec).lastPathComponent
-                    }
-                    // A Mac opens a volume by its name (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPOpenVol), so it
-                    // could never open the second of two.
-                    guard !volumes.contains(where: { MacRomanFastRelString.equal($0.name, volName) }) else {
-                        throw ValidationError("Two shared folders are named '\(volName)'. Give each its own name with --share Name=path.")
-                    }
-                    let vol = LocalFilesystemVolume(
-                        name: volName,
-                        volumeID: volID,
-                        rootPath: try existingFolder(dirPath, option: "--share"),
-                        readOnly: (vis == .publicOpen)
-                    )
-                    volumes.append(vol)
-                    volumeMeta[volID] = (volName, audience)
-                }
-                let metaSnap = volumeMeta
-                var afpConfig = AFPServerConfig(
-                    serverName: name,
-                    interface: "p2p",
-                    localNode: identity.defaultVirtualNode,
-                    network: identity.defaultVirtualNetwork,
-                    enableAppleTalk: true,
-                    enableTCP: false,
-                    allowGuest: true
-                )
-                afpConfig.volumeStateDirectory = AFPVolumeStateStore.defaultDirectory
-                afpConfig.dynamicAccessResolver = manager.makeAFPAccessResolver { vid in
-                    guard let m = metaSnap[vid] else { return nil }
-                    return (m.name, m.audience, m.audience == .publicReadOnly)
-                }
-                manager.addPeerChecks(to: &afpConfig)
-                let node = try await manager.startAppleTalkNode()
-                let socket = try node.openSocket(P2PManager.afpSocket)
-                let server = try await AFPServerCore(
-                    config: afpConfig,
-                    volumes: volumes,
-                    ioFactory: { socket }
-                )
-                await manager.attachAFPServer(server)
-                let failure = FirstError()
-                let run = Task {
-                    do {
-                        try await server.start()
-                    } catch {
-                        failure.record(error)
-                        await server.stop()
-                    }
-                }
-                guard await server.waitUntilListening() else {
-                    await run.value
-                    throw failure.error ?? CancellationError()
-                }
-                afpServer = server
-            }
-            let lobbyNetworks = try globalOptions.networks(interfaces: interface)
-            await manager.start()
-
-            @Sendable func emitJSON(_ dict: [String: Any]) {
-                guard statusJson,
-                      let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
-                      let line = String(data: data, encoding: .utf8) else {
-                    return
-                }
-                // Not with `fflush(nil)`, which waits for a thread that reads what someone types.
-                printAtOnce(line)
-            }
-
-            if !trust.isEmpty {
-                // Allow signaling relay connection(s) to complete before publishing sealed Trust Request(s)
-                for _ in 0..<40 {
-                    if await manager.snapshot().connectedRelayCount > 0 { break }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
-                for (index, ref) in trust.enumerated() {
-                    do {
-                        let req = try await manager.sendTrustRequest(peerReference: ref, note: note)
-                        if !statusJson {
-                            printAtOnce(req.isWaitingToBeSent
-                                ? "[TRUST] The trust request to \(req.displayName) [\(req.fingerprint)] is sent as soon as its keys and a relay are found."
-                                : "[TRUST] Sent a trust request to \(req.displayName) [\(req.fingerprint)].")
-                        }
-                    } catch {
-                        // Never the reference itself: an invite link in it is a one-time secret.
-                        var failure: [String: Any] = [
-                            "event": "trust_request_failed", "index": index, "message": error.localizedDescription,
-                        ]
-                        failure["peer"] = (try? NodeIdentity.parsePeerReference(ref))?.peerID
-                        emitJSON(failure)
-                        if !statusJson {
-                            printAtOnce("[TRUST ERROR] Could not send the trust request: \(error.localizedDescription)")
-                        }
-                    }
-                }
-            }
-
-            let initialSnap = await manager.snapshot()
-            let bridgeStatus = initialSnap.autoLANBridgeStatus
-            if statusJson {
-                var readyPayload: [String: Any] = [
-                    "event": "ready",
-                    "peerID": identity.peerID,
-                    "peerCode": identity.peerCode,
-                    "fingerprint": identity.fingerprint,
-                    "virtualNetwork": Int(identity.defaultVirtualNetwork),
-                    "virtualNode": Int(identity.defaultVirtualNode),
-                    "displayName": name,
-                    "zoneName": zone,
-                    "visibility": vis.rawValue,
-                    "autoLANBridge": [
-                        "enabled": bridgeStatus.autoEnabled,
-                        "state": bridgeStatus.state.rawValue,
-                        "bridgedInterfaces": bridgeStatus.bridgedInterfaces,
-                        "joinedExistingRouter": bridgeStatus.joinedExistingRouter,
-                        "summary": bridgeStatus.summaryText,
-                    ] as [String: Any],
-                ]
-                if let detail = bridgeStatus.detail {
-                    readyPayload["autoLANBridgeDetail"] = detail
-                }
-                emitJSON(readyPayload)
-            } else {
-                printAtOnce("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)], Visibility: \(vis.displayLabel)")
-                printAtOnce("Peer Code: \(identity.peerCode)")
-                printAtOnce("Local LAN Bridge: \(bridgeStatus.summaryText)")
-                print("Press Ctrl+C to stop.")
-            }
-
-            let events = Task {
-                var lastDirIDs: Set<String> = []
-                var lastConnectedIDs: Set<String> = []
-                var lastBridgeStatus = bridgeStatus
-                for await event in manager.notifications {
-                    let snap = await manager.snapshot()
-                    if snap.autoLANBridgeStatus != lastBridgeStatus {
-                        lastBridgeStatus = snap.autoLANBridgeStatus
-                        if statusJson {
-                            emitJSON([
-                                "event": "auto_lan_bridge_changed",
-                                "enabled": lastBridgeStatus.autoEnabled,
-                                "state": lastBridgeStatus.state.rawValue,
-                                "bridgedInterfaces": lastBridgeStatus.bridgedInterfaces,
-                                "joinedExistingRouter": lastBridgeStatus.joinedExistingRouter,
-                                "summary": lastBridgeStatus.summaryText,
-                            ])
-                        } else {
-                            printAtOnce("[LAN BRIDGE] \(lastBridgeStatus.summaryText)")
-                        }
-                    }
-                    if statusJson {
-                        let curDirIDs = Set(snap.directoryPeers.map(\.peerID))
-                        for card in snap.directoryPeers where !lastDirIDs.contains(card.peerID) {
-                            emitJSON([
-                                "event": "directory_peer",
-                                "peerID": card.peerID,
-                                "displayName": card.displayName,
-                                "zoneName": card.zoneName,
-                                "accessMode": card.accessMode,
-                                "fingerprint": card.fingerprint,
-                                "protocolVersion": card.protocolVersion,
-                            ])
-                        }
-                        lastDirIDs = curDirIDs
-
-                        for (pid, st) in snap.connectionStates where st.isConnected && !lastConnectedIDs.contains(pid) {
-                            lastConnectedIDs.insert(pid)
-                            emitJSON([
-                                "event": "peer_state_connected",
-                                "peerID": pid,
-                                "state": st.displayLabel,
-                            ])
-                        }
-                    }
-
-                    switch event {
-                    case .incomingTrustRequest(let req):
-                        emitJSON([
-                            "event": "trust_request",
-                            "peerID": req.peerID,
-                            "displayName": req.displayName,
-                            "note": req.note,
-                        ])
-                        if !statusJson {
-                            printAtOnce("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to be a trusted peer: \"\(req.note)\"")
-                            printAtOnce("          Run: aft p2p approve \(req.fingerprint)")
-                        }
-                        if autoApproval.approves(peerID: req.peerID) {
-                            let perms = PeerPermissions(
-                                allowAppleShare: true,
-                                allowPrinting: false,
-                                allowRouterBridge: bridgeLan
-                            )
-                            _ = try? await manager.approveRequest(peerID: req.peerID, permissions: perms)
-                        } else if autoApproval.isEnabled, !statusJson {
-                            printAtOnce("          Not on the --auto-approve-peer list, so it waits for you.")
-                        }
-                    case .trustAutoApproved(let peer):
-                        emitJSON(["event": "trust_approved", "peerID": peer.peerID, "displayName": peer.displayName])
-                        if !statusJson {
-                            printAtOnce("[APPROVED] \(peer.displayName) [\(peer.fingerprint)] is now a trusted peer, by invite link.")
-                        }
-                    case .trustAccepted(let peer):
-                        emitJSON(["event": "trust_accepted", "peerID": peer.peerID, "displayName": peer.displayName])
-                        if !statusJson {
-                            printAtOnce("[ACCEPTED] \(peer.displayName) [\(peer.fingerprint)] trusts this computer now.")
-                        }
-                    case .peerConnected(let pid, let displayName, let relayed):
-                        emitJSON(["event": "peer_connected", "peerID": pid, "displayName": displayName, "relayed": relayed])
-                        if !statusJson {
-                            printAtOnce("[CONNECTED] \(displayName) (\(relayed ? "Relayed" : "Direct"))")
-                        }
-                    case .peerDisconnected(let pid, let displayName):
-                        lastConnectedIDs.remove(pid)
-                        emitJSON(["event": "peer_disconnected", "peerID": pid, "displayName": displayName])
-                        if !statusJson {
-                            printAtOnce("[DISCONNECTED] \(displayName)")
-                        }
-                    case .peerRevoked(let pid, let displayName):
-                        lastConnectedIDs.remove(pid)
-                        emitJSON(["event": "peer_revoked", "peerID": pid, "displayName": displayName])
-                        if !statusJson {
-                            printAtOnce("[REVOKED] \(displayName)")
-                        }
-                    case .peerIncompatible(let pid, let displayName, let problem):
-                        emitJSON([
-                            "event": "peer_incompatible",
-                            "peerID": pid,
-                            "displayName": displayName,
-                            "message": problem.message,
-                        ])
-                        if !statusJson {
-                            printAtOnce("[INCOMPATIBLE] \(displayName): \(problem.message)")
-                        }
-                    case .snapshotChanged:
-                        break
-                    }
-                }
-            }
-            let chat = try await enterLobby(of: manager, on: lobbyNetworks, emitJSON: emitJSON)
-            await CLIServerTelemetry.withHeartbeat {
-                await shutdown.wait()
-            }
-
-            for task in chat { task.cancel() }
-            // The file server goes first, while its clients can still hear it say goodbye.
-            events.cancel()
-            await afpServer?.stop()
-            await manager.stop()
+            return turn
         }
 
-        /// Shows the conversation in the Lobby and sends what the person types, if they want to be there.
-        private func enterLobby(
-            of manager: P2PManager, on networks: AppleTalkNetworks, emitJSON: @escaping @Sendable ([String: Any]) -> Void
-        ) async throws -> [Task<Void, Never>] {
-            guard lobby else { return [] }
-            let room = await manager.openLobbyRoom(on: networks)
-            guard joinLobby else { return [] }
-            let lobby = manager.lobby
-            let statusJson = statusJson
-            @Sendable func show(_ line: LobbyLine) {
-                if statusJson {
-                    emitJSON([
-                        "event": "lobby_line", "name": line.person.name, "node": line.node, "text": line.text,
-                        "kind": line.kind.rawValue, "about": line.about?.text ?? "", "isOwn": line.isOwn,
-                    ])
-                } else {
-                    let time = line.date.formatted(date: .omitted, time: .shortened)
-                    let name = line.person.isUser(of: line.node) ? line.node : "\(line.person.name)/\(line.node)"
-                    printAtOnce("[\(time)] " + line.kind.summary(of: line.text, by: name, about: line.about))
+        /// This computer's own, or with `--seed-hex` ones that are only in memory.
+        private func identityAndTrustStore() throws -> (NodeIdentity, TrustStore) {
+            guard let seedHex else { return (try NodeIdentity.loadOrCreate(), TrustStore()) }
+            guard let seed = Data(p2pHexString: seedHex), seed.count == 32 else {
+                throw ValidationError("--seed-hex must be 64 hexadecimal digits.")
+            }
+            return (try NodeIdentity(seed: seed), TrustStore(storageURL: nil))
+        }
+
+        // MARK: Shared folders
+
+        /// Shares the folders of `--share` with peers, at this node's own AppleTalk address.
+        private func startFileServer(
+            for manager: P2PManager, identity: NodeIdentity, isPublic: Bool
+        ) async throws -> AFPServerCore {
+            let volumes = try sharedVolumes(readOnly: isPublic)
+            var config = AFPServerConfig(
+                serverName: name,
+                interface: "p2p",
+                localNode: identity.defaultVirtualNode,
+                network: identity.defaultVirtualNetwork,
+                enableAppleTalk: true,
+                enableTCP: false,
+                allowGuest: true
+            )
+            config.volumeStateDirectory = AFPVolumeStateStore.defaultDirectory
+            let names = Dictionary(uniqueKeysWithValues: volumes.map { ($0.volumeID, $0.name) })
+            config.dynamicAccessResolver = manager.makeAFPAccessResolver { volumeID in
+                names[volumeID].map { ($0, isPublic ? .publicReadOnly : .trustedReadWrite, isPublic) }
+            }
+            manager.addPeerChecks(to: &config)
+            let node = try await manager.startAppleTalkNode()
+            let socket = try node.openSocket(P2PManager.afpSocket)
+            let server = try await AFPServerCore(config: config, volumes: volumes, ioFactory: { socket })
+            await manager.attachAFPServer(server)
+            let run = Task { () -> (any Error)? in
+                do {
+                    try await server.start()
+                    return nil
+                } catch {
+                    await server.stop()
+                    return error
                 }
             }
-            @Sendable func showMessage(_ message: LobbyMessageToOne) async {
-                guard message.guest == nil else { return }
-                let isPeer = await manager.isLobbyPeer(message.correspondent.node)
-                if statusJson {
-                    emitJSON([
-                        "event": "lobby_message", "name": message.name, "node": message.node, "text": message.text,
-                        "kind": message.kind.rawValue, "about": message.about?.text ?? "", "isOwn": message.isOwn,
-                        "isPeer": isPeer, "file": message.transfer.map { ["state": $0.step.rawValue, "path": $0.path ?? ""] } ?? [:],
-                    ])
-                } else {
-                    let time = message.date.formatted(date: .omitted, time: .shortened)
-                    let person = LobbyPerson(name: message.name).isUser(of: message.node) ? message.node : "\(message.name)/\(message.node)"
-                    let writer = message.isOwn ? "You" : person
-                    printAtOnce(
-                        "[\(time)] (\(message.isOwn ? "only to \(person)\(isPeer ? "" : ", not a peer")" : "only to you")) "
-                            + (message.file.map { "\(writer): \(Self.fileLine($0, message))" }
-                                ?? message.kind.summary(of: message.text, by: writer, about: message.about))
-                    )
+            guard await server.waitUntilListening() else { throw await run.value ?? CancellationError() }
+            return server
+        }
+
+        /// The folders of `--share`, each as `path` or `Name=path`.
+        private func sharedVolumes(readOnly: Bool) throws -> [LocalFilesystemVolume] {
+            var volumes: [LocalFilesystemVolume] = []
+            for (index, spec) in share.enumerated() {
+                let parts = spec.split(separator: "=", maxSplits: 1).map(String.init)
+                let (volumeName, path) = parts.count == 2
+                    ? (parts[0], parts[1])
+                    : (URL(fileURLWithPath: spec).lastPathComponent, spec)
+                // A Mac opens a volume by its name (*Inside AppleTalk, 2nd Ed.*, Ch. 13, FPOpenVol), so it
+                // could never open the second of two.
+                guard !volumes.contains(where: { MacRomanFastRelString.equal($0.name, volumeName) }) else {
+                    throw ValidationError("Two shared folders are named '\(volumeName)'. Give each its own name with --share Name=path.")
+                }
+                volumes.append(LocalFilesystemVolume(
+                    name: volumeName,
+                    volumeID: UInt16(index + 1),
+                    rootPath: try existingFolder(path, option: "--share"),
+                    readOnly: readOnly
+                ))
+            }
+            return volumes
+        }
+
+        // MARK: Start
+
+        /// Sends the trust requests of `--trust`.
+        private func sendTrustRequests(from manager: P2PManager, _ output: P2PRunOutput) async {
+            guard !trust.isEmpty else { return }
+            // Allow signaling relay connection(s) to complete before publishing sealed Trust Request(s)
+            for _ in 0..<40 {
+                if await manager.snapshot().connectedRelayCount > 0 { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            for (index, reference) in trust.enumerated() {
+                do {
+                    let request = try await manager.sendTrustRequest(peerReference: reference, note: note)
+                    output.line(request.isWaitingToBeSent
+                        ? "[TRUST] The trust request to \(request.displayName) [\(request.fingerprint)] is sent as soon as its keys and a relay are found."
+                        : "[TRUST] Sent a trust request to \(request.displayName) [\(request.fingerprint)].")
+                } catch {
+                    // Never the reference itself: an invite link in it is a one-time secret.
+                    var failure: [String: Any] = ["index": index, "message": error.localizedDescription]
+                    failure["peer"] = (try? NodeIdentity.parsePeerReference(reference))?.peerID
+                    output.event("trust_request_failed", failure)
+                    output.line("[TRUST ERROR] Could not send the trust request: \(error.localizedDescription)")
                 }
             }
-            try await room.enter()
-            if !statusJson {
-                printAtOnce("You are in the Lobby as \(ChatServerConfiguration.nickname(forComputer: await lobby.nodeName)). People beyond your own peers can see you and read what you write.")
-            }
-            let updates = await lobby.updates()
-            for line in await lobby.lines.suffix(20) { show(line) }
-            let mail = await manager.lobbyMail.updates()
-            for message in await manager.lobbyMail.messages.suffix(20) { await showMessage(message) }
-            return [
-                Task {
-                    var steps: [LobbyStamp: LobbyTransfer.Step] = [:]
-                    for await update in mail {
-                        switch update {
-                        case .message(let message): await showMessage(message)
-                        case .file(let id):
-                            // It also comes for each piece.
-                            guard let message = await manager.lobbyMail.message(id), let step = message.transfer?.step,
-                                  steps.updateValue(step, forKey: id) != step else { continue }
-                            await showMessage(message)
-                        case .typing, .blocked: break
-                        }
-                    }
-                },
-                Task {
-                    for await update in updates {
-                        switch update {
-                        case .line(let line): show(line)
-                        case .sealed: break
-                        case .people:
-                            let nodes = await lobby.nodes
-                            emitJSON([
-                                "event": "lobby_people",
-                                "nodes": nodes.map { ["name": $0.name, "people": $0.people.map(\.name)] as [String: Any] },
-                            ])
-                        }
-                    }
-                },
-                Task {
-                    while let line = await TerminalHelpers.readLineAsync() {
-                        do {
-                            try await Self.lobbyCommand(line, manager, room) { event, text in
-                                if statusJson { emitJSON(event) } else { printAtOnce(text) }
-                            }
-                        } catch { complain(error) }
-                    }
-                },
+        }
+
+        private func reportReady(
+            identity: NodeIdentity, visibility: PeerVisibility, bridgeStatus: P2PAutoLANBridgeStatus, _ output: P2PRunOutput
+        ) {
+            var ready: [String: Any] = [
+                "peerID": identity.peerID,
+                "peerCode": identity.peerCode,
+                "fingerprint": identity.fingerprint,
+                "virtualNetwork": Int(identity.defaultVirtualNetwork),
+                "virtualNode": Int(identity.defaultVirtualNode),
+                "displayName": name,
+                "zoneName": zone,
+                "visibility": visibility.rawValue,
+                "autoLANBridge": P2PRunOutput.fields(of: bridgeStatus),
             ]
-        }
-
-        private static func url(_ path: String) -> URL { URL(fileURLWithPath: NSString(string: path).expandingTildeInPath) }
-
-        /// A file in the messages, and what can be done with it.
-        private static func fileLine(_ file: LobbyFile, _ message: LobbyMessageToOne) -> String {
-            let computer = message.node.contains(" ") ? "\"\(message.node)\"" : message.node
-            let state = switch message.transfer?.step {
-            case .offered where !message.isOwn: "type \"/save \(computer)\" to get it, or \"/stop \(computer) \(message.text)\" to decline"
-            case .offered, nil: "offered"
-            case .accepted: "on its way"
-            case .arrived: message.isOwn ? "delivered" : "saved as \(message.transfer?.path ?? "")"
-            case .ended:
-                switch message.transfer?.reason {
-                case .declined: "declined"
-                case .gone: "the file is not there any more, or has changed"
-                case .notSaved: "could not be saved"
-                case .withdrawn: message.isOwn ? "taken back" : "taken back by the sender"
-                case .stopped, nil: "stopped"
-                }
-            }
-            return "File \"\(message.text)\", \(SizeFormatter.formatLong(file.total)), \(state)"
-        }
-
-        /// Sends what was typed in the Lobby, or carries out a command that begins with a slash.
-        private static func lobbyCommand(
-            _ line: String, _ manager: P2PManager, _ room: LobbyRoom,
-            report: @Sendable (_ event: [String: Any], _ text: String) -> Void
-        ) async throws {
-            let words = LobbyCommand(line)
-            switch words.name {
-            case "trust":
-                let name = try await manager.requestLink(toLobbyNodeNamed: words.computer)
-                report(
-                    ["event": "lobby_trust_requested", "node": name],
-                    "\(name) becomes a trusted peer once the person there agrees."
-                )
-            case "msg":
-                try await manager.sendLobbyMessage(words.text, toNodeNamed: words.computer)
-            case "send":
-                guard !words.text.isEmpty else { throw ValidationError("Use /send with a computer and a file, such as /send Studio ~/Read Me") }
-                try await manager.sendLobbyFile(Self.url(words.text), toNodeNamed: words.computer)
-            case "save":
-                _ = try await manager.saveLobbyFile(
-                    fromNodeNamed: words.computer, in: words.text.isEmpty ? PeerFiles.downloads : Self.url(words.text)
-                )
-            case "stop":
-                _ = try await manager.stopLobbyFile(named: words.text.isEmpty ? nil : words.text, ofNodeNamed: words.computer)
-            case "block", "unblock":
-                let isBlocked = words.name == "block"
-                let name = try await manager.setLobbyBlocked(isBlocked, nodeNamed: words.computer)
-                report(
-                    ["event": "lobby_blocked", "node": name, "isBlocked": isBlocked],
-                    isBlocked ? "You no longer see what comes from \(name)." : "You see what comes from \(name) again."
-                )
-            case "picture":
-                try await room.post(ChatPicture(path: NSString(string: words.computer).expandingTildeInPath))
-            case "", "me":
-                try await room.post(line.trimmingCharacters(in: .whitespaces))
-            default:
-                // A mistyped "/msg" must not go to everybody.
-                throw ValidationError("There is no command \"/\(words.name)\" in the Lobby. Use /me, /picture, /msg, /send, /save, /stop, /trust, /block or /unblock.")
-            }
+            ready["autoLANBridgeDetail"] = bridgeStatus.detail
+            output.event("ready", ready)
+            output.line("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)], Visibility: \(visibility.displayLabel)")
+            output.line("Peer Code: \(identity.peerCode)")
+            output.line("Local LAN Bridge: \(bridgeStatus.summaryText)")
+            output.line("Press Ctrl+C to stop.")
         }
     }
 }
