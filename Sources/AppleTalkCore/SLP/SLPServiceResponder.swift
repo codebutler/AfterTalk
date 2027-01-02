@@ -209,170 +209,196 @@ public enum SLPServiceResponder {
 
         // RFC 2608 §6.3 / RFC 2165 §21.2: SA MUST NOT reply if any of its addresses is already in PRList.
         func suppressedByPRList(_ prList: [String]) -> Bool {
-            guard !normalizedLocal.isEmpty else { return false }
-            return prList.contains { normalizedLocal.contains($0.trimmingWhitespace().lowercased()) }
+            prList.contains { normalizedLocal.contains($0.trimmingWhitespace().lowercased()) }
         }
 
         switch packet.body {
-        case .srvRqst(let req):
-            if suppressedByPRList(req.prList) {
-                return nil
-            }
-            let queriedKey = SLPMatcher.canonicalServiceTypeKey(req.serviceType)
-            if queriedKey.isEmpty {
-                // RFC 2608 §8.1: Empty service type is a PARSE_ERROR (unicast only).
-                return isMulticast ? nil : errorReply(for: packet, code: .parseError)
-            }
-
-            // RFC 2608 §8.6: Service Agent Discovery (`SrvRqst` for `"service:service-agent"` → `SAAdvert`).
-            if packet.version == .v2 && queriedKey == "service-agent" {
-                guard !registrations.isEmpty else { return nil }
-                let saScopes = uniqueScopes(from: registrations)
-                // RFC 2608 §8.6 & §11.2 explicitly permit an empty scope list for SA discovery.
-                if !req.scopes.isEmpty && !SLPMatcher.scopeMatches(requested: req.scopes, registered: saScopes, version: .v2) {
-                    return nil
-                }
-                let saHost = localAddresses.sorted().first ?? "127.0.0.1"
-                let types = uniqueServiceTypes(from: registrations)
-                let attrs = types.isEmpty ? [] : [SLPAttribute(tag: "service-type", values: types)]
-                return SLPPacket(
-                    version: .v2,
-                    xid: packet.xid,
-                    languageTag: packet.languageTag,
-                    body: .saAdvert(SLPSAAdvert(
-                        url: "\(SLPConstants.serviceAgentServiceType)://\(saHost)",
-                        scopes: saScopes,
-                        attributes: attrs
-                    ))
-                )
-            }
-
-            // RFC 2608 §8.1 & §11.1: Empty scope list is forbidden on regular SLPv2 requests.
-            if packet.version == .v2 && req.scopes.isEmpty {
-                return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
-            }
-
-            var matchedEntries: [SLPURLEntry] = []
-            var anyScopeMatched = false
-            for reg in registrations {
-                guard SLPMatcher.scopeMatches(requested: req.scopes, registered: reg.scopes, version: packet.version) else {
-                    continue
-                }
-                anyScopeMatched = true
-                guard let matchedURL = reg.matchingURL(forQueriedServiceType: req.serviceType) else {
-                    continue
-                }
-                guard SLPMatcher.predicateMatches(req.predicate, attributes: reg.attributes, version: packet.version) else {
-                    continue
-                }
-                matchedEntries.append(SLPURLEntry(lifetime: reg.lifetime, url: matchedURL))
-            }
-
-            if !anyScopeMatched && !registrations.isEmpty {
-                return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
-            }
-            if matchedEntries.isEmpty && isMulticast {
-                // RFC 2608 §8.2 & RFC 2165 §5.1: MUST NOT send an empty SrvRply to a multicast request.
-                return nil
-            }
-            return SLPPacket(
-                version: packet.version,
-                xid: packet.xid,
-                languageTag: packet.languageTag,
-                charEncoding: packet.charEncoding,
-                body: .srvRply(SLPSrvRply(errorCode: SLPErrorCode.ok.rawValue, entries: matchedEntries))
+        case .srvRqst(let req) where !suppressedByPRList(req.prList):
+            return answerServiceRequest(
+                req, packet, registrations: registrations, localAddresses: localAddresses, isMulticast: isMulticast
             )
-
-        case .srvTypeRqst(let req):
-            if suppressedByPRList(req.prList) {
-                return nil
-            }
-            if packet.version == .v2 && req.scopes.isEmpty {
-                return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
-            }
-
-            var matchedTypes: [String] = []
-            var seen = Set<String>()
-            var anyScopeMatched = false
-            for reg in registrations {
-                guard SLPMatcher.scopeMatches(requested: req.scopes, registered: reg.scopes, version: packet.version) else {
-                    continue
-                }
-                anyScopeMatched = true
-                guard namingAuthorityMatches(req.namingAuthority, serviceNA: reg.namingAuthority) else {
-                    continue
-                }
-                // RFC 2608 §10.2 & RFC 2165 §8: append `.na` suffix only for non-IANA naming authorities.
-                let formattedType: String
-                if reg.namingAuthority.isEmpty {
-                    formattedType = reg.serviceType
-                } else {
-                    formattedType = "\(reg.serviceType).\(reg.namingAuthority)"
-                }
-                let key = formattedType.lowercased()
-                if seen.insert(key).inserted {
-                    matchedTypes.append(formattedType)
-                }
-            }
-
-            if !anyScopeMatched && !registrations.isEmpty {
-                return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
-            }
-            if matchedTypes.isEmpty && isMulticast {
-                return nil
-            }
-            return SLPPacket(
-                version: packet.version,
-                xid: packet.xid,
-                languageTag: packet.languageTag,
-                charEncoding: packet.charEncoding,
-                body: .srvTypeRply(SLPSrvTypeRply(errorCode: SLPErrorCode.ok.rawValue, serviceTypes: matchedTypes))
-            )
-
-        case .attrRqst(let req):
-            if suppressedByPRList(req.prList) {
-                return nil
-            }
-            if packet.version == .v2 && req.scopes.isEmpty {
-                return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
-            }
-
-            let isFullURL = slpFindSubstring(in: req.urlOrServiceType, of: ":/") != nil
-            var collected: [SLPAttribute] = []
-            var anyScopeMatched = false
-            var anyTargetMatched = false
-
-            for reg in registrations {
-                // RFC 2165 §12: Scope in SLPv1 AttrRqst is ignored if a full service URL is provided.
-                let scopeOK = (packet.version == .v1 && isFullURL)
-                    || SLPMatcher.scopeMatches(requested: req.scopes, registered: reg.scopes, version: packet.version)
-                guard scopeOK else { continue }
-                anyScopeMatched = true
-                guard reg.matchesAttrTarget(req.urlOrServiceType) else { continue }
-                anyTargetMatched = true
-                let filtered = SLPAttributeCodec.filter(reg.attributes, matchingTags: req.tags)
-                for attr in filtered where !collected.contains(attr) {
-                    collected.append(attr)
-                }
-            }
-
-            if !anyScopeMatched && !registrations.isEmpty {
-                return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
-            }
-            if (!anyTargetMatched || collected.isEmpty) && isMulticast {
-                return nil
-            }
-            return SLPPacket(
-                version: packet.version,
-                xid: packet.xid,
-                languageTag: packet.languageTag,
-                charEncoding: packet.charEncoding,
-                body: .attrRply(SLPAttrRply(errorCode: SLPErrorCode.ok.rawValue, attributes: collected))
-            )
-
+        case .srvTypeRqst(let req) where !suppressedByPRList(req.prList):
+            return answerServiceTypeRequest(req, packet, registrations: registrations, isMulticast: isMulticast)
+        case .attrRqst(let req) where !suppressedByPRList(req.prList):
+            return answerAttributeRequest(req, packet, registrations: registrations, isMulticast: isMulticast)
         default:
             return nil
         }
+    }
+
+    /// Lists the addresses of the services of one type (RFC 2608 §8.1, RFC 2165 §5).
+    private static func answerServiceRequest(
+        _ req: SLPSrvRqst,
+        _ packet: SLPPacket,
+        registrations: [SLPServiceRegistration],
+        localAddresses: Set<String>,
+        isMulticast: Bool
+    ) -> SLPPacket? {
+        let queriedKey = SLPMatcher.canonicalServiceTypeKey(req.serviceType)
+        if queriedKey.isEmpty {
+            // RFC 2608 §8.1: Empty service type is a PARSE_ERROR (unicast only).
+            return isMulticast ? nil : errorReply(for: packet, code: .parseError)
+        }
+
+        // RFC 2608 §8.6: Service Agent Discovery (`SrvRqst` for `"service:service-agent"` → `SAAdvert`).
+        if packet.version == .v2 && queriedKey == "service-agent" {
+            return advertiseServiceAgent(
+                to: packet, scopes: req.scopes, registrations: registrations, localAddresses: localAddresses
+            )
+        }
+
+        // RFC 2608 §8.1 & §11.1: Empty scope list is forbidden on regular SLPv2 requests.
+        if packet.version == .v2 && req.scopes.isEmpty {
+            return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
+        }
+
+        var matchedEntries: [SLPURLEntry] = []
+        var anyScopeMatched = false
+        for reg in registrations {
+            guard SLPMatcher.scopeMatches(requested: req.scopes, registered: reg.scopes, version: packet.version) else {
+                continue
+            }
+            anyScopeMatched = true
+            guard let matchedURL = reg.matchingURL(forQueriedServiceType: req.serviceType) else {
+                continue
+            }
+            guard SLPMatcher.predicateMatches(req.predicate, attributes: reg.attributes, version: packet.version) else {
+                continue
+            }
+            matchedEntries.append(SLPURLEntry(lifetime: reg.lifetime, url: matchedURL))
+        }
+
+        if !anyScopeMatched && !registrations.isEmpty {
+            return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
+        }
+        if matchedEntries.isEmpty && isMulticast {
+            // RFC 2608 §8.2 & RFC 2165 §5.1: MUST NOT send an empty SrvRply to a multicast request.
+            return nil
+        }
+        return SLPPacket(
+            version: packet.version,
+            xid: packet.xid,
+            languageTag: packet.languageTag,
+            charEncoding: packet.charEncoding,
+            body: .srvRply(SLPSrvRply(errorCode: SLPErrorCode.ok.rawValue, entries: matchedEntries))
+        )
+    }
+
+    /// Says which scopes and service types this computer has (RFC 2608 §8.6).
+    private static func advertiseServiceAgent(
+        to packet: SLPPacket,
+        scopes: [String],
+        registrations: [SLPServiceRegistration],
+        localAddresses: Set<String>
+    ) -> SLPPacket? {
+        guard !registrations.isEmpty else { return nil }
+        let saScopes = uniqueScopes(from: registrations)
+        // RFC 2608 §8.6 & §11.2 explicitly permit an empty scope list for SA discovery.
+        if !scopes.isEmpty && !SLPMatcher.scopeMatches(requested: scopes, registered: saScopes, version: .v2) {
+            return nil
+        }
+        let saHost = localAddresses.sorted().first ?? "127.0.0.1"
+        let types = uniqueServiceTypes(from: registrations)
+        let attrs = types.isEmpty ? [] : [SLPAttribute(tag: "service-type", values: types)]
+        return SLPPacket(
+            version: .v2,
+            xid: packet.xid,
+            languageTag: packet.languageTag,
+            body: .saAdvert(SLPSAAdvert(
+                url: "\(SLPConstants.serviceAgentServiceType)://\(saHost)",
+                scopes: saScopes,
+                attributes: attrs
+            ))
+        )
+    }
+
+    /// Lists the types of services there are (RFC 2608 §10.1, RFC 2165 §7).
+    private static func answerServiceTypeRequest(
+        _ req: SLPSrvTypeRqst, _ packet: SLPPacket, registrations: [SLPServiceRegistration], isMulticast: Bool
+    ) -> SLPPacket? {
+        if packet.version == .v2 && req.scopes.isEmpty {
+            return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
+        }
+
+        var matchedTypes: [String] = []
+        var seen = Set<String>()
+        var anyScopeMatched = false
+        for reg in registrations {
+            guard SLPMatcher.scopeMatches(requested: req.scopes, registered: reg.scopes, version: packet.version) else {
+                continue
+            }
+            anyScopeMatched = true
+            guard namingAuthorityMatches(req.namingAuthority, serviceNA: reg.namingAuthority) else {
+                continue
+            }
+            // RFC 2608 §10.2 & RFC 2165 §8: append `.na` suffix only for non-IANA naming authorities.
+            let formattedType: String
+            if reg.namingAuthority.isEmpty {
+                formattedType = reg.serviceType
+            } else {
+                formattedType = "\(reg.serviceType).\(reg.namingAuthority)"
+            }
+            let key = formattedType.lowercased()
+            if seen.insert(key).inserted {
+                matchedTypes.append(formattedType)
+            }
+        }
+
+        if !anyScopeMatched && !registrations.isEmpty {
+            return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
+        }
+        if matchedTypes.isEmpty && isMulticast {
+            return nil
+        }
+        return SLPPacket(
+            version: packet.version,
+            xid: packet.xid,
+            languageTag: packet.languageTag,
+            charEncoding: packet.charEncoding,
+            body: .srvTypeRply(SLPSrvTypeRply(errorCode: SLPErrorCode.ok.rawValue, serviceTypes: matchedTypes))
+        )
+    }
+
+    /// Gives the attributes of one service or of all services of a type (RFC 2608 §10.3, RFC 2165 §12).
+    private static func answerAttributeRequest(
+        _ req: SLPAttrRqst, _ packet: SLPPacket, registrations: [SLPServiceRegistration], isMulticast: Bool
+    ) -> SLPPacket? {
+        if packet.version == .v2 && req.scopes.isEmpty {
+            return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
+        }
+
+        let isFullURL = slpFindSubstring(in: req.urlOrServiceType, of: ":/") != nil
+        var collected: [SLPAttribute] = []
+        var anyScopeMatched = false
+        var anyTargetMatched = false
+
+        for reg in registrations {
+            // RFC 2165 §12: Scope in SLPv1 AttrRqst is ignored if a full service URL is provided.
+            let scopeOK = (packet.version == .v1 && isFullURL)
+                || SLPMatcher.scopeMatches(requested: req.scopes, registered: reg.scopes, version: packet.version)
+            guard scopeOK else { continue }
+            anyScopeMatched = true
+            guard reg.matchesAttrTarget(req.urlOrServiceType) else { continue }
+            anyTargetMatched = true
+            let filtered = SLPAttributeCodec.filter(reg.attributes, matchingTags: req.tags)
+            for attr in filtered where !collected.contains(attr) {
+                collected.append(attr)
+            }
+        }
+
+        if !anyScopeMatched && !registrations.isEmpty {
+            return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
+        }
+        if (!anyTargetMatched || collected.isEmpty) && isMulticast {
+            return nil
+        }
+        return SLPPacket(
+            version: packet.version,
+            xid: packet.xid,
+            languageTag: packet.languageTag,
+            charEncoding: packet.charEncoding,
+            body: .attrRply(SLPAttrRply(errorCode: SLPErrorCode.ok.rawValue, attributes: collected))
+        )
     }
 
     /// Construct a matching unicast error reply preserving version, XID, language tag, and charset (RFC 2608 §7).

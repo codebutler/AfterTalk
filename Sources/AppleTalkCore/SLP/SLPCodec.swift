@@ -44,75 +44,76 @@ public enum SLPCodec {
         var truncated = packet
         truncated.isOverflow = true
 
+        /// As many complete items as fit, from the first on, in the message that `body` makes of them.
+        func fit<Item>(_ items: [Item], _ body: ([Item]) -> SLPMessageBody) -> SLPMessageBody {
+            var kept: [Item] = []
+            for item in items {
+                var candidate = truncated
+                candidate.body = body(kept + [item])
+                guard let encoded = try? encode(candidate), encoded.count <= maxBytes else { break }
+                kept.append(item)
+            }
+            return body(kept)
+        }
+
         switch packet.body {
         case .srvRply(let rply):
-            // Pack as many complete URL entries as fit within `maxBytes` (RFC 2608 §8.2).
-            var kept: [SLPURLEntry] = []
-            for entry in rply.entries {
-                var candidate = truncated
-                candidate.body = .srvRply(SLPSrvRply(errorCode: rply.errorCode, entries: kept + [entry]))
-                if let encoded = try? encode(candidate), encoded.count <= maxBytes {
-                    kept.append(entry)
-                } else {
-                    break
-                }
-            }
-            truncated.body = .srvRply(SLPSrvRply(errorCode: rply.errorCode, entries: kept))
-            return try encode(truncated)
-
+            truncated.body = fit(rply.entries) { .srvRply(SLPSrvRply(errorCode: rply.errorCode, entries: $0)) }
         case .srvTypeRply(let rply):
-            var kept: [String] = []
-            for st in rply.serviceTypes {
-                var candidate = truncated
-                candidate.body = .srvTypeRply(SLPSrvTypeRply(errorCode: rply.errorCode, serviceTypes: kept + [st]))
-                if let encoded = try? encode(candidate), encoded.count <= maxBytes {
-                    kept.append(st)
-                } else {
-                    break
-                }
+            truncated.body = fit(rply.serviceTypes) {
+                .srvTypeRply(SLPSrvTypeRply(errorCode: rply.errorCode, serviceTypes: $0))
             }
-            truncated.body = .srvTypeRply(SLPSrvTypeRply(errorCode: rply.errorCode, serviceTypes: kept))
-            return try encode(truncated)
-
         case .attrRply(let rply):
-            var kept: [SLPAttribute] = []
-            for attr in rply.attributes {
-                var candidate = truncated
-                candidate.body = .attrRply(SLPAttrRply(errorCode: rply.errorCode, attributes: kept + [attr]))
-                if let encoded = try? encode(candidate), encoded.count <= maxBytes {
-                    kept.append(attr)
-                } else {
-                    break
-                }
+            truncated.body = fit(rply.attributes) {
+                .attrRply(SLPAttrRply(errorCode: rply.errorCode, attributes: $0))
             }
-            truncated.body = .attrRply(SLPAttrRply(errorCode: rply.errorCode, attributes: kept))
-            return try encode(truncated)
-
         case .saAdvert(let advert):
-            var kept: [SLPAttribute] = []
-            for attr in advert.attributes {
-                var candidate = truncated
-                candidate.body = .saAdvert(SLPSAAdvert(url: advert.url, scopes: advert.scopes, attributes: kept + [attr]))
-                if let encoded = try? encode(candidate), encoded.count <= maxBytes {
-                    kept.append(attr)
-                } else {
-                    break
-                }
+            truncated.body = fit(advert.attributes) {
+                .saAdvert(SLPSAAdvert(url: advert.url, scopes: advert.scopes, attributes: $0))
             }
-            truncated.body = .saAdvert(SLPSAAdvert(url: advert.url, scopes: advert.scopes, attributes: kept))
-            return try encode(truncated)
-
         default:
-            return try encode(truncated)
+            break
         }
+        return try encode(truncated)
     }
 
     /// Encode an SLPv1 message with its 12-byte header (RFC 2165 §4) and version-1 body layout.
     private static func encodeV1(_ packet: SLPPacket) throws -> Data {
         let charset = packet.charEncoding
+        let bodyData = try encodeV1Body(packet.body, charset: charset)
+
+        // RFC 2165 §4: Length is 16-bit total message length including the 12-byte header.
+        let totalLength = SLPConstants.v1HeaderSize + bodyData.count
+        guard totalLength <= Int(UInt16.max) else {
+            throw SLPCodecError.invalidField("SLPv1 message length \(totalLength) exceeds 65535")
+        }
+
+        var flags = SLPv1Flags()
+        if packet.isOverflow { flags.insert(.overflow) }
+        if packet.isFresh { flags.insert(.fresh) }
+
+        // RFC 2165 §4: Language Code is strictly 2 lowercase ASCII ISO 639:1988 bytes (offsets 6..7).
+        let langBytes = twoByteV1LanguageCode(packet.languageTag)
+
+        var out = Data(capacity: totalLength)
+        out.append(SLPVersion.v1.rawValue)     // Offset 0: Version = 0x01
+        out.append(packet.function.rawValue)   // Offset 1: Function
+        appendUInt16(&out, UInt16(totalLength)) // Offsets 2..3: 16-bit total length
+        out.append(flags.rawValue)             // Offset 4: O|M|U|A|F|rsvd(3)
+        out.append(0x00)                       // Offset 5: Dialect (MUST be 0 per RFC 2165 §4)
+        out.append(langBytes[0])               // Offset 6: ISO 639 byte 0
+        out.append(langBytes[1])               // Offset 7: ISO 639 byte 1
+        appendUInt16(&out, charset)            // Offsets 8..9: IANA MIBEnum charset
+        appendUInt16(&out, packet.xid)         // Offsets 10..11: Transaction ID
+        out.append(bodyData)
+        return out
+    }
+
+    /// The message after the header (RFC 2165 §5–§13).
+    private static func encodeV1Body(_ body: SLPMessageBody, charset: UInt16) throws -> Data {
         var bodyData = Data()
 
-        switch packet.body {
+        switch body {
         case .srvRqst(let req):
             // RFC 2165 §5: PRList followed by a SINGLE combined predicate string
             // `<srvtype>[.<na>]/[<scope>]/[<where>]/` (all three `/` delimiters required).
@@ -170,39 +171,44 @@ public enum SLPCodec {
             // SAAdvert (Function-ID 11) was introduced in SLPv2 (RFC 2608 §8.6) and does not exist in RFC 2165.
             throw SLPCodecError.unsupportedFunction(SLPFunction.saAdvert.rawValue)
         }
-
-        // RFC 2165 §4: Length is 16-bit total message length including the 12-byte header.
-        let totalLength = SLPConstants.v1HeaderSize + bodyData.count
-        guard totalLength <= Int(UInt16.max) else {
-            throw SLPCodecError.invalidField("SLPv1 message length \(totalLength) exceeds 65535")
-        }
-
-        var flags = SLPv1Flags()
-        if packet.isOverflow { flags.insert(.overflow) }
-        if packet.isFresh { flags.insert(.fresh) }
-
-        // RFC 2165 §4: Language Code is strictly 2 lowercase ASCII ISO 639:1988 bytes (offsets 6..7).
-        let langBytes = twoByteV1LanguageCode(packet.languageTag)
-
-        var out = Data(capacity: totalLength)
-        out.append(SLPVersion.v1.rawValue)     // Offset 0: Version = 0x01
-        out.append(packet.function.rawValue)   // Offset 1: Function
-        appendUInt16(&out, UInt16(totalLength)) // Offsets 2..3: 16-bit total length
-        out.append(flags.rawValue)             // Offset 4: O|M|U|A|F|rsvd(3)
-        out.append(0x00)                       // Offset 5: Dialect (MUST be 0 per RFC 2165 §4)
-        out.append(langBytes[0])               // Offset 6: ISO 639 byte 0
-        out.append(langBytes[1])               // Offset 7: ISO 639 byte 1
-        appendUInt16(&out, charset)            // Offsets 8..9: IANA MIBEnum charset
-        appendUInt16(&out, packet.xid)         // Offsets 10..11: Transaction ID
-        out.append(bodyData)
-        return out
+        return bodyData
     }
 
     /// Encode an SLPv2 message with its 14-byte + Language Tag header (RFC 2608 §8) and version-2 body layout.
     private static func encodeV2(_ packet: SLPPacket) throws -> Data {
+        let bodyData = encodeV2Body(packet.body)
+
+        // RFC 2608 §8: Total message length is a 24-bit big-endian integer including the full header.
+        let langBytes = Data(packet.languageTag.utf8)
+        let headerSize = SLPConstants.v2FixedHeaderSize + langBytes.count
+        let totalLength = headerSize + bodyData.count
+        guard totalLength <= 0x00FF_FFFF else {
+            throw SLPCodecError.invalidField("SLPv2 message length \(totalLength) exceeds 24-bit max")
+        }
+
+        var flags = SLPv2Flags()
+        if packet.isOverflow { flags.insert(.overflow) }
+        if packet.isFresh { flags.insert(.fresh) }
+        if packet.isMulticast { flags.insert(.requestMulticast) }
+
+        var out = Data(capacity: totalLength)
+        out.append(SLPVersion.v2.rawValue)        // Offset 0: Version = 0x02
+        out.append(packet.function.rawValue)      // Offset 1: Function-ID
+        appendUInt24(&out, UInt32(totalLength))   // Offsets 2..4: 24-bit total length
+        appendUInt16(&out, flags.rawValue)        // Offsets 5..6: 16-bit flags (O|F|R|rsvd)
+        appendUInt24(&out, 0)                     // Offsets 7..9: 24-bit Next Extension Offset (0 = none)
+        appendUInt16(&out, packet.xid)            // Offsets 10..11: 16-bit XID
+        appendUInt16(&out, UInt16(langBytes.count)) // Offsets 12..13: Language Tag Length
+        out.append(langBytes)                     // Offsets 14..<(14+L): RFC 1766 Language Tag
+        out.append(bodyData)
+        return out
+    }
+
+    /// The message after the header (RFC 2608 §8–§10).
+    private static func encodeV2Body(_ body: SLPMessageBody) -> Data {
         var bodyData = Data()
 
-        switch packet.body {
+        switch body {
         case .srvRqst(let req):
             // RFC 2608 §8.1: PRList + ServiceType + ScopeList + Predicate + SLP SPI (all UTF-8).
             appendLengthPrefixedUTF8(&bodyData, req.prList.joined(separator: ","))
@@ -264,31 +270,7 @@ public enum SLPCodec {
             appendLengthPrefixedUTF8(&bodyData, formatted)
             bodyData.append(0x00) // # of Auth blocks = 0
         }
-
-        // RFC 2608 §8: Total message length is a 24-bit big-endian integer including the full header.
-        let langBytes = Data(packet.languageTag.utf8)
-        let headerSize = SLPConstants.v2FixedHeaderSize + langBytes.count
-        let totalLength = headerSize + bodyData.count
-        guard totalLength <= 0x00FF_FFFF else {
-            throw SLPCodecError.invalidField("SLPv2 message length \(totalLength) exceeds 24-bit max")
-        }
-
-        var flags = SLPv2Flags()
-        if packet.isOverflow { flags.insert(.overflow) }
-        if packet.isFresh { flags.insert(.fresh) }
-        if packet.isMulticast { flags.insert(.requestMulticast) }
-
-        var out = Data(capacity: totalLength)
-        out.append(SLPVersion.v2.rawValue)        // Offset 0: Version = 0x02
-        out.append(packet.function.rawValue)      // Offset 1: Function-ID
-        appendUInt24(&out, UInt32(totalLength))   // Offsets 2..4: 24-bit total length
-        appendUInt16(&out, flags.rawValue)        // Offsets 5..6: 16-bit flags (O|F|R|rsvd)
-        appendUInt24(&out, 0)                     // Offsets 7..9: 24-bit Next Extension Offset (0 = none)
-        appendUInt16(&out, packet.xid)            // Offsets 10..11: 16-bit XID
-        appendUInt16(&out, UInt16(langBytes.count)) // Offsets 12..13: Language Tag Length
-        out.append(langBytes)                     // Offsets 14..<(14+L): RFC 1766 Language Tag
-        out.append(bodyData)
-        return out
+        return bodyData
     }
 
     // MARK: Decode
@@ -336,14 +318,30 @@ public enum SLPCodec {
         let charEncoding = try cursor.readUInt16()               // Offsets 8..9: IANA MIBEnum charset
         let xid = try cursor.readUInt16()                        // Offsets 10..11: Transaction ID
 
-        let body: SLPMessageBody
+        let body = try decodeV1Body(function: function, cursor: &cursor, flags: flags, charset: charEncoding)
+        return SLPPacket(
+            version: .v1,
+            xid: xid,
+            languageTag: lang,
+            isMulticast: false,
+            isOverflow: flags.contains(.overflow),
+            isFresh: flags.contains(.fresh),
+            charEncoding: charEncoding,
+            body: body
+        )
+    }
+
+    /// The message after the header (RFC 2165 §5–§13).
+    private static func decodeV1Body(
+        function: SLPFunction, cursor: inout Cursor, flags: SLPv1Flags, charset charEncoding: UInt16
+    ) throws -> SLPMessageBody {
         switch function {
         case .srvRqst:
             // RFC 2165 §5: PRList + combined `<srvtype>[.<na>]/[<scope>]/[<where>]/` predicate.
             let prStr = try readLengthPrefixedString(&cursor, charset: charEncoding)
             let predStr = try readLengthPrefixedString(&cursor, charset: charEncoding)
             let parsed = parseV1Predicate(predStr)
-            body = .srvRqst(SLPSrvRqst(
+            return .srvRqst(SLPSrvRqst(
                 prList: splitCommaList(prStr),
                 serviceType: parsed.serviceType,
                 scopes: parsed.scope.isEmpty ? [] : [parsed.scope],
@@ -366,7 +364,7 @@ public enum SLPCodec {
                 }
                 entries.append(SLPURLEntry(lifetime: lifetime, url: url))
             }
-            body = .srvRply(SLPSrvRply(errorCode: errCode, entries: entries))
+            return .srvRply(SLPSrvRply(errorCode: errCode, entries: entries))
 
         case .attrRqst:
             // RFC 2165 §12: PRList + URL/ServiceType + Scope + SelectList.
@@ -374,7 +372,7 @@ public enum SLPCodec {
             let url = try readLengthPrefixedString(&cursor, charset: charEncoding)
             let scopeStr = try readLengthPrefixedString(&cursor, charset: charEncoding)
             let selectStr = try readLengthPrefixedString(&cursor, charset: charEncoding)
-            body = .attrRqst(SLPAttrRqst(
+            return .attrRqst(SLPAttrRqst(
                 prList: splitCommaList(prStr),
                 urlOrServiceType: url,
                 scopes: scopeStr.isEmpty ? [] : [scopeStr],
@@ -392,7 +390,7 @@ public enum SLPCodec {
                 try skipV1AuthBlock(&cursor)
             }
             let attrs = SLPAttributeCodec.parse(attrStr, version: .v1)
-            body = .attrRply(SLPAttrRply(errorCode: errCode, attributes: attrs))
+            return .attrRply(SLPAttrRply(errorCode: errCode, attributes: attrs))
 
         case .srvTypeRqst:
             // RFC 2165 §7: PRList + NamingAuthority (`0x0000` IANA / `0xFFFF` all / explicit) + Scope.
@@ -408,7 +406,7 @@ public enum SLPCodec {
                 namingAuthority = .named(decodeString(naBytes, charset: charEncoding))
             }
             let scopeStr = try readLengthPrefixedString(&cursor, charset: charEncoding)
-            body = .srvTypeRqst(SLPSrvTypeRqst(
+            return .srvTypeRqst(SLPSrvTypeRqst(
                 prList: splitCommaList(prStr),
                 namingAuthority: namingAuthority,
                 scopes: scopeStr.isEmpty ? [] : [scopeStr]
@@ -424,22 +422,11 @@ public enum SLPCodec {
             for _ in 0..<count {
                 types.append(try readLengthPrefixedString(&cursor, charset: charEncoding))
             }
-            body = .srvTypeRply(SLPSrvTypeRply(errorCode: errCode, serviceTypes: types))
+            return .srvTypeRply(SLPSrvTypeRply(errorCode: errCode, serviceTypes: types))
 
         default:
-            throw SLPCodecError.unsupportedFunction(fnByte)
+            throw SLPCodecError.unsupportedFunction(function.rawValue)
         }
-
-        return SLPPacket(
-            version: .v1,
-            xid: xid,
-            languageTag: lang,
-            isMulticast: false,
-            isOverflow: flags.contains(.overflow),
-            isFresh: flags.contains(.fresh),
-            charEncoding: charEncoding,
-            body: body
-        )
     }
 
     /// Decode an SLPv2 packet according to RFC 2608 §8–§10.
@@ -473,7 +460,23 @@ public enum SLPCodec {
             cursor.limit = data.startIndex + nextExtOffset
         }
 
-        let body: SLPMessageBody
+        let body = try decodeV2Body(function: function, cursor: &cursor)
+        return SLPPacket(
+            version: .v2,
+            xid: xid,
+            languageTag: langTag,
+            isMulticast: flags.contains(.requestMulticast),
+            isOverflow: flags.contains(.overflow),
+            isFresh: flags.contains(.fresh),
+            charEncoding: SLPConstants.charsetUTF8,
+            body: body
+        )
+    }
+
+    /// The message after the header (RFC 2608 §8–§10).
+    private static func decodeV2Body(
+        function: SLPFunction, cursor: inout Cursor
+    ) throws -> SLPMessageBody {
         switch function {
         case .srvRqst:
             // RFC 2608 §8.1: PRList + ServiceType + ScopeList + Predicate + SPI.
@@ -482,7 +485,7 @@ public enum SLPCodec {
             let scopeStr = try readLengthPrefixedUTF8(&cursor)
             let predicate = try readLengthPrefixedUTF8(&cursor)
             let spi = try readLengthPrefixedUTF8(&cursor)
-            body = .srvRqst(SLPSrvRqst(
+            return .srvRqst(SLPSrvRqst(
                 prList: splitCommaList(prStr),
                 serviceType: srvType,
                 scopes: splitCommaList(scopeStr),
@@ -509,7 +512,7 @@ public enum SLPCodec {
                 }
                 entries.append(SLPURLEntry(lifetime: lifetime, url: url))
             }
-            body = .srvRply(SLPSrvRply(errorCode: errCode, entries: entries))
+            return .srvRply(SLPSrvRply(errorCode: errCode, entries: entries))
 
         case .attrRqst:
             // RFC 2608 §10.3: PRList + URL/ServiceType + ScopeList + TagList + SPI.
@@ -518,7 +521,7 @@ public enum SLPCodec {
             let scopeStr = try readLengthPrefixedUTF8(&cursor)
             let tagStr = try readLengthPrefixedUTF8(&cursor)
             let spi = try readLengthPrefixedUTF8(&cursor)
-            body = .attrRqst(SLPAttrRqst(
+            return .attrRqst(SLPAttrRqst(
                 prList: splitCommaList(prStr),
                 urlOrServiceType: url,
                 scopes: splitCommaList(scopeStr),
@@ -537,7 +540,7 @@ public enum SLPCodec {
                 }
             }
             let attrs = SLPAttributeCodec.parse(attrStr, version: .v2)
-            body = .attrRply(SLPAttrRply(errorCode: errCode, attributes: attrs))
+            return .attrRply(SLPAttrRply(errorCode: errCode, attributes: attrs))
 
         case .srvTypeRqst:
             // RFC 2608 §10.1: PRList + NamingAuthority (`0x0000` IANA / `0xFFFF` all / explicit) + ScopeList.
@@ -553,7 +556,7 @@ public enum SLPCodec {
                 namingAuthority = .named(String(decoding: naBytes, as: UTF8.self))
             }
             let scopeStr = try readLengthPrefixedUTF8(&cursor)
-            body = .srvTypeRqst(SLPSrvTypeRqst(
+            return .srvTypeRqst(SLPSrvTypeRqst(
                 prList: splitCommaList(prStr),
                 namingAuthority: namingAuthority,
                 scopes: splitCommaList(scopeStr)
@@ -563,7 +566,7 @@ public enum SLPCodec {
             // RFC 2608 §10.2: ErrorCode + 16-bit byte length + comma-delimited string list.
             let errCode = try cursor.readUInt16()
             let listStr = cursor.remaining >= 2 ? try readLengthPrefixedUTF8(&cursor) : ""
-            body = .srvTypeRply(SLPSrvTypeRply(errorCode: errCode, serviceTypes: splitCommaList(listStr)))
+            return .srvTypeRply(SLPSrvTypeRply(errorCode: errCode, serviceTypes: splitCommaList(listStr)))
 
         case .saAdvert:
             // RFC 2608 §8.6: URL + ScopeList + AttrList + NumAuths + AuthBlocks (no ErrorCode).
@@ -576,26 +579,15 @@ public enum SLPCodec {
                     try skipV2AuthBlock(&cursor)
                 }
             }
-            body = .saAdvert(SLPSAAdvert(
+            return .saAdvert(SLPSAAdvert(
                 url: url,
                 scopes: splitCommaList(scopeStr),
                 attributes: SLPAttributeCodec.parse(attrStr, version: .v2)
             ))
 
         default:
-            throw SLPCodecError.unsupportedFunction(fnByte)
+            throw SLPCodecError.unsupportedFunction(function.rawValue)
         }
-
-        return SLPPacket(
-            version: .v2,
-            xid: xid,
-            languageTag: langTag,
-            isMulticast: flags.contains(.requestMulticast),
-            isOverflow: flags.contains(.overflow),
-            isFresh: flags.contains(.fresh),
-            charEncoding: SLPConstants.charsetUTF8,
-            body: body
-        )
     }
 
     // MARK: SLPv1 Predicate & Service Hash Helpers
