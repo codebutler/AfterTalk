@@ -343,21 +343,3 @@ final class PeerOriginTable: Sendable {
         return origin
     }
 }
-
-/// ASCII whitespace trimmer compatible with both full `Foundation` and `FoundationEssentials` on WASI.
-func p2pTrimASCII(_ raw: String) -> String {
-    var start = raw.startIndex
-    var end = raw.endIndex
-    while start < end && (raw[start] == " " || raw[start] == "\t" || raw[start] == "\n" || raw[start] == "\r") {
-        start = raw.index(after: start)
-    }
-    while end > start {
-        let prev = raw.index(before: end)
-        if raw[prev] == " " || raw[prev] == "\t" || raw[prev] == "\n" || raw[prev] == "\r" {
-            end = prev
-        } else {
-            break
-        }
-    }
-    return String(raw[start..<end])
-}

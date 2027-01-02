@@ -16,6 +16,7 @@ private let logger = Logger(label: "com.codebutler.aftertalk.lobby")
 /// It passes on what others say also when nobody at this node is in the Lobby. It doesn't know how the
 /// links work: whoever has one calls ``connect(_:to:send:)``, ``receive(_:from:)`` and ``disconnect(_:)``.
 public actor LobbyService {
+    /// What changed.
     public enum Update: Sendable, Equatable {
         /// Someone said something. Lines come in an order in which an answer is never before its question.
         case line(LobbyLine)
@@ -25,6 +26,7 @@ public actor LobbyService {
         case sealed(LobbySealed)
     }
 
+    /// Why something can't be done in the Lobby.
     public enum Problem: Error, Sendable, Equatable {
         case isOff, noText, tooLong, noName, hasLeft, notTrusted, noPicture
     }

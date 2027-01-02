@@ -366,14 +366,8 @@ extension AppState {
     // MARK: - Printer Node Drop
 
     private func resolvePrinterServer(for node: NetworkMapNode) -> DiscoveredServer? {
-        if let id = node.printerID,
-           let direct = chooserPrinters.printers.first(where: { $0.id == id }) {
-            return direct
-        }
+        if let printer = networkMapPrinter(for: node) { return printer }
         if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
-            if let byAddr = chooserPrinters.printers.first(where: { $0.network == net && $0.node == nd }) {
-                return byAddr
-            }
             let nbpType = node.rawServiceNames.first(where: { PrinterDrivers.driver(forNBPType: $0) != nil })
                 ?? "LaserWriter"
             return DiscoveredServer(

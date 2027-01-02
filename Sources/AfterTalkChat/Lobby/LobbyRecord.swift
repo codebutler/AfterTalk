@@ -60,6 +60,7 @@ public struct LobbyStamp: Sendable, Hashable, Codable, Comparable {
 ///
 /// Integers are big-endian.
 public struct LobbyRecord: Sendable, Hashable, Codable {
+    /// What the record is for, as it is sent.
     public enum Kind: UInt8, Sendable {
         /// Part of the conversation. All nodes keep it and pass it on.
         case line = 1

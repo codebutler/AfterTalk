@@ -1,6 +1,7 @@
 // GUIActionsTests.swift
 // AfterTalkGUITests
 
+import AfterTalkClient
 import AfterTalkMCP
 import Foundation
 import MCP
@@ -104,6 +105,35 @@ struct GUIActionsTests {
         #expect(throws: AfterTalkMCPError.self) {
             try run("network_map.set_host_icon", ["title": "Quadra", "icon": "toaster"])
         }
+    }
+
+    @Test("An AI assistant can open the tunnels' item, and selecting a Mac inside opens what hides it")
+    func mapNodeOpens() throws {
+        app.seedNetworkMapRouters()
+        let map = app.networkMapState
+        defer { app.routerService.clearDemo() }
+        #expect(try run("network_map.set_open", ["title": "aurp tunnels"])["open"] == .bool(true))
+        #expect(app.buildNetworkMapSnapshot().node(withID: NetworkMapSnapshot.tunnelGroupNodeID)?.isOpen == true)
+        #expect(throws: AfterTalkMCPError.self) { try run("network_map.set_open", ["title": "Cafe Server"]) }
+
+        _ = try run("network_map.select_node", ["title": "Cafe Server"])
+        let selected = try #require(map.selectedNodeID)
+        #expect(!app.buildNetworkMapSnapshot().isHidden(selected))
+
+        // Closing it again moves the selection out of it.
+        _ = try run("network_map.set_open", ["title": "AURP Tunnels", "open": false])
+        #expect(map.selectedNodeID == NetworkMapSnapshot.tunnelGroupNodeID)
+    }
+
+    @Test("The tunnels' item takes the user's name, and an empty one brings the first back")
+    func tunnelGroupName() {
+        app.seedNetworkMapRouters()
+        defer { app.routerService.clearDemo() }
+        func title() -> String? { app.buildNetworkMapSnapshot().node(withID: NetworkMapSnapshot.tunnelGroupNodeID)?.title }
+        app.renameNetworkMapTunnelGroup(" GlobalTalk ")
+        #expect(title() == "GlobalTalk")
+        app.renameNetworkMapTunnelGroup("  ")
+        #expect(title() == NetworkMapSnapshot.defaultTunnelGroupName)
     }
 
     @Test("Actions on a window that is not open are errors", arguments: [

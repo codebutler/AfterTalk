@@ -121,8 +121,14 @@ extension NBPBrowseService {
 
         private var sendCount = 0
         private var lastLookup = Date.distantPast
-        /// The zone that each lookup was for, by its NBP ID, which the replies repeat.
-        var askedZones: [UInt8: String] = [:]
+        /// What each lookup was for, by its NBP ID, which the replies repeat.
+        var asked: [UInt8: Asked] = [:]
+
+        struct Asked {
+            let zone: String
+            /// For the Network Map, not for the Chooser.
+            var isForMap = false
+        }
 
         var isDue: Bool {
             Date().timeIntervalSince(lastLookup) >= Self.intervals[min(sendCount, Self.intervals.count - 1)]
@@ -156,6 +162,15 @@ extension NBPBrowseService {
                 try await sendLookup(with: client, on: interface, progress: &progress)
                 progress.noteSent()
             }
+            if let router = routerByInterface[interface], let wanted = zonesForMap(),
+               let zone = zoneSweep.next(
+                   of: wanted.names.filter { !AppleTalkNameCodec.equalsCaseInsensitive($0, selectedZone) }, open: wanted.open
+               ) {
+                let id = UInt8.random(in: 1...255)
+                progress.asked[id] = .init(zone: zone, isForMap: true)
+                try await sendBroadcastRequest(for: zone, id: id, to: router, with: client)
+                publishSoon()
+            }
             for question in dueRoomQuestions(on: interface) {
                 try? await client.io.sendDDP(
                     destination: question.room, sourceSocket: client.socket,
@@ -166,7 +181,7 @@ extension NBPBrowseService {
             // On a quiet network nothing arrives for minutes, and the next lookup must not wait for that.
             if let datagram = try await client.io.nextDatagram(before: .now + .milliseconds(250)) {
                 if datagram.protocolType == DDPConstants.protocolNBP {
-                    takeLookupReply(datagram, on: interface, askedZones: progress.askedZones)
+                    takeLookupReply(datagram, on: interface, asked: progress.asked)
                 } else if datagram.protocolType == DDPConstants.protocolATP {
                     takeRoomAnswer(datagram)
                 } else if datagram.protocolType == RTMPConstants.dataProtocolType,
@@ -200,7 +215,7 @@ extension NBPBrowseService {
             // No router, so no zones either. The zone chosen in the Chooser belongs to a router on
             // another interface and says nothing about this one: all nodes here are asked.
             let id = UInt8.random(in: 1...255)
-            progress.askedZones[id] = "*"
+            progress.asked[id] = .init(zone: "*")
             let nbpRequest = NBPBuilder.lookupPacket(
                 object: "=",
                 type: "=",
@@ -230,11 +245,18 @@ extension NBPBrowseService {
         guard zoneMatchesInterface else { return }
         let effectiveZone = router.effectiveNBPZone(for: targetZone)
         let id = UInt8.random(in: 1...255)
-        progress.askedZones[id] = targetZone == "*" ? effectiveZone : targetZone
+        progress.asked[id] = .init(zone: targetZone == "*" ? effectiveZone : targetZone)
+        try await sendBroadcastRequest(for: effectiveZone, id: id, to: router, with: client)
+    }
+
+    /// Asks `router` for all names in `zone`.
+    private func sendBroadcastRequest(
+        for zone: String, id: UInt8, to router: AppleTalkRouterInfo, with client: AppleTalkClient
+    ) async throws {
         let brRq = NBPBuilder.broadcastRequestPacket(
             object: "=",
             type: "=",
-            zone: effectiveZone,
+            zone: zone,
             id: id,
             address: client.address
         )
@@ -251,11 +273,12 @@ extension NBPBrowseService {
         )
     }
 
-    private func takeLookupReply(_ datagram: AppleTalkDatagram, on interface: String, askedZones: [UInt8: String]) {
+    private func takeLookupReply(_ datagram: AppleTalkDatagram, on interface: String, asked: [UInt8: LookupProgress.Asked]) {
         let tuples = NBPParser.parseLookupReply(datagram.payload)
         guard !tuples.isEmpty else { return }
         let now = Date()
-        let askedZone = datagram.payload.dropFirst().first.flatMap { askedZones[$0] } ?? "*"
+        let lookup = datagram.payload.dropFirst().first.flatMap { asked[$0] }
+        let askedZone = lookup?.zone ?? "*"
         for tuple in tuples {
             // Per Inside AppleTalk Ch. 7: non-extended responders may echo "*"
             // even when queried for a named zone. Without a router no zone is known.
@@ -271,7 +294,11 @@ extension NBPBrowseService {
                 lastSeen: now,
                 isUnavailable: false
             )
-            add(entity, heardOn: interface)
+            if lookup?.isForMap == true {
+                zoneSweep.add(entity, in: askedZone)
+            } else {
+                add(entity, heardOn: interface)
+            }
             publishSoon()
         }
     }

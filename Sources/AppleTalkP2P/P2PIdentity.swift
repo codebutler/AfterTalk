@@ -729,7 +729,7 @@ public enum Secp256k1Schnorr {
 /// The identity of the browser build. The page's JavaScript (`p2p-crypto.mjs`) keeps the keys; Swift
 /// knows only the peer ID and what follows from it.
 public struct NodeIdentity: Sendable, Equatable {
-    /// Set by `aftertalk-host.mjs` before `wasi_gui_init`.
+    /// Set by `aftertalk-host.mjs` before `wasi_gui_init`. `nonisolated(unsafe)`: the browser build has only one thread.
     public nonisolated(unsafe) static var hostInjectedIdentity: NodeIdentity?
 
     public let peerID: String

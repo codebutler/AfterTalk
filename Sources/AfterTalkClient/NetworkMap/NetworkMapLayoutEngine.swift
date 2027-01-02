@@ -1,7 +1,8 @@
 // NetworkMapLayoutEngine.swift
 // AfterTalkClient
 //
-// 3-level orthogonal tree layout engine for the interactive Network Map.
+// Orthogonal tree layout engine for the interactive Network Map: the hub, what leads to a network, and its
+// devices. Routers and zones on a network can hold further levels.
 //
 // Invariants enforced by `NetworkMapLayoutEngine`:
 // 1. Every polyline segment in every edge is strictly horizontal or vertical
@@ -25,9 +26,12 @@ public enum NetworkMapLayoutEngine {
     public static let hubSize = (width: 192.0, height: 50.0)
     public static let gatewaySize = (width: 184.0, height: 46.0)
     public static let deviceSize = (width: 166.0, height: 48.0)
+    public static let zoneSize = (width: 200.0, height: 30.0)
 
     // Orthogonal tree spacing
     public static let rowGap = 14.0
+    /// Between two closed zones, which are one line high.
+    public static let zoneRowGap = 8.0
     public static let colGap = 16.0
     public static let topDownSubtreeGap = 28.0
     public static let leftRightSubtreeGap = 26.0
@@ -104,17 +108,17 @@ public enum NetworkMapLayoutEngine {
             if n == 0 {
                 mode = .empty
                 width = gatewaySize.width
-            } else if singleBranch && n == 1 {
+            } else if singleBranch && n == 1 && devs[0].kind.isDevice {
                 mode = .single
                 width = max(gatewaySize.width, deviceSize.width)
-            } else if singleBranch && n <= 5 {
+            } else if singleBranch && n <= 5 && devs.allSatisfy(\.kind.isDevice) {
                 // Single active fabric with 2-5 devices: centered horizontal bus row
                 mode = .hrow
                 width = max(gatewaySize.width, Double(n) * deviceSize.width + Double(n - 1) * colGap)
             } else {
                 // Multi-fabric (or 6+ devices on one fabric): uniform 1-column left-rail tree for ALL n >= 1
                 mode = .spine
-                width = max(gatewaySize.width, spineDeviceIndentX + deviceSize.width)
+                width = max(gatewaySize.width, branchWidth(of: gw, childrenByParent))
             }
             return Subtree(gateway: gw, devices: devs, mode: mode, width: width)
         }
@@ -202,6 +206,87 @@ public enum NetworkMapLayoutEngine {
             for splitX in interiorSplitXs {
                 tapDots.append(NetworkMapTapDot(x: splitX, y: topBusY, fabric: .etherTalk, isTrunk: true))
             }
+        }
+
+        /// Place the children of `parent` in a column below it, along a vertical rail. A child with children of its
+        /// own gets a rail too. `pathToNode` leads from the hub to a point at half the height of `parent`.
+        /// - Returns: the bottom of the last node.
+        @discardableResult
+        func addRail(
+            below parent: NetworkMapNode, _ rect: NetworkMapRect, firstChildY: Double, pathToNode: [NetworkMapPoint]
+        ) -> Double {
+            let children = childrenByParent[parent.id] ?? []
+            let spineX = (rect.minX + spineOffsetX).rounded()
+            let childX = (rect.minX + spineDeviceIndentX).rounded()
+            let railPath = pathToNode + [
+                NetworkMapPoint(x: spineX, y: rect.midY),
+                NetworkMapPoint(x: spineX, y: rect.maxY),
+            ]
+            var lastY = rect.maxY.rounded()
+            var nextY = firstChildY
+            var bottom = rect.maxY
+            for (idx, child) in children.enumerated() {
+                let size = size(of: child)
+                let childY = nextY.rounded()
+                let midY = (childY + size.height * 0.5).rounded()
+                let childRect = NetworkMapRect(x: childX, y: childY, width: size.width, height: size.height)
+                placed.append(NetworkMapNodeLayout(node: child, rect: childRect))
+
+                // Vertical rail segment (segmented per row so dashes anchor symmetrically!)
+                let packets = child.packetCounter &+ parent.packetCounter
+                let railSeg = fabricEdge(
+                    id: "rail:\(parent.id):\(idx)",
+                    from: parent.id,
+                    to: child.id,
+                    fabric: parent.fabric,
+                    style: .solid,
+                    packets: packets
+                )
+                routedEdges.append(NetworkMapEdgeLayout(
+                    id: railSeg.id,
+                    edge: railSeg,
+                    points: [
+                        NetworkMapPoint(x: spineX, y: lastY),
+                        NetworkMapPoint(x: spineX, y: midY),
+                    ]
+                ))
+
+                // Horizontal tap into the child's card
+                let tapSeg = fabricEdge(
+                    id: edgeByToID[child.id]?.id ?? "edge:\(parent.id)->\(child.id)",
+                    from: parent.id,
+                    to: child.id,
+                    fabric: parent.fabric,
+                    style: .solid,
+                    packets: packets
+                )
+                routedEdges.append(NetworkMapEdgeLayout(
+                    id: tapSeg.id,
+                    edge: tapSeg,
+                    points: [
+                        NetworkMapPoint(x: spineX, y: midY),
+                        NetworkMapPoint(x: childX, y: midY),
+                    ],
+                    tapStart: true
+                ))
+
+                // Crisp 5x5 tap dot at EVERY device tap point (first, middle, AND last!)
+                tapDots.append(NetworkMapTapDot(x: spineX, y: midY, fabric: parent.fabric))
+
+                let childPath = railPath + [
+                    NetworkMapPoint(x: spineX, y: midY),
+                    NetworkMapPoint(x: childX, y: midY),
+                ]
+                pulsePaths[child.id] = simplifyOrthogonal(childPath)
+                bottom = addRail(
+                    below: child, childRect, firstChildY: childRect.maxY + rowGap, pathToNode: childPath
+                )
+                lastY = midY
+                if idx + 1 < children.count {
+                    nextY = bottom + gap(between: child, and: children[idx + 1])
+                }
+            }
+            return bottom
         }
 
         var cursorX = (-totalW * 0.5).rounded()
@@ -375,65 +460,9 @@ public enum NetworkMapLayoutEngine {
 
             case .spine:
                 // Straight vertical fabric rail dropping 100% straight down from gwX + 10 (ZERO bend!)
-                let spineX = (gwX + spineOffsetX).rounded()
-                let devX = (cursorX + spineDeviceIndentX).rounded()
-                var lastY = (gwY + gatewaySize.height).rounded()
-
-                for (idx, dev) in st.devices.enumerated() {
-                    let dy = (devStartY + Double(idx) * (deviceSize.height + rowGap)).rounded()
-                    let midY = (dy + deviceSize.height * 0.5).rounded()
-                    let devRect = NetworkMapRect(x: devX, y: dy, width: deviceSize.width, height: deviceSize.height)
-                    placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
-
-                    // Vertical rail segment (segmented per row so dashes anchor symmetrically!)
-                    let railSeg = fabricEdge(
-                        id: "rail:\(st.gateway.id):\(idx)",
-                        from: st.gateway.id,
-                        to: dev.id,
-                        fabric: st.gateway.fabric,
-                        style: fabricStyle,
-                        packets: dev.packetCounter &+ st.gateway.packetCounter
-                    )
-                    routedEdges.append(NetworkMapEdgeLayout(
-                        id: railSeg.id,
-                        edge: railSeg,
-                        points: [
-                            NetworkMapPoint(x: spineX, y: lastY),
-                            NetworkMapPoint(x: spineX, y: midY),
-                        ]
-                    ))
-
-                    // Horizontal tap into device card
-                    let tapSeg = fabricEdge(
-                        id: edgeByToID[dev.id]?.id ?? "edge:\(st.gateway.id)->\(dev.id)",
-                        from: st.gateway.id,
-                        to: dev.id,
-                        fabric: st.gateway.fabric,
-                        style: fabricStyle,
-                        packets: dev.packetCounter &+ st.gateway.packetCounter
-                    )
-                    routedEdges.append(NetworkMapEdgeLayout(
-                        id: tapSeg.id,
-                        edge: tapSeg,
-                        points: [
-                            NetworkMapPoint(x: spineX, y: midY),
-                            NetworkMapPoint(x: devX, y: midY),
-                        ],
-                        tapStart: true
-                    ))
-
-                    // Crisp 5x5 tap dot at EVERY device tap point (first, middle, AND last!)
-                    tapDots.append(NetworkMapTapDot(x: spineX, y: midY, fabric: st.gateway.fabric))
-
-                    pulsePaths[dev.id] = simplifyOrthogonal(gwPath + [
-                        NetworkMapPoint(x: gwTopX, y: gwY + gatewaySize.height * 0.5),
-                        NetworkMapPoint(x: spineX, y: gwY + gatewaySize.height * 0.5),
-                        NetworkMapPoint(x: spineX, y: gwY + gatewaySize.height),
-                        NetworkMapPoint(x: spineX, y: midY),
-                        NetworkMapPoint(x: devX, y: midY),
-                    ])
-                    lastY = midY
-                }
+                addRail(below: st.gateway, gwRect, firstChildY: devStartY, pathToNode: gwPath + [
+                    NetworkMapPoint(x: gwTopX, y: gwRect.midY),
+                ])
             }
 
             cursorX += st.width + topDownSubtreeGap
@@ -500,13 +529,13 @@ public enum NetworkMapLayoutEngine {
             if n == 0 {
                 mode = .empty
                 height = gatewaySize.height
-            } else if n == 1 {
+            } else if n == 1 && childrenByParent[devs[0].id] == nil {
                 mode = .single
-                height = max(gatewaySize.height, deviceSize.height)
+                height = max(gatewaySize.height, size(of: devs[0]).height)
             } else {
                 // Uniform straight vertical splitter bar (ZERO detour bends, ZERO card-to-card chaining!)
                 mode = .vcol
-                height = max(gatewaySize.height, Double(n) * deviceSize.height + Double(n - 1) * rowGap)
+                height = branchHeight(of: gw, childrenByParent)
             }
             return Subtree(gateway: gw, devices: devs, mode: mode, height: height)
         }
@@ -595,6 +624,96 @@ public enum NetworkMapLayoutEngine {
             }
         }
 
+        /// Place the children of `parent` in a column to the right of it, along a vertical splitter bar. A child with
+        /// children of its own gets a column too. `pathToNode` leads from the hub to the left edge of `parent`.
+        func addColumn(
+            rightOf parent: NetworkMapNode, _ rect: NetworkMapRect, centerY cy: Double, pathToNode: [NetworkMapPoint]
+        ) {
+            let children = childrenByParent[parent.id] ?? []
+            guard !children.isEmpty else { return }
+            let subBusX = (rect.maxX + 17.0).rounded()
+            let childX = (rect.maxX + 34.0).rounded()
+            let stemPath = pathToNode + [
+                NetworkMapPoint(x: rect.maxX, y: cy),
+                NetworkMapPoint(x: subBusX, y: cy),
+            ]
+
+            // Straight horizontal exit from the parent to the vertical splitter bar
+            let stemEdge = fabricEdge(
+                id: "stem:\(parent.id)",
+                from: parent.id,
+                to: parent.id,
+                fabric: parent.fabric,
+                style: .solid,
+                packets: parent.packetCounter
+            )
+            routedEdges.append(NetworkMapEdgeLayout(id: stemEdge.id, edge: stemEdge, points: Array(stemPath.suffix(2))))
+
+            var childMidYs: [Double] = []
+            var nextY = (cy - columnHeight(of: children, childrenByParent) * 0.5).rounded()
+            for (idx, child) in children.enumerated() {
+                let size = size(of: child)
+                let slotHeight = branchHeight(of: child, childrenByParent)
+                let childY = (nextY + (slotHeight - size.height) * 0.5).rounded()
+                let midY = (childY + size.height * 0.5).rounded()
+                childMidYs.append(midY)
+                let childRect = NetworkMapRect(x: childX, y: childY, width: size.width, height: size.height)
+                placed.append(NetworkMapNodeLayout(node: child, rect: childRect))
+
+                let tapEdge = fabricEdge(
+                    id: edgeByToID[child.id]?.id ?? "edge:\(parent.id)->\(child.id)",
+                    from: parent.id,
+                    to: child.id,
+                    fabric: parent.fabric,
+                    style: .solid,
+                    packets: child.packetCounter &+ parent.packetCounter
+                )
+                routedEdges.append(NetworkMapEdgeLayout(
+                    id: tapEdge.id,
+                    edge: tapEdge,
+                    points: [
+                        NetworkMapPoint(x: subBusX, y: midY),
+                        NetworkMapPoint(x: childX, y: midY),
+                    ],
+                    tapStart: true
+                ))
+
+                // Crisp 5x5 tap dot at EVERY device tap point (first, middle, AND last!)
+                tapDots.append(NetworkMapTapDot(x: subBusX, y: midY, fabric: parent.fabric))
+
+                let childPath = stemPath + [
+                    NetworkMapPoint(x: subBusX, y: midY),
+                    NetworkMapPoint(x: childX, y: midY),
+                ]
+                pulsePaths[child.id] = simplifyOrthogonal(childPath)
+                addColumn(rightOf: child, childRect, centerY: midY, pathToNode: childPath)
+                if idx + 1 < children.count {
+                    nextY += slotHeight + gap(between: child, and: children[idx + 1])
+                }
+            }
+
+            // Segment vertical splitter bar per tap point for symmetric integer dashes
+            let allYs = Array(Set([cy] + childMidYs)).sorted()
+            for k in 0..<max(0, allYs.count - 1) {
+                let segEdge = fabricEdge(
+                    id: "bus:\(parent.id):\(k)",
+                    from: parent.id,
+                    to: parent.id,
+                    fabric: parent.fabric,
+                    style: .solid,
+                    packets: parent.packetCounter
+                )
+                routedEdges.append(NetworkMapEdgeLayout(
+                    id: segEdge.id,
+                    edge: segEdge,
+                    points: [
+                        NetworkMapPoint(x: subBusX, y: allYs[k]),
+                        NetworkMapPoint(x: subBusX, y: allYs[k + 1]),
+                    ]
+                ))
+            }
+        }
+
         for (si, st) in subtrees.enumerated() {
             let cy = gwCenters[si]
             let gwRect = NetworkMapRect(
@@ -657,9 +776,10 @@ public enum NetworkMapLayoutEngine {
 
             case .single:
                 let dev = st.devices[0]
+                let size = size(of: dev)
                 let dx = devStartX
-                let dy = (cy - deviceSize.height * 0.5).rounded()
-                let devRect = NetworkMapRect(x: dx, y: dy, width: deviceSize.width, height: deviceSize.height)
+                let dy = (cy - size.height * 0.5).rounded()
+                let devRect = NetworkMapRect(x: dx, y: dy, width: size.width, height: size.height)
                 placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
 
                 let devEdge = fabricEdge(
@@ -684,86 +804,7 @@ public enum NetworkMapLayoutEngine {
                 ])
 
             case .vcol:
-                let subBusX = (gwX + gatewaySize.width + 17.0).rounded()
-                let colH = Double(st.devices.count) * deviceSize.height + Double(st.devices.count - 1) * rowGap
-                let startY = (cy - colH * 0.5).rounded()
-                let devX = devStartX
-
-                // Straight horizontal exit from gateway to vertical splitter bar
-                let stemEdge = fabricEdge(
-                    id: "stem:\(st.gateway.id)",
-                    from: st.gateway.id,
-                    to: st.gateway.id,
-                    fabric: st.gateway.fabric,
-                    style: fabricStyle,
-                    packets: st.gateway.packetCounter
-                )
-                routedEdges.append(NetworkMapEdgeLayout(
-                    id: stemEdge.id,
-                    edge: stemEdge,
-                    points: [
-                        NetworkMapPoint(x: gwX + gatewaySize.width, y: cy),
-                        NetworkMapPoint(x: subBusX, y: cy),
-                    ]
-                ))
-
-                var devMidYs: [Double] = []
-                for (idx, dev) in st.devices.enumerated() {
-                    let dy = (startY + Double(idx) * (deviceSize.height + rowGap)).rounded()
-                    let dcy = (dy + deviceSize.height * 0.5).rounded()
-                    devMidYs.append(dcy)
-                    let devRect = NetworkMapRect(x: devX, y: dy, width: deviceSize.width, height: deviceSize.height)
-                    placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
-
-                    let tapEdge = fabricEdge(
-                        id: edgeByToID[dev.id]?.id ?? "edge:\(st.gateway.id)->\(dev.id)",
-                        from: st.gateway.id,
-                        to: dev.id,
-                        fabric: st.gateway.fabric,
-                        style: fabricStyle,
-                        packets: dev.packetCounter &+ st.gateway.packetCounter
-                    )
-                    routedEdges.append(NetworkMapEdgeLayout(
-                        id: tapEdge.id,
-                        edge: tapEdge,
-                        points: [
-                            NetworkMapPoint(x: subBusX, y: dcy),
-                            NetworkMapPoint(x: devX, y: dcy),
-                        ],
-                        tapStart: true
-                    ))
-
-                    // Crisp 5x5 tap dot at EVERY device tap point (first, middle, AND last!)
-                    tapDots.append(NetworkMapTapDot(x: subBusX, y: dcy, fabric: st.gateway.fabric))
-
-                    pulsePaths[dev.id] = simplifyOrthogonal(gwPath + [
-                        NetworkMapPoint(x: gwX + gatewaySize.width, y: cy),
-                        NetworkMapPoint(x: subBusX, y: cy),
-                        NetworkMapPoint(x: subBusX, y: dcy),
-                        NetworkMapPoint(x: devX, y: dcy),
-                    ])
-                }
-
-                // Segment vertical splitter bar per tap point for symmetric integer dashes
-                let allYs = Array(Set([cy] + devMidYs)).sorted()
-                for k in 0..<max(0, allYs.count - 1) {
-                    let segEdge = fabricEdge(
-                        id: "bus:\(st.gateway.id):\(k)",
-                        from: st.gateway.id,
-                        to: st.gateway.id,
-                        fabric: st.gateway.fabric,
-                        style: fabricStyle,
-                        packets: st.gateway.packetCounter
-                    )
-                    routedEdges.append(NetworkMapEdgeLayout(
-                        id: segEdge.id,
-                        edge: segEdge,
-                        points: [
-                            NetworkMapPoint(x: subBusX, y: allYs[k]),
-                            NetworkMapPoint(x: subBusX, y: allYs[k + 1]),
-                        ]
-                    ))
-                }
+                addColumn(rightOf: st.gateway, gwRect, centerY: cy, pathToNode: gwPath)
             }
         }
 
@@ -804,7 +845,10 @@ public enum NetworkMapLayoutEngine {
 
     private static func orderedGateways(in snapshot: NetworkMapSnapshot) -> [NetworkMapNode] {
         snapshot.nodes
-            .filter { $0.kind.isGateway }
+            .filter { node in
+                // Only a router can be attached to another network instead of the hub.
+                node.kind.isGateway && !(node.kind == .routerGateway && !snapshot.ancestors(of: node.id).isEmpty)
+            }
             .sorted { a, b in
                 if a.fabric.sortRank != b.fabric.sortRank {
                     return a.fabric.sortRank < b.fabric.sortRank
@@ -815,23 +859,65 @@ public enum NetworkMapLayoutEngine {
             }
     }
 
+    /// The nodes that hang from each gateway, zone and router, without those inside a closed node.
     private static func devicesByParent(in snapshot: NetworkMapSnapshot) -> [String: [NetworkMapNode]] {
         var result: [String: [NetworkMapNode]] = [:]
-        for node in snapshot.nodes where node.kind.isDevice {
-            if let pid = node.parentID {
+        for node in snapshot.nodes where node.parentID != snapshot.hub.id && node.id != snapshot.hub.id {
+            if let pid = node.parentID, !snapshot.isHidden(node.id) {
                 result[pid, default: []].append(node)
             }
         }
-        // Always order computers first and dedicated printers after, alphabetically within each group
+        /// Zones first, then computers, dedicated printers and the routers on this network.
+        func rank(_ node: NetworkMapNode) -> Int {
+            switch node.kind {
+            case .zone: 0
+            case .routerGateway: 3
+            default: node.isDedicatedPrinter ? 2 : 1
+            }
+        }
         for key in result.keys {
             result[key]?.sort { lhs, rhs in
-                if lhs.isDedicatedPrinter != rhs.isDedicatedPrinter {
-                    return !lhs.isDedicatedPrinter
-                }
+                if rank(lhs) != rank(rhs) { return rank(lhs) < rank(rhs) }
                 return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
             }
         }
         return result
+    }
+
+    private static func size(of node: NetworkMapNode) -> (width: Double, height: Double) {
+        switch node.kind {
+        case .hub: hubSize
+        case .zone: zoneSize
+        case .localDevice, .remoteDevice, .arapClient: deviceSize
+        case .localPort, .p2pPeer, .routerGateway, .arapGateway, .tunnelGroup: gatewaySize
+        }
+    }
+
+    private static func gap(between node: NetworkMapNode, and next: NetworkMapNode) -> Double {
+        node.kind == .zone && next.kind == .zone && node.isOpen != true ? zoneRowGap : rowGap
+    }
+
+    /// The width of a node with everything below it, in the top-down map.
+    private static func branchWidth(
+        of node: NetworkMapNode, _ childrenByParent: [String: [NetworkMapNode]]
+    ) -> Double {
+        let children = childrenByParent[node.id] ?? []
+        let widest = children.map { spineDeviceIndentX + branchWidth(of: $0, childrenByParent) }.max() ?? 0
+        return max(size(of: node).width, widest)
+    }
+
+    /// The height of a node with everything to the right of it, in the left-to-right map.
+    private static func branchHeight(
+        of node: NetworkMapNode, _ childrenByParent: [String: [NetworkMapNode]]
+    ) -> Double {
+        max(size(of: node).height, columnHeight(of: childrenByParent[node.id] ?? [], childrenByParent))
+    }
+
+    private static func columnHeight(
+        of nodes: [NetworkMapNode], _ childrenByParent: [String: [NetworkMapNode]]
+    ) -> Double {
+        let gaps = zip(nodes, nodes.dropFirst()).reduce(0) { $0 + gap(between: $1.0, and: $1.1) }
+        return nodes.reduce(gaps) { $0 + branchHeight(of: $1, childrenByParent) }
     }
 
     private static func fabricEdge(

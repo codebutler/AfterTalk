@@ -29,6 +29,7 @@
           }
         ],
         "disk": "snow/System-6.0.8-v1.HD.hda",
+        "diskChanges": "./disk-changes/System-6.0.8-v1.HD.hda.gz",
         "extraDisks": [],
         "pram": "snow/se30-pram.bin"
       }
@@ -52,6 +53,7 @@
         "engineWasm": "basiliskii/BasiliskII.wasm",
         "rom": "basiliskii/Quadra-650.rom",
         "disk": "basiliskii/System-7.5-v2.HD.dsk",
+        "diskChanges": "./disk-changes/System-7.5-v2.HD.dsk.gz",
         "extraDisks": []
       }
     },
@@ -76,6 +78,7 @@
         "engineWasm": "basiliskii/BasiliskII.wasm",
         "rom": "basiliskii/Quadra-650.rom",
         "disk": "basiliskii/MacOS-8.1-v1.HD.dsk",
+        "diskChanges": "./disk-changes/MacOS-8.1-v1.HD.dsk.gz",
         "extraDisks": []
       }
     },
@@ -98,6 +101,7 @@
         "engineWasm": "sheepshaver/SheepShaver.wasm",
         "rom": "sheepshaver/New-World.rom",
         "disk": "sheepshaver/MacOS-9.0.4-v1.HD.dsk",
+        "diskChanges": "./disk-changes/MacOS-9.0.4-v1.HD.dsk.gz",
         "extraDisks": []
       }
     }

@@ -142,18 +142,21 @@ public struct NetworkDefaults: Equatable, Sendable {
 }
 
 /// The networks that a service asked for, to tell whether other ``NetworkDefaults`` move it.
-final class NetworkUse: @unchecked Sendable {
-    private let lock = PlatformLock()
-    private var specs: [DaemonTransportSpec?] = []
-    private var usesReceiveInterface = false
+final class NetworkUse: Sendable {
+    private struct State {
+        var specs: [DaemonTransportSpec?] = []
+        var usesReceiveInterface = false
+    }
 
-    func add(_ spec: DaemonTransportSpec?) { lock.withLock { specs.append(spec) } }
+    private let state = Locked(State())
+
+    func add(_ spec: DaemonTransportSpec?) { state.withLock { $0.specs.append(spec) } }
     /// For a service that opens its connections by itself.
-    func addReceiveInterface() { lock.withLock { usesReceiveInterface = true } }
+    func addReceiveInterface() { state.withLock { $0.usesReceiveInterface = true } }
 
     func differs(between old: NetworkDefaults, and new: NetworkDefaults) -> Bool {
         guard old != new else { return false }
-        let (specs, usesReceiveInterface) = lock.withLock { (self.specs, self.usesReceiveInterface) }
+        let (specs, usesReceiveInterface) = state.withLock { ($0.specs, $0.usesReceiveInterface) }
         if old.receiveInterface != new.receiveInterface, usesReceiveInterface || !specs.isEmpty { return true }
         // Nil for settings that do not work, and `.some(nil)` for all networks.
         func network(_ defaults: NetworkDefaults, _ spec: DaemonTransportSpec?) -> NetworkTransport?? {

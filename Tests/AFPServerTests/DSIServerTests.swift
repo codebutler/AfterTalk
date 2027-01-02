@@ -705,6 +705,20 @@ struct DSIServerTests {
         deinit { close(descriptor) }
     }
 
+    @Test("A client that asks for the server's status before it is known gets it, and no empty one", .timeLimit(.minutes(1)))
+    func earlyStatus() async throws {
+        let server = DSIServer(name: "S", host: "127.0.0.1", port: 0)
+        try await server.startListening()
+        let client = DSISession(host: "127.0.0.1", port: await server.boundPort)
+        try await client.connect()
+        let status = Task { try await client.getServerStatus() }
+        try await Task.sleep(for: .milliseconds(200))
+        await server.setServerInfo { Data([1, 2, 3]) }
+        #expect(try await status.value == Data([1, 2, 3]))
+        await client.disconnect()
+        await server.stopListening()
+    }
+
     @Test("A client that stops reading holds up neither the other sessions nor the server's stop", .timeLimit(.minutes(1)))
     func stalledClient() async throws {
         // Everybody is overdue as soon as maintenance runs; the test runs it by hand.

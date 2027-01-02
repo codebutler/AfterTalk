@@ -39,6 +39,16 @@ struct NetworkMapPacketPulse {
 final class NetworkMapViewState {
     var orientation: NetworkMapOrientation = NetworkMapOrientation.load()
     var selectedNodeID: String?
+    /// The nodes that the user opened or closed, by ID, kept for the next start.
+    var openNodes = UserDefaults.standard.dictionary(forKey: openNodesKey) as? [String: Bool] ?? [:]
+    /// The user's name for the item with all AURP tunnels.
+    var tunnelGroupName = UserDefaults.standard.string(forKey: tunnelGroupNameKey)
+    static let openNodesKey = "networkMapOpenNodes"
+    static let tunnelGroupNameKey = "networkMapTunnelGroupName"
+    @State var showRenameTunnelGroup = false
+    @State var newTunnelGroupName = ""
+    /// Whether the camera stands still only because a node was opened, and not because the user moved it.
+    private var isHeldAfterToggle = false
     /// When non-nil alongside `selectedNodeID`, keyboard Tab focus is on that specific mini service icon inside the card.
     var focusedServiceCapability: NetworkMapServiceCapability?
     /// True only during keyboard navigation (`Tab`, arrows); cleared immediately on mouse click.
@@ -101,7 +111,7 @@ final class NetworkMapViewState {
     var targetPanX: Float? = nil
     var targetPanY: Float? = nil
     var hasFittedOnce: Bool = false
-    var hasManualCamera: Bool = false
+    var hasManualCamera: Bool = false { didSet { isHeldAfterToggle = false } }
     var lastTopologyKey: String = ""
     var lastOrientation: NetworkMapOrientation?
     var lastViewportSize: ImVec2 = ImVec2(0, 0)
@@ -228,6 +238,25 @@ final class NetworkMapViewState {
         }
     }
 
+    /// Below this zoom, the text on the cards is hard to read.
+    private static let readableZoom: Float = 0.7
+
+    /// Call after a node was opened or closed. The map is fitted to the window again, unless it would become too small
+    /// to read or the user has moved it. Then the node's card stays where it was.
+    func settle(afterTogglingNodeAt old: NetworkMapRect, to new: NetworkMapRect, bounds: NetworkMapRect) {
+        let fitted = Self.fittingZoom(for: bounds, in: lastViewportSize)
+        if !hasManualCamera || isHeldAfterToggle, fitted >= min(zoom, Self.readableZoom) {
+            hasManualCamera = false
+            return
+        }
+        let isHeld = isHeldAfterToggle || !hasManualCamera
+        hasManualCamera = true
+        isHeldAfterToggle = isHeld
+        cancelSmoothPan()
+        panX += Float(new.minX - old.minX)
+        panY += Float(new.minY - old.minY)
+    }
+
     /// Requests a clean auto-fit on the next render frame.
     func requestFit() {
         cancelSmoothPan()
@@ -235,22 +264,27 @@ final class NetworkMapViewState {
         hasManualCamera = false
     }
 
+    private static let fitPadTop: Float = 20
+    /// Leaves comfortable breathing room above the bottom legend & zoom controls.
+    private static let fitPadBottom: Float = 44
+
+    private static func fittingZoom(for bounds: NetworkMapRect, in viewport: ImVec2) -> Float {
+        let usableW = max(80, viewport.x - 52)
+        let usableH = max(80, viewport.y - fitPadTop - fitPadBottom)
+        let scaleX = usableW / Float(max(1.0, bounds.width))
+        let scaleY = usableH / Float(max(1.0, bounds.height))
+        return min(1.08, max(0.36, min(scaleX, scaleY)))
+    }
+
     /// Computes and applies an exact auto-fit camera framing `bounds` cleanly inside `viewport`.
     func fit(bounds: NetworkMapRect, in viewport: ImVec2) {
         guard viewport.x > 40, viewport.y > 40 else { return }
         cancelSmoothPan()
-        let padX: Float = 26
-        let padTop: Float = 20
-        let padBottom: Float = 44 // Leave comfortable breathing room above the bottom legend & zoom controls
-        let usableW = max(80, viewport.x - padX * 2)
-        let usableH = max(80, viewport.y - padTop - padBottom)
-        let scaleX = usableW / Float(max(1.0, bounds.width))
-        let scaleY = usableH / Float(max(1.0, bounds.height))
-        let targetZoom = min(1.08, max(0.36, min(scaleX, scaleY)))
+        let targetZoom = Self.fittingZoom(for: bounds, in: viewport)
 
         zoom = targetZoom
         panX = Float(bounds.midX)
-        let verticalBias = (padBottom - padTop) * 0.5 / targetZoom
+        let verticalBias = (Self.fitPadBottom - Self.fitPadTop) * 0.5 / targetZoom
         panY = Float(bounds.midY) + verticalBias
         hasFittedOnce = true
         lastViewportSize = viewport
@@ -412,7 +446,9 @@ final class NetworkMapViewState {
 
         for node in snapshot.nodes where node.kind.isDevice {
             if let new = newTraffic(of: node) {
-                if let parentID = node.parentID {
+                let shownID = snapshot.shownNodeID(for: node.id)
+                let gatewayIDs = snapshot.ancestors(of: shownID)
+                for parentID in snapshot.ancestors(of: node.id) {
                     var acc = childTrafficByParent[parentID] ?? PacketCounts()
                     acc.rx &+= new.rx
                     acc.tx &+= new.tx
@@ -420,17 +456,17 @@ final class NetworkMapViewState {
                     childTrafficByParent[parentID] = acc
                 }
 
-                if let path = layout.wirePath(fromHubTo: node.id), path.count >= 2 {
+                if let path = layout.wirePath(fromHubTo: shownID), path.count >= 2 {
                     if new.tx > 0 || new.rx > 0 {
                         if new.tx > 0 {
                             spawnPulse(
                                 path: path,
                                 fabric: node.fabric,
                                 fromID: NetworkMapSnapshot.hubNodeID,
-                                toID: node.id,
+                                toID: shownID,
                                 reverse: false
                             )
-                            if let parentID = node.parentID {
+                            for parentID in gatewayIDs {
                                 blinkLED(nodeID: parentID, mode: .tx)
                             }
                         }
@@ -438,11 +474,11 @@ final class NetworkMapViewState {
                             spawnPulse(
                                 path: path,
                                 fabric: node.fabric,
-                                fromID: node.id,
+                                fromID: shownID,
                                 toID: NetworkMapSnapshot.hubNodeID,
                                 reverse: true
                             )
-                            if let parentID = node.parentID {
+                            for parentID in gatewayIDs {
                                 blinkLED(nodeID: parentID, mode: .rx)
                             }
                         }
@@ -451,16 +487,16 @@ final class NetworkMapViewState {
                         spawnPulse(
                             path: path,
                             fabric: node.fabric,
-                            fromID: reverse ? node.id : NetworkMapSnapshot.hubNodeID,
-                            toID: reverse ? NetworkMapSnapshot.hubNodeID : node.id,
+                            fromID: reverse ? shownID : NetworkMapSnapshot.hubNodeID,
+                            toID: reverse ? NetworkMapSnapshot.hubNodeID : shownID,
                             reverse: reverse
                         )
-                        if let parentID = node.parentID {
+                        for parentID in gatewayIDs {
                             blinkLED(nodeID: parentID, mode: reverse ? .rx : .tx)
                         }
                     }
                 } else {
-                    blinkLED(nodeID: node.id, mode: new.rx > 0 ? .rx : .tx)
+                    blinkLED(nodeID: shownID, mode: new.rx > 0 ? .rx : .tx)
                 }
             }
         }
@@ -474,20 +510,21 @@ final class NetworkMapViewState {
         for node in snapshot.nodes where node.kind.isGateway {
             if let new = newTraffic(of: node) {
                 let child = childTraffic[node.id] ?? PacketCounts()
+                let shownID = snapshot.shownNodeID(for: node.id)
 
                 let unaccountedRx = new.rx > child.rx ? (new.rx - child.rx) : 0
                 let unaccountedTx = new.tx > child.tx ? (new.tx - child.tx) : 0
                 let unaccountedTotal = new.total > child.total ? (new.total - child.total) : 0
 
                 if unaccountedTx > 0 || unaccountedRx > 0 || (new.rx == 0 && new.tx == 0 && unaccountedTotal > 0) {
-                    if let path = layout.wirePath(fromHubTo: node.id), path.count >= 2 {
+                    if let path = layout.wirePath(fromHubTo: shownID), path.count >= 2 {
                         if unaccountedTx > 0 || unaccountedRx > 0 {
                             if unaccountedTx > 0 {
                                 spawnPulse(
                                     path: path,
                                     fabric: node.fabric,
                                     fromID: NetworkMapSnapshot.hubNodeID,
-                                    toID: node.id,
+                                    toID: shownID,
                                     reverse: false
                                 )
                             }
@@ -495,7 +532,7 @@ final class NetworkMapViewState {
                                 spawnPulse(
                                     path: path,
                                     fabric: node.fabric,
-                                    fromID: node.id,
+                                    fromID: shownID,
                                     toID: NetworkMapSnapshot.hubNodeID,
                                     reverse: true
                                 )
@@ -505,13 +542,13 @@ final class NetworkMapViewState {
                             spawnPulse(
                                 path: path,
                                 fabric: node.fabric,
-                                fromID: reverse ? node.id : NetworkMapSnapshot.hubNodeID,
-                                toID: reverse ? NetworkMapSnapshot.hubNodeID : node.id,
+                                fromID: reverse ? shownID : NetworkMapSnapshot.hubNodeID,
+                                toID: reverse ? NetworkMapSnapshot.hubNodeID : shownID,
                                 reverse: reverse
                             )
                         }
                     } else {
-                        blinkLED(nodeID: node.id, mode: unaccountedRx > 0 ? .rx : .tx)
+                        blinkLED(nodeID: shownID, mode: unaccountedRx > 0 ? .rx : .tx)
                     }
                 }
             }
@@ -534,28 +571,29 @@ final class NetworkMapViewState {
                 let prev = lastFlowCounters[key] ?? 0
 
                 if count > prev {
-                    if let path = layout.wirePath(fromNodeID: flow.sourceNodeID, toNodeID: flow.destinationNodeID),
-                       path.count >= 2 {
+                    let sourceID = snapshot.shownNodeID(for: flow.sourceNodeID)
+                    let destinationID = snapshot.shownNodeID(for: flow.destinationNodeID)
+                    if let path = layout.wirePath(fromNodeID: sourceID, toNodeID: destinationID), path.count >= 2 {
                         spawnPulse(
                             path: path,
                             fabric: flow.fabric,
-                            fromID: flow.sourceNodeID,
-                            toID: flow.destinationNodeID,
+                            fromID: sourceID,
+                            toID: destinationID,
                             reverse: false
                         )
                         // When a routed flow crosses two distinct Level-2 gateways (transiting
                         // AfterTalk's Hub trunk), blink the traversed gateways & Hub; keep Hub
                         // and gateway LEDs completely idle on same-fabric bus flows!
-                        let srcParent = snapshot.node(withID: flow.sourceNodeID)?.parentID
-                        let dstParent = snapshot.node(withID: flow.destinationNodeID)?.parentID
-                        if let srcParent, let dstParent, srcParent != dstParent {
-                            blinkLED(nodeID: srcParent, mode: .rx)
+                        let sourceGateways = snapshot.ancestors(of: sourceID)
+                        let destinationGateways = snapshot.ancestors(of: destinationID)
+                        if (sourceGateways.last ?? sourceID) != (destinationGateways.last ?? destinationID) {
+                            sourceGateways.forEach { blinkLED(nodeID: $0, mode: .rx) }
                             blinkLED(nodeID: NetworkMapSnapshot.hubNodeID, mode: .tx)
-                            blinkLED(nodeID: dstParent, mode: .tx)
+                            destinationGateways.forEach { blinkLED(nodeID: $0, mode: .tx) }
                         }
                     } else {
-                        blinkLED(nodeID: flow.sourceNodeID, mode: .tx)
-                        blinkLED(nodeID: flow.destinationNodeID, mode: .rx)
+                        blinkLED(nodeID: sourceID, mode: .tx)
+                        blinkLED(nodeID: destinationID, mode: .rx)
                     }
                 }
 

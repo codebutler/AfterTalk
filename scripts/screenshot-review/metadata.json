@@ -134,6 +134,12 @@
         "05-network-map-inspector": "network-map-inspector",
         "05b-network-map-icon-picker": "network-map-icon-picker",
         "08-network-map-game-tooltip": "network-map-game-tooltip",
+        "09-network-map-tunnels-closed": "network-map-tunnels-closed",
+        "09b-network-map-tunnels-open": "network-map-tunnels",
+        "09c-network-map-tunnels-leftright": "network-map-tunnels-leftright",
+        "09d-network-map-tunnels-menu": "network-map-tunnels-menu",
+        "09e-network-map-tunnels-rename": "network-map-tunnels-rename",
+        "09f-network-map-tunnels-info": "network-map-tunnels-info",
         "06-network-map-chooser-toggle": "network-map-chooser-toggle",
         "07-toolbar-compact": null
       }
@@ -715,6 +721,7 @@
       "network-map-activity.png": "network-map-live-activity",
       "network-map-drop.png": "network-map-drop-upload",
       "network-map-games.png": "network-map-game-tooltip",
+      "network-map-tunnels.png": "network-map-tunnels",
       "network-map.png": "network-map-topdown",
       "packet-monitor.png": "appletalk-tools-packet-monitor",
       "peers-activity.png": "activity-peers-peers",
@@ -1155,6 +1162,54 @@
       "title": "Network Map — Multiplayer Game Session Tooltip",
       "sources": [
         "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-tunnels-closed": {
+      "slug": "network-map-tunnels-closed",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — AURP Tunnels Closed",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-tunnels": {
+      "slug": "network-map-tunnels",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — AURP Tunnels Open by Zone",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-tunnels-leftright": {
+      "slug": "network-map-tunnels-leftright",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — AURP Tunnels, Left-to-Right",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-tunnels-menu": {
+      "slug": "network-map-tunnels-menu",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — AURP Tunnels Menu",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-tunnels-rename": {
+      "slug": "network-map-tunnels-rename",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Rename AURP Tunnels",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/RenameTunnelGroupDialog.swift"
+      ]
+    },
+    "network-map-tunnels-info": {
+      "slug": "network-map-tunnels-info",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — AURP Tunnels Get Info",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/NetworkMapInspectorDialog.swift"
       ]
     },
     "network-map-chooser-toggle": {

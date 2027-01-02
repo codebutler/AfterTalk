@@ -1,8 +1,7 @@
 // MCPToolRegistrar.swift
 // AfterTalkMCP
 //
-// Registers the tools of all profiles, and checks and records every call. The tools themselves are in `Tools/`,
-// `MCPToolRegistrar+PrintAndServices.swift` and `MCPToolRegistrar+P2PAndMounts.swift`.
+// Registers the tools of all profiles, and checks and records every call. The tools themselves are in `Tools/`.
 
 #if !os(WASI)
 import AfterTalkDaemon
@@ -16,9 +15,6 @@ public enum MCPToolRegistrar {
     /// enforcement, and activity logging stay completely uniform across all tools.
     struct Context: Sendable {
         let server: Server
-        /// For the tools whose answer depends on the desktop app.
-        let backend: any AfterTalkMCPBackend
-        /// For all other tools.
         let standalone: StandaloneMCPBackend
         let approvalStore: MCPApprovalStore?
         let defaultClientName: String
@@ -39,30 +35,15 @@ public enum MCPToolRegistrar {
             ["talk_sniff", "talk_packets"].contains(tool.name)
         }
 
-        func add(_ handler: any MCPToolHandler) async {
-            await add(
-                handler.definition,
-                unrecorded: handler.unrecorded,
-                isMutating: { handler.isMutating($0) },
-                handler: { try await handler.call($0, context: $1) }
-            )
-        }
-
         func add(_ handlers: [any MCPToolHandler]) async {
             for handler in handlers {
                 await add(handler)
             }
         }
 
-        /// - Parameter unrecorded: Arguments that the list of recent calls leaves out, such as private messages.
-        func add(
-            _ tool: Tool,
-            mutating: Bool = false,
-            unrecorded: Set<String> = [],
-            isMutating: (@Sendable ([String: Value]) -> Bool)? = nil,
-            staysOnThisComputer: (@Sendable ([String: Value]) -> Bool)? = nil,
-            handler: @escaping @Sendable ([String: Value], Server.HandlerContext) async throws -> CallTool.Result
-        ) async {
+        func add(_ handler: any MCPToolHandler) async {
+            let tool = handler.definition
+            let unrecorded = handler.unrecorded
             let readOnly = standalone.configuration.readOnly
             let isTrafficRefused = !standalone.configuration.allowsConnections && Self.showsTraffic(tool)
             let isAllowed = standalone.configuration.allowsConnections || Self.staysOnThisComputer(tool)
@@ -80,22 +61,22 @@ public enum MCPToolRegistrar {
                     resolvedClientName = await approvalStore?.displayName(for: base) ?? base
                 }
 
-                let effectiveMutating = isMutating?(args) ?? mutating
+                let isMutating = handler.isMutating(args)
                 let clientReadOnly = await approvalStore?.isClientReadOnly(resolvedClientName) ?? false
                 let isReadOnly = readOnly || clientReadOnly
                 let summary = MCPToolRegistrar.summarizeArgs(args.filter { !unrecorded.contains($0.key) })
                 do {
-                    if effectiveMutating && isReadOnly {
+                    if isMutating && isReadOnly {
                         throw AfterTalkMCPError.readOnlyMode(tool.name)
                     }
                     guard !isTrafficRefused else {
                         throw AfterTalkMCPError.trafficNotAllowed(tool.name)
                     }
-                    guard isAllowed || staysOnThisComputer?(args) == true else {
+                    guard isAllowed || handler.staysOnThisComputer(args) else {
                         throw AfterTalkMCPError.connectionsNotAllowed(tool.name)
                     }
                     let result = try await MCPStoredSecrets.$areAllowed.withValue(!isReadOnly) {
-                        try await handler(args, ctx)
+                        try await handler.call(args, context: ctx)
                     }
                     await approvalStore?.recordActivity(
                         clientName: resolvedClientName,
@@ -143,7 +124,6 @@ public enum MCPToolRegistrar {
         let profiles = standalone.configuration.enabledProfiles
         let ctx = Context(
             server: server,
-            backend: backend,
             standalone: standalone,
             approvalStore: approvalStore,
             defaultClientName: defaultClientName,
@@ -153,16 +133,16 @@ public enum MCPToolRegistrar {
         if profiles.contains(.core) {
             await ctx.add(networkTools(backend))
             await ctx.add(fileTools(backend))
-            await registerPrinting(ctx)
+            await ctx.add(printingTools(standalone))
         }
         if profiles.contains(.services) {
-            await registerServices(ctx)
+            await ctx.add(serviceTools(backend))
         }
         if profiles.contains(.p2p) {
-            await registerP2P(ctx)
+            await ctx.add(peerTools(backend))
         }
         if profiles.contains(.mounts) {
-            await registerMounts(ctx)
+            await ctx.add(mountTools(backend))
         }
         if profiles.contains(.remote) {
             await ctx.add(remoteControlTools(standalone))
@@ -209,6 +189,45 @@ public enum MCPToolRegistrar {
             MacEncodeArchiveTool(standalone: standalone),
             MacUnpackArchiveTool(standalone: standalone),
             MacDecodeMediaTool(standalone: standalone),
+        ]
+    }
+
+    private static func printingTools(_ standalone: StandaloneMCPBackend) -> [any MCPToolHandler] {
+        [
+            PrintPrintersTool(standalone: standalone),
+            PrintSendTool(standalone: standalone),
+            PrintUtilityTool(standalone: standalone),
+        ]
+    }
+
+    private static func serviceTools(_ backend: any AfterTalkMCPBackend) -> [any MCPToolHandler] {
+        [
+            ServiceListTool(backend: backend),
+            ServiceStartTool(backend: backend),
+            ServiceStopTool(backend: backend),
+            ServiceStatusTool(backend: backend),
+            ServiceActionTool(backend: backend),
+        ]
+    }
+
+    private static func peerTools(_ backend: any AfterTalkMCPBackend) -> [any MCPToolHandler] {
+        [
+            P2PStatusTool(backend: backend),
+            P2PConfigureTool(backend: backend),
+            P2PLobbyMessagesTool(backend: backend),
+            P2PLobbySendTool(backend: backend),
+            P2PLobbyFileTool(backend: backend),
+            P2PLobbyRequestTrustTool(backend: backend),
+            P2PLobbyBlockTool(backend: backend),
+            P2PPeerTool(backend: backend),
+        ]
+    }
+
+    private static func mountTools(_ backend: any AfterTalkMCPBackend) -> [any MCPToolHandler] {
+        [
+            MountListTool(backend: backend),
+            MountVolumeTool(standalone: backend.standalone),
+            UnmountVolumeTool(standalone: backend.standalone),
         ]
     }
 
