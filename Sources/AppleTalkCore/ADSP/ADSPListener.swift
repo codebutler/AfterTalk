@@ -400,6 +400,13 @@ public actor ADSPListener {
             return
         }
 
+        startConnection(localConnID: localConnID, pairKey: pairKey, request: packet, from: source)
+    }
+
+    /// Creates the connection end for an Open Connection Request, and answers it.
+    private func startConnection(
+        localConnID: UInt16, pairKey: ADSPPairKey, request: ADSPPacket, from source: AppleTalkAddress
+    ) {
         let io = self.io
         let socketNum = self.localSocket
         let conn = ADSPConnection(
@@ -439,7 +446,7 @@ public actor ADSPListener {
         // Everything that waits for this peer happens in its own tasks, so a slow or unreachable
         // one never blocks the other connections on the listening socket.
         Task { [weak self] in
-            guard await conn.startPassiveOpen(request: packet, from: source) else {
+            guard await conn.startPassiveOpen(request: request, from: source) else {
                 await self?.removeConnection(localConnID: localConnID, pairKey: pairKey)
                 return
             }

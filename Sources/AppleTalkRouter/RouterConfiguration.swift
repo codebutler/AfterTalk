@@ -348,154 +348,37 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     /// - `/dev/cu.usbserial-FT1234:300:LocalTalk` (TashTalk shorthand by serial device path)
     public static func parseCLISpec(_ spec: String) throws -> RouterPortConfig {
         let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard !trimmed.isEmpty, let (head, tail) = splitCLISpec(trimmed), let port = identifyPort(head) else {
             throw RouterConfigError.invalidPortSpec(spec)
         }
 
-        // Handle optional `udp://...`, `udp-eth://...`, `udp-eth@...`, `ltoudp@group:port:...`,
-        // and `tashtalk@/dev/...:...` prefixes cleanly without splitting URI colons.
-        var head: String
-        var tailParts: [String]
-        let lowerTrimmed = trimmed.lowercased()
-        if lowerTrimmed.hasPrefix(UDPEthernetSpec.interfacePrefix)
-            || lowerTrimmed.hasPrefix(UDPEthernetSpec.aliasPrefix)
-            || lowerTrimmed.hasPrefix("udp-eth@") {
-            let prefixLen: Int
-            let scheme: String
-            if lowerTrimmed.hasPrefix(UDPEthernetSpec.interfacePrefix) {
-                prefixLen = UDPEthernetSpec.interfacePrefix.count
-                scheme = String(trimmed.prefix(prefixLen))
-            } else if lowerTrimmed.hasPrefix(UDPEthernetSpec.aliasPrefix) {
-                prefixLen = UDPEthernetSpec.aliasPrefix.count
-                scheme = String(trimmed.prefix(prefixLen))
-            } else {
-                prefixLen = "udp-eth@".count
-                scheme = UDPEthernetSpec.interfacePrefix
-            }
-            let rest = String(trimmed.dropFirst(prefixLen))
-            if let atIdx = rest.firstIndex(of: "@") {
-                let localSegment = String(rest[..<atIdx])
-                let afterAt = String(rest[rest.index(after: atIdx)...])
-                let afterParts = afterAt.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-                if afterParts.count >= 2, UInt16(afterParts[0]) != nil {
-                    // Shorthand `udp://<localHost>:<localPort>@<remotePort>:<tail...>`
-                    head = "\(scheme)\(localSegment)@\(afterParts[0])"
-                    tailParts = Array(afterParts.dropFirst(1))
-                } else if afterParts.count >= 3 {
-                    // Full `udp://<localHost>:<localPort>@<remoteHost>:<remotePort>:<tail...>`
-                    head = "\(scheme)\(localSegment)@\(afterParts[0]):\(afterParts[1])"
-                    tailParts = Array(afterParts.dropFirst(2))
-                } else {
-                    throw RouterConfigError.invalidPortSpec(spec)
-                }
-            } else {
-                let parts = rest.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-                // Expect `<host>`, `<port>`, `<mode-or-range>`, [<zones...>]
-                guard parts.count >= 3 else {
-                    throw RouterConfigError.invalidPortSpec(spec)
-                }
-                head = "\(scheme)\(parts[0]):\(parts[1])"
-                tailParts = Array(parts.dropFirst(2))
-            }
-            guard UDPEthernetSpec.parse(head) != nil else {
-                throw RouterConfigError.invalidPortSpec(spec)
-            }
-        } else if lowerTrimmed.hasPrefix("ltoudp@") {
-            let afterAt = String(trimmed.dropFirst("ltoudp@".count))
-            let parts = afterAt.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-            // Expect group, port, range/mode, [zone...]
-            guard parts.count >= 3 else {
-                throw RouterConfigError.invalidPortSpec(spec)
-            }
-            head = "ltoudp@\(parts[0]):\(parts[1])"
-            tailParts = Array(parts.dropFirst(2))
-        } else if trimmed.lowercased().hasPrefix("tashtalk@") {
-            let afterAt = String(trimmed.dropFirst("tashtalk@".count))
-            let parts = afterAt.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count >= 2, !parts[0].isEmpty else {
-                throw RouterConfigError.invalidPortSpec(spec)
-            }
-            head = "tashtalk@\(parts[0])"
-            tailParts = Array(parts.dropFirst())
-        } else {
-            let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count >= 2 else {
-                throw RouterConfigError.invalidPortSpec(spec)
-            }
-            head = parts[0]
-            tailParts = Array(parts.dropFirst())
-        }
-
-        let kind: RouterPortKind
-        let iface: String
-        let portID: String
-        let lowerHead = head.lowercased()
-        if lowerHead == "ltoudp" {
-            kind = .ltoUDP
-            iface = "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
-            portID = "ltoudp"
-        } else if lowerHead.hasPrefix("ltoudp@") {
-            kind = .ltoUDP
-            let rest = String(head.dropFirst("ltoudp@".count))
-            guard let parsed = LToUDPConstants.parseSpec(rest) else {
-                throw RouterConfigError.invalidPortSpec(spec)
-            }
-            iface = "\(parsed.group):\(parsed.port)"
-            portID = "ltoudp"
-        } else if lowerHead == "tashtalk" {
-            // Shorthand `tashtalk:300:LocalTalk` or `tashtalk:nonseed` -> the only USB serial port
-            kind = .tashTalk
-            iface = TashTalkConstants.autoDeviceToken
-            portID = "tashtalk:auto"
-        } else if lowerHead.hasPrefix("tashtalk@") {
-            kind = .tashTalk
-            let rest = String(head.dropFirst("tashtalk@".count))
-            guard let devPath = TashTalkConstants.parseSpec(rest) ?? (rest.isEmpty ? nil : rest) else {
-                throw RouterConfigError.invalidPortSpec(spec)
-            }
-            iface = devPath
-            portID = "tashtalk:\(TashTalkConstants.shortDeviceName(for: devPath))"
-        } else if TashTalkConstants.isSerialDevicePath(head) {
-            kind = .tashTalk
-            iface = head
-            portID = "tashtalk:\(TashTalkConstants.shortDeviceName(for: head))"
-        } else if UDPEthernetSpec.isUDPEthernetInterface(head) {
-            kind = .udpEthernet
-            iface = head
-            portID = iface
-        } else {
-            kind = .etherTalk
-            iface = head
-            portID = iface
-        }
-
-        if tailParts.count == 1 && tailParts[0].lowercased() == "nonseed" {
+        if tail.count == 1 && tail[0].lowercased() == "nonseed" {
             return RouterPortConfig(
-                id: portID,
-                kind: kind,
-                interface: iface,
+                id: port.id,
+                kind: port.kind,
+                interface: port.interface,
                 seedMode: .nonSeed
             )
         }
 
         var mode: RouterSeedMode = .seed
         var idx = 0
-        if tailParts[0].lowercased() == "softseed" {
+        if tail[0].lowercased() == "softseed" {
             mode = .softSeed
             idx = 1
-        } else if tailParts[0].lowercased() == "seed" {
+        } else if tail[0].lowercased() == "seed" {
             mode = .seed
             idx = 1
         }
 
-        guard tailParts.count >= idx + 2 else {
+        guard tail.count >= idx + 2 else {
             throw RouterConfigError.invalidPortSpec(spec)
         }
-        let rangeRaw = tailParts[idx]
-        let zonesRaw = tailParts[(idx + 1)...].joined(separator: ":")
+        let rangeRaw = tail[idx]
+        let zonesRaw = tail[(idx + 1)...].joined(separator: ":")
 
         let range = try parseNetworkRange(rangeRaw)
-        if (kind == .ltoUDP || kind == .tashTalk) && range.start != range.end {
+        if (port.kind == .ltoUDP || port.kind == .tashTalk) && range.start != range.end {
             throw RouterConfigError.invalidNetworkRange(rangeRaw)
         }
 
@@ -504,20 +387,109 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !zones.isEmpty else {
-            throw RouterConfigError.missingSeedZones(iface)
+            throw RouterConfigError.missingSeedZones(port.interface)
         }
 
-        let port = RouterPortConfig(
-            id: portID,
-            kind: kind,
-            interface: iface,
+        let config = RouterPortConfig(
+            id: port.id,
+            kind: port.kind,
+            interface: port.interface,
             seedMode: mode,
             networkRange: range,
             zones: zones,
             defaultZone: zones.first
         )
-        try port.validate()
-        return port
+        try config.validate()
+        return config
+    }
+
+    /// Divides a port specification into the interface and the parts after it: seed mode, range and
+    /// zones. Colons that belong to the interface, as in `udp://127.0.0.1:15000`, don't divide it.
+    /// - Returns: `nil` if a part is missing; otherwise `tail` has at least one element.
+    private static func splitCLISpec(_ spec: String) -> (head: String, tail: [String])? {
+        func parts(of text: Substring) -> [String] {
+            text.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        }
+
+        let lowercased = spec.lowercased()
+        for (prefix, scheme) in [
+            (UDPEthernetSpec.interfacePrefix, nil),
+            (UDPEthernetSpec.aliasPrefix, nil),
+            ("udp-eth@", UDPEthernetSpec.interfacePrefix)
+        ] where lowercased.hasPrefix(prefix) {
+            return splitUDPEthernetSpec(
+                spec.dropFirst(prefix.count), scheme: scheme ?? String(spec.prefix(prefix.count)), parts: parts
+            )
+        }
+        if lowercased.hasPrefix("ltoudp@") {
+            // Group, port, range or mode, [zone...]
+            let fields = parts(of: spec.dropFirst("ltoudp@".count))
+            guard fields.count >= 3 else { return nil }
+            return ("ltoudp@\(fields[0]):\(fields[1])", Array(fields.dropFirst(2)))
+        }
+        if lowercased.hasPrefix("tashtalk@") {
+            let fields = parts(of: spec.dropFirst("tashtalk@".count))
+            guard fields.count >= 2, !fields[0].isEmpty else { return nil }
+            return ("tashtalk@\(fields[0])", Array(fields.dropFirst()))
+        }
+        let fields = parts(of: spec[...])
+        guard fields.count >= 2 else { return nil }
+        return (fields[0], Array(fields.dropFirst()))
+    }
+
+    /// Divides what follows `udp://`: one address, or a local and a remote one with `@` between them.
+    private static func splitUDPEthernetSpec(
+        _ rest: Substring, scheme: String, parts: (Substring) -> [String]
+    ) -> (head: String, tail: [String])? {
+        let head: String
+        let tail: [String]
+        if let atIdx = rest.firstIndex(of: "@") {
+            let local = rest[..<atIdx]
+            let fields = parts(rest[rest.index(after: atIdx)...])
+            if fields.count >= 2, UInt16(fields[0]) != nil {
+                // Shorthand `udp://<localHost>:<localPort>@<remotePort>:<tail...>`
+                head = "\(scheme)\(local)@\(fields[0])"
+                tail = Array(fields.dropFirst(1))
+            } else if fields.count >= 3 {
+                // Full `udp://<localHost>:<localPort>@<remoteHost>:<remotePort>:<tail...>`
+                head = "\(scheme)\(local)@\(fields[0]):\(fields[1])"
+                tail = Array(fields.dropFirst(2))
+            } else {
+                return nil
+            }
+        } else {
+            // `<host>`, `<port>`, `<mode-or-range>`, [<zones...>]
+            let fields = parts(rest)
+            guard fields.count >= 3 else { return nil }
+            head = "\(scheme)\(fields[0]):\(fields[1])"
+            tail = Array(fields.dropFirst(2))
+        }
+        return UDPEthernetSpec.parse(head) == nil ? nil : (head, tail)
+    }
+
+    /// What kind of port the first part of a specification names, and its interface and ID.
+    private static func identifyPort(_ head: String) -> (kind: RouterPortKind, interface: String, id: String)? {
+        let lowerHead = head.lowercased()
+        if lowerHead == "ltoudp" {
+            return (.ltoUDP, "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)", "ltoudp")
+        }
+        if lowerHead.hasPrefix("ltoudp@") {
+            guard let parsed = LToUDPConstants.parseSpec(String(head.dropFirst("ltoudp@".count))) else { return nil }
+            return (.ltoUDP, "\(parsed.group):\(parsed.port)", "ltoudp")
+        }
+        if lowerHead == "tashtalk" {
+            // Shorthand `tashtalk:300:LocalTalk` or `tashtalk:nonseed` -> the only USB serial port
+            return (.tashTalk, TashTalkConstants.autoDeviceToken, "tashtalk:auto")
+        }
+        if lowerHead.hasPrefix("tashtalk@") {
+            let rest = String(head.dropFirst("tashtalk@".count))
+            guard let path = TashTalkConstants.parseSpec(rest) ?? (rest.isEmpty ? nil : rest) else { return nil }
+            return (.tashTalk, path, "tashtalk:\(TashTalkConstants.shortDeviceName(for: path))")
+        }
+        if TashTalkConstants.isSerialDevicePath(head) {
+            return (.tashTalk, head, "tashtalk:\(TashTalkConstants.shortDeviceName(for: head))")
+        }
+        return (UDPEthernetSpec.isUDPEthernetInterface(head) ? .udpEthernet : .etherTalk, head, head)
     }
 
     /// Parse a CLI `--aurp-peer <host[:port]>` specification.
