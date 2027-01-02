@@ -16,13 +16,14 @@ import Utilities
 /// the binary is installed; silently no-ops on hosts without Avahi (e.g. minimal containers/CI).
 /// All `Process` instances are created, stored, and terminated exclusively on `queue` to satisfy
 /// Swift 6.2 strict region isolation (`#RegionIsolation`).
+///
+/// Unchecked because `Process` is not `Sendable`: both programs are used only on `queue`.
 final class LinuxAvahiAdvertiser: @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.avahi")
     private let queue = DispatchQueue(label: "com.codebutler.aftertalk.avahi", qos: .utility)
-    private let lock = PlatformLock()
     private var afpProcess: Process?
     private var adiskProcess: Process?
-    private var serviceName: String = ""
+    private let serviceName = Locked("")
 
     func start(
         name: String,
@@ -35,9 +36,7 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
             logger.debug("avahi-publish-service not found; skipping Linux mDNS advertisement")
             return
         }
-        lock.withLock {
-            self.serviceName = name
-        }
+        serviceName.withLock { $0 = name }
         queue.async { [weak self] in
             guard let self else { return }
             let proc = Self.spawn(
@@ -61,7 +60,7 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
         macAddress: String
     ) {
         guard let binary = Self.findAvahiPublishBinary() else { return }
-        let name = lock.withLock { serviceName }
+        let name = serviceName.withLock { $0 }
         guard !name.isEmpty else { return }
         queue.async { [weak self] in
             self?.publishAdiskOnQueue(binary: binary, name: name, volumes: volumes, macAddress: macAddress)
@@ -79,9 +78,7 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
     /// The block holds `self`: the server lets go of the advertiser as soon as it has stopped it,
     /// and the programs would stay behind if nobody were left to end them.
     private func endOnQueue(then completion: @escaping @Sendable () -> Void = {}) {
-        lock.withLock {
-            serviceName = ""
-        }
+        serviceName.withLock { $0 = "" }
         queue.async {
             if let afp = self.afpProcess {
                 self.afpProcess = nil

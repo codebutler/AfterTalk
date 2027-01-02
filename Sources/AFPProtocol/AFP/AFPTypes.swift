@@ -64,6 +64,7 @@ public struct AFPVolumeInfo: Sendable {
 
     public init() {}
 
+    /// What a volume can do and whether it can be changed: the Attributes word of FPGetVolParms.
     public struct VolumeAttributes: OptionSet, Sendable {
         public let rawValue: UInt16
 
@@ -172,6 +173,7 @@ public struct AFPFileInfo: Sendable {
         self.name = name
     }
 
+    /// Locked, invisible and other marks of a file or folder (*Inside AppleTalk, 2nd Ed.*, pp. 13-17, 13-20).
     public struct FileAttributes: OptionSet, Sendable {
         public let rawValue: UInt16
 
@@ -193,6 +195,7 @@ public struct AFPFileInfo: Sendable {
         public static let setClear = FileAttributes(rawValue: 0x8000)
     }
 
+    /// Owner, group and permission bits of a file or folder, from AFP 3.0 on.
     public struct UnixPermissions: Sendable {
         public var uid: UInt32
         public var gid: UInt32

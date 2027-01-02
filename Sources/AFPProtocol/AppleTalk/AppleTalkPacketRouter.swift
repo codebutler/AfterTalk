@@ -8,7 +8,7 @@ public import AppleTalkCore
 
 // MARK: - Packet Filtering
 
-/// Pure functions for filtering AppleTalk packets
+/// Tells which incoming packets belong to this client.
 public enum AppleTalkPacketFilter {
 
     /// Check if a packet is a self-echo (should be filtered out)
@@ -34,7 +34,7 @@ public enum AppleTalkPacketFilter {
 
 // MARK: - Write Key Generation
 
-/// Pure functions for generating write continuation keys
+/// Makes the key under which a write waits for the server's WriteContinue.
 public enum WriteKeyGenerator {
 
     /// Generate a unique key for a write continuation stream

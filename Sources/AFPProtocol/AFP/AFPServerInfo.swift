@@ -28,6 +28,7 @@ public struct AFPServerInfo: Sendable {
     public let directoryNames: [String]
     public let utf8ServerName: String?
 
+    /// What the server can do: the Flags word of FPGetSrvrInfo (*AFP Version 2.1*, p. 7).
     public struct ServerFlags: OptionSet, Sendable {
         public let rawValue: UInt16
 
@@ -49,6 +50,7 @@ public struct AFPServerInfo: Sendable {
         public static let supportsSuperClient = ServerFlags(rawValue: 0x8000)
     }
 
+    /// An address at which the server can be reached, as FPGetSrvrInfo lists them from AFP 2.2 on.
     public enum NetworkAddress: Sendable {
         case ip(String, UInt16?)  // IPv4 address with optional port
         case ipv6(String, UInt16?)  // IPv6 address with optional port
@@ -58,7 +60,7 @@ public struct AFPServerInfo: Sendable {
 
     public init(data: Data) throws {
         // Use swift-binary-parsing for the main parsing
-        let result: AFPServerInfo = try data.withParserSpan { input in
+        self = try data.withParserSpan { input in
             // Read offset table
             let machineTypeOffset = try UInt16(parsingBigEndian: &input)
             let afpVersionsOffset = try UInt16(parsingBigEndian: &input)
@@ -83,132 +85,112 @@ public struct AFPServerInfo: Sendable {
                 .map { Int($0) }
                 .min() ?? data.count
 
-            let optionalSlotCount: Int
-            if flags.contains(.supportsUTF8ServerName) {
-                optionalSlotCount = 4
-            } else if flags.contains(.supportsOpenDirectory) {
-                optionalSlotCount = 3
-            } else if flags.contains(.supportsTCP) {
-                optionalSlotCount = 2
-            } else if flags.contains(.supportsServerSignature) {
-                optionalSlotCount = 1
-            } else {
-                optionalSlotCount = 0
-            }
+            let slots = Self.optionalOffsets(&input, flags: flags, end: earliestSection)
 
-            if optionalSlotCount > 0 && input.startPosition < earliestSection {
-                if input.startPosition % 2 != 0 && input.count >= 1 {
-                    _ = try? UInt8(parsing: &input)  // Skip alignment pad byte
-                }
-            }
-
-            func readOptionalSlot() -> UInt16 {
-                guard input.startPosition + 2 <= earliestSection, input.count >= 2 else { return 0 }
-                return (try? UInt16(parsingBigEndian: &input)) ?? 0
-            }
-
-            let signatureOffset: UInt16 = optionalSlotCount >= 1 ? readOptionalSlot() : 0
-            let networkAddressesOffset: UInt16 = optionalSlotCount >= 2 ? readOptionalSlot() : 0
-            let directoryNamesOffset: UInt16 = optionalSlotCount >= 3 ? readOptionalSlot() : 0
-            let utf8ServerNameOffset: UInt16 = optionalSlotCount >= 4 ? readOptionalSlot() : 0
-
-            // Parse machine type string at offset (MacRoman)
-            var machineType = ""
-            if machineTypeOffset > 0 {
-                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(machineTypeOffset))
-                machineType = (try? String(parsingMacRomanPascal: &offsetSpan)) ?? ""
-            }
-
-            // Parse AFP version strings at offset
-            var versions: [String] = []
-            if afpVersionsOffset > 0 {
-                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(afpVersionsOffset))
-                if let count = try? UInt8(parsing: &offsetSpan) {
-                    for _ in 0..<count {
-                        if let v = try? String(parsingMacRomanPascal: &offsetSpan) {
-                            versions.append(v)
-                        }
-                    }
-                }
-            }
-
-            // Parse UAM list at offset
-            var uams: [String] = []
-            if uamOffset > 0 {
-                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(uamOffset))
-                if let count = try? UInt8(parsing: &offsetSpan) {
-                    for _ in 0..<count {
-                        if let u = try? String(parsingMacRomanPascal: &offsetSpan) {
-                            uams.append(u)
-                        }
-                    }
-                }
-            }
-
-            // Parse volume icon at offset (optional)
-            var icon: Data? = nil
+            var icon: Data?
             if volumeIconOffset > 0 {
-                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(volumeIconOffset))
-                icon = try? Data(parsing: &offsetSpan, byteCount: 256)  // 128 bytes icon + 128 bytes mask
+                var section = try input.seeking(toAbsoluteOffset: Int(volumeIconOffset))
+                icon = try? Data(parsing: &section, byteCount: 256)  // 128 bytes icon + 128 bytes mask
             }
-
-            // Parse server signature at offset (AFP 2.2+)
-            var signature: Data? = nil
-            if flags.contains(.supportsServerSignature), signatureOffset > 0 {
-                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(signatureOffset))
-                signature = try? Data(parsing: &offsetSpan, byteCount: 16)
-            }
-
-            // Parse network addresses at offset (AFP 2.2+, requires supportsTCP flag)
-            var addresses: [NetworkAddress] = []
-            if flags.contains(.supportsTCP), networkAddressesOffset > 0 {
-                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(networkAddressesOffset))
-                if let count = try? UInt8(parsing: &offsetSpan), count > 0 {
-                    for _ in 0..<count {
-                        if let addr = try? Self.parseNetworkAddress(from: &offsetSpan) {
-                            addresses.append(addr)
-                        }
-                    }
-                }
-            }
-
-            // Parse directory service names at offset (AFP 3.0+, requires supportsOpenDirectory flag)
-            var directoryNames: [String] = []
-            if flags.contains(.supportsOpenDirectory), directoryNamesOffset > 0 {
-                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(directoryNamesOffset))
-                if let count = try? UInt8(parsing: &offsetSpan), count > 0 {
-                    for _ in 0..<count {
-                        if let name = try? String(parsingMacRomanPascal: &offsetSpan) {
-                            directoryNames.append(name)
-                        }
-                    }
-                }
-            }
-
-            // Parse UTF-8 server name at offset (AFP 3.0+, 2-byte big-endian length + UTF-8 bytes)
-            var utf8ServerName: String? = nil
-            if flags.contains(.supportsUTF8ServerName), utf8ServerNameOffset > 0 {
-                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(utf8ServerNameOffset))
-                if let nameLen = try? UInt16(parsingBigEndian: &offsetSpan),
-                   let nameData = try? Data(parsing: &offsetSpan, byteCount: Int(nameLen)) {
-                    utf8ServerName = String(decoding: nameData, as: UTF8.self)
-                }
+            var signature: Data?
+            if flags.contains(.supportsServerSignature), slots.signature > 0 {
+                var section = try input.seeking(toAbsoluteOffset: Int(slots.signature))
+                signature = try? Data(parsing: &section, byteCount: 16)
             }
 
             return AFPServerInfo(
                 serverName: serverName,
-                machineType: machineType,
-                afpVersions: versions,
-                uamList: uams,
+                machineType: try Self.string(&input, at: machineTypeOffset),
+                afpVersions: try Self.strings(&input, at: afpVersionsOffset),
+                uamList: try Self.strings(&input, at: uamOffset),
                 volumeIconAndMask: icon,
                 serverFlags: flags,
                 serverSignature: signature,
-                networkAddresses: addresses,
-                directoryNames: directoryNames,
-                utf8ServerName: utf8ServerName
+                networkAddresses: flags.contains(.supportsTCP)
+                    ? try Self.networkAddresses(&input, at: slots.networkAddresses) : [],
+                directoryNames: flags.contains(.supportsOpenDirectory)
+                    ? try Self.strings(&input, at: slots.directoryNames) : [],
+                utf8ServerName: flags.contains(.supportsUTF8ServerName)
+                    ? try Self.utf8String(&input, at: slots.utf8ServerName) : nil
             )
         }
-        self = result
+    }
+
+    /// Where the parts are that newer servers add. 0 means that a part is missing.
+    private struct OptionalOffsets {
+        var signature: UInt16 = 0
+        var networkAddresses: UInt16 = 0
+        var directoryNames: UInt16 = 0
+        var utf8ServerName: UInt16 = 0
+    }
+
+    /// Reads the offsets after the server name. Which of them exist depends on the flags.
+    private static func optionalOffsets(
+        _ input: inout ParserSpan, flags: ServerFlags, end: Int
+    ) -> OptionalOffsets {
+        var offsets = OptionalOffsets()
+        let count: Int
+        if flags.contains(.supportsUTF8ServerName) {
+            count = 4
+        } else if flags.contains(.supportsOpenDirectory) {
+            count = 3
+        } else if flags.contains(.supportsTCP) {
+            count = 2
+        } else if flags.contains(.supportsServerSignature) {
+            count = 1
+        } else {
+            return offsets
+        }
+        if input.startPosition < end, input.startPosition % 2 != 0 {
+            _ = try? UInt8(parsing: &input)  // Skip alignment pad byte
+        }
+        let slots: [WritableKeyPath<OptionalOffsets, UInt16>] = [
+            \.signature, \.networkAddresses, \.directoryNames, \.utf8ServerName,
+        ]
+        for slot in slots.prefix(count) where input.startPosition + 2 <= end {
+            offsets[keyPath: slot] = (try? UInt16(parsingBigEndian: &input)) ?? 0
+        }
+        return offsets
+    }
+
+    /// The MacRoman Pascal string at `offset`.
+    private static func string(_ input: inout ParserSpan, at offset: UInt16) throws -> String {
+        guard offset > 0 else { return "" }
+        var section = try input.seeking(toAbsoluteOffset: Int(offset))
+        return (try? String(parsingMacRomanPascal: &section)) ?? ""
+    }
+
+    /// A count and that many MacRoman Pascal strings at `offset`. Those that can't be read are left out.
+    private static func strings(_ input: inout ParserSpan, at offset: UInt16) throws -> [String] {
+        guard offset > 0 else { return [] }
+        var section = try input.seeking(toAbsoluteOffset: Int(offset))
+        guard let count = try? UInt8(parsing: &section) else { return [] }
+        var strings: [String] = []
+        for _ in 0..<count {
+            if let string = try? String(parsingMacRomanPascal: &section) { strings.append(string) }
+        }
+        return strings
+    }
+
+    /// A 2-byte big-endian length and that many UTF-8 bytes at `offset` (AFP 3.0+).
+    private static func utf8String(_ input: inout ParserSpan, at offset: UInt16) throws -> String? {
+        guard offset > 0 else { return nil }
+        var section = try input.seeking(toAbsoluteOffset: Int(offset))
+        guard let length = try? UInt16(parsingBigEndian: &section),
+              let bytes = try? Data(parsing: &section, byteCount: Int(length)) else { return nil }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// The server's addresses at `offset` (AFP 2.2+).
+    private static func networkAddresses(_ input: inout ParserSpan, at offset: UInt16) throws -> [NetworkAddress] {
+        guard offset > 0 else { return [] }
+        var section = try input.seeking(toAbsoluteOffset: Int(offset))
+        guard let count = try? UInt8(parsing: &section) else { return [] }
+        var addresses: [NetworkAddress] = []
+        for _ in 0..<count {
+            if let address = try? parseNetworkAddress(from: &section) { addresses.append(address) }
+        }
+        return addresses
     }
 
     /// Internal memberwise initializer

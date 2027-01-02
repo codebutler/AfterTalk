@@ -7,6 +7,7 @@
 import Foundation
 import Security
 import Shared
+import Utilities
 import os.log
 public import Logging
 
@@ -89,24 +90,24 @@ public struct BroadcastLogHandler: Logging.LogHandler {
     }
 }
 
-private let broadcastBootstrapLock = NSLock()
-private nonisolated(unsafe) var isBroadcastLoggingBootstrapped = false
+private let isBroadcastLoggingBootstrapped = Locked(false)
 
 /// Configure logging to broadcast to XPC subscribers (strictly idempotent).
 public func configureBroadcastLogging(level: Logging.Logger.Level = .debug) {
-    broadcastBootstrapLock.lock()
-    defer { broadcastBootstrapLock.unlock() }
-    guard !isBroadcastLoggingBootstrapped else { return }
-    isBroadcastLoggingBootstrapped = true
-
-    LoggingSystem.bootstrap { label in
-        BroadcastLogHandler(label: label, level: level)
+    isBroadcastLoggingBootstrapped.withLock { isBootstrapped in
+        guard !isBootstrapped else { return }
+        isBootstrapped = true
+        LoggingSystem.bootstrap { label in
+            BroadcastLogHandler(label: label, level: level)
+        }
     }
 }
 
 // MARK: - Global Log Store
 
-/// Shared log store for all connections - keeps history and broadcasts to subscribers
+/// Keeps the last log messages of the helper, and which connections it has.
+///
+/// Unchecked because it holds `NSXPCConnection`s. Everything is used only inside ``withLock(_:)``.
 final class LogStore: @unchecked Sendable {
     static let shared = LogStore()
 
@@ -193,6 +194,7 @@ final class LogStore: @unchecked Sendable {
 
 // MARK: - XPC Peer Code-Signing Policy
 
+/// Decides which programs may connect to the helper, by their code signature.
 enum XPCPeerPolicy {
     /// Signing identifiers permitted to connect to AfterTalkHelper
     static let allowedClientIdentifiers: [String] = [
@@ -236,7 +238,7 @@ enum XPCPeerPolicy {
 
 // MARK: - XPC Listener Delegate
 
-/// Main XPC service class that creates per-connection handlers
+/// The helper's XPC service: accepts connections from AfterTalk and gives each a handler.
 final class AfterTalkHelper: NSObject, NSXPCListenerDelegate {
     private let logger = Logger(label: "com.codebutler.aftertalk.helper.service")
     private let peerRequirement: String?

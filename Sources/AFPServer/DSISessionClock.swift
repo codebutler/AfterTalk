@@ -10,6 +10,7 @@
 /// server that has heard nothing for two minutes ends the session (*Apple Filing Protocol Programming
 /// Guide*, "DSITickle"; the same times as ASP, *Inside AppleTalk, 2nd Ed.*, Ch. 11, p. 11-20).
 public struct DSISessionClock: Sendable {
+    /// What the server does at a tickle interval.
     public enum Action: Equatable, Sendable {
         /// The client sleeps (`FPZzzzz`): say nothing and wait.
         case wait

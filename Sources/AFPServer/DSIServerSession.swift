@@ -22,6 +22,7 @@ actor DSIServerSessionImpl: AFPServerSession {
     private let channel: any Channel
     private weak var server: DSIServer?
 
+    /// A request that waits for its turn.
     private struct QueuedRequest {
         let dsiCommand: DSICommand
         let requestID: UInt16

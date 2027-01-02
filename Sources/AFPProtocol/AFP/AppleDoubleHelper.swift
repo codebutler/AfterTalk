@@ -26,6 +26,7 @@ public actor AppleDoubleHelper {
     private let maxCacheBytes = 16 * 1024 * 1024
     private var totalCachedBytes = 0
 
+    /// An AppleDouble file that was built, with what tells whether the original has changed since.
     private struct CacheEntry {
         let data: Data?              // nil = file has no metadata (negative cache)
         let timestamp: Date

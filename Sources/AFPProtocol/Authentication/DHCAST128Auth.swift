@@ -15,26 +15,23 @@ import Utilities
 
 // MARK: - DHCAST128 Authentication ("DHCAST128")
 
-/// Pure, testable cryptographic state machine for AFP `"DHCAST128"` (DHX) UAM
-/// (both client and server sides, for `FPLogin`/`FPLoginCont` and 2-round-trip
-/// `FPChangePassword` `0x24`).
+/// The `"DHCAST128"` login method (DHX), for the client and the server: a Diffie-Hellman key exchange, then the password
+/// encrypted with CAST-128.
 ///
-/// Verified directly against Apple's original 68k binaries:
-/// - Standalone `DHX UAM` (`uams/DHXU` → `uamc 0`, ASIP 6.2 CD): `DHXLogin @ 0xa78`,
-///   `VerifyReply @ 0x1104`, `AppendNonce @ 0x1252`, `AppendMa @ 0x1362`, `GenerateKey @ 0x1734`,
-///   `CAST_cbc_encrypt @ 0xb618`, constants `@ 0x19edc`/`0x19eea`/`0x1a0f6`.
-/// - AppleShare Client 3.8.8 & 3.9.4 (`AppleShare` → `uamc -4096` `DHXUAM`, byte-identical):
-///   `FUN_000007e2` (DHX Login), `FUN_00000ba2` (DHX `FPChangePassword` `0x24`),
-///   `FUN_00000f58` (`VerifyReply`), `FUN_00001064` (`AppendNonce`), `FUN_00001158` (`AppendMa`),
-///   `FUN_00001490` (`GenerateKey`).
+/// Read from Apple's 68k code; functions and addresses are in `docs/reverse-engineering/06-afp-appleshare.md`, sections
+/// 2.3 and 4.2.
 ///
-/// Wire summary:
-/// - Fixed 128-bit prime `p` (`DHXConstants.dhcast128PrimeBytes`) and generator `g = 7`.
-/// - Raw 16-byte shared secret `K = Mb^Ra mod p = Ma^Rb mod p` used directly as CAST-128 key (NO MD5).
-/// - Stage 1 reply (exact 50 bytes / `0x32`): `ID(2) | Mb(16) | CAST128-CBC(K, IV="CJalbert", serverNonce[16] || 0x00[16])`.
-/// - Login Stage 2 (`FPLoginCont 0x13`): `ID(2) | CAST128-CBC(K, IV="LWallace", (serverNonce+1)[16] || password[64])` (80B ciphertext).
-/// - ChangePassword RT 1 (`FPChangePassword 0x24`): `UserAuthInfo = ID(0x0000)[2] | Ma[16]` (18B).
-/// - ChangePassword RT 2 (`FPChangePassword 0x24`): `UserAuthInfo = ID[2] | CAST128-CBC(K, IV="LWallace", (serverNonce+1)[16] || newPassword[64] || oldPassword[64])` (146B; **`newPassword` FIRST!**).
+/// - The prime `p` has 128 bits (`DHXConstants.dhcast128PrimeBytes`), the generator is 7.
+/// - The shared secret `K = Mb^Ra mod p = Ma^Rb mod p` is the CAST-128 key as it is, without MD5.
+///
+/// ```
+/// First reply (50 bytes)   ID[2] | Mb[16] | CBC(K, IV="CJalbert", serverNonce[16] || 0x00[16])
+/// FPLoginCont              ID[2] | CBC(K, IV="LWallace", (serverNonce+1)[16] || password[64])
+/// FPChangePassword, 1st    0x0000 | Ma[16]
+/// FPChangePassword, 2nd    ID[2] | CBC(K, IV="LWallace", (serverNonce+1)[16] || newPassword[64] || oldPassword[64])
+/// ```
+///
+/// The new password comes before the old one.
 public enum DHCAST128Auth {
     /// Fixed DHCAST128 modulus/key size in bytes (128 bits = 16 bytes).
     public static let keyLength = 16

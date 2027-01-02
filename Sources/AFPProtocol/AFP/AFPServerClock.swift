@@ -14,6 +14,7 @@ import Utilities
 /// *Inside AppleTalk, 2nd Ed.*, Ch. 13, "Date-time values", has the workstation read the server's clock
 /// after it logs in, take the difference off every date it reads, and add it to every date it sends.
 struct AFPServerClock: Equatable, Sendable {
+    /// How the server's clock differs from UTC.
     private enum Difference: Equatable {
         /// The server's clock is ahead of UTC by this many seconds.
         case fixed(TimeInterval)

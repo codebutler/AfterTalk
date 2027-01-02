@@ -93,8 +93,8 @@ public actor AFPFuseFileSystem {
     private let reconnectController: AFPFuseReconnectController<UInt16>
     private let reconnectHandler: (@Sendable () async throws -> UInt16)?
 
-    /// Kernel-visible FUSE open file handle descriptor persisted from `FUSE_OPEN`/`FUSE_CREATE`
-    /// until `FUSE_RELEASE` so an open handle can transparently reopen its AFP fork after reconnect.
+    /// A file that a program on this computer has open.
+    /// It outlives a reconnect, which only replaces the server's side (``OpenForkBinding``).
     private struct OpenFileDescriptor {
         let fh: UInt64
         let fuseNodeID: UInt64
@@ -107,8 +107,8 @@ public actor AFPFuseFileSystem {
         var unflushedGeneration: UInt64?
     }
 
-    /// Ephemeral server-side AFP fork reference (`OForkRefNum`, *Inside AppleTalk* Ch. 13, p. 13-63)
-    /// tagged with the reconnect `generation` on which it was opened; cleared on any session loss.
+    /// The server's number of an open fork (`OForkRefNum`, *Inside AppleTalk, 2nd Ed.*, p. 13-63). It is good for one
+    /// connection only.
     private struct OpenForkBinding {
         let forkRefNum: UInt16
         let generation: UInt64
@@ -627,99 +627,42 @@ public actor AFPFuseFileSystem {
         }
 
         do {
-            // Truncate / resize data fork
             if (req.valid & FuseProtocolConstants.fattrSize) != 0 {
                 datesToRestore[header.nodeid] = nil
                 guard !item.isDirectory else {
                     return FuseOutHeader.encodeError(unique: header.unique, errno: .eisdir)
                 }
-                guard let newSize = Int64(exactly: req.size), newSize <= (await maximumForkLength()) else {
+                guard let size = Int64(exactly: req.size), size <= (await maximumForkLength()) else {
                     return FuseOutHeader.encodeError(unique: header.unique, errno: .efbig)
                 }
-                if (req.valid & FuseProtocolConstants.fattrFH) != 0,
-                   let openDesc = openFileDescriptors[req.fh],
-                   openDesc.writable {
-                    try await performWithReconnect(.mustNotRepeat) {
-                        let forkRef = try await ensureValidFork(for: req.fh, requireWrite: true)
-                        try await client.setForkParams(forkRef, length: newSize, resourceFork: false)
-                    }
-                    resizedWhileOpen[header.nodeid, default: 0] += 1
-                } else {
-                    try await performWithReconnect(.mustNotRepeat) {
-                        let ref = try await client.openFork(
-                            volumeID: currentVolumeID,
-                            directoryID: item.parentDirectoryID,
-                            path: item.name,
-                            resourceFork: false,
-                            accessMode: .readWrite
-                        )
-                        do {
-                            try await client.setForkParams(ref, length: newSize, resourceFork: false)
-                            try await client.closeFork(ref)
-                        } catch {
-                            try? await client.closeFork(ref)
-                            throw error
-                        }
-                    }
-                }
-                if var fresh = cache.get(fuseNodeID: header.nodeid) {
-                    fresh.dataForkLength = newSize
-                    cache.upsert(fresh)
-                    item = fresh
-                } else {
-                    item.dataForkLength = newSize
-                }
+                let openFile = (req.valid & FuseProtocolConstants.fattrFH) != 0 ? req.fh : nil
+                try await resize(item, nodeID: header.nodeid, to: size, openFile: openFile)
+                item = updated(item, nodeID: header.nodeid) { $0.dataForkLength = size }
             }
 
-            // Modification timestamp
             if (req.valid & (FuseProtocolConstants.fattrMtime | FuseProtocolConstants.fattrMtimeNow)) != 0 {
-                let newMtime = (req.valid & FuseProtocolConstants.fattrMtimeNow) != 0
+                let date = (req.valid & FuseProtocolConstants.fattrMtimeNow) != 0
                     ? Date()
                     : Date(timeIntervalSince1970: TimeInterval(req.mtime))
-                try await sendModificationDate(newMtime, of: item)
+                try await sendModificationDate(date, of: item)
                 // Also when the file is being closed at this moment, or the older date would win.
                 if datesToRestore[header.nodeid] != nil
                     || openFileDescriptors.values.contains(where: { $0.writable && $0.fuseNodeID == header.nodeid }) {
-                    datesToRestore[header.nodeid] = newMtime
+                    datesToRestore[header.nodeid] = date
                 }
-                if var fresh = cache.get(fuseNodeID: header.nodeid) {
-                    fresh.modificationDate = newMtime
-                    cache.upsert(fresh)
-                    item = fresh
-                } else {
-                    item.modificationDate = newMtime
-                }
+                item = updated(item, nodeID: header.nodeid) { $0.modificationDate = date }
             }
 
             // Mode write-bit maps to AFP writeInhibit (Classic Mac Locked bit) on files
-            if (req.valid & FuseProtocolConstants.fattrMode) != 0, !item.isDirectory {
-                let wantWritable = (req.mode & 0o200) != 0
-                let currentlyLocked = item.attributes.contains(.writeInhibit)
-                if wantWritable == currentlyLocked {
-                    try await performWithReconnect(.mustNotRepeat) {
-                        try await client.setAttributes(
-                            volumeID: currentVolumeID,
-                            directoryID: item.parentDirectoryID,
-                            path: item.name,
-                            isDirectory: false,
-                            attributes: .writeInhibit,
-                            set: !wantWritable
-                        )
-                    }
-                    if var fresh = cache.get(fuseNodeID: header.nodeid) {
-                        if wantWritable {
-                            fresh.attributes.remove(.writeInhibit)
-                        } else {
-                            fresh.attributes.insert(.writeInhibit)
-                        }
-                        cache.upsert(fresh)
-                        item = fresh
+            let isLocked = (req.mode & 0o200) == 0
+            if (req.valid & FuseProtocolConstants.fattrMode) != 0, !item.isDirectory,
+               isLocked != item.attributes.contains(.writeInhibit) {
+                try await setLocked(isLocked, item)
+                item = updated(item, nodeID: header.nodeid) {
+                    if isLocked {
+                        $0.attributes.insert(.writeInhibit)
                     } else {
-                        if wantWritable {
-                            item.attributes.remove(.writeInhibit)
-                        } else {
-                            item.attributes.insert(.writeInhibit)
-                        }
+                        $0.attributes.remove(.writeInhibit)
                     }
                 }
             }
@@ -729,6 +672,63 @@ public actor AFPFuseFileSystem {
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: out.encode())
         } catch {
             return encodeAFPError(error, unique: header.unique)
+        }
+    }
+
+    /// Notes a change of an item in the cache, and returns the item as it is then. `item` is used when the
+    /// cache has dropped it in the meantime.
+    private func updated(
+        _ item: AFPFuseItem, nodeID: UInt64, _ change: (inout AFPFuseItem) -> Void
+    ) -> AFPFuseItem {
+        guard var fresh = cache.get(fuseNodeID: nodeID) else {
+            var item = item
+            change(&item)
+            return item
+        }
+        change(&fresh)
+        cache.upsert(fresh)
+        return fresh
+    }
+
+    /// Sets the length of a file's data fork, through `openFile` if that can write.
+    private func resize(_ item: AFPFuseItem, nodeID: UInt64, to size: Int64, openFile: UInt64?) async throws {
+        if let openFile, openFileDescriptors[openFile]?.writable == true {
+            try await performWithReconnect(.mustNotRepeat) {
+                let forkRef = try await ensureValidFork(for: openFile, requireWrite: true)
+                try await client.setForkParams(forkRef, length: size, resourceFork: false)
+            }
+            resizedWhileOpen[nodeID, default: 0] += 1
+            return
+        }
+        try await performWithReconnect(.mustNotRepeat) {
+            let ref = try await client.openFork(
+                volumeID: currentVolumeID,
+                directoryID: item.parentDirectoryID,
+                path: item.name,
+                resourceFork: false,
+                accessMode: .readWrite
+            )
+            do {
+                try await client.setForkParams(ref, length: size, resourceFork: false)
+                try await client.closeFork(ref)
+            } catch {
+                try? await client.closeFork(ref)
+                throw error
+            }
+        }
+    }
+
+    /// Sets or clears the Locked box of a file.
+    private func setLocked(_ isLocked: Bool, _ item: AFPFuseItem) async throws {
+        try await performWithReconnect(.mustNotRepeat) {
+            try await client.setAttributes(
+                volumeID: currentVolumeID,
+                directoryID: item.parentDirectoryID,
+                path: item.name,
+                isDirectory: false,
+                attributes: .writeInhibit,
+                set: isLocked
+            )
         }
     }
 

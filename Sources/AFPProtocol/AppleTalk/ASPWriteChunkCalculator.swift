@@ -10,7 +10,7 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// Pure functions for calculating write data chunks during ASP Write flow
+/// Works out which part of the data to send next in an ASP write.
 public enum ASPWriteChunkCalculator {
 
     /// Result of a chunk calculation

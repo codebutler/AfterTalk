@@ -15,7 +15,7 @@ public import Shared
 public import Utilities
 import Logging
 
-/// High-level AFP session for client applications
+/// One connection to a file server, with the calls that the app and `aft` need.
 public actor AFPSession {
     private let logger = Logger(label: "com.codebutler.afpertalk.session")
 

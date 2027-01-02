@@ -14,10 +14,14 @@ import AppleTalkCore
 import Utilities
 
 /// Claimed once, from any task.
-final class OnceGate: @unchecked Sendable {
-    private let lock = PlatformLock()
-    private var claimed = false
-    func claim() -> Bool { lock.withLock { defer { claimed = true }; return !claimed } }
+final class OnceGate: Sendable {
+    private let claimed = Locked(false)
+    func claim() -> Bool {
+        claimed.withLock { claimed in
+            defer { claimed = true }
+            return !claimed
+        }
+    }
 }
 
 /// Reads a request block; every read past the end is ParamErr.
@@ -139,6 +143,7 @@ struct AFPRequestReader {
 /// ID (`AFPSessionHandler.resolve`), never written into a path, and a
 /// volume is only ever handed one such element.
 struct AFPPathname: Equatable {
+    /// One element of a pathname.
     enum Step: Equatable {
         case up
         case name(String)

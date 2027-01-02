@@ -63,12 +63,14 @@ actor ASPServerSessionImpl: AFPServerSession {
     // complete when every packet asked for arrived, or every packet up to
     // the one marked EOM. Also tracks STS (`0x08`) resend requests and the
     // responder's actual ATP source socket for `TRel` routing (Ch. 9 p. 9-23).
+    /// How a wait for the data of a write ended.
     enum WriteContinueWaitResult {
         case complete
         case resendRequested
         case timedOut
     }
 
+    /// The data of a write that has arrived so far.
     struct WriteContinueResponse {
         var assembler: ATPResponseAssembler
         var waiter: CheckedContinuation<WriteContinueWaitResult, Never>?
@@ -94,6 +96,7 @@ actor ASPServerSessionImpl: AFPServerSession {
     private static let writeContinueAttempts = 8
     private static let maxWriteContinueStatusResends = 8
 
+    /// A command that waits for its turn.
     struct PendingCommand {
         let request: ATPRequest
         let sequence: UInt16

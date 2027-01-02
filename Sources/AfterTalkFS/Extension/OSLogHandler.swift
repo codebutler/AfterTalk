@@ -5,6 +5,7 @@
 
 import Foundation
 import Logging
+import Utilities
 import os.log
 
 // MARK: - Early Startup Logging
@@ -17,24 +18,22 @@ func earlyLog(_ message: String) {
 
 // MARK: - Configuration
 
-private let bootstrapLock = NSLock()
-private nonisolated(unsafe) var isLoggingBootstrapped = false
+private let isLoggingBootstrapped = Locked(false)
 
 /// Configure swift-log to output to OSLog (idempotent — safe against double bootstrap)
 func configureOSLogging(level: Logging.Logger.Level? = nil) {
-    bootstrapLock.lock()
-    defer { bootstrapLock.unlock() }
-    guard !isLoggingBootstrapped else { return }
-    isLoggingBootstrapped = true
-
     #if DEBUG
     let effectiveLevel = level ?? .debug
     #else
     let effectiveLevel = level ?? .info
     #endif
 
-    LoggingSystem.bootstrap { label in
-        OSLogHandler(label: label, level: effectiveLevel)
+    isLoggingBootstrapped.withLock { isBootstrapped in
+        guard !isBootstrapped else { return }
+        isBootstrapped = true
+        LoggingSystem.bootstrap { label in
+            OSLogHandler(label: label, level: effectiveLevel)
+        }
     }
 }
 

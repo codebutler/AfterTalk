@@ -1,11 +1,7 @@
 // RemoteAFPProxyVolume.swift
 // AFPServer
 //
-// AFP-over-AppleTalk (ASP) to AFP-over-TCP (DSI) proxy volume implementation
-// (GitHub Issue #400). Bridges any upstream AFP-over-TCP/DSI server (such as
-// Mac OS X 10.6+ Snow Leopard, Netatalk 3.x, or NAS boxes) directly into
-// AfterTalk's AFP server with zero host OS mounting and lossless preservation
-// of data forks, resource forks, 32-byte FinderInfo, timestamps, and node IDs.
+// Shares a volume of another file server, so that old Macs can use servers that speak only AFP over TCP.
 
 #if os(WASI)
 import FoundationEssentials
@@ -19,80 +15,36 @@ public import Utilities
 
 #if !os(WASI) // Upstream TCP/DSI networking via SwiftNIO is unavailable on WASI
 
-// MARK: - Live Mutable Metadata Box
-
-/// Thread-safe mutable metadata storage for ``RemoteAFPProxyVolume`` so live
-/// ``AFPServerCore/updateVolume`` calls can rename or toggle read-only / legacy capacity
-/// caps without restarting the server or dropping the upstream TCP/DSI session.
-private final class RemoteAFPProxyMetadataBox: @unchecked Sendable {
-    private let lock = PlatformLock()
-    private var _name: String
-    private var _isReadOnly: Bool
-    private var _legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
-
-    init(
-        name: String,
-        isReadOnly: Bool,
-        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none
-    ) {
-        self._name = name
-        self._isReadOnly = isReadOnly
-        self._legacyVolumeSizeCap = legacyVolumeSizeCap
-    }
-
-    var name: String {
-        get { lock.withLock { _name } }
-        set { lock.withLock { _name = newValue } }
-    }
-
-    var isReadOnly: Bool {
-        get { lock.withLock { _isReadOnly } }
-        set { lock.withLock { _isReadOnly = newValue } }
-    }
-
-    var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap {
-        get { lock.withLock { _legacyVolumeSizeCap } }
-        set { lock.withLock { _legacyVolumeSizeCap = newValue } }
-    }
-}
-
 // MARK: - Remote AFP-over-TCP Proxy Volume
 
-/// An ``AFPServerVolume`` backend that proxies every AFP volume, catalog, metadata, and
-/// fork operation directly to an upstream AFP-over-TCP (DSI) server via ``AFPClient`` —
-/// with **zero host OS mounting** and lossless preservation of data forks, resource forks,
-/// 32-byte FinderInfo, timestamps, and node IDs.
+/// Shares a volume of an AFP over TCP server, such as Mac OS X 10.6 or Netatalk, without mounting it on this computer.
 ///
-/// Protocol translation & authoritative references:
-/// - **Downstream (AppleTalk ASP / P2P / TCP)**: Served by ``AFPServerCore`` &
-///   ``AFPSessionHandler`` using *Inside AppleTalk, Second Edition* (1990), Ch. 13 and
-///   *AFP Version 2.1* (1992). Handles MacRoman ↔ UTF-8 filename conversion, CNID mangling
-///   for >31-char names (`Netatalk #3574`), UAM downgrade, and legacy 2 GiB / 4 GiB space clamping.
-/// - **Upstream (TCP/IP DSI port 548)**: Connected lazily via ``AFPClient`` over `DSITransport`
-///   (*Apple Filing Protocol Reference*, AFP 3.0–3.2 / DSI; automatically negotiates the highest
-///   mutual AFP version and strongest UAM: `DHX2` → `DHCAST128` → `2-Way Randnum` → `Randnum` →
-///   `Cleartxt Passwrd` → `No User Authent`).
-/// - **Recovery**: If the upstream TCP/DSI session drops (peer restart, idle timeout, transient
-///   network reset), ``RemoteAFPProxyVolume`` transparently coalesces a reconnect, re-opens the
-///   upstream volume, re-resolves tracked directory paths if CNIDs changed, and retries the
-///   failed operation once without disrupting downstream Classic Mac mounts.
-///
-/// All networking runs asynchronously on SwiftNIO's event loops — never blocking Swift's
-/// cooperative thread pool (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`).
+/// - Towards the Mac, ``AFPSessionHandler`` converts names, shortens those over 31 bytes and limits the reported space.
+/// - Towards the server, ``AFPClient`` connects when the volume is first used, with the highest AFP version and the
+///   strongest login method that both sides have.
+/// - When that connection drops, one reconnect serves all waiting calls. It opens the volume again, finds folders again
+///   whose IDs changed, and repeats the failed call once. The Mac notices nothing.
 public actor RemoteAFPProxyVolume: AFPServerVolume {
     private let logger = Logger(label: "com.codebutler.aftertalk.afpproxy")
 
     /// Upstream TCP/DSI connection and authentication configuration.
     public nonisolated let config: RemoteAFPProxyConfig
-    private nonisolated let metadata: RemoteAFPProxyMetadataBox
+    /// What ``AFPServerCore/updateVolume`` can change while the volume is in use.
+    private struct Metadata {
+        var name: String
+        var isReadOnly: Bool
+        var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
+    }
+
+    private nonisolated let metadata: Locked<Metadata>
     private nonisolated let clientFactory: @Sendable (RemoteAFPProxyConfig) -> AFPClient
 
-    public nonisolated var name: String { metadata.name }
+    public nonisolated var name: String { metadata.withLock { $0.name } }
     public nonisolated let volumeID: UInt16
-    public nonisolated var isReadOnly: Bool { metadata.isReadOnly }
+    public nonisolated var isReadOnly: Bool { metadata.withLock { $0.isReadOnly } }
     public nonisolated var isRemoteAFP: Bool { true }
     public nonisolated var remoteAFPConfig: RemoteAFPProxyConfig? { config.withoutSecrets() }
-    public nonisolated var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { metadata.legacyVolumeSizeCap }
+    public nonisolated var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { metadata.withLock { $0.legacyVolumeSizeCap } }
     public nonisolated let macEncoding: MacScriptEncoding
     public nonisolated let unicodeNormalization: AFPUnicodeNormalization
 
@@ -159,11 +111,11 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     ) {
         self.config = config
         self.volumeID = volumeID
-        self.metadata = RemoteAFPProxyMetadataBox(
+        self.metadata = Locked(Metadata(
             name: config.effectiveDisplayName,
             isReadOnly: forceReadOnly || config.isReadOnly,
             legacyVolumeSizeCap: legacyVolumeSizeCap
-        )
+        ))
         self.macEncoding = macEncoding
         self.unicodeNormalization = unicodeNormalization
         knownDirectories = directoryLimit
@@ -176,8 +128,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     // MARK: - Live Metadata Updates
 
     public nonisolated func updateVolumeMetadata(name: String?, isReadOnly: Bool?) {
-        if let name { metadata.name = name }
-        if let isReadOnly { metadata.isReadOnly = isReadOnly }
+        if let name { metadata.withLock { $0.name = name } }
+        if let isReadOnly { metadata.withLock { $0.isReadOnly = isReadOnly } }
     }
 
     public nonisolated func updateQuirkGuardMetadata(
@@ -186,7 +138,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     ) {
         _ = autoRestoreTypeCreator
         if let legacyVolumeSizeCap {
-            metadata.legacyVolumeSizeCap = legacyVolumeSizeCap
+            metadata.withLock { $0.legacyVolumeSizeCap = legacyVolumeSizeCap }
         }
     }
 

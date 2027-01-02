@@ -11,7 +11,7 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
-/// AFP date conversion utilities
+/// Converts dates between AFP, which counts seconds from 1 January 2000, and Foundation.
 public enum AFPDateConverter {
 
     /// AFP epoch: January 1, 2000, 00:00:00 UTC

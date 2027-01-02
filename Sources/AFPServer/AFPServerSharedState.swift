@@ -16,7 +16,7 @@ import Utilities
 /// the server), the server/login messages, whether the server is going down (blocking new logins
 /// with `-5027`), server-wide byte-range locks (`FPByteRangeLock`), and the live user table
 /// (updated when `FPChangePassword` succeeds).
-final class AFPServerSharedState: @unchecked Sendable {
+final class AFPServerSharedState: Sendable {
     /// Authoritative live volume record combining the backend volume actor with mutable
     /// advertised metadata (`name`, `isReadOnly`, `access`, `isTimeMachineTarget`, `quotaMegabytes`)
     /// so edits apply immediately across existing and future sessions.
@@ -59,32 +59,35 @@ final class AFPServerSharedState: @unchecked Sendable {
         let isGuest: Bool
     }
 
-    private let lock = PlatformLock()
-    private var message = ""
-    private var loginGreeting = ""
-    private var goingDown = false
-    private var updatedUsers: [AFPServerUser]?
-    private var liveVolumes: [LiveVolumeEntry] = []
-    private var nextVolumeIDCursor: UInt16 = 1
-    /// The names that clients before AFP 3.0 have been given for the volumes, by script.
-    private var classicNameTables: [MacScriptEncoding: ClassicNameTable] = [:]
-    private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
-    /// Per-volume monotonic catalog modification counters incremented on structural/metadata
-    /// AFP mutations so `FPCatSearch` / `FPCatSearchExt` detects stale `CatPosition` cursors
-    /// across sessions and returns `kFPCatalogChanged` (`-5037`; *AFP Version 2.1* pp. 23, 28).
-    private var catalogGenerations: [UInt16: UInt64] = [:]
-    /// Counts the changes to what is in files. They change the sizes a search looks at, but not the
-    /// listing of a folder.
-    private var contentGenerations: [UInt16: UInt64] = [:]
-    /// AFP 3.1+ session tokens (`FPGetSessionToken` `0x40` / `FPDisconnectOldSession` `0x41`):
-    /// maps opaque 16-byte server token -> owning session + user identity.
-    private var sessionTokens: [Data: SessionTokenRecord] = [:]
-    /// Cached per-transport `FPGetSrvrInfo` payloads populated by ``AFPServerCore/start()``
-    /// so in-session `FPGetSrvrInfo` (`0x0F`) commands return byte-identical replies to `GetStatus`.
-    private var serverInfos: [AFPTransportKind: @Sendable (_ isP2P: Bool) -> Data] = [:]
-    /// Callback wired by ``AFPServerCore`` so `FPDisconnectOldSession` (`0x41`) can terminate
-    /// the prior session immediately after verifying same-user ownership.
-    private var disconnectSessionHandler: (@Sendable (UInt32) async -> Void)?
+    private struct State {
+        var message = ""
+        var loginGreeting = ""
+        var goingDown = false
+        var updatedUsers: [AFPServerUser]?
+        var liveVolumes: [LiveVolumeEntry] = []
+        var nextVolumeIDCursor: UInt16 = 1
+        /// The names that clients before AFP 3.0 have been given for the volumes, by script.
+        var classicNameTables: [MacScriptEncoding: ClassicNameTable] = [:]
+        var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
+        /// Per-volume monotonic catalog modification counters incremented on structural/metadata
+        /// AFP mutations so `FPCatSearch` / `FPCatSearchExt` detects stale `CatPosition` cursors
+        /// across sessions and returns `kFPCatalogChanged` (`-5037`; *AFP Version 2.1* pp. 23, 28).
+        var catalogGenerations: [UInt16: UInt64] = [:]
+        /// Counts the changes to what is in files. They change the sizes a search looks at, but not the
+        /// listing of a folder.
+        var contentGenerations: [UInt16: UInt64] = [:]
+        /// AFP 3.1+ session tokens (`FPGetSessionToken` `0x40` / `FPDisconnectOldSession` `0x41`):
+        /// maps opaque 16-byte server token -> owning session + user identity.
+        var sessionTokens: [Data: SessionTokenRecord] = [:]
+        /// Cached per-transport `FPGetSrvrInfo` payloads populated by ``AFPServerCore/start()``
+        /// so in-session `FPGetSrvrInfo` (`0x0F`) commands return byte-identical replies to `GetStatus`.
+        var serverInfos: [AFPTransportKind: @Sendable (_ isP2P: Bool) -> Data] = [:]
+        /// Callback wired by ``AFPServerCore`` so `FPDisconnectOldSession` (`0x41`) can terminate
+        /// the prior session immediately after verifying same-user ownership.
+        var disconnectSessionHandler: (@Sendable (UInt32) async -> Void)?
+    }
+
+    private let state: Locked<State>
     let byteRangeLocks = AFPByteRangeLockTable()
     let loginThrottle = LoginThrottle()
     let catalogs = AFPCatalogCache()
@@ -94,13 +97,14 @@ final class AFPServerSharedState: @unchecked Sendable {
         volumes: [any AFPServerVolume] = [],
         volumeAccess: [UInt16: AFPVolumeAccess] = [:]
     ) {
-        self.updatedUsers = users
+        var state = State()
+        state.updatedUsers = users
         var maxID: UInt16 = 0
         for volume in volumes {
             let vid = volume.volumeID
             if vid > maxID { maxID = vid }
             let access = volumeAccess[vid] ?? AFPVolumeAccess()
-            self.liveVolumes.append(
+            state.liveVolumes.append(
                 LiveVolumeEntry(
                     volume: volume,
                     name: volume.name,
@@ -113,8 +117,9 @@ final class AFPServerSharedState: @unchecked Sendable {
                 )
             )
         }
-        self.nextVolumeIDCursor = maxID == UInt16.max ? 1 : (maxID &+ 1)
-        if self.nextVolumeIDCursor == 0 { self.nextVolumeIDCursor = 1 }
+        state.nextVolumeIDCursor = maxID == UInt16.max ? 1 : (maxID &+ 1)
+        if state.nextVolumeIDCursor == 0 { state.nextVolumeIDCursor = 1 }
+        self.state = Locked(state)
     }
 
     // MARK: - Live Volume Registry
@@ -125,13 +130,13 @@ final class AFPServerSharedState: @unchecked Sendable {
     /// from an unshared folder receives `kFPParamErr (-5019)` instead of aliasing a newly added
     /// share (*AFP Version 2.1* p. 30).
     func allocateVolumeID() -> UInt16 {
-        lock.withLock {
-            let activeIDs = Set(liveVolumes.map(\.volumeID))
-            var candidate = nextVolumeIDCursor
+        state.withLock { state in
+            let activeIDs = Set(state.liveVolumes.map(\.volumeID))
+            var candidate = state.nextVolumeIDCursor
             if candidate == 0 { candidate = 1 }
             for _ in 0..<Int(UInt16.max) {
                 if candidate != 0 && !activeIDs.contains(candidate) {
-                    nextVolumeIDCursor = candidate == UInt16.max ? 1 : candidate + 1
+                    state.nextVolumeIDCursor = candidate == UInt16.max ? 1 : candidate + 1
                     return candidate
                 }
                 candidate = candidate == UInt16.max ? 1 : candidate + 1
@@ -142,12 +147,12 @@ final class AFPServerSharedState: @unchecked Sendable {
 
     /// Return a point-in-time snapshot of all currently shared volumes in advertisement order.
     func allVolumes() -> [LiveVolumeEntry] {
-        lock.withLock { liveVolumes }
+        state.withLock { $0.liveVolumes }
     }
 
     /// Look up an active volume by its AFP `VolumeID`. Returns `nil` if the volume has been removed.
     func volume(id volumeID: UInt16) -> LiveVolumeEntry? {
-        lock.withLock { liveVolumes.first { $0.volumeID == volumeID } }
+        state.withLock { state in state.liveVolumes.first { $0.volumeID == volumeID } }
     }
 
     /// Look up an active volume by name using authentic ASIP 6.2.0 MacRoman `FastRelString`
@@ -208,9 +213,9 @@ final class AFPServerSharedState: @unchecked Sendable {
         }
         let shortened = volumes.map { encoding.encodeTruncated($0.name, maxBytes: Self.maxClassicNameBytes) }
         let fits = zip(volumes, shortened).map { encoding.encode($0.name) == $1 }
-        return lock.withLock {
-            var table = classicNameTables[encoding] ?? ClassicNameTable()
-            defer { classicNameTables[encoding] = table }
+        return state.withLock { state in
+            var table = state.classicNameTables[encoding] ?? ClassicNameTable()
+            defer { state.classicNameTables[encoding] = table }
             func key(_ name: Data) -> [UInt8] { encoding.foldBytes([UInt8](name)) }
             for index in volumes.indices where fits[index] {
                 table.owners[key(shortened[index])] = owners[index]
@@ -238,7 +243,7 @@ final class AFPServerSharedState: @unchecked Sendable {
     /// Add (or replace by `volumeID`) a live volume in the shared registry.
     @discardableResult
     func addVolume(_ volume: any AFPServerVolume, access: AFPVolumeAccess? = nil) -> UInt16 {
-        lock.withLock {
+        state.withLock { state in
             let vid = volume.volumeID
             let entry = LiveVolumeEntry(
                 volume: volume,
@@ -250,13 +255,13 @@ final class AFPServerSharedState: @unchecked Sendable {
                 legacyVolumeSizeCap: volume.legacyVolumeSizeCap,
                 autoRestoreTypeCreator: volume.autoRestoreTypeCreator
             )
-            if let idx = liveVolumes.firstIndex(where: { $0.volumeID == vid }) {
-                liveVolumes[idx] = entry
+            if let idx = state.liveVolumes.firstIndex(where: { $0.volumeID == vid }) {
+                state.liveVolumes[idx] = entry
             } else {
-                liveVolumes.append(entry)
+                state.liveVolumes.append(entry)
             }
-            if vid >= nextVolumeIDCursor {
-                nextVolumeIDCursor = vid == UInt16.max ? 1 : vid + 1
+            if vid >= state.nextVolumeIDCursor {
+                state.nextVolumeIDCursor = vid == UInt16.max ? 1 : vid + 1
             }
             return vid
         }
@@ -265,14 +270,14 @@ final class AFPServerSharedState: @unchecked Sendable {
     /// Remove a volume by `volumeID` from the live registry and purge its in-memory Desktop DB.
     /// Returns the removed entry if found, or `nil` if `volumeID` was not active.
     func removeVolume(volumeID: UInt16) -> LiveVolumeEntry? {
-        lock.withLock {
-            guard let idx = liveVolumes.firstIndex(where: { $0.volumeID == volumeID }) else {
+        state.withLock { state in
+            guard let idx = state.liveVolumes.firstIndex(where: { $0.volumeID == volumeID }) else {
                 return nil
             }
-            let removed = liveVolumes.remove(at: idx)
-            desktops.removeValue(forKey: volumeID)
+            let removed = state.liveVolumes.remove(at: idx)
+            state.desktops.removeValue(forKey: volumeID)
             // Counted on, not reset: the next volume with this ID is not the one a kept catalog is from.
-            catalogGenerations[volumeID, default: 0] &+= 1
+            state.catalogGenerations[volumeID, default: 0] &+= 1
             return removed
         }
     }
@@ -289,30 +294,30 @@ final class AFPServerSharedState: @unchecked Sendable {
         legacyVolumeSizeCap: AFPLegacyVolumeSizeCap? = nil,
         autoRestoreTypeCreator: Bool? = nil
     ) -> LiveVolumeEntry? {
-        let updated: LiveVolumeEntry? = lock.withLock {
-            guard let idx = liveVolumes.firstIndex(where: { $0.volumeID == volumeID }) else {
+        let updated: LiveVolumeEntry? = state.withLock { state in
+            guard let idx = state.liveVolumes.firstIndex(where: { $0.volumeID == volumeID }) else {
                 return nil
             }
-            if let name { liveVolumes[idx].name = name }
+            if let name { state.liveVolumes[idx].name = name }
             if let isReadOnly {
-                liveVolumes[idx].isReadOnly = liveVolumes[idx].isDiskImage ? true : isReadOnly
+                state.liveVolumes[idx].isReadOnly = state.liveVolumes[idx].isDiskImage ? true : isReadOnly
             }
-            if let access { liveVolumes[idx].access = access }
+            if let access { state.liveVolumes[idx].access = access }
             if let isTimeMachineTarget {
-                liveVolumes[idx].isTimeMachineTarget = (liveVolumes[idx].isDiskImage || liveVolumes[idx].isRemoteAFP) ? false : isTimeMachineTarget
+                state.liveVolumes[idx].isTimeMachineTarget = (state.liveVolumes[idx].isDiskImage || state.liveVolumes[idx].isRemoteAFP) ? false : isTimeMachineTarget
             }
             if let quotaMegabytes {
-                liveVolumes[idx].quotaMegabytes = (liveVolumes[idx].isDiskImage || liveVolumes[idx].isRemoteAFP)
+                state.liveVolumes[idx].quotaMegabytes = (state.liveVolumes[idx].isDiskImage || state.liveVolumes[idx].isRemoteAFP)
                     ? nil
                     : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
             }
             if let legacyVolumeSizeCap {
-                liveVolumes[idx].legacyVolumeSizeCap = legacyVolumeSizeCap
+                state.liveVolumes[idx].legacyVolumeSizeCap = legacyVolumeSizeCap
             }
             if let autoRestoreTypeCreator {
-                liveVolumes[idx].autoRestoreTypeCreator = (liveVolumes[idx].isDiskImage || liveVolumes[idx].isRemoteAFP) ? false : autoRestoreTypeCreator
+                state.liveVolumes[idx].autoRestoreTypeCreator = (state.liveVolumes[idx].isDiskImage || state.liveVolumes[idx].isRemoteAFP) ? false : autoRestoreTypeCreator
             }
-            return liveVolumes[idx]
+            return state.liveVolumes[idx]
         }
         // Propagate name & read-only updates to volumes supporting live metadata mutation
         // (LocalFilesystemVolume on native, WASIFSAccessVolume in WebAssembly) so toggling
@@ -336,113 +341,113 @@ final class AFPServerSharedState: @unchecked Sendable {
     /// The server's in-memory Desktop database for a volume (one per volume
     /// for as long as the server runs, shared by every session).
     func fallbackDesktop(for volumeID: UInt16) -> InMemoryDesktopDatabase {
-        lock.withLock {
-            if let existing = desktops[volumeID] { return existing }
+        state.withLock { state in
+            if let existing = state.desktops[volumeID] { return existing }
             let database = InMemoryDesktopDatabase()
-            desktops[volumeID] = database
+            state.desktops[volumeID] = database
             return database
         }
     }
 
     /// Return the current monotonic catalog generation counter for `volumeID`.
     func catalogGeneration(for volumeID: UInt16) -> UInt64 {
-        lock.withLock { catalogGenerations[volumeID] ?? 0 }
+        state.withLock { $0.catalogGenerations[volumeID] ?? 0 }
     }
 
     /// Increment the catalog generation counter for `volumeID` after any catalog-mutating AFP operation.
     func noteCatalogMutation(volumeID: UInt16) {
-        lock.withLock {
-            catalogGenerations[volumeID, default: 0] &+= 1
+        state.withLock { state in
+            state.catalogGenerations[volumeID, default: 0] &+= 1
         }
     }
 
     /// The generation for `FPCatSearch`: it counts changes to files as well as to folders.
     func searchGeneration(for volumeID: UInt16) -> UInt64 {
-        lock.withLock { (catalogGenerations[volumeID] ?? 0) &+ (contentGenerations[volumeID] ?? 0) }
+        state.withLock { ($0.catalogGenerations[volumeID] ?? 0) &+ ($0.contentGenerations[volumeID] ?? 0) }
     }
 
     /// Called after a fork of a file was written to, got another length or was closed.
     func noteContentChange(volumeID: UInt16) {
-        lock.withLock { contentGenerations[volumeID, default: 0] &+= 1 }
+        state.withLock { $0.contentGenerations[volumeID, default: 0] &+= 1 }
     }
 
     /// Record an AFP 3.1+ session token issued by `FPGetSessionToken` (`0x40`).
     func registerSessionToken(_ token: Data, sessionID: UInt32, username: String, isGuest: Bool) {
-        lock.withLock {
+        state.withLock { state in
             // When the table is full, drop only the requesting session's own tokens rather than
             // wiping every session's tokens, so one session re-issuing tokens cannot evict others'.
-            if sessionTokens.count >= 4096 {
-                sessionTokens = sessionTokens.filter { $0.value.sessionID != sessionID }
+            if state.sessionTokens.count >= 4096 {
+                state.sessionTokens = state.sessionTokens.filter { $0.value.sessionID != sessionID }
             }
-            sessionTokens[token] = SessionTokenRecord(sessionID: sessionID, username: username, isGuest: isGuest)
+            state.sessionTokens[token] = SessionTokenRecord(sessionID: sessionID, username: username, isGuest: isGuest)
         }
     }
 
     /// Look up the owning record for an AFP 3.1+ session token without consuming it.
     func sessionTokenRecord(for token: Data) -> SessionTokenRecord? {
-        lock.withLock { sessionTokens[token] }
+        state.withLock { $0.sessionTokens[token] }
     }
 
     /// Remove and return the owning record associated with an AFP 3.1+ session token (`FPDisconnectOldSession` `0x41`).
     @discardableResult
     func consumeSessionToken(_ token: Data) -> SessionTokenRecord? {
-        lock.withLock { sessionTokens.removeValue(forKey: token) }
+        state.withLock { $0.sessionTokens.removeValue(forKey: token) }
     }
 
     /// Purge any AFP 3.1+ session tokens belonging to a closing session.
     func removeSessionTokens(for sessionID: UInt32) {
-        lock.withLock {
-            sessionTokens = sessionTokens.filter { $0.value.sessionID != sessionID }
+        state.withLock { state in
+            state.sessionTokens = state.sessionTokens.filter { $0.value.sessionID != sessionID }
         }
     }
 
     /// Store what builds the `FPGetSrvrInfo` payload for in-session `0x0F` queries.
     func setServerInfo(on transport: AFPTransportKind, _ build: @escaping @Sendable (_ isP2P: Bool) -> Data) {
-        lock.withLock { serverInfos[transport] = build }
+        state.withLock { $0.serverInfos[transport] = build }
     }
 
     /// The `FPGetSrvrInfo` payload matching a session's transport and P2P origin.
     func serverInfo(on transport: AFPTransportKind, isP2P: Bool) -> Data? {
-        lock.withLock { serverInfos[transport] }?(isP2P)
+        state.withLock { $0.serverInfos[transport] }?(isP2P)
     }
 
     /// Wire the server callback used by `FPDisconnectOldSession` (`0x41`) to drain and close an old session.
     func setDisconnectSessionHandler(_ handler: (@Sendable (UInt32) async -> Void)?) {
-        lock.withLock { disconnectSessionHandler = handler }
+        state.withLock { $0.disconnectSessionHandler = handler }
     }
 
     /// Disconnect a prior session by its server session ID (invoked by `FPDisconnectOldSession`).
     func disconnectSession(id sessionID: UInt32) async {
-        let handler = lock.withLock { disconnectSessionHandler }
+        let handler = state.withLock { $0.disconnectSessionHandler }
         await handler?(sessionID)
     }
 
     var serverMessage: String {
-        get { lock.withLock { message } }
-        set { lock.withLock { message = newValue } }
+        get { state.withLock { $0.message } }
+        set { state.withLock { $0.message = newValue } }
     }
 
     var loginMessage: String {
-        get { lock.withLock { loginGreeting } }
-        set { lock.withLock { loginGreeting = newValue } }
+        get { state.withLock { $0.loginGreeting } }
+        set { state.withLock { $0.loginGreeting = newValue } }
     }
 
     var isGoingDown: Bool {
-        get { lock.withLock { goingDown } }
-        set { lock.withLock { goingDown = newValue } }
+        get { state.withLock { $0.goingDown } }
+        set { state.withLock { $0.goingDown = newValue } }
     }
 
     /// Return the live user list, falling back to `fallback` (`config.users`) when no
     /// in-memory password changes have occurred yet (preserving direct `AFPSessionHandler`
     /// construction with a default `AFPServerSharedState()`).
     func users(fallback: [AFPServerUser]) -> [AFPServerUser] {
-        lock.withLock { updatedUsers ?? fallback }
+        state.withLock { $0.updatedUsers ?? fallback }
     }
 
     /// Update a user's stored password bytes in memory and clear any expired/needs-change flags.
     func updateUserPassword(username: String, newPasswordBytes: [UInt8], fallbackUsers: [AFPServerUser]) {
-        lock.withLock {
-            var list = updatedUsers ?? fallbackUsers
+        state.withLock { state in
+            var list = state.updatedUsers ?? fallbackUsers
             guard let index = list.firstIndex(where: { MacRomanFastRelString.equal($0.username, username) }) else {
                 return
             }
@@ -454,7 +459,7 @@ final class AFPServerSharedState: @unchecked Sendable {
                 passwordExpired: false,
                 passwordNeedsChange: false
             )
-            updatedUsers = list
+            state.updatedUsers = list
         }
     }
 }

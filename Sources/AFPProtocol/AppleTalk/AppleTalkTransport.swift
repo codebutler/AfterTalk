@@ -186,73 +186,26 @@ public actor AppleTalkTransport: AFPTransport {
         // A bound socket sends and receives under its own number.
         let sourceSocket = (io as? any AppleTalkBoundSocketIO)?.boundAddress.socket ?? sourceSocket
         let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: sourceSocket)
-        var localPinned: (any AppleTalkLinkVerifying, AppleTalkAddress)?
-        let cleanupOnAbort: () async -> Void = {
-            await dispatcher.stop()
-            if let (verifier, addr) = localPinned {
-                await verifier.unpinBinding(addr)
-            }
-            await io.close()
-        }
-
+        var pinned: (any AppleTalkLinkVerifying, AppleTalkAddress)?
         do {
-            if io is any AppleTalkBoundSocketIO {
-                // A node socket: the node already has its address, filters its
-                // own echoes and delivers datagrams it sends itself (a server on
-                // this node), so the dispatcher's self-echo filter stays off.
-            } else {
+            // A bound socket is one of a node: the node already has its address, filters its
+            // own echoes and delivers datagrams it sends itself (a server on
+            // this node), so the dispatcher's self-echo filter stays off.
+            if !(io is any AppleTalkBoundSocketIO) {
                 try await io.open(interface: interface, promiscuous: true)
-                guard connectionGeneration == gen else {
-                    await cleanupOnAbort()
-                    throw CancellationError()
-                }
-                let localAddress: AppleTalkAddress
-                if let selfAddressing = io as? any AppleTalkSelfAddressingIO,
-                   let acquired = await selfAddressing.acquiredLocalAddress() {
-                    // XPC/self-addressing IO already acquired and set its local address during open().
-                    localAddress = acquired
-                } else if serverSLS.network != 0 && !(0xFF00...0xFFFE).contains(serverSLS.network) {
-                    // Target is on a numbered (routed) network: run Phase 2 extended startup
-                    // so we discover A-ROUTER, acquire within THIS-NET-RANGE, and forward off-network DDP.
-                    if let routed = try? await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: interface,
-                        io: io,
-                        replySocket: sourceSocket,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(300)
-                    ) {
-                        localAddress = routed.address
-                    } else {
-                        localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
-                            ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)
-                        try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
-                    }
-                } else {
-                    localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
-                        ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)
-                    // Keep network 0 for UDP tunnel - matches Classic Mac on network 0
-                    try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
-                }
-                guard connectionGeneration == gen else {
-                    await cleanupOnAbort()
-                    throw CancellationError()
-                }
+                try checkNotAborted(gen)
+                let localAddress = try await acquireLocalAddress(on: io, sourceSocket: sourceSocket)
+                try checkNotAborted(gen)
                 await dispatcher.setLocalAddress(network: localAddress.network, node: localAddress.node)
             }
-            guard connectionGeneration == gen else {
-                await cleanupOnAbort()
-                throw CancellationError()
-            }
+            try checkNotAborted(gen)
             await dispatcher.setServer(serverSLS)
             // Everything from the server (GetStatus and OpenSess replies, every
             // packet of the session) is accepted only from the hardware address
             // our requests go to, resolved through the table / AARP now.
             if let verifier = io as? any AppleTalkLinkVerifying {
                 let target = await verifier.linkTarget(for: serverSLS)
-                guard connectionGeneration == gen else {
-                    await cleanupOnAbort()
-                    throw CancellationError()
-                }
+                try checkNotAborted(gen)
                 await dispatcher.bindServerLink(target)
                 // The server's hardware address is verified (a full AARP
                 // window, one consistent answer) and pinned while this session
@@ -260,56 +213,83 @@ public actor AppleTalkTransport: AFPTransport {
                 if case .hardware(let mac) = target {
                     guard await verifier.verifyBinding(serverSLS, expected: mac),
                           await verifier.pinBinding(serverSLS, mac: mac) else {
-                        await cleanupOnAbort()
                         throw AppleTalkBindingError.unverified
                     }
-                    localPinned = (verifier, serverSLS)
+                    pinned = (verifier, serverSLS)
                 }
             }
-            guard connectionGeneration == gen else {
-                await cleanupOnAbort()
-                throw CancellationError()
-            }
+            try checkNotAborted(gen)
+            await start(dispatcher)
+            try checkNotAborted(gen)
 
-            // Register background handlers for AEP, Tickle, and CloseSession
-            await dispatcher.registerBackgroundHandler(AEPHandler())
-            await dispatcher.registerBackgroundHandler(TickleHandler())
-            await dispatcher.registerBackgroundHandler(CloseSessionHandler())
-            await dispatcher.registerBackgroundHandler(AttentionHandler())
-            for attention in attentionHandlers {
-                await dispatcher.onAttention(attention)
-            }
-
-            // Start the dispatcher's read loop
-            await dispatcher.start()
-
-            // Yield to let the read loop task start before sending packets
-            await Task.yield()
-
-            guard connectionGeneration == gen else {
-                await cleanupOnAbort()
-                throw CancellationError()
-            }
-
-            // Create ASP client using the dispatcher
             let aspClient = ASPClient(dispatcher: dispatcher, serverSLS: serverSLS, sourceSocket: sourceSocket, timing: timing)
             await aspClient.onLoss { [weak self] loss in Task { await self?.sessionLost(loss) } }
             await dispatcher.onPeerClose { [weak self] in Task { await self?.sessionLost(.closedByServer) } }
             guard connectionGeneration == gen else {
                 await aspClient.abandon()
-                await cleanupOnAbort()
                 throw CancellationError()
             }
             self.io = io
-            self.pinned = localPinned
+            self.pinned = pinned
             self.dispatcher = dispatcher
             self.aspClient = aspClient
             self.isConnected = true
             self.lost = false
         } catch {
-            await cleanupOnAbort()
+            await dispatcher.stop()
+            if let (verifier, address) = pinned {
+                await verifier.unpinBinding(address)
+            }
+            await io.close()
             throw error
         }
+    }
+
+    /// Throws if the transport was closed, or connected anew, since the connection `generation` began.
+    private func checkNotAborted(_ generation: UInt64) throws {
+        guard connectionGeneration == generation else { throw CancellationError() }
+    }
+
+    /// Gets an AppleTalk address for this computer on the server's network.
+    private func acquireLocalAddress(
+        on io: any AppleTalkDatagramIO, sourceSocket: UInt8
+    ) async throws -> AppleTalkAddress {
+        if let selfAddressing = io as? any AppleTalkSelfAddressingIO,
+           let acquired = await selfAddressing.acquiredLocalAddress() {
+            // XPC/self-addressing IO already acquired and set its local address during open().
+            return acquired
+        }
+        // Target is on a numbered (routed) network: run Phase 2 extended startup
+        // so we discover A-ROUTER, acquire within THIS-NET-RANGE, and forward off-network DDP.
+        if serverSLS.network != 0 && !(0xFF00...0xFFFE).contains(serverSLS.network),
+           let routed = try? await AppleTalkZoneDiscovery.acquireRoutedAddress(
+               interface: interface,
+               io: io,
+               replySocket: sourceSocket,
+               fetchZoneList: false,
+               probeTimeout: .milliseconds(300)
+           ) {
+            return routed.address
+        }
+        let address = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
+            ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)
+        // Keep network 0 for UDP tunnel - matches Classic Mac on network 0
+        try await io.setLocalAddress(network: address.network, node: address.node)
+        return address
+    }
+
+    /// Lets the dispatcher read packets, with handlers for AEP, Tickle, CloseSession and Attention.
+    private func start(_ dispatcher: AppleTalkPacketDispatcher) async {
+        await dispatcher.registerBackgroundHandler(AEPHandler())
+        await dispatcher.registerBackgroundHandler(TickleHandler())
+        await dispatcher.registerBackgroundHandler(CloseSessionHandler())
+        await dispatcher.registerBackgroundHandler(AttentionHandler())
+        for attention in attentionHandlers {
+            await dispatcher.onAttention(attention)
+        }
+        await dispatcher.start()
+        // Yield to let the read loop task start before sending packets
+        await Task.yield()
     }
 
     /// Same as ``close()``, whether or not a session was opened: a connect that failed holds the network interface,

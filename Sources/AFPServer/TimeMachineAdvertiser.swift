@@ -1,14 +1,7 @@
 // TimeMachineAdvertiser.swift
 // AFPServer
 //
-// Apple Time Machine over AFP (`_adisk._tcp.`) Bonjour / DNS-SD TXT record builder,
-// MAC/stable-ID formatter, and Linux Avahi best-effort advertiser.
-//
-// Authoritative references:
-// - Apple Time Machine Network Interface Specification (AFP 3.2+, Mac OS X 10.5–10.7)
-// - RFC 6763 (DNS-Based Service Discovery, §6.1–§6.5 TXT Record Format)
-// - Netatalk `etc/afpd/afp_mdns.c` & `etc/afpd/afp_avahi.c` (`_adisk._tcp`, port 9,
-//   `sys=waMA=<MAC>,adVF=0x100`, `dk<N>=adVN=<VolumeName>,adVF=0x81|0xa1`)
+// The Bonjour record that lets a Mac find a shared folder for Time Machine backups.
 
 #if os(WASI)
 public import FoundationEssentials
@@ -20,7 +13,7 @@ import Dispatch
 import Logging
 import Utilities
 
-/// Descriptor for a single AFP volume advertised in `_adisk._tcp.` TXT records (`dk<N>`).
+/// A shared folder that is offered for Time Machine backups.
 ///
 /// Per Apple's Time Machine Network Interface Specification and Netatalk (`afp_mdns.c` /
 /// `afp_avahi.c`), each writable volume enabled as a Time Machine destination receives one
@@ -48,7 +41,7 @@ public struct AFPTimeMachineVolumeTarget: Sendable, Equatable {
     }
 }
 
-/// Pure-Swift `_adisk._tcp.` Time Machine Bonjour/DNS-SD TXT record builder and MAC formatter.
+/// Builds the text record of the `_adisk._tcp.` service, which offers folders for Time Machine backups.
 ///
 /// Wire specification (Apple Time Machine Network Interface Specification; RFC 6763 §6;
 /// Netatalk `etc/afpd/afp_mdns.c` / `etc/afpd/afp_avahi.c`):

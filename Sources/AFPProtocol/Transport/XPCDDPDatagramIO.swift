@@ -14,7 +14,7 @@ import Logging
 
 private let logger = Logger(label: "com.codebutler.aftertalk.xpcddp")
 
-/// AppleTalkDatagramIO that proxies all DDP I/O through XPC
+/// Sends and receives DDP packets through AfterTalkHelper, which has the rights that this needs on macOS.
 public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
     private let socket: UInt8
     private var xpcConnection: XPCConnection<any AfterTalkDDPProtocol>?

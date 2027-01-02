@@ -15,67 +15,7 @@ import AFPProtocol
 import Logging
 public import Utilities
 
-/// Thread-safe mutable metadata storage for ``LocalFilesystemVolume`` so live
-/// ``AFPServerCore/updateVolume(volumeID:name:isReadOnly:access:isTimeMachineTarget:quotaMegabytes:)``
-/// calls can rename, toggle read-only/Time Machine status, or change volume quotas without
-/// replacing the volume actor or discarding its assigned AFP directory NodeIDs (`CNID`s).
-private final class LocalVolumeMetadataBox: @unchecked Sendable {
-    private let lock = PlatformLock()
-    private var _name: String
-    private var _isReadOnly: Bool
-    private var _isTimeMachineTarget: Bool
-    private var _quotaMegabytes: UInt64?
-    private var _legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
-    private var _autoRestoreTypeCreator: Bool
-
-    init(
-        name: String,
-        isReadOnly: Bool,
-        isTimeMachineTarget: Bool = false,
-        quotaMegabytes: UInt64? = nil,
-        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
-        autoRestoreTypeCreator: Bool = false
-    ) {
-        self._name = name
-        self._isReadOnly = isReadOnly
-        self._isTimeMachineTarget = isTimeMachineTarget
-        self._quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
-        self._legacyVolumeSizeCap = legacyVolumeSizeCap
-        self._autoRestoreTypeCreator = autoRestoreTypeCreator
-    }
-
-    var name: String {
-        get { lock.withLock { _name } }
-        set { lock.withLock { _name = newValue } }
-    }
-
-    var isReadOnly: Bool {
-        get { lock.withLock { _isReadOnly } }
-        set { lock.withLock { _isReadOnly = newValue } }
-    }
-
-    var isTimeMachineTarget: Bool {
-        get { lock.withLock { _isTimeMachineTarget } }
-        set { lock.withLock { _isTimeMachineTarget = newValue } }
-    }
-
-    var quotaMegabytes: UInt64? {
-        get { lock.withLock { _quotaMegabytes } }
-        set { lock.withLock { _quotaMegabytes = (newValue ?? 0) > 0 ? newValue : nil } }
-    }
-
-    var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap {
-        get { lock.withLock { _legacyVolumeSizeCap } }
-        set { lock.withLock { _legacyVolumeSizeCap = newValue } }
-    }
-
-    var autoRestoreTypeCreator: Bool {
-        get { lock.withLock { _autoRestoreTypeCreator } }
-        set { lock.withLock { _autoRestoreTypeCreator = newValue } }
-    }
-}
-
-/// Local filesystem volume implementation
+/// Shares a folder of this computer as a volume.
 public actor LocalFilesystemVolume: AFPServerVolume {
     /// File system calls block, so they run on the volume's own queue.
     private nonisolated let ioExecutor = BlockingIOExecutor(label: "com.codebutler.aftertalk.volume.io")
@@ -83,16 +23,28 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     private let logger = Logger(label: "com.codebutler.aftertalk.volume")
 
-    private nonisolated let metadata: LocalVolumeMetadataBox
+    /// What ``AFPServerCore/updateVolume(volumeID:name:isReadOnly:access:isTimeMachineTarget:quotaMegabytes:)`` can
+    /// change while the volume is in use.
+    private struct Metadata {
+        var name: String
+        var isReadOnly: Bool
+        var isTimeMachineTarget: Bool
+        /// Nil for no limit, never 0.
+        var quotaMegabytes: UInt64?
+        var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
+        var autoRestoreTypeCreator: Bool
+    }
+
+    private nonisolated let metadata: Locked<Metadata>
     private nonisolated let quotaTracker: VolumeQuotaTracker
-    public nonisolated var name: String { metadata.name }
+    public nonisolated var name: String { metadata.withLock { $0.name } }
     public nonisolated let volumeID: UInt16
     public nonisolated let rootPath: URL
-    public nonisolated var isReadOnly: Bool { metadata.isReadOnly }
-    public nonisolated var isTimeMachineTarget: Bool { metadata.isTimeMachineTarget }
-    public nonisolated var quotaMegabytes: UInt64? { metadata.quotaMegabytes }
-    public nonisolated var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { metadata.legacyVolumeSizeCap }
-    public nonisolated var autoRestoreTypeCreator: Bool { metadata.autoRestoreTypeCreator }
+    public nonisolated var isReadOnly: Bool { metadata.withLock { $0.isReadOnly } }
+    public nonisolated var isTimeMachineTarget: Bool { metadata.withLock { $0.isTimeMachineTarget } }
+    public nonisolated var quotaMegabytes: UInt64? { metadata.withLock { $0.quotaMegabytes } }
+    public nonisolated var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { metadata.withLock { $0.legacyVolumeSizeCap } }
+    public nonisolated var autoRestoreTypeCreator: Bool { metadata.withLock { $0.autoRestoreTypeCreator } }
     public nonisolated let macEncoding: MacScriptEncoding
     public nonisolated let unicodeNormalization: AFPUnicodeNormalization
     /// When `true`, synthesizes HFS FinderInfo type `'dimg'` (`0x64696D67`) / creator `'ddsk'` (`0x6464736B`)
@@ -172,14 +124,14 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         privatePaths: [String] = []
     ) {
         self.privatePaths = AFPPrivatePaths(privatePaths, root: rootPath)
-        self.metadata = LocalVolumeMetadataBox(
+        self.metadata = Locked(Metadata(
             name: name,
             isReadOnly: readOnly,
             isTimeMachineTarget: isTimeMachineTarget,
-            quotaMegabytes: quotaMegabytes,
+            quotaMegabytes: (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil,
             legacyVolumeSizeCap: legacyVolumeSizeCap,
             autoRestoreTypeCreator: autoRestoreTypeCreator
-        )
+        ))
         self.quotaTracker = VolumeQuotaTracker(rootPath: rootPath, quotaMegabytes: quotaMegabytes)
         self.volumeID = volumeID
         self.rootPath = rootPath
@@ -199,8 +151,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// `LocalFilesystemVolume`'s write guards and `getVolumeInfo()` `ReadOnly` attribute bit
     /// (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-102, bit 0 `0x0001`).
     public nonisolated func updateMetadata(name: String? = nil, isReadOnly: Bool? = nil) {
-        if let name { metadata.name = name }
-        if let isReadOnly { metadata.isReadOnly = isReadOnly }
+        if let name { metadata.withLock { $0.name = name } }
+        if let isReadOnly { metadata.withLock { $0.isReadOnly = isReadOnly } }
     }
 
     public nonisolated func updateVolumeMetadata(name: String?, isReadOnly: Bool?) {
@@ -212,10 +164,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         quotaMegabytes: UInt64??
     ) {
         if let isTimeMachineTarget {
-            metadata.isTimeMachineTarget = isTimeMachineTarget
+            metadata.withLock { $0.isTimeMachineTarget = isTimeMachineTarget }
         }
         if let quotaMegabytes {
-            metadata.quotaMegabytes = quotaMegabytes
+            metadata.withLock { $0.quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil }
             quotaTracker.setQuotaMegabytes(quotaMegabytes)
         }
     }
@@ -225,10 +177,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         autoRestoreTypeCreator: Bool?
     ) {
         if let legacyVolumeSizeCap {
-            metadata.legacyVolumeSizeCap = legacyVolumeSizeCap
+            metadata.withLock { $0.legacyVolumeSizeCap = legacyVolumeSizeCap }
         }
         if let autoRestoreTypeCreator {
-            metadata.autoRestoreTypeCreator = autoRestoreTypeCreator
+            metadata.withLock { $0.autoRestoreTypeCreator = autoRestoreTypeCreator }
         }
     }
 
@@ -434,7 +386,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             let hostTotal = UInt64(max(0, resourceValues.volumeTotalCapacity ?? 0))
             let hostFree = UInt64(max(0, resourceValues.volumeAvailableCapacity ?? 0))
 
-            if let quotaMB = metadata.quotaMegabytes {
+            if let quotaMB = quotaMegabytes {
                 let used = quotaTracker.usedBytes()
                 let capped = VolumeQuotaTracker.applyQuota(
                     hostTotal: hostTotal,
@@ -1497,38 +1449,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 info.finderInfo = stored
             }
 
-            // Optional Fix-a-Fork automatic HFS Type/Creator restoration: when enabled on this
-            // volume and the file has no existing Type/Creator (bytes 0..<8 all zero), sniff its
-            // magic bytes / extension via FileTypeDetector and populate fdType/fdCreator without
-            // ever overwriting persisted FinderInfo.
-            if autoRestoreTypeCreator {
-                let hasTypeCreator = info.finderInfo.count >= 8
-                    && info.finderInfo.prefix(8).contains(where: { $0 != 0 })
-                if !hasTypeCreator {
-                    let restored: (type: Utilities.FourCharCode, creator: Utilities.FourCharCode)?
-                    if let cached = fixAForkCache[key],
-                       cached.modDate == info.modificationDate,
-                       cached.size == info.dataForkLength {
-                        restored = cached.restored
-                    } else {
-                        let detected = FileTypeDetector.detect(path: resolvedURL.path).map { tc in
-                            (type: Utilities.FourCharCode(tc.type), creator: Utilities.FourCharCode(tc.creator))
-                        }
-                        fixAForkCache[key] = (
-                            modDate: info.modificationDate,
-                            size: info.dataForkLength,
-                            restored: detected
-                        )
-                        restored = detected
-                    }
-                    if let restored {
-                        var fixedFinderInfo = FinderInfo(data: info.finderInfo, isDirectory: false)
-                        fixedFinderInfo.fileType = restored.type
-                        fixedFinderInfo.creator = restored.creator
-                        info.finderInfo = fixedFinderInfo.data
-                    }
-                }
-            }
+            if autoRestoreTypeCreator { restoreTypeCreator(&info, key: key, path: resolvedURL.path) }
 
             // Load cached 6-byte ProDOS Info or derive from FinderInfo per Inside AppleTalk p. 13-19.
             if let cachedProDOS = proDOSInfoCache[key] {
@@ -1537,21 +1458,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 info.proDOSInfo = AFPProDOSInfo.derived(fromFinderInfo: info.finderInfo, fileName: info.name).wireData
             }
 
-            // Classic Mac OS 9 `.LANDisk` (`LANDisk_922.pef` `.OpenImageFile @ 0x10001f08`,
-            // `.afp_get_filetype @ 0x1000318c`) calls `FPGetForkParms(0x0020)` and aborts boot
-            // unless BOTH the shared `.img` and per-client shadow `.img` report HFS File Type `'dimg'`
-            // (`0x64696D67`). Synthesize `'dimg'`/`'ddsk'` when disk images lack on-disk FinderInfo.
-            if synthesizeDiskImageFinderInfo {
-                let ext = url.pathExtension.lowercased()
-                let isDiskImageExt = (ext == "img" || ext == "dmg" || ext == "dsk" || ext == "smi")
-                let hasFileType = info.finderInfo.count >= 4 && info.finderInfo.prefix(4).contains(where: { $0 != 0 })
-                if isDiskImageExt && !hasFileType {
-                    var diskFinderInfo = FinderInfo(data: info.finderInfo, isDirectory: false)
-                    diskFinderInfo.fileType = FourCharCode("dimg")
-                    diskFinderInfo.creator = FourCharCode("ddsk")
-                    info.finderInfo = diskFinderInfo.data
-                }
-            }
+            if synthesizeDiskImageFinderInfo { Self.addDiskImageType(&info, pathExtension: url.pathExtension) }
 
             // Check for resource fork
             if let fork = try? resourceForkLocation(relativePath) {
@@ -1572,6 +1479,42 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         return info
+    }
+
+    /// Fix-a-Fork: gives a file without an HFS type and creator (bytes 0..<8 of its FinderInfo all
+    /// zero) those that its first bytes or its extension suggest. They are only shown, never saved.
+    private func restoreTypeCreator(_ info: inout ServerFileInfo, key: [UInt8], path: String) {
+        guard !info.finderInfo.prefix(8).contains(where: { $0 != 0 }) || info.finderInfo.count < 8 else { return }
+        let restored: (type: Utilities.FourCharCode, creator: Utilities.FourCharCode)?
+        if let cached = fixAForkCache[key],
+           cached.modDate == info.modificationDate,
+           cached.size == info.dataForkLength {
+            restored = cached.restored
+        } else {
+            restored = FileTypeDetector.detect(path: path).map {
+                (type: Utilities.FourCharCode($0.type), creator: Utilities.FourCharCode($0.creator))
+            }
+            fixAForkCache[key] = (modDate: info.modificationDate, size: info.dataForkLength, restored: restored)
+        }
+        guard let restored else { return }
+        var finderInfo = FinderInfo(data: info.finderInfo, isDirectory: false)
+        finderInfo.fileType = restored.type
+        finderInfo.creator = restored.creator
+        info.finderInfo = finderInfo.data
+    }
+
+    /// Gives a disk image without an HFS type the type `'dimg'` and the creator `'ddsk'`.
+    ///
+    /// Classic Mac OS 9 `.LANDisk` (`LANDisk_922.pef` `.OpenImageFile @ 0x10001f08`,
+    /// `.afp_get_filetype @ 0x1000318c`) calls `FPGetForkParms(0x0020)` and aborts boot
+    /// unless BOTH the shared `.img` and per-client shadow `.img` report HFS File Type `'dimg'`.
+    private static func addDiskImageType(_ info: inout ServerFileInfo, pathExtension: String) {
+        let hasFileType = info.finderInfo.count >= 4 && info.finderInfo.prefix(4).contains(where: { $0 != 0 })
+        guard !hasFileType, ["img", "dmg", "dsk", "smi"].contains(pathExtension.lowercased()) else { return }
+        var finderInfo = FinderInfo(data: info.finderInfo, isDirectory: false)
+        finderInfo.fileType = FourCharCode("dimg")
+        finderInfo.creator = FourCharCode("ddsk")
+        info.finderInfo = finderInfo.data
     }
 
     /// When the file was created, on Linux, where Foundation gives the time of the last change

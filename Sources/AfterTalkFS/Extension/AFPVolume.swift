@@ -65,7 +65,9 @@ private struct UnflushedWrite {
     let generation: UInt64
 }
 
-/// FSKit volume implementation for an AFP volume
+/// An AFP volume in the Finder: answers FSKit's file calls with requests to the server.
+///
+/// Unchecked because `FSVolume` is not `Sendable`. The variables are used only inside ``withStateLock(_:)``.
 final class AFPVolume: FSVolume, @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.fs.volume")
 
@@ -1227,6 +1229,7 @@ extension AFPVolume: FSVolume.Operations {
         }
         let startIndex = UInt16(startAFPIndex64)
 
+        // FSKit waits for the reply before it uses these again.
         nonisolated(unsafe) let unsafePacker = packer
         let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSDirectoryVerifier, (any Error)?) -> Void).self)
 
@@ -1471,6 +1474,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
             return
         }
 
+        // FSKit waits for the reply before it uses the buffer again.
         nonisolated(unsafe) let unsafeBuffer = buffer
         let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
@@ -1554,6 +1558,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
         let baseFilename = String(syntheticName.dropFirst(2))
         let parentDirID = afpItem.parentDirectoryID
 
+        // FSKit waits for the reply before it uses the buffer again.
         nonisolated(unsafe) let unsafeBuffer = buffer
         let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, (any Error)?) -> Void).self)
         Task.detached { [weak self] in
@@ -1590,6 +1595,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
     private func readDSStoreData(from afpItem: AFPItem, at offset: Int64, length: Int, into buffer: FSMutableFileDataBuffer, replyHandler reply: @escaping (Int, (any Error)?) -> Void) {
         let parentDirID = afpItem.parentDirectoryID
 
+        // FSKit waits for the reply before it uses the buffer again.
         nonisolated(unsafe) let unsafeBuffer = buffer
         let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, (any Error)?) -> Void).self)
         Task.detached { [weak self] in

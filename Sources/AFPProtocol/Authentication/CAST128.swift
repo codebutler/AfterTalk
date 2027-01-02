@@ -17,6 +17,7 @@ import Utilities
 public enum CAST128 {
     public static let blockSize = 8
 
+    /// A key, block or start value of the wrong size.
     public enum CipherError: Error, LocalizedError, Equatable {
         case invalidKeySize(Int)
         case invalidBlockSize(Int)
@@ -34,6 +35,7 @@ public enum CAST128 {
         }
     }
 
+    /// The subkeys that RFC 2144 makes from a key, one pair for each round.
     private struct KeySchedule {
         var km: [UInt32]  // 16 masking subkeys
         var kr: [UInt32]  // 16 rotation subkeys (5-bit values)

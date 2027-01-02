@@ -9,7 +9,9 @@ import SystemConfiguration
 import AFPProtocol
 import Utilities
 
-/// Thread-safe FSKit item representation for AFP files and directories
+/// A file or folder of an AFP volume, as FSKit holds it.
+///
+/// Unchecked because `FSItem` is not `Sendable`. The variables are used only inside ``withLock(_:)``.
 final class AFPItem: FSItem, @unchecked Sendable {
     private let lock = NSLock()
 

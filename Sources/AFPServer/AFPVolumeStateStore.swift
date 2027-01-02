@@ -117,6 +117,7 @@ struct AFPHostIdentity: Equatable, Sendable {
 ///
 /// Objects are recognized by device and inode, so another spelling or a link does not get past.
 struct AFPStoreGuard: Sendable {
+    /// A file or folder of the host, whatever path leads to it.
     private struct Object: Hashable {
         var device: UInt64
         var inode: UInt64
@@ -256,6 +257,8 @@ struct AFPStoredNode: Sendable, Equatable {
 /// - `<hash>.db`: the nodes and the Desktop database, replaced atomically.
 ///
 /// All methods except ``write(_:)`` and ``finish(_:next:)`` block; call them on a volume's queue.
+///
+/// Unchecked because each variable is used on one queue only, the volume's or ``queue``, as noted beside it.
 public final class AFPVolumeStateStore: @unchecked Sendable {
     /// Why a folder's state cannot be kept.
     enum Failure: Error, CustomStringConvertible {

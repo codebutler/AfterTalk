@@ -4,6 +4,7 @@
 // Tests for AFPClient (using mock AFPTransport), DSIFramer safety, and ATPResponseAssembler bounds
 
 import AppleTalkCore
+import Utilities
 import Testing
 import Foundation
 @testable import AFPProtocol
@@ -352,5 +353,52 @@ struct EndlessListingTests {
         await #expect(throws: AFPTreeLimit.Exceeded.self) {
             _ = try await client.enumerate(volumeID: 1, directoryID: 2)
         }
+    }
+}
+
+/// A server that gets newer software while the client waits for a listing: the client logs in again meanwhile.
+private actor UpgradingTransport: AFPTransport {
+    private var version = "AFP2.2"
+    private var nextVersion = ""
+    private var whileListing: (@Sendable () async throws -> Void)?
+
+    func upgradeWhileListing(to version: String, then reconnect: @escaping @Sendable () async throws -> Void) {
+        whileListing = reconnect
+        nextVersion = version
+    }
+
+    func connect() async throws {}
+    func disconnect() async {}
+    func openSession() async throws {}
+    func getServerStatus() async throws -> Data {
+        MockAFPTransport.defaultServerInfoPayload(versions: [version])
+    }
+    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data { Data() }
+
+    func sendAFPCommand(_ commandData: Data) async throws -> Data {
+        guard let reconnect = whileListing else {
+            throw AFPError.afpError(code: AFPResultCode.objectNotFound.rawValue)
+        }
+        whileListing = nil
+        version = nextVersion
+        try await reconnect()
+        // FPEnumerate (Inside AppleTalk, p. 13-73): only long names are asked for in the bitmaps, one file named "File".
+        var reply = Data(FileBitmap.longName.rawValue.bigEndianBytes)
+        reply.append(contentsOf: [0, 0, 0, 1])
+        reply.append(contentsOf: [9, 0, 0, 2, 4] + Array("File".utf8))
+        return reply
+    }
+}
+
+@Suite("Folder listings during a reconnect")
+struct ReconnectDuringListingTests {
+    @Test("A reply is read in the format that was asked for, whatever the new connection speaks")
+    func formatOfTheRequest() async throws {
+        let transport = UpgradingTransport()
+        let client = AFPClient(transport: transport)
+        try await client.connect()
+        await transport.upgradeWhileListing(to: "AFP3.1") { try await client.connect() }
+        let files = try await client.enumerate(volumeID: 1, directoryID: 2)
+        #expect(files.map(\.name) == ["File"])
     }
 }

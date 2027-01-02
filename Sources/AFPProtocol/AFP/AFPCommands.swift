@@ -15,7 +15,7 @@ import Utilities
 
 // MARK: - AFP Command Codes
 
-/// AFP command codes (subset for AFP 2.1/2.2)
+/// The number of each AFP command (*Inside AppleTalk, 2nd Ed.*, Ch. 13; *AFP Version 2.1*).
 enum AFPCommand: UInt8 {
     // Session Commands
     case login = 18

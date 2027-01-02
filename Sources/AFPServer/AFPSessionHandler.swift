@@ -15,7 +15,7 @@ import Logging
 import AFPProtocol
 import Utilities
 
-/// Handles a single AFP session (one connected client)
+/// Answers the AFP commands of one connected client.
 public actor AFPSessionHandler {
     let logger = Logger(label: "com.codebutler.aftertalk.session")
 
@@ -62,6 +62,7 @@ public actor AFPSessionHandler {
     var enumeration: (volumeID: UInt16, directoryID: UInt32, path: String, generation: UInt64, taken: ContinuousClock.Instant, items: [ServerFileInfo])?
     var nextForkRef: UInt16 = 1
 
+    /// A fork that the client has open.
     struct OpenFork {
         let volumeID: UInt16
         let volume: any AFPServerVolume

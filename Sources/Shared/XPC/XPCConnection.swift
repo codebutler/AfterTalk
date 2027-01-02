@@ -36,37 +36,29 @@ public enum XPCError: Error, LocalizedError {
     }
 }
 
-/// Type-safe async/await wrapper for NSXPCConnection
+/// Calls an XPC service with async/await.
 ///
-/// Usage:
 /// ```swift
 /// let conn = XPCConnection<AfterTalkDSIProtocol>(
 ///     serviceName: AfterTalkHelperServiceName,
 ///     interface: AfterTalkDSIXPC.interface()
 /// )
-///
-/// // Void call
 /// try await conn.callVoid { proxy, reply in
 ///     proxy.connect(host: "192.168.1.50", port: 548, reply: reply)
 /// }
-///
-/// // Call with return value
 /// let data: Data = try await conn.call { proxy, reply in
 ///     proxy.recv(reply: reply)
 /// }
 /// ```
+///
+/// Unchecked because not every SDK marks `NSXPCConnection` as `Sendable`. It can be used from any thread.
 public final class XPCConnection<Protocol>: @unchecked Sendable {
     private let connection: NSXPCConnection
-    private let lock = NSLock()
-    private var isInvalidated = false
 
     /// Initialize with a Mach service name (for launchd daemons)
     public init(serviceName: String, interface: NSXPCInterface) {
         connection = NSXPCConnection(machServiceName: serviceName, options: .privileged)
         connection.remoteObjectInterface = interface
-        connection.invalidationHandler = { [weak self] in
-            self?.lock.withLock { self?.isInvalidated = true }
-        }
         connection.resume()
     }
 

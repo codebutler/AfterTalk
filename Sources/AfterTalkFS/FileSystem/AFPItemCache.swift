@@ -5,28 +5,19 @@
 
 import Foundation
 import AFPProtocol
+import Utilities
 
-/// Thread-safe, bounded cache for AFP items
-final class AFPItemCache: @unchecked Sendable {
+/// Keeps what the server told about files and folders, up to a limit.
+final class AFPItemCache: Sendable {
     static let maxEntries = 10_000
 
-    private let lock = NSLock()
-
-    private func withLock<T>(_ operation: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return operation()
-    }
-
+    /// An item, where it is, and when it was read.
     private struct CachedItem {
         let item: AFPItem
         let cachedAt: Date
         let parentID: UInt32
         let name: String
     }
-
-    private var byNodeID: [UInt32: CachedItem] = [:]
-    private var byParentAndName: [CacheKey: UInt32] = [:]
 
     /// The exact name that the server has. A server on a disk that tells case apart can have `README` and
     /// `readme` in one folder. Where case does not matter, a name in other case is not found here, and the
@@ -41,15 +32,38 @@ final class AFPItemCache: @unchecked Sendable {
     private struct WeakItem {
         weak var item: AFPItem?
     }
-    private var live: [UInt32: WeakItem] = [:]
+
+    private struct State {
+        var byNodeID: [UInt32: CachedItem] = [:]
+        var byParentAndName: [CacheKey: UInt32] = [:]
+        var live: [UInt32: WeakItem] = [:]
+
+        mutating func evictOldest() {
+            // Evict ~10% of oldest entries (never evict root nodeID 2)
+            let evictCount = max(1, AFPItemCache.maxEntries / 10)
+            let candidates = byNodeID
+                .filter { $0.key != 2 }
+                .sorted { $0.value.cachedAt < $1.value.cachedAt }
+                .prefix(evictCount)
+            for (nodeID, cached) in candidates {
+                byNodeID.removeValue(forKey: nodeID)
+                let key = CacheKey(parentID: cached.parentID, name: cached.name)
+                if byParentAndName[key] == nodeID {
+                    byParentAndName.removeValue(forKey: key)
+                }
+            }
+        }
+    }
+
+    private let state = Locked(State())
 
     // MARK: - Cache Operations
 
     /// The one item for the node `info` describes, brought up to date and cached. With `keepingLength`,
     /// the length the item has already is newer than the one in `info`.
     func item(for info: AFPFileInfo, volumeID: UInt16, keepingLength: Bool) -> AFPItem {
-        let known = withLock { () -> AFPItem? in
-            guard let item = live[info.nodeID]?.item, item.volumeID == volumeID,
+        let known = state.withLock { state -> AFPItem? in
+            guard let item = state.live[info.nodeID]?.item, item.volumeID == volumeID,
                   item.isDirectory == info.isDirectory else { return nil }
             return item
         }
@@ -67,7 +81,7 @@ final class AFPItemCache: @unchecked Sendable {
 
     /// Whether `item` is the one this volume hands out for its node now.
     func isCurrent(_ item: AFPItem) -> Bool {
-        withLock { live[item.nodeID].map { $0.item === item } ?? true }
+        state.withLock { state in state.live[item.nodeID].map { $0.item === item } ?? true }
     }
 
     func cache(_ item: AFPItem) {
@@ -75,101 +89,85 @@ final class AFPItemCache: @unchecked Sendable {
     }
 
     func get(nodeID: UInt32) -> AFPItem? {
-        withLock { byNodeID[nodeID]?.item }
+        state.withLock { state in state.byNodeID[nodeID]?.item }
     }
 
     func get(parentID: UInt32, name: String) -> AFPItem? {
-        withLock {
+        state.withLock { state in
             let key = CacheKey(parentID: parentID, name: name)
-            guard let nodeID = byParentAndName[key] else {
+            guard let nodeID = state.byParentAndName[key] else {
                 return nil
             }
-            return byNodeID[nodeID]?.item
+            return state.byNodeID[nodeID]?.item
         }
     }
 
     func remove(nodeID: UInt32) {
-        withLock {
-            if let cached = byNodeID.removeValue(forKey: nodeID) {
+        state.withLock { state in
+            if let cached = state.byNodeID.removeValue(forKey: nodeID) {
                 let key = CacheKey(parentID: cached.parentID, name: cached.name)
-                if byParentAndName[key] == nodeID {
-                    byParentAndName.removeValue(forKey: key)
+                if state.byParentAndName[key] == nodeID {
+                    state.byParentAndName.removeValue(forKey: key)
                 }
             }
         }
     }
 
     func removeChildren(of parentID: UInt32) {
-        withLock {
-            let keysToRemove = byParentAndName.keys.filter { $0.parentID == parentID }
+        state.withLock { state in
+            let keysToRemove = state.byParentAndName.keys.filter { $0.parentID == parentID }
             for key in keysToRemove {
-                if let nodeID = byParentAndName.removeValue(forKey: key) {
-                    byNodeID.removeValue(forKey: nodeID)
+                if let nodeID = state.byParentAndName.removeValue(forKey: key) {
+                    state.byNodeID.removeValue(forKey: nodeID)
                 }
             }
         }
     }
 
     func clear() {
-        withLock {
-            byNodeID.removeAll()
-            byParentAndName.removeAll()
-            live.removeAll()
+        state.withLock { state in
+            state.byNodeID.removeAll()
+            state.byParentAndName.removeAll()
+            state.live.removeAll()
         }
     }
 
     var count: Int {
-        withLock { byNodeID.count }
+        state.withLock { state in state.byNodeID.count }
     }
 
     func update(_ item: AFPItem) {
         let snapParent = item.parentDirectoryID
         let snapName = item.name
-        withLock {
-            live[item.nodeID] = WeakItem(item: item)
-            if live.count > 2 * Self.maxEntries, live.count > 2 * byNodeID.count {
-                live = live.filter { $0.value.item != nil }
+        state.withLock { state in
+            state.live[item.nodeID] = WeakItem(item: item)
+            if state.live.count > 2 * Self.maxEntries, state.live.count > 2 * state.byNodeID.count {
+                state.live = state.live.filter { $0.value.item != nil }
             }
-            if let existing = byNodeID[item.nodeID] {
+            if let existing = state.byNodeID[item.nodeID] {
                 let oldKey = CacheKey(parentID: existing.parentID, name: existing.name)
                 let newKey = CacheKey(parentID: snapParent, name: snapName)
-                if oldKey != newKey, byParentAndName[oldKey] == item.nodeID {
-                    byParentAndName.removeValue(forKey: oldKey)
+                if oldKey != newKey, state.byParentAndName[oldKey] == item.nodeID {
+                    state.byParentAndName.removeValue(forKey: oldKey)
                 }
-            } else if byNodeID.count >= Self.maxEntries {
-                evictOldestLocked()
+            } else if state.byNodeID.count >= Self.maxEntries {
+                state.evictOldest()
             }
 
-            byNodeID[item.nodeID] = CachedItem(
+            state.byNodeID[item.nodeID] = CachedItem(
                 item: item,
                 cachedAt: Date(),
                 parentID: snapParent,
                 name: snapName
             )
             let key = CacheKey(parentID: snapParent, name: snapName)
-            byParentAndName[key] = item.nodeID
-        }
-    }
-
-    private func evictOldestLocked() {
-        // Evict ~10% of oldest entries (never evict root nodeID 2)
-        let evictCount = max(1, Self.maxEntries / 10)
-        let candidates = byNodeID
-            .filter { $0.key != 2 }
-            .sorted { $0.value.cachedAt < $1.value.cachedAt }
-            .prefix(evictCount)
-        for (nodeID, cached) in candidates {
-            byNodeID.removeValue(forKey: nodeID)
-            let key = CacheKey(parentID: cached.parentID, name: cached.name)
-            if byParentAndName[key] == nodeID {
-                byParentAndName.removeValue(forKey: key)
-            }
+            state.byParentAndName[key] = item.nodeID
         }
     }
 
     func isStale(_ nodeID: UInt32, maxAge: TimeInterval) -> Bool {
-        withLock {
-            guard let cached = byNodeID[nodeID] else { return true }
+        state.withLock { state in
+            guard let cached = state.byNodeID[nodeID] else { return true }
             return Date().timeIntervalSince(cached.cachedAt) > maxAge
         }
     }
@@ -179,6 +177,6 @@ final class AFPItemCache: @unchecked Sendable {
 
 extension AFPItemCache: CustomStringConvertible {
     var description: String {
-        withLock { "AFPItemCache(\(byNodeID.count) items)" }
+        state.withLock { state in "AFPItemCache(\(state.byNodeID.count) items)" }
     }
 }

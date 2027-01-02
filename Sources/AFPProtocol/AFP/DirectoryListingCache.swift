@@ -7,6 +7,7 @@
 /// an index too (*Inside AppleTalk, 2nd Ed.*, Ch. 13), but asking again for every page reads the rest of the folder
 /// each time, and the indexes move when a file is deleted in between, so that others are left out.
 public struct DirectoryListingCache<Item> {
+    /// What the server listed for one folder.
     private struct Listing {
         /// The server's index of the first item, counted from 1.
         let firstIndex: Int

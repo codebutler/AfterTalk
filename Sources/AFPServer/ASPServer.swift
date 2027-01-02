@@ -80,10 +80,8 @@ public enum AFPServerSessionEndReason: UInt8, Sendable, Equatable {
     case serverStopped = 3
 }
 
-/// One answered exactly-once transaction, kept until its TRel (or its
-/// release timer) so a retransmitted request is answered with the same
-/// response instead of being executed again (Inside AppleTalk ch. 9).
-/// ASP server for AppleTalk (EtherTalk) connections
+/// The file server's side of the AppleTalk Session Protocol: opens sessions on one AppleTalk link and carries their
+/// commands (*Inside AppleTalk, 2nd Ed.*, Ch. 11).
 public actor ASPServer: AFPServerTransport {
     private let logger = Logger(label: "com.codebutler.aftertalk.aspserver")
 
@@ -121,6 +119,7 @@ public actor ASPServer: AFPServerTransport {
     public private(set) var refusedOpenSessions = 0
     /// OpenSess requests dropped by the verification rate limits.
     public private(set) var verificationsDropped = 0
+    /// A request to open a session that waits until its sender's address is checked.
     private struct VerificationJob {
         let datagram: AppleTalkDatagram
         let request: ATPRequest

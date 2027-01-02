@@ -7,6 +7,7 @@
 
 public import Foundation
 import Logging
+import Utilities
 import NIOCore
 import NIOPosix
 #if os(macOS)
@@ -17,7 +18,7 @@ import os.log
 private let nioLog = OSLog(subsystem: "com.codebutler.aftertalk.dsi", category: "nio-transport")
 #endif
 
-/// Direct TCP-based DSI frame transport using SwiftNIO
+/// Carries DSI packets over a TCP connection of its own.
 public actor NIODSIFrameTransport: DSIFrameTransport {
     private let logger = Logger(label: "com.codebutler.aftertalk.dsi.nio")
 
@@ -234,35 +235,32 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
 
 /// Counts the frames between the network and `recv()`, so that a server that sends faster than the
 /// caller reads can't fill memory.
-final class FrameBacklog: @unchecked Sendable {
+final class FrameBacklog: Sendable {
     static let maxFrames = 64
     static let maxBytes = 8 * 1024 * 1024
     static let resumeFrames = 16
     static let resumeBytes = 2 * 1024 * 1024
 
-    private let lock = NSLock()
-    private var frames = 0
-    private var bytes = 0
-    private var isPaused = false
+    private let waiting = Locked((frames: 0, bytes: 0, isPaused: false))
 
     /// Counts a received frame. Returns `true` when reading has to pause now.
     func add(bytes count: Int) -> Bool {
-        lock.withLock {
-            frames += 1
-            bytes += count
-            guard !isPaused, frames >= Self.maxFrames || bytes >= Self.maxBytes else { return false }
-            isPaused = true
+        waiting.withLock {
+            $0.frames += 1
+            $0.bytes += count
+            guard !$0.isPaused, $0.frames >= Self.maxFrames || $0.bytes >= Self.maxBytes else { return false }
+            $0.isPaused = true
             return true
         }
     }
 
     /// Counts a frame that a caller took. Returns `true` when reading can go on.
     func remove(bytes count: Int) -> Bool {
-        lock.withLock {
-            frames -= 1
-            bytes -= count
-            guard isPaused, frames <= Self.resumeFrames, bytes <= Self.resumeBytes else { return false }
-            isPaused = false
+        waiting.withLock {
+            $0.frames -= 1
+            $0.bytes -= count
+            guard $0.isPaused, $0.frames <= Self.resumeFrames, $0.bytes <= Self.resumeBytes else { return false }
+            $0.isPaused = false
             return true
         }
     }
@@ -270,7 +268,9 @@ final class FrameBacklog: @unchecked Sendable {
 
 // MARK: - NIO Channel Handler
 
-/// Channel handler that extracts complete DSI frames and delivers them
+/// Cuts what arrives on the connection into DSI packets and passes them on.
+///
+/// Unchecked because SwiftNIO calls a handler only on its connection's event loop, where `framer` is used.
 private final class NIODSIFrameHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 

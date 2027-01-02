@@ -11,7 +11,7 @@ public import Foundation
 #endif
 import Utilities
 
-/// Pure functions for building DSI packets
+/// Builds packets of the Data Stream Interface, which carries AFP over TCP.
 public enum DSIPacketBuilder {
 
     // MARK: - Header Construction

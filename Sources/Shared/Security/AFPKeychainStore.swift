@@ -11,6 +11,7 @@
 import Foundation
 public import Security
 
+/// Saves and reads the passwords of servers and volumes in the macOS Keychain.
 public enum AFPKeychainStore {
     public static let serviceName = "com.codebutler.aftertalk.afp"
     public static let volumePasswordServiceName = "com.codebutler.aftertalk.afp.volume"

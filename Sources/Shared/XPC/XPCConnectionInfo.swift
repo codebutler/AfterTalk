@@ -8,7 +8,7 @@ public import Foundation
 
 /// Connection details passed over XPC from helper to UI clients
 @objc(XPCConnectionInfo)
-public final class XPCConnectionInfo: NSObject, NSSecureCoding, @unchecked Sendable {
+public final class XPCConnectionInfo: NSObject, NSSecureCoding, Sendable {
     public static var supportsSecureCoding: Bool { true }
 
     @objc public let connectionID: String

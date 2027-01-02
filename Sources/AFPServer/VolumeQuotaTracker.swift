@@ -15,21 +15,24 @@ import Utilities
 /// AppleDouble sidecars) so `FPWrite`, `FPWriteExt`, and `FPSetForkParms` enforce volume quotas
 /// in O(1) time without rescanning the directory tree on every write packet, while
 /// `FPGetVolParms` refreshes the exact usage from disk so external changes are reflected.
-final class VolumeQuotaTracker: @unchecked Sendable {
+final class VolumeQuotaTracker: Sendable {
     /// Bytes per megabyte (1 MiB = 1,048,576 bytes, matching AFP/Netatalk `vol size limit`).
     static let bytesPerMegabyte: UInt64 = 1_048_576
 
-    private let lock = PlatformLock()
+    private struct State {
+        var quotaBytes: UInt64?
+        var usedBytes: UInt64?
+        var lastScan: ContinuousClock.Instant?
+        /// Everything reserved by ``reserveGrowth(_:)`` so far.
+        var grown: UInt64 = 0
+    }
+
     private let rootPath: URL
-    private var _quotaBytes: UInt64?
-    private var _usedBytes: UInt64?
-    private var lastScan: ContinuousClock.Instant?
-    /// Everything reserved by ``reserveGrowth(_:)`` so far.
-    private var grown: UInt64 = 0
+    private let state: Locked<State>
 
     init(rootPath: URL, quotaMegabytes: UInt64?) {
         self.rootPath = rootPath
-        self._quotaBytes = Self.quotaBytes(forMegabytes: quotaMegabytes)
+        self.state = Locked(State(quotaBytes: Self.quotaBytes(forMegabytes: quotaMegabytes)))
     }
 
     static func quotaBytes(forMegabytes megabytes: UInt64?) -> UInt64? {
@@ -40,14 +43,14 @@ final class VolumeQuotaTracker: @unchecked Sendable {
 
     /// Update the active quota limit in megabytes (`nil` or `0` disables quota enforcement).
     func setQuotaMegabytes(_ megabytes: UInt64?) {
-        lock.withLock {
-            _quotaBytes = Self.quotaBytes(forMegabytes: megabytes)
+        state.withLock { state in
+            state.quotaBytes = Self.quotaBytes(forMegabytes: megabytes)
         }
     }
 
     /// Current quota cap in bytes, or `nil` if unlimited.
     var quotaBytes: UInt64? {
-        lock.withLock { _quotaBytes }
+        state.withLock { $0.quotaBytes }
     }
 
     /// Recompute exact bytes used under `rootPath` and cache the result.
@@ -56,14 +59,14 @@ final class VolumeQuotaTracker: @unchecked Sendable {
     /// skipping symbolic links so external targets are never counted.
     @discardableResult
     func refreshUsedBytesFromDisk() -> UInt64 {
-        let grownBefore = lock.withLock { grown }
+        let grownBefore = state.withLock { $0.grown }
         let computed = Self.computeDirectoryUsedBytes(at: rootPath)
-        return lock.withLock {
+        return state.withLock { state in
             // Forks grow on their own queues meanwhile. The scan may have missed that, and counting
             // it twice only lasts until the next scan.
-            let used = computed &+ (grown &- grownBefore)
-            _usedBytes = used
-            lastScan = .now
+            let used = computed &+ (state.grown &- grownBefore)
+            state.usedBytes = used
+            state.lastScan = .now
             return used
         }
     }
@@ -72,8 +75,8 @@ final class VolumeQuotaTracker: @unchecked Sendable {
     /// disk, at most one per `maxAge`, it is kept up to date by ``reserveGrowth(_:)`` and
     /// ``recordShrink(_:)``.
     func usedBytes(maxAge: Duration = .seconds(30)) -> UInt64 {
-        let known = lock.withLock { () -> UInt64? in
-            guard let used = _usedBytes, let lastScan, .now - lastScan < maxAge else { return nil }
+        let known = state.withLock { state -> UInt64? in
+            guard let used = state.usedBytes, let lastScan = state.lastScan, .now - lastScan < maxAge else { return nil }
             return used
         }
         return known ?? refreshUsedBytesFromDisk()
@@ -85,45 +88,45 @@ final class VolumeQuotaTracker: @unchecked Sendable {
     /// when a quota is active and `usedBytes + delta > quotaBytes`.
     func reserveGrowth(_ delta: UInt64) throws {
         guard delta > 0 else { return }
-        let activeQuota = lock.withLock { _quotaBytes }
+        let activeQuota = state.withLock { $0.quotaBytes }
         guard activeQuota != nil else { return }
 
         // Lazily initialize baseline usage from disk once when a quota is active.
-        let needsInit = lock.withLock { _usedBytes == nil }
+        let needsInit = state.withLock { $0.usedBytes == nil }
         if needsInit {
             let scanned = Self.computeDirectoryUsedBytes(at: rootPath)
-            lock.withLock {
-                if _usedBytes == nil {
-                    _usedBytes = scanned
+            state.withLock { state in
+                if state.usedBytes == nil {
+                    state.usedBytes = scanned
                 }
             }
         }
 
-        try lock.withLock {
-            guard let currentLimit = _quotaBytes else { return }
-            let currentUsed = _usedBytes ?? 0
+        try state.withLock { state in
+            guard let currentLimit = state.quotaBytes else { return }
+            let currentUsed = state.usedBytes ?? 0
             let (projected, overflow) = currentUsed.addingReportingOverflow(delta)
             if overflow || projected > currentLimit {
                 throw AFPVolumeError(.diskFull, "Volume quota (\(currentLimit) bytes) exceeded")
             }
-            _usedBytes = projected
-            grown &+= delta
+            state.usedBytes = projected
+            state.grown &+= delta
         }
     }
 
     /// Subtract `delta` bytes when a fork is truncated, a file is deleted, or a reserved write fails.
     func recordShrink(_ delta: UInt64) {
         guard delta > 0 else { return }
-        lock.withLock {
-            if let current = _usedBytes {
-                _usedBytes = current > delta ? (current - delta) : 0
+        state.withLock { state in
+            if let current = state.usedBytes {
+                state.usedBytes = current > delta ? (current - delta) : 0
             }
         }
     }
 
     /// Invalidate cached usage so the next quota check rescans disk (e.g. after directory removal).
     func markDirty() {
-        lock.withLock { _usedBytes = nil }
+        state.withLock { $0.usedBytes = nil }
     }
 
     /// Compute total regular-file bytes inside `rootURL` (including hidden files and subdirectories,

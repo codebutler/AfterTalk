@@ -1,19 +1,5 @@
 // DSISession.swift
-// AfterTalk
-//
-// Data Stream Interface (DSI) session management
-// DSI is the transport layer for AFP over TCP/IP (port 548)
-//
-// Uses DSIFrameTransport for I/O abstraction - works with both direct
-// NIO (NIODSIFrameTransport) and XPC proxy (XPCDSIFrameTransport).
-//
-// Pure logic (parsing, building, framing) has been extracted to:
-// - DSIPacketBuilder.swift - Packet construction
-// - DSIResponseParser.swift - Response parsing
-// - DSIFramer.swift - Frame accumulation
-// - DSIHeader.swift - Header parsing
-// - DSICommand.swift - Command codes
-// - DSIError.swift - Error types
+// AFPProtocol
 
 #if os(WASI)
 public import FoundationEssentials
@@ -31,7 +17,8 @@ import Utilities
 private let dsiLog = OSLog(subsystem: "com.codebutler.aftertalk.dsi", category: "connection")
 #endif
 
-/// Manages a DSI connection to an AFP server
+/// A session with a file server over TCP (Data Stream Interface, port 548): sends requests, matches the replies and
+/// keeps the session alive. A ``DSIFrameTransport`` carries the packets.
 public actor DSISession: AFPTransport {
     private let logger = Logger(label: "com.codebutler.aftertalk.fs.dsi")
 
