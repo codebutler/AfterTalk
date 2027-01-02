@@ -972,7 +972,9 @@ public actor PPPSession {
         let isLockedOut = loginThrottle.isLockedOut(stream.callerKey)
         let authenticated: Bool
         if let account = configuration.authPolicy.account(forUsername: trimmedUser),
-           account.password == password, !isLockedOut {
+           constantTimeEqual(account.password.precomposedStringWithCanonicalMapping.utf8,
+                             password.precomposedStringWithCanonicalMapping.utf8),
+           !isLockedOut {
             username = account.username
             isGuest = false
             authenticated = true

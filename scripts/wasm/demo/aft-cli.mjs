@@ -136,6 +136,24 @@ function parseFlags(args, valueFlags = new Set(), boolFlags = new Set(), shortMa
   return { opts, positional };
 }
 
+/**
+ * `value` with each control character in its texts replaced by "?". A server or Mac chooses its names, and
+ * the terminal would obey escape sequences in them.
+ */
+function printable(value) {
+  if (typeof value === 'string') return value.replace(/[\x00-\x1f\x7f-\x9f]/g, '?');
+  if (Array.isArray(value)) return value.map(printable);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, printable(item)]));
+  }
+  return value;
+}
+
+/** The answer of a tool, ready to show. Not for the contents of files, which go through `readRemoteFile`. */
+function printableResult(res, contextLabel) {
+  return printable(parseMCPResult(res, contextLabel));
+}
+
 function makeStyle(useColor) {
   if (!useColor) {
     const id = (s) => String(s ?? '');
@@ -323,7 +341,7 @@ async function withEphemeralAFPSession(callMCPTool, { server, volume, creds, rea
     credentials: creds.mcpCredentials,
   };
   if (volume) connectArgs.volume = volume;
-  const connected = parseMCPResult(await invoke('afp_connect', connectArgs), 'afp_connect');
+  const connected = printableResult(await invoke('afp_connect', connectArgs), 'afp_connect');
   const sid = connected.session_id;
   try {
     return await fn(invoke, connected, sid);
@@ -350,7 +368,7 @@ async function withEphemeralAFPSession(callMCPTool, { server, volume, creds, rea
 export async function runAftCommand(args, ctx) {
   const S = makeStyle(Boolean(ctx.isTTY));
   const ok = (text) => ({ exitCode: 0, stdout: text ? `${text}\n` : '', stderr: '' });
-  const fail = (msg) => ({ exitCode: 1, stdout: '', stderr: `aft: ${msg}\n` });
+  const fail = (msg) => ({ exitCode: 1, stdout: '', stderr: `aft: ${printable(msg)}\n` });
 
   if (!args || args.length === 0) {
     return ok(formatRootHelp(S));
@@ -383,7 +401,8 @@ export async function runAftCommand(args, ctx) {
       const st = ctx.getStatus?.() || null;
       const sw = ctx.getSwitchSnapshot?.() || null;
       const vnet = ctx.getVNetSnapshot?.() || null;
-      const mounts = ctx.yorefs?.listMounts?.() || [];
+      const mounts = (ctx.yorefs?.listMounts?.() || [])
+        .map(({ path, server, volume, readOnly }) => printable({ path, server, volume, readOnly }));
 
       const lines = [
         `${S.bold('AfterTalk Virtual LAN Status')}`,
@@ -440,7 +459,7 @@ export async function runAftCommand(args, ctx) {
           const t = Number(opts.timeout);
           if (Number.isFinite(t) && t > 0) payload.timeout_seconds = t;
         }
-        const res = parseMCPResult(
+        const res = printableResult(
           await callMCP('talk_discover', payload, { clientName: 'aft-cli' }),
           'talk_discover',
         );
@@ -473,7 +492,7 @@ export async function runAftCommand(args, ctx) {
           const c = Number(opts.count);
           if (Number.isFinite(c) && c > 0) probeArgs.ping_count = c;
         }
-        const res = parseMCPResult(
+        const res = printableResult(
           await callMCP('talk_probe', probeArgs, { clientName: 'aft-cli' }),
           'talk_probe',
         );
@@ -550,7 +569,7 @@ export async function runAftCommand(args, ctx) {
           callMCP,
           { server: host, volume, creds, readOnly: true },
           async (invoke, _connected, sid) => {
-            const res = parseMCPResult(
+            const res = printableResult(
               await invoke('afp_ls', { session_id: sid, volume, path: remotePath }),
               'afp_ls',
             );
@@ -576,7 +595,7 @@ export async function runAftCommand(args, ctx) {
           callMCP,
           { server: host, volume, creds, readOnly: true },
           async (invoke, connected, sid) => {
-            const res = parseMCPResult(
+            const res = printableResult(
               await invoke('afp_stat', { session_id: sid, volume, path: remotePath }),
               'afp_stat',
             );
@@ -666,7 +685,7 @@ export async function runAftCommand(args, ctx) {
           callMCP,
           { server: host, volume, creds, readOnly: false },
           async (invoke, _connected, sid) => {
-            parseMCPResult(
+            printableResult(
               await invoke('afp_manage_entry', { session_id: sid, volume, action: 'mkdir', path: remotePath }),
               'afp_manage_entry(mkdir)',
             );
@@ -682,7 +701,7 @@ export async function runAftCommand(args, ctx) {
           callMCP,
           { server: host, volume, creds, readOnly: false },
           async (invoke, _connected, sid) => {
-            parseMCPResult(
+            printableResult(
               await invoke('afp_manage_entry', { session_id: sid, volume, action: 'delete', path: remotePath }),
               'afp_manage_entry(delete)',
             );
@@ -712,7 +731,7 @@ export async function runAftCommand(args, ctx) {
           readOnly: Boolean(opts['read-only'] || opts.readonly),
         });
         const mode = rec.readOnly ? 'read-only' : 'read/write';
-        return ok(`Mounted afp://${rec.server}/${rec.volume} at ${S.green(rec.path)} (${mode})`);
+        return ok(`Mounted afp://${printable(rec.server)}/${printable(rec.volume)} at ${S.green(printable(rec.path))} (${mode})`);
       }
 
       if (sub === 'umount' || sub === 'unmount') {
@@ -747,7 +766,7 @@ export async function runAftCommand(args, ctx) {
           const t = Number(opts.timeout);
           if (Number.isFinite(t) && t > 0) payload.timeout_seconds = t;
         }
-        const res = parseMCPResult(
+        const res = printableResult(
           await callMCP('ana_discover', payload, { clientName: 'aft-cli' }),
           'ana_discover',
         );
@@ -781,7 +800,7 @@ export async function runAftCommand(args, ctx) {
         if (!host) return fail('Usage: aft ppc list <host>');
         const payload = { target: host };
         if (opts.protocol) payload.protocol = opts.protocol;
-        const res = parseMCPResult(
+        const res = printableResult(
           await callMCP('ppc_list_ports', payload, { clientName: 'aft-cli' }),
           'ppc_list_ports',
         );
