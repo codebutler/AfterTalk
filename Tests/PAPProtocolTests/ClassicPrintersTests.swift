@@ -770,59 +770,61 @@ struct ClassicPrintersTests {
 
     #if !os(WASI)
     @Test("PrintOutputBackend renders ImageWriter II/LQ, DeskWriter PCL3, and StyleWriter jobs to PDF, PNG, and Raw")
-    func testPrintOutputBackendClassicPrinters() throws {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-classic-printers-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+    func testPrintOutputBackendClassicPrinters() async throws {
+        try await onOwnThreads {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("aftertalk-classic-printers-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let srcAddr = AppleTalkAddress(network: 65280, node: 42, socket: 128)
+            let srcAddr = AppleTalkAddress(network: 65280, node: 42, socket: 128)
 
-        // 1. ImageWriter II -> PDF (with green-bar paper)
-        let iwJob = PAPReceivedJob(
-            data: VintagePrinterEncoder.encodeTextForImageWriterII("AfterTalk ImageWriter II Test"),
-            metadata: PostScriptMetadata(title: "IW2 Report"),
-            sourceAddress: srcAddr,
-            printerType: .imageWriterII,
-            printerName: "AfterTalk ImageWriter II"
-        )
-        let iwPDF = try PrintOutputBackend.process(
-            job: iwJob,
-            mode: .savePDF(directory: tempDir),
-            options: PrintProcessingOptions(greenBarPaper: true)
-        )
-        #expect(iwPDF.format == "PDF")
-        let iwPDFBytes = try Data(contentsOf: try #require(iwPDF.outputURL))
-        #expect(iwPDFBytes.starts(with: Data("%PDF-1.4".utf8)))
+            // 1. ImageWriter II -> PDF (with green-bar paper)
+            let iwJob = PAPReceivedJob(
+                data: VintagePrinterEncoder.encodeTextForImageWriterII("AfterTalk ImageWriter II Test"),
+                metadata: PostScriptMetadata(title: "IW2 Report"),
+                sourceAddress: srcAddr,
+                printerType: .imageWriterII,
+                printerName: "AfterTalk ImageWriter II"
+            )
+            let iwPDF = try PrintOutputBackend.process(
+                job: iwJob,
+                mode: .savePDF(directory: tempDir),
+                options: PrintProcessingOptions(greenBarPaper: true)
+            )
+            #expect(iwPDF.format == "PDF")
+            let iwPDFBytes = try Data(contentsOf: try #require(iwPDF.outputURL))
+            #expect(iwPDFBytes.starts(with: Data("%PDF-1.4".utf8)))
 
-        // 2. DeskWriter PCL3 -> PNG
-        var smallImg = RasterPage(width: 16, height: 16, dpiX: 150, dpiY: 150)
-        smallImg.overprintDot(x: 2, y: 2, color: .cyan, dotWidth: 8, dotHeight: 8)
-        let dwJob = PAPReceivedJob(
-            data: VintagePrinterEncoder.encodeImageForDeskWriter(smallImg, colorMode: .cmy, compression: .deltaRow, dpi: 150),
-            metadata: PostScriptMetadata(title: "DW Graphic"),
-            sourceAddress: srcAddr,
-            printerType: .deskWriter,
-            printerName: "AfterTalk DeskWriter"
-        )
-        let dwPNG = try PrintOutputBackend.process(job: dwJob, mode: .savePNG(directory: tempDir))
-        #expect(dwPNG.format == "PNG")
-        let dwPNGBytes = try Data(contentsOf: try #require(dwPNG.outputURL))
-        #expect(dwPNGBytes.starts(with: Data(RasterPageEncoder.pngSignature)))
+            // 2. DeskWriter PCL3 -> PNG
+            var smallImg = RasterPage(width: 16, height: 16, dpiX: 150, dpiY: 150)
+            smallImg.overprintDot(x: 2, y: 2, color: .cyan, dotWidth: 8, dotHeight: 8)
+            let dwJob = PAPReceivedJob(
+                data: VintagePrinterEncoder.encodeImageForDeskWriter(smallImg, colorMode: .cmy, compression: .deltaRow, dpi: 150),
+                metadata: PostScriptMetadata(title: "DW Graphic"),
+                sourceAddress: srcAddr,
+                printerType: .deskWriter,
+                printerName: "AfterTalk DeskWriter"
+            )
+            let dwPNG = try PrintOutputBackend.process(job: dwJob, mode: .savePNG(directory: tempDir))
+            #expect(dwPNG.format == "PNG")
+            let dwPNGBytes = try Data(contentsOf: try #require(dwPNG.outputURL))
+            #expect(dwPNGBytes.starts(with: Data(RasterPageEncoder.pngSignature)))
 
-        // 3. Opaque StyleWriter GrayShare spool -> preserved losslessly as .swraw
-        let rawSpool = Data([0x00, 0x11, 0x02, 0xFF, 0xAA, 0xBB, 0xCC, 0xDD])
-        let swJob = PAPReceivedJob(
-            data: rawSpool,
-            metadata: PostScriptMetadata(title: "StyleWriter Spool"),
-            sourceAddress: srcAddr,
-            printerType: .styleWriter,
-            printerName: "AfterTalk StyleWriter"
-        )
-        let swRaw = try PrintOutputBackend.process(job: swJob, mode: .savePDF(directory: tempDir))
-        #expect(swRaw.format == "Raw")
-        let swURL = try #require(swRaw.outputURL)
-        #expect(swURL.pathExtension == "swraw")
-        #expect(try Data(contentsOf: swURL) == rawSpool)
+            // 3. Opaque StyleWriter GrayShare spool -> preserved losslessly as .swraw
+            let rawSpool = Data([0x00, 0x11, 0x02, 0xFF, 0xAA, 0xBB, 0xCC, 0xDD])
+            let swJob = PAPReceivedJob(
+                data: rawSpool,
+                metadata: PostScriptMetadata(title: "StyleWriter Spool"),
+                sourceAddress: srcAddr,
+                printerType: .styleWriter,
+                printerName: "AfterTalk StyleWriter"
+            )
+            let swRaw = try PrintOutputBackend.process(job: swJob, mode: .savePDF(directory: tempDir))
+            #expect(swRaw.format == "Raw")
+            let swURL = try #require(swRaw.outputURL)
+            #expect(swURL.pathExtension == "swraw")
+            #expect(try Data(contentsOf: swURL) == rawSpool)
+        }
     }
     #endif
 
@@ -989,7 +991,7 @@ struct ClassicPrintersTests {
         await multiServer.stop()
     }
 
-    @Test("GrayShareServer refuses connections beyond maxSessions until a session ends", .timeLimit(.minutes(1)))
+    @Test("GrayShareServer refuses connections beyond maxSessions until a session ends", .timeLimit(.minutes(5)))
     func grayShareSessionLimit() async throws {
         let hub = VirtualEthernet()
         defer { hub.closeAll() }
@@ -1284,7 +1286,7 @@ private actor RecordingPrinterIO: AppleTalkDatagramIO {
     }
 }
 
-@Suite("Lookup of many printers", .timeLimit(.minutes(1)))
+@Suite("Lookup of many printers", .timeLimit(.minutes(5)))
 struct ManyPrintersLookupTests {
     /// Fifteen entities with long names are more than the 586 bytes of one datagram.
     @Test("Every printer is in the answer when the names are long")

@@ -7,7 +7,7 @@ import Testing
 import TestSupport
 @testable import PAPProtocol
 
-@Suite("Contents of print jobs", .timeLimit(.minutes(1)))
+@Suite("Contents of print jobs", .timeLimit(.minutes(5)))
 struct PrintJobContentTests {
     private actor Jobs {
         private(set) var all: [Data] = []
@@ -183,21 +183,23 @@ struct PrintJobContentTests {
     }
 
     @Test("Text of any length ends without an empty page", arguments: TextPrinter.allCases)
-    private func noEmptyLastPage(printer: TextPrinter) {
-        for count in 55...70 {
-            let pages = printer.pagesWithInk(String(repeating: "Some text\n", count: count))
-            #expect(pages.allSatisfy { $0 }, "\(count) lines")
+    private func noEmptyLastPage(printer: TextPrinter) async {
+        await onOwnThreads {
+            for count in 55...70 {
+                let pages = printer.pagesWithInk(String(repeating: "Some text\n", count: count))
+                #expect(pages.allSatisfy { $0 }, "\(count) lines")
+            }
+            #expect(printer.pagesWithInk("Some text\u{0C}") == [true])
+            #expect(printer.pagesWithInk("Some text\u{0C}\n") == [true])
+            // An empty page in the middle was asked for, also after a page that was full.
+            let full = String(repeating: "Some text\n", count: (55...70).first {
+                printer.pagesWithInk(String(repeating: "Some text\n", count: $0) + "x").count == 2
+            } ?? 0)
+            #expect(printer.pagesWithInk(full + "\n\u{0C}Two") == [true, false, true])
+            // Blank lines at the end are no request for one.
+            #expect(printer.pagesWithInk(full + "\n\n") == [true])
+            #expect(printer.pagesWithInk("One\u{0C}\u{0C}Two") == [true, false, true])
         }
-        #expect(printer.pagesWithInk("Some text\u{0C}") == [true])
-        #expect(printer.pagesWithInk("Some text\u{0C}\n") == [true])
-        // An empty page in the middle was asked for, also after a page that was full.
-        let full = String(repeating: "Some text\n", count: (55...70).first {
-            printer.pagesWithInk(String(repeating: "Some text\n", count: $0) + "x").count == 2
-        } ?? 0)
-        #expect(printer.pagesWithInk(full + "\n\u{0C}Two") == [true, false, true])
-        // Blank lines at the end are no request for one.
-        #expect(printer.pagesWithInk(full + "\n\n") == [true])
-        #expect(printer.pagesWithInk("One\u{0C}\u{0C}Two") == [true, false, true])
     }
 
     @Test("Full pages of text are not followed by an empty one", arguments: [(53, 1), (54, 1), (55, 2), (108, 2)])

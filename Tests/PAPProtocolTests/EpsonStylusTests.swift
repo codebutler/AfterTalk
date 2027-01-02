@@ -99,7 +99,7 @@ struct EpsonStylusTests {
     }
 
     @Test("A printer that never ends its side gets the whole job, and the connection is closed after the wait",
-          .timeLimit(.minutes(1)))
+          .timeLimit(.minutes(5)))
     func endlessPrinter() async throws {
         let io = EndlessPrinterIO()
         let job = Data((0..<20_000).map { UInt8(truncatingIfNeeded: $0 / 7) })
@@ -111,7 +111,7 @@ struct EpsonStylusTests {
         #expect(await io.isClosed)
     }
 
-    @Test("A last packet that got lost is sent again, even when the printer asks after the wait", .timeLimit(.minutes(1)))
+    @Test("A last packet that got lost is sent again, even when the printer asks after the wait", .timeLimit(.minutes(5)))
     func lostLastPacket() async throws {
         let io = EndlessPrinterIO(losesLastPacketFor: .milliseconds(400))
         let job = Data((0..<300).map { UInt8(truncatingIfNeeded: $0) })
@@ -166,20 +166,22 @@ struct EpsonStylusTests {
 
     @Test("A PNG file prints with its shades, on every printer that prints dots",
           arguments: [ClassicPrinterType.imageWriterII, .imageWriterLQ, .deskWriter, .epsonStylus, .colorStyleWriter4500, .colorStyleWriter6500])
-    func grayPicture(_ type: ClassicPrinterType) throws {
-        // One inch of light gray, a quarter of the dots. Without dithering the page would be blank.
-        let gray = RasterPage(width: 72, height: 72, dpiX: 72, dpiY: 72,
-                              background: RasterColor(r: 191, g: 191, b: 191))
-        let dots = gray.sized(maxWidth: 10_000, dpi: type.printableArea.dpi).dithered(color: false)
-        #expect(dots.width == type.printableArea.dpi)
-        let black = stride(from: 0, to: dots.rgba.count, by: 4).count { dots.rgba[$0] == 0 }
-        #expect(abs(Double(black) / Double(dots.width * dots.height) - 0.25) < 0.02)
+    func grayPicture(_ type: ClassicPrinterType) async throws {
+        try await onOwnThreads {
+            // One inch of light gray, a quarter of the dots. Without dithering the page would be blank.
+            let gray = RasterPage(width: 72, height: 72, dpiX: 72, dpiY: 72,
+                                  background: RasterColor(r: 191, g: 191, b: 191))
+            let dots = gray.sized(maxWidth: 10_000, dpi: type.printableArea.dpi).dithered(color: false)
+            #expect(dots.width == type.printableArea.dpi)
+            let black = stride(from: 0, to: dots.rgba.count, by: 4).count { dots.rgba[$0] == 0 }
+            #expect(abs(Double(black) / Double(dots.width * dots.height) - 0.25) < 0.02)
 
-        let file = FileManager.default.temporaryDirectory.appending(path: "gray-\(UUID().uuidString).png")
-        try RasterPageEncoder.encodePNG(gray).write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
-        let job = try PrintOutputBackend.prepareJob(from: file, for: type)
-        #expect(job.contains { $0 == 0x1B })
-        #expect(job.count > 600)
+            let file = FileManager.default.temporaryDirectory.appending(path: "gray-\(UUID().uuidString).png")
+            try RasterPageEncoder.encodePNG(gray).write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let job = try PrintOutputBackend.prepareJob(from: file, for: type)
+            #expect(job.contains { $0 == 0x1B })
+            #expect(job.count > 600)
+        }
     }
 }

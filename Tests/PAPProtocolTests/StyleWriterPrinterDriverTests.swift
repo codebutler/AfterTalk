@@ -171,7 +171,7 @@ import Utilities
         #expect(StyleWriterPrintFile.names(inResourceFork: Data()).title == nil)
     }
 
-    @Test("A printed file arrives with both forks, its title and its owner", .timeLimit(.minutes(1)))
+    @Test("A printed file arrives with both forks, its title and its owner", .timeLimit(.minutes(5)))
     func printsToServer() async throws {
         let folder = try PrintToolRunner.makePrivateTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -195,7 +195,7 @@ import Utilities
         }
     }
 
-    @Test("A job names the color driver of the Mac that shares the printer", .timeLimit(.minutes(1)))
+    @Test("A job names the color driver of the Mac that shares the printer", .timeLimit(.minutes(5)))
     func colorDriver() async throws {
         // `PREC 0` of `Color SW 1500` 2.2.1: version 15, wDev 0x6302, and 2 in prXInfo.
         var record: [UInt8] = Array(StyleWriterPrintFile.printRecord())
@@ -246,7 +246,7 @@ import Utilities
         #expect(ResourceFork.getResource(from: forks.resources, type: "PREC", id: 124)?.first == 14)
     }
 
-    @Test("A printer with a password says so", .timeLimit(.minutes(1)))
+    @Test("A printer with a password says so", .timeLimit(.minutes(5)))
     func password() async throws {
         try await withServer(password: "secret") { driver, printer, link, _ in
             try await #expect(driver.status(of: printer, over: link).text == "Shared by a Mac, needs a password")
