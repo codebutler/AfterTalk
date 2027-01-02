@@ -945,10 +945,10 @@ struct AFP3ServerTests {
         let handlers = sessions.enumerated().map { index, session in
             AFPSessionHandler(session: session, id: UInt32(index + 1), config: config, volumes: [volume], shared: shared)
         }
-        func send(_ payload: [UInt8], writeData: Data? = nil, by index: Int) async -> AFPServerResponse {
+        @Sendable func send(_ payload: [UInt8], writeData: Data? = nil, by index: Int) async -> AFPServerResponse {
             await self.send(Data(payload), writeData: writeData, to: handlers[index], session: sessions[index])
         }
-        func lock(_ fork: UInt16, unlock: Bool = false, by index: Int) async -> Int32 {
+        @Sendable func lock(_ fork: UInt16, unlock: Bool = false, by index: Int) async -> Int32 {
             await send([0x3B, unlock ? 1 : 0] + be16(fork) + be64(0) + be64(3), by: index).errorCode
         }
         let results = Locked<[Int32]>([])
