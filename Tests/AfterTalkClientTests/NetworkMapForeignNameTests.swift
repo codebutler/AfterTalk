@@ -15,7 +15,9 @@ struct NetworkMapForeignNameTests {
         ))
         let ids = snapshot.nodes.map(\.id)
         #expect(Set(ids).count == ids.count)
-        #expect(ids.filter { $0.hasPrefix("remzone:") }.count == 6)
+        // AppleTalk tells "\u{C1}" and "\u{E1}" apart (Inside AppleTalk, 2nd Ed., Table D-2).
+        #expect(ids.filter { $0.hasPrefix("remzone:") }.count == 4)
+        #expect(ids.filter { $0.hasPrefix("zone:") }.count == 4)
         for orientation in NetworkMapOrientation.allCases {
             #expect(NetworkMapLayoutEngine.layout(snapshot: snapshot, orientation: orientation).nodes.count == ids.count)
         }

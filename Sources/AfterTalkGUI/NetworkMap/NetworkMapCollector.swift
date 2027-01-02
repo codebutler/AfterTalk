@@ -70,6 +70,7 @@ struct NetworkMapCollector {
             gameLatencyByNodeKey: app.gameLobbies.latencyByNodeKey,
             peerFlows: peerFlows(),
             openNodes: app.networkMapState.openNodes,
+            searchedZones: app.discovery.nbp.searchedZones,
             tunnelGroupName: app.networkMapState.tunnelGroupName
         )
     }
@@ -341,7 +342,7 @@ struct NetworkMapCollector {
 
         for server in app.discovery.nbpServers { add(server, isAFP: true) }
         for printer in app.chooserPrinters.printers { add(printer, isPrinter: true) }
-        for entry in app.discovery.nbp.allEntries { add(entry) }
+        for entry in app.discovery.nbp.allEntries + app.discovery.nbp.entriesInOtherZones { add(entry) }
         for entity in app.networkInspector.inspection.entities {
             if ownNodes.contains("\(entity.network).\(entity.node)"), isOwnService(entity.object) { continue }
             let interface = entity.interface.isEmpty ? app.networkInspector.lastScannedInterface : entity.interface

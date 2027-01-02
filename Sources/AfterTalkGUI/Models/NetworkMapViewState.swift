@@ -111,7 +111,7 @@ final class NetworkMapViewState {
     var targetPanX: Float? = nil
     var targetPanY: Float? = nil
     var hasFittedOnce: Bool = false
-    var hasManualCamera: Bool = false
+    var hasManualCamera: Bool = false { didSet { isHeldAfterToggle = false } }
     var lastTopologyKey: String = ""
     var lastOrientation: NetworkMapOrientation?
     var lastViewportSize: ImVec2 = ImVec2(0, 0)
@@ -247,11 +247,11 @@ final class NetworkMapViewState {
         let fitted = Self.fittingZoom(for: bounds, in: lastViewportSize)
         if !hasManualCamera || isHeldAfterToggle, fitted >= min(zoom, Self.readableZoom) {
             hasManualCamera = false
-            isHeldAfterToggle = false
             return
         }
-        isHeldAfterToggle = isHeldAfterToggle || !hasManualCamera
+        let isHeld = isHeldAfterToggle || !hasManualCamera
         hasManualCamera = true
+        isHeldAfterToggle = isHeld
         cancelSmoothPan()
         panX += Float(new.minX - old.minX)
         panY += Float(new.minY - old.minY)

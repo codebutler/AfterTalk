@@ -1777,7 +1777,8 @@ struct NetworkMapView: Screen {
         let color = edgeLayout.edge.isTrunk
             ? trunkColor(dark: isDark)
             : fabricColor(edgeLayout.edge.fabric, dark: isDark)
-        let half: Float = 1.0
+        // Two points wide, but never less than a pixel, or a line between two pixels is not drawn at all.
+        let half = max(1, 0.55 / mapState.zoom)
 
         for i in 0..<(pts.count - 1) {
             let ax = Float(pts[i].x)

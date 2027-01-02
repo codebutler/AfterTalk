@@ -436,6 +436,8 @@ public struct NetworkMapInput: Sendable, Equatable {
     /// Which nodes the user opened or closed, by node ID. The others are as they are at first: routers open,
     /// zones and the tunnels' item closed.
     public var openNodes: [String: Bool]
+    /// The zones (``NetworkMapSnapshot/zoneKey(_:)``) of which it is known what is there. Without that, an empty zone shows no count.
+    public var searchedZones: Set<String>
     /// The user's name for the item that holds all AURP tunnels.
     public var tunnelGroupName: String?
 
@@ -458,6 +460,7 @@ public struct NetworkMapInput: Sendable, Equatable {
         gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:],
         peerFlows: [NetworkMapPeerFlowInput] = [],
         openNodes: [String: Bool] = [:],
+        searchedZones: Set<String> = [],
         tunnelGroupName: String? = nil
     ) {
         self.hubName = hubName
@@ -478,6 +481,7 @@ public struct NetworkMapInput: Sendable, Equatable {
         self.gameLatencyByNodeKey = gameLatencyByNodeKey
         self.peerFlows = peerFlows
         self.openNodes = openNodes
+        self.searchedZones = searchedZones
         self.tunnelGroupName = tunnelGroupName
     }
 }

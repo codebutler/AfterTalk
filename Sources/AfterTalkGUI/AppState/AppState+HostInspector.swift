@@ -156,7 +156,7 @@ extension AppState {
         for p in chooserPrinters.printers {
             ingestEntity(object: p.object, type: p.type, zone: p.zone, network: p.network, node: p.node, socket: p.socket)
         }
-        for e in discovery.nbp.allEntries {
+        for e in discovery.nbp.allEntries + discovery.nbp.entriesInOtherZones {
             ingestEntity(object: e.object, type: e.type, zone: e.zone, network: e.network, node: e.node, socket: e.socket)
         }
         for e in networkInspector.inspection.entities {

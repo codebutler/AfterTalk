@@ -349,7 +349,7 @@ final class AppState {
 
         discovery.onUpdate = { [weak self] in self?.discoveryDidUpdate() }
         discovery.nbp.countsRoomPeople = { [weak self] in self?.showsChooserChatRooms ?? false }
-        discovery.nbp.countsRoomPeople = { [weak self] in self?.showsChooserChatRooms ?? false }
+        discovery.nbp.zonesForMap = { [weak self] in self?.zonesToSearchForNetworkMap }
         links.onInterfacesChanged = { [weak self] in self?.interfacesDidChange() }
         fskitService.onMountedTransportsChanged = { [weak self] in self?.updatePausedTunnels() }
 

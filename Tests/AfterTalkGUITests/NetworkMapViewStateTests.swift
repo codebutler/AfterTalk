@@ -2,6 +2,7 @@
 // AfterTalkGUITests
 
 import AfterTalkClient
+import SwiftImGui
 import Testing
 @testable import AfterTalkGUI
 
@@ -39,11 +40,26 @@ struct NetworkMapViewStateTests {
     @Test("Traffic of a device inside a closed item goes to that item")
     func closedItem() throws {
         let tunnels = NetworkMapSnapshot.tunnelGroupNodeID
-        let zone = "zone:\(tunnels):zone1"
+        let zone = "zone:\(tunnels):ZONE1"
         let device = "dev:router:1:101.5"
         #expect(try destination(open: [:]) == tunnels)
         #expect(try destination(open: [zone: true]) == tunnels)
         #expect(try destination(open: [tunnels: true]) == zone)
         #expect(try destination(open: [tunnels: true, zone: true]) == device)
+    }
+
+    @Test("The map fits itself again after a branch closes, unless the user has zoomed")
+    func zoomAfterToggle() {
+        let small = NetworkMapRect(x: 0, y: 0, width: 400, height: 300)
+        let large = NetworkMapRect(x: 0, y: 0, width: 400, height: 9_000)
+        for userZooms in [false, true] {
+            let state = NetworkMapViewState()
+            state.lastViewportSize = ImVec2(800, 600)
+            state.settle(afterTogglingNodeAt: small, to: small, bounds: large)
+            #expect(state.hasManualCamera) // Too small to read, so it stays as it was.
+            if userZooms { state.hasManualCamera = true }
+            state.settle(afterTogglingNodeAt: small, to: small, bounds: small)
+            #expect(state.hasManualCamera == userZooms)
+        }
     }
 }

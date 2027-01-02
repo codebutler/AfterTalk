@@ -245,7 +245,13 @@ extension NetworkMapSnapshot {
     /// Ch. 8), node IDs hold them in lower case, and a router or peer may send any list.
     static func distinctZones(_ zones: [String]) -> [String] {
         var seen: Set<String> = []
-        return zones.sorted().filter { seen.insert($0.lowercased()).inserted }
+        return zones.sorted().filter { seen.insert(zoneKey($0)).inserted }
+    }
+
+    /// The same text for all spellings of one zone. AppleTalk ignores the case of letters, but not for all letters
+    /// with accents: "LAB" is "Lab", while "Á" is not "á" (*Inside AppleTalk*, 2nd Ed., Appendix D, Table D-2).
+    public static func zoneKey(_ name: String) -> String {
+        AppleTalkNameCodec.decode(AppleTalkNameCodec.normalizedBytes(name))
     }
 
     public static func build(from input: NetworkMapInput) -> NetworkMapSnapshot {
@@ -1054,17 +1060,18 @@ extension NetworkMapSnapshot {
         /// Add a node for each zone below `parentID`, with its devices below it. Devices without a zone go
         /// directly below `parentID`.
         func addZones(_ names: [String], of devices: [NetworkMapNode], below parentID: String) {
-            var devicesByZone = Dictionary(grouping: devices) { $0.zone.lowercased() }
+            var devicesByZone = Dictionary(grouping: devices) { Self.zoneKey($0.zone) }
             for name in names {
-                let members = devicesByZone.removeValue(forKey: name.lowercased()) ?? []
-                let zoneID = "zone:\(parentID):\(name.lowercased())"
+                let members = devicesByZone.removeValue(forKey: Self.zoneKey(name)) ?? []
+                let zoneID = "zone:\(parentID):\(Self.zoneKey(name))"
                 addDevice(NetworkMapNode(
                     id: zoneID,
                     kind: .zone,
                     fabric: .router,
                     icon: .zone,
                     title: name,
-                    subtitle: Self.count(members.count, "device"),
+                    subtitle: members.isEmpty && !input.searchedZones.contains(Self.zoneKey(name))
+                        ? "" : Self.count(members.count, "device"),
                     zone: name,
                     packetCounter: members.reduce(UInt64(0)) { $0 &+ $1.packetCounter }
                 ), below: parentID, extraPackets: 0)
@@ -1072,7 +1079,7 @@ extension NetworkMapSnapshot {
                     addDevice(device, below: zoneID, extraPackets: 0)
                 }
             }
-            for device in devices where devicesByZone[device.zone.lowercased()] != nil {
+            for device in devices where devicesByZone[Self.zoneKey(device.zone)] != nil {
                 addDevice(device, below: parentID, extraPackets: 0)
             }
         }
@@ -1262,7 +1269,7 @@ extension NetworkMapSnapshot {
                 }
             } else if peer.hostedServices.isEmpty && !peer.remoteZones.isEmpty {
                 for rz in Self.distinctZones(peer.remoteZones) {
-                    let rzID = "remzone:\(peerNodeID):\(rz.lowercased())"
+                    let rzID = "remzone:\(peerNodeID):\(Self.zoneKey(rz))"
                     let rzNode = NetworkMapNode(
                         id: rzID,
                         kind: .remoteDevice,
@@ -1307,7 +1314,10 @@ extension NetworkMapSnapshot {
                 fabric: .router,
                 icon: .tunnelGroup,
                 title: name.isEmpty ? Self.defaultTunnelGroupName : name,
-                subtitle: "\(Self.count(zoneNames.count, "zone")), \(Self.count(tunnelDevices.count, "device"))",
+                // Not "0 devices" before all zones have been searched.
+                subtitle: Self.count(zoneNames.count, "zone")
+                    + (tunnelDevices.isEmpty && !input.searchedZones.isSuperset(of: zoneNames.map(Self.zoneKey))
+                        ? "" : ", " + Self.count(tunnelDevices.count, "device")),
                 connectionStateLabel: Self.count(tunnels.count, "tunnel"),
                 parentID: Self.hubNodeID,
                 tunnelNames: tunnels.map(\.label),
@@ -1383,7 +1393,7 @@ extension NetworkMapSnapshot {
             } else {
                 for rz in zoneNames {
                     addDevice(NetworkMapNode(
-                        id: "remzone:\(gwNodeID):\(rz.lowercased())",
+                        id: "remzone:\(gwNodeID):\(Self.zoneKey(rz))",
                         kind: .remoteDevice,
                         fabric: .router,
                         icon: .macSystem7,
@@ -1487,7 +1497,7 @@ extension NetworkMapSnapshot {
         }
 
         let orderedFabrics = activeFabricsSet.sorted { $0.sortRank < $1.sortRank }
-        let orderedZones = zonesSet.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        let orderedZones = Self.distinctZones(Array(zonesSet)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         let discoveredDeviceCount = nodes.filter { $0.kind.isDevice }.count
 
         // 8. Resolve observed third-party bus and cross-fabric routed AppleTalk flows onto

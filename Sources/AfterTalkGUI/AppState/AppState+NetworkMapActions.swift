@@ -23,17 +23,26 @@ struct NetworkMapClipboardCapabilities: Equatable {
 }
 
 extension AppState {
+    /// AppleTalk file servers on the map: those in the Chooser, and those in the zones that it doesn't show.
+    private var networkMapServers: [DiscoveredServer] {
+        discovery.nbpServers + discovery.nbp.entriesInOtherZones.filter { $0.type == "AFPServer" }
+    }
+
+    /// The printer that `node` stands for, if AfterTalk has a driver for it, also in a zone that the Chooser
+    /// doesn't show.
+    func networkMapPrinter(for node: NetworkMapNode) -> DiscoveredServer? {
+        let printers = chooserPrinters.printers
+            + discovery.nbp.entriesInOtherZones.filter { PrinterDrivers.driver(forNBPType: $0.type) != nil }
+        if let id = node.printerID, let printer = printers.first(where: { $0.id == id }) { return printer }
+        guard let network = node.appleTalkNetwork, let number = node.appleTalkNode else { return nil }
+        return printers.first { $0.network == network && $0.node == number }
+    }
+
     // MARK: - Network Map Capability-Aware Actions (#349 Context Menu + Get Info Parity)
 
     /// Opens LaserWriter Utility pre-selected to the matching printer node (when applicable).
     func openLaserWriterUtilityForNetworkMapNode(_ node: NetworkMapNode) {
-        if let id = node.printerID,
-           let printer = chooserPrinters.printers.first(where: { $0.id == id }) {
-            openLaserWriterUtilityWindow(for: printer)
-            return
-        }
-        if let net = node.appleTalkNetwork, let nd = node.appleTalkNode,
-           let printer = chooserPrinters.printers.first(where: { $0.network == net && $0.node == nd }) {
+        if let printer = networkMapPrinter(for: node) {
             openLaserWriterUtilityWindow(for: printer)
             return
         }
@@ -55,13 +64,13 @@ extension AppState {
             return
         }
         if let id = node.afpServerID,
-           let disc = discovery.nbpServers.first(where: { $0.id == id }),
+           let disc = networkMapServers.first(where: { $0.id == id }),
            let selection = serverSelection(for: disc) {
             login.begin(for: selection)
             return
         }
         if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
-            if let disc = discovery.nbpServers.first(where: { $0.network == net && $0.node == nd }),
+            if let disc = networkMapServers.first(where: { $0.network == net && $0.node == nd }),
                let selection = serverSelection(for: disc) {
                 login.begin(for: selection)
                 return
@@ -92,16 +101,11 @@ extension AppState {
 
     /// Triggers PAP printing for a printer node selected in the Network Map.
     func printToNetworkMapNode(_ node: NetworkMapNode) {
-        if let id = node.printerID,
-           let idx = chooserPrinters.printers.firstIndex(where: { $0.id == id }) {
-            chooserPrinters.select(at: Int32(idx))
-            chooserPrinters.chooseAndPrintFile()
-            return
-        }
-        if let net = node.appleTalkNetwork, let nd = node.appleTalkNode,
-           let idx = chooserPrinters.printers.firstIndex(where: { $0.network == net && $0.node == nd }) {
-            chooserPrinters.select(at: Int32(idx))
-            chooserPrinters.chooseAndPrintFile()
+        if let printer = networkMapPrinter(for: node) {
+            if let index = chooserPrinters.printers.firstIndex(where: { $0.id == printer.id }) {
+                chooserPrinters.select(at: Int32(index))
+            }
+            chooserPrinters.chooseAndPrintFile(to: printer)
             return
         }
         if let type = printerType(of: node) {
@@ -117,7 +121,7 @@ extension AppState {
 
     /// The type of the printer that a Network Map node stands for, also when the Chooser doesn't list it.
     private func printerType(of node: NetworkMapNode) -> ClassicPrinterType? {
-        let entry = discovery.nbp.allEntries.first { $0.id == node.printerID }
+        let entry = (discovery.nbp.allEntries + discovery.nbp.entriesInOtherZones).first { $0.id == node.printerID }
         return ([entry?.type].compactMap(\.self) + node.rawServiceNames).lazy
             .compactMap(ClassicPrinterType.from(nbpType:)).first
     }
@@ -458,13 +462,14 @@ extension AppState {
 
     /// Copies a structured plain-text summary of a Network Map / Get Info node to the system clipboard.
     func copyNetworkMapNodeInfo(_ node: NetworkMapNode) {
-        if let liveInfo = networkMapState.remoteHostInspector.info, liveInfo.id == node.id {
+        let isComputer = node.kind != .tunnelGroup && node.kind != .zone
+        if isComputer, let liveInfo = networkMapState.remoteHostInspector.info, liveInfo.id == node.id {
             PlatformBridge.copyToClipboard(liveInfo.formattedPlainTextSummary())
             networkMapState.remoteHostInspector.markCopied()
             return
         }
         var lines: [String] = ["\(node.title) (\(node.fabric.displayName))"]
-        if node.kind == .tunnelGroup || node.kind == .zone {
+        if !isComputer, !node.subtitle.isEmpty {
             lines.append("Contents: \(node.subtitle)")
         }
         if !node.tunnelNames.isEmpty {

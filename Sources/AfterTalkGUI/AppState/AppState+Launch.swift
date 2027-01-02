@@ -36,11 +36,13 @@ extension AppState {
                 return normalized.isEmpty ? P2PAutoLANBridgeBuilder.defaultLocalInterfaces() : normalized
             }
             routerService.onRouterWillStart = { [weak self] in
+                self?.updatePausedTunnels()
                 await self?.p2pService.prepareForUserRouterStart()
             }
             routerService.onRouterStateChanged = { [weak self] router in
                 self?.p2pService.attachRouter(router)
                 self?.arapService.followRouter()
+                self?.updatePausedTunnels()
             }
             fileSharingService.onServerStateChanged = { [weak self] core in
                 self?.p2pService.attachAFPServer(core)
@@ -68,10 +70,11 @@ extension AppState {
                     servicesHeldForSetup = true
                     openSetupWizard(hideMainWindows: true)
                 } else {
+                    // The router first, so that the search for servers leaves the AURP tunnels to it.
+                    startPersistedBackgroundServices()
                     if isChooserBodyVisible {
                         autoStartDiscoveryIfNeeded()
                     }
-                    startPersistedBackgroundServices()
                 }
             }
         }

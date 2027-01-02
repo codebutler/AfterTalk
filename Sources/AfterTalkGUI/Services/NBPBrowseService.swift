@@ -12,6 +12,7 @@
 import Foundation
 import AFPSession
 import AfterTalkChat
+import AfterTalkClient
 import AppleTalkCore
 import AFPProtocol
 import PAPProtocol
@@ -29,6 +30,10 @@ final class NBPBrowseService {
     @State private var roomPeople: [RoomPlace: Int] = [:]
     @State var deviceNodes: [AppleTalkDeviceNode] = []
     @State var allEntries: [DiscoveredServer] = []
+    /// What was found in the other zones, for the Network Map. The Chooser shows one zone at a time.
+    @State var entriesInOtherZones: [DiscoveredServer] = []
+    /// The zones (``NetworkMapSnapshot/zoneKey(_:)``) of which it is known what is there.
+    @State var searchedZones: Set<String> = []
     @State var interfaceStatuses: [InterfaceBrowseStatus] = []
     @State var availableZones: [String] = []
     @State var selectedZone: String = "*"
@@ -39,6 +44,9 @@ final class NBPBrowseService {
     /// Whether someone looks at the list of rooms, so that rooms are asked how many people they have.
     var countsRoomPeople: () -> Bool = { false }
     private var roomQuestions: [RoomPlace: RoomQuestion] = [:]
+    /// The zones to search for the Network Map, and which of them are open there. Nil while it is not shown.
+    var zonesForMap: () -> (names: [String], open: Set<String>)? = { nil }
+    var zoneSweep = ZoneSweep()
 
     private struct RoomPlace: Hashable {
         let interface: String
@@ -107,6 +115,7 @@ final class NBPBrowseService {
         routerLastHeardByInterface = [:]
         zonesByInterface = [:]
         myZoneByInterface = [:]
+        zoneSweep = ZoneSweep()
         availableZones = []
         selectedZone = "*"
 
@@ -183,6 +192,9 @@ final class NBPBrowseService {
         chatRooms = []
         deviceNodes = []
         allEntries = []
+        zoneSweep = ZoneSweep()
+        entriesInOtherZones = []
+        searchedZones = []
         interfaceStatuses = []
         availableZones = []
         selectedZone = "*"
@@ -313,9 +325,9 @@ final class NBPBrowseService {
         return isNew
     }
 
-    static let maxEntries = 2_000
+    nonisolated static let maxEntries = 2_000
     static let maxEntriesPerPeer = 250
-    static let maxEntriesPerNode = 64
+    nonisolated static let maxEntriesPerNode = 64
 
     /// Updates the lists soon, for all changes until then together. A long list takes time to sort, and the
     /// app must still react: the pause grows with it, so that sorting takes a tenth of the time at most.
@@ -398,6 +410,9 @@ final class NBPBrowseService {
             if cmp != .orderedSame { return cmp == .orderedAscending }
             return a.type.localizedCaseInsensitiveCompare(b.type) == .orderedAscending
         }
+
+        entriesInOtherZones = zoneSweep.entries(except: selectedZone)
+        searchedZones = zoneSweep.searchedZones.union(routerByInterface.isEmpty ? [] : [NetworkMapSnapshot.zoneKey(selectedZone)])
 
         // 2. Rows for the Chooser
         afpServers = Self.withoutBridgedCopies(allRaw.filter { $0.type == "AFPServer" })

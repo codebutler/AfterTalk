@@ -3,6 +3,7 @@
 //
 // Made-up tunnels and a made-up router on the Network Map for screenshots.
 
+import AfterTalkClient
 import AppleTalkCore
 import AppleTalkRouter
 import Foundation
@@ -25,7 +26,7 @@ extension AppState {
                 ("South Campus", ["Campus Server"]),
             ]),
         ]
-        var entries: [DiscoveredServer] = discovery.nbp.allEntries.filter { $0.interface == "en0" }
+        var entries: [DiscoveredServer] = discovery.nbp.allEntries
         var routes = [
             RouteTableEntrySnapshot(
                 networkRange: AppleTalkNetworkRange(start: 300, end: 300),
@@ -81,6 +82,7 @@ extension AppState {
             zones: discovery.nbp.availableZones,
             selectedZone: "Studio"
         )
+        discovery.nbp.searchedZones = Set(tunnels.flatMap(\.zones).map { NetworkMapSnapshot.zoneKey($0.name) })
         routerService.isRunning = true
         routerService.snapshot = RouterSnapshot(
             isRunning: true, startedAt: Date(), phase1TransitionRouting: false, ports: ports, routes: routes,

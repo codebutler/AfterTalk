@@ -82,7 +82,7 @@ struct NetworkMapGroupingTests {
         #expect(three.nodes.filter { !three.isHidden($0.id) }.map(\.id) == [three.hub.id, tunnelGroup])
         // The same zone behind two tunnels is one zone, whatever the case of its name.
         #expect(children(of: tunnelGroup, in: three).map { $0.lowercased() } == ["a", "b", "c"])
-        #expect(children(of: "zone:\(tunnelGroup):a", in: three) == ["One", "Two"])
+        #expect(children(of: "zone:\(tunnelGroup):A", in: three) == ["One", "Two"])
         #expect(three.deviceCount == 2)
         #expect(three.zoneCount == 3)
         expectTidy(three)
@@ -90,7 +90,7 @@ struct NetworkMapGroupingTests {
 
     @Test("Opening the item shows the zones, and opening a zone its devices")
     func openState() throws {
-        let zone = "zone:\(tunnelGroup):a"
+        let zone = "zone:\(tunnelGroup):A"
         func map(_ open: [String: Bool]) -> NetworkMapSnapshot {
             NetworkMapSnapshot.build(from: .init(
                 nbpEntities: [server("One", zone: "A", network: 101, interface: "aurp:host1.example.org:387")],
@@ -108,7 +108,7 @@ struct NetworkMapGroupingTests {
         #expect(open.shownNodeID(for: device) == zone)
         #expect(open.node(withID: zone)?.subtitle == "1 device")
         // A zone without devices has nothing to open.
-        #expect(open.node(withID: "zone:\(tunnelGroup):b")?.isOpen == nil)
+        #expect(open.node(withID: "zone:\(tunnelGroup):B")?.isOpen == nil)
         expectTidy(open)
 
         let all = map([tunnelGroup: true, zone: true])
@@ -158,7 +158,7 @@ struct NetworkMapGroupingTests {
             ))
         }
         let gateway = "router:rtmp-1.254"
-        let zone = "zone:\(gateway):lab"
+        let zone = "zone:\(gateway):LAB"
         #expect(children(of: gateway, in: map([:])) == ["Art", "Lab", "Music", "No Zone"])
         #expect(map([:]).shownNodeID(for: "dev:\(gateway):305.5") == zone)
         expectTidy(map([:]))

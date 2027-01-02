@@ -602,9 +602,10 @@ extension ScreenshotCapture {
         func captureTunnels(_ suffix: String) async {
             let map = appState.networkMapState
             let tunnels = NetworkMapSnapshot.tunnelGroupNodeID
-            let zone = "zone:\(tunnels):basement lab"
+            let zone = "zone:\(tunnels):BASEMENT LAB"
             map.openNodes = [:]
             map.tunnelGroupName = nil
+            seedCanonicalMockTopology(appState: appState)
             appState.seedNetworkMapRouters()
             appState.setMainWindowViewMode(.map, persist: false)
             map.requestFit()
@@ -631,7 +632,7 @@ extension ScreenshotCapture {
             map.showRenameTunnelGroup = true
             await waitFrames(300)
             await snap("09e-network-map-tunnels-rename-\(suffix).png", in: outputDir, focusedOnly: false)
-            NativeWindowManager.shared.dismissAllPopups()
+            NativeWindowManager.shared.dismissAllModals()
             await waitFrames(150)
 
             if let node = appState.buildNetworkMapSnapshot().node(withID: tunnels) {
