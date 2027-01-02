@@ -53,6 +53,7 @@ All binaries were extracted strictly read-only from archival Classic Mac OS imag
   - **Max probe retries (`FUN_00000f5c`):** **4** intervals (3 unanswered probes + teardown at **120 s**).
   - **Probe timeout behavior:** On the 4th probe timeout, neither `.DSP` (`FUN_00001fd4`) nor `OTLib$adsp` (`FUN_10002698`) transmits a `CloseAdvice (0x85)` packet (they simply tear down locally with `eTearDown`). AfterTalk transmits `CloseAdvice` per *Inside AppleTalk* Fig. 12-6 (benign / spec-compliant).
   - **Initial retransmit interval:** `0x1E` = 30 × 1/6 s = **5.0 s**, dynamically adjusted via **Jacobson SRTT/RTTVAR** estimation (`.DSP` `FUN_000019a4`, `OTLib$adsp` `FUN_10002b8c`) plus an adaptive congestion window starting at 1 packet (max 50 in `.DSP`, halving on timeout).
+  - **Details in `OTLib$adsp` `FUN_10002b8c` (decompiled lines):** the variance is kept at or below SRTT (1437–1439), the timeout is `SRTT + 2 × RTTVAR` (1440), and the window grows by 1 when a full burst is acknowledged without a retransmission (1550–1555; bit 8 marks a burst with one).
   - **Discrepancy vs AfterTalk:** `ADSPError.swift:161` uses a **fixed 500 ms** `retransmitInterval` with no RTT estimation, backoff, or congestion window. Over WAN/AURP/ARAP or slow 68k Mac links, 500 ms causes spurious retransmissions.
 
 ### 2.4 Attention Packets (`0x50` / `0x90`)

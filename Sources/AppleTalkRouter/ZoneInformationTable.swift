@@ -100,7 +100,9 @@ private struct ZoneIndex: Sendable {
     }
 }
 
-/// Pure-value Phase 2 Zone Information Table (ZIT) implementing:
+/// The zones of every network that a router knows, as a value without I/O.
+///
+/// It does this:
 /// - Complete vs incomplete zone list tracking (never answers ZIP/NBP from incomplete entries)
 /// - `ZIP Reply (0x02)` and multi-packet `ZIP Extended Reply (0x08)` reassembly
 /// - `GetNetInfo` validation, flag computation (`ZoneInvalid`, `UseBroadcast`, `OnlyOneZone`),

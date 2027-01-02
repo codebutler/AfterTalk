@@ -5,8 +5,9 @@
 
 import AppleTalkCore
 
-/// Hardware addresses learned from AARP and from the source of each frame (the Address Mapping Table;
-/// *Inside AppleTalk, 2nd Ed.*, Ch. 2, pp. 2-9 to 2-11), limited in size and age.
+/// Hardware addresses of the nodes on a cable, learned from AARP and from the frames they send.
+///
+/// This is the Address Mapping Table (*Inside AppleTalk, 2nd Ed.*, Ch. 2, pp. 2-9 to 2-11), limited in size and age.
 ///
 /// Anyone on the cable can send frames with made-up source addresses, so the table holds two
 /// generations. When the current one is full or old it becomes the previous one, and the previous one is

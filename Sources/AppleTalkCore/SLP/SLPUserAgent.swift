@@ -375,8 +375,10 @@ public struct SLPUserAgent: Sendable {
 
     // MARK: - Transport Execution (Per-Query Multicast Convergence over UDP & Bus)
 
-    /// Per-`(version, serviceType)` convergence query descriptor with a stable XID (RFC 2165 §4.1, RFC 2608 §8)
-    /// so each query tracks its own isolated `PRList` across retries (RFC 2608 §6.3).
+    /// One question of a search, for one SLP version and service type.
+    ///
+    /// It keeps its XID (RFC 2165 §4.1, RFC 2608 §8) and its own list of previous responders when it is asked again
+    /// (RFC 2608 §6.3).
     private struct ConvergenceQuery {
         let version: SLPVersion
         let serviceType: String

@@ -68,7 +68,9 @@ public struct RoutingTableDelta: Equatable, Sendable {
     }
 }
 
-/// Pure-value Phase 2 RTMP routing table implementing:
+/// The routing table of an AppleTalk Phase 2 router, as a value without I/O.
+///
+/// It does this:
 /// - Exact-match vs overlapping-range conflict rejection (Ch. 5 p. 5-25)
 /// - Distance updates, Notify-Neighbor poison (`distance == 31`), and hop limit (`15`)
 /// - Split-horizon RTMP Data tuple generation (Ch. 5 pp. 5-11..5-13, 5-24)

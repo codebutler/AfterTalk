@@ -29,9 +29,10 @@ public struct AppleTalkPeerKey: Hashable, Sendable, Equatable {
     }
 }
 
-/// A directed unicast AppleTalk station pair `(source -> destination)` used to track
-/// third-party bus flows and cross-fabric routed DDP traffic without attributing them
-/// to AfterTalk's own Hub endpoint (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-6–4-8).
+/// The sender and the receiver of traffic between two other stations.
+///
+/// Such traffic is counted on its own, so that it isn't taken for traffic of AfterTalk's own node
+/// (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-6–4-8).
 public struct AppleTalkFlowKey: Hashable, Sendable, Equatable {
     /// Originating unicast AppleTalk station `(network, node)`.
     public let source: AppleTalkPeerKey
@@ -110,9 +111,9 @@ public struct AppleTalkTrafficSnapshot: Equatable, Sendable {
     }
 }
 
-/// Thread-safe, bounded-memory DDP traffic tracker recording interface totals,
-/// per-peer `(network, node)` RX/TX counts, and directed third-party / routed
-/// `(source -> destination)` peer flows with zero allocations on steady-state updates.
+/// Counts the DDP traffic of one interface, in total, for each peer and between other stations.
+///
+/// The memory is limited, and counting a known peer or pair allocates nothing.
 ///
 /// Backed by ``PlatformLock`` so it works identically on macOS, Linux, and WASI
 /// without ever blocking Swift's cooperative thread pool.
@@ -263,10 +264,11 @@ public final class AppleTalkTrafficTracker: @unchecked Sendable {
     }
 }
 
-/// Process-wide lightweight registry aggregating live DDP traffic per AppleTalk interface
-/// across standalone native datagram transports (`LocalAppleTalkService`, `LToUDPService`,
-/// `TashTalkService`, `AURPTunnelService`, `XPCDDPDatagramIO`) so the Network Map reflects
-/// real EtherTalk/LocalTalk/AURP activity even when the Router and MacIP Gateway are off.
+/// The DDP traffic of every AppleTalk interface of this process, for the Network Map.
+///
+/// The transports count here themselves (`LocalAppleTalkService`, `LToUDPService`, `TashTalkService`,
+/// `AURPTunnelService`, `XPCDDPDatagramIO`), so the map shows traffic even when the router and the MacIP
+/// gateway are off.
 public final class AppleTalkInterfaceTrafficRegistry: @unchecked Sendable {
     /// Shared singleton registry.
     public static let shared = AppleTalkInterfaceTrafficRegistry()

@@ -19,8 +19,9 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
-/// Lifecycle state of an ADSP connection end (*Inside AppleTalk, Second Edition*,
-/// Ch. 12, "Connection states", p. 12-5; "Connection opening", pp. 12-22–12-34;
+/// Whether a connection end is opening, open or closed.
+///
+/// *Inside AppleTalk, Second Edition*, Ch. 12 ("Connection states", p. 12-5; "Connection opening", pp. 12-22–12-34;
 /// "Connection closing", pp. 12-38–12-39).
 public enum ADSPConnectionState: Equatable, Sendable, CustomStringConvertible {
     /// Not established / terminated (initial state before open or final state after close).
@@ -92,9 +93,10 @@ public enum ADSPAction: Equatable, Sendable {
     case closed(ADSPError?)
 }
 
-/// Pure, value-type state machine for one ADSP connection end (*Inside AppleTalk,
-/// Second Edition*, Ch. 12, "Summary of sequencing variables", pp. 12-10–12-11,
-/// Fig. 12-1 p. 12-11; full connection-state table p. 12-22).
+/// The rules of one ADSP connection end, as a value without I/O or timers.
+///
+/// *Inside AppleTalk, Second Edition*, Ch. 12 ("Summary of sequencing variables", pp. 12-10–12-11, Fig. 12-1 p. 12-11;
+/// connection states, table p. 12-22).
 ///
 /// Separating the protocol state machine from async I/O and wall-clock timers keeps all
 /// wire transitions, modular sequence arithmetic, sliding-window invariants, out-of-order
@@ -130,8 +132,10 @@ public struct ADSPStateMachine: Sendable {
         }
     }
 
-    /// An early out-of-order data segment buffered within `[recvSeq, recvSeq + recvWindow)`
-    /// ("Sequence numbers" — optional in-window data acceptance, p. 12-7).
+    /// Data that arrived before the data in front of it.
+    ///
+    /// It is kept when it fits in `[recvSeq, recvSeq + recvWindow)`, which the specification allows ("Sequence numbers",
+    /// p. 12-7).
     private struct OutOfOrderSegment: Sendable {
         var seq: UInt32
         var data: Data
@@ -235,28 +239,25 @@ public struct ADSPStateMachine: Sendable {
     public private(set) var probeMissedCount: Int = 0
 
     /// Consecutive out-of-order Data packets received since the last in-order advance or
-    /// Retransmit Advice emission ("Control packets", p. 12-15; `.DSP` `FUN_0000238e`: `badSeqMax = 3`).
+    /// Retransmit Advice emission ("Control packets", p. 12-15).
     private var consecutiveOutOfOrderCount: Int = 0
 
     /// Current adaptive data retransmission timeout (`RTO`), initialized to
-    /// `configuration.retransmitInterval` (`5.0 s` default per `.DSP` `FUN_0000238e`),
-    /// updated by Jacobson SRTT/RTTVAR estimation (`.DSP` `FUN_000019a4`, `OTLib$adsp`
-    /// `CD30:30` `FUN_10002b8c`) and doubled on timeout backoff.
+    /// `configuration.retransmitInterval` (`5.0 s` by default),
+    /// updated by ``recordRTTSample(_:)`` and doubled on timeout backoff.
     public private(set) var currentRetransmitInterval: Duration
 
-    /// Smoothed round-trip time estimate (`SRTT`, alpha = 1/8) per `.DSP` `FUN_000019a4`
-    /// and `OTLib$adsp` `CD30:30` `FUN_10002b8c`. `nil` until the first unambiguous ACK sample.
+    /// Smoothed round-trip time estimate (`SRTT`, alpha = 1/8). `nil` until the first unambiguous ACK sample.
     public private(set) var smoothedRTT: Duration?
 
-    /// Round-trip time mean deviation (`RTTVAR`, beta = 1/4) per `.DSP` `FUN_000019a4`
-    /// and `OTLib$adsp` `CD30:30` `FUN_10002b8c`. `nil` until the first unambiguous ACK sample.
+    /// Round-trip time mean deviation (`RTTVAR`, beta = 1/4). `nil` until the first unambiguous ACK sample.
     public private(set) var rttVariance: Duration?
 
     /// Adaptive congestion window (`cwnd`, in ADSP data packets). Starts at
     /// `configuration.initialCongestionWindowPackets` (`1`), grows by `+1` per cleanly
     /// acknowledged full burst up to `configuration.maxCongestionWindowPackets` (`50`),
-    /// and halves (floor `1`) on retransmit timeout (`.DSP` `FUN_000019a4`, `OTLib$adsp`
-    /// `CD30:30` `FUN_10002b8c` lines 1551–1555).
+    /// and halves (floor `1`) on retransmit timeout, as `.DSP` and Open Transport do
+    /// (`09-appletalk-core-aurp.md` §2.3).
     public private(set) var congestionWindowPackets: Int
 
     /// Exclusive end sequence numbers of currently unacknowledged packets in flight,
@@ -264,7 +265,7 @@ public struct ADSPStateMachine: Sendable {
     private var inFlightPacketEndSeqs: [UInt32] = []
 
     /// `true` if any retransmission occurred during the current in-flight burst (suppresses
-    /// `cwnd` growth until all retransmitted packets drain; `OTLib$adsp` `FUN_10002b8c` bit 8).
+    /// `cwnd` growth until all retransmitted packets drain).
     private var hadRetransmitInCurrentFlight: Bool = false
 
     /// Set from a retransmit timeout until everything sent before it is acknowledged: `end` is
@@ -397,8 +398,8 @@ public struct ADSPStateMachine: Sendable {
     /// unambiguous round-trip measurement `sample` (Karn's algorithm: callers must only supply
     /// samples for segments that were not retransmitted).
     ///
-    /// Matches Classic Mac OS System 7.6.1 `.DSP` (`DRVR:126`, `FUN_000019a4`) and Open Transport
-    /// 1.1.2 `OTLib$adsp` (`CD30:30`, `FUN_10002b8c`):
+    /// The same as in System 7.6.1 and Open Transport 1.1.2
+    /// (`docs/reverse-engineering/09-appletalk-core-aurp.md` §2.3):
     /// - `err = sample - srtt`
     /// - `srtt = srtt + err / 8` (`7/8 * srtt + 1/8 * sample`)
     /// - `rttvar = min(srtt, rttvar + (|err| - rttvar) / 4)` (`3/4 * rttvar + 1/4 * |err|`)
@@ -415,7 +416,7 @@ public struct ADSPStateMachine: Sendable {
             let updatedSRTT = max(0.0, srttNs + diff / 8.0)
             let absDiff = diff < 0 ? -diff : diff
             let updatedVar = max(0.0, varNs + (absDiff - varNs) / 4.0)
-            // OTLib$adsp FUN_10002b8c (lines 1437-1439): clamp variance to <= srtt.
+            // Open Transport keeps the variance at or below srtt.
             newSRTTNs = updatedSRTT
             newRTTVarNs = min(updatedSRTT, updatedVar)
         } else {
@@ -427,7 +428,7 @@ public struct ADSPStateMachine: Sendable {
         smoothedRTT = Self.nanosecondsToDuration(newSRTTNs)
         rttVariance = Self.nanosecondsToDuration(newRTTVarNs)
 
-        // OTLib$adsp FUN_10002b8c (line 1440): RTO = srtt + 2 * rttvar, clamped to [minRTO, maxRTO].
+        // RTO = srtt + 2 * rttvar, clamped to [minRTO, maxRTO].
         let minNs = Self.durationToNanoseconds(configuration.minRetransmitInterval)
         let maxNs = Self.durationToNanoseconds(configuration.maxRetransmitInterval)
         let rawRTONs = newSRTTNs + 2.0 * newRTTVarNs
@@ -746,8 +747,7 @@ public struct ADSPStateMachine: Sendable {
     }
 
     /// Handle data retransmit / zero-window probe timer expiration ("Error recovery and
-    /// acknowledgments", p. 12-8; "Flow control and windows", p. 12-9; Classic `.DSP`
-    /// `DRVR:126` `FUN_000019a4` & `OTLib$adsp` `CD30:30` `FUN_10002b8c`).
+    /// acknowledgments", p. 12-8; "Flow control and windows", p. 12-9).
     ///
     /// On unacknowledged data timeout, halves `congestionWindowPackets` (floor `1`), backs off
     /// `currentRetransmitInterval` exponentially (capped at `configuration.maxRetransmitInterval`),
@@ -758,7 +758,7 @@ public struct ADSPStateMachine: Sendable {
         }
 
         if hasUnackedSendData {
-            // Classic .DSP (FUN_000019a4): halve adaptive cwnd on timeout (floor 1) and apply
+            // Like .DSP: halve adaptive cwnd on timeout (floor 1) and apply
             // exponential RTO backoff clamped to maxRetransmitInterval.
             congestionWindowPackets = max(1, congestionWindowPackets / 2)
             hadRetransmitInCurrentFlight = true
@@ -1046,9 +1046,9 @@ public struct ADSPStateMachine: Sendable {
             return []
         }
 
-        // Classic .DSP (DRVR:126, FUN_0000185a) & Open Transport 1.1.2 OTLib$adsp (CD30:30,
-        // FUN_10002c4c) both drop inbound Attention (0x50) and AttentionAck (0x90) packets when
-        // PktAttnRecvWdw != 0 (Inside AppleTalk Ch. 12 Fig. 12-7 p. 12-20, p. 12-21).
+        // .DSP and Open Transport both drop Attention (0x50) and AttentionAck (0x90) packets when
+        // PktAttnRecvWdw != 0 (Inside AppleTalk Ch. 12 Fig. 12-7 p. 12-20, p. 12-21;
+        // 09-appletalk-core-aurp.md §2.4).
         if packet.header.descriptor.isAttention, packet.header.recvWindow != 0 {
             return []
         }
@@ -1450,7 +1450,7 @@ public struct ADSPStateMachine: Sendable {
 
     /// Validate `PktNextRecvSeq` and apply acknowledgment + non-shrinking send-window updates
     /// ("Error recovery and acknowledgments", p. 12-8; "Flow control and windows", p. 12-9)
-    /// and adaptive congestion window growth (`OTLib$adsp` `CD30:30` `FUN_10002b8c`, `.DSP` `FUN_000019a4`).
+    /// and adaptive congestion window growth.
     private mutating func processAckAndWindow(
         nextRecvSeq: UInt32,
         recvWindow: UInt16
@@ -1467,7 +1467,7 @@ public struct ADSPStateMachine: Sendable {
             firstRtmtSeq = nextRecvSeq
             if lossRecovery != nil { resetRetransmitBackoff() }
             inFlightPacketEndSeqs.removeAll { ADSPSequence.lessThanOrEqual($0, nextRecvSeq) }
-            // OTLib$adsp FUN_10002b8c (lines 1550-1555): when a full cwnd burst is cleanly
+            // Like Open Transport: when a full cwnd burst is cleanly
             // acknowledged without retransmissions, grow cwnd by +1 up to maxCongestionWindowPackets (50).
             if !hadRetransmitInCurrentFlight,
                prevInFlightCount >= congestionWindowPackets,
@@ -1523,7 +1523,7 @@ public struct ADSPStateMachine: Sendable {
     }
 
     /// Segment and emit queued unsent bytes `[SendSeq, nextEnqueueSeq)` up to `sendWindowEnd`
-    /// and bounded by `congestionWindowPackets` (`.DSP` `FUN_000019a4`, `OTLib$adsp` `FUN_10002b8c`).
+    /// and bounded by `congestionWindowPackets`.
     private mutating func flushUnsentData() -> [ADSPAction] {
         guard (state == .open || state == .closing),
               pendingForwardResetSeq == nil,
@@ -1550,7 +1550,7 @@ public struct ADSPStateMachine: Sendable {
 
             // Set AckRequest (0x40) when reaching the end of the remote window, hitting the
             // congestion window limit, finishing the current send burst, or carrying EOM
-            // (Inside AppleTalk Fig. 12-3 p. 12-16; OTLib$adsp FUN_100013b8 EOM|AckReq = 0x60).
+            // (Inside AppleTalk Fig. 12-3 p. 12-16; 09-appletalk-core-aurp.md §2.2).
             let hitsWindowLimit = nextCursor == sendWindowEnd
             let hitsCongestionLimit = inFlightPacketEndSeqs.count >= congestionWindowPackets
             let finishesBurst = nextCursor == nextEnqueueSeq

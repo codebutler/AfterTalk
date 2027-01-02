@@ -260,10 +260,10 @@ public struct DecodedAppleTalkPacket: Identifiable, Sendable {
 
 // MARK: - Protocol Dissector
 
-/// Pure-Swift, stateless AppleTalk packet dissector covering Ethernet/802.3 SNAP L2 framing
-/// (*Inside AppleTalk, 2nd Ed.*, Ch. 2–3) through DDP (Ch. 4) and all upper-layer protocols
-/// (RTMP Ch. 5, AEP Ch. 6, NBP Ch. 7, ZIP Ch. 8, ATP Ch. 9, PAP Ch. 10, ASP Ch. 11,
-/// ADSP Ch. 12, and AFP Ch. 13 / AFP 2.1–3.x).
+/// Turns a captured AppleTalk packet into readable fields, from the Ethernet frame up to AFP.
+///
+/// *Inside AppleTalk, 2nd Ed.*: frames Ch. 2–3, DDP Ch. 4, RTMP Ch. 5, AEP Ch. 6, NBP Ch. 7, ZIP Ch. 8, ATP Ch. 9,
+/// PAP Ch. 10, ASP Ch. 11, ADSP Ch. 12 and AFP Ch. 13. Also AFP 2.1–3.x.
 public enum AppleTalkPacketDecoder {
 
     // MARK: - Public Entry Points

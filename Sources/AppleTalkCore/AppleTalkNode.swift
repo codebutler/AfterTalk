@@ -70,10 +70,10 @@ public protocol AppleTalkDeliveryFeedback: Sendable {
     func deliveryFailed(to address: AppleTalkAddress) async
 }
 
-/// An IO that can send the reply to one received datagram straight to the
-/// hardware address that datagram came from (its `linkSource`), without
-/// consulting or changing the address mapping table. Only for the reply to
-/// THAT request: the requester proved its hardware address with that frame.
+/// An I/O that can answer a datagram at the hardware address it came from.
+///
+/// It uses the datagram's `linkSource`, without consulting or changing the address mapping table. Only for the
+/// reply to THAT request: the requester proved its hardware address with that frame.
 public protocol AppleTalkDirectReplying: Sendable {
     func sendDDPReplies(
         destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
@@ -148,9 +148,10 @@ public protocol AppleTalkNameRegistering: Sendable {
     func registerNBPName(object: String, type: String, zone: String) throws
 }
 
-/// One AppleTalk node that several services share: it owns the address and the link, hands datagrams to
-/// the socket they are for, and answers NBP lookups and AEP echoes itself (*Inside AppleTalk, 2nd Ed.*,
-/// Ch. 4, 6 and 7).
+/// One AppleTalk node that several services share.
+///
+/// It owns the address and the link, hands datagrams to the socket they are for, and answers NBP lookups and AEP
+/// echoes itself (*Inside AppleTalk, 2nd Ed.*, Ch. 4, 6 and 7).
 public final class AppleTalkNode: @unchecked Sendable {
     public struct Limits: Sendable {
         /// Datagrams a bound socket holds while its reader is busy.

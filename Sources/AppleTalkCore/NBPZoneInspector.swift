@@ -67,9 +67,9 @@ public enum NBPEntitySortField: Int, CaseIterable, Equatable, Sendable {
     case address = 3
 }
 
-/// A single NBP entity discovered on an AppleTalk network or routed internet, combining
-/// the wire tuple (*Inside AppleTalk*, 2nd Ed., Ch. 7 Fig. 7-2 p. 7-15) with its resolved
-/// zone name and local capture interface.
+/// One name found on an AppleTalk network, with its zone and the interface it was found on.
+///
+/// *Inside AppleTalk*, 2nd Ed., Ch. 7 Fig. 7-2 p. 7-15.
 public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
     /// Stable unique identifier combining interface, NBP `object:type:zone`, and `net.node.socket`.
     public let id: String
@@ -280,8 +280,9 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
 
 // MARK: - Inspection Snapshot & Grouping / Filtering
 
-/// Immutable snapshot of an InterPoll-style multi-zone AppleTalk ZIP & NBP inspection
-/// (*Inside AppleTalk*, 2nd Ed., Ch. 7 & Ch. 8).
+/// What an inspection of the zones and names of a network found, as InterPoll shows it.
+///
+/// *Inside AppleTalk*, 2nd Ed., Ch. 7 and Ch. 8.
 ///
 /// Provides WASI-safe zone grouping, NBP wildcard filtering (`=` and `≈`, App. D Table D-2),
 /// free-text search, and deterministic multi-column sorting.

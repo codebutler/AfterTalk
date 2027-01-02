@@ -55,8 +55,9 @@ public struct SLPBusDatagram: Sendable, Equatable {
     }
 }
 
-/// In-memory UDP multicast/unicast packet bus for deterministic SLPv1 & SLPv2 SA ↔ UA tests
-/// without requiring root privileges or binding system UDP port 427.
+/// A network in memory that carries SLP packets between agents in tests.
+///
+/// It needs no root rights and doesn't use the system's UDP port 427.
 public actor SLPPacketBus {
     /// Asynchronous datagram delivery callback awaited directly by `send(_:)` so in-process
     /// request → reply round-trips execute causally without intermediate background task hops
@@ -203,10 +204,10 @@ public enum SLPAgentError: Error, LocalizedError, Sendable {
     }
 }
 
-/// An active IPv4 address and subnet mask pair belonging to a local network interface,
-/// used by `SLPServiceAgent` to select peer-reachable URLs on multi-homed hosts
-/// (RFC 2608 §6.1 & Mac OS 9.2.2 `SLPPlugin 1.1.5` / `NSL UI Library 1.1.3` `MakeURLListNameFromURL`,
-/// `docs/reverse-engineering/07-netboot-slp.md` §3).
+/// An IPv4 address of this computer, with its subnet mask.
+///
+/// `SLPServiceAgent` uses it to pick a URL that the asking computer can reach, when this one is on several networks
+/// (RFC 2608 §6.1; `docs/reverse-engineering/07-netboot-slp.md` §3 for Mac OS 9.2.2).
 public struct SLPIPv4Subnet: Sendable, Equatable, Hashable {
     /// Dotted-quad IPv4 address of the local interface (e.g. `"192.168.105.1"`).
     public let address: String
@@ -238,8 +239,10 @@ public struct SLPIPv4Subnet: Sendable, Equatable, Hashable {
     }
 }
 
-/// Active non-loopback IPv4 interface enumeration and address formatting helpers for
-/// SLP multicast group membership (RFC 2165 §3.6.2, RFC 2608 §6.1) and PRList matching (RFC 2608 §6.3).
+/// Lists this computer's IPv4 addresses for SLP, without loopback.
+///
+/// SLP joins its multicast group on each of them (RFC 2165 §3.6.2, RFC 2608 §6.1) and finds itself in the list of
+/// previous responders (RFC 2608 §6.3).
 public enum SLPNetworkInterfaceHelper {
     /// Whether `address` is self-assigned (`169.254.x.x`, RFC 3927 §2.1). Only computers on the same cable
     /// can reach it, but without a DHCP server it is the only address there is.

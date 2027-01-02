@@ -12,9 +12,10 @@ import Logging
 public import AppleTalkCore
 import Utilities
 
-/// Non-extended Phase 1 LocalTalk router port communicating directly with a
-/// TashTalk USB serial adapter (1 Mbps, 8N1, RTS/CTS) or an injected
-/// `SerialByteStream` (such as `VirtualTashTalkPort` for deterministic tests).
+/// A router port for LocalTalk over a TashTalk USB adapter.
+///
+/// LocalTalk is a non-extended network (Phase 1). The adapter runs at 1 Mbps, 8N1, with RTS/CTS. Tests pass a
+/// `SerialByteStream` such as `VirtualTashTalkPort` instead.
 ///
 /// Protocol references:
 /// - *Inside AppleTalk, Second Edition* (1990), Ch. 1 (LLAP, pp. 1-4–1-15),

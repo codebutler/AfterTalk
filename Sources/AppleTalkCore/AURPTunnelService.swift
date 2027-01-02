@@ -99,8 +99,9 @@ public extension AURPWireLink {
     func lookUpPeerAgain() async -> AURPDomainIdentifier? { nil }
 }
 
-/// Pluggable default UDP wire link registry so platforms without POSIX sockets (such as browser
-/// WASI using `WASIVNetUDPSocket`) can register their default UDP link factory once at startup.
+/// Where a platform without POSIX sockets registers its own kind of AURP link.
+///
+/// The browser build does so once at startup, with `WASIVNetUDPSocket`.
 public enum AURPWireLinkRegistry {
     public typealias Factory = @Sendable (_ peerHost: String, _ peerPort: UInt16, _ localPort: UInt16) -> any AURPWireLink
 
@@ -384,8 +385,9 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
 
 // MARK: - AURPTunnelService (RFC 1504 Peer + AppleTalkDatagramIO)
 
-/// RFC 1504 AURP exterior-router peer over UDP port 387 exposing a seamless
-/// `AppleTalkDatagramIO` + `AppleTalkSelfAddressingIO` interface.
+/// An AURP tunnel to one exterior router (RFC 1504), over UDP port 387.
+///
+/// Callers use it like any other `AppleTalkDatagramIO`.
 ///
 /// - Establishes an AURP peering session (`Open-Req`/`Open-Rsp`, `RI-Req`/`RI-Rsp`/`RI-Ack`,
 ///   `ZI-Req`/`ZI-Rsp`, `GDZL-Req`/`GDZL-Rsp`, periodic `Tickle`/`Tickle-Ack`, `RI-Upd`, `RD`).

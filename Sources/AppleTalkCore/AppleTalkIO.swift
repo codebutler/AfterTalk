@@ -61,10 +61,10 @@ extension AppleTalkDatagramIO {
     }
 }
 
-/// Datagram I/O that acquires its own AppleTalk local address during
-/// `open(interface:promiscuous:)` (for example, an XPC proxy whose helper
-/// daemon performs AARP binding, LToUDP LLAP ENQ/ACK acquisition, an AURP
-/// exterior router peer, or `P2PAppleTalkService`).
+/// Datagram I/O that gets its own AppleTalk address while it opens.
+///
+/// Examples are the XPC proxy, whose helper daemon does the AARP binding, LToUDP with its LLAP ENQ and ACK,
+/// an AURP exterior router peer and `P2PAppleTalkService`.
 public protocol AppleTalkSelfAddressingIO: AppleTalkDatagramIO {
     func acquiredLocalAddress() async -> AppleTalkAddress?
     /// Local AppleTalk zone name owned by this self-addressing transport, if known

@@ -243,8 +243,9 @@ private func closeDescriptor(_ descriptor: Int32) {
     close(descriptor)
 }
 
-/// Low-level POSIX UDP multicast socket wrapper using `DispatchSourceRead` for
-/// zero-polling, sub-millisecond packet delivery on both macOS and Linux.
+/// A UDP multicast socket for LocalTalk over UDP, on macOS and Linux.
+///
+/// A `DispatchSourceRead` reports each packet at once, without polling.
 ///
 /// Joins the group on both the active LAN interface and `127.0.0.1` (`lo0`), follows when another LAN
 /// interface becomes the active one or the first one comes up, and maintains a loopback multicast fallback sender so same-host LToUDP peers
@@ -558,7 +559,7 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
     }
 }
 
-/// Zero-privilege LocalTalk over UDP (`239.192.76.84:1954`) AppleTalk datagram service.
+/// AppleTalk over LocalTalk over UDP (`239.192.76.84:1954`), which needs no special rights.
 ///
 /// Conforms to `AppleTalkDatagramIO`, `AppleTalkSelfAddressingIO`, and
 /// `AppleTalkRouterConfigurable` so `AFPClient`, `AFPServerCore`, `NBPBrowseService`,

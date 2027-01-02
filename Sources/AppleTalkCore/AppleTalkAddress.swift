@@ -5,8 +5,9 @@
 // per Inside AppleTalk, Second Edition (1990), Chapter 4 (pp. 4-5 to 4-7) and
 // Appendix C (pp. C-6 to C-8, Figure C-4 "DDP socket numbers").
 
-/// An AppleTalk internet socket address consisting of a 16-bit network number,
-/// 8-bit node ID, and 8-bit DDP socket number (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-5–4-7).
+/// The address of an AppleTalk socket: network, node and socket number.
+///
+/// 16, 8 and 8 bits (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-5–4-7).
 ///
 /// Field ranges per *Inside AppleTalk, Second Edition* (Ch. 4 pp. 4-5–4-7; App. C pp. C-6–C-8):
 /// - `network` (`UInt16`): `0` = local/unknown network, `1...65279` (`0x0001...0xFEFF`) = routed

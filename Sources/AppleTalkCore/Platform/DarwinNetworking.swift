@@ -209,9 +209,10 @@ public enum DarwinPlatformServices: PlatformServices {
     }
 }
 
-/// Observes macOS network interface list and link-status changes via `SCDynamicStore`
-/// (`State:/Network/Interface`, `State:/Network/Global/IPv4`, and `State:/Network/Interface/.*/Link`)
-/// so UIs stay automatically up to date without manual "Refresh Interfaces" buttons.
+/// Reports when a network interface of this Mac appears, disappears or changes its link status.
+///
+/// It watches these `SCDynamicStore` keys: `State:/Network/Interface`, `State:/Network/Global/IPv4` and
+/// `State:/Network/Interface/.*/Link`.
 public final class DarwinNetworkInterfaceMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.aftertalk.network-monitor")
     /// Set on `queue`, to tell whether the code runs on it.

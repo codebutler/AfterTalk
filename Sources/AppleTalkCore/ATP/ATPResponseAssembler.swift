@@ -23,9 +23,10 @@ public enum ATPResponseProgress: Equatable, Sendable {
     case complete
 }
 
-/// The requester's half of one ATP transaction (Inside AppleTalk 9-10 and
-/// the state model on 9-22/23): the request's bitmap, the response packets
-/// received, and the transaction bitmap of packets still wanted.
+/// Puts the response to an ATP request together from its packets.
+///
+/// It keeps the request's bitmap, the packets received and the transaction bitmap of those still wanted (*Inside
+/// AppleTalk* 9-10 and the state model on 9-22/23).
 ///
 /// - A packet is expected only if its sequence number's bit is set in the
 ///   transaction bitmap; anything else (a duplicate, a packet not asked

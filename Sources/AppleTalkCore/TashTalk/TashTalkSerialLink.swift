@@ -12,8 +12,7 @@ import Logging
 
 private let linkLogger = Logger(label: "com.codebutler.aftertalk.tashtalk.link")
 
-/// Carries LLAP frames over a TashTalk USB serial adapter, and restores the connection after the
-/// adapter was unplugged.
+/// Carries LLAP frames over a TashTalk USB adapter, and reconnects after it was unplugged.
 ///
 /// It owns the serial stream, the receive decoder, the adapter's list of claimed node IDs and the
 /// recovery loop. Its owner keeps the AppleTalk side: address, node probing and DDP.

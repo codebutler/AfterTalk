@@ -226,9 +226,10 @@ public enum SerialPortDiscovery {
 
 #if !os(WASI)
 
-/// Cross-platform POSIX serial port implementation using `termios`, RTS/CTS hardware
-/// flow control, high-speed baud configuration (`IOSSIOSPEED` on macOS, `B1000000`
-/// on Linux), and `DispatchSourceRead` for zero-polling asynchronous RX.
+/// A serial port on macOS and Linux, with RTS/CTS flow control.
+///
+/// It uses `termios`. Speeds above the standard ones need `IOSSIOSPEED` on macOS and `B1000000` on Linux. A
+/// `DispatchSourceRead` reports received bytes without polling.
 public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
     public let path: String
     public let configuration: SerialPortConfiguration

@@ -85,8 +85,9 @@ public enum PeerAppleTalkNode {
     }
 }
 
-/// A place for an AppleTalk node that comes and goes, and for servers that follow it: they start whenever
-/// there is a node, whether that comes before or after them.
+/// A place for an AppleTalk node that comes and goes, and for the servers that follow it.
+///
+/// They start whenever there is a node, whether that comes before or after them.
 public final class AppleTalkHostSlot: Sendable {
     private let lock = PlatformLock()
     private nonisolated(unsafe) var current: AppleTalkSocketHost?

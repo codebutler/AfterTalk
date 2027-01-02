@@ -35,7 +35,7 @@ import Glibc
 
 // MARK: - UDPEthernetSpec (WASI-safe)
 
-/// Parsed endpoint specification for a raw-Ethernet-over-UDP (`udp://`) EtherTalk link.
+/// The addresses in a `udp://` interface, which carries Ethernet frames in UDP packets.
 ///
 /// Each UDP datagram on the wire carries one raw IEEE 802.3 / Ethernet II frame
 /// (minimum 14-byte MAC header, zero framing header) matching QEMU's `-netdev dgram`
@@ -377,14 +377,9 @@ public enum UDPEthernetError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Raw Ethernet L2 frame device carried over unprivileged IPv4 UDP datagrams.
+/// An Ethernet device whose frames travel in UDP packets, so that it needs no root rights.
 ///
-/// Conforms to ``RawEthernetIO`` (the same protocol implemented by ``BPFDevice`` on macOS
-/// and ``AFPacketDevice`` on Linux), so every AfterTalk subsystem (`LocalAppleTalkService`,
-/// `EtherTalkRouterPort`, `AppleTalkIOAdapter`, `RawFrameSource`, `AFPServer`, `PAPProtocol`,
-/// `PPCToolbox`, `MacIPGateway`, `TimeServer`, `AppleNetworkAssistant`, `aft talk ...`) works
-/// transparently over `--interface udp://127.0.0.1:<hubPort>` with zero `sudo`, zero
-/// `/dev/bpf`, and zero `vmnet`.
+/// It can be used wherever ``BPFDevice`` and ``AFPacketDevice`` can, with `--interface udp://127.0.0.1:<hubPort>`.
 ///
 /// Wire compatibility:
 /// - Sends and receives raw IEEE 802.3 / Ethernet II frames (14-byte header + payload, no FCS)
@@ -395,9 +390,7 @@ public enum UDPEthernetError: Error, LocalizedError, Sendable {
 ///   on close, transmits ``UDPEthernetSpec/deregistrationMagic`` (`AFTL2BYE`).
 /// - Applies the same EtherTalk Phase 2 LLC/SNAP and Ethernet II AppleTalk/AARP receive
 ///   filter as `BPFDevice` / `AFPacketDevice` when `enableSNAPFilter == true`.
-/// - Implements event-driven ``waitForFrames(until:)`` via `DescriptorReadWaiter` so `LocalAppleTalkService` parks with zero CPU spin
-///   while remaining completely compatible with `RawFrameSource` (which monitors
-///   ``fileDescriptor`` directly and never calls ``waitForFrames(until:)``).
+/// - `RawFrameSource` watches ``fileDescriptor`` itself and never calls ``waitForFrames(until:)``.
 public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
     private static let nextInstanceSequence = NIOLockedValueBox<UInt8>(0)
 
