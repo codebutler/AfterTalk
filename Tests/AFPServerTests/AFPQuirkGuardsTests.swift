@@ -17,6 +17,7 @@ import Foundation
 @testable import AFPServer
 @testable import AFPProtocol
 import AppleTalkCore
+import ClassicMacFormats
 import Utilities
 
 /// Minimal mock `AFPServerSession` allowing tests to specify `transportKind` and drive

@@ -6,6 +6,7 @@
 #if !os(WASI)
 
 import Foundation
+import ClassicMacFormats
 import Utilities
 #if os(macOS)
 import AVFoundation

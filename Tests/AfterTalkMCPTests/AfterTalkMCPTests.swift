@@ -30,6 +30,7 @@ import AppleTalkCore
 import AppleTalkP2P
 import AppleNetworkAssistant
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 @Suite("AfterTalkMCP Server & Bridge Tests")
@@ -554,8 +555,8 @@ struct AfterTalkMCPTests {
         let rsrcFork = Self.makeSyntheticResourceFork()
         let macFile = ClassicMacFile(
             filename: "RetroApp",
-            fileType: Utilities.FourCharCode("APPL"),
-            creator: Utilities.FourCharCode("RAPP"),
+            fileType: ClassicMacFormats.FourCharCode("APPL"),
+            creator: ClassicMacFormats.FourCharCode("RAPP"),
             dataFork: Data("Classic data fork".utf8),
             resourceFork: rsrcFork
         )
@@ -950,8 +951,8 @@ struct AfterTalkMCPTests {
         let rsrcFork = Self.makeSmallOnlyAppResourceFork()
         let macFile = ClassicMacFile(
             filename: "SimpleText",
-            fileType: Utilities.FourCharCode("APPL"),
-            creator: Utilities.FourCharCode("ttxt"),
+            fileType: ClassicMacFormats.FourCharCode("APPL"),
+            creator: ClassicMacFormats.FourCharCode("ttxt"),
             dataFork: Data(),
             resourceFork: rsrcFork
         )

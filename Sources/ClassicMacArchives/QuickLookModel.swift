@@ -9,7 +9,8 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 // MARK: - Quick Look Preview Category
 
@@ -174,8 +175,8 @@ public enum QuickLookClassifier {
     public static func classifyMetadata(
         name: String,
         isDirectory: Bool,
-        fileType: Utilities.FourCharCode? = nil,
-        creator: Utilities.FourCharCode? = nil,
+        fileType: ClassicMacFormats.FourCharCode? = nil,
+        creator: ClassicMacFormats.FourCharCode? = nil,
         dataForkLength: Int64 = 0,
         resourceForkLength: Int64 = 0
     ) -> QuickLookPreviewCategory {
@@ -252,7 +253,7 @@ public enum QuickLookClassifier {
     public static func shouldProbeDataFork(
         name: String,
         isDirectory: Bool,
-        fileType: Utilities.FourCharCode?,
+        fileType: ClassicMacFormats.FourCharCode?,
         dataForkLength: Int64
     ) -> Bool {
         guard !isDirectory, dataForkLength > 0 else { return false }
@@ -645,15 +646,15 @@ public enum QuickLookClassifier {
             .map { $0 }
     }
 
-    private static func formattedTypeBadge(_ code: Utilities.FourCharCode?) -> String {
+    private static func formattedTypeBadge(_ code: ClassicMacFormats.FourCharCode?) -> String {
         guard let code, code.value != 0, code.value != 0x3F3F_3F3F else { return "File" }
         let raw = code.stringValue
         return raw.contains(where: { !$0.isWhitespace }) ? raw : "File"
     }
 
     private static func formattedTypeCreator(
-        type: Utilities.FourCharCode,
-        creator: Utilities.FourCharCode
+        type: ClassicMacFormats.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode
     ) -> String {
         let hasType = type.value != 0
         let hasCreator = creator.value != 0

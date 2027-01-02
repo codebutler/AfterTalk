@@ -14,7 +14,7 @@ import AppleScriptEngine
 import AppleTalkCore
 import PPCToolbox
 import Shared
-import Utilities
+import ClassicMacFormats
 
 extension WASIMCPBridge {
     // MARK: - Tool Schema Definitions

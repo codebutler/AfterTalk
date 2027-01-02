@@ -14,6 +14,7 @@ import TestSupport
 @testable import AFPServer
 import AppleTalkCore
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 @Suite("Classic Disk Image Read-Only AFP Volume Tests")

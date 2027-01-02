@@ -11,7 +11,8 @@
 public import Foundation
 import AppleTalkCore
 public import TimbuktuProtocol
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 /// Deterministic in-memory mock Timbuktu Pro host implementing ``TimbuktuTransportProvider``
 /// for loopback tests of auth (Guest, Registered User DES, Old Guest), QDP Observe/Control

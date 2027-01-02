@@ -4,6 +4,7 @@
 import Dispatch
 import Foundation
 import Testing
+import ClassicMacFormats
 import Utilities
 @testable import ClassicMacArchives
 
@@ -52,8 +53,8 @@ struct MacZipArchiveTests {
     @Test("AppleDouble v2 round-trip preserves FinderInfo, ResourceFork, and Entry ID 8 dates")
     func appleDoubleWithDatesRoundTrip() {
         var fi = FinderInfo(isDirectory: false)
-        fi.fileType = Utilities.FourCharCode("APPL")
-        fi.creator = Utilities.FourCharCode("RSED")
+        fi.fileType = ClassicMacFormats.FourCharCode("APPL")
+        fi.creator = ClassicMacFormats.FourCharCode("RSED")
         fi.finderFlags = [.hasBundle, .hasCustomIcon]
         fi.finderFlags.setLabelColor(4)
         fi.location = (v: 64, h: 120)
@@ -100,8 +101,8 @@ struct MacZipArchiveTests {
 
         let original = ClassicMacFile(
             filename: "ResEdit 2.1.3",
-            fileType: Utilities.FourCharCode("APPL"),
-            creator: Utilities.FourCharCode("RSED"),
+            fileType: ClassicMacFormats.FourCharCode("APPL"),
+            creator: ClassicMacFormats.FourCharCode("RSED"),
             finderFlags: flags,
             location: (v: 48, h: 96),
             folderID: 3,
@@ -153,13 +154,13 @@ struct MacZipArchiveTests {
         rootDirFI.windowRect = (top: 60, left: 80, bottom: 380, right: 560)
 
         var appFI = FinderInfo(isDirectory: false)
-        appFI.fileType = Utilities.FourCharCode("APPL")
-        appFI.creator = Utilities.FourCharCode("ttxt")
+        appFI.fileType = ClassicMacFormats.FourCharCode("APPL")
+        appFI.creator = ClassicMacFormats.FourCharCode("ttxt")
         appFI.finderFlags = [.hasBundle]
 
         var docFI = FinderInfo(isDirectory: false)
-        docFI.fileType = Utilities.FourCharCode("TEXT")
-        docFI.creator = Utilities.FourCharCode("ttxt")
+        docFI.fileType = ClassicMacFormats.FourCharCode("TEXT")
+        docFI.creator = ClassicMacFormats.FourCharCode("ttxt")
 
         let inputEntries: [MacZipEntry] = [
             MacZipEntry(
@@ -277,7 +278,7 @@ struct MacZipArchiveTests {
     @Test("Size limits count the forks, not the Finder information, and apply before a file is unpacked")
     func sizeLimits() throws {
         var finderInfo = FinderInfo(isDirectory: false)
-        finderInfo.fileType = Utilities.FourCharCode(0x5445_5854) // 'TEXT'
+        finderInfo.fileType = ClassicMacFormats.FourCharCode(0x5445_5854) // 'TEXT'
         let zip = try MacZipArchive.encode([
             MacZipEntry(
                 pathComponents: ["a"], isDirectory: false, dataFork: Data(count: 6000),
@@ -401,8 +402,8 @@ struct MacZipArchiveTests {
         flags.setLabelColor(5)
         let original = ClassicMacFile(
             filename: "ClassicApp",
-            fileType: Utilities.FourCharCode("APPL"),
-            creator: Utilities.FourCharCode("AFTK"),
+            fileType: ClassicMacFormats.FourCharCode("APPL"),
+            creator: ClassicMacFormats.FourCharCode("AFTK"),
             finderFlags: flags,
             location: (v: 20, h: 40),
             creationDate: Date(timeIntervalSince1970: 946_684_800),
@@ -444,8 +445,8 @@ struct MacZipArchiveTests {
         #expect(restoredRsrc == original.resourceFork)
 
         let restoredFI = MetadataPreserver.getFinderInfo(at: extractedApp.path)
-        #expect(restoredFI?.fileType == Utilities.FourCharCode("APPL"))
-        #expect(restoredFI?.creator == Utilities.FourCharCode("AFTK"))
+        #expect(restoredFI?.fileType == ClassicMacFormats.FourCharCode("APPL"))
+        #expect(restoredFI?.creator == ClassicMacFormats.FourCharCode("AFTK"))
         #expect(restoredFI?.finderFlags == flags)
         #expect(restoredFI?.data == original.finderInfo.data)
     }
@@ -462,8 +463,8 @@ struct MacZipArchiveTests {
         let expectedData = Data("Created on macOS and zipped with ditto -ck --sequesterRsrc\r".utf8)
         let expectedRsrc = Data([0x00, 0x00, 0x01, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44])
         var expectedFI = FinderInfo(isDirectory: false)
-        expectedFI.fileType = Utilities.FourCharCode("TEXT")
-        expectedFI.creator = Utilities.FourCharCode("ttxt")
+        expectedFI.fileType = ClassicMacFormats.FourCharCode("TEXT")
+        expectedFI.creator = ClassicMacFormats.FourCharCode("ttxt")
         expectedFI.finderFlags = [.hasCustomIcon]
         expectedFI.finderFlags.setLabelColor(3)
 
@@ -489,8 +490,8 @@ struct MacZipArchiveTests {
         #expect(fileEntry.hasAppleDoubleMetadata)
         #expect(fileEntry.dataFork == expectedData)
         #expect(fileEntry.resourceFork == expectedRsrc)
-        #expect(fileEntry.finderInfo?.fileType == Utilities.FourCharCode("TEXT"))
-        #expect(fileEntry.finderInfo?.creator == Utilities.FourCharCode("ttxt"))
+        #expect(fileEntry.finderInfo?.fileType == ClassicMacFormats.FourCharCode("TEXT"))
+        #expect(fileEntry.finderInfo?.creator == ClassicMacFormats.FourCharCode("ttxt"))
         #expect(fileEntry.finderInfo?.finderFlags.labelColor == 3)
         #expect(fileEntry.finderInfo?.data == expectedFI.data)
     }

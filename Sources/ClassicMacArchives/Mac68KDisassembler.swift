@@ -18,6 +18,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import ClassicMacFormats
 import Utilities
 
 /// Complete disassembly output produced by ``Mac68KDisassembler``.

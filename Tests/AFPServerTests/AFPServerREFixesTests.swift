@@ -22,6 +22,7 @@ import TestSupport
 import Foundation
 @testable import AFPServer
 @testable import AFPProtocol
+import ClassicMacFormats
 import Utilities
 
 @Suite("Workstream 06 AFP/AppleShare RE Fixes (Server & Loopback)")
@@ -496,8 +497,8 @@ struct AFPServerREFixesTests {
         try await client.createFile(volumeID: volID, directoryID: 2, name: "SimpleText")
         let dtRef = try await client.openDT(volumeID: volID)
 
-        let creator = Utilities.FourCharCode("ttxt")
-        let fileType = Utilities.FourCharCode("APPL")
+        let creator = ClassicMacFormats.FourCharCode("ttxt")
+        let fileType = ClassicMacFormats.FourCharCode("APPL")
 
         // Valid 1024-byte icl8 icon succeeds
         let icl8 = Data(repeating: 0xAA, count: 1024)

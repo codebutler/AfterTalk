@@ -13,7 +13,7 @@ import MCP
 import AfterTalkDaemon
 import AppleNetworkAssistant
 import ClassicMacArchives
-import Utilities
+import ClassicMacFormats
 
 @Suite("ANA Copy Items & Quit Apps MCP Tests", .timeLimit(.minutes(1)))
 struct ANACopyQuitMCPTests {

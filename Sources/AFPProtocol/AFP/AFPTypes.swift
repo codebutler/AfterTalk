@@ -9,7 +9,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
 
 // MARK: - AFP Version
 

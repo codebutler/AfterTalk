@@ -25,7 +25,7 @@
 //     32-bit direct `0RGB`.
 
 public import Foundation
-import Utilities
+import ClassicMacFormats
 
 // MARK: - RGBA Framebuffer Model & Scaling Helpers
 

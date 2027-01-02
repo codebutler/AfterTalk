@@ -8,6 +8,7 @@
 public import Foundation
 import Logging
 public import AFPProtocol
+import ClassicMacFormats
 import Utilities
 
 /// Classic Mac extended attribute names exposed under the Linux `user.` xattr namespace.

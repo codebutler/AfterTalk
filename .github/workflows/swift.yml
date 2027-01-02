@@ -119,6 +119,7 @@ jobs:
                   - 'Sources/HostPolledExecutor/**'
                   - 'Sources/Shared/**'
                   - 'Sources/Utilities/**'
+                  - 'Sources/ClassicMacFormats/**'
                   - 'Sources/AppleTalkCore/**'
                   - 'Sources/AFPProtocol/**'
                   - 'Sources/AFPServer/**'

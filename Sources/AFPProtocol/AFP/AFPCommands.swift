@@ -11,6 +11,7 @@ public import FoundationEssentials
 public import Foundation
 #endif
 import Shared
+import ClassicMacFormats
 import Utilities
 
 // MARK: - AFP Command Codes
@@ -991,8 +992,8 @@ extension AFPCommandBuilder {
     ///   - iconType: Icon type (1=ICN#, 2=icl4, 3=icl8, 4=ics#, 5=ics4, 6=ics8)
     ///   - length: Maximum bytes to return (should match expected icon size)
     static func getIcon(dtRefNum: UInt16,
-                        creator: Utilities.FourCharCode,
-                        fileType: Utilities.FourCharCode,
+                        creator: ClassicMacFormats.FourCharCode,
+                        fileType: ClassicMacFormats.FourCharCode,
                         iconType: UInt8,
                         length: UInt16) -> Data {
         var cmd = AFPCommandBuilder(command: .getIcon)
@@ -1012,7 +1013,7 @@ extension AFPCommandBuilder {
     ///   - creator: File creator code to enumerate icons for
     ///   - iconIndex: 1-based index of icon to retrieve (start at 1)
     static func getIconInfo(dtRefNum: UInt16,
-                            creator: Utilities.FourCharCode,
+                            creator: ClassicMacFormats.FourCharCode,
                             iconIndex: UInt16) -> Data {
         var cmd = AFPCommandBuilder(command: .getIconInfo)
         cmd.writeUInt16(dtRefNum)
@@ -1027,8 +1028,8 @@ extension AFPCommandBuilder {
     /// (`1 <= bitmapSize <= 1024`).
     static func addIcon(
         dtRefNum: UInt16,
-        creator: Utilities.FourCharCode,
-        fileType: Utilities.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode,
+        fileType: ClassicMacFormats.FourCharCode,
         iconType: UInt8,
         iconTag: UInt32,
         bitmapSize: UInt16
@@ -1048,7 +1049,7 @@ extension AFPCommandBuilder {
     static func addAPPL(
         dtRefNum: UInt16,
         directoryID: UInt32,
-        creator: Utilities.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode,
         applTag: UInt32,
         path: String
     ) throws -> Data {
@@ -1065,7 +1066,7 @@ extension AFPCommandBuilder {
     static func removeAPPL(
         dtRefNum: UInt16,
         directoryID: UInt32,
-        creator: Utilities.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode,
         path: String
     ) throws -> Data {
         var cmd = AFPCommandBuilder(command: .removeAPPL)
@@ -1080,7 +1081,7 @@ extension AFPCommandBuilder {
     /// verified against `ASIP 6.2.0 GetAPPL @ 1007d6fc`: `applIndex == 0` retrieves first mapping, `>= 1` enumerates).
     static func getAPPL(
         dtRefNum: UInt16,
-        creator: Utilities.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode,
         applIndex: UInt16,
         bitmap: FileBitmap
     ) -> Data {

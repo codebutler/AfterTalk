@@ -9,6 +9,7 @@ import Foundation
 import Testing
 import TestSupport
 @testable import TimbuktuProtocol
+import ClassicMacFormats
 import Utilities
 
 @Suite("Timbuktu Pro Service 4 Clipboard")

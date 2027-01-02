@@ -5,6 +5,7 @@
 
 import Foundation
 import AFPProtocol
+import ClassicMacFormats
 import Utilities
 
 /// Formatted item data for display (used by ls)

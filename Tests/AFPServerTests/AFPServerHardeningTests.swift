@@ -10,6 +10,7 @@ import Testing
 import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
+import ClassicMacFormats
 import Utilities
 
 @Suite("AFP server hardening")

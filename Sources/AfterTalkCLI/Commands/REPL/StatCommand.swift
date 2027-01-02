@@ -6,6 +6,7 @@
 import ArgumentParser
 import AFPProtocol
 import Shared
+import ClassicMacFormats
 import Utilities
 
 struct Stat: AsyncParsableCommand {

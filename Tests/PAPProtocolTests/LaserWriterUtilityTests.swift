@@ -17,7 +17,7 @@ import TestSupport
 @testable import AppleTalkCore
 @testable import ClassicMacArchives
 @testable import PAPProtocol
-@testable import Utilities
+@testable import ClassicMacFormats
 
 // MARK: - In-Process Virtual Ethernet Hub
 
@@ -273,7 +273,7 @@ struct LaserWriterUtilityCodecTests {
     func lwfnRepeatedDataFork() throws {
         func font(_ count: Int16) -> Data {
             MacBinary.encode(ClassicMacFile(
-                filename: "Font", fileType: Utilities.FourCharCode(0x4C57_464E), creator: Utilities.FourCharCode(0x4153_5046),
+                filename: "Font", fileType: ClassicMacFormats.FourCharCode(0x4C57_464E), creator: ClassicMacFormats.FourCharCode(0x4153_5046),
                 dataFork: Data("%!PS-AdobeFont-1.0: X\r".utf8) + Data(repeating: 0x25, count: 100_000),
                 resourceFork: makeTestResourceFork(postChunks: (0..<count).map { (id: 501 + $0, typeByte: 4, payload: Data()) })
             ), version: .v2)
@@ -309,8 +309,8 @@ struct LaserWriterUtilityCodecTests {
         // 2. Wrapped inside MacBinary II container
         let macFile = ClassicMacFile(
             filename: "ChicaPS",
-            fileType: Utilities.FourCharCode(0x4C57_464E), // 'LWFN'
-            creator: Utilities.FourCharCode(0x4153_5046),  // 'ASPF'
+            fileType: ClassicMacFormats.FourCharCode(0x4C57_464E), // 'LWFN'
+            creator: ClassicMacFormats.FourCharCode(0x4153_5046),  // 'ASPF'
             dataFork: Data(),
             resourceFork: rsrc
         )

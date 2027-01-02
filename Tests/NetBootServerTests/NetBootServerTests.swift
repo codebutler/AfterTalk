@@ -13,6 +13,7 @@ import Foundation
 import Testing
 import NetBootServer
 import AFPServer
+import ClassicMacFormats
 import Utilities
 import NIOCore
 import NIOPosix
@@ -993,8 +994,8 @@ struct NetBootIntegrationTests {
         let attrs = try FileManager.default.attributesOfItem(atPath: alloc2.fileURL.path)
         #expect((attrs[.size] as? NSNumber)?.uint64Value == 8192)
         let shadowFinderInfo = try #require(MetadataPreserver.getFinderInfo(at: alloc2.fileURL.path))
-        #expect(shadowFinderInfo.fileType == Utilities.FourCharCode("dimg"))
-        #expect(shadowFinderInfo.creator == Utilities.FourCharCode("ddsk"))
+        #expect(shadowFinderInfo.fileType == ClassicMacFormats.FourCharCode("dimg"))
+        #expect(shadowFinderInfo.creator == ClassicMacFormats.FourCharCode("ddsk"))
 
         // Verify AFP LocalFilesystemVolume reports HFS File Type `'dimg'` (0x64696D67) for BOTH
         // a shared read-only `.img` (without on-disk xattrs) AND a per-client shadow `.img`!
@@ -1007,7 +1008,7 @@ struct NetBootIntegrationTests {
         )
         let nbiInfo = try await roVol.getFileDirParams(directoryID: 2, path: "MacOS922.nbi")
         let sharedImgInfo = try await roVol.getFileDirParams(directoryID: nbiInfo.nodeID, path: "NetBoot HD.img")
-        #expect(FinderInfo(data: sharedImgInfo.finderInfo).fileType == Utilities.FourCharCode("dimg"))
+        #expect(FinderInfo(data: sharedImgInfo.finderInfo).fileType == ClassicMacFormats.FourCharCode("dimg"))
 
         let rwVol = LocalFilesystemVolume(
             name: "NetBootClients",
@@ -1018,7 +1019,7 @@ struct NetBootIntegrationTests {
         )
         let clientDirInfo = try await rwVol.getFileDirParams(directoryID: 2, path: "client-000a95ddeeff")
         let shadowImgInfo = try await rwVol.getFileDirParams(directoryID: clientDirInfo.nodeID, path: "shadow.img")
-        #expect(FinderInfo(data: shadowImgInfo.finderInfo).fileType == Utilities.FourCharCode("dimg"))
+        #expect(FinderInfo(data: shadowImgInfo.finderInfo).fileType == ClassicMacFormats.FourCharCode("dimg"))
     }
 
     @Test("Official MacOS92Default.nbi (SharedImage, PrivateImage, Type=Classic) and alphabetical fallback never pick Applications HD.img")
@@ -1220,7 +1221,7 @@ struct NetBootIntegrationTests {
             .appendingPathComponent("NetBootClients/client-000a95123456/shadow.img")
         #expect(FileManager.default.fileExists(atPath: shadowPath.path))
         let shadowFI = try #require(MetadataPreserver.getFinderInfo(at: shadowPath.path))
-        #expect(shadowFI.fileType == Utilities.FourCharCode("dimg"))
+        #expect(shadowFI.fileType == ClassicMacFormats.FourCharCode("dimg"))
 
         // 4. Perform a real TCP/DSI `.LANDisk`-style AFP handshake against the live NetBoot AFPServer:
         //    DSIOpenSession -> FPLogin("AFP2.2", "Cleartxt Passwrd", tag232, tag233) ->
@@ -1235,8 +1236,8 @@ struct NetBootIntegrationTests {
             shadowVolume: try #require(replyMacNC.shadowBootImagePath?.volumeName),
             shadowPath: try #require(replyMacNC.shadowBootImagePath?.pathComponents)
         )
-        #expect(afpCheck.sharedFileType == Utilities.FourCharCode("dimg"))
-        #expect(afpCheck.shadowFileType == Utilities.FourCharCode("dimg"))
+        #expect(afpCheck.sharedFileType == ClassicMacFormats.FourCharCode("dimg"))
+        #expect(afpCheck.shadowFileType == ClassicMacFormats.FourCharCode("dimg"))
 
         // 5. A second client gets another login, and the first client's login cannot open its
         //    shadow image, nor reach the clients folder through the boot images volume.
@@ -1346,7 +1347,7 @@ private func verifyLANDiskAFPLoginAndDimgType(
     sharedPath: [String],
     shadowVolume: String,
     shadowPath: [String]
-) async throws -> (sharedFileType: Utilities.FourCharCode, shadowFileType: Utilities.FourCharCode) {
+) async throws -> (sharedFileType: ClassicMacFormats.FourCharCode, shadowFileType: ClassicMacFormats.FourCharCode) {
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 
     let handler = DSITCPClientHandler()
@@ -1412,7 +1413,7 @@ private func verifyLANDiskAFPLoginAndDimgType(
         let loginReply = try await sendDSI(command: 2, payload: loginCmd)
         guard loginReply.errorCode == 0 else { throw AFPProbeError(code: loginReply.errorCode) }
 
-        func openAndCheckFileType(volume: String, pathComponents: [String], accessMode: UInt16) async throws -> Utilities.FourCharCode {
+        func openAndCheckFileType(volume: String, pathComponents: [String], accessMode: UInt16) async throws -> ClassicMacFormats.FourCharCode {
             // FPOpenVol (0x18): pad + bitmap(0x0020 = volID) + volName Pascal string
             var openVolCmd = Data([0x18, 0x00, 0x00, 0x20])
             openVolCmd.append(pascal(volume))

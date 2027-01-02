@@ -3,7 +3,7 @@
 
 import Foundation
 import Testing
-import Utilities
+import ClassicMacFormats
 @testable import ClassicMacArchives
 
 @Suite("Quick Look Classification, Archive Inspection & Selection Stepping")

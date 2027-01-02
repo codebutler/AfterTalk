@@ -9,6 +9,7 @@
 
 import Foundation
 import AppleNetworkAssistant
+import ClassicMacFormats
 import Utilities
 
 extension ANAAudioController {

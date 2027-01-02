@@ -8,7 +8,7 @@ import CImGui
 import SwiftImGui
 import AFPProtocol
 import ClassicMacArchives
-import Utilities
+import ClassicMacFormats
 
 extension BrowserSession {
     // MARK: - File Content Reading & Text/Image Viewer

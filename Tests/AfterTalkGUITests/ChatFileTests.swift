@@ -1,6 +1,7 @@
 import AfterTalkChat
 import Foundation
 import Testing
+import ClassicMacFormats
 import Utilities
 @testable import AfterTalkGUI
 

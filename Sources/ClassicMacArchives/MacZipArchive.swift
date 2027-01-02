@@ -10,7 +10,8 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 /// A single file or directory entry inside a ``MacZipArchive``.
 ///

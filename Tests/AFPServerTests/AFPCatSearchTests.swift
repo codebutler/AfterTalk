@@ -22,6 +22,7 @@ import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 @testable import AppleTalkCore
+import ClassicMacFormats
 import Utilities
 
 @Suite("AFP FPCatSearch & FPCatSearchExt Server Tests (Issue #351)")

@@ -21,6 +21,7 @@
 //   13 authentic "Place items in:" destinations and Copy / Copy and Open workflow.
 
 public import Foundation
+import ClassicMacFormats
 import Utilities
 import AppleTalkCore
 #if !os(WASI)

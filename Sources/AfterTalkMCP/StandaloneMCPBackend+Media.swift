@@ -7,7 +7,7 @@
 import Foundation
 public import MCP
 import ClassicMacArchives
-import Utilities
+import ClassicMacFormats
 
 extension StandaloneMCPBackend {
     public func decodeMedia(

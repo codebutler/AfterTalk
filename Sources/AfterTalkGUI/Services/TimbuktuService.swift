@@ -12,6 +12,7 @@ import AfterTalkClient
 import AppleTalkCore
 import AFPSession
 import TimbuktuProtocol
+import ClassicMacFormats
 import Utilities
 
 /// Live state for a single discovered or IP-added Timbuktu Pro host.

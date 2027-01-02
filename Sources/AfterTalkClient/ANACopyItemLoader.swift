@@ -6,6 +6,7 @@
 public import AppleNetworkAssistant
 import ClassicMacArchives
 import Foundation
+import ClassicMacFormats
 import Utilities
 
 /// Reads a local file or folder with its Mac resource fork, to copy it with Network Assistant.

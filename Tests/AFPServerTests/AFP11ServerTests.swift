@@ -17,6 +17,7 @@ import Testing
 import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
+import ClassicMacFormats
 import Utilities
 
 @Suite("AFP 1.1 Server & Apple IIgs ProDOS Info Tests")

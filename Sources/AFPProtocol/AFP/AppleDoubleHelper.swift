@@ -11,6 +11,7 @@ public import Foundation
 #endif
 public import Logging
 import Shared
+import ClassicMacFormats
 import Utilities
 
 /// Helper actor for AppleDouble operations on AFP files

@@ -22,6 +22,7 @@
 //   RGBA8888 rendering, and pure-Swift PNG encoding (ISO/IEC 15948).
 
 public import Foundation
+import ClassicMacFormats
 import Utilities
 
 // MARK: - Control Messages Multiplexed on the ScreenShare Stream

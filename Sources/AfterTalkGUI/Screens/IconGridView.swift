@@ -9,7 +9,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AFPProtocol
-import Utilities
+import ClassicMacFormats
 
 /// Callbacks for icon grid actions that bubble up to the parent screen.
 @MainActor

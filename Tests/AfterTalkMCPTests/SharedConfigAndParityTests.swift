@@ -26,7 +26,7 @@ import NetBootServer
 import PAPProtocol
 import RetroProxy
 import TimeServer
-import Utilities
+import ClassicMacFormats
 
 @Suite("Shared Service Config Builders & MCP Feature Parity")
 struct SharedConfigAndParityTests {

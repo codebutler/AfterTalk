@@ -101,4 +101,12 @@ struct MacScriptEncodingTests {
         #expect(AFPUnicodeNormalization.parse("preserve") == .preserve)
         #expect(AFPUnicodeNormalization.parse("bogus") == nil)
     }
+
+    @Test("Shift-JIS has the extra characters of Japanese Macs")
+    func shiftJIS() {
+        #expect(ShiftJISCodec.encode("A\u{2014}B").map { [UInt8]($0) } == [0x41, 0x81, 0x5C, 0x42])
+        #expect(ShiftJISCodec.encode("\u{A9}\u{2122}\u{2026}").map { [UInt8]($0) }?.count == 3)
+        #expect(MacScriptEncoding.shiftJIS.decodeLossy([0x41, 0x81, 0x5C, 0xFD, 0xFE]) == "A\u{2014}\u{A9}\u{2122}")
+        #expect(MacScriptEncoding.shiftJIS.decodeLossy([0x80]) == "\\")
+    }
 }

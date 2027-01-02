@@ -23,6 +23,7 @@ import Logging
 import AFPServer
 import AFPSession
 import AppleTalkCore
+public import ClassicMacFormats
 public import Utilities
 #endif
 

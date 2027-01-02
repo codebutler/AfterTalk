@@ -2,7 +2,7 @@
 // Incremental writer for macOS-Finder-compatible `.zip` archives.
 
 public import Foundation
-import Utilities
+import ClassicMacFormats
 
 #if canImport(Darwin)
 import Darwin

@@ -14,7 +14,7 @@ import TestSupport
 import MCP
 import AfterTalkMCP
 import AppleNetworkAssistant
-import Utilities
+import ClassicMacFormats
 
 @Suite("MCP ANA Share Screen Tool Tests")
 struct ANAShareScreenMCPTests {

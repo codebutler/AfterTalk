@@ -9,7 +9,7 @@ import Testing
 import TestSupport
 @testable import AppleNetworkAssistant
 import AppleTalkCore
-import Utilities
+import ClassicMacFormats
 
 private final class ProgressRecorder: @unchecked Sendable {
     private let lock = NSLock()

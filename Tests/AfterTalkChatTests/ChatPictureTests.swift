@@ -6,6 +6,7 @@ import Foundation
 import Testing
 import TestSupport
 @testable import AfterTalkChat
+import ClassicMacFormats
 import Utilities
 
 @Suite("Pictures in a room", .timeLimit(.minutes(1)))

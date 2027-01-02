@@ -17,6 +17,7 @@
 //   (`0x23` control, `0x03` tile/rect/CLUT stream, `0x05` ARQ) and unified input (`0x20`).
 
 public import Foundation
+import ClassicMacFormats
 public import Utilities
 
 // MARK: - Classic Mac ADB Virtual Keycode & Modifier Mapper

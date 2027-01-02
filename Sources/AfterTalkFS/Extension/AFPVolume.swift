@@ -8,6 +8,7 @@ import Foundation
 import Logging
 import AFPProtocol
 import Shared
+import ClassicMacFormats
 import Utilities
 
 /// Atomic actor to serialize reconnection attempts without TOCTOU races.

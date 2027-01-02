@@ -9,7 +9,7 @@ import AFPSession
 import ClassicMacArchives
 import Foundation
 import Shared
-import Utilities
+import ClassicMacFormats
 
 /// Copies files and folders of an AFP server into a macOS `.zip` and counts what went in.
 final class MacZipExport {

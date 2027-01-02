@@ -4,6 +4,7 @@
 import AfterTalkChat
 import Foundation
 import SwiftImGui
+import ClassicMacFormats
 import Utilities
 
 /// The lines of a chat room as text with styles: the time in gray, the names bold, and what people do or

@@ -10,7 +10,8 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 import Logging
 import Shared
 public import AppleTalkCore
@@ -1912,8 +1913,8 @@ public actor AFPClient {
     /// - Returns: Raw icon bitmap data, or nil if icon not found
     public func getIcon(
         dtRefNum: UInt16,
-        creator: Utilities.FourCharCode,
-        fileType: Utilities.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode,
+        fileType: ClassicMacFormats.FourCharCode,
         iconType: UInt8
     ) async throws -> Data? {
         // Determine expected size based on icon type
@@ -1955,7 +1956,7 @@ public actor AFPClient {
     ///   - dtRefNum: Desktop database reference from openDT
     ///   - creator: Creator code to enumerate icons for
     /// - Returns: Array of icon info for all types registered for this creator
-    public func getIconInfos(dtRefNum: UInt16, creator: Utilities.FourCharCode) async throws -> [AFPCommandBuilder.IconInfo] {
+    public func getIconInfos(dtRefNum: UInt16, creator: ClassicMacFormats.FourCharCode) async throws -> [AFPCommandBuilder.IconInfo] {
         var infos: [AFPCommandBuilder.IconInfo] = []
         var index: UInt16 = 1
 
@@ -1991,8 +1992,8 @@ public actor AFPClient {
     /// `ASIP 6.2.0 AddIcon @ 10079a28` (`1 <= bitmap.count <= 1024`).
     public func addIcon(
         dtRefNum: UInt16,
-        creator: Utilities.FourCharCode,
-        fileType: Utilities.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode,
+        fileType: ClassicMacFormats.FourCharCode,
         iconType: UInt8,
         iconTag: UInt32,
         bitmap: Data
@@ -2021,7 +2022,7 @@ public actor AFPClient {
     public func addAPPL(
         dtRefNum: UInt16,
         directoryID: UInt32,
-        creator: Utilities.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode,
         applTag: UInt32 = 0,
         path: String
     ) async throws {
@@ -2042,7 +2043,7 @@ public actor AFPClient {
     public func removeAPPL(
         dtRefNum: UInt16,
         directoryID: UInt32,
-        creator: Utilities.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode,
         path: String
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
@@ -2062,7 +2063,7 @@ public actor AFPClient {
     /// Returns `nil` when `kFPItemNotFound (-5012)` indicates no mapping exists at `index`.
     public func getAPPL(
         dtRefNum: UInt16,
-        creator: Utilities.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode,
         index: UInt16 = 0
     ) async throws -> (tag: UInt32, file: AFPFileInfo)? {
         let bitmap: FileBitmap = .classicFile

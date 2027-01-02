@@ -1,7 +1,7 @@
 import AppleTalkCore
 import Foundation
 import Testing
-import Utilities
+import ClassicMacFormats
 @testable import PAPProtocol
 
 @Suite struct EpsonSharedPrinterTests {

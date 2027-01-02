@@ -11,6 +11,7 @@ import AFPSession
 import AfterTalkClient
 import ClassicMacArchives
 import Shared
+import ClassicMacFormats
 import Utilities
 
 extension StandaloneMCPBackend {

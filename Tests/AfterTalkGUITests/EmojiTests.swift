@@ -5,6 +5,7 @@
 import AfterTalkChat
 import Foundation
 import Testing
+import ClassicMacFormats
 import Utilities
 
 @Suite("Emoji in the app's text")

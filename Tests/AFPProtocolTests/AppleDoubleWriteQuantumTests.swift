@@ -7,6 +7,7 @@
 
 import Testing
 import Foundation
+import ClassicMacFormats
 import Utilities
 @testable import AFPProtocol
 

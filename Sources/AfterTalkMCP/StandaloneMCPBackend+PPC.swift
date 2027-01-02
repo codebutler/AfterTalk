@@ -15,6 +15,7 @@ import AfterTalkClient
 import AppleScriptEngine
 import PPCToolbox
 import Shared
+import ClassicMacFormats
 import Utilities
 
 extension StandaloneMCPBackend {

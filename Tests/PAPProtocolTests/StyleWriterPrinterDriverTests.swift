@@ -3,7 +3,7 @@ import TestSupport
 import Testing
 @testable import AppleTalkCore
 @testable import PAPProtocol
-import Utilities
+import ClassicMacFormats
 
 /// Printing to a StyleWriter that a Mac shares.
 @Suite struct StyleWriterPrinterDriverTests {

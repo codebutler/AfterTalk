@@ -3,7 +3,8 @@
 
 import ClassicMacArchives
 public import Foundation
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 /// Builds a raw HFS volume, such as a classic Mac floppy or CD partition, from a list of items.
 ///
@@ -97,8 +98,8 @@ public struct HFSImageBuilder {
         isFragmented: Bool = false
     ) -> UInt32 {
         var info = FinderInfo(isDirectory: false)
-        info.fileType = Utilities.FourCharCode(type)
-        info.creator = Utilities.FourCharCode(creator)
+        info.fileType = ClassicMacFormats.FourCharCode(type)
+        info.creator = ClassicMacFormats.FourCharCode(creator)
         info.finderFlags = flags
         items.append(.file(File(
             id: nextID, parent: parent, name: name, info: info, isLocked: isLocked,

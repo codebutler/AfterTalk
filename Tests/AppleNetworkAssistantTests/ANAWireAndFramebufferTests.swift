@@ -19,6 +19,7 @@ import Testing
 import TestSupport
 @testable import AppleNetworkAssistant
 import AppleTalkCore
+import ClassicMacFormats
 import Utilities
 
 private func hexData(_ hex: String) -> Data {

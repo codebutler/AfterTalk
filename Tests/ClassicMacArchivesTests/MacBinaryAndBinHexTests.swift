@@ -3,6 +3,7 @@
 
 import Foundation
 import Testing
+import ClassicMacFormats
 import Utilities
 @testable import ClassicMacArchives
 
@@ -57,8 +58,8 @@ struct MacBinaryAndBinHexTests {
 
         let original = ClassicMacFile(
             filename: "Café ReadMe",
-            fileType: Utilities.FourCharCode("APPL"),
-            creator: Utilities.FourCharCode("ttxt"),
+            fileType: ClassicMacFormats.FourCharCode("APPL"),
+            creator: ClassicMacFormats.FourCharCode("ttxt"),
             finderFlags: flags,
             location: (v: 42, h: 128),
             folderID: 7,
@@ -78,8 +79,8 @@ struct MacBinaryAndBinHexTests {
 
         let decoded = try MacBinary.decode(encoded)
         #expect(decoded == original)
-        #expect(decoded.finderInfo.fileType == Utilities.FourCharCode("APPL"))
-        #expect(decoded.finderInfo.creator == Utilities.FourCharCode("ttxt"))
+        #expect(decoded.finderInfo.fileType == ClassicMacFormats.FourCharCode("APPL"))
+        #expect(decoded.finderInfo.creator == ClassicMacFormats.FourCharCode("ttxt"))
         #expect(decoded.finderInfo.finderFlags.labelColor == 6)
         #expect(decoded.finderInfo.location.v == 42)
         #expect(decoded.finderInfo.location.h == 128)
@@ -89,8 +90,8 @@ struct MacBinaryAndBinHexTests {
     func macBinaryIIAndCRCCheck() throws {
         let original = ClassicMacFile(
             filename: "SimpleText",
-            fileType: Utilities.FourCharCode("APPL"),
-            creator: Utilities.FourCharCode("ttxt"),
+            fileType: ClassicMacFormats.FourCharCode("APPL"),
+            creator: ClassicMacFormats.FourCharCode("ttxt"),
             finderFlags: [.hasBundle],
             dataFork: Data(repeating: 0x5A, count: 300),
             resourceFork: Data(repeating: 0xA5, count: 150)
@@ -117,8 +118,8 @@ struct MacBinaryAndBinHexTests {
         var encoded = MacBinary.encode(
             ClassicMacFile(
                 filename: "AfterTalk Chat",
-                fileType: Utilities.FourCharCode("APPL"),
-                creator: Utilities.FourCharCode("ATch"),
+                fileType: ClassicMacFormats.FourCharCode("APPL"),
+                creator: ClassicMacFormats.FourCharCode("ATch"),
                 dataFork: Data(),
                 resourceFork: Data(repeating: 0xA5, count: 150)
             ), version: .v2)
@@ -136,8 +137,8 @@ struct MacBinaryAndBinHexTests {
     func macBinaryIHeuristic() throws {
         let original = ClassicMacFile(
             filename: "LegacyApp",
-            fileType: Utilities.FourCharCode("TEXT"),
-            creator: Utilities.FourCharCode("MACA"),
+            fileType: ClassicMacFormats.FourCharCode("TEXT"),
+            creator: ClassicMacFormats.FourCharCode("MACA"),
             finderFlags: [.hasBeenInited], // high byte only in MacBinary I
             dataFork: Data("MacBinary I payload".utf8),
             resourceFork: Data([1, 2, 3, 4])
@@ -147,8 +148,8 @@ struct MacBinaryAndBinHexTests {
 
         let decoded = try MacBinary.decode(encoded)
         #expect(decoded.filename == "LegacyApp")
-        #expect(decoded.fileType == Utilities.FourCharCode("TEXT"))
-        #expect(decoded.creator == Utilities.FourCharCode("MACA"))
+        #expect(decoded.fileType == ClassicMacFormats.FourCharCode("TEXT"))
+        #expect(decoded.creator == ClassicMacFormats.FourCharCode("MACA"))
         #expect(decoded.dataFork == original.dataFork)
         #expect(decoded.resourceFork == original.resourceFork)
     }
@@ -170,8 +171,8 @@ struct MacBinaryAndBinHexTests {
         flags.setLabelColor(3)
         let original = ClassicMacFile(
             filename: "ResEdit 2.1.3",
-            fileType: Utilities.FourCharCode("APPL"),
-            creator: Utilities.FourCharCode("RSED"),
+            fileType: ClassicMacFormats.FourCharCode("APPL"),
+            creator: ClassicMacFormats.FourCharCode("RSED"),
             finderFlags: flags,
             dataFork: dataFork,
             resourceFork: rsrcFork
@@ -225,8 +226,8 @@ struct MacBinaryAndBinHexTests {
 
         let original = ClassicMacFile(
             filename: name63,
-            fileType: Utilities.FourCharCode("TEXT"),
-            creator: Utilities.FourCharCode("ttxt"),
+            fileType: ClassicMacFormats.FourCharCode("TEXT"),
+            creator: ClassicMacFormats.FourCharCode("ttxt"),
             dataFork: Data("Long filename payload".utf8)
         )
 
@@ -252,8 +253,8 @@ struct MacBinaryAndBinHexTests {
         // Also test via full BinHex4.decode with a tight maxDecodedBytes budget
         let file = ClassicMacFile(
             filename: "Large.txt",
-            fileType: Utilities.FourCharCode("TEXT"),
-            creator: Utilities.FourCharCode("ttxt"),
+            fileType: ClassicMacFormats.FourCharCode("TEXT"),
+            creator: ClassicMacFormats.FourCharCode("ttxt"),
             dataFork: Data(repeating: 0x42, count: 500)
         )
         let hqx = BinHex4.encode(file)

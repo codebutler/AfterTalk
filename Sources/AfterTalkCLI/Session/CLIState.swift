@@ -8,6 +8,7 @@ import Foundation
 import AFPProtocol
 import AFPSession
 import Shared
+import ClassicMacFormats
 import Utilities
 import AppleTalkCore
 

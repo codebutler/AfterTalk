@@ -12,6 +12,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AFPProtocol
+import ClassicMacFormats
 import Utilities
 
 /// State for a single open Get Info window.
@@ -36,7 +37,7 @@ final class GetInfoEntry {
     @State var isInvisible: Bool
     @State var selectedLabelPos: Int32
 
-    fileprivate static func editableFourCharCode(_ code: Utilities.FourCharCode?) -> String {
+    fileprivate static func editableFourCharCode(_ code: ClassicMacFormats.FourCharCode?) -> String {
         guard let code, code.value != 0 else { return "" }
         // Mac Roman, in which the code is saved. Control characters cannot be shown or typed.
         return code.bytes.map { $0 < 0x20 || $0 == 0x7F ? "." : MacRomanCodec.decode([$0]) ?? "." }.joined()

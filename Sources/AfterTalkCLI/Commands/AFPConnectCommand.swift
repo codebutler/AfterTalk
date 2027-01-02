@@ -13,6 +13,7 @@ import AFPSession
 import ClassicMacArchives
 import Shared
 import AppleTalkCore
+import ClassicMacFormats
 import Utilities
 #if canImport(Darwin)
 import Darwin

@@ -25,6 +25,7 @@ import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 @testable import AppleTalkCore
+import ClassicMacFormats
 import Utilities
 
 @Suite("A/UX 3.1.1 AFP 2.0/2.1 Protocol & Loopback Interop Tests", .timeLimit(.minutes(1)))

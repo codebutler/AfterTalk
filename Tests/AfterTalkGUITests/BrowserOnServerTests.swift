@@ -8,7 +8,7 @@ import ClassicMacArchives
 import Foundation
 import SwiftImGui
 import Testing
-import Utilities
+import ClassicMacFormats
 @testable import AfterTalkGUI
 
 /// The app's login and file windows against AfterTalk's own file server, over TCP on this computer.

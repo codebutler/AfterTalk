@@ -13,7 +13,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
 
 /// Policy controlling how ``ClassicMacUnpacker`` responds when an inner file inside an already
 /// unpacked container still matches a supported archive signature at ``ClassicMacUnpackOptions/maxDepth``.

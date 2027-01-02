@@ -19,6 +19,7 @@ import AppleTalkRouter
 import PPCToolbox
 import RetroProxy
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 extension ScreenshotCapture {

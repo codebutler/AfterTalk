@@ -8,7 +8,7 @@
 import Foundation
 import SwiftImGui
 import CImGui
-import Utilities
+import ClassicMacFormats
 
 /// What a `SelectableText` shows.
 enum SelectableTextContent: Equatable {

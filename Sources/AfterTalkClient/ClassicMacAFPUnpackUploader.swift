@@ -13,6 +13,7 @@ public import Foundation
 #endif
 public import AFPProtocol
 public import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 /// Summary returned after uploading a ``ClassicMacUnpackResult`` tree to an AFP volume

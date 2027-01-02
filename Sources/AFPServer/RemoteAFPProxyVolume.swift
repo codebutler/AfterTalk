@@ -5,11 +5,13 @@
 
 #if os(WASI)
 import FoundationEssentials
+import ClassicMacFormats
 import Utilities
 #else
 import Foundation
 public import AFPProtocol
 import Logging
+import ClassicMacFormats
 public import Utilities
 #endif
 

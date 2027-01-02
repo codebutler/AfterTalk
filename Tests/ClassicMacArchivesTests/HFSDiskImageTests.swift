@@ -4,6 +4,7 @@
 import Foundation
 import Testing
 import TestSupport
+import ClassicMacFormats
 import Utilities
 @testable import ClassicMacArchives
 
@@ -109,8 +110,8 @@ struct HFSDiskImageTests {
         let simpleText = appItems[0]
         #expect(simpleText.name == "SimpleText")
         #expect(simpleText.isLocked)
-        #expect(simpleText.finderInfo.fileType == Utilities.FourCharCode("APPL"))
-        #expect(simpleText.finderInfo.creator == Utilities.FourCharCode("ttxt"))
+        #expect(simpleText.finderInfo.fileType == ClassicMacFormats.FourCharCode("APPL"))
+        #expect(simpleText.finderInfo.creator == ClassicMacFormats.FourCharCode("ttxt"))
         #expect(simpleText.finderInfo.finderFlags.contains(.hasCustomIcon))
 
         let extractedApp = try volume.extractFile(simpleText)
@@ -147,8 +148,8 @@ struct HFSDiskImageTests {
         // MacBinary-wrapped Disk Copy 4.2 image
         let mbWrapped = MacBinary.encode(ClassicMacFile(
             filename: "Utilities.img",
-            fileType: Utilities.FourCharCode("dImg"),
-            creator: Utilities.FourCharCode("dCpy"),
+            fileType: ClassicMacFormats.FourCharCode("dImg"),
+            creator: ClassicMacFormats.FourCharCode("dCpy"),
             dataFork: dc42
         ))
         let mbVol = try HFSVolume.parse(mbWrapped)
@@ -228,8 +229,8 @@ struct HFSDiskImageTests {
         for t in authenticTypes {
             let detected = ClassicMacArchiveFormat.detect(
                 filename: "Archive",
-                fileType: Utilities.FourCharCode(t),
-                creator: Utilities.FourCharCode("ddsk")
+                fileType: ClassicMacFormats.FourCharCode(t),
+                creator: ClassicMacFormats.FourCharCode("ddsk")
             )
             #expect(detected == .diskImage, "Expected '\(t)' to be detected as .diskImage")
         }
@@ -237,8 +238,8 @@ struct HFSDiskImageTests {
         // Legacy typo "ROhd" is NOT a valid Disk Copy 6 file type (authentic type is "hdro" / "rohd").
         let bogus = ClassicMacArchiveFormat.detect(
             filename: "Archive",
-            fileType: Utilities.FourCharCode("ROhd"),
-            creator: Utilities.FourCharCode("ddsk")
+            fileType: ClassicMacFormats.FourCharCode("ROhd"),
+            creator: ClassicMacFormats.FourCharCode("ddsk")
         )
         #expect(bogus == nil)
     }

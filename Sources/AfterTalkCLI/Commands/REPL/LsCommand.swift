@@ -8,6 +8,7 @@ import AFPProtocol
 import Shared
 import AFPSession
 import Foundation
+import ClassicMacFormats
 import Utilities
 
 struct Ls: AsyncParsableCommand {

@@ -21,6 +21,7 @@ import Foundation
 import WASILibc
 import AFPProtocol
 import AFPServer
+import ClassicMacFormats
 import Utilities
 
 // MARK: - Live Volume Metadata Box
@@ -176,8 +177,8 @@ actor WASIVFSVolume: AFPServerVolume {
         resourceFork: Data = Data()
     ) -> UInt32 {
         var info = FinderInfo(isDirectory: false)
-        info.fileType = Utilities.FourCharCode(fileType)
-        info.creator = Utilities.FourCharCode(creator)
+        info.fileType = ClassicMacFormats.FourCharCode(fileType)
+        info.creator = ClassicMacFormats.FourCharCode(creator)
         do {
             return try storeFile(
                 parentID: parentID, name: name, finderInfo: info.data, dataFork: dataFork, resourceFork: resourceFork

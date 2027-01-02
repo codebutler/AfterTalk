@@ -22,6 +22,7 @@ import SwiftImGui
 import CImGui
 import AFPProtocol
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 /// Icon provider closure or cache used to render crisp 32x32 Classic Mac icons in Quick Look cards.

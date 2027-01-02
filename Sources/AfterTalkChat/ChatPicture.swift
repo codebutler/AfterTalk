@@ -13,6 +13,7 @@ public import Foundation
 import CoreGraphics
 import ImageIO
 #endif
+import ClassicMacFormats
 import Utilities
 
 /// A picture that somebody sent. It holds only the dots: what else was in the file, such as where a photo was taken, is

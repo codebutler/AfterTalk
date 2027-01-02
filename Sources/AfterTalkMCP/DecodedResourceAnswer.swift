@@ -5,6 +5,7 @@
 import ClassicMacArchives
 import Foundation
 import MCP
+import ClassicMacFormats
 import Utilities
 
 /// What `mac_read_resource` answers about a resource that could be decoded: its parts as JSON, and its picture or

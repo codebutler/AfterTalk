@@ -16,6 +16,7 @@
 import Foundation
 import CImGui
 import SwiftImGui
+import ClassicMacFormats
 import Utilities
 
 // MARK: - Shared Per-Window Capture & Recording State

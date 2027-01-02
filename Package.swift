@@ -83,6 +83,7 @@ var packageTargets: [Target] = [
         name: "AFPProtocol",
         dependencies: [
             "Shared",
+            "ClassicMacFormats",
             "Utilities",
             "AppleTalkCore",
             .product(name: "BinaryParsing", package: "swift-binary-parsing"),
@@ -109,6 +110,7 @@ var packageTargets: [Target] = [
         name: "AppleNetworkAssistant",
         dependencies: [
             "AppleTalkCore",
+            "ClassicMacFormats",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
         ]
@@ -119,6 +121,7 @@ var packageTargets: [Target] = [
         name: "TimbuktuProtocol",
         dependencies: [
             "AppleTalkCore",
+            "ClassicMacFormats",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -145,6 +148,7 @@ var packageTargets: [Target] = [
             "AppleTalkCore",
             "AppleTalkRouter",
             "AFPServer",
+            "ClassicMacFormats",
             "Utilities",
             .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             .product(name: "Logging", package: "swift-log"),
@@ -164,6 +168,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "AppleTalkCore",
             "ClassicMacArchives",
+            "ClassicMacFormats",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOConcurrencyHelpers", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -218,6 +223,7 @@ var packageTargets: [Target] = [
             .target(name: "HybridCrypto", condition: .when(platforms: nonWASI)),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
             "TimeServer",
+            "ClassicMacFormats",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
         ]
@@ -242,6 +248,7 @@ var packageTargets: [Target] = [
         name: "PPCToolbox",
         dependencies: [
             "AppleTalkCore",
+            "ClassicMacFormats",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -266,6 +273,7 @@ var packageTargets: [Target] = [
             "AppleTalkCore",
             "AFPServer",
             "AFPSession",
+            "ClassicMacFormats",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -299,10 +307,23 @@ var packageTargets: [Target] = [
         ]
     ),
 
+    // Classic Mac file formats: Type and Creator, resource forks, pictures, sounds and HyperCard stacks
+    .target(
+        name: "ClassicMacFormats",
+        dependencies: [
+            "Utilities",
+            .product(name: "BinaryParsing", package: "swift-binary-parsing"),
+        ],
+        swiftSettings: [
+            .enableExperimentalFeature("Lifetimes"),
+        ]
+    ),
+
     // Pure-Swift Classic Mac archive, encoding, and HFS disk image library
     .target(
         name: "ClassicMacArchives",
         dependencies: [
+            "ClassicMacFormats",
             "Utilities",
         ]
     ),
@@ -314,6 +335,7 @@ var packageTargets: [Target] = [
             "AFPProtocol",
             "AppleTalkCore",
             .target(name: "ClassicMacArchives", condition: .when(platforms: nonWASI)),
+            "ClassicMacFormats",
             "Utilities",
             "Shared",
             .product(name: "BinaryParsing", package: "swift-binary-parsing"),
@@ -329,6 +351,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "AFPProtocol",
             "AppleTalkCore",
+            "ClassicMacFormats",
             "Utilities",
             "Shared",
             .product(name: "Logging", package: "swift-log"),
@@ -340,6 +363,7 @@ var packageTargets: [Target] = [
         name: "AFPFuse",
         dependencies: [
             "AFPProtocol",
+            "ClassicMacFormats",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
         ]
@@ -359,6 +383,7 @@ var packageTargets: [Target] = [
             "PPCToolbox",
             "ClassicMacArchives",
             "OneShotHTTP",
+            "ClassicMacFormats",
             "Utilities",
             "Shared",
             .product(name: "Logging", package: "swift-log"),
@@ -430,6 +455,7 @@ var packageTargets: [Target] = [
             "ARAPServer",
             "NetBootServer",
             "RetroProxy",
+            "ClassicMacFormats",
             "Utilities",
             "Shared",
             .product(name: "MCP", package: "swift-sdk", condition: .when(platforms: nonWASI)),
@@ -503,6 +529,7 @@ var packageTargets: [Target] = [
             "ARAPServer",
             "NetBootServer",
             "RetroProxy",
+            "ClassicMacFormats",
             "Utilities",
             "Shared",
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -521,6 +548,7 @@ var packageTargets: [Target] = [
         name: "TestSupport",
         dependencies: [
             "AFPServer", "AppleTalkCore", "AppleNetworkAssistant", "ClassicMacArchives", "TimbuktuProtocol",
+            "ClassicMacFormats",
             "Utilities",
         ],
         path: "Tests/TestSupport"
@@ -540,8 +568,12 @@ var packageTargets: [Target] = [
         dependencies: ["Utilities"]
     ),
     .testTarget(
+        name: "ClassicMacFormatsTests",
+        dependencies: ["ClassicMacFormats", "Utilities"]
+    ),
+    .testTarget(
         name: "ClassicMacArchivesTests",
-        dependencies: ["TestSupport", "ClassicMacArchives", "Utilities"]
+        dependencies: ["TestSupport", "ClassicMacArchives", "ClassicMacFormats", "Utilities"]
     ),
     .testTarget(
         name: "SharedTests",
@@ -550,6 +582,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AFPProtocolTests",
         dependencies: [
+            "ClassicMacFormats",
             "AFPProtocol",
             .product(name: "NIOCore", package: "swift-nio"),
             .product(name: "NIOPosix", package: "swift-nio"),
@@ -558,6 +591,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AfterTalkClientTests",
         dependencies: [
+            "ClassicMacFormats",
             "TestSupport",
             "AfterTalkClient",
             "AFPProtocol",
@@ -594,11 +628,12 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "AFPServerTests",
-        dependencies: ["TestSupport", "AFPServer", "AFPProtocol", "AppleTalkCore", "ClassicMacArchives", "Utilities"]
+        dependencies: ["TestSupport", "AFPServer", "AFPProtocol", "AppleTalkCore", "ClassicMacArchives", "ClassicMacFormats", "Utilities"]
     ),
     .testTarget(
         name: "AFPSessionTests",
         dependencies: [
+            "ClassicMacFormats",
             "TestSupport",
             "AFPSession", "AFPProtocol", "AFPServer", "AppleTalkCore", "Shared", "AfterTalkEmbedKit",
             .product(name: "Logging", package: "swift-log"),
@@ -607,14 +642,14 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AFPFuseTests",
         dependencies: [
-            "AFPFuse", "AFPProtocol", "AFPServer", "AppleTalkCore", "Utilities", "Shared",
+            "AFPFuse", "AFPProtocol", "AFPServer", "AppleTalkCore", "ClassicMacFormats", "Utilities", "Shared",
         ]
     ),
     .testTarget(
         name: "PAPProtocolTests",
         dependencies: [
             "TestSupport",
-            "PAPProtocol", "AppleTalkCore", "ClassicMacArchives", "Utilities",
+            "PAPProtocol", "AppleTalkCore", "ClassicMacArchives", "ClassicMacFormats", "Utilities",
             .product(name: "NIOConcurrencyHelpers", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -623,7 +658,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AirPrintBridgeTests",
         dependencies: [
-            "TestSupport", "AirPrintBridge", "PAPProtocol", "AppleTalkCore", "Utilities",
+            "TestSupport", "AirPrintBridge", "PAPProtocol", "AppleTalkCore", "ClassicMacFormats", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -642,7 +677,7 @@ var packageTargets: [Target] = [
         name: "PPCToolboxTests",
         dependencies: [
             "TestSupport",
-            "PPCToolbox", "AppleTalkCore", "AFPProtocol", "Utilities",
+            "PPCToolbox", "AppleTalkCore", "AFPProtocol", "ClassicMacFormats", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]
@@ -663,7 +698,7 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "AfterTalkChatTests",
-        dependencies: ["TestSupport", "AfterTalkChat", "AppleTalkCore", "HybridCrypto", "Utilities"]
+        dependencies: ["TestSupport", "AfterTalkChat", "AppleTalkCore", "HybridCrypto", "ClassicMacFormats", "Utilities"]
     ),
     .testTarget(
         name: "ARAPServerTests",
@@ -678,7 +713,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "NetBootServerTests",
         dependencies: [
-            "TestSupport", "NetBootServer", "AppleTalkCore", "AFPServer", "Utilities",
+            "TestSupport", "NetBootServer", "AppleTalkCore", "AFPServer", "ClassicMacFormats", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]
@@ -706,7 +741,7 @@ var packageTargets: [Target] = [
             .product(name: "CLibDataChannel", package: "CLibDataChannel", condition: .when(platforms: nonWASI)),
             "TestSupport",
             "HybridCrypto",
-            "AppleTalkP2P", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
+            "AppleTalkP2P", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "ClassicMacFormats", "Utilities", "Shared",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -721,6 +756,7 @@ var packageTargets: [Target] = [
             "TestSupport",
             "AppleNetworkAssistant",
             "AppleTalkCore",
+            "ClassicMacFormats",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
         ]
@@ -731,6 +767,7 @@ var packageTargets: [Target] = [
             "TestSupport",
             "TimbuktuProtocol",
             "AppleTalkCore",
+            "ClassicMacFormats",
             "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -783,7 +820,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "AfterTalkCLITests",
         dependencies: [
-            "TestSupport", "AfterTalkCLI", "AfterTalkClient", "AFPProtocol", "AFPServer", "ClassicMacArchives", "Utilities",
+            "TestSupport", "AfterTalkCLI", "AfterTalkClient", "AFPProtocol", "AFPServer", "ClassicMacArchives", "ClassicMacFormats", "Utilities",
         ]
     ),
     .testTarget(
@@ -811,6 +848,7 @@ var packageTargets: [Target] = [
             "RetroProxy",
             "AfterTalkChat",
             "TimeServer",
+            "ClassicMacFormats",
             "Utilities",
             "Shared",
             .product(name: "MCP", package: "swift-sdk", condition: .when(platforms: nonWASI)),
@@ -897,6 +935,7 @@ if enableGUI {
         "AppleNetworkAssistant",
         "TimbuktuProtocol",
         "ClassicMacArchives",
+        "ClassicMacFormats",
         "CrashReporting",
         "MacIPGateway",
         "PAPProtocol",
@@ -988,7 +1027,7 @@ if enableGUI {
     packageTargets.append(
         .testTarget(
             name: "AfterTalkGUITests",
-            dependencies: ["TestSupport", "AfterTalkGUI", "AFPProtocol", "AppleNetworkAssistant", "AppleTalkCore", "PPCToolbox", "RetroProxy", "TimbuktuProtocol", "Utilities"],
+            dependencies: ["TestSupport", "AfterTalkGUI", "AFPProtocol", "AppleNetworkAssistant", "AppleTalkCore", "PPCToolbox", "RetroProxy", "TimbuktuProtocol", "ClassicMacFormats", "Utilities"],
             swiftSettings: [
                 .interoperabilityMode(.Cxx),
             ],
@@ -1034,6 +1073,7 @@ packageTargets.append(
 let strictMemorySafetyTargets: Set<String> = [
     "Shared",
     "Utilities",
+    "ClassicMacFormats",
     "ClassicMacArchives",
     "AFPProtocol",
     "AFPServer",
@@ -1057,6 +1097,7 @@ let strictMemorySafetyTargets: Set<String> = [
 let nonisolatedNonsendingTargets: Set<String> = [
     "Shared",
     "Utilities",
+    "ClassicMacFormats",
     "ClassicMacArchives",
     "RetroProxy",
     "TimeServer",

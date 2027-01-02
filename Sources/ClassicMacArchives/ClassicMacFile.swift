@@ -9,7 +9,8 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 /// Errors thrown when decoding, decompressing, or inspecting Classic Mac archives and disk images.
 ///
@@ -154,8 +155,8 @@ public enum ClassicMacArchiveFormat: String, Equatable, Hashable, Sendable {
     /// - MacBinary: type `'mBIN'`.
     public static func detect(
         filename: String,
-        fileType: Utilities.FourCharCode?,
-        creator: Utilities.FourCharCode?
+        fileType: ClassicMacFormats.FourCharCode?,
+        creator: ClassicMacFormats.FourCharCode?
     ) -> ClassicMacArchiveFormat? {
         if let typeStr = fileType?.stringValue {
             let creatorStr = creator?.stringValue ?? ""
@@ -197,10 +198,10 @@ public struct ClassicMacFile: Equatable, Sendable {
     public var filename: String
 
     /// 4-byte HFS File Type (`FInfo.fdType`, e.g., `'APPL'`, `'TEXT'`, `'PICT'`).
-    public var fileType: Utilities.FourCharCode
+    public var fileType: ClassicMacFormats.FourCharCode
 
     /// 4-byte HFS Creator code (`FInfo.fdCreator`, e.g., `'ttxt'`, `'RSED'`, `'SIT!'`).
-    public var creator: Utilities.FourCharCode
+    public var creator: ClassicMacFormats.FourCharCode
 
     /// 16-bit Finder flags (`FInfo.fdFlags`: invisible, bundle, custom icon, stationery, 3-bit label color).
     public var finderFlags: FinderFlags
@@ -238,8 +239,8 @@ public struct ClassicMacFile: Equatable, Sendable {
     /// Initialize a `ClassicMacFile` with explicit forks and HFS Finder metadata.
     public init(
         filename: String,
-        fileType: Utilities.FourCharCode = Utilities.FourCharCode(0),
-        creator: Utilities.FourCharCode = Utilities.FourCharCode(0),
+        fileType: ClassicMacFormats.FourCharCode = ClassicMacFormats.FourCharCode(0),
+        creator: ClassicMacFormats.FourCharCode = ClassicMacFormats.FourCharCode(0),
         finderFlags: FinderFlags = FinderFlags(),
         location: (v: Int16, h: Int16) = (0, 0),
         folderID: UInt16 = 0,

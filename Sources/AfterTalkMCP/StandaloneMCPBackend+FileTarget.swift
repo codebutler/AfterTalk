@@ -14,6 +14,7 @@ import AFPProtocol
 import AFPSession
 import ClassicMacArchives
 import Shared
+import ClassicMacFormats
 import Utilities
 
 /// Ends the walk through the folders of a server that reports a folder inside itself, or folders without
@@ -441,8 +442,8 @@ extension StandaloneMCPBackend {
                 try await session.writeDataFork(
                     bytes,
                     to: leaf,
-                    type: fileType.flatMap { $0.isEmpty ? nil : Utilities.FourCharCode($0) },
-                    creator: creator.flatMap { $0.isEmpty ? nil : Utilities.FourCharCode($0) },
+                    type: fileType.flatMap { $0.isEmpty ? nil : ClassicMacFormats.FourCharCode($0) },
+                    creator: creator.flatMap { $0.isEmpty ? nil : ClassicMacFormats.FourCharCode($0) },
                     newFileInfo: newInfo,
                     overwrite: overwrite
                 )

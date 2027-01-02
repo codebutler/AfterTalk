@@ -21,6 +21,7 @@ public enum PeerFileMessage: Codable, Equatable, Sendable {
 
 import Crypto
 import Logging
+import ClassicMacFormats
 import Utilities
 
 private let logger = Logger(label: "com.codebutler.aftertalk.files")

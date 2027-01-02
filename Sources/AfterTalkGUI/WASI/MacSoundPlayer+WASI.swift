@@ -6,7 +6,7 @@
 #if os(WASI)
 
 import Foundation
-import Utilities
+import ClassicMacFormats
 
 /// Plays sounds with the browser's Web Audio API.
 @MainActor

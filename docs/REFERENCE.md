@@ -1321,6 +1321,7 @@ AfterTalk/
 │   ├── AppleTalkP2P/          # Serverless P2P Trusted Peers (Trystero/Nostr, WebRTC DataChannel, remapper)
 │   ├── AppleTalkRouter/       # Built-in Phase 1/2 AppleTalk Internet Router (EtherTalk, udp-eth QEMU, LToUDP, TashTalk, ARAP, AURP, P2P)
 │   ├── ClassicMacArchives/    # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, Mac .zip (__MACOSX), recursive unpacker, & HFS/DC42/NDIF/APM disk images
+│   ├── ClassicMacFormats/     # Type & Creator, AppleDouble, resource fork, icon, snd, PICT, MacPaint, styl & HyperCard decoders
 │   ├── HybridCrypto/          # Post-quantum hybrid keys, signed & sealed messages, encrypted records (P2P, remote admin, TLS)
 │   ├── MacIPGateway/          # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
 │   ├── NetBootServer/         # Classic Mac & Apple II NetBoot (TFTP + BSDP ProxyDHCP + NetBoot 1.0 BOOTP + AFP shadows + Apple IIgs/IIe a2boot)
@@ -1333,7 +1334,7 @@ AfterTalk/
 │   ├── TimbuktuProtocol/      # Farallon/Netopia Timbuktu Pro (AppleTalk ATP+ADSP & TCP/IP UDP 407), DES auth, QDP & FlashNotes
 │   ├── AfterTalkChat/         # Chat rooms in the protocol of GlobalTalk Chat, server and client
 │   ├── TimeServer/            # AppleTalk TimeLord (ATP) & RFC 4330 SNTP/NTP server/client
-│   └── Utilities/             # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
+│   └── Utilities/             # Mac text encodings, hashes, PNG, and small helpers every module uses
 ├── Packages/
 │   └── SwiftImGui/            # Declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF & native multi-window
 ├── Tests/                     # Unit, loopback, & live P2P protocol tests

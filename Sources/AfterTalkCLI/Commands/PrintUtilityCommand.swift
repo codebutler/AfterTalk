@@ -19,6 +19,7 @@ import Glibc
 import AppleTalkCore
 import PAPProtocol
 import Shared
+import ClassicMacFormats
 import Utilities
 
 extension PrintCommand {

@@ -14,7 +14,7 @@
 import Foundation
 import CImGui
 import SwiftImGui
-import Utilities
+import ClassicMacFormats
 
 /// Interactive Platinum preview body for a parsed ``HyperCardStack`` inside `QuickLookDialog`.
 @MainActor

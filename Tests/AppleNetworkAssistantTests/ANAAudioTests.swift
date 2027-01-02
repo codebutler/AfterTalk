@@ -14,7 +14,7 @@ import Testing
 import TestSupport
 @testable import AppleNetworkAssistant
 import AppleTalkCore
-import Utilities
+import ClassicMacFormats
 
 @Suite("ANA 4.0 Audio Announce & Talk Codec and Session Tests", .timeLimit(.minutes(1)))
 struct ANAAudioTests {

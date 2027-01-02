@@ -22,7 +22,7 @@
 //   - 1/2/4/8-bit indexed pixels, `clut` ID 8 standard Mac 256-color palette, 16-bit BE RGB555
 
 public import Foundation
-public import Utilities
+public import ClassicMacFormats
 
 // MARK: - 4,001-Slot 32×32 RGB555 Tile Cache
 

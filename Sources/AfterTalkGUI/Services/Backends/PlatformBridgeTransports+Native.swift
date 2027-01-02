@@ -16,6 +16,7 @@ import AppleTalkRouter
 import Logging
 import PPCToolbox
 import TimbuktuProtocol
+import ClassicMacFormats
 import Utilities
 
 extension RuntimeMode {

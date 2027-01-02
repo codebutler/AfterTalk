@@ -14,6 +14,7 @@ import AFPServer
 import AFPSession
 import AppleTalkCore
 import Shared
+import ClassicMacFormats
 import Utilities
 @testable import AfterTalkClient
 

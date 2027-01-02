@@ -6,7 +6,7 @@
 // and `WASI/MacSoundPlayer+WASI.swift` (Web Audio API).
 
 import Foundation
-import Utilities
+import ClassicMacFormats
 
 /// Platform-specific audio playback backend for `MacSoundPlayer`.
 @MainActor

@@ -12,6 +12,7 @@ import Testing
 import TestSupport
 import MCP
 import TimbuktuProtocol
+import ClassicMacFormats
 import Utilities
 @testable import AfterTalkMCP
 

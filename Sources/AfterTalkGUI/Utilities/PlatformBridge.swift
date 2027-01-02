@@ -9,6 +9,7 @@
 import Foundation
 import CImGui
 import SwiftImGui
+import ClassicMacFormats
 import Utilities
 
 /// Cross-platform state for the "Launch automatically at login" toggle.

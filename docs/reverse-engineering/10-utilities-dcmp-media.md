@@ -1,6 +1,6 @@
 # Workstream 10: Core Utilities, System `dcmp 0/1/2/3`, ResourceFork & Classic Media Audit
 
-**Workstream:** `10-utilities-dcmp-media` (Wave 2 — Auditing Existing `Sources/Utilities/`)
+**Workstream:** `10-utilities-dcmp-media` (Wave 2 — Auditing Existing `Sources/Utilities/`, whose decoders are now in `Sources/ClassicMacFormats/`)
 **Date:** 2026-12-25
 **Vault Artifacts:**
 - Extracted binaries & samples: `~/AfterTalkRE/extracted/10-utilities-dcmp-media/`
@@ -232,7 +232,7 @@ Verified against `Icons.h`, authentic Apple Quadra ROM `clut 4` (`0x737D0`) and 
 
 ---
 
-## 5. Comprehensive Diff Table vs. Current AfterTalk `Sources/Utilities/`
+## 5. Comprehensive Diff Table vs. Current AfterTalk `Sources/ClassicMacFormats/`
 
 | Component / Feature | AfterTalk File & Line(s) | Status | Finding & Required Fix |
 |---|---|---|---|

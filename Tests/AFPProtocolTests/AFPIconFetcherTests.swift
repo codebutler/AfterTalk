@@ -3,7 +3,7 @@
 
 import Foundation
 import Testing
-import Utilities
+import ClassicMacFormats
 @testable import AFPProtocol
 
 @Suite("Icons from the Desktop Database")
@@ -23,8 +23,8 @@ struct AFPIconFetcherTests {
             return Data(repeating: code, count: size)
         }
         let icon = await AFPIconFetcher.fetchFromDesktopDB(
-            client: AFPClient(transport: transport), dtRefNum: 1, creator: Utilities.FourCharCode("ttxt"),
-            fileType: Utilities.FourCharCode("TEXT"), includeSmallIcons: small
+            client: AFPClient(transport: transport), dtRefNum: 1, creator: ClassicMacFormats.FourCharCode("ttxt"),
+            fileType: ClassicMacFormats.FourCharCode("TEXT"), includeSmallIcons: small
         )
         return (icon, await transport.sentCommands.map { $0[$0.startIndex + 12] })
     }

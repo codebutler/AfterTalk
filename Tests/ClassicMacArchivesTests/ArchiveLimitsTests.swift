@@ -1,7 +1,7 @@
 import Foundation
 import TestSupport
 import Testing
-import Utilities
+import ClassicMacFormats
 @testable import ClassicMacArchives
 
 private func bigEndian(_ value: Int, _ count: Int) -> [UInt8] {

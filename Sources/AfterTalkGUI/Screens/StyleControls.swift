@@ -7,7 +7,7 @@
 import AfterTalkChat
 import CImGui
 import SwiftImGui
-import Utilities
+import ClassicMacFormats
 
 extension ChatStyle {
     var look: TextLook { TextLook(rawValue: rawValue & 0x07) }

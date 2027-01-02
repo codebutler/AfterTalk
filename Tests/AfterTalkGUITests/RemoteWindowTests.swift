@@ -8,6 +8,7 @@ import PPCToolbox
 import SwiftImGui
 import Testing
 import TimbuktuProtocol
+import ClassicMacFormats
 import Utilities
 @testable import AfterTalkGUI
 @testable import AppleNetworkAssistant

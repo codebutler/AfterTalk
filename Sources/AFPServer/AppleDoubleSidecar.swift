@@ -9,6 +9,7 @@
 import Dispatch
 import Foundation
 import AFPProtocol
+import ClassicMacFormats
 import Utilities
 
 /// Runs an actor's work on its own serial dispatch queue, so blocking file system calls never

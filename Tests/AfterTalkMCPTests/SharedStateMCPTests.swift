@@ -4,7 +4,7 @@ import MCP
 import Shared
 import Testing
 import TestSupport
-import Utilities
+import ClassicMacFormats
 @testable import AfterTalkMCP
 #if canImport(Darwin)
 import Darwin

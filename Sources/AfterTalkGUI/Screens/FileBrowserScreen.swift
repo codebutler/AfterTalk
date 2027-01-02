@@ -8,6 +8,7 @@ import CImGui
 import AFPProtocol
 import ClassicMacArchives
 import Foundation
+import ClassicMacFormats
 import Utilities
 
 /// A file window for a folder on a server.

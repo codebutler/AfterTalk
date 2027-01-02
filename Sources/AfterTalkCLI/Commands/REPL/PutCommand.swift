@@ -9,7 +9,7 @@ import AFPProtocol
 import AfterTalkClient
 import ClassicMacArchives
 import Shared
-import Utilities
+import ClassicMacFormats
 
 struct Put: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "put", abstract: "Upload file")

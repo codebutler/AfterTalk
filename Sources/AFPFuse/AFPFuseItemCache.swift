@@ -6,7 +6,7 @@
 
 public import Foundation
 public import AFPProtocol
-public import Utilities
+public import ClassicMacFormats
 
 /// Cached metadata for an AFP file or directory exposed via FUSE.
 public struct AFPFuseItem: Sendable {

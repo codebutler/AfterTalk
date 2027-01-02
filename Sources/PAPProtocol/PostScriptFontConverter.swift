@@ -15,6 +15,7 @@
 
 public import Foundation
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 // MARK: - Font Format & Destination Types
@@ -137,7 +138,7 @@ extension PostScriptFontError: LocalizedError {
 /// - *Inside AppleTalk, 2nd Ed.*, Ch. 14 pp. 14-28–14-29 & 14-43 (`exitserver` framing)
 public enum PostScriptFontConverter {
     /// Four-character resource type `'POST'` (`0x504F5354`) used by Classic Mac `'LWFN'` fonts.
-    private static let postResourceType: Utilities.FourCharCode = Utilities.FourCharCode(0x504F_5354)
+    private static let postResourceType: ClassicMacFormats.FourCharCode = ClassicMacFormats.FourCharCode(0x504F_5354)
     /// Hex characters per line emitted when encoding binary PFB / LWFN `eexec` sections (Adobe TN #5040 §2.3).
     private static let hexLineWidth = 64
     /// Uppercase hexadecimal lookup table for zero-allocation binary-to-ASCII encoding.

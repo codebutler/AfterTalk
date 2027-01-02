@@ -12,7 +12,8 @@ public import Foundation
 public import AFPProtocol
 import AppleTalkCore
 public import Shared
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 import Logging
 
 /// One connection to a file server, with the calls that the app and `aft` need.
@@ -895,8 +896,8 @@ public actor AFPSession {
         in directoryID: UInt32? = nil,
         resourceFork: Data? = nil,
         finderInfo: FinderInfo? = nil,
-        type: Utilities.FourCharCode? = nil,
-        creator: Utilities.FourCharCode? = nil,
+        type: ClassicMacFormats.FourCharCode? = nil,
+        creator: ClassicMacFormats.FourCharCode? = nil,
         newFileInfo: FinderInfo? = nil,
         overwrite: Bool
     ) async throws -> (finderInfo: FinderInfo?, resourceForkLength: Int) {

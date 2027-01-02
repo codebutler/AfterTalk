@@ -11,7 +11,7 @@
 
 public import Foundation
 public import AppleTalkCore
-import Utilities
+import ClassicMacFormats
 
 // MARK: - Protocol Constants
 

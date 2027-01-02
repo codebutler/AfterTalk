@@ -19,7 +19,7 @@ import AppleTalkCore
 import AppleTalkRouter
 import RetroProxy
 import ClassicMacArchives
-import Utilities
+import ClassicMacFormats
 
 /// A connection that does nothing, for screenshots of windows that need a server.
 actor DemoNoOpAFPTransport: AFPTransport {
@@ -368,8 +368,8 @@ enum ScreenshotCapture {
     ) -> AFPFileInfo {
         var fi = FinderInfo(isDirectory: isDir)
         if !isDir {
-            fi.fileType = Utilities.FourCharCode(type)
-            fi.creator = Utilities.FourCharCode(creator)
+            fi.fileType = ClassicMacFormats.FourCharCode(type)
+            fi.creator = ClassicMacFormats.FourCharCode(creator)
         }
         fi.finderFlags.setLabelColor(label)
         fi.location = (v: loc.v, h: loc.h)

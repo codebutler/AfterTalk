@@ -200,6 +200,7 @@ targetTemplates:
           - "-lNetBootServer"
           - "-lRetroProxy"
           - "-lShared"
+          - "-lClassicMacFormats"
           - "-lUtilities"
       configs:
         Debug:
@@ -224,6 +225,7 @@ targetTemplates:
       - target: AppleNetworkAssistant
       - target: TimbuktuProtocol
       - target: ClassicMacArchives
+      - target: ClassicMacFormats
       - target: CrashReporting
       - target: MacIPGateway
       - target: PAPProtocol
@@ -346,6 +348,7 @@ targets:
           - "-lAppleTalkCore"
           - "-lCrashReporting"
           - "-lShared"
+          - "-lClassicMacFormats"
           - "-lUtilities"
       configs:
         Debug:
@@ -357,6 +360,7 @@ targets:
       - target: AFPProtocol
       - target: AppleTalkCore
       - target: CrashReporting
+      - target: ClassicMacFormats
       - target: Utilities
       - target: Shared
       - sdk: FSKit.framework
@@ -470,6 +474,7 @@ targets:
       - target: PPCToolbox
       - target: ClassicMacArchives
       - target: OneShotHTTP
+      - target: ClassicMacFormats
       - target: Utilities
       - target: Shared
       - package: swift-log
@@ -492,6 +497,7 @@ targets:
       - target: AFPProtocol
       - target: AppleTalkCore
       - target: Shared
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -509,6 +515,7 @@ targets:
         DEFINES_MODULE: YES
     dependencies:
       - target: AFPProtocol
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -598,6 +605,7 @@ targets:
       - target: Shared
       - target: AfterTalkChat
       - target: TimeServer
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -628,6 +636,7 @@ targets:
       - target: AFPProtocol
       - target: AppleTalkCore
       - target: ClassicMacArchives
+      - target: ClassicMacFormats
       - target: Utilities
       - target: Shared
       - package: swift-binary-parsing
@@ -658,6 +667,7 @@ targets:
         # Pass C module maps from swift-nio packages (needed for static library compilation)
     dependencies:
       - target: AppleTalkCore
+      - target: ClassicMacFormats
       - target: Utilities
       - target: Shared
       - package: swift-binary-parsing
@@ -713,6 +723,7 @@ targets:
           - "-strict-memory-safety"
     dependencies:
       - target: AppleTalkCore
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -733,6 +744,7 @@ targets:
           - "-strict-memory-safety"
     dependencies:
       - target: AppleTalkCore
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -777,6 +789,7 @@ targets:
       - target: AppleTalkCore
       - target: AppleTalkRouter
       - target: AFPServer
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -812,6 +825,7 @@ targets:
     dependencies:
       - target: AppleTalkCore
       - target: ClassicMacArchives
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -887,6 +901,7 @@ targets:
           - "-strict-memory-safety"
     dependencies:
       - target: AppleTalkCore
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -935,6 +950,7 @@ targets:
       - target: AppleTalkCore
       - target: HybridCrypto
       - target: TimeServer
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -1007,6 +1023,7 @@ targets:
     dependencies:
       - target: AFPServer
       - target: AFPSession
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -1066,6 +1083,27 @@ targets:
       - package: swift-sdk
         product: MCP
 
+  ClassicMacFormats:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/ClassicMacFormats
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: ClassicMacFormats
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
+          - "-enable-upcoming-feature"
+          - "NonisolatedNonsendingByDefault"
+    dependencies:
+      - package: swift-binary-parsing
+        product: BinaryParsing
+      - target: Utilities
+
   ClassicMacArchives:
     type: library.static
     platform: macOS
@@ -1083,6 +1121,7 @@ targets:
           - "-enable-upcoming-feature"
           - "NonisolatedNonsendingByDefault"
     dependencies:
+      - target: ClassicMacFormats
       - target: Utilities
 
   Shared:
@@ -1121,6 +1160,7 @@ targets:
       - target: AFPProtocol
       - target: AppleTalkCore
       - target: Shared
+      - target: ClassicMacFormats
       - target: Utilities
 
   AfterTalkHelper:
@@ -1146,6 +1186,7 @@ targets:
           - "-lAppleTalkCore"
           - "-lCrashReporting"
           - "-lShared"
+          - "-lClassicMacFormats"
           - "-lUtilities"
       configs:
         Release:
@@ -1155,6 +1196,7 @@ targets:
       - target: AppleTalkCore
       - target: CrashReporting
       - target: Shared
+      - target: ClassicMacFormats
       - target: Utilities
       - package: swift-log
         product: Logging
@@ -1196,6 +1238,7 @@ schemes:
         HybridCrypto: all
         CPostQuantum: all
         ClassicMacArchives: all
+        ClassicMacFormats: all
         CrashReporting: all
         MacIPGateway: all
         PAPProtocol: all
@@ -1238,6 +1281,7 @@ schemes:
         HybridCrypto: all
         CPostQuantum: all
         ClassicMacArchives: all
+        ClassicMacFormats: all
         CrashReporting: all
         MacIPGateway: all
         PAPProtocol: all

@@ -6,7 +6,7 @@
 import ArgumentParser
 import Foundation
 import AFPProtocol
-import Utilities
+import ClassicMacFormats
 
 struct Ldetecttype: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "ldetecttype", abstract: "Detect type of local file")

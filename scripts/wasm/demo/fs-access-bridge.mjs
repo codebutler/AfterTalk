@@ -99,7 +99,7 @@ export function base64ToBytes(b64) {
 /**
  * Parses an RFC 1740 AppleDouble v1/v2 (`._<name>`) binary buffer into its
  * `finderInfo` (Entry ID 9) and `resourceFork` (Entry ID 2) byte slices.
- * Matches `Sources/Utilities/AppleDouble.swift`.
+ * Matches `Sources/ClassicMacFormats/AppleDouble.swift`.
  *
  * @param {Uint8Array} bytes
  * @returns {{ finderInfo: Uint8Array | null, resourceFork: Uint8Array | null } | null}
@@ -149,7 +149,7 @@ export function parseAppleDouble(bytes) {
  *
  * Entry descriptors are emitted in ascending ID order (2 before 9), while data
  * places FinderInfo first after the header followed by Resource Fork — matching
- * `Sources/Utilities/AppleDouble.swift` byte-for-byte.
+ * `Sources/ClassicMacFormats/AppleDouble.swift` byte-for-byte.
  *
  * @param {{ finderInfo?: Uint8Array | null, resourceFork?: Uint8Array | null }} opts
  * @returns {Uint8Array}

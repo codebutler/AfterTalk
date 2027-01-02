@@ -1,5 +1,5 @@
 import Foundation
-import Utilities
+import ClassicMacFormats
 
 /// Draws the photos inside a QuickDraw picture, which ``MacPICTDecoder`` can't decode, with the image decoder of the
 /// system or the browser.

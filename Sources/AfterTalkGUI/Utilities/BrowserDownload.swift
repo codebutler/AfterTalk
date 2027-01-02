@@ -5,7 +5,7 @@
 
 import ClassicMacArchives
 import Foundation
-import Utilities
+import ClassicMacFormats
 
 /// A file as the browser saves it. A download has no resource fork and there are no folders, so
 /// everything but a single plain file becomes one `.zip` with the Mac parts in `__MACOSX`, which the
