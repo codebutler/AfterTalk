@@ -138,7 +138,7 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
         ),
         ServiceContract(
             kind: "chat",
-            config: { here in ["transport": here.transport, "room": .string("Lounge"), "nickname": .string("Host")] },
+            config: { here in ["transport": here.transport, "room": .string("Lounge")] },
             actions: [
                 Request("send_message", { _ in ["text": .string("/me waves")] }),
                 Request("send_message", { _ in ["text": .string(" ")] }),
@@ -199,7 +199,7 @@ struct ServiceContract: Sendable, CustomTestStringConvertible {
                 Request("refresh", { _ in [:] }),
             ]
         ),
-        ServiceContract(kind: "p2p", config: { _ in ["display_name": .string("Peer"), "zone": .string("Garden")] }),
+        ServiceContract(kind: "p2p", config: { _ in ["zone": .string("Garden")] }),
     ]
 
     private static func backupJob(id: String, folder: String) -> DaemonValue {
@@ -449,6 +449,18 @@ struct ServiceContractTests {
         #expect(try await isFree(first))
         await supervisor.shutdown()
         try await taken.free()
+    }
+
+    @Test("Peers see a new name of this computer after a reload")
+    func renamedComputer() async throws {
+        let supervisor = try makeSupervisor()
+        var config = DaemonConfig(hostName: "Contract", services: [DaemonServiceConfig(id: "peers", kind: .p2p)])
+        #expect(await supervisor.reloadConfig(config).startedIDs == ["peers"])
+        #expect(await supervisor.reloadConfig(config).startedIDs == [])
+        config.hostName = "Attic"
+        #expect(await supervisor.reloadConfig(config).startedIDs == ["peers"])
+        #expect(try await supervisor.serviceStatus(serviceID: "peers").objectValue?["display_name"]?.stringValue == "Attic")
+        await supervisor.shutdown()
     }
 }
 

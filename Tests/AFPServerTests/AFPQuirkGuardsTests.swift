@@ -277,7 +277,7 @@ struct AFPQuirkGuardsTests {
             allowGuest: true
         )
         let server = try await AFPServerCore(config: config, volumes: [])
-        let aspStatus = await server.buildServerInfo(forTCP: false, tcpPort: 1548, origin: .localLAN, transportKind: .etherTalk)
+        let aspStatus = server.buildServerInfo(forTCP: false, tcpPort: 1548, origin: .localLAN, transportKind: .etherTalk)
 
         #expect(aspStatus.count <= kATPMaxPayloadSize) // <= 578 bytes!
         let iconOffset = Int(aspStatus.readUInt16(at: 6))

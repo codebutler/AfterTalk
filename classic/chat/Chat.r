@@ -60,10 +60,12 @@ resource 'MENU' (130) {
 };
 
 resource 'MENU' (131) {
-    131, textMenuProc, 0x7FFFFFFB, enabled, "Chat",
+    131, textMenuProc, 0x7FFFFFEF, enabled, "Chat",
     {
         "Send Direct Message", noIcon, "D", noMark, plain;
         "Emoji", noIcon, "E", noMark, plain;
+        "Reply", noIcon, "Y", noMark, plain;
+        "React", noIcon, noKey, noMark, plain;
         "-", noIcon, noKey, noMark, plain;
         "Show Who Comes and Leaves", noIcon, noKey, noMark, plain;
         "Play Sound in Background", noIcon, noKey, noMark, plain;
@@ -100,6 +102,21 @@ resource 'MENU' (133) {
     }
 };
 
+// In the order of `ReactTo`. Names, as the menus of old systems can't show our fonts.
+resource 'MENU' (134) {
+    134, textMenuProc, allEnabled, enabled, "React",
+    {
+        "Thumbs Up", noIcon, noKey, noMark, plain;
+        "Thumbs Down", noIcon, noKey, noMark, plain;
+        "Laughing", noIcon, noKey, noMark, plain;
+        "Party", noIcon, noKey, noMark, plain;
+        "Surprised", noIcon, noKey, noMark, plain;
+        "Sad", noIcon, noKey, noMark, plain;
+        "Looking", noIcon, noKey, noMark, plain;
+        "Thanks", noIcon, noKey, noMark, plain
+    }
+};
+
 resource 'ALRT' (128) {
     { 60, 80, 200, 420 }, 128,
     { OK, visible, silent; OK, visible, silent; OK, visible, silent; OK, visible, silent },
@@ -112,7 +129,7 @@ resource 'DITL' (128) {
         { 12, 14, 44, 46 }, Icon { disabled, 128 };
         { 12, 60, 28, 328 }, StaticText { disabled, "AfterTalk Chat" };
         { 34, 60, 100, 328 }, StaticText { disabled, "Chat with the Macs on your AppleTalk network "
-            "and the people linked to them through AfterTalk.\n\n\0xA9 2027 Eric Butler. MIT License." }
+            "and with your trusted peers in AfterTalk.\n\n\0xA9 2027 Eric Butler. MIT License." }
     }
 };
 

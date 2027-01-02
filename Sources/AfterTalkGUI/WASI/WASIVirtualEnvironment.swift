@@ -690,7 +690,13 @@ final class WASIVirtualEnvironment {
             rootPath: Self.sharedVolumePath
         )
         primaryVolume = volume
-        if !Self.isVirtualLANMode { appState.computerName.systemName = "Macintosh Quadra 840AV" }
+        // A browser has no name, so its peer ID gives it one of its own, such as "AfterTalk-A7F2".
+        let p2p = appState.p2pService
+        let hadPersistedP2P = UserDefaults.standard.data(forKey: "AfterTalkGUI.P2PPreferences.v1") != nil
+        let fingerprint = [p2p.identity?.fingerprint, p2p.snapshot.fingerprint].compactMap(\.self).first { !$0.isEmpty }
+            ?? (try? NodeIdentity.loadOrCreate())?.fingerprint ?? ""
+        appState.computerName.systemName = Self.isVirtualLANMode
+            ? NodeIdentity.defaultBrowserDisplayName(fingerprint: fingerprint) : "Macintosh Quadra 840AV"
         let serverName = appState.computerName.name
         hostedServerName = serverName
 
@@ -705,7 +711,6 @@ final class WASIVirtualEnvironment {
             if !MacIPGatewayService.settings.areStored() {
                 appState.macIPGatewayService.subnetCIDR = "10.0.2.0/24"
                 appState.macIPGatewayService.gatewayIPDisplay = "10.0.2.1"
-                appState.macIPGatewayService.dnsServer = ""
             }
             if appState.macIPGatewayService.dnsServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 appState.macIPGatewayService.dnsServer = "10.0.2.1"
@@ -719,31 +724,11 @@ final class WASIVirtualEnvironment {
         appState.refreshInterfaces()
         WASIWebSerialBridge.configureDefaults(appState: appState)
 
-        // Initialize uncustomized P2P display names synchronously before the first
-        // frame renders so the Network Map Hub, Chooser, Settings -> Peers, and the public
-        // Nostr Peers Directory immediately show a clean deterministic handle (e.g.,
-        // "AfterTalk-A7F2") instead of "localhost", while preserving any custom user-edited
-        // display name.
-        let p2p = appState.p2pService
-        let hadPersistedP2P = UserDefaults.standard.data(forKey: "AfterTalkGUI.P2PPreferences.v1") != nil
-        let resolvedFingerprint: String = {
-            if let fp = p2p.identity?.fingerprint, !fp.isEmpty { return fp }
-            if !p2p.snapshot.fingerprint.isEmpty { return p2p.snapshot.fingerprint }
-            if let id = try? NodeIdentity.loadOrCreate(), !id.fingerprint.isEmpty { return id.fingerprint }
-            return ""
-        }()
-        let trimmedP2PName = p2p.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedP2PName.isEmpty || trimmedP2PName.lowercased() == "localhost" {
-            p2p.displayName = NodeIdentity.defaultBrowserDisplayName(fingerprint: resolvedFingerprint)
-            if hadPersistedP2P {
-                p2p.persistPreferences()
-            }
-        }
         // In virtual LAN demo mode on a fresh profile, seed a unique per-browser AppleTalk
         // zone name matching this peer's retro handle (<= 32 bytes) so two browser demos
         // immediately show distinct remote zones in Classic Mac Chooser.
         if Self.isVirtualLANMode && !hadPersistedP2P {
-            let uniqueZone = NBPNameMatcher.fitted(p2p.displayName, maxBytes: 32)
+            let uniqueZone = NBPNameMatcher.fitted(appState.computerName.name, maxBytes: 32)
             p2p.zoneName = uniqueZone.isEmpty ? "AfterTalk" : uniqueZone
             if let pubIdx = PeerVisibility.allCases.firstIndex(of: .publicOpen) {
                 p2p.visibilityIndex = Int32(pubIdx)
@@ -797,41 +782,42 @@ final class WASIVirtualEnvironment {
 
                 // 2. Show the server and its built-in volume in Settings -> AppleShare.
                 let sharing = appState.fileSharingService
-                let persistedBuiltin = sharing.volumes.first {
-                    $0.path == Self.sharedVolumePath || $0.path.hasPrefix("memory://")
-                }
-                let defaultP2PAudience: AFPP2PAudience = persistedBuiltin?.p2pAudience
-                    ?? (Self.isVirtualLANMode ? .publicReadOnly : .localLANOnly)
-                let builtinReadOnly = persistedBuiltin?.isReadOnly ?? false
-                // The emulated Mac signs in as a guest and must be able to save to its own shared folder.
-                let builtinGuestReadOnly = persistedBuiltin?.guestReadOnly ?? false
                 sharing.serverName = serverName
-                if !hadStoredSharing {
+                if hadStoredSharing {
+                    for index in sharing.volumes.indices where sharing.volumes[index].path.hasPrefix("memory://") {
+                        sharing.volumes[index].path = Self.sharedVolumePath
+                    }
+                    // The browser does not let a page keep a folder of the user's disk after a reload.
+                    sharing.volumes.removeAll { $0.path.hasPrefix("fsa://") }
+                } else {
+                    sharing.volumes = [SharedVolumeConfig(
+                        name: volumeName,
+                        path: Self.sharedVolumePath,
+                        p2pAudience: Self.isVirtualLANMode ? .publicReadOnly : .localLANOnly,
+                        isReadOnly: false,
+                        // The emulated Mac signs in as a guest and must be able to save to its own shared folder.
+                        guestReadOnly: false
+                    )]
+                    sharing.autoStart = true
                     sharing.enableTCP = Self.isVirtualLANMode
                     sharing.tcpPort = "548"
                     sharing.enableBonjour = false
                     sharing.enableSLP = Self.isVirtualLANMode
                 }
-                var builtinConfig = persistedBuiltin ?? SharedVolumeConfig(
-                    name: volumeName,
-                    path: Self.sharedVolumePath,
-                    p2pAudience: defaultP2PAudience,
-                    isReadOnly: builtinReadOnly,
-                    guestReadOnly: builtinGuestReadOnly
-                )
-                if builtinConfig.path.hasPrefix("memory://") {
-                    builtinConfig.path = Self.sharedVolumePath
-                }
-                sharing.volumes = [builtinConfig]
                 sharing.selectedVolumeIndex = 0
 
-                // 3. Start the AFP server. Passwords are not kept, so without guests nobody could log in to it
-                //    after a page reload: a normal start then says which password to enter, or that the port is wrong.
-                if sharing.allowGuest, !(sharing.enableTCP && sharing.parsedTCPPort == 0) {
+                // 3. Start the AFP server if it ran last time. Passwords are not kept, so without guests nobody could
+                //    log in to it after a page reload: a normal start then says which password to enter, or that the
+                //    port is wrong.
+                let startsSharing = sharing.autoStart && !sharing.volumes.isEmpty
+                if startsSharing, sharing.volumes.count == 1, let builtin = sharing.volumes.first,
+                   builtin.path == Self.sharedVolumePath, sharing.allowGuest,
+                   !(sharing.enableTCP && sharing.parsedTCPPort == 0) {
                     try await self.startGuestServer(
-                        appState: appState, nodeAddress: nodeAddr, serverName: serverName, volume: volume, builtin: builtinConfig
+                        appState: appState, nodeAddress: nodeAddr, serverName: serverName, volume: volume, builtin: builtin
                     )
-                } else {
+                    sharing.persistConfig()
+                } else if startsSharing {
                     sharing.start(on: appState.serviceNetworks)
                 }
 
@@ -862,7 +848,7 @@ final class WASIVirtualEnvironment {
                     if printing.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         printing.outputDirectory = "/Downloads/AfterTalk Prints"
                     }
-                    if printing.canStartVirtualPrinters {
+                    if printing.canStartVirtualPrinters, !hadStoredPrinting || printing.autoStart {
                         printing.start(on: appState.serviceNetworks)
                     }
                 }
@@ -872,7 +858,7 @@ final class WASIVirtualEnvironment {
 
                 // 6. In standalone GUI mode, auto-mount Macintosh HD over real ASP/AFP so the
                 //    browser opens straight to the live Platinum file browser.
-                if !Self.isVirtualLANMode {
+                if !Self.isVirtualLANMode, self.serverRunning {
                     let serverSLS = AppleTalkAddress(
                         network: nodeAddr.network,
                         node: nodeAddr.node,
@@ -926,7 +912,7 @@ final class WASIVirtualEnvironment {
             afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
                 metaRegistry.lookup(volumeID: vid)
             }
-            afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
+            mgr.addPeerChecks(to: &afpConfig)
         }
         afpConfig.loginMessage = sharing.loginMessage
         if !Self.isVirtualLANMode, sharing.loginMessage.isEmpty {

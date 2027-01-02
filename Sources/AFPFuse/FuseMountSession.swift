@@ -267,6 +267,14 @@ public final class FuseMountSession: @unchecked Sendable {
         return results
     }
 
+    /// The address shown as the source of a mount, such as `aft://server/Macintosh%20HD`. It is read as a URL
+    /// again, in which the "#" and "?" of a volume's name have a meaning of their own.
+    public static func sourceName(host: String, volume: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove("/")
+        return "aft://\(host)/\(volume.addingPercentEncoding(withAllowedCharacters: allowed) ?? volume)"
+    }
+
     /// Lists currently mounted `fuse.aftertalk` volumes on Linux by reading `/proc/mounts`.
     public static func listActiveMounts() -> [FuseMountedVolumeInfo] {
         #if os(Linux)
@@ -701,7 +709,7 @@ public final class FuseMountSession: @unchecked Sendable {
             _ = Glibc.fcntl(childFD, F_SETFD, fdFlags & ~FD_CLOEXEC)
         }
 
-        let options = ["fsname=\(sanitizeMountOption(fsName))", "subtype=aftertalk"]
+        let options = ["fsname=\(Self.sanitizeMountOption(fsName))", "subtype=aftertalk"]
             + Self.accessOptions(readOnly: filesystem.config.readOnly, allowOther: allowOther)
 
         let argvStrings = [binaryPath, "-o", options.joined(separator: ","), "--", mountPoint]
@@ -735,9 +743,9 @@ public final class FuseMountSession: @unchecked Sendable {
         return receivedFD
     }
 
-    private func sanitizeMountOption(_ value: String) -> String {
-        value.replacingOccurrences(of: ",", with: "_")
-            .replacingOccurrences(of: " ", with: "_")
+    /// A comma ends an option of fusermount, and a backslash takes the next character's meaning away.
+    static func sanitizeMountOption(_ value: String) -> String {
+        value.replacingScalars { $0 == "," || $0 == " " || $0 == "\\" || $0.value < 0x20 ? "_" : $0 }
     }
 
     /// Receives a single file descriptor over a Unix domain socket via `SCM_RIGHTS`.

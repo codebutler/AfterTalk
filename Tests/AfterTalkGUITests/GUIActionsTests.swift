@@ -72,20 +72,20 @@ struct GUIActionsTests {
     @Test("A second room with the same name gets a window of its own, a room that opened again does not")
     func roomsWithOneName() {
         let service = app.chatRoomService
-        service.nickname = "" // Each window asks for one, so nothing is sent.
+        defer { service.leaveAllRooms() }
         func open(node: UInt8, interface: String) {
             service.open(
                 .init(object: "Lounge", type: "", zone: "*", network: 100, node: node, socket: 128, interface: interface),
-                defaultInterface: "eth0", useXPC: { _ in false }
+                defaultInterface: "none0", useXPC: { _ in false }
             )
         }
-        open(node: 5, interface: "eth0")
-        open(node: 5, interface: "eth0")
+        open(node: 5, interface: "none0")
+        open(node: 5, interface: "none0")
         #expect(service.windows.count == 1)
-        open(node: 6, interface: "lt0")
-        #expect(service.windows.map(\.interface) == ["eth0", "lt0"])
+        open(node: 6, interface: "none1")
+        #expect(service.windows.map(\.interface) == ["none0", "none1"])
         service.windows[0].end("The room is closed.")
-        open(node: 7, interface: "eth0")
+        open(node: 7, interface: "none0")
         #expect(service.windows.map(\.room?.node) == [7, 6])
     }
 

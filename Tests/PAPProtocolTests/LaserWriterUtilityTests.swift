@@ -268,6 +268,21 @@ struct LaserWriterUtilityCodecTests {
         }
     }
 
+    @Test("An LWFN font that names its data fork again and again is refused")
+    func lwfnRepeatedDataFork() throws {
+        func font(_ count: Int16) -> Data {
+            MacBinary.encode(ClassicMacFile(
+                filename: "Font", fileType: Utilities.FourCharCode(0x4C57_464E), creator: Utilities.FourCharCode(0x4153_5046),
+                dataFork: Data("%!PS-AdobeFont-1.0: X\r".utf8) + Data(repeating: 0x25, count: 100_000),
+                resourceFork: makeTestResourceFork(postChunks: (0..<count).map { (id: 501 + $0, typeByte: 4, payload: Data()) })
+            ), version: .v2)
+        }
+        #expect(try PostScriptFontConverter.convert(data: font(1), filename: "Font.bin").postScriptData.count > 100_000)
+        #expect(throws: PostScriptFontError.self) {
+            try PostScriptFontConverter.convert(data: font(50), filename: "Font.bin")
+        }
+    }
+
     @Test("Classic Mac LWFN 'POST' resource fork unpacker handles comment, ASCII, multi-chunk Binary, and EOF")
     func lwfnResourceForkUnpacking() throws {
         let rsrc = makeTestResourceFork(postChunks: [

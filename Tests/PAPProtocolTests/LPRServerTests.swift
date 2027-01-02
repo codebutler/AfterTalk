@@ -991,7 +991,8 @@ struct LPRServerTests {
         await server.stop()
     }
 
-    @Test("Connections above the limit are closed and idle ones end", .timeLimit(.minutes(1)))
+    // GitHub's Mac can stand still for most of a minute, so the limit only catches a test that never ends.
+    @Test("Connections above the limit are closed and idle ones end", .timeLimit(.minutes(5)))
     func connectionLimits() async throws {
         let server = LPRServer(configuration: LPRServerConfiguration(
             bindHost: "127.0.0.1", port: 0, maxConnections: 1, connectionIdleTimeout: 1

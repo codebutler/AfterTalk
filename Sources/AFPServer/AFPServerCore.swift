@@ -144,6 +144,10 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
     /// Maximum total locks permitted server-wide before returning `kFPNoMoreLocks` (`-5015`).
     static let maxLocks = 4096
 
+    /// Maximum byte-range locks a single session may hold, so no one session can exhaust the
+    /// server-wide table and starve the others.
+    static let maxLocksPerSession = 1024
+
     private let lock = PlatformLock()
     private var entriesByFork: [ForkKey: [LockEntry]] = [:]
     private var totalLocks = 0
@@ -217,6 +221,16 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
                 }
             }
             guard totalLocks < Self.maxLocks else {
+                return .noMoreLocks
+            }
+            // Per-session cap: without it one logged-in or guest session can take every slot in the
+            // server-wide table and make all other sessions fail with kFPNoMoreLocks. Counting this
+            // session's current locks across all forks is cheap because the table is small (<= maxLocks).
+            var sessionLocks = 0
+            for entries in entriesByFork.values {
+                for entry in entries where entry.sessionID == sessionID { sessionLocks += 1 }
+            }
+            guard sessionLocks < Self.maxLocksPerSession else {
                 return .noMoreLocks
             }
             entriesByFork[forkKey, default: []].append(
@@ -468,7 +482,7 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var sessionTokens: [Data: SessionTokenRecord] = [:]
     /// Cached per-transport `FPGetSrvrInfo` payloads populated by ``AFPServerCore/start()``
     /// so in-session `FPGetSrvrInfo` (`0x0F`) commands return byte-identical replies to `GetStatus`.
-    private var serverInfos: [AFPTransportKind: (local: Data, peer: Data)] = [:]
+    private var serverInfos: [AFPTransportKind: @Sendable (_ isP2P: Bool) -> Data] = [:]
     /// Callback wired by ``AFPServerCore`` so `FPDisconnectOldSession` (`0x41`) can terminate
     /// the prior session immediately after verifying same-user ownership.
     private var disconnectSessionHandler: (@Sendable (UInt32) async -> Void)?
@@ -756,7 +770,11 @@ final class AFPServerSharedState: @unchecked Sendable {
     /// Record an AFP 3.1+ session token issued by `FPGetSessionToken` (`0x40`).
     func registerSessionToken(_ token: Data, sessionID: UInt32, username: String, isGuest: Bool) {
         lock.withLock {
-            if sessionTokens.count >= 4096 { sessionTokens.removeAll() }
+            // When the table is full, drop only the requesting session's own tokens rather than
+            // wiping every session's tokens, so one session re-issuing tokens cannot evict others'.
+            if sessionTokens.count >= 4096 {
+                sessionTokens = sessionTokens.filter { $0.value.sessionID != sessionID }
+            }
             sessionTokens[token] = SessionTokenRecord(sessionID: sessionID, username: username, isGuest: isGuest)
         }
     }
@@ -779,14 +797,14 @@ final class AFPServerSharedState: @unchecked Sendable {
         }
     }
 
-    /// Store pre-built `FPGetSrvrInfo` payloads for in-session `0x0F` queries.
-    func setServerInfo(_ local: Data, forPeers peer: Data, on transport: AFPTransportKind) {
-        lock.withLock { serverInfos[transport] = (local, peer) }
+    /// Store what builds the `FPGetSrvrInfo` payload for in-session `0x0F` queries.
+    func setServerInfo(on transport: AFPTransportKind, _ build: @escaping @Sendable (_ isP2P: Bool) -> Data) {
+        lock.withLock { serverInfos[transport] = build }
     }
 
-    /// Retrieve the cached `FPGetSrvrInfo` payload matching a session's transport and P2P origin.
+    /// The `FPGetSrvrInfo` payload matching a session's transport and P2P origin.
     func serverInfo(on transport: AFPTransportKind, isP2P: Bool) -> Data? {
-        lock.withLock { serverInfos[transport].map { isP2P ? $0.peer : $0.local } }
+        lock.withLock { serverInfos[transport] }?(isP2P)
     }
 
     /// Wire the server callback used by `FPDisconnectOldSession` (`0x41`) to drain and close an old session.
@@ -1525,13 +1543,16 @@ public actor AFPServerCore {
             return
         }
 
-        let dsiInfo = buildServerInfo(
-            forTCP: true,
-            tcpPort: resolvedTCPPort,
-            origin: .localLAN,
-            transportKind: .tcp
-        )
-        shared.setServerInfo(dsiInfo, forPeers: dsiInfo, on: .tcp)
+        // Built for each request, because it has this computer's addresses, and these can change while the server runs.
+        let dsiInfo: @Sendable () -> Data = { [weak self, resolvedTCPPort] in
+            self?.buildServerInfo(
+                forTCP: true,
+                tcpPort: resolvedTCPPort,
+                origin: .localLAN,
+                transportKind: .tcp
+            ) ?? Data()
+        }
+        shared.setServerInfo(on: .tcp) { _ in dsiInfo() }
         shared.setDisconnectSessionHandler { [weak self] oldSessionID in
             await self?.disconnectSession(id: oldSessionID, grace: .zero, replyTimeout: .seconds(2))
         }
@@ -1677,20 +1698,22 @@ public actor AFPServerCore {
     private func prepare(_ listener: ASPServer, tcpPort: UInt16?) async {
         // Which login methods are offered can depend on the kind of network.
         let kind = listener.transportKind
-        func build(_ origin: AFPSessionOrigin) -> Data {
-            buildServerInfo(forTCP: false, tcpPort: tcpPort, origin: origin, transportKind: kind)
+        let build: @Sendable (_ isP2P: Bool) -> Data = { [weak self] isP2P in
+            self?.buildServerInfo(
+                forTCP: false, tcpPort: tcpPort, origin: isP2P ? .p2pTrusted(peerID: "", displayName: "") : .localLAN,
+                transportKind: kind
+            ) ?? Data()
         }
-        let info = build(.localLAN)
-        let peerInfo = build(.p2pTrusted(peerID: "", displayName: ""))
-        shared.setServerInfo(info, forPeers: peerInfo, on: kind)
-        await listener.setServerInfo(info)
-        if let originResolver = config.sessionOriginResolver {
-            // Advertise "No User Authent" (Guest) in ASPGetStatus/FPGetSrvrInfo to verified
-            // P2P peer networks even when LAN allowGuest == false, while continuing to omit
-            // Guest for local LAN requesters.
-            await listener.setServerInfoProvider { requester in
-                originResolver(requester).isVerifiedP2PPeer ? peerInfo : info
-            }
+        shared.setServerInfo(on: kind, build)
+        // Advertise "No User Authent" (Guest) in ASPGetStatus/FPGetSrvrInfo to verified
+        // P2P peer networks even when LAN allowGuest == false, while continuing to omit
+        // Guest for local LAN requesters. Built for each request: this computer's addresses can change.
+        let originResolver = config.sessionOriginResolver
+        if let originResolver {
+            await listener.setPeerChecks(origin: originResolver, arrivedOverLink: config.peerLinkVerifier)
+        }
+        await listener.setServerInfoProvider { requester in
+            build(originResolver?(requester).isVerifiedP2PPeer ?? false)
         }
         await listener.registerNBP(object: config.serverName, type: "AFPServer", zone: "*")
     }
@@ -1755,11 +1778,7 @@ public actor AFPServerCore {
     public func removeListener(_ id: UUID) async {
         guard let listener = addedListeners.removeValue(forKey: id) else { return }
         await listener.stopAcceptingSessions()
-        await withTaskGroup(of: Void.self) { group in
-            for running in sessionHandlers.values where running.listener === listener {
-                group.addTask { await running.handler.drain(replyTimeout: .seconds(1)) }
-            }
-        }
+        await endSessions(replyTimeout: .seconds(1)) { $0.listener === listener }
         await listener.stopListening()
     }
 
@@ -1920,17 +1939,7 @@ public actor AFPServerCore {
         await dsiTransport?.stopAcceptingSessions()
         #endif
 
-        let running = sessionHandlers.sorted(by: { $0.key < $1.key })
-        await withTaskGroup(of: Void.self) { group in
-            for (_, session) in running {
-                group.addTask { await session.handler.drain(replyTimeout: replyTimeout) }
-            }
-        }
-        // Each drained session is over for the host now, even if a command
-        // the volume never answered is still pending inside it.
-        for (id, session) in running {
-            sessionEnded(id, reason: await session.handler.session.closeReason())
-        }
+        await endSessions(replyTimeout: replyTimeout) { _ in true }
         // Sessions that opened while the stop began.
         for listener in aspListeners {
             await listener.closeAllSessions(reason: .serverStopped)
@@ -1999,7 +2008,22 @@ public actor AFPServerCore {
         graceWaiter = nil
     }
 
-    /// Reported once per session (a stop reports a drained session itself;
+    /// Ends the chosen sessions, each after the reply it still owes (``AFPSessionHandler/drain(replyTimeout:)``,
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 11 p. 11-36). When this returns they are gone from ``sessions()``, even if a
+    /// command that the volume never answered is still pending inside one: its own run loop ends later.
+    private func endSessions(replyTimeout: Duration, where isChosen: (Running) -> Bool) async {
+        let ending = sessionHandlers.filter { isChosen($0.value) }.sorted { $0.key < $1.key }
+        await withTaskGroup(of: Void.self) { group in
+            for (_, session) in ending {
+                group.addTask { await session.handler.drain(replyTimeout: replyTimeout) }
+            }
+        }
+        for (id, session) in ending {
+            sessionEnded(id, reason: await session.handler.session.closeReason())
+        }
+    }
+
+    /// Reported once per session (``endSessions(replyTimeout:where:)`` reports a drained session itself;
     /// its run loop ending later reports nothing).
     private func sessionEnded(_ id: UInt32, reason: AFPServerSessionEndReason) {
         guard sessionHandlers.removeValue(forKey: id) != nil else { return }
@@ -2015,7 +2039,7 @@ public actor AFPServerCore {
     ///   when `enableTCP == false` (`includeTCPMeta == false`), explicitly clears both bits so the
     ///   server never advertises `supportsServerSignature` without writing the 16-byte signature
     ///   (verified against `ASIP 6.2.0 SetupGetStatus @ 1006ff9c`).
-    var advertisedFlags: UInt16 {
+    nonisolated var advertisedFlags: UInt16 {
         var flags = config.serverFlags
         if config.supportsPasswordChange {
             flags |= AFPServerFlags.supportsChangePassword
@@ -2111,7 +2135,7 @@ public actor AFPServerCore {
     ///   ``AFPServerConfig/advertisedUAMs(for:)`` (verified P2P peers always see `"No User Authent"`
     ///   even when local LAN `allowGuest == false`). They never see the TCP address, and are told the
     ///   same as by a server without TCP.
-    func buildServerInfo(
+    nonisolated func buildServerInfo(
         forTCP: Bool,
         tcpPort: UInt16?,
         origin: AFPSessionOrigin = .localLAN,
@@ -2220,17 +2244,8 @@ public actor AFPServerCore {
             if ipStrings.isEmpty {
                 ipStrings = DSINetworkAddressHelper.localIPv4Addresses()
             }
-            let octetsList = ipStrings.compactMap { DSINetworkAddressHelper.parseIPv4Octets($0) }
-            #else
-            let octetsList: [[UInt8]] = ipStrings.compactMap { ip in
-                let trimmed = ip.trimmingPrefix(while: \.isWhitespace)
-                let clean = trimmed.reversed().trimmingPrefix(while: \.isWhitespace).reversed()
-                let parts = String(clean).split(separator: ".", omittingEmptySubsequences: false)
-                guard parts.count == 4 else { return nil }
-                let bytes = parts.compactMap { UInt8($0) }
-                return bytes.count == 4 ? bytes : nil
-            }
             #endif
+            let octetsList = ipStrings.compactMap { IPv4Text.octets($0.trimmingWhitespace()) }
 
             // AppleShare 3.7.4 ASP single-packet GetStatus framing guard (*Inside AppleTalk* Ch. 9 p. 9-4,
             // Ch. 11 p. 11-28, `docs/reverse-engineering/06-afp-appleshare.md` §5.5):

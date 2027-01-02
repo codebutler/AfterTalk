@@ -1078,6 +1078,7 @@ func wasi_gui_init(
                 appState.showTimeActivity = false
                 appState.showChatActivity = false
                 for window in appState.chatRoomService.windows { window.isOpen = false }
+                for info in appState.chatRoomService.infos { info.isOpen = false }
                 appState.showNetBootActivity = false
                 appState.showARAPActivity = false
                 appState.showMCPActivity = false
@@ -1622,6 +1623,11 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
     } else if idSuffix.hasPrefix("###chat_room_") {
         if let window = appState.chatRoomService.windows.first(where: { $0.windowID == idSuffix }) {
             window.isOpen = false
+            return true
+        }
+    } else if idSuffix.hasPrefix("###chat_info_") {
+        if let info = appState.chatRoomService.infos.first(where: { $0.windowID == idSuffix }) {
+            info.isOpen = false
             return true
         }
     } else if idSuffix.hasPrefix("###ana_chat_") {

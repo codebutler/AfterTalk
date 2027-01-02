@@ -317,7 +317,7 @@ public struct NBPZoneInspectionResult: Equatable, Sendable {
     /// Return all entities belonging to `zone` (`nil`, `""`, or `"*"` returns every entity across all zones).
     /// Zone matching uses MacRoman Appendix D Table D-2 case folding.
     public func entities(inZone zone: String?) -> [NBPZoneEntity] {
-        guard let zone = zone.map(trimWhitespace), !zone.isEmpty, zone != Self.allZonesSentinel else {
+        guard let zone, !isBlank(zone), zone != Self.allZonesSentinel else {
             return entities
         }
         return entities.filter { AppleTalkNameCodec.equalsCaseInsensitive($0.zone, zone) }
@@ -438,21 +438,8 @@ public struct NBPZoneInspectionResult: Equatable, Sendable {
     private static func deduplicatedSortedZones(_ zones: [String], extraFrom entities: [NBPZoneEntity]) -> [String] {
         var seen = Set<[UInt8]>()
         var result: [String] = []
-        for z in zones {
-            let trimmed = trimWhitespace(z)
-            guard !trimmed.isEmpty, trimmed != "*" else { continue }
-            let key = AppleTalkNameCodec.normalizedBytes(trimmed)
-            if seen.insert(key).inserted {
-                result.append(trimmed)
-            }
-        }
-        for e in entities {
-            let trimmed = trimWhitespace(e.zone)
-            guard !trimmed.isEmpty, trimmed != "*" else { continue }
-            let key = AppleTalkNameCodec.normalizedBytes(trimmed)
-            if seen.insert(key).inserted {
-                result.append(trimmed)
-            }
+        for zone in zones + entities.map(\.zone) where !isBlank(zone) && zone != "*" {
+            if seen.insert(AppleTalkNameCodec.normalizedBytes(zone)).inserted { result.append(zone) }
         }
         return result.sorted(by: compareNamesAscending)
     }
@@ -515,9 +502,8 @@ public struct NBPDiscoverQuery: Equatable, Sendable {
             self.type = "AFPServer"
         }
 
-        let trimmedZone = zone.map(trimWhitespace) ?? ""
-        if !trimmedZone.isEmpty {
-            self.zone = trimmedZone
+        if let zone, !isBlank(zone) {
+            self.zone = zone
             self.queryAllZones = false
         } else if all || self.type == "=" {
             self.zone = nil
@@ -762,7 +748,9 @@ extension AppleTalkZoneDiscovery {
     ) async throws -> [NBPZoneEntity] {
         let cleanObj = trimWhitespace(object).isEmpty ? "=" : trimWhitespace(object)
         let cleanType = trimWhitespace(type).isEmpty ? "=" : trimWhitespace(type)
-        let cleanTargetZone = targetZone.map(trimWhitespace)
+        // Zone names are used as they are. Some begin with a space to be first in the list, and the router compares
+        // all characters.
+        let cleanTargetZone = targetZone.map { isBlank($0) ? "" : $0 }
 
         // Inside AppleTalk Ch. 7 p. 7-9: on a routerless single network, named zones cannot exist.
         if router == nil, let z = cleanTargetZone, !z.isEmpty, z != "*" {
@@ -794,13 +782,8 @@ extension AppleTalkZoneDiscovery {
             } else {
                 var deduped: [String] = []
                 var seenZoneKeys = Set<[UInt8]>()
-                for z in zones {
-                    let tz = trimWhitespace(z)
-                    guard !tz.isEmpty else { continue }
-                    let key = AppleTalkNameCodec.normalizedBytes(tz)
-                    if seenZoneKeys.insert(key).inserted {
-                        deduped.append(tz)
-                    }
+                for zone in zones where !isBlank(zone) {
+                    if seenZoneKeys.insert(AppleTalkNameCodec.normalizedBytes(zone)).inserted { deduped.append(zone) }
                 }
                 targetZones = deduped.isEmpty ? [router.effectiveNBPZone(for: "*")] : deduped
             }
@@ -1101,6 +1084,8 @@ private enum ComparisonOrder {
     case same
     case descending
 }
+
+private func isBlank(_ s: String) -> Bool { trimWhitespace(s).isEmpty }
 
 private func trimWhitespace(_ s: String) -> String {
     guard let first = s.firstIndex(where: { !$0.isWhitespace }),

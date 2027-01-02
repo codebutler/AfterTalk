@@ -25,7 +25,7 @@ from typing import Any, Dict, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_chat_probe import PROBE, ROOM, ROOT, application  # noqa: E402
-from live_mac import LiveMacError, Mac, Network, Server, log, print_screenshots  # noqa: E402
+from live_mac import LiveMacError, Mac, Network, Server, log, print_screenshots, wait_until  # noqa: E402
 from live_tests import ASSISTANT_HOST, MAC_OS_81, boot_to_desktop  # noqa: E402
 
 
@@ -33,9 +33,9 @@ class MCP:
     """A client of `aft mcp` on its standard input and output: one JSON-RPC message per line."""
 
     def __init__(self, aft: Path, shots: Path, log_path: Path):
-        self.shots = shots
+        self.shots, self.log_path = shots, log_path
         self._errors = log_path.open("wb")
-        self.process = subprocess.Popen([str(aft), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._errors)
+        self.process = subprocess.Popen([str(aft), "--log-level", "debug", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._errors)
         self._answers: "queue.Queue[Dict[str, Any]]" = queue.Queue()
         self._number = 0
         self._shot = 0
@@ -84,8 +84,25 @@ class MCP:
             raise LiveMacError(f"{tool} failed")
         return text
 
+    def read(self, uri: str) -> str:
+        """The text of a resource."""
+        answer = self._request("resources/read", {"uri": uri})
+        if "error" in answer:
+            raise LiveMacError(f"{uri}: {answer['error']}")
+        return answer["result"]["contents"][0]["text"]
+
+    def size(self) -> int:
+        return self.log_path.stat().st_size
+
+    def wait_for(self, needle: str, timeout: float, since: int = 0) -> None:
+        """Wait for a line in the log of `aft mcp`, which also has what its services say."""
+        wait_until(f"aft mcp to log '{needle}'", lambda: needle.encode() in self.log_path.read_bytes()[since:], timeout)
+
     def stop(self) -> None:
-        self.process.stdin.close()
+        try:
+            self.process.stdin.close()
+        except BrokenPipeError:
+            pass  # It died before it read the last request.
         try:
             self.process.wait(timeout=10)
         except subprocess.TimeoutExpired:

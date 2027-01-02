@@ -7,11 +7,13 @@ AfterTalk supports every common way vintage Macs connect to a local network — 
 
 ## Computer name
 
-Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It starts out as the name that your computer already has. To change it, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
+Other computers see everything you share under one name: the file server, printers, NetBoot server, time server and dial-in server. It’s also your name in [chat rooms](/AfterTalk/docs/chat/) and for your [peers](/AfterTalk/docs/peers/). It starts out as the name that your computer already has. To change it, open **Settings → Network → Networks** and edit **Computer Name**. A service that is on takes the new name the next time it starts.
 
 Every computer on your network needs a name of its own. If another one already uses yours, AfterTalk tells you in the settings of the services you share, because a Mac can’t tell the two apart.
 
-Printers add their type to the name, such as `Studio LaserWriter`, and the NetBoot server adds `NetBoot`. Your name for [AfterTalk Peers](/AfterTalk/docs/peers/) is separate, because strangers may see it.
+Printers add their type to the name, such as `Studio LaserWriter`, and the NetBoot server adds `NetBoot`.
+
+Strangers see the name too if you open the [Lobby](/AfterTalk/docs/chat/#meet-other-aftertalk-users-in-the-lobby) or let others find you in the peer directory. If you don’t want them to know who you are, choose a name such as `Studio` instead of `Anna’s Mac`.
 
 ## Ethernet (EtherTalk)
 
@@ -102,7 +104,7 @@ Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshga
 
 ## Connecting over the internet
 
-- **[Internet Peering](/AfterTalk/docs/peers/):** Link your AppleTalk network directly to a friend’s over the internet with a single invite code — no port forwarding, static IP, or VPN required.
+- **[Peer Sharing](/AfterTalk/docs/peers/):** Link your AppleTalk network directly to a friend’s over the internet with an invite link — no port forwarding, static IP, or VPN required.
 - **[AppleTalk Router (AURP & GlobalTalk)](/AfterTalk/docs/routing/#aurp-tunnels):** Tunnel AppleTalk over UDP port `387` to connect with [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router), [jrouter](https://drjosh.dev/jrouter/), or [GlobalTalk](https://marchintosh.com/globaltalk.html) peers.
 
 For Macs connected over a serial cable or modem, see [Dial-In](/AfterTalk/docs/dial-in/). To give a LocalTalk-only Mac an IP address over AppleTalk, see [MacIP](/AfterTalk/docs/dial-in/#macip). For every transport flag in Terminal (`--interface`, `--ltoudp`, `--serial-device`, `--aurp`), see [Common AppleTalk transport options](/AfterTalk/docs/cli/#common-appletalk-transport-options) in the [CLI reference](/AfterTalk/docs/cli/).

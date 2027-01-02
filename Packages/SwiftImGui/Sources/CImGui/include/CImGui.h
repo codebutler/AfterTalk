@@ -313,6 +313,11 @@ inline const char* CImGui_GetClipboardText(void) {
     return ImGui::GetClipboardText();
 }
 
+#if !defined(__APPLE__) && !defined(__wasi__)
+// Puts a PNG picture on the clipboard, together with `text` unless it is null. The data is copied.
+extern "C" bool CImGui_SetClipboardImage(const char* text, const void* png, size_t pngSize);
+#endif
+
 // Draw a textured quad onto an ImDrawList with scalar coordinates (avoids Swift 6.3
 // C++ interop SILGen addressable-parameter crashes when passing ImVec2 by const&).
 inline void CImGui_DrawListAddImage(

@@ -307,6 +307,7 @@ public enum DaemonServiceSnapshots {
             dict["forwarded_packets"] = .int(Int(p.forwardedPackets))
             dict["dropped_packets"] = .int(Int(p.droppedPackets))
             dict["local_delivered_packets"] = .int(Int(p.localDeliveredPackets))
+            dict["problem"] = p.problem.map { .string($0) } ?? .null
             return .object(dict)
         }
         let routeValues: [DaemonValue] = snap.routes.map { r in
@@ -454,9 +455,15 @@ public enum DaemonServiceSnapshots {
     }
 
     public static func encodeChatLine(_ line: ChatLine) -> DaemonValue {
+        var fields: [String: DaemonValue] = [:]
+        if let about = line.about {
+            fields["about"] = encodeQuote(about.line, about.nickname, about.text)
+        }
         let kind = switch line.event {
         case .message: "message"
         case .action: "action"
+        case .reaction(true): "reaction"
+        case .reaction(false): "reaction_taken_back"
         case .presence(.online): "joined"
         case .presence: "left"
         }
@@ -466,7 +473,14 @@ public enum DaemonServiceSnapshots {
             "kind": .string(kind),
             "nickname": .string(line.nickname),
             "text": .string(line.text),
-        ].merging(encodeStyles(line.styles, of: line.text)) { $1 })
+        ].merging(encodeStyles(line.styles, of: line.text)) { $1 }.merging(fields) { $1 })
+    }
+
+    /// What a reply or a reaction is about. The ID is left out if the line is not in the room.
+    private static func encodeQuote(_ line: UInt32, _ nickname: String, _ text: String) -> DaemonValue {
+        var fields: [String: DaemonValue] = ["nickname": .string(nickname), "text": .string(text)]
+        if line != 0 { fields["id"] = .int(Int(line)) }
+        return .object(fields)
     }
 
     /// `runs`, the text in stretches with their styles, or nothing if all is plain.
@@ -679,15 +693,22 @@ public enum DaemonServiceSnapshots {
 
     /// A message between two people in the Lobby.
     public static func encodeLobbyMessage(_ message: LobbyMessageToOne) -> DaemonValue {
-        .object([
+        let kind = switch message.kind {
+        case .say: "message"
+        case .do: "action"
+        case .react: "reaction"
+        case .unreact: "reaction_taken_back"
+        }
+        let about = message.about.map { ["about": encodeQuote(0, $0.name, $0.text)] } ?? [:]
+        return .object([
             "date": .string(message.date.ISO8601Format()),
-            "kind": .string(message.isAction ? "action" : "message"),
+            "kind": .string(kind),
             "direction": .string(message.isOwn ? "sent" : "received"),
             "nickname": .string(message.name),
             "computer": .string(message.node),
             "computer_id": .string(message.correspondent.node.p2pHexString),
             "text": .string(message.text),
-        ].merging(encodeStyles(message.styles, of: message.text)) { $1 })
+        ].merging(encodeStyles(message.styles, of: message.text)) { $1 }.merging(about) { $1 })
     }
 
     /// The chat room that trusted peers share. Names come from anyone in it.
@@ -701,6 +722,7 @@ public enum DaemonServiceSnapshots {
                     "name": .string(node.name),
                     "is_this_computer": .bool(node.isSelf),
                     "is_trusted_peer": .bool(peers.contains { $0.lobbyID == node.id }),
+                    "peer_id": peers.first { $0.lobbyID == node.id }.map { .string($0.peerID) } ?? .null,
                     "is_blocked": .bool(node.isBlocked),
                     "people": .array(node.people.map { person in
                         .object([

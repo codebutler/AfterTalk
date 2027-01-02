@@ -169,6 +169,72 @@ struct LocalVolumeNameTests {
         }
     }
 
+    @Test("A renamed or moved item does not get the resource fork and type of a file that a host program deleted", arguments: [false, true])
+    func orphanSidecarAtNewName(hasOwnType: Bool) async throws {
+        try await withVolume { volume, root in
+            func setType(_ type: String, _ directory: UInt32, _ name: String) async throws {
+                var params = SettableFileDirParams()
+                params.bitmap = SettableFileDirParams.finderInfoBit
+                params.finderInfo = Data(type.utf8) + Data(count: 24)
+                try await volume.setFileDirParams(directoryID: directory, path: name, params: params)
+            }
+            let folder = try await volume.createDirectory(directoryID: 2, name: "Folder")
+            for (name, directory, oldName) in [("renamed", 2, "a"), ("moved", folder, "b")] {
+                try await volume.createFile(directoryID: 2, name: name)
+                try await setType("APPLold!", 2, name)
+                try FileManager.default.removeItem(at: root.appendingPathComponent(name))
+                // macOS keeps the type with the file itself, so put a second file there on every system.
+                try Data("old fork".utf8).write(to: root.appendingPathComponent("._\(name)"))
+                try Data("text".utf8).write(to: root.appendingPathComponent(directory == 2 ? oldName : "Folder/\(oldName)"))
+                if hasOwnType { try await setType("TEXTttxt", directory, oldName) }
+            }
+            try await volume.rename(directoryID: 2, oldPath: "a", newName: "renamed")
+            try await volume.move(directoryID: folder, path: "b", to: 2, newName: "moved")
+            for name in ["renamed", "moved"] {
+                let type = try await volume.getFileDirParams(directoryID: 2, path: name).finderInfo.prefix(8)
+                #expect(hasOwnType ? type == Data("TEXTttxt".utf8) : type != Data("APPLold!".utf8))
+                let sidecar = try? Data(contentsOf: root.appendingPathComponent("._\(name)"))
+                #expect(sidecar != Data("old fork".utf8))
+            }
+        }
+    }
+
+    @Test("A host folder named like a resource fork survives when a file gets the name that it belongs to")
+    func hostFolderNamedLikeSidecar() async throws {
+        try await withVolume { volume, root in
+            let inside = root.appendingPathComponent("._b/keep")
+            try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+            try Data("text".utf8).write(to: root.appendingPathComponent("a"))
+            try await volume.rename(directoryID: 2, oldPath: "a", newName: "b")
+            #expect(FileManager.default.fileExists(atPath: inside.path))
+            // With a resource fork of its own, a file cannot have that name. It stays where it was.
+            try Data("text".utf8).write(to: root.appendingPathComponent("b"))
+            try Data("fork".utf8).write(to: root.appendingPathComponent("._c"))
+            try Data("text".utf8).write(to: root.appendingPathComponent("c"))
+            try await volume.delete(directoryID: 2, path: "b")
+            await #expect(throws: AFPVolumeError.self) { try await volume.rename(directoryID: 2, oldPath: "c", newName: "b") }
+            #expect(FileManager.default.fileExists(atPath: inside.path))
+            #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("c").path))
+        }
+    }
+
+    @Test("A type that a program on this computer gives a file is seen after a client has set one")
+    func finderInfoChangedOnHost() async throws {
+        try await withVolume { volume, root in
+            try await volume.createFile(directoryID: 2, name: "Note")
+            var params = SettableFileDirParams()
+            params.bitmap = SettableFileDirParams.finderInfoBit
+            params.finderInfo = Data("TEXTttxt".utf8) + Data(count: 24)
+            try await volume.setFileDirParams(directoryID: 2, path: "Note", params: params)
+            // Another server for the same folder writes to the same place that other programs do.
+            let host = LocalFilesystemVolume(name: "Names", volumeID: 1, rootPath: root)
+            params.finderInfo = Data("TEXTMSWD".utf8) + Data(count: 24)
+            try await host.setFileDirParams(directoryID: 2, path: "Note", params: params)
+            let seen = try await volume.getFileDirParams(directoryID: 2, path: "Note").finderInfo
+            #expect(Data(seen.prefix(8)) == Data("TEXTMSWD".utf8))
+        }
+    }
+
     @Test("A host folder with the name of a resource fork file is left alone")
     func folderInPlaceOfSidecar() async throws {
         try await withVolume { volume, root in

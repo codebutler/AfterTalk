@@ -33,7 +33,7 @@ struct AddAdminKeyDialog: Screen {
             // Auto-generate a fresh single-use pairing key immediately when opened.
             let _ = {
                 if rm.generatedAdminKey.isEmpty && rm.errorMessage.isEmpty {
-                    rm.generateAdminKey(hostName: appState.resolvedNetworkMapHubName())
+                    rm.generateAdminKey(hostName: appState.computerName.name)
                 }
             }()
 
@@ -71,7 +71,7 @@ struct AddAdminKeyDialog: Screen {
                 }
             )
 
-            Caption("Create a single-use pairing key for a remote client. Keys expire after 10 minutes.", wrapped: true)
+            Caption("Create a single-use admin key for another computer. Keys expire after 10 minutes.", wrapped: true)
             Spacing()
 
             Text("Label:").alignTextToFramePadding()
@@ -84,7 +84,7 @@ struct AddAdminKeyDialog: Screen {
             SameLine()
             SetCursorPosX(labelColX)
             SetNextItemWidth(fieldW)
-            Combo("##add_key_role", currentItem: roleBinding, items: ["Admin", "Read-Only"])
+            Combo("##add_key_role", currentItem: roleBinding, items: ["Admin", "Read-only"])
 
             Spacing()
             Text("Admin Key:").alignTextToFramePadding()

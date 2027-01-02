@@ -11,6 +11,7 @@ public import Foundation
 import Foundation
 #endif
 import Logging
+import Utilities
 #if !os(WASI)
 import Dispatch
 import NIOCore
@@ -393,7 +394,10 @@ public actor UserspaceNATEngine: MacIPUplink {
     }
 
     private let gatewayIP: IPv4Address
-    private let dnsServer: IPv4Address
+    /// The DNS server that the user chose. `nil`: this computer's, whichever it is at the moment.
+    private let dnsServer: IPv4Address?
+    private let systemDNSServer: @Sendable () -> IPv4Address
+    private var systemDNS: (server: IPv4Address, readAt: ContinuousClock.Instant)?
     private let maxTCPMSS: UInt16
     private let enableICMPProxy: Bool
     private let hostServices: NATHostServices
@@ -465,9 +469,14 @@ public actor UserspaceNATEngine: MacIPUplink {
     private static let maxPingsInFlight = 64
     static let maxQueuedUDPReplies = 64
 
+    /// - Parameters:
+    ///   - dnsServer: Where to send DNS questions for the gateway's own address. `nil`: to this computer's DNS server,
+    ///     which changes when the computer moves to another network.
+    ///   - systemDNSServer: Finds out this computer's DNS server.
     public init(
         gatewayIP: IPv4Address,
-        dnsServer: IPv4Address,
+        dnsServer: IPv4Address?,
+        systemDNSServer: @escaping @Sendable () -> IPv4Address = { SystemDNSResolver.defaultDNSServer() },
         maxTCPMSS: UInt16 = MacIPMTU.clampedTCPMSS,
         enableICMPProxy: Bool = true,
         hostServices: NATHostServices = .standard,
@@ -476,6 +485,7 @@ public actor UserspaceNATEngine: MacIPUplink {
         self.hostServices = hostServices
         self.gatewayIP = gatewayIP
         self.dnsServer = dnsServer
+        self.systemDNSServer = systemDNSServer
         // Clamp to valid IPv4 TCP MSS bounds (536 default for MacIP DDP, up to 1460 for PPP MTU 1500).
         self.maxTCPMSS = max(64, min(maxTCPMSS, 1460))
         self.enableICMPProxy = enableICMPProxy
@@ -792,7 +802,21 @@ public actor UserspaceNATEngine: MacIPUplink {
                 guard !state.finished else { return }
                 // The largest IPv4 packet (RFC 791 §3.1). The system cuts off what does not fit.
                 var recvBuf = [UInt8](repeating: 0, count: Int(UInt16.max))
-                let n = unsafe recv(fd, &recvBuf, recvBuf.count, 0)
+                var sender = sockaddr_in()
+                var senderLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+                #if compiler(>=6.4)
+                let n = withUnsafeMutablePointer(to: &sender) { pointer in
+                    unsafe pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        unsafe recvfrom(fd, &recvBuf, recvBuf.count, 0, $0, &senderLength)
+                    }
+                }
+                #else
+                let n = unsafe withUnsafeMutablePointer(to: &sender) { pointer in
+                    unsafe pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        unsafe recvfrom(fd, &recvBuf, recvBuf.count, 0, $0, &senderLength)
+                    }
+                }
+                #endif
                 if n < 0 {
                     let err = errno
                     if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
@@ -801,26 +825,12 @@ public actor UserspaceNATEngine: MacIPUplink {
                     complete(nil)
                     return
                 }
-                guard n >= 8 else {
-                    complete(nil)
-                    return
-                }
-
-                // On macOS, SOCK_DGRAM IPPROTO_ICMP returns the IPv4 header + ICMP header; on Linux just ICMP.
-                var offset = 0
-                if n >= 28 && (recvBuf[0] >> 4) == 4 {
-                    let ihl = Int(recvBuf[0] & 0x0F) * 4
-                    if ihl >= 20 && ihl + 8 <= n {
-                        offset = ihl
-                    }
-                }
-                let icmpData = Data(recvBuf[offset..<n])
-                guard let parsed = ICMPPacket.parse(icmpData, validateChecksum: false),
-                      parsed.type == ICMPPacket.typeEchoReply,
-                      parsed.code == 0 else {
-                    return
-                }
-                complete(parsed.payload)
+                let sent = ICMPPacket(
+                    type: ICMPPacket.typeEchoRequest, code: 0, identifier: identifier, sequence: sequence, payload: payload
+                )
+                let from = IPv4Address(rawValue: UInt32(bigEndian: sender.sin_addr.s_addr))
+                guard n > 0, from == target, let answer = Self.echoAnswer(in: Data(recvBuf[..<n]), to: sent) else { return }
+                complete(answer)
             }
 
             // Close the FD strictly inside the cancel handler after GCD deregisters it.
@@ -836,6 +846,30 @@ public actor UserspaceNATEngine: MacIPUplink {
             readSource.resume()
             timer.resume()
         }
+    }
+
+    /// The data of a ping answer, or `nil` if `received` is something else. Anyone can send to the socket, and the
+    /// wait for the right answer goes on then.
+    static func echoAnswer(in received: Data, to request: ICMPPacket) -> Data? {
+        let bytes = [UInt8](received)
+        // On macOS, SOCK_DGRAM IPPROTO_ICMP returns the IPv4 header + ICMP header; on Linux just ICMP.
+        var offset = 0
+        if bytes.count >= 28, bytes[0] >> 4 == 4 {
+            let headerLength = Int(bytes[0] & 0x0F) * 4
+            if headerLength >= 20, headerLength + 8 <= bytes.count { offset = headerLength }
+        }
+        guard bytes.count >= offset + 8,
+              let answer = ICMPPacket.parse(Data(bytes[offset...]), validateChecksum: false),
+              answer.type == ICMPPacket.typeEchoReply, answer.code == 0,
+              answer.sequence == request.sequence,
+              // Some hosts shorten the data.
+              request.payload.starts(with: answer.payload) else { return nil }
+        // macOS gives every such socket all answers. Linux sorts them by an identifier of its own, which it puts in
+        // place of ours.
+        #if canImport(Darwin)
+        guard answer.identifier == request.identifier else { return nil }
+        #endif
+        return answer.payload
     }
 
     // MARK: - Virtual Gateway-to-Loopback Target Resolution
@@ -903,12 +937,21 @@ public actor UserspaceNATEngine: MacIPUplink {
 
     /// Whether clients may reach `port` at `destination`.
     private func isAllowed(_ destination: IPv4Address, port: UInt16, over proto: IPProtocol) -> Bool {
-        // The operator chose this DNS server and it is handed out to clients, wherever it is.
-        if proto == .udp, port == 53, destination == gatewayIP || destination == dnsServer { return true }
+        // The operator chose this DNS server and it is handed out to clients, wherever it is. Long answers come over
+        // TCP (RFC 7766 section 5).
+        if port == 53, destination == gatewayIP || destination == dnsServer { return true }
         if destination == gatewayIP {
             return (proto == .tcp ? hostServices.tcpPorts : hostServices.udpPorts).contains(port)
         }
         return !Self.isHostOnlyAddress(destination)
+    }
+
+    func currentDNSServer() -> IPv4Address {
+        if let dnsServer { return dnsServer }
+        if let systemDNS, systemDNS.readAt + .seconds(5) > .now { return systemDNS.server }
+        let server = systemDNSServer()
+        systemDNS = (server, .now)
+        return server
     }
 
     private func allocateFlowID() -> UInt64 {
@@ -947,10 +990,15 @@ public actor UserspaceNATEngine: MacIPUplink {
             destinationIP: packet.destination,
             destinationPort: udp.destinationPort,
             gatewayIP: gatewayIP,
-            dnsServer: dnsServer
+            dnsServer: currentDNSServer()
         )
         let targetPort = udp.destinationPort
 
+        // A Mac asks all its DNS questions from one port, so its flow has to follow a change of the server.
+        if let old = udpFlows[key], old.targetIP != targetIP || !old.channel.isActive {
+            udpFlows.removeValue(forKey: key)
+            old.channel.close(promise: nil)
+        }
         let flow: UDPFlow
         if var existing = udpFlows[key] {
             existing.lastActivity = Date()
@@ -1026,11 +1074,19 @@ public actor UserspaceNATEngine: MacIPUplink {
                 lastActivity: Date()
             )
             udpFlows[key] = flow
+            // SwiftNIO closes the socket when the system refuses to send a packet, as it does without a network.
+            channel.closeFuture.whenComplete { [weak self] _ in
+                Task { [weak self] in await self?.removeUDPFlow(key, id: id) }
+            }
             return flow
         } catch {
             natLogger.debug("NAT UDP bind failed: \(error)")
             return nil
         }
+    }
+
+    private func removeUDPFlow(_ key: NATFlowKey, id: UInt64) {
+        if udpFlows[key]?.id == id { udpFlows.removeValue(forKey: key) }
     }
 
     /// Close the longest idle TCP flow if `client`, or all clients together, are at the limit and it has been
@@ -1388,7 +1444,9 @@ public actor UserspaceNATEngine: MacIPUplink {
 
         // Map virtual gatewayIP TCP connections to host loopback (127.0.0.1, RFC 1122 §3.2.1.3)
         // while preserving `key.remoteIP` (`gatewayIP`) on all Mac-facing IPv4/TCP headers.
-        let targetIP = Self.resolveTCPTargetIP(remoteIP: key.remoteIP, gatewayIP: gatewayIP)
+        let targetIP = key.remoteIP == gatewayIP && key.remotePort == 53
+            ? currentDNSServer()
+            : Self.resolveTCPTargetIP(remoteIP: key.remoteIP, gatewayIP: gatewayIP)
 
         pendingConnects[key.clientIP, default: 0] += 1
         Task { [weak self] in
@@ -1525,7 +1583,7 @@ public actor UserspaceNATEngine: MacIPUplink {
             // acknowledge (RFC 1122 section 4.2.3.4).
             if chunkLen < wanted && !flow.unacked.isEmpty { break }
             let chunk = Data(flow.sendBuffer.prefix(chunkLen))
-            flow.sendBuffer.removeFirst(chunkLen)
+            flow.sendBuffer.discardFirst(chunkLen)
 
             let seq = flow.serverNextSeq
             let isLastBuffered = flow.sendBuffer.isEmpty

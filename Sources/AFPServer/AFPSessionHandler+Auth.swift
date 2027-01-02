@@ -46,7 +46,7 @@ extension AFPSessionHandler {
         guard !shared.isGoingDown else { return r(.serverGoingDown) }
         // Only a UAM this server advertised (FPGetSrvrInfo) for this session's origin and transport
         // (Netatalk #3280 per-transport UAM policy; verified P2P peers remain permitted Guest login).
-        let origin = resolvedSessionOrigin
+        let origin = loginOrigin
         let transportKind = session.transportKind
         guard let uam = AFPServerUAM(name: uamName),
               config.advertisedUAMs(for: origin, transport: transportKind).contains(where: { AFPServerUAM(name: $0) == uam }) else {
@@ -160,7 +160,7 @@ extension AFPSessionHandler {
         guard !shared.isGoingDown else { return r(.serverGoingDown) }
 
         // Enforce per-origin & per-transport UAM policy (Netatalk #3280; honors verified P2P peer Guest bypass).
-        let origin = resolvedSessionOrigin
+        let origin = loginOrigin
         let transportKind = session.transportKind
         guard let uam = AFPServerUAM(name: uamName),
               config.advertisedUAMs(for: origin, transport: transportKind).contains(where: { AFPServerUAM(name: $0) == uam }) else {
@@ -543,16 +543,18 @@ extension AFPSessionHandler {
 
     /// Handle `FPZzzzz` (`0x7A` / `122`; *Apple Filing Protocol Reference*, AFP 3.2+).
     ///
-    /// Wire request: `cmd(1) | pad(1) | Flags(4)` (bit 0 = normal sleep, bit 1 = extended sleep).
+    /// Wire request: `cmd(1) | pad(1) | Flags(4)`. Bit 0 asks for extended sleep (Mac OS X 10.4 and later), bit 1
+    /// says that the client woke up from it, and no bit is normal sleep. No Apple document in `docs/specs` has these
+    /// flags; this is how Netatalk reads them (`AFPZZZ_EXT_SLEEP` and `AFPZZZ_EXT_WAKEUP`, `include/atalk/afp.h`).
     /// Wire reply (`kFPNoErr`): 4-byte big-endian `SleepTime` (in hours) during which the server
     /// suspends DSI tickle/idle timeout for this session until the client sends its next command.
     func handleZzzzz(_ payload: Data) async -> AFPServerResponse {
         guard isAFP3 else { return r(.callNotSupported) }
         guard payload.count >= 6 else { return r(.paramErr) }
         let flags = payload.readUInt32(at: 2)
-        // Extended sleep (bit 1 = 0x0002) requests a longer window (24h); normal sleep grants 1h.
-        let sleepHours: UInt32 = (flags & 0x0000_0002) != 0 ? 24 : 1
-        await session.setSleepMode(duration: .seconds(Int64(sleepHours) * 3600))
+        let sleepHours: UInt32 = (flags & 0x0000_0001) != 0 ? 24 : 1
+        let hasWokenUp = (flags & 0x0000_0002) != 0
+        await session.setSleepMode(duration: hasWokenUp ? nil : .seconds(Int64(sleepHours) * 3600))
         return .success(Data(sleepHours.bigEndianBytes))
     }
 
@@ -563,7 +565,7 @@ extension AFPSessionHandler {
     /// this session's transport (TCP/DSI vs AppleTalk/ASP) and origin (local LAN vs P2P).
     func handleGetServerInfo() async -> AFPServerResponse {
         let isTCP = session.transportKind == .tcp || (session.workstationAddress == nil && session.supportsAFP3)
-        if let cached = shared.serverInfo(on: isTCP ? .tcp : session.transportKind, isP2P: resolvedSessionOrigin.isVerifiedP2PPeer) {
+        if let cached = shared.serverInfo(on: isTCP ? .tcp : session.transportKind, isP2P: loginOrigin.isVerifiedP2PPeer) {
             return .success(cached)
         }
         // Fallback for standalone AFPSessionHandler instances constructed in unit tests without AFPServerCore.
@@ -581,7 +583,7 @@ extension AFPSessionHandler {
             versionsData.append(UInt8(b.count))
             versionsData.append(b)
         }
-        let uams = config.advertisedUAMs(for: resolvedSessionOrigin, transport: session.transportKind)
+        let uams = config.advertisedUAMs(for: loginOrigin, transport: session.transportKind)
         var uamsData = Data([UInt8(uams.count)])
         for u in uams {
             let b = MacRomanCodec.encodeWithReplacement(u).prefix(31)
@@ -634,12 +636,15 @@ extension AFPSessionHandler {
         guard isAFP20OrLater else { return r(.callNotSupported) }
 
         var reader = AFPRequestReader(payload, at: 2)
-        let uamName: String, userNameBytes: [UInt8]
+        let uamName: String
+        var userNameBytes: [UInt8]
         do {
             uamName = try reader.string()
             reader.alignEven()
             userNameBytes = try reader.pascal()
-            guard !userNameBytes.isEmpty, userNameBytes.count <= 31 else {
+            // AFP 3.0+ clients send an empty name and mean the user of the session (Netatalk, afp_changepw).
+            if userNameBytes.isEmpty, isAFP3, let username { userNameBytes = Array(username.utf8) }
+            guard !userNameBytes.isEmpty, isAFP3 || userNameBytes.count <= 31 else {
                 return r(.paramErr)
             }
             reader.alignEven()
@@ -653,7 +658,7 @@ extension AFPSessionHandler {
             return r(.badUAM)
         }
         let advertised = config.advertisedUAMs(
-            for: resolvedSessionOrigin,
+            for: loginOrigin,
             transport: session.transportKind
         ).compactMap(AFPServerUAM.init(name:))
         let uamAllowed: Bool = {

@@ -252,11 +252,12 @@ extension PlatformBridge {
         nil
     }
 
-    static func writeClipboard(text: String?, pngImage: Data?) {
+    @discardableResult
+    static func writeClipboard(text: String?, pngImage: Data?) -> Bool {
         if let text {
             copyToClipboard(text)
         }
-        _ = pngImage
+        return pngImage == nil
     }
 
     static func clipboardChangeGeneration() -> Int {
@@ -296,6 +297,10 @@ extension PlatformBridge {
         }
     }
 
+    /// The browser gives a page only a handle of the folder that the user picks. ``pickSharedFolders`` can share
+    /// that, but it has no path for files to be read from or written to.
+    nonisolated static var supportsFolderPaths: Bool { false }
+
     static var supportsSharedFolderPicker: Bool {
         WASIFSAccessBridge.shared.isSupported
     }
@@ -310,8 +315,10 @@ extension PlatformBridge {
 
     static func pickSharedFolders(
         readOnly: Bool,
+        allowsMultipleSelection: Bool = true,
         completion: @escaping @MainActor ([(name: String, path: String, readOnly: Bool)]) -> Void
     ) {
+        _ = allowsMultipleSelection // The browser's picker always gives one folder.
         guard WASIFSAccessBridge.shared.isSupported else {
             completion([])
             return
@@ -368,7 +375,7 @@ extension PlatformBridge {
         allowsMultipleSelection: Bool = false,
         completion: @escaping @MainActor ([URL]) -> Void
     ) {
-        _ = (title, prompt)
+        _ = (title, prompt, canChooseDirectories)
         if canChooseFiles {
             WASIBrowserFilePicker.shared.pickFiles(
                 allowsMultipleSelection: allowsMultipleSelection,
@@ -376,25 +383,7 @@ extension PlatformBridge {
             )
             return
         }
-        if canChooseDirectories {
-            guard WASIFSAccessBridge.shared.isSupported else {
-                WASIAssetRegistry.log(3, "Directory picker is not supported in this browser.")
-                completion([])
-                return
-            }
-            WASIFSAccessBridge.shared.startPickSharedDirectory(readOnly: false) { result in
-                switch result {
-                case .success(let picked?):
-                    completion([URL(fileURLWithPath: picked.handleID, isDirectory: true)])
-                case .success(nil):
-                    completion([])
-                case .failure(let error):
-                    WASIAssetRegistry.log(3, "Directory picker error: \(error)")
-                    completion([])
-                }
-            }
-            return
-        }
+        // A folder from the browser has no path (``supportsFolderPaths``).
         completion([])
     }
 
@@ -488,31 +477,6 @@ extension PlatformBridge {
         // Delegate JPEG, GIF, WebP, BMP, QuickTime-embedded JPEG inside PICT, etc. to the browser's
         // native `createImageBitmap` + 2D canvas `getImageData()` decoder.
         return await WASIBrowserImageDecoder.shared.decode(data)
-    }
-
-    @discardableResult
-    nonisolated static func writePNG(rgba: [UInt8], width: Int, height: Int, to url: URL) -> Bool {
-        guard width > 0, height > 0, rgba.count >= width * height * 4,
-              let pngData = MacIconParser.encodePNG(
-                  rgba: Data(rgba.prefix(width * height * 4)),
-                  width: width,
-                  height: height
-              ) else {
-            return false
-        }
-        do {
-            let parent = url.deletingLastPathComponent()
-            if !parent.path.isEmpty {
-                try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-            }
-            try pngData.write(to: url)
-            if url.isFileURL, url.path.hasPrefix(exportVirtualPrefix) {
-                finalizeExportFile(at: url)
-            }
-            return true
-        } catch {
-            return false
-        }
     }
 
     nonisolated static func readXattr(_ path: String, name: String) -> Data? {

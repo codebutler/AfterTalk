@@ -140,6 +140,9 @@ public actor AFPFuseFileSystem {
     private var openDirs: [UInt64: OpenDirHandle] = [:]
     /// Dates set on files while they were open for writing, by FUSE node (``restoreDate(of:)``).
     private var datesToRestore: [UInt64: Date] = [:]
+    /// How many changes of its length each open file has had that the server's catalog may not show yet, by FUSE node
+    /// (``withOwnLength(_:)``).
+    private var resizedWhileOpen: [UInt64: Int] = [:]
 
     /// Creates a FUSE dispatcher bound to an already-connected `AFPClient` and open AFP volume.
     ///
@@ -340,6 +343,7 @@ public actor AFPFuseFileSystem {
         openForks.removeAll()
         openFileDescriptors.removeAll()
         datesToRestore.removeAll()
+        resizedWhileOpen.removeAll()
         openDirs.removeAll()
         for b in bindings where b.generation == currentGen {
             try? await client.closeFork(b.forkRefNum)
@@ -376,6 +380,8 @@ public actor AFPFuseFileSystem {
         let clearedForks = openForks.count
         currentVolumeID = outcome.value
         reconnectGeneration = outcome.generation
+        // The old session's forks are closed, so the server's catalog has their lengths.
+        resizedWhileOpen.removeAll()
         needsReconnect = false
         // Invalidate all session-scoped AFP OForkRefNums from the previous session;
         // ensureValidFork() will lazily reopen them via FPOpenFork on the next I/O.
@@ -530,7 +536,7 @@ public actor AFPFuseFileSystem {
             if info.name.isEmpty {
                 info.name = afpName
             }
-            let item = AFPFuseItem(from: info, parentDirectoryID: parentAFPDirID)
+            let item = withOwnLength(AFPFuseItem(from: info, parentDirectoryID: parentAFPDirID))
             cache.upsert(item, lookedUpAs: afpName)
             let entry = makeEntryOut(for: item)
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: entry.encode())
@@ -568,13 +574,25 @@ public actor AFPFuseFileSystem {
             }
             if info.parentDirectoryID == 0 { info.parentDirectoryID = cached.parentDirectoryID }
             if info.name.isEmpty { info.name = cached.name }
-            let refreshed = AFPFuseItem(from: info, parentDirectoryID: cached.parentDirectoryID)
+            let refreshed = withOwnLength(AFPFuseItem(from: info, parentDirectoryID: cached.parentDirectoryID))
             cache.upsert(refreshed)
             let out = FuseAttrOut(attrValid: config.attrTimeoutSeconds, attr: makeAttr(for: refreshed))
             return FuseOutHeader.encodeSuccess(unique: header.unique, payload: out.encode())
         } catch {
             return encodeAFPError(error, unique: header.unique)
         }
+    }
+
+    /// An item as the server describes it, but with our own record of its length while we write to it.
+    ///
+    /// The server answers from its catalog, and a Mac brings the entry of an open file up to date only when the file is
+    /// flushed or closed (*Inside Macintosh: Files*, PBFlushFile). The kernel takes the length as the end of the file,
+    /// so with the older one a program that appends would overwrite what it has just written.
+    private func withOwnLength(_ item: AFPFuseItem) -> AFPFuseItem {
+        guard resizedWhileOpen[item.fuseNodeID] != nil, let own = cache.get(fuseNodeID: item.fuseNodeID) else { return item }
+        var item = item
+        item.dataForkLength = own.dataForkLength
+        return item
     }
 
     private func refreshRootItem() async throws -> AFPFuseItem {
@@ -625,6 +643,7 @@ public actor AFPFuseFileSystem {
                         let forkRef = try await ensureValidFork(for: req.fh, requireWrite: true)
                         try await client.setForkParams(forkRef, length: newSize, resourceFork: false)
                     }
+                    resizedWhileOpen[header.nodeid, default: 0] += 1
                 } else {
                     try await performWithReconnect(.mustNotRepeat) {
                         let ref = try await client.openFork(
@@ -765,7 +784,7 @@ public actor AFPFuseFileSystem {
             ]
 
             for child in children {
-                let item = AFPFuseItem(from: child, parentDirectoryID: afpDirID)
+                let item = withOwnLength(AFPFuseItem(from: child, parentDirectoryID: afpDirID))
                 cache.upsert(item)
                 let posixName = afpNameToPosix(item.name)
                 let dtype = item.isDirectory ? FuseProtocolConstants.dtDir : FuseProtocolConstants.dtReg
@@ -805,7 +824,8 @@ public actor AFPFuseFileSystem {
                 if out.count + needed > maxBytes { break }
                 let entryOut: FuseEntryOut
                 if let item = entry.item {
-                    entryOut = makeEntryOut(for: item)
+                    // The file may have been written to since the folder was read, and the cache then knows more.
+                    entryOut = makeEntryOut(for: cache.get(fuseNodeID: item.fuseNodeID) ?? item)
                 } else {
                     // "." and ".." in READDIRPLUS carry nodeid = 0 so kernel skips refcount bump
                     let dirAttr = FuseAttr(
@@ -896,10 +916,13 @@ public actor AFPFuseFileSystem {
                 return (ref, gen)
             }
 
-            if wantsTrunc, var fresh = cache.get(fuseNodeID: header.nodeid) {
-                fresh.dataForkLength = 0
-                cache.upsert(fresh)
-                item = fresh
+            if wantsTrunc {
+                resizedWhileOpen[header.nodeid, default: 0] += 1
+                if var fresh = cache.get(fuseNodeID: header.nodeid) {
+                    fresh.dataForkLength = 0
+                    cache.upsert(fresh)
+                    item = fresh
+                }
             }
 
             let fh = allocateHandleID()
@@ -1039,6 +1062,7 @@ public actor AFPFuseFileSystem {
                     item.modificationDate = Date()
                     cache.upsert(item)
                 }
+                resizedWhileOpen[descriptor.fuseNodeID, default: 0] += 1
             }
 
             let out = FuseWriteOut(size: UInt32(written))
@@ -1068,6 +1092,7 @@ public actor AFPFuseFileSystem {
               binding.generation == reconnectGeneration else {
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         }
+        let resizes = resizedWhileOpen[descriptor.fuseNodeID]
         do {
             try await performWithReconnect(.mustNotRepeat) {
                 try await client.flushFork(binding.forkRefNum)
@@ -1075,6 +1100,9 @@ public actor AFPFuseFileSystem {
         } catch {
             return encodeAFPError(error, unique: header.unique)
         }
+        // The server's catalog is right again, and it also has what others added to the file. Only a write that came
+        // in during the flush still needs our own length.
+        if resizedWhileOpen[descriptor.fuseNodeID] == resizes { resizedWhileOpen[descriptor.fuseNodeID] = nil }
         await restoreDate(of: descriptor.fuseNodeID)
         return FuseOutHeader.encodeSuccess(unique: header.unique)
     }
@@ -1091,6 +1119,7 @@ public actor AFPFuseFileSystem {
         }
         if let nodeID = descriptor?.fuseNodeID, !openFileDescriptors.values.contains(where: { $0.writable && $0.fuseNodeID == nodeID }) {
             datesToRestore[nodeID] = nil
+            resizedWhileOpen[nodeID] = nil
         }
         return FuseOutHeader.encodeSuccess(unique: header.unique)
     }
@@ -1366,6 +1395,35 @@ public actor AFPFuseFileSystem {
         return FuseOutHeader.encodeSuccess(unique: header.unique, payload: xattrData)
     }
 
+    /// The error when `setxattr(2)` may only create an attribute and it is there, or only replace it and it is missing.
+    ///
+    /// Asks the server, because another computer may have changed the file. AFP has no call that checks and writes in
+    /// one step, so a change between this answer and the write is still lost.
+    private func conflict(of request: FuseSetxattrIn, with item: AFPFuseItem) async throws -> FuseErrno? {
+        let mustCreate = request.flags & FuseSetxattrIn.create != 0
+        let mustReplace = request.flags & FuseSetxattrIn.replace != 0
+        guard mustCreate || mustReplace,
+              [AFPFuseXattrName.finderInfo, AFPFuseXattrName.resourceFork].contains(request.name) else { return nil }
+        guard !(mustCreate && mustReplace) else { return .einval }
+
+        let isRoot = item.afpNodeID == 2
+        let info = try await performWithReconnect(.safeToRepeat) {
+            try await client.getFileDirParams(
+                volumeID: currentVolumeID,
+                directoryID: isRoot ? 2 : item.parentDirectoryID,
+                path: isRoot ? "" : item.name
+            )
+        }
+        if request.name == AFPFuseXattrName.finderInfo {
+            // Every file has Finder info on the server. While it is all zeros nobody has set it, so it can be created.
+            let isSet = info.finderInfo?.data.contains { $0 != 0 } ?? false
+            return mustCreate && isSet ? .eexist : nil
+        }
+        let isPresent = info.resourceForkLength > 0
+        if mustCreate { return isPresent ? .eexist : nil }
+        return isPresent ? nil : .enodata
+    }
+
     private func handleSetxattr(header: FuseInHeader, payload: Data) async -> Data {
         guard !config.readOnly else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .erofs)
@@ -1378,6 +1436,9 @@ public actor AFPFuseFileSystem {
         }
 
         do {
+            if let errno = try await conflict(of: req, with: item) {
+                return FuseOutHeader.encodeError(unique: header.unique, errno: errno)
+            }
             switch req.name {
             case AFPFuseXattrName.finderInfo:
                 guard req.value.count == 32 else {

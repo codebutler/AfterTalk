@@ -108,78 +108,7 @@ public enum MacIconParser {
         let (requiredBytes, ov2) = pixelCount.multipliedReportingOverflow(by: 4)
         guard !ov2, rgba.count >= requiredBytes else { return nil }
 
-        // PNG 8-byte signature (ISO/IEC 15948 §5.2)
-        var out = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-
-        func appendBE32(_ data: inout Data, _ value: UInt32) {
-            data.append(UInt8((value >> 24) & 0xFF))
-            data.append(UInt8((value >> 16) & 0xFF))
-            data.append(UInt8((value >> 8) & 0xFF))
-            data.append(UInt8(value & 0xFF))
-        }
-
-        func appendChunk(_ type: [UInt8], _ payload: Data) {
-            appendBE32(&out, UInt32(payload.count))
-            out.append(contentsOf: type)
-            out.append(payload)
-            appendBE32(&out, CRC32.pngChunk(type: type, data: payload))
-        }
-
-        // IHDR: 13-byte image header (ISO/IEC 15948 §11.2.2)
-        var ihdr = Data(capacity: 13)
-        appendBE32(&ihdr, UInt32(width))
-        appendBE32(&ihdr, UInt32(height))
-        ihdr.append(8) // bit depth = 8
-        ihdr.append(6) // color type = 6 (truecolor + alpha / RGBA)
-        ihdr.append(0) // compression method = 0 (deflate)
-        ihdr.append(0) // filter method = 0 (adaptive)
-        ihdr.append(0) // interlace method = 0 (none)
-        appendChunk([0x49, 0x48, 0x44, 0x52], ihdr) // "IHDR"
-
-        // Filtered scanlines: filter type 0 (None) + width * 4 RGBA bytes per row (ISO/IEC 15948 §9.2)
-        let rowBytes = width * 4
-        var scanlines = [UInt8]()
-        scanlines.reserveCapacity(height * (1 + rowBytes))
-        let rgbaBase = rgba.startIndex
-        for y in 0..<height {
-            scanlines.append(0)
-            let start = rgbaBase + y * rowBytes
-            scanlines.append(contentsOf: rgba[start..<(start + rowBytes)])
-        }
-
-        // RFC 1950 zlib stream wrapping RFC 1951 §3.2.4 uncompressed stored blocks (BTYPE=00)
-        var zlib = Data(capacity: scanlines.count + (scanlines.count / 65535 + 1) * 5 + 6)
-        zlib.append(0x78) // CMF: CM=8 (deflate), CINFO=7 (32K window)
-        zlib.append(0x01) // FLG: FCHECK satisfies (0x78*256 + 0x01) % 31 == 0
-
-        var offset = 0
-        while offset < scanlines.count {
-            let blockLen = min(65535, scanlines.count - offset)
-            let isFinal: UInt8 = (offset + blockLen >= scanlines.count) ? 0x01 : 0x00
-            zlib.append(isFinal) // BFINAL + BTYPE=00 (stored)
-            let len16 = UInt16(blockLen)
-            let nlen16 = ~len16
-            zlib.append(UInt8(len16 & 0xFF))
-            zlib.append(UInt8(len16 >> 8))
-            zlib.append(UInt8(nlen16 & 0xFF))
-            zlib.append(UInt8(nlen16 >> 8))
-            zlib.append(contentsOf: scanlines[offset..<(offset + blockLen)])
-            offset += blockLen
-        }
-
-        // RFC 1950 §8.2 Adler-32 checksum (big-endian)
-        var s1: UInt32 = 1
-        var s2: UInt32 = 0
-        for b in scanlines {
-            s1 = (s1 + UInt32(b)) % 65521
-            s2 = (s2 + s1) % 65521
-        }
-        appendBE32(&zlib, (s2 << 16) | s1)
-        appendChunk([0x49, 0x44, 0x41, 0x54], zlib) // "IDAT"
-
-        // IEND: empty trailer chunk (ISO/IEC 15948 §11.2.5)
-        appendChunk([0x49, 0x45, 0x4E, 0x44], Data()) // "IEND"
-        return out
+        return PNGWriter.png(width: width, height: height, rgba: [UInt8](rgba))
     }
 
     /// Result of extracting an icon from a Classic Mac resource fork, including the

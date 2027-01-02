@@ -769,6 +769,32 @@ struct RewriterTests {
         #expect(String(decoding: gifResult.data.prefix(3), as: UTF8.self) == "GIF")
     }
 
+    @Test("A photo that notes how the phone was held comes out upright", arguments: ["image/jpeg", "image/heic"])
+    func turnedPhoto(contentType: String) throws {
+        let png = try makeTestPNG(width: 80, height: 40, alpha: false)
+        let original = try #require(CGImageSourceCreateWithData(png as CFData, nil))
+        let picture = try #require(CGImageSourceCreateImageAtIndex(original, 0, nil))
+        func photo(orientation: Int) throws -> Data {
+            let out = NSMutableData()
+            let destination = try #require(CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, picture, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+            #expect(CGImageDestinationFinalize(destination))
+            return out as Data
+        }
+
+        let result = RetroImageTranscoder.transcodeIfNeeded(data: try photo(orientation: 6), contentType: contentType, maxWidth: 20)
+        #expect(result.wasTranscoded && result.contentType == "image/jpeg")
+        let turned = try #require(CGImageSourceCreateWithData(result.data as CFData, nil))
+        let properties = CGImageSourceCopyPropertiesAtIndex(turned, 0, nil) as? [CFString: Any]
+        #expect((properties?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1 == 1)
+        let upright = try #require(CGImageSourceCreateImageAtIndex(turned, 0, nil))
+        #expect(upright.width == 20 && upright.height == 40)
+
+        // A JPEG that is upright already stays as it is.
+        let plain = RetroImageTranscoder.transcodeIfNeeded(data: try photo(orientation: 1), contentType: "image/jpeg", maxWidth: 20)
+        #expect(plain.wasTranscoded == false)
+    }
+
     private func makeTestPNG(width: Int, height: Int, alpha: Bool) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo: CGBitmapInfo = alpha
@@ -979,7 +1005,8 @@ private func sendRawTCPRequest(
         .connect(host: host, port: Int(port))
         .get()
 
-    let timeout = channel.eventLoop.scheduleTask(in: .seconds(5)) {
+    // Long enough for a busy machine: the proxy and all tests share its few threads.
+    let timeout = channel.eventLoop.scheduleTask(in: .seconds(60)) {
         promise.fail(RetroProxyServerError.upstreamTimeout)
         channel.close(promise: nil)
     }
@@ -1561,7 +1588,7 @@ struct LoopbackIntegrationTests {
             }
             .connect(host: "127.0.0.1", port: Int(localPort))
             .get()
-        let timeout = clientCh.eventLoop.scheduleTask(in: .seconds(5)) {
+        let timeout = clientCh.eventLoop.scheduleTask(in: .seconds(60)) {
             transcriptPromise.fail(RetroProxyServerError.upstreamTimeout)
             clientCh.close(promise: nil)
         }

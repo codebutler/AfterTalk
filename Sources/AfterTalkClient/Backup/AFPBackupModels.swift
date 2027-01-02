@@ -58,7 +58,7 @@ public enum AFPBackupScheduleInterval: String, Codable, CaseIterable, Sendable, 
 
     /// Parse a user-supplied CLI/MCP schedule string (case-insensitive).
     public static func parse(_ raw: String) -> AFPBackupScheduleInterval? {
-        let trimmed = raw.afpTrimmedASCII().lowercased()
+        let trimmed = raw.trimmingASCIIWhitespace().lowercased()
         switch trimmed {
         case "manual", "none", "off": return .manual
         case "hourly", "hour", "1h": return .hourly
@@ -160,6 +160,9 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
     /// When the server, volume or folder of this target was last changed, for the overdue warning.
     /// ``AFPBackupManager/upsertJob(_:credentials:)`` sets it.
     public var sourceChangedAt: Date?
+    /// The ``destinationPath`` of the last successful run. ``AFPBackupManager`` sets it. When that folder is missing
+    /// later, its disk is probably not connected.
+    public var lastUsedDestination: String?
 
     /// The folder of the server that this target backs up.
     var source: AFPBackupSource {
@@ -239,15 +242,20 @@ public struct AFPBackupJobConfig: Codable, Identifiable, Equatable, Sendable {
         remoteSubpath: String,
         destinationPath: String
     ) -> String {
-        let source = [
+        "auto-" + hash(of: [
             transport.transportType.lowercased(), transport.host.lowercased(), String(transport.port),
             transport.interface ?? "", username, volumeName, remoteSubpath, destinationPath,
-        ].joined(separator: "\u{0}")
+        ])
+    }
+
+    /// A short name for a list of texts that is the same each time.
+    static func hash(of parts: [String]) -> String {
+        let source = parts.joined(separator: "\u{0}")
         #if os(WASI)
         // No crypto library there. The ID only has to be the same each time.
-        return "auto-" + Data(source.utf8).afpLowercaseHexString()
+        return Data(source.utf8).afpLowercaseHexString()
         #else
-        return "auto-" + Data(SHA256.hash(data: Data(source.utf8)).prefix(16)).afpLowercaseHexString()
+        return Data(SHA256.hash(data: Data(source.utf8)).prefix(16)).afpLowercaseHexString()
         #endif
     }
 }
@@ -508,6 +516,45 @@ public struct AFPBackupSnapshotManifest: Codable, Identifiable, Equatable, Senda
         var copy = self
         copy.entries = []
         return copy
+    }
+
+    /// A manifest read from disk without its file records, which are skipped and never take up memory.
+    struct Summary: Decodable {
+        let manifest: AFPBackupSnapshotManifest
+
+        private enum CodingKeys: String, CodingKey {
+            case schemaVersion, id, jobID, jobName, serverName, volumeName, remoteSubpath, contentSubdirectory
+            case snapshotPath, previousSnapshotID, startedAt, completedAt, durationSeconds, status, filesCopied
+            case filesSkipped, directoriesCreated, bytesTransferred, totalLogicalBytes, errors, source
+        }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            manifest = AFPBackupSnapshotManifest(
+                schemaVersion: try values.decode(Int.self, forKey: .schemaVersion),
+                id: try values.decode(String.self, forKey: .id),
+                jobID: try values.decode(String.self, forKey: .jobID),
+                jobName: try values.decode(String.self, forKey: .jobName),
+                serverName: try values.decode(String.self, forKey: .serverName),
+                volumeName: try values.decode(String.self, forKey: .volumeName),
+                remoteSubpath: try values.decode(String.self, forKey: .remoteSubpath),
+                contentSubdirectory: try values.decode(String.self, forKey: .contentSubdirectory),
+                snapshotPath: try values.decode(String.self, forKey: .snapshotPath),
+                previousSnapshotID: try values.decodeIfPresent(String.self, forKey: .previousSnapshotID),
+                startedAt: try values.decode(Date.self, forKey: .startedAt),
+                completedAt: try values.decode(Date.self, forKey: .completedAt),
+                durationSeconds: try values.decode(Double.self, forKey: .durationSeconds),
+                status: try values.decode(AFPBackupSnapshotStatus.self, forKey: .status),
+                filesCopied: try values.decode(Int.self, forKey: .filesCopied),
+                filesSkipped: try values.decode(Int.self, forKey: .filesSkipped),
+                directoriesCreated: try values.decode(Int.self, forKey: .directoriesCreated),
+                bytesTransferred: try values.decode(Int64.self, forKey: .bytesTransferred),
+                totalLogicalBytes: try values.decode(Int64.self, forKey: .totalLogicalBytes),
+                errors: try values.decode([AFPBackupFileError].self, forKey: .errors),
+                entries: [],
+                source: try values.decodeIfPresent(AFPBackupSource.self, forKey: .source)
+            )
+        }
     }
 }
 
@@ -840,21 +887,6 @@ public enum AFPBackupError: Error, LocalizedError, Sendable {
 // MARK: - Pure Swift WASI-Safe Helpers
 
 extension String {
-    /// Pure-Swift ASCII whitespace trimmer (avoids NSString bridging on WASI).
-    func afpTrimmedASCII() -> String {
-        let isSpace: (Character) -> Bool = { ch in
-            ch == " " || ch == "\t" || ch == "\n" || ch == "\r"
-        }
-        var start = startIndex
-        while start < endIndex, isSpace(self[start]) {
-            start = index(after: start)
-        }
-        var end = endIndex
-        while end > start, isSpace(self[index(before: end)]) {
-            end = index(before: end)
-        }
-        return String(self[start..<end])
-    }
 }
 
 extension Data {

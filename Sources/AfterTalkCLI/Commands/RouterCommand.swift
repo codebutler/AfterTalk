@@ -104,21 +104,8 @@ struct RouterCommand: AsyncParsableCommand {
 
             let router = AppleTalkRouter(config: routerConfig)
 
-            // Install graceful SIGINT / SIGTERM handler
-            signal(SIGINT, SIG_IGN)
-            signal(SIGTERM, SIG_IGN)
-            let (stopStream, stopContinuation) = AsyncStream.makeStream(of: Void.self)
-            let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-            let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-            sigInt.setEventHandler { stopContinuation.yield(()) }
-            sigTerm.setEventHandler { stopContinuation.yield(()) }
-            sigInt.resume()
-            sigTerm.resume()
-            defer {
-                sigInt.cancel()
-                sigTerm.cancel()
-                stopContinuation.finish()
-            }
+            // Created before the start, so that a signal during it also leads to a clean shutdown.
+            let shutdown = ShutdownSignal(endsOnSecondSignal: false)
 
             let portCount = routerConfig.ports.count
             print("Starting AfterTalk AppleTalk Router (\(portCount) port\(portCount == 1 ? "" : "s"))...")
@@ -151,9 +138,7 @@ struct RouterCommand: AsyncParsableCommand {
 
             // Wait for SIGINT / SIGTERM while emitting a 24-hour anonymous heartbeat
             await CLIServerTelemetry.withHeartbeat {
-                for await _ in stopStream {
-                    break
-                }
+                await shutdown.wait()
             }
 
             monitorTask.cancel()
@@ -179,6 +164,7 @@ struct RouterCommand: AsyncParsableCommand {
                     phaseStr = ""
                 }
                 printLine("  - \(p.id) [\(p.kind.displayName), \(p.seedMode.displayName)\(phaseStr)] addr=\(addrStr) range=\(rangeStr) zones=\(zoneStr) rx=\(p.rxPackets) tx=\(p.txPackets) fwd=\(p.forwardedPackets) drop=\(p.droppedPackets)")
+                if let problem = p.problem { printLine("    Can't connect, trying again: \(problem)") }
             }
 
             print("Routing Table (\(snap.routes.count)):")

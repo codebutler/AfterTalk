@@ -772,6 +772,7 @@ targets:
         PRODUCT_NAME: AppleTalkP2P
         DEFINES_MODULE: YES
     dependencies:
+      - target: AfterTalkChat
       - target: HybridCrypto
       - target: AppleTalkCore
       - target: AppleTalkRouter
@@ -932,6 +933,7 @@ targets:
           - "NonisolatedNonsendingByDefault"
     dependencies:
       - target: AppleTalkCore
+      - target: HybridCrypto
       - target: TimeServer
       - target: Utilities
       - package: swift-log
@@ -1004,6 +1006,7 @@ targets:
           - "-strict-memory-safety"
     dependencies:
       - target: AFPServer
+      - target: AFPSession
       - target: Utilities
       - package: swift-log
         product: Logging

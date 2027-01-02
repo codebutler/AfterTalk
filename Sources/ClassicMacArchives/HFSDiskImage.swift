@@ -254,7 +254,7 @@ public struct HFSVolume: Sendable {
 
     /// Quick detection check returning `true` if `data` unwraps to a supported Classic HFS volume.
     public static func isSupportedDiskImage(_ data: Data) -> Bool {
-        return (try? unwrapVolumeData(data)) != nil
+        return isSupportedDiskImage(dataFork: data, resourceFork: nil)
     }
 
     /// Quick detection check returning `true` if `(dataFork, resourceFork)` unwraps to a supported
@@ -267,14 +267,25 @@ public struct HFSVolume: Sendable {
     /// image (up to 256 MiB). Whether the expanded image holds a Classic HFS volume is therefore
     /// only known once ``parse(dataFork:resourceFork:)`` runs.
     public static func isSupportedDiskImage(dataFork: Data, resourceFork: Data?) -> Bool {
-        if let resourceFork, !resourceFork.isEmpty {
-            do {
-                if try parseNDIFChunkMap(resourceFork: resourceFork) != nil { return true }
-            } catch {
-                return false
-            }
+        (try? probe(dataFork: dataFork, resourceFork: resourceFork)) ?? false
+    }
+
+    /// Whether the data holds a disk image, as far as the check goes. Throws why it can't be read if it is one.
+    private static func probe(dataFork: Data, resourceFork: Data?) throws -> Bool {
+        if let resourceFork, !resourceFork.isEmpty, try parseNDIFChunkMap(resourceFork: resourceFork) != nil {
+            return true
         }
-        return (try? unwrapVolumeData(dataFork, resourceFork: resourceFork)) != nil
+        return try unwrapVolumeData(dataFork, resourceFork: resourceFork) != nil
+    }
+
+    /// Whether the data is a disk image, also one that ``parse(dataFork:resourceFork:)`` refuses because it is damaged
+    /// or has another file system. The error of `parse` then tells the reason.
+    public static func isDiskImage(dataFork: Data, resourceFork: Data?) -> Bool {
+        do {
+            return try probe(dataFork: dataFork, resourceFork: resourceFork)
+        } catch {
+            return true
+        }
     }
 
     /// Number of bytes ``parse(dataFork:resourceFork:)`` will allocate to expand a Disk Copy 6.x NDIF
@@ -309,7 +320,11 @@ public struct HFSVolume: Sendable {
     /// whose `'bcem'` chunk map lives in the resource fork (`DRVR 0 .HDI` / `Disk_Copy_6.3.2.pef`,
     /// `docs/reverse-engineering/08-archives-media.md` §3.2).
     public static func parse(dataFork: Data, resourceFork: Data?) throws -> HFSVolume {
-        let (volumeSlice, container, dc42Valid) = try unwrapVolumeData(dataFork, resourceFork: resourceFork)
+        guard let (volumeSlice, container, dc42Valid) = try unwrapVolumeData(dataFork, resourceFork: resourceFork) else {
+            throw ClassicMacArchiveError.unsupportedDiskImageFormat(
+                "No Classic HFS volume found (checked Raw HFS, Disk Copy 4.2, and Apple Partition Map)"
+            )
+        }
 
         // Master Directory Block (MDB) begins at logical sector 2 (byte offset 1024).
         let mdbOffset = 1024
@@ -642,11 +657,13 @@ public struct HFSVolume: Sendable {
     /// MacBinary containers to locate the HFS volume slice.
     ///
     /// - Parameter macBinaryDepth: MacBinary wrappers already removed (see ``maxMacBinaryWrappers``).
+    /// - Returns: `nil` when nothing in the data looks like a disk image.
+    /// - Throws: Why a disk image can't be read.
     private static func unwrapVolumeData(
         _ data: Data,
         resourceFork: Data? = nil,
         macBinaryDepth: Int = 0
-    ) throws -> (Data, HFSDiskImageContainer, Bool?) {
+    ) throws -> (Data, HFSDiskImageContainer, Bool?)? {
         // 0. Disk Copy 6.x NDIF ('bcem' chunk map in resource fork + data fork;
         //    verified against Disk Copy 6.3.2 DRVR 0 .HDI & Disk_Copy_6.3.2.pef, 08-archives-media.md §3.2).
         if let rsrc = resourceFork, !rsrc.isEmpty,
@@ -764,9 +781,7 @@ public struct HFSVolume: Sendable {
             }
         }
 
-        throw ClassicMacArchiveError.unsupportedDiskImageFormat(
-            "No Classic HFS volume found (checked Raw HFS, Disk Copy 4.2, and Apple Partition Map)"
-        )
+        return nil
     }
 
     /// Whether an HFS volume only surrounds an HFS Plus volume, as Mac OS 8.1 to 9.2 make them.
@@ -1079,7 +1094,7 @@ public struct HFSVolume: Sendable {
     ///   `offset = (((ctrl & 0x03) << 8) | nextByte) + 1` (`1..1024`).
     /// - `ctrl & 0x40 != 0`: 3-byte back-reference: `len = (ctrl & 0x3F) + 4` (`4..67`),
     ///   `offset = ((b1 << 8) | b2) + 1` (`1..65536`).
-    private static func decompressADC(_ input: Data, expectedLength: Int) throws -> Data {
+    static func decompressADC(_ input: Data, expectedLength: Int) throws -> Data {
         let bytes = [UInt8](input)
         var out: [UInt8] = []
         out.reserveCapacity(expectedLength)
@@ -1124,11 +1139,15 @@ public struct HFSVolume: Sendable {
                 }
             }
         }
+        // Also when the stream stops between two tokens: the rest of the sectors would read as zeros.
+        guard out.count == expectedLength else {
+            throw ClassicMacArchiveError.truncatedData("ADC stream ends after \(out.count) of \(expectedLength) bytes")
+        }
         return Data(out)
     }
 
     /// Decompress a DART 16-bit word RLE (NDIF chunk type `0x81`, `hdi2_129.pef`) stream.
-    private static func decompressDARTRLE16(_ input: Data, expectedLength: Int) throws -> Data {
+    static func decompressDARTRLE16(_ input: Data, expectedLength: Int) throws -> Data {
         let bytes = [UInt8](input)
         var out: [UInt8] = []
         out.reserveCapacity(expectedLength)
@@ -1159,6 +1178,9 @@ public struct HFSVolume: Sendable {
                 out.append(contentsOf: bytes[pos..<(pos + toCopy)])
                 pos += byteCount
             }
+        }
+        guard out.count == expectedLength else {
+            throw ClassicMacArchiveError.truncatedData("DART RLE stream ends after \(out.count) of \(expectedLength) bytes")
         }
         return Data(out)
     }

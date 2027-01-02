@@ -367,7 +367,7 @@ struct AFP3ServerTests {
         let server = try await AFPServerCore(config: config, volumes: [volume])
 
         // DSI/TCP GetStatus advertises AFP3.2, AFP3.1, AFPX03 + classic versions, DHX2, and UTF8ServerName
-        let dsiRaw = await server.buildServerInfo(forTCP: true, tcpPort: 548)
+        let dsiRaw = server.buildServerInfo(forTCP: true, tcpPort: 548)
         let dsiInfo = try AFPServerInfo(data: dsiRaw)
         #expect(dsiInfo.afpVersions == [
             "AFP3.2", "AFP3.1", "AFPX03", "AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"
@@ -383,7 +383,7 @@ struct AFP3ServerTests {
         #expect(dsiInfo.volumeIconAndMask?.count == 256)
 
         // ASP/AppleTalk GetStatus on the same server MUST NOT expose AFP 3.x or supportsUTF8ServerName
-        let aspRaw = await server.buildServerInfo(forTCP: false, tcpPort: 548)
+        let aspRaw = server.buildServerInfo(forTCP: false, tcpPort: 548)
         let aspInfo = try AFPServerInfo(data: aspRaw)
         #expect(aspInfo.afpVersions == ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"])
         #expect(!aspInfo.afpVersions.contains("AFP3.2"))
@@ -487,8 +487,8 @@ struct AFP3ServerTests {
 
     // MARK: - 3. FPLoginExt, DHX2 Wrong-Password / Unknown-User, P2P Guest Bypass, & DHX2 FPChangePassword
 
-    @Test("FPLoginExt enforces AFP 3.x version, P2P Guest bypass, DHX2 rejection, and 3-RT DHX2 FPChangePassword")
-    func loginExtP2PBypassAndDHX2PasswordChange() async throws {
+    @Test("FPLoginExt enforces AFP 3.x version, P2P Guest bypass, DHX2 rejection, and 3-RT DHX2 FPChangePassword", arguments: ["bob", ""])
+    func loginExtP2PBypassAndDHX2PasswordChange(nameInChange: String) async throws {
         let rootDir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
@@ -541,7 +541,8 @@ struct AFP3ServerTests {
             var bytes: [UInt8] = [0x24, 0x00]
             bytes.append(contentsOf: pstr("DHX2"))
             if bytes.count % 2 != 0 { bytes.append(0x00) }
-            bytes.append(contentsOf: pstr("bob"))
+            // AFP 3 clients leave the name empty and mean the user of the session.
+            bytes.append(contentsOf: pstr(nameInChange))
             if bytes.count % 2 != 0 { bytes.append(0x00) }
             bytes.append(contentsOf: authInfo)
             return Data(bytes)
@@ -661,7 +662,7 @@ struct AFP3ServerTests {
         let extRsrcLen = readBE64(parmsResp.payload, at: utf8SlotOffset + 6)
         #expect(extRsrcLen == 0)
         let unixMode = readBE32(parmsResp.payload, at: utf8SlotOffset + 6 + 8 + 8)
-        #expect(unixMode == 0o100644)
+        #expect(unixMode & 0o177600 == 0o100600)  // the rest depends on the umask
         let utf8Start = 6 + utf8NameRelOffset
         let hint = readBE32(parmsResp.payload, at: utf8Start)
         #expect(hint == 0x0800_0103)
@@ -1019,6 +1020,51 @@ struct AFP3ServerTests {
         #expect(await send(Data(setUnix), to: handler, session: session).errorCode == 0)
     }
 
+    @Test("chmod on a client changes the file, and never lets others write to it")
+    func unixPermissions() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("run.sh"), folder = root.appendingPathComponent("Folder")
+        try Data("x".utf8).write(to: file)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let volume = LocalFilesystemVolume(name: "Vol", volumeID: 1, rootPath: root)
+
+        func mode(_ name: String) throws -> Int? {
+            try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(name).path)[.posixPermissions] as? Int
+        }
+        func chmod(_ name: String, _ permissions: UInt32) async throws {
+            var params = SettableFileDirParams()
+            params.bitmap = SettableFileDirParams.unixPrivsBit
+            params.unixPermissions = permissions
+            try await volume.setFileDirParams(directoryID: 2, path: name, params: params)
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        for (wanted, result): (UInt32, Int) in [(0o100755, 0o755), (0o100777, 0o755), (0o104711, 0o711), (0o100000, 0o600)] {
+            try await chmod("run.sh", wanted)
+            #expect(try mode("run.sh") == result)
+            #expect(try await volume.getFileDirParams(directoryID: 2, path: "run.sh").unixMode == UInt16(result))
+        }
+        try await chmod("Folder", 0o040050)
+        #expect(try mode("Folder") == 0o750)
+
+        // What the host allows its group stays when the client asks for it too.
+        try FileManager.default.setAttributes([.posixPermissions: 0o664], ofItemAtPath: file.path)
+        try await chmod("run.sh", 0o100775)
+        #expect(try mode("run.sh") == 0o775)
+
+        // Clients don't see the sticky bit, so they can't mean to remove it.
+        try FileManager.default.setAttributes([.posixPermissions: 0o1770], ofItemAtPath: folder.path)
+        try await chmod("Folder", 0o040750)
+        #expect(try mode("Folder") == 0o1750)
+
+        // FPUnixPrivs: UID, GID, permissions, user access rights. Nobody can write to a read-only volume.
+        let sent = AFPSessionHandler.unixPrivs16(isDirectory: false, permissions: 0o775, uid: 2, isReadOnlyVolume: false)
+        #expect(readBE32(sent, at: 8) == 0o100775)
+        let readOnly = AFPSessionHandler.unixPrivs16(isDirectory: true, permissions: 0o775, uid: 2, isReadOnlyVolume: true)
+        #expect(readBE32(readOnly, at: 8) == 0o040555)
+    }
+
     // MARK: - 7. 100% Backwards Compatibility: Simultaneous AFP 1.1, AFP 2.1, & AFP 3.2 Sessions on One Server
 
     @Test("Simultaneous AFP 1.1, AFP 2.1, and AFP 3.2 clients share the exact same server instance cleanly")
@@ -1330,7 +1376,7 @@ struct AFP3ServerTests {
         #expect(await send(Data(discReq), to: hAlice2, session: sAlice2).errorCode == 0)
         #expect(tracker.ids == [1])
 
-        // 7. FPZzzzz (0x7A) returns non-zero sleep hours (1h normal / 24h extended)
+        // 7. FPZzzzz (0x7A) returns non-zero sleep hours (1h normal / 24h extended), and a client can say it woke up
         var zzzNormal: [UInt8] = [0x7A, 0x00]
         zzzNormal.append(contentsOf: be32(0))
         let zzzNormalResp = await send(Data(zzzNormal), to: hAlice2, session: sAlice2)
@@ -1338,10 +1384,14 @@ struct AFP3ServerTests {
         #expect(readBE32(zzzNormalResp.payload, at: 0) == 1)
 
         var zzzExtended: [UInt8] = [0x7A, 0x00]
-        zzzExtended.append(contentsOf: be32(2))
+        zzzExtended.append(contentsOf: be32(1))
         let zzzExtResp = await send(Data(zzzExtended), to: hAlice2, session: sAlice2)
         #expect(zzzExtResp.errorCode == 0)
         #expect(readBE32(zzzExtResp.payload, at: 0) == 24)
+        #expect(await sAlice2.sleepMode == .seconds(24 * 3600))
+
+        #expect(await send(Data([0x7A, 0x00] + be32(2)), to: hAlice2, session: sAlice2).errorCode == 0)
+        #expect(await sAlice2.sleepMode == nil)
     }
 
     @Test("AFP 3.2 UTF8Name 6-byte slot preserves ExtRsrcForkLen & UnixPrivs alignment (Mac OS X 10.4.6 Tiger 0xE93F/0xA33F)")
@@ -1415,7 +1465,7 @@ struct AFP3ServerTests {
         #expect(readBE64(fileResp.payload, at: 6 + 68) == 440)         // ExtRsrcForkLen (uncorrupted!)
         #expect(readBE32(fileResp.payload, at: 6 + 76) == 2)           // UnixPrivs UID
         #expect(readBE32(fileResp.payload, at: 6 + 80) == 0)           // UnixPrivs GID
-        #expect(readBE32(fileResp.payload, at: 6 + 84) == 0o100644)    // UnixPrivs POSIX mode
+        #expect(readBE32(fileResp.payload, at: 6 + 84) & 0o177600 == 0o100600) // UnixPrivs mode, the rest depends on the umask
         #expect(readBE32(fileResp.payload, at: 6 + 88) == 0x8707_0707) // UnixPrivs UA_Permissions
 
         // Verify FPOpenFork + FPGetForkParms also emit the 6-byte UTF8Name slot before subsequent fields

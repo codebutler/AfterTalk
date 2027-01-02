@@ -88,7 +88,7 @@ struct ANACommand: AsyncParsableCommand {
         @Option(name: .long, help: "TashTalk USB serial device path (e.g. /dev/cu.usbserial-...)")
         var serialDevice: String?
 
-        @Option(name: .long, help: "AURP exterior router peer (host or host:port)")
+        @Option(name: .long, help: "Remote router for the AURP tunnel (host or host:port)")
         var aurp: String?
 
         @Option(name: .long, help: "AppleTalk zone for NBP 'MLS 2.0' lookup (default: '*')")
@@ -129,7 +129,7 @@ struct ANACommand: AsyncParsableCommand {
     }
 
     struct AuthOptions: ParsableArguments {
-        @Option(name: [.short, .long], help: "Username for Mac OS X ARD 1.0/1.2 DHEX authentication. Leave it out for Classic Mac OS, which has no user names")
+        @Option(name: [.short, .long], help: "User name for Mac OS X ARD 1.0/1.2 DHEX authentication. Leave it out for Classic Mac OS, which has no user names")
         var user: String = ""
 
         @Flag(name: .long, help: "Read ANA/ARD administrator password from standard input (Classic default is 'xyzzy')")
@@ -181,7 +181,7 @@ struct ANACommand: AsyncParsableCommand {
         // AppleTalk DDP transport on authentic static socket 0x27 (39) with DDP type 0xAF (175).
         return try await transport.withClient(globalOptions: globalOptions) { client in
             let endpoint: ANAClientEndpoint
-            if let parsed = try? AddressParser.parseAddress(host) {
+            if let parsed = AddressParser.parseNodeOrSocketAddress(host) {
                 let resolvedSock = parsed.socket != 0 ? parsed.socket : ANAConstants.ddpSocket
                 endpoint = ANAClientEndpoint(
                     name: host,
@@ -333,7 +333,7 @@ struct ANACommand: AsyncParsableCommand {
                     setup: AppleTalkClientSetup(probeTimeout: .milliseconds(400))
                 ) { client in
                     let targetAddr: AppleTalkAddress
-                    if let parsed = try? AddressParser.parseAddress(host) {
+                    if let parsed = AddressParser.parseNodeOrSocketAddress(host) {
                         targetAddr = AppleTalkAddress(
                             network: parsed.network,
                             node: parsed.node,
@@ -779,7 +779,7 @@ struct ANACommand: AsyncParsableCommand {
                     throw ANAClientError.timeout("No screen update packets (0x03) received within \(captureSecs)s")
                 }
                 guard let png = fb.toPNG() else {
-                    throw ValidationError("Failed to encode \(fb.width)x\(fb.height) framebuffer as PNG")
+                    throw ValidationError("Could not encode \(fb.width)x\(fb.height) framebuffer as PNG")
                 }
                 try png.write(to: URL(fileURLWithPath: outputPath), options: .atomic)
                 printLine("Saved decoded framebuffer: \(outputPath) (\(fb.width)x\(fb.height), \(png.count) B, frames=\(frameCount), tiles=\(totalTiles), bitDepth=\(fb.bitDepth), cursor=(\(fb.cursorPosition.h),\(fb.cursorPosition.v)))")
@@ -982,7 +982,7 @@ struct ANACommand: AsyncParsableCommand {
                     do {
                         _ = try await chat.sendMessage(rawLine)
                     } catch {
-                        printLine("Failed to send message: \(error)")
+                        printLine("Could not send message: \(error)")
                         break
                     }
                 }

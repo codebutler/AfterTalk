@@ -250,6 +250,61 @@ struct ASPProtocolAuditTests {
         await server.stopListening()
     }
 
+    @Test("The nodes of one peer share a limit for open sessions, and a session without a login ends")
+    func sessionLimits() async throws {
+        let io = AuditASPIO()
+        let server = try await ASPServer(
+            name: "Limits", interface: "ltoudp", localNode: 1, network: 100,
+            timing: ASPServerTiming(tickleInterval: .seconds(3600), maintenanceTimeout: .seconds(3600)), ioFactory: { io }
+        )
+        await server.setPeerChecks(
+            origin: { $0?.network == 100 ? .localLAN : .p2pTrusted(peerID: "peer", displayName: "Peer") },
+            // Only what this node sends came over the peer's link.
+            arrivedOverLink: { $0.source.node != 99 }
+        )
+        var sessions = server.incomingSessions.makeAsyncIterator()
+        try await server.startListening()
+        /// The session ID in the reply, or zero if there is none left.
+        func open(network: UInt16, node: UInt8, tid: UInt16, sentBefore: Int) async -> UInt8 {
+            await io.inject(AppleTalkDatagram(
+                sourceNet: network, sourceNode: node, sourceSocket: 130,
+                destinationNet: 100, destinationNode: 1, destinationSocket: 250, protocolType: DDPConstants.protocolATP,
+                payload: ATPPacketBuilder.requestPacket(
+                    transactionID: tid,
+                    userBytes: UInt32(ASPConstants.functionOpen) << 24 | 130 << 16 | UInt32(ASPConstants.version),
+                    payload: Data(), exactlyOnce: true, bitmap: 1
+                )
+            ))
+            #expect(await io.waitForSent(count: sentBefore + 1))
+            // ATP header (8 bytes): the second user byte is the session ID, the last two are the error.
+            let reply = await io.sent[sentBefore].payload
+            return reply[reply.startIndex + 6] == 0 ? reply[reply.startIndex + 5] : 0
+        }
+        var count = 0
+        func open(_ network: UInt16, _ node: UInt8) async -> Bool {
+            count += 1
+            return await open(network: network, node: node, tid: UInt16(count), sentBefore: count - 1) != 0
+        }
+        for index in 0..<32 { #expect(await open(5000, UInt8(1 + index / 4))) }
+        #expect(await !open(5000, 50))
+        #expect(await open(100, 42), "another computer still gets a session")
+        #expect(await open(5000, 99), "a stranger with the peer's number does not use up the peer's sessions")
+
+        var opened: [any AFPServerSession] = []
+        for _ in 0..<34 { opened.append(try #require(await sessions.next())) }
+        #expect(opened[0].isOriginVerified && !opened[33].isOriginVerified)
+        await opened[0].noteLogin(true)
+        await server.maintainSessions(now: .now + .seconds(601))
+        for session in opened.dropFirst() {
+            await #expect(throws: (any Error).self) { try await session.receiveCommand() }
+        }
+        #expect(await open(5000, 50), "their places are free again")
+        let waiting = Task { try await opened[0].receiveCommand() }
+        try await Task.sleep(for: .milliseconds(50))
+        waiting.cancel()
+        await server.stopListening()
+    }
+
     @Test("ASPServer.sendTickle emits bitmap 0x00 (Ch. 11 p. 11-35, .XPP 0x488)")
     func serverTickleUsesZeroBitmap() async throws {
         let io = AuditASPIO()

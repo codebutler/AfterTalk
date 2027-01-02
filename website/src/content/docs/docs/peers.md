@@ -1,5 +1,5 @@
 ---
-title: Internet Peering
+title: Peer Sharing
 description: Link your vintage Mac network to a friend’s over the internet with an invite code.
 ---
 
@@ -9,11 +9,11 @@ Connections are end-to-end encrypted, and you decide what each friend can use. F
 
 ## Link with a friend
 
-1. Both of you open **Settings → Peers**. Check your **Display Name**, which your friends will see, and click **Start** if Peer Sharing is off.
+1. Both of you open **Settings → Peers**. Your friends will see your [Computer Name](/AfterTalk/docs/transports/#computer-name). Click **Start** if Peer Sharing is off.
 2. Click **Create Invite Link…** and send the link to your friend privately. It works once. You can also send your permanent code, with **Copy My Peer Code**.
 3. Have your friend click **Add Peer…**, paste the invite link or peer code, and click **Send Request**.
 4. In **Requests**, double-click the incoming request. Compare the public key fingerprint with your friend over the phone or another separate channel before approving it.
-5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or **Bridge Local Macs** so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Approve**.
+5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or **Bridge Local Macs** so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Trust**.
 
 ### Visit a public peer
 
@@ -86,4 +86,4 @@ aft p2p invite --apple-share --printing
 aft p2p status
 ```
 
-See [`aft p2p`](/AfterTalk/docs/cli/#aft-p2p--internet-peering) in the [CLI reference](/AfterTalk/docs/cli/) for everything else, such as approving requests and choosing who can open a folder.
+See [`aft p2p`](/AfterTalk/docs/cli/#aft-p2p--peer-sharing) in the [CLI reference](/AfterTalk/docs/cli/) for everything else, such as approving requests and choosing who can open a folder.

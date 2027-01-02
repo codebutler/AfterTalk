@@ -31,6 +31,8 @@ public enum AURPError: Error, CustomStringConvertible, Sendable {
     case peerRejected(Int16)
     case notOpen
     case wireLinkUnavailable
+    /// The local port that peers send to belongs to another program, or needs more rights.
+    case listenPortUnavailable(port: UInt16, errno: Int32)
 
     public var description: String {
         switch self {
@@ -51,6 +53,13 @@ public enum AURPError: Error, CustomStringConvertible, Sendable {
             return "AURP tunnel is not open"
         case .wireLinkUnavailable:
             return "AURP UDP wire link factory is not registered on this platform"
+        case .listenPortUnavailable(let port, let code):
+            #if !os(WASI)
+            if code == EACCES || code == EPERM {
+                return "UDP port \(port) needs administrator rights, so no AURP peer can connect"
+            }
+            #endif
+            return "UDP port \(port) is in use by another program, so no AURP peer can connect"
         }
     }
 }
@@ -76,11 +85,18 @@ public protocol AURPWireLink: Sendable {
     /// Forget a peer that introduced itself to a link opened without one (`listen`), because its
     /// AURP connections have ended. The link may then accept another peer's `Open-Req`.
     func releaseLearnedPeer() async
+    /// Whether `open` has to look up the peer's name, which can take long.
+    var looksUpPeer: Bool { get }
+    /// Looks up the name of a configured peer again, after the connection to it was lost.
+    /// - Returns: The peer's new identifier if it has another address now, to which packets go from then on.
+    func lookUpPeerAgain() async -> AURPDomainIdentifier?
 }
 
 public extension AURPWireLink {
     /// Links with a fixed peer have nothing to forget.
     func releaseLearnedPeer() async {}
+    var looksUpPeer: Bool { false }
+    func lookUpPeerAgain() async -> AURPDomainIdentifier? { nil }
 }
 
 /// Pluggable default UDP wire link registry so platforms without POSIX sockets (such as browser
@@ -103,16 +119,18 @@ public enum AURPWireLinkRegistry {
     }
 
     /// Create the default ``AURPWireLink`` for `(peerHost, peerPort, localPort)`.
+    /// - Parameter onlyListens: This side never contacts the peer, so it needs `localPort` itself.
     public static func makeDefault(
         peerHost: String,
         peerPort: UInt16 = AURPConstants.defaultPort,
-        localPort: UInt16 = AURPConstants.defaultPort
+        localPort: UInt16 = AURPConstants.defaultPort,
+        onlyListens: Bool = false
     ) throws -> any AURPWireLink {
         if let factory = storage.lock.withLock({ storage.customFactory }) {
             return factory(peerHost, peerPort, localPort)
         }
         #if !os(WASI)
-        return AURPUDPWireLink(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        return AURPUDPWireLink(peerHost: peerHost, peerPort: peerPort, localPort: localPort, onlyListens: onlyListens)
         #else
         throw AURPError.wireLinkUnavailable
         #endif
@@ -199,14 +217,20 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     private let peerHost: String
     private let peerPort: UInt16
     private let localPort: UInt16
+    private let onlyListens: Bool
 
     private let lock = NSLock()
     private var connection: (socket: AURPUDPSocket, endpoint: AURPUDPEndpoint)?
 
-    public init(peerHost: String, peerPort: UInt16 = AURPConstants.defaultPort, localPort: UInt16 = AURPConstants.defaultPort) {
+    /// - Parameter onlyListens: This side never contacts the peer, so it needs `localPort` itself.
+    public init(
+        peerHost: String, peerPort: UInt16 = AURPConstants.defaultPort,
+        localPort: UInt16 = AURPConstants.defaultPort, onlyListens: Bool = false
+    ) {
         self.peerHost = peerHost
         self.peerPort = peerPort
         self.localPort = localPort
+        self.onlyListens = onlyListens || AURPConstants.isWildcardPeer(peerHost)
     }
 
     deinit {
@@ -231,7 +255,7 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
 
         let localIP = Self.discoverOutboundIPv4(for: peer) ?? in_addr(s_addr: UInt32(0x7F00_0001).bigEndian)
         let endpoint = AURPUDPEndpoint(peer: isWildcardPassive ? nil : peer, onPacket: onPacket)
-        let socket = try await AURPUDPSocket.attach(endpoint, localPort: localPort)
+        let socket = try await AURPUDPSocket.attach(endpoint, localPort: localPort, needsPort: onlyListens)
         lock.withLock { connection = (socket, endpoint) }
         return (
             Self.domainIdentifier(from: localIP),
@@ -241,6 +265,16 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
 
     public func releaseLearnedPeer() async {
         lock.withLock { connection }?.endpoint.releaseLearnedPeer()
+    }
+
+    public var looksUpPeer: Bool { !AURPConstants.isWildcardPeer(peerHost) && Self.literalIPv4(peerHost) == nil }
+
+    /// A peer with a dynamic DNS name gets a new address now and then.
+    public func lookUpPeerAgain() async -> AURPDomainIdentifier? {
+        guard looksUpPeer, let endpoint = lock.withLock({ connection })?.endpoint,
+              let address = try? await Self.resolveIPv4Async(host: peerHost),
+              endpoint.movePeer(to: address) else { return nil }
+        return Self.domainIdentifier(from: address)
     }
 
     public func send(_ data: Data) async throws {
@@ -267,10 +301,7 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     /// IPv4 dotted-quad literals parse inline via `inet_pton`, while hostnames dispatch
     /// blocking `getaddrinfo(3)` onto a non-cooperative GCD queue.
     private static func resolveIPv4Async(host: String) async throws -> in_addr {
-        var direct = in_addr()
-        if unsafe inet_pton(AF_INET, host, &direct) == 1 {
-            return direct
-        }
+        if let direct = literalIPv4(host) { return direct }
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
@@ -282,11 +313,12 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         }
     }
 
-    private static func resolveIPv4(host: String) throws -> in_addr {
+    private static func literalIPv4(_ host: String) -> in_addr? {
         var direct = in_addr()
-        if unsafe inet_pton(AF_INET, host, &direct) == 1 {
-            return direct
-        }
+        return unsafe inet_pton(AF_INET, host, &direct) == 1 ? direct : nil
+    }
+
+    private static func resolveIPv4(host: String) throws -> in_addr {
         var hints = unsafe addrinfo()
         unsafe hints.ai_family = AF_INET
         #if canImport(Darwin)
@@ -383,8 +415,17 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     private var peerDI: AURPDomainIdentifier = .null
 
     private var localAddress: AppleTalkAddress
-    private var exportedRoutes: [AURPRouteTuple]
-    private var exportedZones: [UInt16: [String]]
+    /// Whether this end chose its network number itself. See ``chooseFreeNetwork()``.
+    private let choosesNetwork: Bool
+    /// What the initializer got in place of ``localAddress``'s own network.
+    private let configuredRoutes: [AURPRouteTuple]?
+    private var configuredZones: [UInt16: [String]]?
+    private var exportedRoutes: [AURPRouteTuple] {
+        configuredRoutes ?? [
+            AURPRouteTuple(rangeStart: localAddress.network, rangeEnd: localAddress.network, isExtended: true, distance: 1)
+        ]
+    }
+    private var exportedZones: [UInt16: [String]] { configuredZones ?? [localAddress.network: ["AfterTalk"]] }
 
     /// Both RFC 1504 connections with the peer, their timers, and the routes and zones it sent.
     private var session: AURPPeerSession?
@@ -396,6 +437,8 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     private var isOpen = false
     private var rxTask: Task<Void, Never>?
     private var timer = AURPSessionTimer()
+    private let peerLookupInterval: Duration
+    private var peerLookup: Task<Void, Never>?
     private var rxContinuation: AsyncStream<Data>.Continuation?
 
     private var openWaiter: CheckedContinuation<Void, any Error>?
@@ -411,11 +454,14 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     /// Default timers and buffer limits match `Apple Internet Router 3.0.1` `'UCns':0`
     /// (`InitTunnel` `CODE:3:0x3666`): `tickleInterval = 30 s`, `lastHeardTimeout = 90 s`,
     /// `riReqMaxRetries = 3`, `riReqRetryInterval = 2 s`, `maxPacketSize = 1024 B`.
+    ///
+    /// - Parameter localNetwork: The network number of this end. `nil`: a random one that the peer doesn't know yet,
+    ///   because the numbers of all networks behind a router must differ.
     public init(
         peerHost: String,
         peerPort: UInt16 = AURPConstants.defaultPort,
         localPort: UInt16 = AURPConstants.defaultPort,
-        localNetwork: UInt16 = AURPConstants.defaultLocalNetwork,
+        localNetwork: UInt16? = nil,
         localNode: UInt8 = AURPConstants.defaultLocalNode,
         exportedRoutes: [AURPRouteTuple]? = nil,
         exportedZones: [UInt16: [String]]? = nil,
@@ -426,16 +472,19 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         riReqRetryInterval: Duration = .seconds(AURPConstants.defaultRetryIntervalSeconds),
         maxPacketSize: Int = AURPConstants.maxPacketSize,
         autoRespondToAEP: Bool = true,
+        peerLookupInterval: Duration = .seconds(15),
         link: (any AURPWireLink)? = nil
     ) {
         self.peerHost = peerHost
         self.peerPort = peerPort
         self.localPort = localPort
-        self.localAddress = AppleTalkAddress(network: localNetwork, node: localNode, socket: 0)
-        self.exportedRoutes = exportedRoutes ?? [
-            AURPRouteTuple(rangeStart: localNetwork, rangeEnd: localNetwork, isExtended: true, distance: 1)
-        ]
-        self.exportedZones = exportedZones ?? [localNetwork: ["AfterTalk"]]
+        self.localAddress = AppleTalkAddress(
+            network: localNetwork ?? .random(in: AURPConstants.localNetworks), node: localNode, socket: 0
+        )
+        self.choosesNetwork = localNetwork == nil
+        self.configuredRoutes = exportedRoutes
+        self.configuredZones = exportedZones
+        self.peerLookupInterval = peerLookupInterval
         self.handshakeTimeout = handshakeTimeout
         self.tickleInterval = tickleInterval
         self.lastHeardTimeout = lastHeardTimeout
@@ -448,7 +497,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
 
     /// Update exported zones dynamically (e.g., before pushing a `ZC` zone-change `RI-Upd`).
     public func setExportedZones(_ zones: [UInt16: [String]]) {
-        self.exportedZones = zones
+        self.configuredZones = zones
     }
 
     /// Enable or disable the built-in AEP Echoer responder on DDP socket 4.
@@ -482,13 +531,12 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     }
 
     public func networks(inZone zone: String) -> [AURPRouteTuple] {
-        let normalized = AURPConstants.trimWhitespace(zone)
-        if normalized.isEmpty || normalized == "*" {
+        if zone.isEmpty || zone == "*" {
             return learnedRoutes()
         }
         var matched: [AURPRouteTuple] = []
         for (net, zones) in session?.zones ?? [:] {
-            if zones.contains(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, normalized) }) {
+            if zones.contains(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, zone) }) {
                 if let route = session?.routes[net] {
                     matched.append(route)
                 } else {
@@ -567,6 +615,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             : interface
         beginSession(initiates: true, peerHost: customLink == nil ? AURPConstants.parseSpec(interface)?.peerHost ?? peerHost : peerHost)
         startReceiving(stream)
+        startFollowingPeer()
 
         do {
             try await performHandshake()
@@ -657,6 +706,20 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         }
     }
 
+    /// Looks up the peer's name from time to time while there is no connection to it.
+    private func startFollowingPeer() {
+        peerLookup = Task { [weak self, peerLookupInterval] in
+            while (try? await Task.sleep(for: peerLookupInterval)) != nil { await self?.lookUpPeerIfLost() }
+        }
+    }
+
+    private func lookUpPeerIfLost() async {
+        guard isOpen, !isPeerConnected, let moved = await link?.lookUpPeerAgain(),
+              let output = session?.movePeer(to: moved, now: .now) else { return }
+        aurpLogger.info("AURP peer \(peerHost) has another address now")
+        await apply(output)
+    }
+
     public func close() async {
         openGeneration &+= 1
         isOpening = false
@@ -686,6 +749,8 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         received.reset()
 
         timer.cancel()
+        peerLookup?.cancel()
+        peerLookup = nil
         rxTask?.cancel()
         rxTask = nil
         rxContinuation?.finish()
@@ -842,6 +907,8 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             }
         }
 
+        await chooseFreeNetwork()
+
         // Step 3: a short window for the ZI-Rsp and GDZL-Rsp replies. It is well within the last-heard
         // timeout, so a peer that answers neither still counts as connected when this returns.
         if session?.isZoneDiscoveryComplete == false {
@@ -853,6 +920,26 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
                 }
             }
         }
+    }
+
+    /// Takes another network number if a network behind the peer has this one. The networks of other tunnels are
+    /// not always in the peer's table, as a router need not connect its tunnels with each other. Two of them rarely
+    /// choose the same number.
+    private func chooseFreeNetwork() async {
+        func isTaken(_ network: UInt16) -> Bool {
+            session?.routes.values.contains { $0.rangeStart <= network && network <= $0.rangeEnd } == true
+        }
+        let old = localAddress.network
+        guard choosesNetwork, isTaken(old) else { return }
+        // A table that leaves no number free is broken, and no number would work then.
+        guard let free = (0..<1000).lazy.map({ _ in UInt16.random(in: AURPConstants.localNetworks) })
+            .first(where: { !isTaken($0) }) else { return }
+        let oldRoutes = exportedRoutes
+        localAddress = AppleTalkAddress(network: free, node: localAddress.node, socket: 0)
+        let events = oldRoutes.map { AURPEventTuple(eventCode: .netDeleted, route: $0) }
+            + exportedRoutes.map { AURPEventTuple(eventCode: .netAdded, route: $0) }
+        // Does nothing when the peer has not asked for our table yet.
+        if configuredRoutes == nil, let output = session?.push(events, now: .now) { await apply(output) }
     }
 
     private func failOpenIfPending() {

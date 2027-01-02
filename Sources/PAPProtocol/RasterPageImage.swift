@@ -583,11 +583,18 @@ public struct RasterJobLimits: Sendable, Equatable {
     /// Maximum number of pixels rendered from one job, over all of its pages.
     /// `Int64`, because `Int` is 32 bits wide in the browser build.
     public var maxTotalPixels: Int64
+    /// Maximum number of pixels in any single page, applied even to the first page (which the
+    /// job-wide total otherwise always accepts). A page is `width * height * 4` bytes of RGBA, so a
+    /// header that declares a very large page turns a few input bytes into hundreds of MB of buffer.
+    /// The default, a 22" × 34" sheet at 300 dpi (6,600 × 10,200 ≈ 67 M px ≈ 269 MB), is larger than
+    /// any real print page yet bounds one page's allocation. `Int64` for the 32-bit WASI build.
+    public var maxPixelsPerPage: Int64
 
     /// Create raster job limits.
-    public init(maxPages: Int, maxTotalPixels: Int64) {
+    public init(maxPages: Int, maxTotalPixels: Int64, maxPixelsPerPage: Int64 = 6_600 * 10_200) {
         self.maxPages = max(1, maxPages)
         self.maxTotalPixels = max(1, maxTotalPixels)
+        self.maxPixelsPerPage = max(1, maxPixelsPerPage)
     }
 
     /// Limits for page-by-page decoding, where only one page is in memory at a time:
@@ -622,7 +629,14 @@ public struct RasterJobBudget: Sendable {
     /// Reserve one `width` × `height` page. Returns `false` when a limit is reached. The first
     /// page is always accepted, so one oversized page still prints.
     public mutating func reservePage(width: Int, height: Int) -> Bool {
-        let pixels = pixelCount + Int64(width) * Int64(height)
+        // A single page is bounded even when it is the first one: the job-wide total accepts the
+        // first page at any size, so without this one oversized page would allocate unbounded.
+        let pagePixels = Int64(width) * Int64(height)
+        guard pagePixels <= limits.maxPixelsPerPage else {
+            isExhausted = true
+            return false
+        }
+        let pixels = pixelCount + pagePixels
         guard pageCount == 0 || (pageCount < limits.maxPages && pixels <= limits.maxTotalPixels) else {
             isExhausted = true
             return false
@@ -656,7 +670,7 @@ public struct RasterJobBudget: Sendable {
 /// standard PNG images (ISO/IEC 15948 / RFC 2083) and multi-page PDF 1.4 documents (ISO 32000-1).
 public enum RasterPageEncoder {
     /// PNG 8-byte file signature per ISO/IEC 15948 §5.2 (`\x89PNG\r\n\x1A\n`).
-    public static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    public static let pngSignature = PNGWriter.signature
 
     /// Encode a single ``RasterPage`` as an 8-bit RGBA PNG (ISO/IEC 15948 / RFC 2083).
     ///
@@ -667,46 +681,14 @@ public enum RasterPageEncoder {
     /// - `IDAT` chunk: RFC 1950 zlib stream containing filtered scanlines (filter type 0 = None, §9.2)
     /// - `IEND` chunk (§11.2.5)
     public static func encodePNG(_ page: RasterPage) -> Data {
-        var out = Data()
-        out.append(contentsOf: pngSignature)
-
-        // IHDR: 13 bytes (ISO/IEC 15948 §11.2.2)
-        var ihdr = Data(capacity: 13)
-        appendBE32(&ihdr, UInt32(page.width))
-        appendBE32(&ihdr, UInt32(page.height))
-        ihdr.append(8) // Bit depth = 8
-        ihdr.append(6) // Color type = 6 (Truecolor with alpha / RGBA)
-        ihdr.append(0) // Compression method = 0 (deflate/inflate)
-        ihdr.append(0) // Filter method = 0 (adaptive filtering with 5 basic types)
-        ihdr.append(0) // Interlace method = 0 (no interlace)
-        appendPNGChunk(&out, type: [0x49, 0x48, 0x44, 0x52], data: ihdr) // "IHDR"
-
-        // pHYs: 9 bytes (pixels per meter X, Y, unit specifier = 1 meter; ISO/IEC 15948 §11.3.5.3)
-        let ppmX = UInt32(max(1, Int((Double(page.dpiX) / 0.0254).rounded())))
-        let ppmY = UInt32(max(1, Int((Double(page.dpiY) / 0.0254).rounded())))
-        var phys = Data(capacity: 9)
-        appendBE32(&phys, ppmX)
-        appendBE32(&phys, ppmY)
-        phys.append(1) // Unit = meter
-        appendPNGChunk(&out, type: [0x70, 0x48, 0x59, 0x73], data: phys) // "pHYs"
-
-        // Build raw PNG scanlines: 1 filter byte (0 = None) + width * 4 RGBA bytes per row (§9.2).
-        let rowBytes = page.width * 4
-        var scanlines = [UInt8]()
-        scanlines.reserveCapacity(page.height * (1 + rowBytes))
-        for y in 0..<page.height {
-            scanlines.append(0) // Filter type 0 (None)
-            let start = y * rowBytes
-            scanlines.append(contentsOf: page.rgba[start..<(start + rowBytes)])
-        }
-
-        // Compress scanlines into a standard RFC 1950 zlib stream (Fixed Huffman RLE/LZ77).
-        let compressed = zlibCompress(scanlines, pixelStride: 4)
-        appendPNGChunk(&out, type: [0x49, 0x44, 0x41, 0x54], data: compressed) // "IDAT"
-
-        // IEND: 0 bytes (§11.2.5)
-        appendPNGChunk(&out, type: [0x49, 0x45, 0x4E, 0x44], data: Data()) // "IEND"
-        return out
+        let perMeter = { (dpi: Int) in UInt32(max(1, Int((Double(dpi) / 0.0254).rounded()))) }
+        return PNGWriter.png(
+            width: page.width,
+            height: page.height,
+            rgba: page.rgba,
+            pixelsPerMeter: (x: perMeter(page.dpiX), y: perMeter(page.dpiY)),
+            compress: { zlibCompress($0, pixelStride: 4) }
+        )
     }
 
     /// Encode one or more ``RasterPage`` pages into a self-contained multi-page PDF 1.4 document
@@ -1089,13 +1071,6 @@ public enum RasterPageEncoder {
     }
 
     // MARK: - Checksums & Framing Helpers
-
-    private static func appendPNGChunk(_ out: inout Data, type: [UInt8], data: Data) {
-        appendBE32(&out, UInt32(data.count))
-        out.append(contentsOf: type)
-        out.append(data)
-        appendBE32(&out, CRC32.pngChunk(type: type, data: data))
-    }
 
     private static func appendBE32(_ out: inout Data, _ value: UInt32) {
         out.append(UInt8((value >> 24) & 0xFF))

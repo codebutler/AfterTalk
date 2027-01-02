@@ -108,11 +108,23 @@ public enum MCPResourceRegistrar {
             return ReadResource.Result(contents: [.text(json, uri: "aftertalk://network/topology", mimeType: "application/json")])
         }
 
+        await server.addResource(Resource(
+            name: "install-aftertalk-chat",
+            uri: ClassicChatInstallGuide.resourceURI,
+            title: "Install AfterTalk Chat on a Classic Mac",
+            description: "Steps for an AI assistant to get AfterTalk Chat (System 6 to Mac OS 9), copy it to a classic Mac with the tools of this server, open it and join a room.",
+            mimeType: "text/markdown"
+        )) { _ in
+            ReadResource.Result(contents: [
+                .text(ClassicChatInstallGuide.text, uri: ClassicChatInstallGuide.resourceURI, mimeType: "text/markdown"),
+            ])
+        }
+
         if profiles.contains(.p2p) {
             await server.addResource(Resource(
                 name: "p2p-state",
                 uri: "aftertalk://p2p/state",
-                title: "P2P Trusted Peers State",
+                title: "Peer Sharing State",
                 description: "Local peer code/fingerprint, visibility, trusted peers, pending requests, and directory cache.",
                 mimeType: "application/json"
             )) { _ in

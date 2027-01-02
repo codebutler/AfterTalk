@@ -194,7 +194,7 @@ public actor DiskImageVolume: AFPServerVolume {
     public nonisolated func updateVolumeMetadata(name: String?, isReadOnly: Bool?) {
         _ = isReadOnly
         if let name {
-            let trimmed = Self.trimWhitespace(name)
+            let trimmed = name.trimmingWhitespace()
             if !trimmed.isEmpty {
                 nameBox.name = trimmed
             }
@@ -492,20 +492,11 @@ public actor DiskImageVolume: AFPServerVolume {
 
     private static func resolveVolumeName(override: String?, fallback: String) -> String {
         if let override {
-            let trimmed = trimWhitespace(override)
+            let trimmed = override.trimmingWhitespace()
             if !trimmed.isEmpty { return trimmed }
         }
-        let trimmedFallback = trimWhitespace(fallback)
+        let trimmedFallback = fallback.trimmingWhitespace()
         return trimmedFallback.isEmpty ? "Untitled" : trimmedFallback
-    }
-
-    private static func trimWhitespace(_ value: String) -> String {
-        let trimmedScalars = value.unicodeScalars
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-        return String(String.UnicodeScalarView(trimmedScalars))
     }
 }
 

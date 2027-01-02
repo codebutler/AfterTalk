@@ -50,8 +50,6 @@ public actor AFPClient {
     private let attentionRelay = AttentionStreamRelay()
     private var attentionWorkerTask: Task<Void, Never>?
     private static let maxStoredMessages = 50
-    /// Items one folder may have over AFP 3.1 and later, far more than any real one.
-    private static let maximumEntries = 1_000_000
 
     // Volume tracking
     private var openVolumes: [UInt16: AFPVolumeInfo] = [:]
@@ -277,7 +275,8 @@ public actor AFPClient {
 
     private func startAttentionWorkerIfNeeded() {
         guard attentionWorkerTask == nil else { return }
-        let (stream, continuation) = AsyncStream<UInt16>.makeStream()
+        // The newest codes say what is going on now; a server can send them faster than messages can be fetched.
+        let (stream, continuation) = AsyncStream<UInt16>.makeStream(bufferingPolicy: .bufferingNewest(64))
         attentionRelay.replace(continuation)
         attentionWorkerTask = Task { [weak self] in
             for await rawCode in stream {
@@ -336,19 +335,6 @@ public actor AFPClient {
         return try AFPCommandBuilder.parseServerMessage(data: response).message
     }
 
-    /// Stdlib-only whitespace/newline trim so WASI (`FoundationEssentials`, no `CharacterSet`) compiles cleanly.
-    private static func trimWhitespaceAndNewlines(_ s: String) -> String {
-        let scalars = s.unicodeScalars
-        guard let start = scalars.firstIndex(where: { !$0.properties.isWhitespace }) else { return "" }
-        var end = scalars.endIndex
-        while end > start {
-            let prev = scalars.index(before: end)
-            if !scalars[prev].properties.isWhitespace { break }
-            end = prev
-        }
-        return String(scalars[start..<end])
-    }
-
     /// Automatically retrieve `kLoginMessage` (`type: .login` = `0`) immediately after login when
     /// the server negotiated AFP 2.1+ and advertised `SupportsServerMessages` (`0x0008`).
     ///
@@ -358,7 +344,7 @@ public actor AFPClient {
         guard supportsServerMessages else { return }
         do {
             let text = try await getServerMessage(type: .login)
-            let trimmed = Self.trimWhitespaceAndNewlines(text)
+            let trimmed = text.trimmingWhitespace()
             guard !trimmed.isEmpty else { return }
             let notice = AFPServerNotice(kind: .loginMessage(trimmed), receivedAt: Date(), attentionCode: nil)
             recordNotice(notice)
@@ -409,7 +395,7 @@ public actor AFPClient {
         if code.hasServerMessage && isLoggedIn && !isServerDead {
             do {
                 let msg = try await getServerMessage(type: .server)
-                let trimmed = Self.trimWhitespaceAndNewlines(msg)
+                let trimmed = msg.trimmingWhitespace()
                 if !trimmed.isEmpty {
                     fetchedMessage = trimmed
                 }
@@ -1299,15 +1285,14 @@ public actor AFPClient {
         let pathType = preferredPathnameType
         let reqCount: UInt16 = 100
         var allItems: [AFPFileInfo] = []
+        // Counts the names too: they can have 64 KB each in AFP 3.
+        var limit = AFPTreeLimit()
 
         if negotiatedVersion >= .afp31 {
             // AFP 3.1+: FPEnumerateExt2 with 32-bit StartIndex and 2-byte StructSize entries.
-            // The index is 32 bits wide, so only `maximumEntries` stops a server that never ends the list.
+            // The index is 32 bits wide, so only `limit` stops a server that never ends the list.
             var currentIndex = Int32(startIndex)
             while true {
-                guard allItems.count < Self.maximumEntries else {
-                    throw AFPError.protocolError("The server lists more than \(Self.maximumEntries) items in one folder")
-                }
                 let cmd = try AFPCommandBuilder.enumerateExt2(
                     volumeID: volumeID,
                     directoryID: directoryID,
@@ -1326,6 +1311,7 @@ public actor AFPClient {
                     for i in items.indices where items[i].parentDirectoryID == 0 {
                         items[i].parentDirectoryID = directoryID
                     }
+                    try limit.count(listed: items)
                     allItems.append(contentsOf: items)
                     let (nextIndex, overflow) = currentIndex.addingReportingOverflow(Int32(items.count))
                     if overflow { break }
@@ -1363,6 +1349,7 @@ public actor AFPClient {
                     for i in items.indices where items[i].parentDirectoryID == 0 {
                         items[i].parentDirectoryID = directoryID
                     }
+                    try limit.count(listed: items)
                     allItems.append(contentsOf: items)
                     guard let count16 = UInt16(exactly: items.count) else { break }
                     let (nextIndex, overflow) = currentIndex.addingReportingOverflow(count16)
@@ -1415,6 +1402,7 @@ public actor AFPClient {
                     items[i].parentDirectoryID = directoryID
                 }
 
+                try limit.count(listed: items)
                 allItems.append(contentsOf: items)
 
                 // Guard against UInt16 wrap-around in huge directories

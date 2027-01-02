@@ -1,9 +1,6 @@
 services:
   aftertalk-daemon:
-    build:
-      context: ../..
-      dockerfile: deploy/docker/Dockerfile
-    image: aftertalk-daemon:latest
+    image: ghcr.io/codebutler/aftertalk:latest
     container_name: aftertalk-daemon
     restart: unless-stopped
     # Host networking enables EtherTalk (AF_PACKET), LToUDP, Bonjour, SLP, and NetBoot.

@@ -538,7 +538,7 @@ public enum ClassicMacUnpacker {
         if MacBinary.detectVersion(dataFork) != nil {
             return .macBinary
         }
-        if options.unpackDiskImages && HFSVolume.isSupportedDiskImage(dataFork: dataFork, resourceFork: resourceFork) {
+        if options.unpackDiskImages && HFSVolume.isDiskImage(dataFork: dataFork, resourceFork: resourceFork) {
             return .diskImage
         }
         return nil
@@ -802,7 +802,12 @@ public enum ClassicMacUnpacker {
             if case .archiveLimitExceeded = error { throw error }
             firstError = firstError ?? error
             budget.skippedEntries += 1
-            budget.warnings.append("Skipped '\(path)': \(error.errorDescription ?? String(describing: error))")
+            budget.warnings.append("Skipped '\(Self.shortened(path))': \(error.errorDescription ?? String(describing: error))")
+        }
+
+        /// The end of a long path. There can be a warning for every entry, and each is kept.
+        static func shortened(_ path: String) -> String {
+            path.utf8.count <= 512 ? path : "…" + path.suffix(200)
         }
 
         func throwIfNothingWasExtracted() throws {
@@ -1003,7 +1008,7 @@ public enum ClassicMacUnpacker {
 
         for path in archive.skippedEntries {
             budget.skippedEntries += 1
-            budget.warnings.append("Skipped '\(path)' in '\(sourceName)': unsupported compression method")
+            budget.warnings.append("Skipped '\(SkippedEntries.shortened(path))' in '\(sourceName)': unsupported compression method")
         }
 
         let label = archive.hasMacOSXMetadata ? "Mac .zip" : "ZIP"

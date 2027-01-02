@@ -271,6 +271,9 @@ final class AppState {
         netBootService.computerName = { computerName.name }
         arapService.computerName = { computerName.name }
         anaService.computerName = { computerName.name }
+        chatRoomService.computerName = { computerName.name }
+        p2pService.computerName = { computerName.name }
+        computerName.onChange = { [weak self] in self?.p2pService.updateName() }
         macIPGatewayService.hostPortsProvider = { [weak self] in self?.ownServiceTCPPorts ?? [] }
         macIPGatewayService.usesHelper = { [weak self] in self?.shouldUseHelper(forInterface: $0) ?? false }
         arapService.routerProvider = { [weak self] in self?.routerService.activeRouter }
@@ -281,20 +284,24 @@ final class AppState {
             await self?.login.confirmCleartextPassword(serverName: hostName) ?? false
         }
         p2pService.lobbyNetworks = { [weak self] in self?.serviceNetworks }
-        chatRoomService.requestLink = { [weak self] id, name in
-            try await self?.requestLobbyLink(id, from: name)
+        chatRoomService.requestLink = { [weak self] id in
+            try await self?.requestLobbyLink(id)
         }
         chatRoomService.lobbyAccess = { [weak self] in self?.lobbyAccess ?? .closed("") }
-        chatRoomService.isPeer = { [weak self] in self?.isLobbyPeer($0) ?? false }
+        chatRoomService.peerID = { [weak self] in self?.lobbyPeerID($0) }
+        chatRoomService.ownIDs = { [weak self] in self?.ownChatIDs ?? .init() }
         chatRoomService.sendTyping = { [weak self] in await self?.sendLobbyTyping($0, to: $1) }
         chatRoomService.isInFront = { [weak self] window in
             guard PlatformBridge.isAppActive, case .chatRoom(let front) = self?._focusedWindow else { return false }
             return front === window
         }
         p2pService.onLobbyMail = { [weak self] in await self?.chatRoomService.follow($0) }
-        p2pService.onConnectionFailure = { [weak self] title, message in
+        let showFailure: (String, String) -> Void = { [weak self] title, message in
             self?.showError(title: title, message: message)
         }
+        p2pService.onConnectionFailure = showFailure
+        anaService.onFailure = showFailure
+        timbuktuService.onFailure = showFailure
         addressDraft.tashTalkDevice = links.tashTalkDevice
         links.onChange = { [weak self] scopeChanged in
             if scopeChanged {
@@ -338,6 +345,8 @@ final class AppState {
         }
 
         discovery.onUpdate = { [weak self] in self?.discoveryDidUpdate() }
+        discovery.nbp.countsRoomPeople = { [weak self] in self?.showsChooserChatRooms ?? false }
+        discovery.nbp.countsRoomPeople = { [weak self] in self?.showsChooserChatRooms ?? false }
         links.onInterfacesChanged = { [weak self] in self?.interfacesDidChange() }
         fskitService.onMountedTransportsChanged = { [weak self] in self?.updatePausedTunnels() }
 

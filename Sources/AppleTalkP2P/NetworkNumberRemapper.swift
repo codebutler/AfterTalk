@@ -34,6 +34,21 @@ public struct NetworkRangeAlias: Equatable, Sendable {
     }
 }
 
+extension AppleTalkNetworkRange {
+    /// The same networks as sorted ranges that neither overlap nor touch.
+    static func merged(_ ranges: [AppleTalkNetworkRange]) -> [AppleTalkNetworkRange] {
+        var result: [AppleTalkNetworkRange] = []
+        for range in ranges.sorted(by: { $0.start < $1.start }) {
+            if let last = result.last, UInt32(range.start) <= UInt32(last.end) + 1 {
+                result[result.count - 1] = AppleTalkNetworkRange(start: last.start, end: max(last.end, range.end))
+            } else {
+                result.append(range)
+            }
+        }
+        return result
+    }
+}
+
 /// Network numbers that are taken, as sorted ranges that neither overlap nor touch.
 ///
 /// A peer chooses what it advertises, and may change it as often as it likes, so neither a check nor a
@@ -45,13 +60,7 @@ private struct ClaimedNetworks {
     private var searchStart: [UInt16: UInt16] = [:]
 
     init(_ occupied: [AppleTalkNetworkRange]) {
-        for range in occupied.sorted(by: { $0.start < $1.start }) {
-            if let last = ranges.last, UInt32(range.start) <= UInt32(last.end) + 1 {
-                ranges[ranges.count - 1] = AppleTalkNetworkRange(start: last.start, end: max(last.end, range.end))
-            } else {
-                ranges.append(range)
-            }
-        }
+        ranges = AppleTalkNetworkRange.merged(occupied)
     }
 
     /// The index of the first range that ends at or after `network`.
@@ -108,6 +117,7 @@ private struct ClaimedNetworks {
 public final class NetworkNumberRemapper: @unchecked Sendable {
     private let lock = NSLock()
     private var aliases: [NetworkRangeAlias] = []
+    private var earlierAliases: [NetworkRangeAlias] = []
 
     /// Alias allocation pool (avoids common low LAN ranges 1-9999 and startup range 65280-65534).
     public static let aliasPoolStart: UInt16 = 40000
@@ -119,8 +129,15 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
         lock.withLock { aliases }
     }
 
+    /// The mappings of the peer's last link. Its networks get the same numbers again if these are free.
+    func remember(_ aliases: [NetworkRangeAlias]) {
+        lock.withLock { earlierAliases = aliases }
+    }
+
     /// Update mappings for a remote peer's advertised ranges given the set of currently
     /// occupied ranges on other router ports. Non-colliding ranges map 1:1 (identity).
+    /// Ranges that have a mapping keep it, wherever a new one comes in the list: an open AFP session
+    /// ends when the number of its network changes.
     /// A colliding range for which the pool has no free alias of the same width gets **no**
     /// mapping (`docs/P2P_PROTOCOL.md` §7.1): passing it through unchanged would hand the peer
     /// network numbers that already belong to a local cable or to another peer.
@@ -131,14 +148,20 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
     ) -> [NetworkRangeAlias] {
         lock.withLock {
             var claimed = ClaimedNetworks(occupiedRanges)
-            let previous = Dictionary(aliases.map { ($0.remoteRange, $0.localAliasRange) }, uniquingKeysWith: { first, _ in first })
+            let wanted = Set(remoteRanges)
+            var kept: [AppleTalkNetworkRange: AppleTalkNetworkRange] = [:]
+            for alias in aliases + earlierAliases
+            where wanted.contains(alias.remoteRange) && kept[alias.remoteRange] == nil && !claimed.overlaps(alias.localAliasRange) {
+                kept[alias.remoteRange] = alias.localAliasRange
+                claimed.insert(alias.localAliasRange)
+            }
             var nextAliases: [NetworkRangeAlias] = []
 
             for remote in remoteRanges {
                 let local: AppleTalkNetworkRange
-                if let existing = previous[remote], !claimed.overlaps(existing) {
-                    // Keep existing mapping if still valid and non-overlapping
-                    local = existing
+                if let existing = kept.removeValue(forKey: remote) {
+                    nextAliases.append(NetworkRangeAlias(remoteRange: remote, localAliasRange: existing))
+                    continue
                 } else if !claimed.overlaps(remote) {
                     // Prefer identity mapping if no collision
                     local = remote
@@ -318,7 +341,7 @@ struct DepartedNetworks {
     static let maxGuests = 256
 
     private struct Entry {
-        let ranges: [AppleTalkNetworkRange]
+        let aliases: [NetworkRangeAlias]
         let isGuest: Bool
         let leftAt: ContinuousClock.Instant
     }
@@ -327,23 +350,24 @@ struct DepartedNetworks {
 
     /// The networks that nobody except `peerID` may have.
     func ranges(excludingPeer peerID: String, now: ContinuousClock.Instant = .now) -> [AppleTalkNetworkRange] {
-        entries.filter { $0.key != peerID && now - $0.value.leftAt < Self.retention }.flatMap(\.value.ranges)
+        entries.filter { $0.key != peerID && now - $0.value.leftAt < Self.retention }.flatMap { $0.value.aliases.map(\.localAliasRange) }
+    }
+
+    /// The numbers that the networks of `peerID` had here, which it gets again when it is back.
+    func aliases(ofPeer peerID: String, now: ContinuousClock.Instant = .now) -> [NetworkRangeAlias] {
+        guard let entry = entries[peerID], now - entry.leftAt < Self.retention else { return [] }
+        return entry.aliases
     }
 
     mutating func reserve(
-        _ ranges: [AppleTalkNetworkRange], ofPeer peerID: String, isGuest: Bool, now: ContinuousClock.Instant = .now
+        _ aliases: [NetworkRangeAlias], ofPeer peerID: String, isGuest: Bool, now: ContinuousClock.Instant = .now
     ) {
         entries = entries.filter { now - $0.value.leftAt < Self.retention }
-        entries[peerID] = Entry(ranges: ranges, isGuest: isGuest, leftAt: now)
+        entries[peerID] = Entry(aliases: aliases, isGuest: isGuest, leftAt: now)
         let guests = entries.filter(\.value.isGuest)
         if guests.count > Self.maxGuests, let first = guests.min(by: { $0.value.leftAt < $1.value.leftAt }) {
             entries[first.key] = nil
         }
-    }
-
-    /// The peer is back and gets its networks again.
-    mutating func release(peerID: String) {
-        entries[peerID] = nil
     }
 }
 
@@ -358,7 +382,7 @@ public final class NetworkAliasRegistry: @unchecked Sendable {
     private struct Claim {
         /// The remapper that made the claim, so a closed port can't release its replacement's.
         let owner: ObjectIdentifier
-        let ranges: [AppleTalkNetworkRange]
+        let aliases: [NetworkRangeAlias]
     }
 
     private let lock = NSLock()
@@ -376,13 +400,13 @@ public final class NetworkAliasRegistry: @unchecked Sendable {
         occupiedRanges: [AppleTalkNetworkRange]
     ) -> [NetworkRangeAlias] {
         lock.withLock {
-            let claimedByOthers = claims.filter { $0.key != portID }.flatMap(\.value.ranges)
+            let claimedByOthers = claims.filter { $0.key != portID }.flatMap { $0.value.aliases.map(\.localAliasRange) }
+            remapper.remember(departed.aliases(ofPeer: portID))
             let aliases = remapper.updateMappings(
                 remoteRanges: remoteRanges,
                 occupiedRanges: occupiedRanges + claimedByOthers + departed.ranges(excludingPeer: portID)
             )
-            departed.release(peerID: portID)
-            claims[portID] = Claim(owner: ObjectIdentifier(remapper), ranges: aliases.map(\.localAliasRange))
+            claims[portID] = Claim(owner: ObjectIdentifier(remapper), aliases: aliases)
             return aliases
         }
     }
@@ -394,7 +418,7 @@ public final class NetworkAliasRegistry: @unchecked Sendable {
             guard let claim = claims[portID], claim.owner == ObjectIdentifier(remapper) else { return }
             claims[portID] = nil
             // Only trusted peers have router ports.
-            departed.reserve(claim.ranges, ofPeer: portID, isGuest: false)
+            departed.reserve(claim.aliases, ofPeer: portID, isGuest: false)
         }
     }
 }

@@ -81,7 +81,8 @@ public enum AFPBackupEngine {
 
     // MARK: - Snapshot Discovery & Manifest Loading
 
-    /// Lists the valid snapshot manifests stored inside `destinationPath`, newest first.
+    /// Lists the valid snapshot manifests stored inside `destinationPath`, newest first. Their `entries` are empty:
+    /// a volume has many thousand files, and the records of all snapshots together would fill the memory.
     ///
     /// Several jobs may share a destination. With `jobID`, only that job's snapshots are listed.
     public static func listSnapshots(
@@ -121,7 +122,7 @@ public enum AFPBackupEngine {
             }
             let manifestURL = child.appendingPathComponent(AFPBackupSnapshotManifest.manifestFilename)
             guard let data = try? Data(contentsOf: manifestURL),
-                  var manifest = try? decoder.decode(AFPBackupSnapshotManifest.self, from: data) else {
+                  var manifest = try? decoder.decode(AFPBackupSnapshotManifest.Summary.self, from: data).manifest else {
                 continue
             }
             manifest.snapshotPath = child.path
@@ -136,31 +137,63 @@ public enum AFPBackupEngine {
         }
     }
 
+    /// Reads the file records that ``listSnapshotsSync(in:)`` leaves out. A manifest that can't be read any more has none.
+    static func withEntriesSync(_ listed: AFPBackupSnapshotManifest) -> AFPBackupSnapshotManifest {
+        let url = URL(fileURLWithPath: listed.snapshotPath, isDirectory: true)
+            .appendingPathComponent(AFPBackupSnapshotManifest.manifestFilename)
+        guard let data = try? Data(contentsOf: url),
+              var manifest = try? makeJSONDecoder().decode(AFPBackupSnapshotManifest.self, from: data) else {
+            return listed
+        }
+        manifest.snapshotPath = listed.snapshotPath
+        return manifest
+    }
+
     /// What a snapshot is a copy of. Files are only reused between snapshots of the same source.
     struct SnapshotSource: Equatable {
         let serverName: String
         let volumeName: String
         let remoteSubpath: String
+        /// Two servers can have the same name. So the snapshot must be from the same job, whose server can have got
+        /// another address, or from the same address.
+        let jobID: String
+        let address: AFPBackupSource?
+
+        init(serverName: String, volumeName: String, remoteSubpath: String, jobID: String, address: AFPBackupSource?) {
+            self.jobID = jobID
+            self.address = address
+            self.serverName = serverName
+            self.volumeName = volumeName
+            self.remoteSubpath = remoteSubpath
+        }
+
+        init(of manifest: AFPBackupSnapshotManifest) {
+            self.init(
+                serverName: manifest.serverName, volumeName: manifest.volumeName, remoteSubpath: manifest.remoteSubpath,
+                jobID: manifest.jobID, address: manifest.source
+            )
+        }
 
         func matches(_ manifest: AFPBackupSnapshotManifest) -> Bool {
             manifest.serverName == serverName
                 && manifest.volumeName == volumeName
                 && manifest.remoteSubpath == remoteSubpath
+                && (manifest.jobID == jobID || manifest.source != nil && manifest.source == address)
         }
     }
 
     /// The snapshots whose files the next run may reuse, oldest first: the latest usable one of
-    /// this source, and a later run that broke off, if there is one.
+    /// this source, and a later run that broke off, if there is one. These have their file records.
     static func findReusableSnapshotsSync(
         in destinationPath: String,
         source: SnapshotSource
     ) -> [AFPBackupSnapshotManifest] {
         let snapshots = listSnapshotsSync(in: destinationPath).filter { source.matches($0) }
         guard let baseline = snapshots.firstIndex(where: { $0.status.isUsableAsBaseline }) else {
-            return snapshots.first(where: { $0.status == .failed }).map { [$0] } ?? []
+            return snapshots.first(where: { $0.status == .failed }).map { [withEntriesSync($0)] } ?? []
         }
         let interrupted = snapshots[..<baseline].first(where: { $0.status == .failed })
-        return [snapshots[baseline]] + (interrupted.map { [$0] } ?? [])
+        return ([snapshots[baseline]] + (interrupted.map { [$0] } ?? [])).map(withEntriesSync)
     }
 
     // MARK: - Executing an Incremental Pull-Backup
@@ -185,7 +218,7 @@ public enum AFPBackupEngine {
         now: Date = Date(),
         progress: (@Sendable (AFPBackupProgress) -> Void)? = nil
     ) async throws -> AFPBackupSnapshotManifest {
-        let destPath = config.destinationPath.afpTrimmedASCII()
+        let destPath = config.destinationPath.trimmingASCIIWhitespace()
         guard !destPath.isEmpty else {
             throw AFPBackupError.invalidConfiguration("Destination path cannot be empty.")
         }
@@ -193,8 +226,8 @@ public enum AFPBackupEngine {
         // 1. Resolve & open target AFP volume.
         let serverName = await session.serverName
         let resolvedVolumeName: String
-        if !config.volumeName.afpTrimmedASCII().isEmpty {
-            resolvedVolumeName = config.volumeName.afpTrimmedASCII()
+        if !config.volumeName.trimmingASCIIWhitespace().isEmpty {
+            resolvedVolumeName = config.volumeName.trimmingASCIIWhitespace()
             try await session.openVolume(resolvedVolumeName, password: volumePassword)
         } else {
             let volumes = try await session.listVolumes()
@@ -217,9 +250,20 @@ public enum AFPBackupEngine {
         let source = SnapshotSource(
             serverName: effectiveServerName,
             volumeName: resolvedVolumeName,
-            remoteSubpath: normalizedSubpath
+            remoteSubpath: normalizedSubpath,
+            jobID: config.id,
+            address: config.source
         )
+        let heldBackups = config.lastUsedDestination == config.destinationPath
         let reusableSnapshots: [AFPBackupSnapshotManifest] = try await AFPBackupDiskIO.run {
+            // Creating the folder again would put a full copy on the system disk while the backup disk is not
+            // connected. A mount point is an empty folder then.
+            if heldBackups, (try? FileManager.default.contentsOfDirectory(atPath: destPath))?.isEmpty ?? true {
+                throw AFPBackupError.destinationUnavailable(
+                    "The folder '\(destPath)', which had the earlier backups, is missing or empty. "
+                        + "Connect its disk, or choose another folder."
+                )
+            }
             if !dryRun {
                 try FileManager.default.createDirectory(
                     atPath: destPath,
@@ -337,15 +381,38 @@ public enum AFPBackupEngine {
             let pointerURL = destURL.appendingPathComponent(AFPBackupSnapshotManifest.latestPointerFilename)
             try Data((manifest.id + "\n").utf8).writeAtomicallyIfSupported(to: pointerURL)
 
-            let latestLinkURL = destURL.appendingPathComponent("latest")
-            try? fm.removeItem(at: latestLinkURL)
-            try? fm.createSymbolicLink(atPath: latestLinkURL.path, withDestinationPath: manifest.id)
-
-            if let maxKeep, maxKeep > 0 {
-                pruneOldSnapshotsSync(in: folders.destination, keep: maxKeep, newest: manifest)
-            }
+            pointLatestLinkSync(in: folders.destination, to: manifest.id)
         }
-        removeSupersededFailedSnapshotsSync(in: folders.destination, newest: manifest)
+        let snapshots = listSnapshotsSync(in: folders.destination)
+        if manifest.status.isUsableAsBaseline, let maxKeep {
+            pruneOldSnapshotsSync(snapshots, keep: maxKeep, newest: manifest)
+        }
+        removeSupersededFailedSnapshotsSync(snapshots, newest: manifest)
+    }
+
+    /// Points the `latest` link to a snapshot. The destination can be any folder of the user, so a file or folder
+    /// named `latest`, or a link that leads somewhere else, is not ours and stays. Then there is no link.
+    static func pointLatestLinkSync(in destinationPath: String, to snapshotID: String) {
+        let fm = FileManager.default
+        let link = URL(fileURLWithPath: destinationPath, isDirectory: true).appendingPathComponent("latest").path
+        // Fails for everything but a symbolic link.
+        if let target = try? fm.destinationOfSymbolicLink(atPath: link) {
+            guard isSnapshotID(target) else { return }
+            try? fm.removeItem(atPath: link)
+        }
+        try? fm.createSymbolicLink(atPath: link, withDestinationPath: snapshotID)
+    }
+
+    /// Whether a name has the form that ``makeSnapshotID(from:existingDestination:)`` gives, such as
+    /// `2026-12-28_223508` or `2026-12-28_223508-1`.
+    static func isSnapshotID(_ name: String) -> Bool {
+        let form = Array("0000-00-00_000000".utf8)
+        let bytes = Array(name.utf8)
+        func isDigit(_ byte: UInt8) -> Bool { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) }
+        guard bytes.count >= form.count,
+              zip(bytes, form).allSatisfy({ isDigit($1) ? isDigit($0) : $0 == $1 }) else { return false }
+        let suffix = bytes.dropFirst(form.count)
+        return suffix.isEmpty || (suffix.first == UInt8(ascii: "-") && suffix.count > 1 && suffix.dropFirst().allSatisfy(isDigit))
     }
 
     // MARK: - Hard-Link + AppleDouble Sidecar Helpers
@@ -391,30 +458,41 @@ public enum AFPBackupEngine {
     // MARK: - Retention Pruning
 
     /// Removes this job's snapshots beyond the newest `keep`. Other jobs' snapshots stay, and a
-    /// run with errors never removes a snapshot without errors.
+    /// run with errors never removes a snapshot without errors. Nor do runs that found nearly nothing remove the last
+    /// snapshot with the files: the disk may have been erased, or another computer may have answered. `snapshots` are those of the destination, newest first.
     static func pruneOldSnapshotsSync(
-        in destinationPath: String,
+        _ snapshots: [AFPBackupSnapshotManifest],
         keep: Int,
         newest: AFPBackupSnapshotManifest
     ) {
         guard keep > 0 else { return }
         let fm = FileManager.default
-        let manifests = listSnapshotsSync(in: destinationPath)
+        let manifests = snapshots
             .filter { $0.jobID == newest.jobID && $0.status.isUsableAsBaseline }
 
-        for stale in manifests.dropFirst(keep) where stale.id != newest.id {
+        func fileCount(_ manifest: AFPBackupSnapshotManifest) -> Int {
+            manifest.filesCopied.saturatingAdd(manifest.filesSkipped)
+        }
+        let most = manifests.prefix(keep).map(fileCount).max() ?? 0
+        // `manifests` has the newest first, and `max` returns the first of equals.
+        let lastFull = manifests.dropFirst(keep)
+            .filter { fileCount($0) > 0 && (fileCount($0) - 1) / 10 >= most }
+            .max { fileCount($0) < fileCount($1) }
+        for stale in manifests.dropFirst(keep) where stale.id != newest.id && stale.id != lastFull?.id {
             if stale.status == .completed && newest.status != .completed { continue }
             try? fm.removeItem(atPath: stale.snapshotPath)
         }
     }
 
-    /// Removes this job's earlier broken-off snapshots. The newest one contains their files.
+    /// Removes this job's earlier broken-off snapshots of the same source. The newest one contains their files.
+    /// A job can have been pointed at another disk since, and then they may be the only copy of the earlier one.
     static func removeSupersededFailedSnapshotsSync(
-        in destinationPath: String,
+        _ snapshots: [AFPBackupSnapshotManifest],
         newest: AFPBackupSnapshotManifest
     ) {
-        for stale in listSnapshotsSync(in: destinationPath)
-        where stale.jobID == newest.jobID && stale.status == .failed && stale.id != newest.id {
+        let source = SnapshotSource(of: newest)
+        for stale in snapshots
+        where stale.jobID == newest.jobID && stale.status == .failed && stale.id != newest.id && source.matches(stale) {
             try? FileManager.default.removeItem(atPath: stale.snapshotPath)
         }
     }
@@ -436,7 +514,7 @@ public enum AFPBackupEngine {
     // MARK: - Path & Snapshot ID Helpers
 
     static func normalizeRemoteSubpath(_ raw: String) -> String {
-        let trimmed = raw.afpTrimmedASCII()
+        let trimmed = raw.trimmingASCIIWhitespace()
         if trimmed.isEmpty || trimmed == "/" {
             return "/"
         }
@@ -456,7 +534,7 @@ public enum AFPBackupEngine {
         let afpLocal = AFPPath(components: [raw]).localName
         let cleaned = ClassicMacPath.sanitizeFilename(afpLocal)
         let out = cleaned.replacingScalars { $0 == "/" || $0 == "\\" || $0 == "\0" ? "_" : $0 }
-        let trimmed = out.afpTrimmedASCII()
+        let trimmed = out.trimmingASCIIWhitespace()
         if trimmed.isEmpty || trimmed == "." || trimmed == ".." || trimmed == AFPBackupSnapshotManifest.manifestFilename {
             return fallback
         }

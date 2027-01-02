@@ -249,6 +249,19 @@ final class BrowserSession: Identifiable {
         return "\(volumeName):\(pathComponents.joined(separator: ":")):"
     }
 
+    /// The server and folder that hold `item`, which can be in a folder opened in the list.
+    func location(of item: AFPFileInfo) -> String {
+        var folders: [String] = []
+        var folder = directoryID(for: item)
+        while folder != currentDirectoryID, folders.count < listRows.count,
+              let row = listRows.first(where: { $0.item.nodeID == folder }) {
+            folders.insert(row.item.name, at: 0)
+            folder = row.parentDirectoryID
+        }
+        let path = hfsPath + folders.map { "\($0):" }.joined()
+        return serverName.isEmpty ? path : "\(serverName) — \(path)"
+    }
+
     var canGoBack: Bool {
         !directoryStack.isEmpty
     }
@@ -706,7 +719,6 @@ final class BrowserSession: Identifiable {
         guard !items.isEmpty, !refuseIfReadOnly() else { return }
         let cols = lastScreenRect.map { max(1, Int(($0.maxX - $0.minX) / 90)) } ?? 5
         let targetDirID = currentDirectoryID
-        var updates: [(name: String, finderInfo: FinderInfo)] = []
         var cleanedUp: [UInt32: FinderInfo] = [:]
 
         for idx in 0..<items.count {
@@ -717,7 +729,6 @@ final class BrowserSession: Identifiable {
             var fi = items[idx].finderInfo ?? FinderInfo(isDirectory: items[idx].isDirectory)
             fi.location = (v: v, h: h)
             items[idx].finderInfo = fi
-            updates.append((name: items[idx].name, finderInfo: fi))
             cleanedUp[items[idx].nodeID] = fi
         }
         // `items` is made from these again when the order or the filter changes.
@@ -725,16 +736,19 @@ final class BrowserSession: Identifiable {
             if let fi = cleanedUp[allItems[idx].nodeID] { allItems[idx].finderInfo = fi }
         }
 
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            for entry in updates {
-                try? await self.client.setFileDirParams(
-                    volumeID: self.volumeID,
-                    directoryID: targetDirID,
-                    path: entry.name,
-                    finderInfo: entry.finderInfo
-                )
+        let moved = items
+        afterEarlierItemChanges { [self] in
+            var failure: (any Error)?
+            for item in moved {
+                guard let location = item.finderInfo?.location else { continue }
+                do {
+                    // Only the place: another Mac may have changed the label or type since the folder was listed.
+                    try await changeFinderInfo(of: item, in: targetDirID) { $0.location = location }
+                } catch {
+                    failure = failure ?? error
+                }
             }
+            if let failure { onError?(failure.localizedDescription) }
         }
     }
 

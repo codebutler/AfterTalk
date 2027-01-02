@@ -32,6 +32,7 @@ final class MacIPGatewayService {
     /// The name that the gateway was last started with.
     @State var gatewayName: String = ""
     @State var subnetCIDR: String = MacIPGatewayConfiguration.Defaults.subnetCIDR
+    /// Empty: this computer's DNS server, also after it changes.
     @State var dnsServer: String = ""
     /// Macs get addresses of the local network, instead of sharing this computer's.
     @State var connectsDirectly: Bool = false
@@ -75,13 +76,7 @@ final class MacIPGatewayService {
 
 
     init() {
-        self.dnsServer = SystemDNSResolver.defaultDNSServer().description
         loadPersistedConfig()
-        #if !os(WASI) // The web demo fills an empty field with its own DNS server.
-        if self.dnsServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            self.dnsServer = SystemDNSResolver.defaultDNSServer().description
-        }
-        #endif
         if let sub = parsedSubnet {
             self.gatewayIPDisplay = sub.defaultGateway.description
         }
@@ -91,9 +86,11 @@ final class MacIPGatewayService {
         IPv4Subnet(cidr: subnetCIDR)
     }
 
-    var parsedDNS: IPv4Address? {
-        IPv4Address(dnsServer)
+    private var isDNSUsable: Bool {
+        dnsServer.allSatisfy(\.isWhitespace) || IPv4Address(dnsServer) != nil
     }
+    /// The DNS server that the running gateway uses.
+    private var dnsInUse = IPv4Address.cloudflareDNS
 
     /// The state of the running gateways.
     private(set) var liveSnapshot: (@Sendable () async -> MacIPGatewaySnapshot)?
@@ -107,14 +104,13 @@ final class MacIPGatewayService {
         guard isRunning else { return .stopped }
         let subnet = parsedSubnet ?? .defaultMacIP
         let gwIP = IPv4Address(gatewayIPDisplay) ?? subnet.defaultGateway
-        let dns = parsedDNS ?? IPv4Address(1, 1, 1, 1)
         return MacIPGatewaySnapshot(
             isRunning: true,
             gatewayName: gatewayName,
             networks: networks,
             subnet: subnet,
             gatewayIP: gwIP,
-            dnsServer: dns,
+            dnsServer: dnsInUse,
             leases: leases,
             activeTCPConnections: activeTCPConnections,
             activeUDPFlows: activeUDPFlows,
@@ -128,7 +124,7 @@ final class MacIPGatewayService {
 
     /// Whether the settings can be used.
     var canStart: Bool {
-        guard connectsDirectly else { return parsedSubnet != nil && parsedDNS != nil }
+        guard connectsDirectly else { return parsedSubnet != nil && isDNSUsable }
         do {
             _ = try MacIPDirectSettings.bounds(ofRange: directRange)
             return true
@@ -211,6 +207,7 @@ final class MacIPGatewayService {
         networks = snap.networks
         networkWarning = snap.problem ?? NetworkInterfaceDisplay.problems(of: networks)
         gatewayIPDisplay = snap.gatewayIP.description
+        dnsInUse = snap.dnsServer
         statusMessage = NetworkInterfaceDisplay.status(of: networks)
         leases = snap.leases
         activeTCPConnections = snap.activeTCPConnections
@@ -219,82 +216,5 @@ final class MacIPGatewayService {
         totalPacketsTx = snap.totalPacketsTx
         totalBytesRx = snap.totalBytesRx
         totalBytesTx = snap.totalBytesTx
-    }
-
-    /// Seed deterministic demo leases and counters for visual QA screenshots.
-    func seedDemo(interfaces: [String]) {
-        let now = Date()
-        gatewayName = computerName()
-        subnetCIDR = "192.168.199.0/24"
-        dnsServer = "1.1.1.1"
-        isStarting = false
-        isRunning = true
-        networks = interfaces.enumerated().map { index, interface in
-            AppleTalkServedNetwork(
-                interface: interface, address: AppleTalkAddress(network: 65280, node: UInt8(index + 1), socket: 72)
-            )
-        }
-        gatewayIPDisplay = "192.168.199.1"
-        errorMessage = ""
-        statusMessage = NetworkInterfaceDisplay.status(of: networks)
-        leases = [
-            MacIPLease(
-                ipAddress: IPv4Address(192, 168, 199, 10),
-                appleTalkAddress: AppleTalkAddress(network: 65280, node: 42, socket: 72),
-                kind: .dynamic,
-                assignedAt: now.addingTimeInterval(-2400),
-                lastSeen: now.addingTimeInterval(-3),
-                expiresAt: now.addingTimeInterval(3597),
-                bytesTx: 418_240,
-                bytesRx: 64_120,
-                packetsTx: 892,
-                packetsRx: 314
-            ),
-            MacIPLease(
-                ipAddress: IPv4Address(192, 168, 199, 11),
-                appleTalkAddress: AppleTalkAddress(network: 65280, node: 88, socket: 72),
-                kind: .dynamic,
-                assignedAt: now.addingTimeInterval(-910),
-                lastSeen: now.addingTimeInterval(-12),
-                expiresAt: now.addingTimeInterval(3588),
-                bytesTx: 96_512,
-                bytesRx: 18_432,
-                packetsTx: 215,
-                packetsRx: 98
-            ),
-            MacIPLease(
-                ipAddress: IPv4Address(192, 168, 199, 50),
-                appleTalkAddress: AppleTalkAddress(network: 65280, node: 142, socket: 72),
-                kind: .static,
-                assignedAt: now.addingTimeInterval(-5400),
-                lastSeen: now.addingTimeInterval(-1),
-                expiresAt: nil,
-                bytesTx: 1_248_768,
-                bytesRx: 214_528,
-                packetsTx: 2_614,
-                packetsRx: 1_105
-            ),
-        ]
-        activeTCPConnections = 4
-        activeUDPFlows = 2
-        totalPacketsRx = 1_517
-        totalPacketsTx = 3_721
-        totalBytesRx = 297_080
-        totalBytesTx = 1_763_520
-    }
-
-    func clearDemo() {
-        isRunning = false
-        isStarting = false
-        networks = []
-        networkWarning = ""
-        leases = []
-        activeTCPConnections = 0
-        activeUDPFlows = 0
-        totalPacketsRx = 0
-        totalPacketsTx = 0
-        totalBytesRx = 0
-        totalBytesTx = 0
-        statusMessage = "MacIP Gateway is off."
     }
 }

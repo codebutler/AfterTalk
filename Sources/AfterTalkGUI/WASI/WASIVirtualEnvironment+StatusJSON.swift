@@ -217,7 +217,6 @@ extension WASIVirtualEnvironment {
     private struct TimbuktuSnapshot: Encodable {
         let isDiscovering: Bool
         let hosts: [String]
-        let lastError: String
     }
 
     private struct BrowserSessionDetailSnapshot: Encodable {
@@ -501,8 +500,7 @@ extension WASIVirtualEnvironment {
         let timbuktuSnap: TimbuktuSnapshot? = (appState?.timbuktuService).map { tb2 in
             TimbuktuSnapshot(
                 isDiscovering: tb2.isDiscovering,
-                hosts: tb2.hosts.map(\.endpoint.name),
-                lastError: tb2.lastError
+                hosts: tb2.hosts.map(\.endpoint.name)
             )
         }
 
@@ -589,7 +587,7 @@ extension WASIVirtualEnvironment {
             p2pPeerCode: p2p?.snapshot.peerCode ?? p2p?.identity?.peerCode ?? "",
             p2pFingerprint: p2p?.snapshot.fingerprint ?? p2p?.identity?.fingerprint ?? "",
             p2pVirtualNetwork: p2p?.snapshot.virtualNetwork ?? p2p?.identity?.defaultVirtualNetwork ?? 0,
-            p2pDisplayName: p2p?.displayName ?? "",
+            p2pDisplayName: p2p?.computerName() ?? "",
             p2pZoneName: p2p?.zoneName ?? "",
             p2pVisibility: p2p?.visibility.rawValue ?? "",
             p2pTrustedPeerCount: trustedPeers.count,

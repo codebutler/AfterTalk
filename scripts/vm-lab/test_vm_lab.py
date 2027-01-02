@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import struct
 import subprocess
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 VM_LAB_DIR = Path(__file__).resolve().parent
 REPO_ROOT = VM_LAB_DIR.parents[1]
@@ -39,7 +41,17 @@ from results_store import (  # noqa: E402
     validate_catalog,
     validate_results,
 )
-from runner import _command_arguments, _run_command, build_exec_argv, lab_run, lab_up  # noqa: E402
+from runner import (  # noqa: E402
+    _command_arguments,
+    _run_command,
+    build_exec_argv,
+    lab_down,
+    lab_run,
+    lab_screenshot,
+    lab_status,
+    lab_up,
+    save_runtime_state,
+)
 from vm_profiles import (  # noqa: E402
     PROFILES,
     build_disk_clone_argv,
@@ -525,8 +537,6 @@ class VMLabDryRunTests(unittest.TestCase):
             # vmnet-shared on macOS requires sudo
             self.assertTrue(p755["needsSudo"])
             self.assertEqual(p755["launchArgv"][0], "sudo")
-            # Raw base disk does not pass -loadvm ready
-            self.assertNotIn("-loadvm", p755["qemuArgv"])
 
             # Headless m68k VMs MUST mute audio explicitly (no host CoreAudio fallback)
             self.assertIn("q800,audiodev=audio0", p755["qemuArgv"])
@@ -596,22 +606,19 @@ class VMLabDryRunTests(unittest.TestCase):
             doc = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(doc["vms"]["sys761"]["pram"], str(d761 / "pram-24bit.img"))
 
-    def test_multizone_and_qcow2_snapshot_and_ppc(self) -> None:
+    def test_multizone_and_ppc(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             vm_dir = Path(tmp) / "vms"
             empty_macemu = Path(tmp) / "no-macemu"
             runtime_dir = Path(tmp) / "runtime"
             init_vm_dir(vm_dir, macemu_dir=empty_macemu)
 
-            # Throwaway `-b` CoW overlays do not inherit backing-file internal snapshots,
-            # so `lab_up` never passes `-loadvm ready` on fresh overlays.
             plan_qcow2 = lab_up(
                 ["sys761", "macos81", "macos922"],
                 vm_dir=vm_dir,
                 macemu_dir=empty_macemu,
                 runtime_dir=runtime_dir,
                 topology="multi-zone",
-                cold_boot=False,
                 dry_run=True,
                 host_platform="darwin",
             )
@@ -619,20 +626,6 @@ class VMLabDryRunTests(unittest.TestCase):
             self.assertIn("230.0.0.1:1234", netdevs_mac["sys761"])
             self.assertIn("230.0.0.2:1235", netdevs_mac["macos81"])
             self.assertFalse(plan_qcow2["plans"][0]["needsSudo"])
-            self.assertNotIn("-loadvm", plan_qcow2["plans"][0]["qemuArgv"])
-
-            # Explicit overlay snapshot opt-in still emits `-loadvm ready` when not cold-booting
-            snap_argv = build_qemu_argv(
-                PROFILES["macos922"],
-                overlay_disk=runtime_dir / "macos922" / "overlay.qcow2",
-                qmp_socket=runtime_dir / "macos922" / "macos922.qmp",
-                pid_file=runtime_dir / "macos922" / "macos922.pid",
-                has_overlay_snapshot=True,
-                cold_boot=False,
-                host_platform="darwin",
-            )
-            self.assertIn("-loadvm", snap_argv)
-            self.assertEqual(snap_argv[snap_argv.index("-loadvm") + 1], "ready")
 
             p922 = next(p for p in plan_qcow2["plans"] if p["id"] == "macos922")
             self.assertEqual(p922["qemuArgv"][0], "qemu-system-ppc")
@@ -659,14 +652,16 @@ class VMLabDryRunTests(unittest.TestCase):
                 macemu_dir=empty_macemu,
                 runtime_dir=runtime_dir,
                 topology="multi-zone",
-                cold_boot=True,
                 dry_run=True,
                 host_platform="linux",
             )
             netdevs_linux = {p["id"]: p["qemuArgv"][p["qemuArgv"].index("-netdev") + 1] for p in plan_mz_linux["plans"]}
             self.assertIn("ifname=tapa-sys755", netdevs_linux["sys755"])
             self.assertIn("ifname=tapb-macos81", netdevs_linux["macos81"])
-            self.assertNotIn("-loadvm", plan_mz_linux["plans"][0]["qemuArgv"])
+            # QEMU refuses the card on the q800 board as a `-device`.
+            for plan in (*plan_qcow2["plans"][:2], *plan_mz_linux["plans"]):
+                self.assertTrue(any(arg.startswith("nic,model=dp83932,") for arg in plan["qemuArgv"]))
+                self.assertFalse(any(arg.startswith("dp83932,") for arg in plan["qemuArgv"]))
 
     def test_exec_and_run_dry_run_and_cli_invocation(self) -> None:
         argv = build_exec_argv("macos755", "ping", interface="vmenet0", aft_bin="/usr/local/bin/aft")
@@ -1002,7 +997,6 @@ class SocketVmnetAndNetBootTests(unittest.TestCase):
             self.assertIsNone(p["baseDisk"])
             self.assertIsNone(p["overlayDisk"])
             self.assertEqual(p["overlayArgv"], [])
-            self.assertNotIn("-loadvm", p["qemuArgv"])
             self.assertNotIn("media=disk", " ".join(p["qemuArgv"]))
             self.assertIn("-boot", p["qemuArgv"])
             self.assertEqual(p["qemuArgv"][p["qemuArgv"].index("-boot") + 1], "n")
@@ -1040,6 +1034,117 @@ class SocketVmnetAndNetBootTests(unittest.TestCase):
                     netboot=True,
                     dry_run=True,
                 )
+
+
+FAKE_QEMU = """#!/usr/bin/env python3
+import json, os, socket, sys
+args = sys.argv
+with open(args[args.index("-pidfile") + 1], "w") as file:
+    file.write(str(os.getpid()))
+server = socket.socket(socket.AF_UNIX)
+server.bind(args[args.index("-qmp") + 1].split(":", 1)[1].split(",")[0])
+server.listen(5)
+while True:
+    connection, _ = server.accept()
+    stream = connection.makefile("rwb")
+    stream.write(b'{"QMP": {}}\\n')
+    stream.flush()
+    for line in stream:
+        request = json.loads(line)
+        if request["execute"] == "screendump":
+            with open(request["arguments"]["filename"], "wb") as file:
+                file.write(b"P6\\n1 1\\n255\\nabc")
+        answer = [] if request["execute"] == "query-chardev" else {}
+        stream.write(json.dumps({"return": answer}).encode() + b"\\n")
+        stream.flush()
+        if request["execute"] == "quit":
+            os._exit(0)
+"""
+
+
+class RunningLabTests(unittest.TestCase):
+    """`up`, `down` and `screenshot` with a program in place of QEMU."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        programs = self.root / "bin"
+        programs.mkdir()
+        (programs / "qemu-system-m68k").write_text(FAKE_QEMU)
+        (programs / "qemu-img").write_text('#!/bin/sh\nfor last; do :; done\n: > "$last"\n')
+        for program in programs.iterdir():
+            program.chmod(0o755)
+        path = mock.patch.dict(os.environ, {"PATH": f"{programs}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+        self.lab = {"vm_dir": self.root / "vms"}
+        for vm_id in ("sys755", "macos81"):
+            (self.root / "vms" / vm_id).mkdir(parents=True)
+            for name in ("disk.img", "quadra.rom", "pram.img"):
+                (self.root / "vms" / vm_id / name).write_bytes(bytes(16))
+        self.addCleanup(lab_down, **self.lab)
+
+    def up(self, vm_id: str, **options: object) -> dict:
+        return lab_up([vm_id], macemu_dir=self.root / "none", **self.lab, **options)
+
+    def test_a_running_mac_is_not_started_again(self) -> None:
+        pid = self.up("sys755", user_net=True)["vms"][0]["pid"]
+        with self.assertRaisesRegex(RuntimeError, "already running"):
+            self.up("sys755", user_net=True)
+        self.assertEqual([(vm["pid"], vm["alive"]) for vm in lab_status(**self.lab)["vms"]], [(pid, True)])
+
+    def test_a_second_mac_joins_the_network_of_the_first(self) -> None:
+        first = self.up("sys755", rootless_l2=True)
+        second = self.up("macos81", rootless_l2=True)
+        hub = second["hubs"][0]
+        self.assertEqual(hub["pid"], first["hubs"][0]["pid"])
+        self.assertEqual({first["vms"][0]["l2HubPort"], second["vms"][0]["l2HubPort"]}, {hub["port"]})
+        ports = [first["vms"][0]["l2VmPort"], second["vms"][0]["l2VmPort"]]
+        self.assertEqual(hub["peerPorts"], ports)
+
+        # A frame for everybody from the first Mac reaches the second, which has not sent anything.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+            sender.bind(("127.0.0.1", ports[0]))
+            receiver.bind(("127.0.0.1", ports[1]))
+            receiver.settimeout(10)
+            frame = b"\xff" * 6 + bytes.fromhex("080007123475") + bytes(50)
+            sender.sendto(frame, ("127.0.0.1", hub["port"]))
+            self.assertEqual(receiver.recv(2000), frame)
+
+        lab_down(["sys755"], **self.lab)
+        self.assertTrue(lab_status(**self.lab)["hubs"][0]["alive"])
+        with self.assertRaisesRegex(RuntimeError, "pcap"):
+            self.up("sys755", rootless_l2=True, pcap=self.root / "new.pcap")
+
+    def test_a_screenshot_goes_to_the_folder_of_its_command(self) -> None:
+        self.up("sys755", user_net=True)
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.root)
+        lab_screenshot("sys755", Path("shot.png"), **self.lab)
+        self.assertTrue((self.root / "shot.png").is_file())
+        self.assertFalse((self.root / "shot.ppm").exists())
+        self.assertFalse(Path(before, "shot.ppm").exists())
+
+    def test_down_leaves_other_programs_alone(self) -> None:
+        # After a restart of the computer, the numbers in state.json belong to other programs.
+        other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        folder = str(self.root / "vms" / ".runtime")
+        entry = {"pid": other.pid, "pidFile": f"{folder}/x.pid"}
+        save_runtime_state(Path(folder), {"schemaVersion": 1, "vms": {"sys755": entry}, "hubs": {"shared": entry}})
+        self.assertFalse(lab_status(**self.lab)["vms"][0]["alive"])
+        lab_down(**self.lab)
+        self.assertIsNone(other.poll())
+
+    def test_a_mistyped_test_changes_no_results(self) -> None:
+        results, history = self.root / "results.json", self.root / "history.json"
+        with self.assertRaisesRegex(ValueError, "NOPE-999"):
+            lab_run(test_id="NOPE-999", results_path=results, history_path=history)
+        self.assertFalse(results.exists() or history.exists())
 
 
 class Phase3TargetsAndEmulatorsTests(unittest.TestCase):
@@ -1096,6 +1201,7 @@ class Phase3TargetsAndEmulatorsTests(unittest.TestCase):
 
             snow_ws = json.loads(build_snow_workspace(Path(p608["rom"]), Path(p608["overlayDisk"])))
             self.assertEqual(snow_ws["rom_path"], p608["rom"])
+            self.assertEqual(snow_ws["model"], "SE30")
             self.assertEqual(snow_ws["scsi_targets"][0], {"Disk": p608["overlayDisk"]})
             self.assertEqual(snow_ws["serial_bridges"], [None, "LocalTalk"])
 

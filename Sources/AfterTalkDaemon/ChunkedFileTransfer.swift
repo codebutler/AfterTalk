@@ -299,7 +299,8 @@ public enum ChunkedFileTransfer {
         )
         let totalBytes = UInt64(max(0, ack.metadata["total_bytes"]?.intValue ?? 0))
 
-        let writer = StagedFileWriter(destination: localURL)
+        // Replacing a symbolic link would leave the file it leads to as it was.
+        let writer = StagedFileWriter(destination: localURL.resolvingSymlinksInPath())
         do {
             try await writer.open()
             var received: UInt64 = 0

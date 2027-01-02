@@ -1,7 +1,7 @@
 // MCPPromptRegistrar.swift
 // AfterTalkMCP
 //
-// Registers all 7 reusable Classic Macintosh workflow MCP Prompts.
+// Registers all 8 reusable Classic Macintosh workflow MCP Prompts.
 
 #if !os(WASI)
 import Foundation
@@ -106,9 +106,27 @@ public enum MCPPromptRegistrar {
         }
 
         await server.addPrompt(Prompt(
+            name: ClassicChatInstallGuide.promptName,
+            title: "Install AfterTalk Chat on a Classic Mac",
+            description: "Get AfterTalk Chat, AfterTalk's chat program for System 6 to Mac OS 9, copy it to a classic Mac with Network Assistant, File Sharing or a shared disk, open it and join a room.",
+            arguments: [
+                Prompt.Argument(name: "target", description: "Name or AppleTalk address of the Mac. Without it, the assistant looks for Macs on the network."),
+                Prompt.Argument(name: "program_path", description: "Local path to AfterTalkChat.bin or AfterTalkChat.dsk. Without it, the assistant downloads or builds the program."),
+                Prompt.Argument(name: "name", description: "Name to join a chat room with"),
+            ]
+        )) { args, _ in
+            GetPrompt.Result(
+                messages: [.user(.text(ClassicChatInstallGuide.prompt(
+                    target: args["target"], programPath: args["program_path"], name: args["name"]
+                )))],
+                description: "Installation of AfterTalk Chat on a classic Mac"
+            )
+        }
+
+        await server.addPrompt(Prompt(
             name: "bridge_local_macs_with_peer",
             title: "Bridge Local Macs with a P2P Peer",
-            description: "Configure AfterTalk P2P Trusted Peers, share ACLs, and AppleTalk Router bridging.",
+            description: "Configure AfterTalk Peer Sharing, share ACLs, and AppleTalk Router bridging.",
             arguments: [
                 Prompt.Argument(name: "peer", description: "Peer code (aft1...), invite URI, or fingerprint prefix"),
             ]
@@ -121,7 +139,7 @@ public enum MCPPromptRegistrar {
                 2. Establish or approve trust via `p2p_peer`, reviewing `apple_share`, `printing`, and `bridge_local_macs` permissions plus per-share ACLs (`share_overrides`).
                 3. Check `service_list(kind: "router")` and verify local EtherTalk/LToUDP/TashTalk ports are bridged cleanly.
                 """)],
-                description: "P2P Trusted Peers & Router bridging workflow"
+                description: "Peer Sharing & Router bridging workflow"
             )
         }
 

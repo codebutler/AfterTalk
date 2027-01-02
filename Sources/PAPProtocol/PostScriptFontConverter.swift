@@ -441,7 +441,14 @@ public enum PostScriptFontConverter {
         var inBinaryHex = false
         var hexColumn = 0
 
+        // Each byte of the file becomes at most two hex digits, and a line end after 64 of them. More only comes from
+        // chunks that share their data, or that name the data fork again and again.
+        let limit = 4 * (resourceForkData.count + (dataForkData?.count ?? 0)) + 1024
+
         for res in chunks {
+            guard output.count <= limit else {
+                throw PostScriptFontError.malformedLWFN("'POST' resources use the same data many times.")
+            }
             guard res.data.count >= 2 else {
                 throw PostScriptFontError.malformedLWFN("'POST' resource ID \(res.id) is shorter than 2-byte header.")
             }
@@ -557,7 +564,7 @@ public enum PostScriptFontConverter {
         for rawLine in text.split(whereSeparator: { $0 == "\r" || $0 == "\n" }) {
             let trimmed = trimLeadingWhitespace(String(rawLine))
             if trimmed.hasPrefix("%%FontName:") {
-                let value = trimWhitespace(String(trimmed.dropFirst("%%FontName:".count)))
+                let value = trimmed.dropFirst("%%FontName:".count).trimmingASCIIWhitespace()
                 if !value.isEmpty {
                     return value.hasPrefix("/") ? String(value.dropFirst()) : value
                 }
@@ -713,17 +720,6 @@ public enum PostScriptFontConverter {
         var s = text[...]
         while let first = s.first, first == " " || first == "\t" || first == "\r" || first == "\n" {
             s = s.dropFirst()
-        }
-        return String(s)
-    }
-
-    private static func trimWhitespace(_ text: String) -> String {
-        var s = text[...]
-        while let first = s.first, first == " " || first == "\t" || first == "\r" || first == "\n" {
-            s = s.dropFirst()
-        }
-        while let last = s.last, last == " " || last == "\t" || last == "\r" || last == "\n" {
-            s = s.dropLast()
         }
         return String(s)
     }

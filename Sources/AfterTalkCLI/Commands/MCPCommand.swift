@@ -99,7 +99,7 @@ struct MCPCommand: AsyncParsableCommand {
                 throw ValidationError("--read-only and --profile cannot be used with --require-gui. Set them in the AfterTalk desktop app (Settings > MCP) instead.")
             }
             if remote != nil || pair != nil {
-                throw ValidationError("--read-only and --profile have no effect on a remote daemon. Pair with a read-only admin key instead.")
+                throw ValidationError("--read-only and --profile have no effect on a remote daemon. Connect with a read-only admin key instead.")
             }
         }
         if let authTokenEnv, ProcessInfo.processInfo.environment[authTokenEnv]?.isEmpty ?? true {
@@ -321,23 +321,8 @@ struct MCPCommand: AsyncParsableCommand {
             FileHandle.standardError.write(data)
         }
 
-        // The SIGINT source stops delivering when released, and SIGINT itself is ignored by then.
-        nonisolated(unsafe) var interruptSource: (any DispatchSourceSignal)?
-        defer { interruptSource?.cancel() }
         await CLIServerTelemetry.withHeartbeat {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                let lock = NSLock()
-                nonisolated(unsafe) var resumed = false
-                let resumeOnce: @Sendable () -> Void = {
-                    let go = lock.withLock {
-                        if resumed { return false }
-                        resumed = true
-                        return true
-                    }
-                    if go { continuation.resume() }
-                }
-                interruptSource = installShutdownHandler(onSignal: resumeOnce)
-            }
+            await ShutdownSignal(endsOnSecondSignal: false).wait()
         }
 
         await httpServer.stop()

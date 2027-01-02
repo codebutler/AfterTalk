@@ -204,7 +204,7 @@ final class ResourceViewerState {
             soundPeaks = sound.waveformPeaks(bucketCount: 160)
 
         case .pict(let pict):
-            if let uploaded = QuickLookController.decodeAndUploadPICT(res.data, hasFileHeader: false) {
+            if let uploaded = QuickLookController.uploadPICT(pict) {
                 primaryRGBA = uploaded.rgba
                 primaryTextureID = uploaded.texID
                 primaryTextureSize = ImVec2(Float(uploaded.width), Float(uploaded.height))

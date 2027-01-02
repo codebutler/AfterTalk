@@ -14,8 +14,9 @@ swift test --filter AFPSessionTests   # one test target
 swift test                            # everything
 ```
 
-The [contributing guide](https://codebutler.github.io/AfterTalk/docs/contributing/) shows where each
-part of the code is, and how to build the macOS app, the Linux app and the website.
+[Building AfterTalk](docs/BUILDING.md) has the steps for installing Swift on Linux. The
+[contributing guide](https://codebutler.github.io/AfterTalk/docs/contributing/) shows where each part
+of the code is, and how to build the macOS app, the Linux app and the website.
 
 ## Send a change
 

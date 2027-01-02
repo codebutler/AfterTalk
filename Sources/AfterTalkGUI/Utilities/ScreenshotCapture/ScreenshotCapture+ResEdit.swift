@@ -16,22 +16,6 @@ extension ScreenshotCapture {
     /// cicn, ICN#/icl8, clut, NFNT, vers, STR#, BNDL/FREF, SIZE, cfrg) and 68K
     /// disassembler resources (CODE 0 Jump Table, CODE 1 segment with A-line traps, DRVR).
     static func buildResEditDemoResourceFork() -> Data {
-        func be16(_ d: inout Data, _ v: UInt16) {
-            d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF))
-        }
-        func be16s(_ d: inout Data, _ v: Int16) { be16(&d, UInt16(bitPattern: v)) }
-        func be32(_ d: inout Data, _ v: UInt32) {
-            d.append(UInt8((v >> 24) & 0xFF)); d.append(UInt8((v >> 16) & 0xFF))
-            d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF))
-        }
-        func pstr(_ d: inout Data, _ text: String) {
-            let b = Array(text.utf8)
-            d.append(UInt8(b.count)); d.append(contentsOf: b)
-        }
-        func rect(_ d: inout Data, _ t: Int16, _ l: Int16, _ b: Int16, _ r: Int16) {
-            be16s(&d, t); be16s(&d, l); be16s(&d, b); be16s(&d, r)
-        }
-
         // 1. DLOG #128 + DITL #128 ("Connect to AppleShare Server")
         var dlog = Data()
         rect(&dlog, 60, 80, 236, 420) // 340 x 176
@@ -43,6 +27,81 @@ extension ScreenshotCapture {
         if dlog.count % 2 != 0 { dlog.append(0) }
         be16(&dlog, 0x280A) // centerMainScreen
 
+        let ditl = demoDialogItems()
+
+        // 2. MENU #129 ("File") & MBAR #128
+        var menuFile = Data()
+        be16s(&menuFile, 129); be32(&menuFile, 0); be16s(&menuFile, 0); be16(&menuFile, 0)
+        be32(&menuFile, 0xFFFF_FFFB) // item 2 separator disabled
+        pstr(&menuFile, "File")
+        pstr(&menuFile, "New Folder"); menuFile.append(contentsOf: [0, UInt8(ascii: "N"), 0, 0])
+        pstr(&menuFile, "Open..."); menuFile.append(contentsOf: [0, UInt8(ascii: "O"), 0, 0])
+        pstr(&menuFile, "-"); menuFile.append(contentsOf: [0, 0, 0, 0])
+        pstr(&menuFile, "Get Info"); menuFile.append(contentsOf: [0, UInt8(ascii: "I"), 0, 0])
+        pstr(&menuFile, "Quit"); menuFile.append(contentsOf: [0, UInt8(ascii: "Q"), 0, 0])
+        menuFile.append(0)
+
+        var mbar = Data()
+        be16(&mbar, 1); be16s(&mbar, 129)
+
+        // 3. CURS #128 (Classic Mac Arrow Cursor, hotspot (1, 1))
+        let curs = demoArrowCursor()
+
+        // 4. PAT  #128 (Classic Mac Desktop Weave)
+        let pat = Data([0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55])
+
+        // 5. clut #128 (Classic 16-Color System Palette)
+        let clut = demoSystemPalette()
+
+        // 6. CODE #0 (Jump Table) & CODE #1 (Classic Mac 68K Main Event Loop with A-line Traps + MacsBug symbol)
+        var code0 = Data()
+        be32(&code0, 0x0030); be32(&code0, 0x0400); be32(&code0, 0x0010); be32(&code0, 0x0020)
+        be16(&code0, 0x0000); be16(&code0, 0x3F3C); be16(&code0, 0x0001); be16(&code0, 0xA9F0)
+        be16(&code0, 0x0048); be16(&code0, 0x3F3C); be16(&code0, 0x0002); be16(&code0, 0xA9F0)
+
+        let code1 = demoMainCodeSegment()
+
+        // 7. SIZE #-1, vers #1, cfrg #0
+        var sizeRes = Data()
+        be16(&sizeRes, 0x58F8); be32(&sizeRes, 2_097_152); be32(&sizeRes, 1_048_576)
+
+        var vers = Data([0x01, 0x40, 0x80, 0x00, 0x00, 0x00])
+        pstr(&vers, "1.4"); pstr(&vers, "AfterTalk ResEdit Demo 1.4, Mac OS 9.2.2")
+
+        var cfrg = Data(count: 32)
+        cfrg[11] = 1; cfrg[31] = 1
+        var cMember = Data("pwpc".utf8)
+        be32(&cMember, 0); be32(&cMember, 0x0140_8000); be32(&cMember, 0x0100_8000)
+        be32(&cMember, 65536); be16s(&cMember, 0); cMember.append(1); cMember.append(1)
+        be32(&cMember, 0); be32(&cMember, 0); be32(&cMember, 0); be32(&cMember, 0)
+        let cName = "AppleShareClient"
+        let cSize = ((42 + 1 + cName.count) + 3) & ~3
+        be16(&cMember, UInt16(cSize)); pstr(&cMember, cName)
+        while cMember.count < cSize { cMember.append(0) }
+        cfrg.append(cMember)
+
+        let entries: [DemoResource] = [
+            DemoResource(type: "cfrg", id: 0, name: "PowerPC Fragment", data: cfrg),
+            DemoResource(type: "clut", id: 128, name: "System 16 Colors", data: clut),
+            DemoResource(type: "CODE", id: 0, name: "Jump Table", data: code0),
+            DemoResource(type: "CODE", id: 1, name: "Main Segment", data: code1),
+            DemoResource(type: "CURS", id: 128, name: "Arrow Cursor", data: curs),
+            DemoResource(type: "DITL", id: 128, name: "Connect Items", data: ditl),
+            DemoResource(type: "DLOG", id: 128, name: "Connect Dialog", data: dlog),
+            DemoResource(type: "MBAR", id: 128, name: "Main Menu Bar", data: mbar),
+            DemoResource(type: "MENU", id: 129, name: "File Menu", data: menuFile),
+            DemoResource(type: "PAT ", id: 128, name: "Desktop Weave", data: pat),
+            DemoResource(type: "PICT", id: 128, name: "Platinum Banner", data: buildDemoPICTResource()),
+            DemoResource(type: "SIZE", id: -1, name: "App Partition", data: sizeRes),
+            DemoResource(type: "snd ", id: 128, name: "Sosumi Chime", data: buildDemoSoundResource()),
+            DemoResource(type: "vers", id: 1, name: "Application Version", data: vers),
+        ]
+
+        return demoResourceFile(entries)
+    }
+
+    /// The items of the dialog, as a `DITL` resource.
+    private static func demoDialogItems() -> Data {
         var ditl = Data()
         be16(&ditl, 6) // 7 items
         // #1 Connect button
@@ -65,23 +124,11 @@ extension ScreenshotCapture {
         // #7 Radio button 2
         be32(&ditl, 0); rect(&ditl, 100, 174, 118, 280); ditl.append(6); pstr(&ditl, "Guest")
         if "Guest".count % 2 != 0 { ditl.append(0) }
+        return ditl
+    }
 
-        // 2. MENU #129 ("File") & MBAR #128
-        var menuFile = Data()
-        be16s(&menuFile, 129); be32(&menuFile, 0); be16s(&menuFile, 0); be16(&menuFile, 0)
-        be32(&menuFile, 0xFFFF_FFFB) // item 2 separator disabled
-        pstr(&menuFile, "File")
-        pstr(&menuFile, "New Folder"); menuFile.append(contentsOf: [0, UInt8(ascii: "N"), 0, 0])
-        pstr(&menuFile, "Open..."); menuFile.append(contentsOf: [0, UInt8(ascii: "O"), 0, 0])
-        pstr(&menuFile, "-"); menuFile.append(contentsOf: [0, 0, 0, 0])
-        pstr(&menuFile, "Get Info"); menuFile.append(contentsOf: [0, UInt8(ascii: "I"), 0, 0])
-        pstr(&menuFile, "Quit"); menuFile.append(contentsOf: [0, UInt8(ascii: "Q"), 0, 0])
-        menuFile.append(0)
-
-        var mbar = Data()
-        be16(&mbar, 1); be16s(&mbar, 129)
-
-        // 3. CURS #128 (Classic Mac Arrow Cursor, hotspot (1, 1))
+    /// The arrow as a `CURS` resource, with its hot spot at (1, 1).
+    private static func demoArrowCursor() -> Data {
         var curs = Data(count: 68)
         let arrowData: [UInt16] = [
             0x0000, 0x4000, 0x6000, 0x7000, 0x7800, 0x7C00, 0x7E00, 0x7F00,
@@ -96,11 +143,11 @@ extension ScreenshotCapture {
             curs[32 + i * 2] = UInt8(arrowMask[i] >> 8); curs[32 + i * 2 + 1] = UInt8(arrowMask[i] & 0xFF)
         }
         curs[65] = 1; curs[67] = 1
+        return curs
+    }
 
-        // 4. PAT  #128 (Classic Mac Desktop Weave)
-        let pat = Data([0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55])
-
-        // 5. clut #128 (Classic 16-Color System Palette)
+    /// The 16 colors of the classic system palette as a `clut` resource.
+    private static func demoSystemPalette() -> Data {
         let sys16: [(UInt16, UInt16, UInt16)] = [
             (0xFFFF, 0xFFFF, 0xFFFF), (0xFC00, 0xF37D, 0x052F), (0xFFFF, 0x648A, 0x028C), (0xDD6B, 0x08C2, 0x06A2),
             (0xF2D7, 0x0856, 0x84EC), (0x46E3, 0x0000, 0xA53E), (0x0000, 0x0000, 0xD400), (0x0241, 0xAB54, 0xEAFF),
@@ -112,13 +159,30 @@ extension ScreenshotCapture {
         for (idx, rgb) in sys16.enumerated() {
             be16(&clut, UInt16(idx)); be16(&clut, rgb.0); be16(&clut, rgb.1); be16(&clut, rgb.2)
         }
+        return clut
+    }
 
-        // 6. CODE #0 (Jump Table) & CODE #1 (Classic Mac 68K Main Event Loop with A-line Traps + MacsBug symbol)
-        var code0 = Data()
-        be32(&code0, 0x0030); be32(&code0, 0x0400); be32(&code0, 0x0010); be32(&code0, 0x0020)
-        be16(&code0, 0x0000); be16(&code0, 0x3F3C); be16(&code0, 0x0001); be16(&code0, 0xA9F0)
-        be16(&code0, 0x0048); be16(&code0, 0x3F3C); be16(&code0, 0x0002); be16(&code0, 0xA9F0)
+    private struct DemoResource { let type: String; let id: Int16; let name: String; let data: Data }
 
+    // Big-endian fields, Pascal strings and QuickDraw rectangles.
+    private static func be16(_ d: inout Data, _ v: UInt16) {
+        d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF))
+    }
+    private static func be16s(_ d: inout Data, _ v: Int16) { be16(&d, UInt16(bitPattern: v)) }
+    private static func be32(_ d: inout Data, _ v: UInt32) {
+        d.append(UInt8((v >> 24) & 0xFF)); d.append(UInt8((v >> 16) & 0xFF))
+        d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF))
+    }
+    private static func pstr(_ d: inout Data, _ text: String) {
+        let b = Array(text.utf8)
+        d.append(UInt8(b.count)); d.append(contentsOf: b)
+    }
+    private static func rect(_ d: inout Data, _ t: Int16, _ l: Int16, _ b: Int16, _ r: Int16) {
+        be16s(&d, t); be16s(&d, l); be16s(&d, b); be16s(&d, r)
+    }
+
+    /// A 68K event loop with A-line traps, for the disassembler.
+    private static func demoMainCodeSegment() -> Data {
         var code1 = Data()
         be16(&code1, 0x0000); be16(&code1, 0x0001) // 4-byte near-model segment header
         be16(&code1, 0x4E56); be16(&code1, 0xFFE8) // LINK A6,#-$18
@@ -146,46 +210,13 @@ extension ScreenshotCapture {
         be16(&code1, 0x4E5E)                       // UNLK A6
         be16(&code1, 0x4E75)                       // RTS
         code1.append(contentsOf: [0x80, 0x08] + Array("MainLoop".utf8) + [0x00, 0x00])
+        return code1
+    }
 
-        // 7. SIZE #-1, vers #1, cfrg #0
-        var sizeRes = Data()
-        be16(&sizeRes, 0x58F8); be32(&sizeRes, 2_097_152); be32(&sizeRes, 1_048_576)
-
-        var vers = Data([0x01, 0x40, 0x80, 0x00, 0x00, 0x00])
-        pstr(&vers, "1.4"); pstr(&vers, "AfterTalk ResEdit Demo 1.4, Mac OS 9.2.2")
-
-        var cfrg = Data(count: 32)
-        cfrg[11] = 1; cfrg[31] = 1
-        var cMember = Data("pwpc".utf8)
-        be32(&cMember, 0); be32(&cMember, 0x0140_8000); be32(&cMember, 0x0100_8000)
-        be32(&cMember, 65536); be16s(&cMember, 0); cMember.append(1); cMember.append(1)
-        be32(&cMember, 0); be32(&cMember, 0); be32(&cMember, 0); be32(&cMember, 0)
-        let cName = "AppleShareClient"
-        let cSize = ((42 + 1 + cName.count) + 3) & ~3
-        be16(&cMember, UInt16(cSize)); pstr(&cMember, cName)
-        while cMember.count < cSize { cMember.append(0) }
-        cfrg.append(cMember)
-
-        struct Entry { let type: String; let id: Int16; let name: String; let data: Data }
-        let entries: [Entry] = [
-            Entry(type: "cfrg", id: 0, name: "PowerPC Fragment", data: cfrg),
-            Entry(type: "clut", id: 128, name: "System 16 Colors", data: clut),
-            Entry(type: "CODE", id: 0, name: "Jump Table", data: code0),
-            Entry(type: "CODE", id: 1, name: "Main Segment", data: code1),
-            Entry(type: "CURS", id: 128, name: "Arrow Cursor", data: curs),
-            Entry(type: "DITL", id: 128, name: "Connect Items", data: ditl),
-            Entry(type: "DLOG", id: 128, name: "Connect Dialog", data: dlog),
-            Entry(type: "MBAR", id: 128, name: "Main Menu Bar", data: mbar),
-            Entry(type: "MENU", id: 129, name: "File Menu", data: menuFile),
-            Entry(type: "PAT ", id: 128, name: "Desktop Weave", data: pat),
-            Entry(type: "PICT", id: 128, name: "Platinum Banner", data: buildDemoPICTResource()),
-            Entry(type: "SIZE", id: -1, name: "App Partition", data: sizeRes),
-            Entry(type: "snd ", id: 128, name: "Sosumi Chime", data: buildDemoSoundResource()),
-            Entry(type: "vers", id: 1, name: "Application Version", data: vers),
-        ]
-
+    /// Puts resources into a resource fork: header, data and the map that lists them by type.
+    private static func demoResourceFile(_ entries: [DemoResource]) -> Data {
         // Group entries by 4-character type to build a spec-valid Resource Map
-        var grouped: [(type: String, items: [Entry])] = []
+        var grouped: [(type: String, items: [DemoResource])] = []
         for e in entries {
             if let idx = grouped.firstIndex(where: { $0.type == e.type }) {
                 grouped[idx].items.append(e)

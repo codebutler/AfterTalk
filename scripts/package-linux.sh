@@ -541,7 +541,7 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_SIZE_KB}
 Maintainer: Eric Butler <eric@codebutler.com>
 Homepage: https://github.com/codebutler/AfterTalk
-Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1, libcap2-bin, libgl1, libpng16-16t64 | libpng16-16, fuse3
+Depends: libc6 (>= 2.36), libcurl4, libstdc++6, libgcc-s1, libcap2-bin, libgl1, libpng16-16t64 | libpng16-16, fuse3
 Recommends: libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libx11-6, libxcursor1, libxi6, libxrandr2, libegl1, libgles2, ghostscript, cups-client, xdg-utils, zenity, libnotify-bin
 Conflicts: aftertalk-cli
 Replaces: aftertalk-cli
@@ -576,6 +576,11 @@ case "$1" in
     fi
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database -q /usr/share/applications 2>/dev/null || true
+    fi
+    # An installed daemon (deploy/raspberry-pi/install-pi-daemon.sh) goes on running the old program until
+    # it is restarted. One that is stopped stays stopped.
+    if [ -d /run/systemd/system ] && systemctl --quiet is-active aftertalk-daemon.service; then
+      deb-systemd-invoke restart aftertalk-daemon.service || true
     fi
     ;;
 esac
@@ -634,7 +639,7 @@ Architecture: ${DEB_ARCH}
 Installed-Size: ${CLI_INSTALLED_SIZE_KB}
 Maintainer: Eric Butler <eric@codebutler.com>
 Homepage: https://github.com/codebutler/AfterTalk
-Depends: libc6 (>= 2.36), libstdc++6, libgcc-s1, libcap2-bin
+Depends: libc6 (>= 2.36), libcurl4, libstdc++6, libgcc-s1, libcap2-bin
 Recommends: fuse3, ghostscript, cups-client
 Conflicts: aftertalk
 Replaces: aftertalk
@@ -664,6 +669,11 @@ case "$1" in
         echo "AfterTalk: to use EtherTalk and ports below 1024 without sudo, add yourself to the"
         echo "aftertalk group and log in again: sudo usermod -aG aftertalk <your user name>"
       fi
+    fi
+    # An installed daemon (deploy/raspberry-pi/install-pi-daemon.sh) goes on running the old program until
+    # it is restarted. One that is stopped stays stopped.
+    if [ -d /run/systemd/system ] && systemctl --quiet is-active aftertalk-daemon.service; then
+      deb-systemd-invoke restart aftertalk-daemon.service || true
     fi
     ;;
 esac

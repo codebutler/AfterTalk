@@ -632,15 +632,6 @@ function createP2PImports({ p2pBridge, getMemory, readUTF8 }) {
         });
       });
     },
-    aftertalk_p2p_accept_signal(codePtr, codeLen) {
-      if (!p2pBridge) return;
-      const code = readUTF8(codePtr, codeLen);
-      queueMicrotask(() => {
-        p2pBridge.acceptWebRTCSignal(code).catch((err) => {
-          console.warn('[AfterTalk P2P] Signal error:', err);
-        });
-      });
-    },
     aftertalk_p2p_send_ddp(peerIdPtr, peerIdLen, dataPtr, dataLen) {
       if (!p2pBridge || !dataPtr || dataLen < 13) return;
       const peerId = readUTF8(peerIdPtr, peerIdLen);

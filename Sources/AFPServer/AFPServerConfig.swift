@@ -119,6 +119,10 @@ public struct AFPServerConfig: Sendable {
     /// Optional dynamic origin resolver mapping an ASP workstation address (e.g. a P2P peer's
     /// virtual or remapped AppleTalk network) to `.p2pTrusted` or `.p2pPublicGuest`.
     public var sessionOriginResolver: (@Sendable (AppleTalkAddress?) -> AFPSessionOrigin)?
+    /// Whether the peer's own link has just delivered this ASP `OpenSess`. ``sessionOriginResolver`` goes by the network
+    /// number, which any computer on the local network can write into its packets, so an `OpenSess` from a peer's
+    /// network that arrives another way gets no more access than both a local client and the peer have.
+    public var peerLinkVerifier: (@Sendable (AFPSessionOpening) -> Bool)?
 
     /// Directory where shared folders keep their file IDs, AFP attributes, dates, ProDOS
     /// info and Desktop database between runs (``AFPVolumeStateStore/defaultDirectory``). It is
@@ -285,11 +289,11 @@ public struct AFPServerConfig: Sendable {
         volumeAccess: [UInt16: AFPVolumeAccess] = [:],
         volumeStateDirectory: URL? = nil
     ) -> AFPServerConfig {
-        let trimmedName = trimWhitespace(serverName)
+        let trimmedName = serverName.trimmingWhitespace()
         let effectiveName = trimmedName.isEmpty ? Defaults.serverName : trimmedName
-        let trimmedHost = trimWhitespace(tcpHost)
+        let trimmedHost = tcpHost.trimmingWhitespace()
         let effectiveHost = trimmedHost.isEmpty ? Defaults.tcpHost : trimmedHost
-        let trimmedInterface = trimWhitespace(interface)
+        let trimmedInterface = interface.trimmingWhitespace()
         let effectiveInterface = enableAppleTalk ? trimmedInterface : ""
 
         // Phase 1 LocalTalk transports (LToUDP, TashTalk) use network 0 unless a router seeds them.
@@ -316,7 +320,7 @@ public struct AFPServerConfig: Sendable {
             enableBonjour: enableBonjour,
             enableSLP: enableSLP,
             slpPort: slpPort,
-            machineType: trimWhitespace(machineType).isEmpty ? Defaults.machineType : machineType,
+            machineType: machineType.trimmingWhitespace().isEmpty ? Defaults.machineType : machineType,
             supportedVersions: supportedVersions.isEmpty ? Defaults.supportedVersions : supportedVersions,
             supportedUAMs: effectiveUAMs,
             transportUAMPolicy: transportUAMPolicy,
@@ -345,27 +349,18 @@ public struct AFPServerConfig: Sendable {
     ) -> [AFPServerUser] {
         var result: [AFPServerUser] = []
         if let raw = username {
-            let trimmed = trimWhitespace(raw)
+            let trimmed = raw.trimmingWhitespace()
             if !trimmed.isEmpty {
                 result.append(AFPServerUser(username: trimmed, password: password, canChangePassword: canChangePassword))
             }
         }
         for pair in additional {
-            let trimmed = trimWhitespace(pair.username)
+            let trimmed = pair.username.trimmingWhitespace()
             if !trimmed.isEmpty && !result.contains(where: { MacRomanFastRelString.equal($0.username, trimmed) }) {
                 result.append(AFPServerUser(username: trimmed, password: pair.password, canChangePassword: canChangePassword))
             }
         }
         return result
-    }
-
-    private static func trimWhitespace(_ value: String) -> String {
-        let trimmedScalars = value.unicodeScalars
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-            .drop(while: { $0.properties.isWhitespace })
-            .reversed()
-        return String(String.UnicodeScalarView(trimmedScalars))
     }
 
     /// The UAMs the server answers to and advertises on local LAN / TCP sessions:
@@ -414,6 +409,22 @@ public struct AFPServerConfig: Sendable {
     }
 }
 
+/// What identifies one ASP `OpenSess` request (*Inside AppleTalk, 2nd Ed.*, Ch. 11 Fig. 11-10).
+public struct AFPSessionOpening: Hashable, Sendable {
+    /// Where the request came from.
+    public var source: AppleTalkAddress
+    /// Its ATP transaction ID (Ch. 9).
+    public var transactionID: UInt16
+    /// Its ATP user bytes: the function, the workstation session socket and the ASP version.
+    public var userBytes: UInt32
+
+    public init(source: AppleTalkAddress, transactionID: UInt16, userBytes: UInt32) {
+        self.source = source
+        self.transactionID = transactionID
+        self.userBytes = userBytes
+    }
+}
+
 /// Effective access level for a shared folder for a given session/peer/user.
 public enum AFPShareAccessLevel: String, Codable, CaseIterable, Sendable {
     /// Omitted from FPGetSrvrParms and refused in FPOpenVol.
@@ -423,10 +434,18 @@ public enum AFPShareAccessLevel: String, Codable, CaseIterable, Sendable {
     /// Full read/write access (unless the underlying volume itself is read-only).
     case readWrite = "read_write"
 
+    func lesser(_ other: AFPShareAccessLevel) -> AFPShareAccessLevel {
+        switch (self, other) {
+        case (.hidden, _), (_, .hidden): .hidden
+        case (.readOnly, _), (_, .readOnly): .readOnly
+        case (.readWrite, .readWrite): .readWrite
+        }
+    }
+
     public var displayLabel: String {
         switch self {
         case .hidden: return "Hidden"
-        case .readOnly: return "Read-Only"
+        case .readOnly: return "Read-only"
         case .readWrite: return "Read & Write"
         }
     }
@@ -442,9 +461,9 @@ public enum AFPP2PAudience: String, Codable, CaseIterable, Sendable {
     public var displayLabel: String {
         switch self {
         case .localLANOnly: return "Local LAN only"
-        case .trustedReadOnly: return "Trusted Peers (Read-Only)"
+        case .trustedReadOnly: return "Trusted Peers (Read-only)"
         case .trustedReadWrite: return "Trusted Peers (Read & Write)"
-        case .publicReadOnly: return "Public & Trusted (Read-Only)"
+        case .publicReadOnly: return "Public & Trusted (Read-only)"
         }
     }
 }

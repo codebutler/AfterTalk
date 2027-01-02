@@ -148,7 +148,7 @@ extension BrowserSession {
 
     /// Changes a part of the Finder info. AFP sets all 32 bytes at once (*Inside AppleTalk, 2nd Ed.*, Ch. 13,
     /// `FPSetFileDirParms`), so the rest is read from the server just before.
-    private func changeFinderInfo(
+    func changeFinderInfo(
         of item: AFPFileInfo, in folder: UInt32, _ change: (inout FinderInfo) -> Void
     ) async throws {
         let current = try await client.getFileDirParams(volumeID: volumeID, directoryID: folder, path: item.name)

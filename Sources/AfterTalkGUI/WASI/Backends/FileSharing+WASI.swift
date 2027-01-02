@@ -104,7 +104,7 @@ extension FileSharingService {
         name: String,
         allowEphemeralPort: Bool
     ) {
-        _ = (networks, allowEphemeralPort)
+        _ = networks
 
         var serverVolumes: [any AFPServerVolume] = []
         var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
@@ -171,6 +171,8 @@ extension FileSharingService {
 
         liveVolumeIDs = assignedIDs
         liveVolumeMeta.reset(volMetaByID)
+        if !allowEphemeralPort { autoStart = true }
+        persistConfig()
         isStarting = true
         statusMessage = "Starting \"\(name)\" on wasm0..."
 
@@ -209,7 +211,7 @@ extension FileSharingService {
                 afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
                     metaRegistry.lookup(volumeID: vid)
                 }
-                afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
+                mgr.addPeerChecks(to: &afpConfig)
             }
 
             let core = try await AFPServerCore(

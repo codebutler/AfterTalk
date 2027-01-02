@@ -226,3 +226,102 @@ struct CoreRecoveryTests {
         device.close()
     }
 }
+
+/// Opens a serial port slowly the first time.
+private actor SlowSerialFactory {
+    private let bus = VirtualTashTalkBus()
+    private(set) var calls = 0
+    private var gate: CheckedContinuation<Void, Never>?
+
+    func make() async -> any SerialByteStream {
+        calls += 1
+        let name = "port\(calls)"
+        if calls == 1 { await withCheckedContinuation { gate = $0 } }
+        return bus.attachPort(name: name)
+    }
+    var isWaiting: Bool { gate != nil }
+    func openGate() {
+        gate?.resume()
+        gate = nil
+    }
+}
+
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isDone = false
+    func isFirst() -> Bool { lock.withLock { defer { isDone = true }; return !isDone } }
+}
+
+@Suite("Opening again and closing", .timeLimit(.minutes(3)))
+struct ReopenAndCloseTests {
+    @Test("A TashTalk port that is closed while it opens can be opened again at once")
+    func reopenWhileOpening() async throws {
+        let factory = SlowSerialFactory()
+        let service = TashTalkService(
+            probeCount: 2, probeInterval: .milliseconds(5), streamFactory: { await factory.make() }
+        )
+        let first = Task { try await service.open(interface: "tashtalk:///virtual", promiscuous: false) }
+        #expect(await eventually(within: .seconds(60)) { await factory.isWaiting })
+        await service.close()
+        let second = Task { try await service.open(interface: "tashtalk:///virtual", promiscuous: false) }
+        try await Task.sleep(for: .milliseconds(100))
+        await factory.openGate()
+        try await second.value
+        await #expect(throws: (any Error).self) { try await first.value }
+        #expect(await service.acquiredLocalAddress() != nil)
+        await service.close()
+    }
+
+    @Test("Closing an ADSP connection waits for data that has to be sent again")
+    func closeAfterLoss() async throws {
+        let lan = VirtualEthernet()
+        let a = lan.node(1), b = lan.node(2)
+        defer { a.close(); b.close() }
+        let base = try await a.start()
+        _ = try await b.start()
+        let listener = try await ADSPListener.listen(on: a, socket: 220)
+        async let accepted = listener.accept()
+        let client = try await ADSPConnection.connect(
+            to: AppleTalkAddress(network: base.network, node: base.node, socket: 220), using: b
+        )
+        let server = try await accepted
+        let lost = Once()
+        lan.setDropPredicate { frame in
+            guard let packet = AppleTalkPacketDecoder.decodeFrame(frame), packet.protocolKind == .adsp,
+                  packet.summary.contains("ADSP Data") else { return false }
+            return lost.isFirst()
+        }
+        let reader = Task {
+            var count = 0
+            while let chunk = try await server.receive() { count += chunk.data.count }
+            return count
+        }
+        try await client.send(Data(repeating: 7, count: 4000), eom: true)
+        await client.close()
+        #expect(try await reader.value == 4000)
+    }
+
+    @Test("Zones are asked for by their exact names, with spaces at the ends")
+    func zonesWithSpaces() async throws {
+        let link = FakeLink(address: AppleTalkAddress(network: 100, node: 5, socket: 0), localTalk: false)
+        try await link.open(interface: "x", promiscuous: false)
+        let router = AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 100), defaultZone: "Lab"
+        )
+        func zoneAskedFor(zones: [String], target: String?) async throws -> [Bool] {
+            let before = await link.sent.count
+            _ = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+                io: link, localAddress: AppleTalkAddress(network: 100, node: 5, socket: 0), replySocket: 0x26,
+                router: router, zones: zones, targetZone: target, timeout: .milliseconds(200),
+                retryInterval: .milliseconds(100)
+            )
+            // A Pascal string: 11 characters, the first one a space.
+            return await link.sent.dropFirst(before).map { $0.payload.range(of: Data([11]) + Data(" First Zone".utf8)) != nil }
+        }
+        let listed = try await zoneAskedFor(zones: [" First Zone"], target: nil)
+        #expect(!listed.isEmpty && listed.allSatisfy { $0 })
+        let chosen = try await zoneAskedFor(zones: [], target: " First Zone")
+        #expect(!chosen.isEmpty && chosen.allSatisfy { $0 })
+    }
+}

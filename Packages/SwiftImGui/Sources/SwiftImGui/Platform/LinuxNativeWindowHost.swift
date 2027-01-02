@@ -17,6 +17,8 @@ final class LinuxNativeWindowHandle: NativeWindowHandle {
     var recentResize: RecentResize?
     /// When the window was last opened, in SDL ticks.
     var lastOpening: UInt64 = 0
+    /// Whether the host, and not a text field, asked SDL for the window's typed text.
+    var forwardsTypedText = false
 
     init(
         key: String,
@@ -288,21 +290,6 @@ final class LinuxNativeWindowHost: NativeWindowHost {
                    !NativeWindowManager.shared.isMenuOrComboPopup(windowKey: handle.key) {
                     NativeWindowManager.shared.dismissAllPopups(recordForToggleSuppression: true)
                 }
-                // Double-click in the Platinum titlebar toggles WindowShade collapse.
-                if event.button.button == UInt8(SDL_BUTTON_LEFT),
-                   event.button.clicks == 2,
-                   !handle.isPopup,
-                   handle.hitTestMetrics.hasCollapseButton {
-                    let region = PlatinumHitTest.classify(
-                        x: event.button.x,
-                        y: event.button.y,
-                        metrics: handle.hitTestMetrics
-                    )
-                    if region == .titleBar {
-                        handle.pendingCollapseToggle = true
-                        return false
-                    }
-                }
             }
 
         case SDL_EVENT_DROP_BEGIN.rawValue:
@@ -378,6 +365,10 @@ final class LinuxNativeWindowHost: NativeWindowHost {
                 ImGui.SetCurrentContext(handle.imguiContext)
             }
             _ = ImGui_ImplSDL3_ProcessEvent(&event)
+            if event.type == SDL_EVENT_KEY_DOWN.rawValue, !SDL_TextInputActive(handle.sdlWindow),
+               let character = TypedCharacter.of(scancode: event.key.scancode.rawValue, modifiers: event.key.mod) {
+                ImGui.GetIO().pointee.AddInputCharacter(character)
+            }
         } else {
             for (_, handle) in handlesByKey {
                 ImGui.SetCurrentContext(handle.imguiContext)
@@ -418,6 +409,28 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         guard let item = MenuBarItem.enabled(for: shortcut, in: Application.menus) else { return false }
         item.action()
         return true
+    }
+
+    /// Asks SDL for typed text while the window controls another computer.
+    ///
+    /// SDL sends text only after `SDL_StartTextInput`, which Dear ImGui calls only for its own text
+    /// fields. It also turns on accents from two keys, input methods and the keyboard on a touch
+    /// screen, so lists, which find an item by its name, use `TypedCharacter` instead.
+    private func updateTypedText(_ linux: LinuxNativeWindowHandle) {
+        let wantsText = focusedWindowKey == linux.key && Application.forwardsControlKeys()
+        if wantsText {
+            // All windows share one input method on Wayland, so stopping the last window later would stop it
+            // for this one as well.
+            for other in handlesByWindowID.values where other !== linux && other.forwardsTypedText {
+                _ = SDL_StopTextInput(other.sdlWindow)
+                other.forwardsTypedText = false
+            }
+            // A text field that loses the focus stops it for the whole window.
+            if !SDL_TextInputActive(linux.sdlWindow) { _ = SDL_StartTextInput(linux.sdlWindow) }
+        } else if linux.forwardsTypedText, !ImGui.GetIO().pointee.WantTextInput {
+            _ = SDL_StopTextInput(linux.sdlWindow)
+        }
+        linux.forwardsTypedText = wantsText
     }
 
     private func extractWindowID(from event: SDL_Event) -> SDL_WindowID {
@@ -702,6 +715,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         CImGui_GLClearViewport(pixelW, pixelH, 0.0, 0.0, 0.0, 0.0)
         ImGui_ImplOpenGL3_RenderDrawData(ImGui.GetDrawData())
         _ = SDL_GL_SwapWindow(linux.sdlWindow)
+        updateTypedText(linux)
     }
 
     func updateWindowMetadata(
@@ -879,6 +893,42 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         _ = SDL_SetWindowResizable(sdlWindow, constraints.resizable)
         _ = SDL_SetWindowMinimumSize(sdlWindow, constraints.minWidth, constraints.minHeight)
         _ = SDL_SetWindowMaximumSize(sdlWindow, constraints.maxWidth, constraints.maxHeight)
+    }
+}
+
+/// The character of a pressed key, for windows that get no text from SDL.
+enum TypedCharacter {
+    /// - Parameters:
+    ///   - scancode: The raw value of an `SDL_Scancode`.
+    ///   - modifiers: The `SDL_Keymod` bits, as in `MenuBarShortcut`. AltGr has its own bit.
+    @MainActor
+    static func of(scancode: UInt32, modifiers: UInt16) -> UInt32? {
+        guard modifiers & (0x0C0 | 0x300 | 0xC00) == 0 else { return nil }
+        if let character = keypadCharacter(scancode: scancode, typesDigits: modifiers & 0x1003 == 0x1000) { return character }
+        return printable(SDL_GetKeyFromScancode(SDL_Scancode(scancode), modifiers, false))
+    }
+
+    /// SDL has keycodes of its own for the keys of the keypad. Its digits and period are for moving without
+    /// Num Lock, and with Shift.
+    private static func keypadCharacter(scancode: UInt32, typesDigits: Bool) -> UInt32? {
+        let character: Unicode.Scalar? = switch scancode {
+        case 84: "/"
+        case 85: "*"
+        case 86: "-"
+        case 87: "+"
+        case 89...97 where typesDigits: Unicode.Scalar(0x31 + scancode - 89)
+        case 98 where typesDigits: "0"
+        case 99 where typesDigits: "."
+        default: nil
+        }
+        return character?.value
+    }
+
+    /// The keycode of a key that types something is that character. Keys such as the arrows have
+    /// bit 30 set, which is beyond Unicode.
+    static func printable(_ keycode: UInt32) -> UInt32? {
+        guard keycode >= 0x20, keycode != 0x7F, UnicodeScalar(keycode) != nil else { return nil }
+        return keycode
     }
 }
 

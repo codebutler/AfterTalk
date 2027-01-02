@@ -161,22 +161,54 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check Swift and Xcode versions
+        id: swift
         run: |
           swift --version
+          echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
           xcodebuild -version
 
-      # Only main saves this. Every pull request used to save its own copy, about 2 GB that no
-      # other branch can read, which pushed main's copy out of the 10 GB the repository gets.
-      # It is for the packages that we use, so the key has only their versions: with our own
-      # Package.swift in it, main saved new copies several times a day and they pushed each other out.
-      - name: Cache SwiftPM dependencies
-        id: spm-cache
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
+      - name: Load main's last build
+        if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
+          path: |
+            .build/*
+            !.build/workspace-state.json
+            !.build/checkouts
+            !.build/repositories
+            !.build/arm64-apple-macosx
+            .build/arm64-apple-macosx/*
+            !.build/arm64-apple-macosx/debug
+            .build/arm64-apple-macosx/debug/*
+            !.build/arm64-apple-macosx/debug/*.xctest
+            !.build/arm64-apple-macosx/debug/aft
+            !.build/arm64-apple-macosx/debug/AfterTalkEmbed
+            !.build/arm64-apple-macosx/debug/AfterTalkGUI
+            !.build/arm64-apple-macosx/debug/AfterTalkHelper
+            !.build/arm64-apple-macosx/debug/*.dSYM
+          key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-v4-
+            ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-
+
+      # Cloning the packages takes two minutes on a Mac. Both Mac jobs use these clones.
+      - name: Load the packages
+        id: packages
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          key: ${{ runner.os }}-packages-v1-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-packages-v1-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package resolve
+          python3 .github/scripts/dates_from_content.py . .build/checkouts
 
       - name: Test CI annotator
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
@@ -187,12 +219,33 @@ jobs:
           trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
           swift build --build-tests --disable-index-store
 
-      - name: Save SwiftPM dependencies
-        if: github.ref == 'refs/heads/main' && steps.spm-cache.outputs.cache-hit != 'true'
+      - name: Save this build for later runs
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build
-          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
+          path: |
+            .build/*
+            !.build/workspace-state.json
+            !.build/checkouts
+            !.build/repositories
+            !.build/arm64-apple-macosx
+            .build/arm64-apple-macosx/*
+            !.build/arm64-apple-macosx/debug
+            .build/arm64-apple-macosx/debug/*
+            !.build/arm64-apple-macosx/debug/*.xctest
+            !.build/arm64-apple-macosx/debug/aft
+            !.build/arm64-apple-macosx/debug/AfterTalkEmbed
+            !.build/arm64-apple-macosx/debug/AfterTalkGUI
+            !.build/arm64-apple-macosx/debug/AfterTalkHelper
+            !.build/arm64-apple-macosx/debug/*.dSYM
+          key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save the packages
+        if: github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          key: ${{ steps.packages.outputs.cache-primary-key }}
 
       - name: Choose the tests for this pull request
         id: choose
@@ -234,7 +287,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Ensure XcodeGen is installed
+        id: swift
         run: |
+          echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
           if ! command -v xcodegen >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
@@ -242,18 +297,19 @@ jobs:
           swift --version
           xcodebuild -version
 
-      # Only main saves this. Every pull request used to save its own copy, about 2 GB that no
-      # other branch can read, which pushed main's copy out of the 10 GB the repository gets.
-      - name: Cache Xcode SwiftPM packages and intermediates
-        id: xcode-cache
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
+      - name: Load main's last build
+        if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            DerivedData/SourcePackages
-            DerivedData/Build
-          key: ${{ runner.os }}-${{ github.repository }}-xcode-v2-${{ hashFiles('project.yml', 'Package.resolved') }}
+            DerivedData/Build/Intermediates.noindex
+            DerivedData/ModuleCache.noindex
+          key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-xcode-v3-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-xcode-v2-
+            ${{ runner.os }}-${{ steps.swift.outputs.version }}-xcode-v3-
 
       - name: Generate Xcode project
         run: |
@@ -267,6 +323,23 @@ jobs:
           grep -q "InternalImportsByDefault" AfterTalk.xcodeproj/project.pbxproj
           grep -q "MemberImportVisibility" AfterTalk.xcodeproj/project.pbxproj
           grep -q "ExistentialAny" AfterTalk.xcodeproj/project.pbxproj
+
+      # Cloning the packages takes two minutes on a Mac. Both Mac jobs use these clones.
+      - name: Load the packages
+        id: packages
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          key: ${{ runner.os }}-packages-v1-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-packages-v1-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          xcodebuild -resolvePackageDependencies -project AfterTalk.xcodeproj -scheme AfterTalk -derivedDataPath DerivedData -quiet
+          python3 .github/scripts/dates_from_content.py . DerivedData/SourcePackages/checkouts
 
       - name: Build AfterTalk.app, AfterTalkFS, and AfterTalkHelper
         run: |
@@ -290,14 +363,14 @@ jobs:
           test -x DerivedData/Build/Products/Debug/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex/Contents/MacOS/AfterTalkFS
           test -x DerivedData/Build/Products/Debug/AfterTalk.app/Contents/MacOS/AfterTalkHelper
 
-      - name: Save Xcode SwiftPM packages and intermediates
-        if: github.ref == 'refs/heads/main' && steps.xcode-cache.outputs.cache-hit != 'true'
+      - name: Save this build for later runs
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            DerivedData/SourcePackages
-            DerivedData/Build
-          key: ${{ steps.xcode-cache.outputs.cache-primary-key }}
+            DerivedData/Build/Intermediates.noindex
+            DerivedData/ModuleCache.noindex
+          key: ${{ runner.os }}-${{ steps.swift.outputs.version }}-xcode-v3-${{ github.run_id }}-${{ github.run_attempt }}
 
   build-linux:
     name: Build & Test (Linux)
@@ -305,7 +378,7 @@ jobs:
     if: github.event_name != 'pull_request' || needs.changes.outputs.swift_core == 'true'
     runs-on: ubuntu-24.04
     container: swift:6.4.4-noble
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -316,16 +389,26 @@ jobs:
           apt-get update -qq && apt-get install -y --no-install-recommends python3 zstd
           python3 --version
 
-      # Only main saves this. Every pull request used to save its own copy, about 2 GB that no
-      # other branch can read, which pushed main's copy out of the 10 GB the repository gets.
-      - name: Cache SwiftPM dependencies
-        id: spm-cache
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
+      - name: Load main's last build
+        if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build
-          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
+          path: |
+            .build/out/Intermediates.noindex
+            .build/out/ModuleCache.noindex
+          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v4-
+            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-build-v1-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package resolve
+          python3 .github/scripts/dates_from_content.py . .build/checkouts
 
       - name: Build (products + test targets)
         run: |
@@ -333,20 +416,23 @@ jobs:
           trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
           swift build --build-tests --disable-index-store
 
-      - name: Save SwiftPM dependencies
-        if: github.ref == 'refs/heads/main' && steps.spm-cache.outputs.cache-hit != 'true'
+      - name: Save this build for later runs
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build
-          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
+          path: |
+            .build/out/Intermediates.noindex
+            .build/out/ModuleCache.noindex
+          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
+      # Most tests wait for answers and timeouts, so three targets at a time fit on four cores.
       - name: Run tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (Linux)" -- swift test --skip-build
+        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (Linux)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --skip-build
 
       - name: Run strict cooperative-pool network tests
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (Linux)" -- swift test --skip-build --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
+        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (Linux)" -- python3 .github/scripts/run-tests-by-target.py --only AfterTalkMCPTests AppleNetworkAssistantTests MacIPGatewayTests PAPProtocolTests AppleTalkP2PTests -- swift test --skip-build
 
   build-linux-gui-wayland:
     name: Linux GUI & Headless Wayland (Sway)
@@ -403,16 +489,26 @@ jobs:
           ldconfig
           pkg-config --modversion sdl3
 
-      # Only main saves this. Every pull request used to save its own copy, about 2 GB that no
-      # other branch can read, which pushed main's copy out of the 10 GB the repository gets.
-      - name: Cache SwiftPM dependencies (Linux GUI)
-        id: spm-cache
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
+      - name: Load main's last build
+        if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build
-          key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
+          path: |
+            .build/out/Intermediates.noindex
+            .build/out/ModuleCache.noindex
+          key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v4-
+            ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-build-v1-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package resolve
+          python3 .github/scripts/dates_from_content.py . .build/checkouts
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
         env:
@@ -428,12 +524,14 @@ jobs:
           )
           python3 .github/scripts/annotate-swift-test.py --title "SwiftImGuiTests (Linux)" -- swift test --disable-index-store --filter "SwiftImGuiTests|AfterTalkGUITests"
 
-      - name: Save SwiftPM dependencies (Linux GUI)
-        if: github.ref == 'refs/heads/main' && steps.spm-cache.outputs.cache-hit != 'true'
+      - name: Save this build for later runs
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build
-          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
+          path: |
+            .build/out/Intermediates.noindex
+            .build/out/ModuleCache.noindex
+          key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-build-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Run headless Wayland (Sway) multi-window verification
         run: python3 .github/scripts/annotate-swift-test.py --title "Headless Wayland (Sway)" -- ./scripts/test-wayland-headless.sh --skip-build --out /tmp/wayland-sway-multiwindow.png
@@ -498,26 +596,38 @@ jobs:
           fi
           echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
 
-      # Only main saves this. Every pull request used to save its own copy, about 2 GB that no
-      # other branch can read, which pushed main's copy out of the 10 GB the repository gets.
-      - name: Cache SwiftPM WASI embed build
-        id: spm-cache
+      # Main's last build, so only what changed since then is compiled. Only main saves it: no other branch
+      # can read a pull request's copy, and the repository gets 10 GB for all of them. So it leaves out the
+      # finished programs and the packages, which take longer to load than to make again.
+      - name: Load main's last build
+        if: github.event_name != 'schedule'  # The nightly build starts from nothing.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build-wasm
-          key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-${{ hashFiles('Package.resolved') }}
+          path: |
+            .build-wasm/out/Intermediates.noindex
+            .build-wasm/out/ModuleCache.noindex
+          key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-
+            ${{ runner.os }}-swift-6.4.4-wasm-embed-v2-
+
+      # A file counts as changed when its date differs from the one in the last build, and a checkout has
+      # only new dates. So a file's date comes from its content, here and when main saved its build.
+      - name: Get the packages and date all files by their content
+        run: |
+          swift package --scratch-path .build-wasm resolve
+          python3 .github/scripts/dates_from_content.py . .build-wasm/checkouts
 
       - name: Build, shrink and run the proof
         run: python3 .github/scripts/annotate-swift-test.py --title "WebAssembly Embed (build + proofs)" -- scripts/build-wasm.sh
 
-      - name: Save SwiftPM WASI embed build
-        if: github.ref == 'refs/heads/main' && steps.spm-cache.outputs.cache-hit != 'true'
+      - name: Save this build for later runs
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .build-wasm
-          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
+          path: |
+            .build-wasm/out/Intermediates.noindex
+            .build-wasm/out/ModuleCache.noindex
+          key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v2-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload the module
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -525,11 +635,23 @@ jobs:
           name: AfterTalkEmbed
           path: .build-wasm/dist/AfterTalkEmbed.wasm
 
-  # Nightly runtime sanitizer (TSan / ASan + UBSan) and release-mode test sweep.
-  # Runs on the nightly cron schedule and `workflow_dispatch` (rather than every
-  # push to `main`) so `main` stays well under GitHub's 10 GiB Actions cache quota
-  # and does not evict PR / Website WASM caches. Uses read-only `cache/restore` of
-  # the primary `.build` cache to reuse SwiftPM checkouts with 0 extra cache quota.
+  trim-build-caches:
+    name: Delete older saved builds
+    needs: [build-macos, build-macos-xcode, build-linux, build-linux-gui-wayland, build-wasm]
+    if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: python3 .github/scripts/trim_build_caches.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Nightly runtime sanitizer (TSan / ASan + UBSan) and release-mode test sweep, also started by hand.
+  # These builds are saved nowhere, so they don't push the ones that pull requests use out of the 10 GB.
   sanitize-thread-macos:
     name: ThreadSanitizer (macOS)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -541,14 +663,6 @@ jobs:
 
       - name: Check Swift version
         run: swift --version
-
-      - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-v4-
 
       # Here and below one target at a time: the sanitizers make code several times slower, and with three
       # at once tests ran into their time limits.
@@ -571,14 +685,6 @@ jobs:
       - name: Check Swift version
         run: swift --version
 
-      - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-v4-
-
       - name: Run AddressSanitizer + UndefinedBehaviorSanitizer tests
         env:
           ASAN_OPTIONS: "strip_env=0"  # See the ThreadSanitizer job.
@@ -595,14 +701,6 @@ jobs:
 
       - name: Check Swift version
         run: swift --version
-
-      - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-v4-
 
       - name: Run Release-mode tests
         run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (macOS)" -- python3 .github/scripts/run-tests-by-target.py -- swift test --disable-index-store -c release
@@ -622,14 +720,6 @@ jobs:
           swift --version
           apt-get update -qq && apt-get install -y --no-install-recommends python3 zstd
           python3 --version
-
-      - name: Restore SwiftPM checkouts (read-only)
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .build
-          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v4-${{ hashFiles('Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v4-
 
       - name: Run Release-mode tests
         run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (Linux)" -- swift test --disable-index-store -c release

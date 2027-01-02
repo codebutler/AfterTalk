@@ -135,6 +135,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     private var _rootItem: AFPItem?
     private var _openForks: [UInt32: OpenForkEntry] = [:]
     private var _directoryVerifiers: [UInt32: UInt64] = [:]
+    private var _listings = DirectoryListingCache<AFPItem>()
     /// By node ID, the oldest write that no flush has confirmed.
     private var _unflushedWrites: [UInt32: UnflushedWrite] = [:]
     /// By node ID, the open files with writes that may be lost, and whether a sync of the volume has
@@ -165,9 +166,11 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     // path separator (*Inside AppleTalk, 2nd Ed.*, Ch. 13); on macOS it is the other way round, so the two swap
     // places, as they do on HFS disks. Everything inside this class, the item cache included, has AFP names.
 
-    /// The server's name for a file that macOS calls `name`.
-    private static func serverName(_ name: FSFileName) -> String {
-        AFPPath.typed(name.string ?? "")
+    /// The server's name for a file that macOS calls `name`. Throws for a name that is not valid UTF-8: no file on the
+    /// server has it, and an empty name would mean the folder itself.
+    private static func serverName(_ name: FSFileName) throws -> String {
+        guard let string = name.string, !string.isEmpty else { throw POSIXError(.EILSEQ) }
+        return AFPPath.typed(string)
     }
 
     /// What macOS calls a file that the server calls `name`.
@@ -355,6 +358,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
                 self._reconnectGeneration &+= 1
                 self._needsReconnect = false
                 self._openForks.removeAll()
+                self._listings.removeAll()
                 self._rootItem = nil
                 if let volParams, volParams.totalBytes > 0 {
                     self._totalBytes = volParams.totalBytes
@@ -486,20 +490,23 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
                 )
                 return (ref, gen)
             }
-            let installed: Bool = withStateLock {
-                guard _reconnectGeneration == openGen else { return false }
+            let installed: UInt16? = withStateLock {
+                guard _reconnectGeneration == openGen else { return nil }
+                // Several reads go on at once, and another one may have reopened the fork first. The one that it
+                // stored stays, because nobody would close it if it were replaced.
+                let earlier = _openForks[afpItem.nodeID].flatMap { $0.generation == openGen ? $0 : nil }
+                if let earlier, earlier.writable || !modes.contains(.write) { return earlier.forkRef }
                 _openForks[afpItem.nodeID] = OpenForkEntry(
                     forkRef: newForkRef,
                     writable: modes.contains(.write),
-                    generation: openGen
+                    generation: openGen,
+                    readOnlyForkRef: earlier?.forkRef
                 )
-                return true
+                return newForkRef
             }
-            if !installed {
-                try? await self.client.closeFork(newForkRef)
-                throw POSIXError(.ESTALE)
-            }
-            return newForkRef
+            if installed != newForkRef { try? await self.client.closeFork(newForkRef) }
+            guard let installed else { throw POSIXError(.ESTALE) }
+            return installed
         } catch {
             throw POSIXError(.ESTALE)
         }
@@ -876,7 +883,10 @@ extension AFPVolume: FSVolume.Operations {
     }
 
     func lookupItem(named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSItem?, FSFileName?, (any Error)?) -> Void) {
-        let nameString = Self.serverName(name)
+        guard let nameString = try? Self.serverName(name) else {
+            reply(nil, nil, POSIXError(.ENOENT))
+            return
+        }
 
         guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
             reply(nil, nil, POSIXError(.ENOTDIR))
@@ -1052,7 +1062,10 @@ extension AFPVolume: FSVolume.Operations {
             return
         }
 
-        let nameString = Self.serverName(name)
+        guard let nameString = try? Self.serverName(name) else {
+            reply(nil, nil, POSIXError(.EILSEQ))
+            return
+        }
 
         if nameString == ".DS_Store" {
             let dirNodeID = afpDir.nodeID
@@ -1190,9 +1203,8 @@ extension AFPVolume: FSVolume.Operations {
             return
         }
 
-        let newName = Self.serverName(destinationName)
-        guard !newName.isEmpty else {
-            reply(nil, POSIXError(.EINVAL))
+        guard let newName = try? Self.serverName(destinationName) else {
+            reply(nil, POSIXError(.EILSEQ))
             return
         }
 
@@ -1281,12 +1293,23 @@ extension AFPVolume: FSVolume.Operations {
             }
             let currentVerifier = self.directoryVerifier(for: dirNodeID)
             do {
-                let items = try await self.withReconnect(.safeToRepeat) {
-                    try await self.client.enumerate(
-                        volumeID: self.currentVolumeID,
-                        directoryID: dirNodeID,
-                        startIndex: startIndex
-                    )
+                // A program that starts reading gets the folder as it is now, and the rest of that on later pages.
+                let isStart = cookieValue == 0
+                let items: [AFPItem]
+                if !isStart, let kept = self.withStateLock({ self._listings.items(from: Int(startIndex), of: dirNodeID) }) {
+                    items = kept
+                } else {
+                    let infos = try await self.withReconnect(.safeToRepeat) {
+                        try await self.client.enumerate(
+                            volumeID: self.currentVolumeID,
+                            directoryID: dirNodeID,
+                            startIndex: startIndex
+                        )
+                    }
+                    // Made into items now, so that a later page can't bring back a size or date that has changed since.
+                    let volumeID = self.currentVolumeID
+                    items = infos.map { self.item(for: $0, volumeID: volumeID) }
+                    self.withStateLock { self._listings.store(items, from: Int(startIndex), of: dirNodeID) }
                 }
 
                 // Emit "." and ".." with monotonic non-zero cookies when attributes aren't requested
@@ -1319,26 +1342,25 @@ extension AFPVolume: FSVolume.Operations {
                     }
                 }
 
-                let volID = self.currentVolumeID
-                for (offset, info) in items.enumerated() {
-                    let item = self.item(for: info, volumeID: volID)
-
+                for (offset, item) in items.enumerated() {
                     // Next cookie advances monotonically past "." (1) and ".." (2)
                     let nextCookie = FSDirectoryCookie(rawValue: UInt64(startIndex) + UInt64(offset) + 2)
                     let itemAttrs = wantsAttributes ? item.buildAttributes() : nil
 
                     let shouldContinue = unsafePacker.packEntry(
-                        name: Self.localName(info.name),
+                        name: Self.localName(item.name),
                         itemType: item.itemType,
                         itemID: item.itemIdentifier,
                         nextCookie: nextCookie,
                         attributes: itemAttrs
                     )
                     if !shouldContinue {
-                        break
+                        sendableReply(currentVerifier, nil)
+                        return
                     }
                 }
 
+                self.withStateLock { self._listings.remove(dirNodeID) }
                 sendableReply(currentVerifier, nil)
             } catch let afpError as AFPError where afpError.isNotFound {
                 // End of directory reached during pagination — not an error
@@ -1844,6 +1866,18 @@ extension AFPVolume: FSVolume.XattrOperations {
         }
     }
 
+    /// Whether an extended attribute is about the file's history on one Mac, and may be dropped.
+    ///
+    /// AFP has no place for it. After `ENOTSUP` macOS puts an attribute in a `._` file instead (`vn_setxattr` in
+    /// `bsd/vfs/vfs_xattr.c` of xnu), which ``createItem`` refuses, so `cp` of a downloaded file would report
+    /// "Permission denied". Attributes that a person sets, such as tags, still give that error.
+    private static func isOfThisMacOnly(_ xattrName: String) -> Bool {
+        [
+            "com.apple.quarantine", "com.apple.provenance", "com.apple.macl", "com.apple.lastuseddate#PS",
+            "com.apple.metadata:kMDItemWhereFroms", "com.apple.metadata:kMDItemDownloadedDate",
+        ].contains(xattrName)
+    }
+
     func setXattr(named name: FSFileName, to data: Data?, on item: FSItem, policy: FSVolume.SetXattrPolicy) async throws {
         guard let afpItem = item as? AFPItem else {
             throw POSIXError(.EINVAL)
@@ -1852,6 +1886,10 @@ extension AFPVolume: FSVolume.XattrOperations {
             throw POSIXError(.EACCES)
         }
         let xattrName = name.string ?? ""
+        if Self.isOfThisMacOnly(xattrName) {
+            guard policy != .mustReplace, policy != .delete else { throw POSIXError(.ENOATTR) }
+            return
+        }
         guard !afpItem.isSyntheticDSStore,
               xattrName == "com.apple.FinderInfo" || xattrName == "com.apple.ResourceFork" else {
             throw POSIXError(.ENOTSUP)

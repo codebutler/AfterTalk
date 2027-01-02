@@ -174,7 +174,6 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
 
         await MainActor.run {
             let p2p = appState.p2pService
-            if let name = params["display_name"]?.stringValue { p2p.displayName = name }
             if let zone = params["zone"]?.stringValue { p2p.zoneName = zone }
             if let note = params["note"]?.stringValue { p2p.note = note }
             if let relays = params["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty {
@@ -202,7 +201,6 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
 
         await mgr.updateConfig(announce: requestedVisibility != nil) { cfg in
             if let vis = requestedVisibility { cfg.visibility = vis }
-            if let name = params["display_name"]?.stringValue { cfg.displayName = name }
             if let zone = params["zone"]?.stringValue { cfg.zoneName = zone }
             if let note = params["note"]?.stringValue { cfg.note = note }
             if let relays = params["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty {
@@ -231,13 +229,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
     }
 
     func p2pLobby(action: String, params: [String: Value]) async throws -> Value {
-        let (manager, nickname) = await MainActor.run { [weak appState] in
-            (appState?.p2pService.manager, appState?.chatRoomService.nickname ?? "")
-        }
-        guard let manager else { return try await standalone.p2pLobby(action: action, params: params) }
-        return try await StandaloneMCPBackend.performInLobby(
-            action, params, of: manager, nickname: ChatRoomService.isUsable(nickname: nickname) ? nickname : nil
-        )
+        guard let manager = await appState?.p2pService.manager else { return try await standalone.p2pLobby(action: action, params: params) }
+        return try await StandaloneMCPBackend.performInLobby(action, params, of: manager)
     }
 
     func p2pPeerAction(

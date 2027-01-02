@@ -46,17 +46,21 @@ extension AppState {
         )
     }
 
-    /// Whether a computer in the Lobby is a trusted peer, as peers tell each other.
-    func isLobbyPeer(_ id: Data) -> Bool { p2pService.snapshot.trustedPeers.contains { $0.lobbyID == id } }
+    /// The Peer ID of a computer in the Lobby, if it is a trusted peer. Peers tell each other their Lobby IDs.
+    func lobbyPeerID(_ id: Data) -> String? { p2pService.snapshot.trustedPeers.first { $0.lobbyID == id }?.peerID }
+
+    /// The IDs of this computer, as others see them in Get Info.
+    var ownChatIDs: ChatRoomService.ComputerIDs {
+        .init(peerID: p2pService.identity?.peerID, lobbyID: p2pService.snapshot.lobby.nodes.first(where: \.isSelf)?.id.p2pHexString)
+    }
 
     /// Asks a computer in the Lobby to become a trusted peer.
-    /// - Parameter name: Who asks.
-    func requestLobbyLink(_ id: Data, from name: String) async throws {
+    func requestLobbyLink(_ id: Data) async throws {
         #if os(WASI)
         throw LobbyService.Problem.isOff
         #else
         guard let manager = p2pService.manager else { throw LobbyService.Problem.isOff }
-        try await manager.requestLink(toLobbyNode: id, from: name)
+        try await manager.requestLink(toLobbyNode: id)
         #endif
     }
 
@@ -101,6 +105,19 @@ extension AppState {
             return !isOpen && !own.contains(AppleTalkAddress(network: room.network, node: room.node, socket: room.socket))
         }
         return (hasLobby ? [.lobby] : []) + rooms.map(ChooserChatRoom.network)
+    }
+
+    /// Whether the list of rooms is on the screen.
+    var showsChooserChatRooms: Bool {
+        showMainWindow && !isMainWindowCompact && mainWindowViewMode == .chooser && selectedChooserService == .chat
+    }
+
+    /// How many people are in a room. `nil` if it doesn't say, as rooms of GlobalTalk Chat.
+    func peopleCount(in room: ChooserChatRoom) -> Int? {
+        switch room {
+        case .lobby: p2pService.lobbyPeople
+        case .network(let room): chatRoomService.isOwn(room) ? chatRoomService.userCount : discovery.nbp.people(in: room)
+        }
     }
 
     /// The rooms on the network, and the one of this computer.

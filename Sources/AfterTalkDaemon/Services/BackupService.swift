@@ -21,7 +21,12 @@ final class BackupService: ManagedService {
             receiveInterface: start.defaults.receiveInterface
         )
         start.networkUse.addReceiveInterface()
-        let manager = AFPBackupManager(configURL: Self.settingsFile(config), sessionOpener: sessionOpener)
+        let settingsFile = Self.settingsFile(config)
+        let manager = AFPBackupManager(
+            configURL: settingsFile,
+            destinationNotes: settingsFile == nil ? AFPBackupManager.defaultDestinationNotes() : nil,
+            sessionOpener: sessionOpener
+        )
         // Read all jobs before saving the first, so a mistake in one leaves the saved jobs alone.
         let jobs = try (config["jobs"]?.arrayValue ?? []).compactMap(\.objectValue).map {
             try DaemonServiceConfigParser.parseBackupJob($0, secrets: start.secrets)
@@ -103,7 +108,7 @@ final class BackupService: ManagedService {
             return answer(["job_id": .string(jobID), "cancelled": true, "ok": true])
         case "list_snapshots":
             if let jobID {
-                let snapshots = try await manager.listSnapshots(forJobID: jobID).map { $0.withoutEntries() }
+                let snapshots = try await manager.listSnapshots(forJobID: jobID)
                 return answer([
                     "job_id": .string(jobID),
                     "count": .int(snapshots.count),
@@ -135,7 +140,7 @@ final class BackupService: ManagedService {
         guard let path = params["destination"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !path.isEmpty else { return nil }
         let destination = DaemonConfigStore.expandPath(path)
-        let snapshots = await AFPBackupEngine.listSnapshots(in: destination).map { $0.withoutEntries() }
+        let snapshots = await AFPBackupEngine.listSnapshots(in: destination)
         return [
             "destination": .string(destination),
             "count": .int(snapshots.count),

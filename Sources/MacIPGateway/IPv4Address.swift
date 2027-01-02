@@ -5,6 +5,7 @@
 // control plane, lease manager, IPv4 packet parser, and userspace NAT engine.
 
 public import Foundation
+import Utilities
 
 /// A 32-bit IPv4 address stored in host byte order (e.g. `192.168.199.1` = `0xC0A8C701`).
 public struct IPv4Address: Hashable, Comparable, Sendable, Codable, CustomStringConvertible {
@@ -36,21 +37,11 @@ public struct IPv4Address: Hashable, Comparable, Sendable, Codable, CustomString
 
     /// Parse dotted-decimal IPv4 string (e.g. `"192.168.199.1"`).
     public init?(_ dotted: String) {
-        let trimmed = dotted.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return nil }
-        var octets: [UInt8] = []
-        octets.reserveCapacity(4)
-        for part in parts {
-            guard !part.isEmpty, part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber),
-                  let val = UInt8(part) else {
-                return nil
-            }
-            // Reject ambiguous leading zeros like "01" (except "0").
-            if part.count > 1 && part.first == "0" { return nil }
-            octets.append(val)
-        }
-        self.init(octets[0], octets[1], octets[2], octets[3])
+        let text = dotted.trimmingWhitespace()
+        // Leading zeros are refused because `inet_aton` would read "010" as octal.
+        guard let address = IPv4Text.parse(text),
+              !text.split(separator: ".").contains(where: { $0.count > 1 && $0.hasPrefix("0") }) else { return nil }
+        self.init(rawValue: address)
     }
 
     public var octets: (UInt8, UInt8, UInt8, UInt8) {
@@ -72,8 +63,7 @@ public struct IPv4Address: Hashable, Comparable, Sendable, Codable, CustomString
     }
 
     public var description: String {
-        let (a, b, c, d) = octets
-        return "\(a).\(b).\(c).\(d)"
+        IPv4Text.format(rawValue)
     }
 
     public var isZero: Bool { rawValue == 0 }
@@ -166,14 +156,17 @@ public struct IPv4Subnet: Hashable, Sendable, Codable, CustomStringConvertible {
     }
 }
 
-/// Best-effort system DNS server detection (reads `/etc/resolv.conf`, falling back to `1.1.1.1`).
+/// Finds this computer's DNS server in `/etc/resolv.conf`.
 public enum SystemDNSResolver {
+    /// The DNS server that this computer uses, for questions that it sends itself. It can be a server on this
+    /// computer, such as systemd-resolved at 127.0.0.53, which alone may know the names of a VPN.
     public static func defaultDNSServer() -> IPv4Address {
-        firstServer(in: "/etc/resolv.conf") ?? .cloudflareDNS
+        firstServer(in: "/etc/resolv.conf", orOnThisComputer: true) ?? .cloudflareDNS
     }
 
-    /// The first DNS server in a file laid out as `resolv.conf(5)` that other computers can reach too.
-    static func firstServer(in file: String) -> IPv4Address? {
+    /// The first DNS server in a file laid out as `resolv.conf(5)` that other computers can reach too, unless
+    /// `orOnThisComputer` also allows one that only this computer can reach.
+    static func firstServer(in file: String, orOnThisComputer: Bool = false) -> IPv4Address? {
         guard let contents = try? String(contentsOfFile: file, encoding: .utf8) else { return nil }
         for rawLine in contents.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -182,7 +175,7 @@ public enum SystemDNSResolver {
             if fields.count >= 2,
                let ip = IPv4Address(String(fields[1])),
                !ip.isZero,
-               ip.octets.0 != 127 {
+               orOnThisComputer || ip.octets.0 != 127 {
                 return ip
             }
         }

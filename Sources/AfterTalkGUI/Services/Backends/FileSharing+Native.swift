@@ -70,6 +70,7 @@ extension FileSharingService {
         missingFolders = volumes.filter {
             $0.kind == .folder && !validateSharedFolderPath(($0.path as NSString).expandingTildeInPath)
         }.map(\.name)
+        unopenedVolumes = []
         for vol in volumes {
             let effectiveRO = effectiveReadOnly(for: vol)
             do {
@@ -84,8 +85,9 @@ extension FileSharingService {
                 serverVolumes.append(share.volume)
                 volumeAccess[nextVolID] = share.access
             } catch {
-                errorMessage = PlatinumForm.friendlyError(error)
-                return
+                // The others are still shared.
+                unopenedVolumes.append(vol.name)
+                continue
             }
             volMetaByID[nextVolID] = (vol.name, vol.p2pAudience, effectiveRO)
             assignedIDs[vol.id] = nextVolID
@@ -122,7 +124,7 @@ extension FileSharingService {
         if let mgr = p2pManagerProvider?() {
             let metaRegistry = liveVolumeMeta
             config.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in metaRegistry.lookup(volumeID: vid) }
-            config.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
+            mgr.addPeerChecks(to: &config)
         }
 
         isStarting = true

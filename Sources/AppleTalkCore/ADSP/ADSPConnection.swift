@@ -198,6 +198,7 @@ public actor ADSPConnection {
     private var attentionDeadline: ContinuousClock.Instant?
     private var forwardResetDeadline: ContinuousClock.Instant?
     private var closeDrainDeadline: ContinuousClock.Instant?
+    private var closeDrainLimit: ContinuousClock.Instant?
     private var scheduledWakeup: ContinuousClock.Instant?
     /// Active unambiguous RTT timing sample (Karn's algorithm: cleared on retransmit so only
     /// first-transmission ACKs feed ``ADSPStateMachine/recordRTTSample(_:)``; `.DSP` `FUN_000019a4`,
@@ -425,6 +426,11 @@ public actor ADSPConnection {
            packet.header.sourceConnID == stateMachine.remoteConnID {
             probeDeadline = now.advanced(by: configuration.probeInterval)
             packetsFromPeer &+= 1
+        }
+
+        // A modem needs its time. The wait ends when nothing arrives at the peer anymore.
+        if stateMachine.state == .closing, stateMachine.firstRtmtSeq != prevFirstRtmt, let latest = closeDrainLimit {
+            closeDrainDeadline = min(latest, now.advanced(by: configuration.closeDrainTimeout))
         }
 
         // Restart the adaptive retransmit timer whenever unacked/unsent data begins or ACK progresses.
@@ -762,14 +768,16 @@ public actor ADSPConnection {
 
     /// Close the ADSP connection ("Connection closing", pp. 12-38–12-39).
     ///
-    /// - Parameter abort: When `false` (default), waits up to `configuration.closeDrainTimeout`
-    ///   for outstanding outbound bytes to be acknowledged before transmitting `CloseAdvice (0x85)`.
+    /// - Parameter abort: When `false` (default), waits for outstanding outbound bytes to be acknowledged before
+    ///   transmitting `CloseAdvice (0x85)`. After `configuration.closeDrainTimeout` without any progress, or two
+    ///   minutes in all, the rest is lost.
     ///   When `true`, sends `CloseAdvice (0x85)` immediately and tears down.
     public func close(abort: Bool = false) async {
         let now = ContinuousClock.now
         let actions = stateMachine.initiateClose(abort: abort)
         if stateMachine.state == .closing {
-            closeDrainDeadline = now.advanced(by: configuration.closeDrainTimeout)
+            closeDrainLimit = closeDrainLimit ?? now.advanced(by: .seconds(120))
+            closeDrainDeadline = closeDrainDeadline ?? now.advanced(by: configuration.closeDrainTimeout)
             if stateMachine.needsRetransmitTimer && retransmitDeadline == nil {
                 retransmitDeadline = now.advanced(by: stateMachine.currentRetransmitInterval)
             }
@@ -780,21 +788,25 @@ public actor ADSPConnection {
         // Wait for graceful drain to finish or hit `closeDrainDeadline`. Callers also close in a task that was
         // cancelled, where a sleep returns at once, so the wait has a task of its own.
         if stateMachine.state == .closing {
-            let drainEnd = closeDrainDeadline ?? now.advanced(by: configuration.closeDrainTimeout)
-            await Task { await waitForDrain(until: drainEnd) }.value
+            await Task { await waitForDrain() }.value
         }
     }
 
-    private func waitForDrain(until drainEnd: ContinuousClock.Instant) async {
+    private func waitForDrain() async {
         while stateMachine.state == .closing {
-            let remaining = drainEnd - ContinuousClock.now
-            if remaining <= .zero {
-                let forceActions = stateMachine.forceClose(error: nil)
-                await executeActions(forceActions, now: .now)
-                break
-            }
-            try? await Task.sleep(for: min(remaining, .milliseconds(25)))
+            await endDrainIfDue(now: .now)
+            try? await Task.sleep(for: .milliseconds(25))
         }
+    }
+
+    private func endDrainIfDue(now: ContinuousClock.Instant) async {
+        guard let deadline = closeDrainDeadline, now >= deadline else { return }
+        closeDrainDeadline = nil
+        guard stateMachine.state == .closing else { return }
+        if stateMachine.hasUnackedSendData || stateMachine.hasUnsentSendData {
+            adspLogger.warning("ADSP connection closed although its peer had not confirmed all data")
+        }
+        await executeActions(stateMachine.forceClose(error: nil), now: now)
     }
 
     // MARK: - Reader & Timer Loops
@@ -923,13 +935,7 @@ public actor ADSPConnection {
             await executeActions(actions, now: now)
         }
 
-        if let deadline = closeDrainDeadline, now >= deadline {
-            closeDrainDeadline = nil
-            if stateMachine.state == .closing {
-                let actions = stateMachine.forceClose(error: nil)
-                await executeActions(actions, now: now)
-            }
-        }
+        await endDrainIfDue(now: now)
 
         rescheduleTimer(now: now)
     }

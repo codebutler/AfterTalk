@@ -144,6 +144,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
         let openSession = AFPBackupManager.sessionOpener(factory: try parent.root.globalOptions.serviceFactory())
         let manager = AFPBackupManager(
             configURL: nil,
+            destinationNotes: AFPBackupManager.defaultDestinationNotes(),
             credentialsStore: nil,
             pollInterval: .seconds(15),
             sessionOpener: { job, credentials in
@@ -232,7 +233,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
                 health: health.health.rawValue,
                 overdueWarning: health.overdueWarning,
                 snapshotCount: snapshots.count,
-                snapshots: snapshots.map { $0.withoutEntries() }
+                snapshots: snapshots
             )
             printJSON(payload)
             return

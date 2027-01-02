@@ -209,12 +209,12 @@ extension WASIMCPBridge {
         credentials: [String: WASIJSONValue]?,
         timeoutSeconds: Double,
         keepSession: Bool
-    ) async throws -> (managed: ManagedANASession, isTemporary: Bool) {
+    ) async throws -> (managed: ManagedANASession, isTemporary: Bool, isNew: Bool) {
         if let id = anaSessionID, !id.isEmpty {
             guard let existing = anaSessions[id] else {
                 throw WASIMCPError.sessionNotFound(id)
             }
-            return (existing, false)
+            return (existing, false, false)
         }
 
         guard let target, !target.isEmpty else {
@@ -245,11 +245,17 @@ extension WASIMCPBridge {
             nextANASessionNum += 1
             let managed = ManagedANASession(id: sid, target: resolved.name, endpoint: endpoint, session: session)
             anaSessions[sid] = managed
-            return (managed, false)
+            return (managed, false, true)
         } else {
             let managed = ManagedANASession(id: "ana-tmp", target: resolved.name, endpoint: endpoint, session: session)
-            return (managed, true)
+            return (managed, true, true)
         }
+    }
+
+    /// Ends a session whose first action failed. The caller never learned its ID, so nobody else could end it.
+    func endANASession(_ managed: ManagedANASession) async {
+        anaSessions[managed.id] = nil
+        await managed.session.disconnect()
     }
 }
 

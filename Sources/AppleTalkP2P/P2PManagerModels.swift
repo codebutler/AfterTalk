@@ -6,7 +6,7 @@
 
 import AFPServer
 public import AfterTalkChat
-import AppleTalkCore
+public import AppleTalkCore
 import AppleTalkRouter
 import Foundation
 
@@ -32,18 +32,16 @@ public struct P2PNodeConfig: Equatable, Sendable {
     /// Whether people in the Lobby who are no trusted peers may write to this computer alone.
     public var lobbyMessagesFromAnyone: Bool
 
-    /// Non-blocking local host name suitable for calling from any Swift cooperative context
-    /// without invoking deprecated `Host.current()` Mach/DNS lookups.
-    public static var defaultLocalHostName: String {
-        let raw = ProcessInfo.processInfo.hostName
-        if raw.lowercased().hasSuffix(".local") {
-            return String(raw.dropLast(6))
-        }
-        return raw
+    /// The visibility that strangers get. Under `.codesAndInvitesOnly` it is `.unlisted`: a Directory
+    /// card carries the peer ID, which is all that a peer code holds, so anyone who saw the card could
+    /// ask as if they had the code. Without a card nobody can visit as a Public Guest either
+    /// (`docs/P2P_PROTOCOL.md` §2.4).
+    public var effectiveVisibility: PeerVisibility {
+        privacyPolicy == .codesAndInvitesOnly ? .unlisted : visibility
     }
 
     public init(
-        displayName: String = P2PNodeConfig.defaultLocalHostName,
+        displayName: String = ComputerName.system,
         zoneName: String = "AfterTalk",
         note: String = "",
         visibility: PeerVisibility = .unlisted,
@@ -187,11 +185,23 @@ final class PeerOriginTable: @unchecked Sendable {
         var origin: AFPSessionOrigin?
         var serviceRanges: [AppleTalkNetworkRange] = []
         var portRanges: [AppleTalkNetworkRange] = []
-        /// Set once the peer's link has been torn down.
-        var departedAt: ContinuousClock.Instant?
+        /// False once the peer's link has been torn down.
+        var isLinked = true
+        /// What the peer owned on its earlier links. Kept while a new link is made, because the peer may still be offline.
+        var former: Former?
 
         func owns(_ network: UInt16) -> Bool {
-            serviceRanges.contains { $0.contains(network) } || portRanges.contains { $0.contains(network) }
+            isLinked && (serviceRanges + portRanges).contains { $0.contains(network) }
+        }
+    }
+
+    private struct Former {
+        var ranges: [AppleTalkNetworkRange]
+        var origin: AFPSessionOrigin?
+        var leftAt: ContinuousClock.Instant
+
+        func owns(_ network: UInt16, now: ContinuousClock.Instant) -> Bool {
+            now - leftAt < PeerOriginTable.departedRetention && ranges.contains { $0.contains(network) }
         }
     }
 
@@ -202,6 +212,49 @@ final class PeerOriginTable: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    /// The latest ASP `OpenSess` requests that each peer's link delivered, oldest first, by the address and
+    /// transaction they name here.
+    private var openings: [String: [(opening: AFPSessionOpening, at: ContinuousClock.Instant)]] = [:]
+    /// Enough for a peer that opens as many sessions as the server gives it at once.
+    private static let maxOpenings = 128
+    /// A server answers an `OpenSess`, or gives up checking who sent it, long before this.
+    private static let openingLifetime: Duration = .seconds(10)
+
+    /// A datagram came in over the peer's link, already with the network numbers used here. An `OpenSess` is
+    /// remembered, so that the file server can tell it from one that only carries the peer's network number.
+    func noteArrival(of datagram: DDPDatagram, from peerID: String) {
+        guard datagram.protocolType == DDPConstants.protocolATP, let header = ATPHeader(data: datagram.payload),
+              header.control & ATPPacketBuilder.controlMask == ATPPacketBuilder.requestControl,
+              header.userBytes >> 24 == 4 /* OpenSess, Inside AppleTalk, 2nd Ed., Ch. 11 Fig. 11-10 */ else { return }
+        let opening = AFPSessionOpening(
+            source: datagram.source, transactionID: header.transactionID, userBytes: header.userBytes
+        )
+        let now = ContinuousClock.now, key = peerID.lowercased()
+        lock.withLock {
+            var recent = openings[key, default: []]
+            // A request that the link repeats counts again: the server may have dropped the first session because its
+            // reply could not be sent.
+            recent.removeAll { $0.opening == opening || now - $0.at > Self.openingLifetime }
+            recent.append((opening, now))
+            if recent.count > Self.maxOpenings { recent.removeFirst() }
+            openings[key] = recent
+        }
+    }
+
+    /// Whether the link of the peer that owns the address delivered this `OpenSess`. Each one counts for one session,
+    /// so a copy of it from elsewhere opens none.
+    func takeDelivery(of opening: AFPSessionOpening) -> Bool {
+        guard let peerID = resolve(opening.source).peerID?.lowercased() else { return false }
+        let now = ContinuousClock.now
+        return lock.withLock {
+            guard let index = openings[peerID]?.firstIndex(where: {
+                $0.opening == opening && now - $0.at <= Self.openingLifetime
+            }) else { return false }
+            openings[peerID]?.remove(at: index)
+            return true
+        }
+    }
+
     private var isPublic = false
 
     /// Whether strangers may use the Public shares of this node (`docs/P2P_PROTOCOL.md` §2.4). A link to a
@@ -239,24 +292,33 @@ final class PeerOriginTable: @unchecked Sendable {
         let key = peerID.lowercased()
         lock.lock()
         defer { lock.unlock() }
-        var entry = entries[key]
-        if entry == nil || entry?.departedAt != nil {
+        var entry = entries[key] ?? Entry(isLinked: false)
+        if !entry.isLinked {
             if isRelease { return }
-            entry = Entry()
+            entry = Entry(former: entry.former)
         }
-        guard var updated = entry else { return }
-        change(&updated)
-        entries[key] = updated
+        change(&entry)
+        entries[key] = entry
     }
 
     func remove(peerID: String) {
         let now = ContinuousClock.now
         lock.lock()
         defer { lock.unlock() }
-        entries = entries.filter { _, entry in
-            entry.departedAt.map { now - $0 < Self.departedRetention } ?? true
+        let key = peerID.lowercased()
+        if var entry = entries[key], entry.isLinked {
+            var ranges = entry.serviceRanges + entry.portRanges
+            if let former = entry.former, now - former.leftAt < Self.departedRetention { ranges += former.ranges }
+            entry.former = Former(
+                ranges: AppleTalkNetworkRange.merged(ranges), origin: entry.origin ?? entry.former?.origin, leftAt: now
+            )
+            entry.isLinked = false
+            entries[key] = entry
         }
-        entries[peerID.lowercased()]?.departedAt = now
+        entries = entries.filter { _, entry in
+            entry.isLinked || entry.former.map { now - $0.leftAt < Self.departedRetention } == true
+        }
+        openings[peerID.lowercased()] = nil
     }
 
     /// The peer to which a datagram for `address` goes now. Unlike in ``resolve(_:)``, a peer that left has
@@ -264,22 +326,25 @@ final class PeerOriginTable: @unchecked Sendable {
     func connectedPeer(at address: AppleTalkAddress) -> String? {
         lock.lock()
         defer { lock.unlock() }
-        let owners = entries.filter { $0.value.departedAt == nil && $0.value.owns(address.network) }
+        let owners = entries.filter { $0.value.owns(address.network) }
         return owners.count == 1 ? owners.first?.key : nil
     }
 
     func resolve(_ address: AppleTalkAddress?) -> AFPSessionOrigin {
         guard let net = address?.network, net != 0 else { return .localLAN }
         lock.lock()
-        let owners = entries.filter { $0.value.owns(net) }
+        var owners = entries.filter { $0.value.owns(net) }.map { ($0.key, $0.value.origin) }
+        if owners.isEmpty {
+            let now = ContinuousClock.now
+            owners = entries.filter { $0.value.former?.owns(net, now: now) == true }
+                .map { ($0.key, $0.value.origin ?? $0.value.former?.origin) }
+        }
         lock.unlock()
-        let live = owners.filter { $0.value.departedAt == nil }
-        let candidates = live.isEmpty ? owners : live
-        guard let owner = candidates.first else { return .localLAN }
+        guard let (peerID, origin) = owners.first else { return .localLAN }
         // A network that a peer owns while its session is still being set up, or that two peers
         // own (which remapping prevents), gets the least access rather than a guess.
-        guard candidates.count == 1, let origin = owner.value.origin else {
-            return .p2pPublicGuest(peerID: owner.key, displayName: "Guest")
+        guard owners.count == 1, let origin else {
+            return .p2pPublicGuest(peerID: peerID, displayName: "Guest")
         }
         return origin
     }

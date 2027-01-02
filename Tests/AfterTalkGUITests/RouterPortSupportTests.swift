@@ -105,6 +105,17 @@ struct RouterPortSupportTests {
         }
     }
 
+    @Test("A second tunnel to one remote router is refused, and editing a tunnel keeps it")
+    func sameTunnelTwice() throws {
+        let service = AppleTalkRouterService()
+        service.ports = []
+        service.addAURPTunnel(peer: "gw.example.org", localPort: "3870")
+        #expect(service.errorMessage.isEmpty && service.ports.count == 1)
+        service.addAURPTunnel(peer: "GW.example.org", localPort: "3871")
+        #expect(service.errorMessage.contains("already a tunnel"))
+        #expect(service.ports.map(\.localPort) == ["3870"])
+    }
+
     @Test("A local AURP port that is not valid is refused, and none means the default", arguments: [
         ("", 387), (" 3870 ", 3870), ("0", nil), ("70000", nil), ("abc", nil),
     ] as [(String, UInt16?)])

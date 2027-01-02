@@ -85,7 +85,7 @@ extension P2PManager {
 
     struct TrackedRouterPort {
         let peerKey: String
-        let portID: String
+        let port: P2PRouterPort
         let router: AppleTalkRouter
     }
 
@@ -123,6 +123,7 @@ extension P2PManager {
         await datagramService.setPeerRangesCallback { peerID, ranges, _ in
             table.setServiceRanges(ranges, for: peerID)
         }
+        await datagramService.setArrivalCallback { table.noteArrival(of: $1, from: $0) }
         await datagramService.setOccupiedRangesProvider { [weak self] peerKey in
             await self?.routerRanges(excludingPeer: peerKey) ?? []
         }
@@ -296,14 +297,16 @@ extension P2PManager {
             keyCardSchedule.relaysChanged()
             if isRunning { await publishKeyCardIfNeeded() }
         }
+        if old.turnServer != new.turnServer { retryFailedLinksNow() }
         if isRunning, linksToPeers { await applyLobbySettings() }
-        guard isRunning, announce || relaysChanged || new.visibility != old.visibility else { return }
+        guard isRunning, announce || relaysChanged || new.effectiveVisibility != old.effectiveVisibility else { return }
         await publishPresenceIfVisible()
     }
 
-    /// Ends all guest sessions once this node no longer offers Public access.
+    /// Ends all guest sessions once this node no longer offers Public access, also when it now takes
+    /// requests only by peer code or invite link.
     func dropInboundGuestsUnlessPublic() async {
-        guard config.visibility != .publicOpen else { return }
+        guard config.effectiveVisibility != .publicOpen else { return }
         for (key, guest) in publicGuests {
             if guest.isInbound {
                 await endSession(peerID: key)

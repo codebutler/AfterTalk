@@ -177,7 +177,7 @@ extension P2PManager {
             config.displayName,
             config.zoneName,
             config.note,
-            config.visibility.rawValue,
+            config.effectiveVisibility.rawValue,
             config.advertisedServices,
             config.relays
         )
@@ -194,6 +194,7 @@ extension P2PManager {
             table.setServiceRanges(ranges, for: peerID)
             netCache.setRanges(ranges, own: ownRange, for: peerID)
         }
+        await datagramService.setArrivalCallback { table.noteArrival(of: $1, from: $0) }
         await datagramService.setOccupiedRangesProvider { [weak self] peerKey in
             await self?.routerRanges(excludingPeer: peerKey) ?? []
         }
@@ -215,7 +216,7 @@ extension P2PManager {
             config.displayName,
             config.zoneName,
             config.note,
-            config.visibility.rawValue,
+            config.effectiveVisibility.rawValue,
             config.advertisedServices,
             config.relays,
             trusted
@@ -329,6 +330,22 @@ extension P2PManager {
         broadcastChannelAvailable: Bool,
         webrtcAvailable: Bool
     ) async {
+        // One after the other. An update that had to wait could otherwise bring back a peer that a newer one removed.
+        await taking(.browserUpdate) {
+            await applyUpdate(
+                peers: peers, directoryPeers: directoryPeers, relayStatuses: relayStatuses,
+                broadcastChannelAvailable: broadcastChannelAvailable, webrtcAvailable: webrtcAvailable
+            )
+        }
+    }
+
+    private func applyUpdate(
+        peers: [WASIBrowserPeerInfo],
+        directoryPeers: [DirectoryPeerCard],
+        relayStatuses: [SignalingRelayStatus],
+        broadcastChannelAvailable: Bool,
+        webrtcAvailable: Bool
+    ) async {
         self.broadcastChannelReady = broadcastChannelAvailable
         self.webrtcReady = webrtcAvailable
         if !relayStatuses.isEmpty {
@@ -430,33 +447,6 @@ extension P2PManager {
                 viaDirectory: msg.viaDirectory
             ))
         }
-    }
-
-    /// Accepts a WebRTC offer or answer that the user copied from another browser by hand.
-    /// - Returns: nil if `reference` is not one.
-    /// - Throws: if it is one but cannot be read or has another protocol version. The browser reads
-    ///   the code later and cannot report back to this call.
-    func acceptManualSignal(
-        _ reference: String, note: String, permissions: PeerPermissions
-    ) throws -> PendingTrustRequest? {
-        guard let pairingCode = P2PManualPairingCode(reference) else { return nil }
-        // A code that the user enters counts as Connect.
-        let peerID = try pairingCode.checkVersion()
-        disconnectedPeers.remove(peerID)
-        Self.browserHooks?.onAcceptSignal(reference)
-        // It goes away when the peer connects (``activateBrowserSession(for:)``).
-        let request = trustStore.recordOutgoingRequest(
-            peerID: peerID,
-            displayName: "WebRTC Peer",
-            zoneName: config.zoneName,
-            note: note,
-            permissions: permissions,
-            isForVisit: true
-        )
-        // The code carries the keys, and the user carries the code.
-        trustStore.markRequestSent(peerID: request.peerID)
-        notifCont.yield(.snapshotChanged)
-        return request
     }
 
     func signalTrustRequest(_ request: PendingTrustRequest) async throws {
@@ -777,6 +767,10 @@ extension P2PManager {
     /// `AppleTalkRouter`) and standalone (`P2PAppleTalkService`) modes so there are NEVER
     /// duplicate DDP packets delivered to `WASIVirtualEnvironment.node`.
     func syncSessionBridging(for key: String) async {
+        await taking(.routerPort(peerID: key)) { await bridgeOrServe(peerID: key) }
+    }
+
+    private func bridgeOrServe(peerID key: String) async {
         await reattachIfTrustChanged(peerID: key)
         guard var session = activeSessions[key] else { return }
         updateOrigin(of: session)

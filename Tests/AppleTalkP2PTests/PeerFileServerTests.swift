@@ -9,6 +9,7 @@ import AFPSession
 import AppleTalkCore
 import Foundation
 import Testing
+import TestSupport
 @testable import AFPServer
 @testable import AppleTalkP2P
 
@@ -81,7 +82,7 @@ struct PeerFileServerTests {
         config.enableBonjour = false
         config.enableSLP = false
         config.dynamicAccessResolver = bob.makeAFPAccessResolver { _ in ("Shared", .trustedReadWrite, false) }
-        config.sessionOriginResolver = bob.makeAFPSessionOriginResolver()
+        bob.addPeerChecks(to: &config)
         let server = try await AFPServerCore(
             config: config,
             volumes: [LocalFilesystemVolume(name: "Shared", volumeID: 1, rootPath: root, readOnly: false)]
@@ -190,5 +191,80 @@ struct PeerFileServerTests {
         await server.stop()
         await alice.stop()
         await bob.stop()
+    }
+
+    @Test("A local computer that uses a peer's network number gets no more than it would with its own", arguments: [false, true])
+    func peerNumberOnLocalNetwork(guestsAllowed: Bool) async throws {
+        let hub = InMemorySignalingHub()
+        let net = InMemoryPeerNetwork()
+        let (aliceID, bobID) = (try NodeIdentity(), try NodeIdentity())
+        let bobStore = TrustStore(storageURL: nil)
+        let alice = await manager(aliceID, TrustStore(storageURL: nil), "Alice", hub, net)
+        let bob = await manager(bobID, bobStore, "Bob", hub, net)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("spoof-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("secret".utf8).write(to: root.appendingPathComponent("Private"))
+
+        // One user with a password.
+        var config = AFPServerConfig(serverName: "Bob's Mac", enableAppleTalk: false, enableTCP: true, allowGuest: guestsAllowed)
+        config.users = [AFPServerUser(username: "bob", password: "correct horse")]
+        config.volumeAccess = [1: AFPVolumeAccess(guestAllowed: guestsAllowed)]
+        config.tcpPort = 0
+        config.tcpHost = "127.0.0.1"
+        config.enableBonjour = false
+        config.enableSLP = false
+        config.dynamicAccessResolver = bob.makeAFPAccessResolver { _ in ("Shared", .trustedReadWrite, false) }
+        bob.addPeerChecks(to: &config)
+        let server = try await AFPServerCore(
+            config: config,
+            volumes: [LocalFilesystemVolume(name: "Shared", volumeID: 1, rootPath: root, readOnly: false)]
+        )
+        let serving = Task { try await server.start() }
+        defer { serving.cancel() }
+        #expect(await server.waitUntilListening())
+        await alice.start(); await bob.start()
+        _ = try await alice.startAppleTalkNode()
+        _ = try await bob.startAppleTalkNode()
+        await bob.attachAFPServer(server, offersToPeers: true)
+        _ = try await alice.sendTrustRequest(peerReference: bobID.peerCode, note: "")
+        try await poll("request") { !bobStore.incomingRequests.isEmpty }
+        _ = try await bob.approveRequest(
+            peerID: aliceID.peerID, permissions: PeerPermissions(allowAppleShare: true), shareOverrides: [:]
+        )
+        try await poll("link") { await bob.snapshot().connectionStates[aliceID.peerID]?.isConnected == true }
+
+        // The LAN: Bob's EtherTalk node, and a stranger's computer.
+        let lan = VirtualEthernet()
+        let bobLAN = lan.node(1)
+        _ = try await bobLAN.start()
+        let serverSocket = try await bobLAN.bindSocket(250)
+        let sls = serverSocket.boundAddress
+        _ = try await server.addListener(on: serverSocket)
+
+        func attempt(_ last: UInt8, network: UInt16?) async throws -> AFPClient {
+            let node = lan.node(last)
+            _ = try await node.start(networkRange: network.map { $0...$0 })
+            let client = AFPClient(transport: AppleTalkTransport(serverSLS: sls, socket: try await node.openSocket()))
+            try await client.connect()
+            try await client.loginGuest()
+            return client
+        }
+        for network in [nil, aliceID.defaultVirtualNetwork] {
+            guard guestsAllowed else {
+                await #expect(throws: (any Error).self) { try await attempt(network == nil ? 0x50 : 0x66, network: network) }
+                continue
+            }
+            // Guests may only read, although the peer itself may also write.
+            let client = try await attempt(network == nil ? 0x50 : 0x66, network: network)
+            let volume = try await client.openVolume(name: "Shared")
+            #expect(try await client.enumerate(volumeID: volume, directoryID: 2).map(\.name) == ["Private"])
+            await #expect(throws: (any Error).self) {
+                try await client.createFile(volumeID: volume, directoryID: 2, name: "Planted")
+            }
+            await client.disconnect()
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["Private"])
+        await server.stop(); await alice.stop(); await bob.stop()
     }
 }

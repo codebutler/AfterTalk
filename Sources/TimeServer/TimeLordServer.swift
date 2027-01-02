@@ -18,6 +18,7 @@
 public import Foundation
 public import AppleTalkCore
 import Logging
+import Utilities
 
 private let timeLordLogger = Logger(label: "com.codebutler.aftertalk.timelord")
 
@@ -492,15 +493,3 @@ public enum TimeLordClient {
 }
 
 // MARK: - Private Text Helper
-
-/// Trim leading/trailing whitespace and newlines (WASI-safe without `CharacterSet`).
-private func trimWhitespace(_ string: String) -> String {
-    var slice = string[...]
-    while let first = slice.first, first.isWhitespace || first.isNewline {
-        slice = slice.dropFirst()
-    }
-    while let last = slice.last, last.isWhitespace || last.isNewline {
-        slice = slice.dropLast()
-    }
-    return String(slice)
-}

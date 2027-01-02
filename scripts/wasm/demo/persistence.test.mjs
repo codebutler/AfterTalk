@@ -339,6 +339,104 @@ test('changes that could not be saved are kept, tried again and do not overwrite
   await store.close();
 });
 
+/** A store on a disk with room for `quota` bytes, like a browser that is almost full. */
+async function storeWithLittleRoom(quota) {
+  const backend = createMemoryPersistenceBackend();
+  const apply = backend.applyVfsBatch.bind(backend);
+  backend.applyVfsBatch = async (puts, deletes) => {
+    const sizes = new Map((await backend.getAllVfs()).map((rec) => [rec.path, rec.data?.length ?? 0]));
+    for (const path of deletes) sizes.delete(path);
+    for (const rec of puts) sizes.set(rec.path, rec.data?.length ?? 0);
+    if (Array.from(sizes.values()).reduce((a, b) => a + b, 0) > quota) {
+      throw new DOMException('no room', 'QuotaExceededError');
+    }
+    return apply(puts, deletes);
+  };
+  const unsaved = [];
+  const store = new DemoPersistenceStore({
+    profileConfig: resolveProfileConfig(''), backend, storage: null, debounceMs: 60_000, retryMs: 60_000,
+    onError: () => {}, onUnsaved: (paths) => unsaved.push(paths),
+  });
+  const wasi = createWasiShim();
+  await store.hydrateVfs(wasi);
+  wasi.setMutationObserver((ev) => store.recordVfsMutation(ev));
+  const names = async () => (await backend.getAllVfs()).filter((rec) => rec.type === 'file')
+    .map((rec) => rec.path.slice(rec.path.lastIndexOf('/') + 1)).sort();
+  return { store, wasi, unsaved, names };
+}
+
+test('a file that does not fit keeps nothing else from being saved, and is named until it is', async () => {
+  const { store, wasi, unsaved, names } = await storeWithLittleRoom(1000);
+  const home = '/home/aftertalk/Shared';
+  wasi.writeFile(`${home}/Big.sit`, new Uint8Array(5000));
+  for (let i = 0; i < 5; i++) wasi.writeFile(`${home}/Letter ${i}`, new Uint8Array(20));
+  assert.equal(await store.flush(), false);
+  assert.deepEqual(await names(), ['Letter 0', 'Letter 1', 'Letter 2', 'Letter 3', 'Letter 4']);
+  assert.deepEqual(unsaved, [[`${home}/Big.sit`]]);
+
+  wasi.unlink(`${home}/Big.sit`);
+  assert.equal(await store.flush(), true);
+  assert.deepEqual(unsaved.at(-1), []);
+  await store.close();
+});
+
+test('the first part of a file that is too big does not take the room of others', async () => {
+  const { store, wasi, names } = await storeWithLittleRoom(1000);
+  const home = '/home/aftertalk/Shared';
+  const guest = openGuestFile(wasi, `${home}/Big.sit`);
+  guest.write(990, 1);
+  await store.flush();
+  assert.deepEqual(await names(), ['Big.sit']);
+  guest.write(990, 1);
+  wasi.writeFile(`${home}/Letter`, new Uint8Array(20));
+  assert.equal(await store.flush(), false);
+  assert.deepEqual(await names(), ['Letter']);
+  await store.close();
+});
+
+test('a new version that does not fit leaves the saved one alone', async () => {
+  const { store, wasi, names } = await storeWithLittleRoom(1000);
+  const home = '/home/aftertalk/Shared';
+  wasi.writeFile(`${home}/Letter`, new Uint8Array(500));
+  await store.flush();
+  wasi.writeFile(`${home}/Letter`, new Uint8Array(1100));
+  wasi.writeFile(`${home}/Movie`, new Uint8Array(5000));
+  assert.equal(await store.flush(), false);
+  assert.deepEqual(await names(), ['Letter']);
+  await store.close();
+});
+
+test('a bigger file that fits over its old copy is saved after one that does not fit', async () => {
+  const { store, wasi, unsaved, names } = await storeWithLittleRoom(1000);
+  const home = '/home/aftertalk/Shared';
+  wasi.writeFile(`${home}/Report`, new Uint8Array(900));
+  await store.flush();
+  wasi.writeFile(`${home}/Report`, new Uint8Array(950));
+  wasi.writeFile(`${home}/Photo`, new Uint8Array(200));
+  assert.equal(await store.flush(), false);
+  assert.deepEqual(unsaved.at(-1), [`${home}/Photo`]);
+  assert.deepEqual(await names(), ['Report']);
+  await store.close();
+});
+
+test('a renamed file that does not fit stays saved under its old name', async () => {
+  const { store, wasi, names } = await storeWithLittleRoom(1000);
+  const home = '/home/aftertalk/Shared';
+  wasi.writeFile(`${home}/Old`, new Uint8Array(500));
+  await store.flush();
+  wasi.rename(`${home}/Old`, `${home}/Between`);
+  wasi.rename(`${home}/Between`, `${home}/New`);
+  wasi.writeFile(`${home}/New`, new Uint8Array(2000));
+  wasi.writeFile(`${home}/Letter`, new Uint8Array(20));
+  assert.equal(await store.flush(), false);
+  assert.deepEqual(await names(), ['Letter', 'Old']);
+
+  wasi.writeFile(`${home}/New`, new Uint8Array(600));
+  assert.equal(await store.flush(), true);
+  assert.deepEqual(await names(), ['Letter', 'New']);
+  await store.close();
+});
+
 test('a file written in many small pieces is copied only when it is stored', async () => {
   const backend = createMemoryPersistenceBackend();
   const stored = [];

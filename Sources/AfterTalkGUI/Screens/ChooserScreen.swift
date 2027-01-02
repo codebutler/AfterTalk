@@ -625,61 +625,89 @@ struct ChooserBodyView: Screen {
     @UIBuilder private func renderChatRoomList(width: Float, height: Float) -> Void {
         let rooms = state.chooserChatRooms
         let service = state.chatRoomService
-        let selection = Binding<Int32>(
-            get: { state.selectedChatRoomIndex },
-            set: { state.selectedChatRoomIndex = $0 }
-        )
         let counts = Dictionary(grouping: rooms) { $0.displayName.lowercased() }
 
-        ListWell("##chooser_chat_rooms", size: ImVec2(width, height), padding: ImVec2(6, 4)) { [self] in
-            if rooms.isEmpty {
+        if rooms.isEmpty {
+            ListWell("##chooser_chat_rooms", size: ImVec2(width, height), padding: ImVec2(6, 4)) { [self] in
                 TextDisabled(state.discovery.nbp.isBrowsing ? "Looking for chat rooms..." : "No chat rooms have been found.")
                 if !service.isRunning {
                     TextDisabled("You can open one in Settings > Chat.")
                 }
-            } else {
-                SelectableList(count: rooms.count, selection: selection) { i in
-                    let room = rooms[i]
-                    Image(textureID: SystemIconTextures.shared.chat16, size: ImVec2(16, 16))
-                    SameLine(spacing: 6)
-                    switch room {
-                    case .lobby:
-                        Text(room.displayName)
-                    case .network(let found) where service.isOwn(found):
-                        Text("\(room.displayName) (this computer)")
-                    case .network(let found)
-                        where (counts[room.displayName.lowercased()]?.count ?? 0) > 1 && !found.interface.isEmpty:
-                        Text("\(room.displayName) (\(NetworkInterfaceDisplay.shortLabel(for: found.interface)))")
-                    case .network:
-                        Text(room.displayName)
-                    }
-                }
-                .rowID { rooms[$0].id }
-                .typeAheadLabels { i in rooms[i].displayName }
-                .onDoubleClick { i in
-                    if rooms.indices.contains(i) { state.openChatRoom(rooms[i]) }
-                }
-                .rowContextMenu { i in
-                    if rooms.indices.contains(i) {
-                        MenuItem("Join") {
-                            state.selectedChatRoomID = rooms[i].id
-                            state.openChatRoom(rooms[i])
-                        }
-                        switch rooms[i] {
-                        case .lobby:
-                            MenuItem("Chat Settings...") { state.openChatSettingsWindow() }
-                        case .network(let found) where service.isOwn(found):
-                            MenuItem("Chat Activity...") { state.openChatActivityWindow() }
-                            MenuItem("Chat Settings...") { state.openChatSettingsWindow() }
-                        case .network:
-                            let _ = ()
-                        }
-                    }
+            }
+        } else {
+            ListTable("##chooser_chat_rooms", columns: 2, size: ImVec2(width, height)) { [self] in
+                TableSetupColumn("Room", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue))
+                TableSetupColumn("People", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 52)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
+                ForEachValue(rooms) { [self] room in
+                    let hasNamesake = (counts[room.displayName.lowercased()]?.count ?? 0) > 1
+                    chatRoomRow(room, hasNamesake: hasNamesake)
                 }
             }
         }
     }
 
+    @UIBuilder private func chatRoomRow(_ room: AppState.ChooserChatRoom, hasNamesake: Bool) -> Void {
+        let icons = SystemIconTextures.shared
+        let isSelected = state.selectedChatRoomID == room.id
+        let textColor = UI.platinumRowTextColor(selected: isSelected)
+        let people = state.peopleCount(in: room)
+        // The icon tells the Lobby and the room of this computer from the others.
+        let (icon, name, detail): (ImTextureID, String, String) = switch room {
+        case .lobby:
+            (icons.peers16, room.displayName, "The room that you share with your peers and their peers.")
+        case .network(let found) where state.chatRoomService.isOwn(found):
+            (icons.monitor16, room.displayName, "The room on this computer.")
+        case .network(let found) where hasNamesake && !found.interface.isEmpty:
+            (icons.chat16, "\(room.displayName) (\(NetworkInterfaceDisplay.shortLabel(for: found.interface)))", "")
+        case .network:
+            (icons.chat16, room.displayName, "")
+        }
+
+        ListTableRow(selected: isSelected)
+        TableNextColumn()
+        Image(textureID: icon, size: ImVec2(16, 16))
+        SameLine(spacing: 5)
+        Selectable(
+            "\(name)##chat_\(room.id)", selected: .constant(isSelected),
+            flags: ImGuiSelectableFlags(
+                ImGuiSelectableFlags_SpanAllColumns.rawValue | ImGuiSelectableFlags_AllowOverlap.rawValue
+                    | ImGuiSelectableFlags_AllowDoubleClick.rawValue
+            )
+        ) { [self] in
+            state.selectedChatRoomID = room.id
+        }
+        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textColor)
+        .onDoubleClicked { [self] in
+            state.selectedChatRoomID = room.id
+            state.openChatRoom(room)
+        }
+        .onReturnKey { [self] in
+            state.selectedChatRoomID = room.id
+            state.openChatRoom(room)
+        }
+        .contextMenu { [self] in
+            MenuItem("Join") { [self] in
+                state.selectedChatRoomID = room.id
+                state.openChatRoom(room)
+            }
+            switch room {
+            case .lobby:
+                MenuItem("Chat Settings...") { [self] in state.openChatSettingsWindow() }
+            case .network(let found) where state.chatRoomService.isOwn(found):
+                MenuItem("Chat Activity...") { [self] in state.openChatActivityWindow() }
+                MenuItem("Chat Settings...") { [self] in state.openChatSettingsWindow() }
+            case .network:
+                let _ = ()
+            }
+        }
+        .tooltip(detail)
+
+        TableNextColumn()
+        Text(people.map(String.init) ?? "")
+            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textColor)
+    }
     // MARK: - Unified Remote Control Computer List (ANA/ARD + Program Linking)
 
     @UIBuilder private func renderRemoteControlList(width: Float, height: Float) -> Void {
@@ -697,6 +725,10 @@ struct ChooserBodyView: Screen {
                 } else {
                     TextDisabled("No Remote Control computers have been found.")
                     TextDisabled("Right-click to Refresh or Add IP...")
+                    if !ana.discoveryError.isEmpty {
+                        Spacing()
+                        ErrorText(ana.discoveryError)
+                    }
                 }
                 PopupContextWindow("##chooser_rc_empty_ctx", allowOverItems: true) { [self] in
                     MenuItem("Add IP...") {

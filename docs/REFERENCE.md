@@ -62,7 +62,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **Built-in AppleTalk Phase 1 ↔ Phase 2 Transition Router (`Sources/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk (Phase 2 802.3 LLC/SNAP + optional Phase 1 Ethernet II `0x809B` DDP / `0x80F3` AARP), zero-root **UDP Ethernet (QEMU)** (`udp-eth` raw L2 Ethernet over IPv4 UDP), LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, **ARAP Dial-In**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with LocalTalk ports for end nodes and for other routers, bidirectional Phase 1 ↔ Phase 2 route/NBP translation, and strict exterior-to-exterior isolation (no Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP transit)
 - **ARAP & PPP Dial-In / Serial Server (`Sources/ARAPServer`, `aft talk arap` / `aft talk dialin`)** - Unified AppleTalk Remote Access Protocol (ARAP 1.0/2.0 over Apple `OTLib$AR2` `SOH ESC STX` + CRC-16-IBM & DES mutual auth) and Point-to-Point Protocol (PPP RFC 1662 async HDLC framing with 16-bit CCITT FCS, RFC 1661 LCP, RFC 1334 PAP, RFC 1994 CHAP-MD5, RFC 1332/1877 IPCP IPv4/DNS assignment wired directly into `MacIPGateway`'s `UserspaceNATEngine`) with automatic protocol detection (`Auto`, `ARAP`, or `PPP`), regex-free Hayes AT modem emulator/answerer, direct USB-to-serial (`/dev/cu.*`, `/dev/ttyUSB*`), and TCP dial-in (WiModem232 / emulator serial-over-TCP)
 - **MacIP Gateway (`Sources/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk, or directly on your network with addresses from its DHCP server
-- **Retro HTTP Proxy & TLS Bridge (`Sources/RetroProxy`, `aft proxy`)** - HTTP/1.0–1.1 proxy with `passthrough`, `retro` (HTML/CSS rewriting and WebP/AVIF/PNG to JPEG/GIF image transcoding), and `wayback` modes for Internet Explorer 4/5 & Netscape, plus a plaintext-to-TLS/STARTTLS bridge (`irc`, `imaps`, `pop3s`, `smtps`, `smtp-starttls`, `nntps`)
+- **Retro HTTP Proxy & TLS Bridge (`Sources/RetroProxy`, `aft proxy`)** - HTTP/1.0–1.1 proxy with `passthrough`, `retro` (HTML/CSS rewriting and WebP/AVIF/PNG to JPEG/GIF image transcoding and upright phone photos, both on macOS), and `wayback` modes for Internet Explorer 4/5 & Netscape, plus a plaintext-to-TLS/STARTTLS bridge (`irc`, `imaps`, `pop3s`, `smtps`, `smtp-starttls`, `nntps`)
 - **Chat Rooms (`Sources/AfterTalkChat`, `aft chat`)** - A chat room on this computer that Macs with System 6 to Mac OS 9 join over AppleTalk, with our own [AfterTalk Chat](../classic/README.md) (`ATP`, NBP `AfterTalk Room`) or with [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat) (`ATP`, NBP `GlobalTalk Chat ATP 2`), and a client for such rooms
 - **Time Server (`Sources/TimeServer`, `aft time`)** - AppleTalk **TimeLord** (`ATP` socket `204`, NBP `TimeLord`) for System 6–8.1 / Apple IIgs and local RFC 4330 **SNTP/NTP** responder (`UDP 123`) for Mac OS 8.5–9
 - **Classic Mac & Apple II NetBoot Server (`Sources/NetBootServer`, `aft netboot`)** - Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) with a read-only RFC 1350 + RFC 2347/2348/2349 TFTP server (`Mac OS ROM`), safe ProxyDHCP Apple BSDP responder (`AAPLBSDPC`, `yiaddr = 0.0.0.0` so your LAN DHCP server is never disrupted), optional strictly-filtered NetBoot 1.0 BOOTP (`macnc`, off by default), and integrated `AFPServer` over TCP/DSI serving shared read-only system `.img` and per-client writable shadow `.img` files — plus **Apple IIgs (ROM 01/03) & Apple IIe Workstation Card diskless `a2boot`** over AppleTalk NBP/ATP + paired AFP 1.1/2.0 (`ProDOS Info` + `HasConfigInfo`, verified live on Apple IIgs ROM 03 in headless GSport over LToUDP)
@@ -308,13 +308,13 @@ In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP 
 Connect AfterTalk instances (native macOS/Linux desktop, `aft`, and the browser `/demo/`) and bridged Classic Macs over the Internet without port forwarding or a central server. Uses persistent hybrid post-quantum identities and encryption (ML-DSA-65 + Ed25519, ML-KEM-768 + X25519; [`P2P_PROTOCOL.md`](P2P_PROTOCOL.md), Sections 2.1 and 4.4), Trystero/Nostr signaling, standard WebRTC DataChannels (`libdatachannel` native ↔ browser `RTCPeerConnection` with STUN/TURN), automatic network-range collision remapping, and strict exterior isolation (never transit-bridges Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP; `--bridge` only bridges a trusted peer to your own directly connected local segments and never leaks remote networks learned from external routers such as Apple Internet Router or GlobalTalk):
 
 ```bash
-# Show your persistent Peer Code (aft1...), URI, and short fingerprint
+# Show your persistent peer code (aft1...), its link, and short fingerprint
 aft p2p id
 
 # Create a single-use 7-day auto-approve invite link with preset permissions
 aft p2p invite --apple-share --printing --bridge
 
-# Send a signed Trust Request to a friend's Peer Code or Invite URI
+# Send a signed trust request to a friend's peer code or invite link
 aft p2p trust aft1... --note "Hey from 68kMLA!"
 
 # Review status, approve pending requests, revoke, or block peers
@@ -338,11 +338,11 @@ aft p2p run --visibility public --name "Eric's Mac" --share "Public=~/Public"
 aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTalk interfaces (soft-seed)
 aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging
 AFTERTALK_TURN_PASSWORD=... aft p2p run --turn-server turn.example.com:3478 --turn-username alice   # TURN relay; add --relay-only to never connect directly
-aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
-aft p2p run --auto-approve-peer aft1... --bridge-lan   # approve Trust Requests from these peers only (repeatable); `--auto-approve` alone approves everyone and works only with loopback --relay test relays
-aft p2p run --lobby-name Ada                     # chat in the Lobby with everyone linked through peers ("/link Anna" asks Anna to become one,
-                                                 # "/msg Anna Hello" writes to Anna alone, "/block Anna" hides what comes from there)
-aft p2p run --lobby-name Ada --no-lobby-messages-from-anyone   # only peers may write to Ada alone
+aft p2p run --trust aft1...                      # send a trust request on startup (repeatable)
+aft p2p run --auto-approve-peer aft1... --bridge-lan   # trust requests are granted to these peers only (repeatable); `--auto-approve` alone approves everyone and works only with loopback --relay test relays
+aft p2p run --join-lobby                         # chat in the Lobby with everyone linked through peers ("/trust Studio" makes Studio one once the person there agrees,
+                                                 # "/msg Studio Hello" writes to its user alone, "/block Studio" hides what comes from there)
+aft p2p run --join-lobby --no-lobby-messages-from-anyone   # only peers may write to you alone
 aft p2p run --no-lobby                           # don't pass on what people say in the Lobby, or let Macs in
 
 # Encrypted passphrase-protected identity backup & restore
@@ -354,7 +354,7 @@ In AfterTalk, configure Peer Sharing, toggle **Automatically bridge local AppleT
 
 ### Model Context Protocol Server (`aft mcp`)
 
-Expose all AfterTalk capabilities (**69 native tools across 6 profiles**, **16 `aftertalk://` resources and URI templates**, and **7 guided prompts**) — AppleTalk discovery/probing/packet dissection (`talk_probe`), network time queries (`time_query`), update checks (`app_update_check`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, 68K disassembly, media decoding (`mac_decode_media`), & recursive multi-layer unpacking (`mac_unpack_archive`), AppleTalk, LPR, LaserWriter Utility (`print_utility`) & AirPrint printing, all **12** managed background services (including Scheduled Backups `backup` and AirPrint IPP 2.0 Bridge `airprint_bridge`), Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), AppleScript (`applescript_run`), bidirectional Classic Mac clipboard sync (`ppc_clipboard_*`, `timbuktu_clipboard_*`), Apple Network Assistant (ANA/ARD) remote administration, screen capture, Share Screen broadcasting, mouse/keyboard control, real-time two-way Text Chat, Audio Announce, dual-fork Copy Items, and Quit Applications (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ana_share_screen`, `ana_chat`, `ana_announce_audio`, `ana_copy_items`, `ana_quit_apps`), Timbuktu Pro remote observation, control, and FlashNotes (`timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`), OS mounts, and live AfterTalk desktop app inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
+Expose all AfterTalk capabilities (**69 native tools across 6 profiles**, **17 `aftertalk://` resources and URI templates**, and **8 guided prompts**, one of which installs [AfterTalk Chat](../classic/README.md) on a classic Mac) — AppleTalk discovery/probing/packet dissection (`talk_probe`), network time queries (`time_query`), update checks (`app_update_check`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, 68K disassembly, media decoding (`mac_decode_media`), & recursive multi-layer unpacking (`mac_unpack_archive`), AppleTalk, LPR, LaserWriter Utility (`print_utility`) & AirPrint printing, all **12** managed background services (including Scheduled Backups `backup` and AirPrint IPP 2.0 Bridge `airprint_bridge`), Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), AppleScript (`applescript_run`), bidirectional Classic Mac clipboard sync (`ppc_clipboard_*`, `timbuktu_clipboard_*`), Apple Network Assistant (ANA/ARD) remote administration, screen capture, Share Screen broadcasting, mouse/keyboard control, real-time two-way Text Chat, Audio Announce, dual-fork Copy Items, and Quit Applications (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ana_share_screen`, `ana_chat`, `ana_announce_audio`, `ana_copy_items`, `ana_quit_apps`), Timbuktu Pro remote observation, control, and FlashNotes (`timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`), OS mounts, and live AfterTalk desktop app inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
 
 ```bash
 # Auto-attaches to the running AfterTalk desktop app over an owner-only Unix socket (mcp.sock),
@@ -424,6 +424,8 @@ aft router start \
   --port udp-eth://127.0.0.1:15000:100-105:ZoneA \
   --port udp://127.0.0.1:15001:200-205:ZoneB
 ```
+
+An AURP tunnel that can't be opened doesn't stop the router. `aft router start` and **Router Activity** say why, for example that the peer's name was not found or that another program has the UDP port, and the router tries again every 15 seconds. While a peer does not answer, its name is looked up again, so that it can move to another address.
 
 In AfterTalk, configure router ports in **Settings → Router** and monitor live port telemetry, RTMP routing tables, ZIP zones, router events, and blocked packets in **Router Activity**.
 
@@ -579,6 +581,8 @@ sudo aft macip start --direct
 sudo aft macip start --direct --pool-start 192.168.1.200 --pool-end 192.168.1.220
 ```
 
+**DNS**: without `--dns`, Macs are told to ask the gateway's address. It passes their questions (UDP and TCP port 53) to this computer's DNS server, also after that changes, for example on another network. With `--dns`, Macs ask that server themselves.
+
 **Directly on your network (`--direct`)**: each Mac gets an address of the local network instead of sharing this computer's. AfterTalk asks the network's DHCP server (RFC 2131) for one for each Mac, or takes one from `--pool-start` to `--pool-end` after checking that nothing answers for it (RFC 5227). It answers ARP requests for these addresses with this computer's own hardware address, so it also works over most Wi-Fi networks, and it changes no network settings. An address that a Mac was set to by hand works too, if it is free.
 
 - **Rights:** root on Linux. On macOS the AfterTalk helper (`--mode xpc`, and the desktop app by itself) or `sudo`.
@@ -642,27 +646,29 @@ In AfterTalk, configure TimeLord and SNTP in **Settings → Time Server**.
 Open a chat room that Macs with System 7 to Mac OS 9 join with the free program [GlobalTalk Chat](https://github.com/kalleboo/GlobalTalk-Chat/releases) 1.2 by Karl Baron, or Macs with System 6 to Mac OS 9 with our own [AfterTalk Chat](../classic/README.md). Both programs can be in the same room. Without `--interface` or `--transport`, the room is open on every Ethernet network and on LocalTalk over UDP, also on those you connect later, and people on all of them talk in the same room. It appears in the programs' lists of rooms, in the zone of each network. You can take part from the command line too, also in rooms that a Mac hosts:
 
 ```bash
-# Open a room, and write in it as Ada (one message per line, /me waves for an action)
-aft chat serve --name "Lounge" --nickname Ada
+# Open a room, and write in it (one message per line, /me waves for an action)
+aft chat serve --name "Lounge" --join
 
 # Only host the room, on one network
 aft chat serve --interface ltoudp --name "Lounge"
 
 # Find rooms, take part in one, or send a single message
 aft chat rooms --interface en0
-aft chat join "Lounge" --nickname Ben --interface en0
-aft chat send "Lounge" "The printer is free" --nickname Ben --interface en0
+aft chat join "Lounge" --interface en0
+aft chat send "Lounge" "The printer is free" --computer-name Attic --interface en0
 ```
 
 - A room name has at most 26 characters and a nickname at most 30, all of the Mac's character set (MacRoman). A message has at most 500, of any language.
 - AfterTalk Chat on a classic Mac shows emoji and the letters of most European languages, and picks emoji from a palette or by name (`:tada:`). Macs with GlobalTalk Chat get the names.
 - The desktop app shows emoji as pictures wherever it shows text, with the same 12 by 12 dots as AfterTalk Chat on a color Mac, never smoothed, and takes them in text fields. Chat windows have the same palette, with a search field, and turn a typed `:tada:` into the emoji. One picture stands for all skin colors, a flag shows as its two letters, and the 20 newest emoji show their name.
+- Who uses AfterTalk or `aft` has the computer's name as the nickname, in every room. `--computer-name` changes it for one command.
 - Messages can have bold, italic and underlined text in six colors, between AfterTalk, the Lobby and AfterTalk Chat on classic Macs: the **Style** menu, its keys, and buttons beside the text field. Black and white Macs show colored text in black. Macs with GlobalTalk Chat, rooms that they host, and `aft chat` have plain text. Claude can read and write styles with `runs` in `list_messages`, `send_message`, `p2p_lobby_messages` and `p2p_lobby_send`.
+- A right-click on a message in the desktop app has **Reply** and **React**, and AfterTalk Chat has both in its **Chat** menu and on a Control-click. A reply shows a short quote of what it answers. Reactions are shown below the message in the desktop app and as a line of text on classic Macs; the same one again takes it back. Both work in rooms, in the Lobby and in messages to one person. Claude uses `reply_to` and `react_to` in `send_message` and `p2p_lobby_send`, except in messages to one person. In a terminal they are only shown, and Macs with GlobalTalk Chat get them as text.
 - The room keeps the last 500 lines while it is open, and shows them to people who join later.
-- Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the nickname given with `--nickname`. A Mac can send five messages at once, then one each second.
+- Everyone who can reach your AppleTalk network can join and read along: the rooms have no passwords and no encryption. Nobody else can use the name of the computer while its user is in the room. A Mac can send five messages at once, then one each second.
 - People with AfterTalk or AfterTalk Chat see who is typing, in the room and in messages to one person, and who is idle (five minutes without mouse or keyboard). Both are live only and never saved. Nobody is told who types to the Lobby as a whole; in its messages to one person, only directly linked peers tell each other. `@nickname` mentions someone: bold for them, and an alert when the window isn't in front. In the browser and on Linux, idle counts input in AfterTalk's own windows only.
-- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off. **Ask to Link...** there asks someone else's computer to become a trusted peer. **Message...** writes to one person who uses AfterTalk, encrypted so that only they can read it. The list's context menu blocks a computer, and **Settings → Chat** refuses messages from strangers and lists who is blocked.
-- As a background service: `aft daemon config add-service chat` with the settings `room`, `nickname`, `zone`, `socket` and, for one network only, `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`.
+- In AfterTalk, open a room in **Settings → Chat**, see who is in it in **Chat Activity**, and join any room on the network in **Chooser → Chat**. The list shows how many people are in each room, except in rooms that a Mac hosts with GlobalTalk Chat, and this computer's own room has a computer icon. With Peer Sharing on, the same list has the **Lobby**, one room shared with your peers and their peers; **Settings → Chat** turns it off. The context menu of the Lobby's list of people has the rest: **Trust...** makes someone else's computer a trusted peer once the person there agrees. **Message...** writes to one person who uses AfterTalk, encrypted so that only they can read it. **Get Info** shows a trusted peer's Peer ID, or a stranger's Lobby ID, to compare and copy, with the model, system and AppleTalk address of a vintage Mac where known. **Block** hides a computer, and **Settings → Chat** refuses messages from strangers and lists who is blocked.
+- As a background service: `aft daemon config add-service chat` with the settings `room`, `zone`, `socket` and, for one network only, `transport`. Claude can open a room with `service_start`, read it with the action `list_messages` and write in it with `send_message`, under the computer's name.
 
 ### AppleTalk Printing (`aft print`)
 
@@ -930,7 +936,7 @@ AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
 aft afp backup --dest ~/VintageBackups/Quadra800 --list-snapshots --overdue-hours 36
 ```
 
-`--keep` counts the snapshots of one job; other jobs in the same destination keep theirs. A run during which the connection breaks is recorded as failed, contains the earlier copies of the files it did not reach, and never removes a complete snapshot. A scheduled job that fails is tried again after 1 minute, then after longer pauses up to 1 hour. One backup, like one folder download, covers at most 500,000 files and folders; back up larger disks folder by folder. A server that accepts only unencrypted passwords is refused unless the job sets `uam` to `cleartext`.
+`--keep` counts the snapshots of one job; other jobs in the same destination keep theirs. A run during which the connection breaks is recorded as failed, contains the earlier copies of the files it did not reach, and never removes a complete snapshot. When all kept snapshots have less than a tenth of the files of an older one, that one stays too. A scheduled job that fails is tried again after 1 minute, then after longer pauses up to 1 hour. After a scheduled job has succeeded once, a missing or empty destination folder is an error, because its disk is probably not connected. One backup, like one folder download, covers at most 500,000 files and folders; back up larger disks folder by folder. A server that accepts only unencrypted passwords is refused unless the job sets `uam` to `cleartext`.
 
 In the AfterTalk desktop app, configure vintage Mac backup targets and schedules under **Settings → Backups** and monitor live progress, snapshot history, and overdue warnings in **Backup Activity**. Over MCP, manage scheduled backups through `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`).
 ### Classic Mac NetBoot Server (`aft netboot`)
@@ -1064,7 +1070,7 @@ aft mcp --remote aft1... --remote-endpoint wss://192.168.1.50:8749/ws --tls-fing
 
 In the desktop app, use **Switch Host → Add → Direct LAN Connection** with the daemon's `wss://` URL and a single-use Admin Key. Check the certificate fingerprint against the daemon before trusting it. The app saves the paired identity and certificate pin. Connecting to that saved host verifies access again. Desktop service controls still operate locally. Use the browser admin page or `aft daemon remote` to manage the daemon. The admin page lists the services of `daemon.json` and starts, stops and restarts them until the daemon restarts; settings are changed on the host.
 
-Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/). The Docker setup keeps the settings, passwords and the daemon's own identity on the volume `aftertalk_config`, and trusted peers, the identity for peers and the file IDs of shared folders on `aftertalk_state`. Back up both: a new container with them is the same computer to its peers. When deploying a macOS SwiftPM build, install its matching Sentry framework beside `aft` as described in the [launchd instructions](../deploy/README.md#macos-launchd).
+Reference `systemd`, `launchd`, Docker (`Dockerfile` / `docker-compose.yml`), and turnkey Raspberry Pi installer / `.deb` appliance scripts live in [`deploy/`](../deploy/). Releases publish the Docker image as `ghcr.io/codebutler/aftertalk` (`linux/amd64` and `linux/arm64`), which the Compose file uses. The Docker setup keeps the settings, passwords and the daemon's own identity on the volume `aftertalk_config`, and trusted peers, the identity for peers and the file IDs of shared folders on `aftertalk_state`. Back up both: a new container with them is the same computer to its peers. When deploying a macOS SwiftPM build, install its matching Sentry framework beside `aft` as described in the [launchd instructions](../deploy/README.md#macos-launchd).
 
 ### Software Updates (`aft update`)
 
@@ -1081,7 +1087,7 @@ aft update --json
 aft update --channel debian-apt --manifest-url file:///tmp/latest.json --current-version 1.2.0
 ```
 
-Set `AFTERTALK_NO_UPDATE_CHECK=1` to disable all update checks (both CLI and desktop app), or `AFTERTALK_INSTALL_CHANNEL=<channel>` (`macos-dmg`, `mac-app-store`, `debian-apt`, `arch-aur`, `linux-appimage`, `source-build`) to override channel detection.
+Set `AFTERTALK_NO_UPDATE_CHECK=1` to disable all update checks (both CLI and desktop app), or `AFTERTALK_INSTALL_CHANNEL=<channel>` (`macos-dmg`, `mac-app-store`, `debian-apt`, `arch-aur`, `linux-appimage`, `docker`, `source-build`) to override channel detection.
 
 ### Mounting AFP Volumes on Linux (FUSE 3)
 
@@ -1140,6 +1146,7 @@ AfterTalk adapts its update behavior to the distribution channel from which it w
 | `debian-apt` | `/var/lib/dpkg/info/aftertalk*.list` or baked `share/aftertalk/build-info.json` | Platinum Software Update dialog & `aft update` guiding `sudo apt update && sudo apt upgrade` (plus `.deb` fallback) |
 | `arch-aur` | `/var/lib/pacman/local/aftertalk*` or baked `share/aftertalk/build-info.json` | Platinum Software Update dialog & `aft update` guiding `sudo pacman -Syu` against AfterTalk's self-hosted Pacman repository |
 | `linux-appimage` | `$APPIMAGE` environment variable or baked `build-info.json` | AppImageUpdate `.zsync` delta (`appimageupdatetool`) or direct `.AppImage` download |
+| `docker` | Baked `build-info.json` in the published image | `docker compose pull && docker compose up -d`, or `docker pull ghcr.io/codebutler/aftertalk` |
 | `source-build` | Local `swift build`, extracted tarball, or unmanaged binary | GitHub Releases page & `git pull && swift build -c release` |
 
 By default, `aft update` and the Platinum Update dialog read `https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/latest.json` (with automatic fallback to `https://github.com/codebutler/AfterTalk/releases/latest/download/latest.json`). Swapping to a custom domain later is a one-line constant change in `UpdateManifest.packageRepositoryBaseURL`.
@@ -1217,6 +1224,7 @@ Stable tagged releases automatically publish to AfterTalk's self-hosted Cloudfla
   sudo apt install aftertalk        # or aftertalk-cli for headless / Raspberry Pi Lite
   ```
 - **Pacman repository (`/arch/x86_64/` and `/arch/aarch64/`):** Built in `archlinux:latest` via `scripts/build-arch-repo.sh` from `AfterTalk-<version>-linux-<arch>.tar.gz` and `packaging/arch/PKGBUILD-bin`, GPG-signed (`*.pkg.tar.zst.sig` and `repo-add --sign aftertalk.db.tar.gz`), and synced to R2 with zero third-party AUR dependency.
+- **Docker image (`ghcr.io/codebutler/aftertalk`):** The `docker-image` job of `release.yml` puts the release's own CLI tarballs for `x86_64` and `aarch64` into `deploy/docker/Dockerfile` (`AFT_FROM=release`), starts the image for both with `scripts/test-docker-image.sh`, and then pushes it with the version as its tag. Only the newest stable release moves `latest`. A dry run builds and tests the image but pushes nothing. Pull requests that change the Dockerfile or the packaging build it both ways (`.github/workflows/docker.yml`).
 - **Update feeds (`/latest.json` and `/appcast.xml`):** Uploaded to R2 root with `Cache-Control: public, max-age=300` so clients see new releases within 5 minutes.
 - **AppImage `.zsync`:** `scripts/package-linux.sh` embeds `gh-releases-zsync|codebutler|AfterTalk|latest|AfterTalk-*-linux-<arch>.AppImage.zsync` into AppImages and runs `zsyncmake` when available; `.github/workflows/release.yml` installs a pinned `appimagetool` (`.github/scripts/install-appimagetool.sh`) and `zsync`, fails when the AppImage can't be built, and uploads `*.AppImage.zsync` alongside release assets so `appimageupdatetool` downloads only changed blocks.
 

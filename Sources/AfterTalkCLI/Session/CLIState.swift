@@ -168,16 +168,15 @@ final class CLIState: @unchecked Sendable {
     func inParent(of path: AFPPath, _ body: (AFPPath) async throws -> Void) async throws {
         let path = await withoutParentRefs(path)
         let parent = path.parent
-        if parent.isEmpty && !parent.isAbsolute { return try await body(path) }
         let here = await session.directoryPath
-        try await session.changeDirectory(parent.string)
+        if !parent.isEmpty || parent.isAbsolute { try await session.changeDirectory(parent.string) }
         do {
             try await body(path.isEmpty ? path : AFPPath(components: [path.filename]))
         } catch {
-            try? await session.changeDirectory(here.string)
+            if await session.directoryPath != here { try? await session.changeDirectory(here.string) }
             throw error
         }
-        try await session.changeDirectory(here.string)
+        if await session.directoryPath != here { try await session.changeDirectory(here.string) }
     }
 
     // MARK: - Directory Listing

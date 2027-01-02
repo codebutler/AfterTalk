@@ -228,11 +228,15 @@ struct VintageHardwareIconCatalogTests {
         #expect(reloaded.override(for: macHost) == nil)
         #expect(reloaded.loadAll().isEmpty)
 
-        // AppleTalk-only host & hostname fallback
-        let atHost = VintageHardwareHostIdentity(appleTalkAddress: "200.88.254", hostname: "Retro Box")
-        #expect(atHost.primaryKey == "at:200.88")
-        reloaded.setOverride(.appleIIgs, for: atHost)
-        #expect(reloaded.override(for: VintageHardwareHostIdentity(appleTalkAddress: "200.88")) == .appleIIgs)
+        // Without a MAC address the name counts, since another Mac can get the same AppleTalk address.
+        let named = VintageHardwareHostIdentity(appleTalkAddress: "200.88.254", hostname: "Retro Box")
+        reloaded.setOverride(.appleIIgs, for: named)
+        #expect(reloaded.override(for: VintageHardwareHostIdentity(appleTalkAddress: "200.12", hostname: "Retro Box")) == .appleIIgs)
+        #expect(reloaded.override(for: VintageHardwareHostIdentity(appleTalkAddress: "200.88", hostname: "Other")) == nil)
+
+        let unnamed = VintageHardwareHostIdentity(appleTalkAddress: "200.99.254")
+        reloaded.setOverride(.macPizzaBox, for: unnamed)
+        #expect(reloaded.override(for: VintageHardwareHostIdentity(appleTalkAddress: "200.99")) == .macPizzaBox)
     }
 
     // MARK: - End-to-End NetworkMapSnapshot Integration
@@ -316,6 +320,7 @@ struct VintageHardwareIconCatalogTests {
 
         for icon in VintageHardwareIcon.allCases {
             #expect(!icon.resourceName32.isEmpty)
+            #expect(icon.resourceName16.hasSuffix("_16"))
             #expect(!icon.displayName.isEmpty)
             #expect(!icon.exampleModels.isEmpty)
             #expect(icon.networkMapIconKind.vintageHardwareIcon == icon)

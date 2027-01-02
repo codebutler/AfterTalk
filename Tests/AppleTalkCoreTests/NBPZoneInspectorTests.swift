@@ -535,6 +535,10 @@ struct NBPZoneInspectorTests {
         #expect(localOnlyAll.type == "=")
         #expect(localOnlyAll.zone == "*")
         #expect(localOnlyAll.queryAllZones == false)
+
+        // Spaces at the ends belong to the zone's name; only spaces are no zone.
+        #expect(NBPDiscoverQuery(zone: " First Zone").zone == " First Zone")
+        #expect(NBPDiscoverQuery(zone: " ").zone == "*")
     }
 
     @Test("NBPDiscoverFormatter produces aligned tabular and grouped CLI output")

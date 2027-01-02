@@ -200,6 +200,22 @@ struct MacResourceDecodersTests {
         #expect(mbar.menuIDs == [128, 129, 130])
     }
 
+    @Test("A menu bar lists its menus by resource ID, also when the menu has another ID inside")
+    func menuBarTitles() throws {
+        func menu(id: UInt8, title: String) -> Data {
+            Data([0, id] + [UInt8](repeating: 0, count: 8) + [0xFF, 0xFF, 0xFF, 0xFF, UInt8(title.utf8.count)])
+                + Data(title.utf8) + Data([0])
+        }
+        // The first one says that it is 130 inside, which is the resource ID of the second one.
+        let menus = [(Int16(129), menu(id: 130, title: "File")), (130, menu(id: 5, title: "Edit"))].map {
+            ResourceFork.Resource(type: FourCharCode("MENU"), id: $0.0, name: nil, data: $0.1)
+        }
+        let bar = try #require(MacResourceDecoder.decode(type: "MBAR", id: 1, data: Data([0, 2, 0, 129, 0, 130]), allResources: menus))
+        let text = MacResourceDecoder.formatText(for: bar)
+        #expect(text.contains("[1] MENU #129: \"File\" (0 items)"))
+        #expect(text.contains("[2] MENU #130: \"Edit\" (0 items)"))
+    }
+
     // MARK: - Graphics, Palette & Font Decoders + PNG Round-Trips
 
     @Test("CURS, PAT , clut, and pltt decoding + PNG round-trip")

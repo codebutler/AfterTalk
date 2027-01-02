@@ -75,8 +75,6 @@ Boot a golden image directly (e.g., via `~/macemu/macos81/boot.sh`) once to conf
    - `StyledSample` (SimpleText with `'styl'` + `'PICT'`), `Beep.snd` (`'snd '`), `4MB-Fixture.bin`
    - `Sample.bin` (MacBinary III), `Sample.hqx` (BinHex 4.0), `Sample.sit` (StuffIt Classic & 5)
 
-*(Optional fast-resume snapshots: raw `~/macemu` base images boot cold cleanly every time; if you convert a golden image to `qcow2` inside `~/AfterTalkTestVMs/<vm>/disk.qcow2` and run QMP `savevm ready`, `aft-vm-lab up` automatically passes `-loadvm ready` unless `--cold-boot` is given.)*
-
 ---
 
 ## 4. Phase 2: Preparing `macos922` (`qemu-system-ppc -M mac99`)

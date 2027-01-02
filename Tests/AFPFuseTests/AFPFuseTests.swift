@@ -556,6 +556,36 @@ struct AFPFuseEndToEndTests {
         #expect(try decodeReply(await rig.fs.handleRequest(makeRequest(opcode: .getxattr, nodeid: file.node, payload: get))).body == content)
     }
 
+    @Test("SETXATTR with XATTR_CREATE or XATTR_REPLACE fails when the attribute is or is not there")
+    func setxattrFlags() async throws {
+        let rig = try await TestFuseRig.create()
+        defer { Task { await rig.tearDown() } }
+        let file = try await createFile(rig, "Note")
+        func set(_ name: String, _ value: Data, flags: UInt32) async throws -> Int32 {
+            var payload = Data()
+            payload.appendLE32(UInt32(value.count))
+            payload.appendLE32(flags)
+            payload.append(cStringPayload(name))
+            payload.append(value)
+            return try decodeReply(
+                await rig.fs.handleRequest(makeRequest(opcode: .setxattr, nodeid: file.node, payload: payload))
+            ).header.error
+        }
+        let create: UInt32 = 1, replace: UInt32 = 2
+        let fork = AFPFuseXattrName.resourceFork, info = AFPFuseXattrName.finderInfo
+        #expect(try await set(fork, Data("a".utf8), flags: replace) == -FuseErrno.enodata.rawValue)
+        #expect(try await set(fork, Data("a".utf8), flags: create) == 0)
+        #expect(try await set(fork, Data("b".utf8), flags: create) == -FuseErrno.eexist.rawValue)
+        #expect(try await set(fork, Data("b".utf8), flags: replace) == 0)
+        #expect(try await set(fork, Data("b".utf8), flags: create | replace) == -FuseErrno.einval.rawValue)
+
+        let type = Data("TEXTttxt".utf8) + Data(count: 24)
+        #expect(try await set(info, type, flags: 0) == 0)
+        #expect(try await set(info, type, flags: create) == -FuseErrno.eexist.rawValue)
+        #expect(try await set(info, type, flags: replace) == 0)
+        #expect(try await set("user.other", type, flags: create) == -FuseErrno.eopnotsupp.rawValue)
+    }
+
     @Test("RENAME over a file replaces it, and one that fails leaves it")
     func renameOverFile() async throws {
         let rig = try await TestFuseRig.create()
@@ -1031,6 +1061,65 @@ struct MountedVolumeTests {
         #expect(Int64(bitPattern: body.readLE64(at: 16 + 32)) == -86_400)
         await rig.tearDown()
     }
+
+    @Test("The length of a file being written is our own, whatever the server's catalog says")
+    func lengthWhileWriting() async throws {
+        let rig = try await TestFuseRig.create()
+        let file = try await rig.create("Log")
+        #expect(try await rig.write(file, at: 0, Data("hello".utf8)) == 0)
+        // A Mac's catalog has the length from before the file was opened until the file is flushed or closed.
+        let url = rig.tempDir.appendingPathComponent("Log")
+        func setLengthOnServer(_ length: UInt64) throws {
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: length)
+            try handle.close()
+        }
+        // fuse_attr_out: valid times (16 bytes), then ino, size.
+        func length() async throws -> UInt64 { try await rig.request(.getattr, node: file.node, Data(count: 16)).body.readLE64(at: 24) }
+        // A folder that was opened before the file grew.
+        let folder = try await rig.request(.opendir, node: 1, Data()).body.readLE64(at: 0)
+        #expect(try await rig.write(file, at: 5, Data(" world".utf8)) == 0)
+        func lengthInFolder() async throws -> UInt64 {
+            var read = Data()
+            read.appendLE64(folder)
+            read.appendLE64(0)
+            read.appendLE32(4096)
+            read.append(Data(count: 20))
+            // "." and ".." take 160 bytes each: fuse_entry_out (128), fuse_dirent (24) and the name.
+            return try await rig.request(.readdirplus, node: 1, read).body.readLE64(at: 320 + 48)
+        }
+        try setLengthOnServer(0)
+        #expect(try await length() == 11)
+        // fuse_entry_out: 40 bytes before the attributes.
+        #expect(try await rig.request(.lookup, cStringPayload("Log")).body.readLE64(at: 48) == 11)
+
+        // A flush brings the catalog up to date, so from then on it also has what others add.
+        var flush = Data()
+        flush.appendLE64(file.handle)
+        flush.append(Data(count: 16))
+        #expect(try await rig.request(.flush, node: file.node, flush).error == 0)
+        #expect(try await lengthInFolder() == 11)
+        try setLengthOnServer(9)
+        #expect(try await length() == 9)
+        #expect(try await rig.write(file, at: 9, Data("!".utf8)) == 0)
+        try setLengthOnServer(0)
+        #expect(try await length() == 10)
+
+        var release = Data()
+        release.appendLE64(file.handle)
+        release.append(Data(count: 16))
+        #expect(try await rig.request(.release, node: file.node, release).error == 0)
+        try setLengthOnServer(3)
+        #expect(try await length() == 3)
+        await rig.tearDown()
+    }
+
+    #if os(Linux)
+    @Test("A server's name can't change the options of fusermount")
+    func mountOptions() {
+        #expect(FuseMountSession.sanitizeMountOption("Mac\\,allow_other x") == "Mac__allow_other_x")
+    }
+    #endif
 
     @Test("fsync asks the server to write its buffers to disk")
     func fsync() async throws {

@@ -47,11 +47,11 @@ struct AppleTalkTests {
             try await computer.aft(["chat", "rooms", "--interface", network]).output
         }
         try await computer.whileRunning(
-            ["chat", "serve", "--interface", network, "--name", "Lounge", "--nickname", "Ada"], input: nil,
+            ["chat", "serve", "--interface", network, "--name", "Lounge", "--join"], input: nil,
             isReady: { try await rooms().contains("Lounge") }
         ) {
             for name in ["Grace", "Alan"] {
-                let sent = try await computer.aft(["chat", "send", "Lounge", "Hello", "--nickname", name, "--interface", network])
+                let sent = try await computer.aft(["chat", "send", "Lounge", "Hello", "--computer-name", name, "--interface", network])
                 #expect(sent.exitCode == 0, "\(sent)")
             }
         }

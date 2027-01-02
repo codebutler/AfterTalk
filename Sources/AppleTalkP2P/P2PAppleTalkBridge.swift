@@ -274,6 +274,8 @@ public actor P2PRouterPort: RouterPort {
     /// Called with the peer's local (remapped) ranges whenever they change, and with an empty
     /// list on close, before the router learns the routes.
     private let onOwnedRangesChanged: (@Sendable ([AppleTalkNetworkRange]) -> Void)?
+    /// Called with each datagram that is let in, in the network numbers used here, before anyone else sees it.
+    private let onDatagramArrived: (@Sendable (DDPDatagram) -> Void)?
     /// Which services the peer may use. What it learned stays useful when a new port replaces this one.
     private let serviceGate: PeerServiceGate
 
@@ -306,7 +308,8 @@ public actor P2PRouterPort: RouterPort {
         closesLinkOnClose: Bool = true,
         aliasRegistry: NetworkAliasRegistry = NetworkAliasRegistry(),
         occupiedRangesProvider: (@Sendable () async -> [AppleTalkNetworkRange])? = nil,
-        onOwnedRangesChanged: (@Sendable ([AppleTalkNetworkRange]) -> Void)? = nil
+        onOwnedRangesChanged: (@Sendable ([AppleTalkNetworkRange]) -> Void)? = nil,
+        onDatagramArrived: (@Sendable (DDPDatagram) -> Void)? = nil
     ) {
         let portID = "p2p-\(peerID.prefix(12))"
         self.id = portID
@@ -324,6 +327,7 @@ public actor P2PRouterPort: RouterPort {
         self.occupiedRangesProvider = occupiedRangesProvider ?? { [] }
         self.aliasRegistry = aliasRegistry
         self.onOwnedRangesChanged = onOwnedRangesChanged
+        self.onDatagramArrived = onDatagramArrived
         self.serviceGate = serviceGate
         self.address = AppleTalkAddress(network: localVirtualNetwork, node: 1, socket: 0)
         self.config = RouterPortConfig(
@@ -588,6 +592,7 @@ public actor P2PRouterPort: RouterPort {
         guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: policy),
               serviceGate.accepts(parsed, policy: policy) else { return }
         let rewritten = remapper.rewriteIngress(parsed)
+        onDatagramArrived?(rewritten)
         let incoming = IncomingRouterPacket(
             portID: id,
             datagram: rewritten,
@@ -633,6 +638,8 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         let virtualNetwork: UInt16
         /// The peer's latest `"ctrl"` route advertisements, without the zones, which nothing here uses.
         var adverts: [P2PRouteAdvertisement] = []
+        /// Whether the peer has sent its networks over this link. An offer to a peer that is offline never gets so far.
+        var hasSentNetworks = false
         /// This node's sockets that contacted a server of the peer (``isClientContact(_:)``).
         var clientSockets: Set<UInt8> = []
         var rxTask: Task<Void, Never>?
@@ -670,6 +677,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var onPeerRangesChanged: (@Sendable (String, [AppleTalkNetworkRange], AppleTalkNetworkRange?) -> Void)?
     private var externallyOccupiedRanges: (@Sendable (String) async -> [AppleTalkNetworkRange])?
     private var isPrinterSocket: (@Sendable (UInt8) -> Bool)?
+    private var onDatagramArrived: (@Sendable (_ peerID: String, DDPDatagram) -> Void)?
 
     public init(virtualNetwork: UInt16, localNode: UInt8 = 1, localZone: String = "AfterTalk") {
         self.localAddress = AppleTalkAddress(network: virtualNetwork, node: localNode, socket: 0)
@@ -730,6 +738,12 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         isPrinterSocket = check
     }
 
+    /// Installs a callback for each datagram that is let in from a peer, in the network numbers used here. It runs
+    /// before any service can read the datagram.
+    func setArrivalCallback(_ callback: (@Sendable (_ peerID: String, DDPDatagram) -> Void)?) {
+        onDatagramArrived = callback
+    }
+
     /// Whether a printer uses `socket` of this node and the peer may not print.
     func isClosedToPeer(_ peerID: String, socket: UInt8) -> Bool {
         peers[peerID]?.policy.allowPrinting != true && isPrinterSocket?(socket) == true
@@ -771,7 +785,6 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     ) {
         let key = peerID.lowercased()
         peers.removeValue(forKey: key)?.cancelTasks()
-        departed.release(peerID: key)
 
         var entry = AttachedPeer(
             peerID: key,
@@ -782,6 +795,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             policy: policy,
             virtualNetwork: remoteVirtualNetwork
         )
+        entry.remapper.remember(departed.aliases(ofPeer: key))
         let attachID = entry.attachID
         let stream = link.incomingDDP
         entry.rxTask = Task { [weak self] in
@@ -815,9 +829,11 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     /// Keeps the networks of a peer that is gone for it. Strangers can come and go as often as they like, so
     /// of a guest only its own network is kept, not those that it advertised.
     private func reserveNetworks(of peer: AttachedPeer) {
+        // The peer never came back, so what is reserved since it left still counts.
+        if !peer.hasSentNetworks, !departed.aliases(ofPeer: peer.peerID).isEmpty { return }
         let own = AppleTalkNetworkRange(start: peer.virtualNetwork, end: peer.virtualNetwork)
         let aliases = peer.remapper.activeAliases.filter { !peer.isPublicGuest || $0.remoteRange == own }
-        departed.reserve(aliases.map(\.localAliasRange), ofPeer: peer.peerID, isGuest: peer.isPublicGuest)
+        departed.reserve(aliases, ofPeer: peer.peerID, isGuest: peer.isPublicGuest)
     }
 
     /// Recomputes a peer's network mappings, for example after a router port for the peer (and
@@ -860,6 +876,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             // public key and is already mapped.
             return
         }
+        peer.hasSentNetworks = true
         peer.adverts = P2PNetworkOwnership.usableAdvertisements(peer.adverts.map {
             P2PRouteAdvertisement(networkStart: $0.networkStart, networkEnd: $0.networkEnd, distance: $0.distance, zones: [])
         })
@@ -1130,6 +1147,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             payload: effectivePayload,
             linkSource: nil
         )
+        onDatagramArrived?(peerID, rewritten)
         received.push(dgram)
     }
 }

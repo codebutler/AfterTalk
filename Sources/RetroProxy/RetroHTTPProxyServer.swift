@@ -634,13 +634,18 @@ public actor RetroHTTPProxyServer {
                 isRewrittenPart = upstreamResponse.statusCode == 206 && Self.rewriting(
                     of: upstreamResponse, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
                 ) != nil
-                if !isRewrittenPart, upstreamResponse.statusCode == 416
-                    || !Self.namesMediaType(upstreamResponse.headerValue(named: "Content-Type")) {
+                let partType = upstreamResponse.headerValue(named: "Content-Type")
+                if !isRewrittenPart, upstreamResponse.statusCode == 416 || !Self.namesMediaType(partType)
+                    || (cfg.transformMode == .retro && cfg.transcodeModernImages
+                        && RetroImageTranscoder.isPlatformTranscodingAvailable
+                        && RetroImageTranscoder.isJPEG(contentType: partType)) {
                     // Without a type the first bytes tell what the file is, and this part may not have them. An
                     // error (416) says nothing about the file: the original may just be shorter than the page.
+                    // Only the start of a photo tells whether it is turned. That stands in a segment of up to 64 KB,
+                    // usually the first or second one.
                     var startRequest = request
                     startRequest.headers.removeAll { ["range", "if-range"].contains($0.name.lowercased()) }
-                    startRequest.headers.append((name: "Range", value: "bytes=0-1023"))
+                    startRequest.headers.append((name: "Range", value: "bytes=0-131071"))
                     // It has to come uncompressed to be recognized. If it can't be read, the browser gets the
                     // part it asked for.
                     if let start = try? await fetch(
@@ -650,6 +655,10 @@ public actor RetroHTTPProxyServer {
                         isRewrittenPart = Self.rewriting(
                             of: start, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg
                         ) != nil
+                        // If it stands even later, the whole photo is always right, a part may not be.
+                        if Self.mayBeTurnedPhoto(start, pathAndQuery: originalEndpoint.pathAndQuery, configuration: cfg) {
+                            isRewrittenPart = true
+                        }
                     }
                 }
             }
@@ -991,10 +1000,23 @@ public actor RetroHTTPProxyServer {
         if mediaType == "text/html" || mediaType == "application/xhtml+xml" { return (.html, contentType, mediaType) }
         if mediaType == "text/css" { return (.css, contentType, mediaType) }
         if configuration.transformMode == .retro, configuration.transcodeModernImages,
-           RetroImageTranscoder.shouldTranscode(contentType: contentType) {
+           RetroImageTranscoder.shouldTranscode(contentType: contentType)
+            || RetroImageTranscoder.isTurnedPhoto(contentType: contentType, data: response.body) {
             return (.image, contentType, mediaType)
         }
         return nil
+    }
+
+    /// Whether `start`, the first part of a file, is a JPEG that ends before it is clear whether the photo is turned.
+    private static func mayBeTurnedPhoto(
+        _ start: HTTPResponse, pathAndQuery: String, configuration: RetroHTTPProxyConfiguration
+    ) -> Bool {
+        configuration.transformMode == .retro && configuration.transcodeModernImages
+            && RetroImageTranscoder.isPlatformTranscodingAvailable
+            && RetroImageTranscoder.isJPEG(contentType: effectiveContentType(
+                declared: start.headerValue(named: "Content-Type"), body: start.body, pathAndQuery: pathAndQuery
+            ))
+            && JPEGFrame.orientation(of: start.body) == nil
     }
 
     /// Whether a `Content-Type` tells what a file is. `application/octet-stream` says only that it has bytes, and
@@ -1010,7 +1032,7 @@ public actor RetroHTTPProxyServer {
 
     /// Resolves the effective MIME `Content-Type` for transformation, honoring explicit
     /// origin declarations while falling back to WHATWG MIME Sniffing §6 magic-byte
-    /// detection (PNG, WebP, AVIF, HEIC, SVG, HTML) when an origin omits `Content-Type`
+    /// detection (PNG, WebP, AVIF, HEIC, SVG, JPEG, HTML) when an origin omits `Content-Type`
     /// or returns generic `application/octet-stream`.
     private static func effectiveContentType(
         declared: String?,
@@ -1025,6 +1047,8 @@ public actor RetroHTTPProxyServer {
         ) {
             return sniffedImage
         }
+        // The JPEG signature (WHATWG MIME Sniffing §6.1)
+        if body.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
 
         // Sniff HTML documents lacking Content-Type (WHATWG MIME Sniffing §7.1).
         let head = String(decoding: body.prefix(512), as: UTF8.self)
