@@ -11,7 +11,7 @@ import AppleNetworkAssistant
 import AppleTalkCore
 import PPCToolbox
 import TimbuktuProtocol
-import Utilities
+import ClassicMacFormats
 
 /// Target Classic Mac endpoint for bidirectional clipboard synchronization.
 enum RemoteClipboardTarget {

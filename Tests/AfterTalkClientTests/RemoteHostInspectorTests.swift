@@ -19,7 +19,7 @@ import AppleNetworkAssistant
 import TimbuktuProtocol
 import PAPProtocol
 import PPCToolbox
-import Utilities
+import ClassicMacFormats
 
 @Suite("Remote Host Inspector & Probing")
 struct RemoteHostInspectorTests {

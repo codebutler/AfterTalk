@@ -13,7 +13,7 @@ import AFPSession
 import AfterTalkClient
 import AppleTalkCore
 import Shared
-import Utilities
+import ClassicMacFormats
 
 struct AFPBackupCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(

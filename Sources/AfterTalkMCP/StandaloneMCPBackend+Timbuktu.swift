@@ -15,6 +15,7 @@ import AppleTalkCore
 import MacIPGateway
 public import TimbuktuProtocol
 import Shared
+import ClassicMacFormats
 import Utilities
 
 extension StandaloneMCPBackend {

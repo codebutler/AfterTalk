@@ -15,6 +15,7 @@ import AppleNetworkAssistant
 import ClassicMacArchives
 import PAPProtocol
 import TimbuktuProtocol
+import ClassicMacFormats
 import Utilities
 
 // MARK: - Pending Drop Dialog Models

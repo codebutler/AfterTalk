@@ -18,6 +18,7 @@
 import Foundation
 public import AppleNetworkAssistant
 public import AppleTalkCore
+import ClassicMacFormats
 import Utilities
 
 // MARK: - Recorded Agent Events (for Automated Test Assertions)

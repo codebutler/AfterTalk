@@ -15,6 +15,7 @@
 //   - `FUN_00005cee @ 0x5cee`: `0x0033` transmit chunker (`<= 512` B per packet).
 
 public import Foundation
+import ClassicMacFormats
 import Utilities
 import Logging
 

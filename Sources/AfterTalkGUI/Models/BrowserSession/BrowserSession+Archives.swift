@@ -9,6 +9,7 @@ import CImGui
 import SwiftImGui
 import AFPProtocol
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 extension BrowserSession {

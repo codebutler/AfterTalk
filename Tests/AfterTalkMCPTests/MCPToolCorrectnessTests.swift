@@ -19,6 +19,7 @@ import PAPProtocol
 import Shared
 import TestSupport
 import Testing
+import ClassicMacFormats
 import Utilities
 import AfterTalkClient
 import AfterTalkDaemon
@@ -334,8 +335,8 @@ struct AFPWriteFileTests {
         let file = folder.appendingPathComponent("App")
         try Data("old".utf8).write(to: file)
         var info = FinderInfo()
-        info.fileType = Utilities.FourCharCode("APPL")
-        info.creator = Utilities.FourCharCode("TeSt")
+        info.fileType = ClassicMacFormats.FourCharCode("APPL")
+        info.creator = ClassicMacFormats.FourCharCode("TeSt")
         try MetadataWriter.writeFinderInfo(info.data, to: file)
         try MetadataWriter.writeResourceFork(Data("resources".utf8), to: file)
         let server = try await AFPServerCore(

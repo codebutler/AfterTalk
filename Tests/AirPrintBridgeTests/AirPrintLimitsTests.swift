@@ -11,6 +11,7 @@ import NIOPosix
 import PAPProtocol
 import TestSupport
 import Testing
+import ClassicMacFormats
 import Utilities
 @testable import AirPrintBridge
 #if canImport(CoreGraphics)

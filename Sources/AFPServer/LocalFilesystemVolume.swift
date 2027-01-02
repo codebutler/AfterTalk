@@ -13,6 +13,7 @@ import Glibc
 #endif
 import AFPProtocol
 import Logging
+import ClassicMacFormats
 public import Utilities
 
 /// Shares a folder of this computer as a volume.
@@ -69,7 +70,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// Cached Fix-a-Fork auto-detected HFS Type/Creator keyed by path and validated
     /// against `(modificationDate, dataForkLength)` so repeated directory enumerations avoid
     /// redundant header reads.
-    private var fixAForkCache: [[UInt8]: (modDate: UInt32, size: Int64, restored: (type: Utilities.FourCharCode, creator: Utilities.FourCharCode)?)] = [:]
+    private var fixAForkCache: [[UInt8]: (modDate: UInt32, size: Int64, restored: (type: ClassicMacFormats.FourCharCode, creator: ClassicMacFormats.FourCharCode)?)] = [:]
     /// In-memory cache of 6-byte ProDOS Info (bit 13 `0x2000`; *Inside AppleTalk* p. 13-18)
     /// for Apple IIgs GS/OS clients, keyed by path.
     private var proDOSInfoCache: [[UInt8]: AFPProDOSInfo] = [:]
@@ -1485,14 +1486,14 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// zero) those that its first bytes or its extension suggest. They are only shown, never saved.
     private func restoreTypeCreator(_ info: inout ServerFileInfo, key: [UInt8], path: String) {
         guard !info.finderInfo.prefix(8).contains(where: { $0 != 0 }) || info.finderInfo.count < 8 else { return }
-        let restored: (type: Utilities.FourCharCode, creator: Utilities.FourCharCode)?
+        let restored: (type: ClassicMacFormats.FourCharCode, creator: ClassicMacFormats.FourCharCode)?
         if let cached = fixAForkCache[key],
            cached.modDate == info.modificationDate,
            cached.size == info.dataForkLength {
             restored = cached.restored
         } else {
             restored = FileTypeDetector.detect(path: path).map {
-                (type: Utilities.FourCharCode($0.type), creator: Utilities.FourCharCode($0.creator))
+                (type: ClassicMacFormats.FourCharCode($0.type), creator: ClassicMacFormats.FourCharCode($0.creator))
             }
             fixAForkCache[key] = (modDate: info.modificationDate, size: info.dataForkLength, restored: restored)
         }

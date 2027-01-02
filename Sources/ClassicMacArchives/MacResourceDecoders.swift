@@ -20,7 +20,8 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 // MARK: - Shared Classic Mac Geometry & Color Primitives
 

@@ -8,6 +8,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 import AFPProtocol
+import ClassicMacFormats
 import Utilities
 
 /// Cached icon texture for ImGui rendering

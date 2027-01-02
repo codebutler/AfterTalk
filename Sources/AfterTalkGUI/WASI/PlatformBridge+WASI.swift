@@ -12,7 +12,7 @@ import AppleTalkCore
 import CImGui
 import ClassicMacArchives
 import SwiftImGui
-import Utilities
+import ClassicMacFormats
 
 extension PlatformBridge {
     // MARK: - Capabilities

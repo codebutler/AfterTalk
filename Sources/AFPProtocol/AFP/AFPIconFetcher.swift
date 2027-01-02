@@ -15,7 +15,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
 
 /// Result of fetching icon data from an AFP server
 public struct AFPIconData: Sendable {
@@ -36,23 +36,23 @@ public enum AFPIconFetcher {
     public static let customIconID: Int16 = -16455
 
     /// Default icon type preference (best quality first)
-    public static let defaultIconTypes: [Utilities.FourCharCode] = [
-        Utilities.FourCharCode("icl8"),  // 32x32 8-bit color (best)
-        Utilities.FourCharCode("icl4"),  // 32x32 4-bit color
-        Utilities.FourCharCode("ICN#"),  // 32x32 1-bit with mask
-        Utilities.FourCharCode("ics8"),  // 16x16 8-bit color
-        Utilities.FourCharCode("ics4"),  // 16x16 4-bit color
-        Utilities.FourCharCode("ics#"),  // 16x16 1-bit with mask
+    public static let defaultIconTypes: [ClassicMacFormats.FourCharCode] = [
+        ClassicMacFormats.FourCharCode("icl8"),  // 32x32 8-bit color (best)
+        ClassicMacFormats.FourCharCode("icl4"),  // 32x32 4-bit color
+        ClassicMacFormats.FourCharCode("ICN#"),  // 32x32 1-bit with mask
+        ClassicMacFormats.FourCharCode("ics8"),  // 16x16 8-bit color
+        ClassicMacFormats.FourCharCode("ics4"),  // 16x16 4-bit color
+        ClassicMacFormats.FourCharCode("ics#"),  // 16x16 1-bit with mask
     ]
 
     /// Color icon types that need a mask from the companion B&W icon
     private static let colorIconTypes: Set<String> = ["ics4", "ics8", "icl4", "icl8"]
 
     /// Map color icon type to its mask type
-    private static func maskTypeForColorIcon(_ type: String) -> Utilities.FourCharCode? {
+    private static func maskTypeForColorIcon(_ type: String) -> ClassicMacFormats.FourCharCode? {
         switch type {
-        case "ics4", "ics8": return Utilities.FourCharCode("ics#")
-        case "icl4", "icl8": return Utilities.FourCharCode("ICN#")
+        case "ics4", "ics8": return ClassicMacFormats.FourCharCode("ics#")
+        case "icl4", "icl8": return ClassicMacFormats.FourCharCode("ICN#")
         default: return nil
         }
     }
@@ -129,7 +129,7 @@ public enum AFPIconFetcher {
         volumeID: UInt16,
         directoryID: UInt32,
         fileName: String,
-        iconTypes: [Utilities.FourCharCode],
+        iconTypes: [ClassicMacFormats.FourCharCode],
         preferredID: Int16? = nil
     ) async throws -> AFPIconData? {
         let forkRef = try await client.openFork(
@@ -155,7 +155,7 @@ public enum AFPIconFetcher {
         client: AFPClient,
         volumeID: UInt16,
         folderNodeID: UInt32,
-        iconTypes: [Utilities.FourCharCode]
+        iconTypes: [ClassicMacFormats.FourCharCode]
     ) async throws -> AFPIconData? {
         let iconFileName = "Icon\r"
         let forkRef: UInt16
@@ -199,8 +199,8 @@ public enum AFPIconFetcher {
     public static func fetchFromDesktopDB(
         client: AFPClient,
         dtRefNum: UInt16,
-        creator: Utilities.FourCharCode,
-        fileType: Utilities.FourCharCode,
+        creator: ClassicMacFormats.FourCharCode,
+        fileType: ClassicMacFormats.FourCharCode,
         includeSmallIcons: Bool = false
     ) async -> AFPIconData? {
         for icon in largeDesktopIcons + (includeSmallIcons ? smallDesktopIcons : []) {
@@ -229,7 +229,7 @@ public enum AFPIconFetcher {
     private static func readIconFromFork(
         client: AFPClient,
         forkRef: UInt16,
-        iconTypes: [Utilities.FourCharCode],
+        iconTypes: [ClassicMacFormats.FourCharCode],
         preferredID: Int16? = nil
     ) async throws -> AFPIconData? {
         let streamer = StreamingResourceFork { @Sendable offset, length in

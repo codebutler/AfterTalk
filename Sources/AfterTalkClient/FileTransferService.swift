@@ -11,6 +11,7 @@
 public import AFPProtocol
 import Foundation
 import Logging
+import ClassicMacFormats
 import Utilities
 
 /// Copies files to and from a server in parts, so that large ones don't fill the memory.

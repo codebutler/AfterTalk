@@ -32,7 +32,7 @@ import Testing
 import AFPProtocol
 @testable import AFPServer
 import AppleTalkCore
-import Utilities
+import ClassicMacFormats
 
 // MARK: - In-Process AFPClient <-> AFPSessionHandler Loopback Harness
 

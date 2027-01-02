@@ -21,6 +21,7 @@ import AFPProtocol
 import AppleScriptEngine
 import PPCToolbox
 import Shared
+import ClassicMacFormats
 import Utilities
 
 /// Shared transport and authentication options for `aft ppc` subcommands.

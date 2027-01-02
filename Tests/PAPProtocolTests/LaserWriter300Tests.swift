@@ -6,7 +6,7 @@
 import Foundation
 import TestSupport
 import Testing
-import Utilities
+import ClassicMacFormats
 @testable import AppleTalkCore
 @testable import PAPProtocol
 

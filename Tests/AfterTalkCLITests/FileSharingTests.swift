@@ -9,7 +9,7 @@ import ClassicMacArchives
 import Foundation
 import TestSupport
 import Testing
-import Utilities
+import ClassicMacFormats
 
 /// A classic Mac application: its code is in the resource fork, and Finder opens it by its type.
 let game = ClassicMacFile(

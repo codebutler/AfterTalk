@@ -7,6 +7,7 @@ import ArgumentParser
 import Shared
 import AFPProtocol
 import AFPSession
+import ClassicMacFormats
 import Utilities
 
 struct Size: AsyncParsableCommand {

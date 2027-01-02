@@ -21,6 +21,7 @@ import AfterTalkClient
 import AppleTalkCore
 import TimbuktuProtocol
 import Shared
+import ClassicMacFormats
 import Utilities
 
 struct TimbuktuCommand: AsyncParsableCommand {

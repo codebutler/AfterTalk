@@ -10,6 +10,7 @@ import AfterTalkClient
 import ClassicMacArchives
 import Foundation
 import Shared
+import ClassicMacFormats
 import Utilities
 
 /// Makes the files and folders of a macOS `.zip` on an AFP server and counts them.

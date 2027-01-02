@@ -10,7 +10,7 @@ import AFPProtocol
 @testable import AFPServer
 import AfterTalkEmbedKit
 import Shared
-import Utilities
+import ClassicMacFormats
 @testable import AFPSession
 
 /// Client transport that passes each command to a server session in this process.

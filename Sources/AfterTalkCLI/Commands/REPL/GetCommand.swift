@@ -9,6 +9,7 @@ import Foundation
 import AFPProtocol
 import ClassicMacArchives
 import Shared
+import ClassicMacFormats
 import Utilities
 import AFPSession
 

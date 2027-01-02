@@ -18,6 +18,7 @@ import AppleTalkCore
 import AppleTalkRouter
 import RetroProxy
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 extension ScreenshotCapture {
@@ -399,8 +400,8 @@ extension ScreenshotCapture {
             var b = Data(count: 102)
             b[0] = 2
             var fi = FinderInfo(isDirectory: false)
-            fi.fileType = Utilities.FourCharCode(type)
-            fi.creator = Utilities.FourCharCode(creator)
+            fi.fileType = ClassicMacFormats.FourCharCode(type)
+            fi.creator = ClassicMacFormats.FourCharCode(creator)
             fi.finderFlags = [.hasBeenInited, .hasBundle]
             fi.finderFlags.setLabelColor(label)
             let fiData = fi.data

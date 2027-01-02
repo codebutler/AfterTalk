@@ -9,7 +9,8 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 /// Unified decoded representation of a Classic Mac OS resource fork entry, produced by
 /// ``MacResourceDecoder/decode(type:id:data:allResources:pairedDataFork:)``.

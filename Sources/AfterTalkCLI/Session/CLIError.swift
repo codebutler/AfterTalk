@@ -6,7 +6,7 @@
 import AFPProtocol
 import ArgumentParser
 import Foundation
-import Utilities
+import ClassicMacFormats
 
 /// Why a command failed, for the user.
 enum CLIError: Error, LocalizedError {

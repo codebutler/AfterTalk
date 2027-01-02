@@ -12,7 +12,7 @@ AfterTalk is written in Swift 6.4+ as a modular SwiftPM package so the desktop a
 | AppleTalk stack (ELAP, LLAP, AARP, DDP, NBP, ZIP, RTMP, ATP, ASP, ADSP) | `Sources/AppleTalkCore`, `Sources/AppleTalkRouter` |
 | File sharing client & server (AFP 1.1–3.2, UAMs, session state) | `Sources/AFPProtocol`, `Sources/AFPSession`, `Sources/AFPServer` |
 | Classic printing, remote control, scripting & services | `Sources/PAPProtocol`, `Sources/AppleNetworkAssistant`, `Sources/TimbuktuProtocol`, `Sources/PPCToolbox`, `Sources/AppleScriptEngine`, `Sources/RetroProxy`, `Sources/MacIPGateway`, `Sources/ARAPServer`, `Sources/TimeServer`, `Sources/NetBootServer`, `Sources/AppleTalkP2P` |
-| Archives, HFS disk images, resource forks & media codecs | `Sources/ClassicMacArchives`, `Sources/Utilities` |
+| Archives, HFS disk images, resource forks & media codecs | `Sources/ClassicMacArchives`, `Sources/ClassicMacFormats` |
 | Shared frontend client models & update/MCP helpers | `Sources/AfterTalkClient` |
 | Native OS mounts | `Sources/AfterTalkFS` & `Sources/AfterTalkHelper` (macOS), `Sources/AFPFuse` (Linux) |
 | Frontends | Desktop app, `Sources/AfterTalkCLI`, `Sources/AfterTalkMCP`, `Sources/AfterTalkEmbed` |

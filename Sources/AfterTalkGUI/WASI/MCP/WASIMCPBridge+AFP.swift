@@ -14,6 +14,7 @@ import AppleScriptEngine
 import AppleTalkCore
 import PPCToolbox
 import Shared
+import ClassicMacFormats
 import Utilities
 
 extension WASIMCPBridge {
@@ -385,8 +386,8 @@ extension WASIMCPBridge {
             in: folder,
             resourceFork: resourceFork,
             finderInfo: finderInfo,
-            type: fileType.flatMap { $0.isEmpty ? nil : Utilities.FourCharCode($0) },
-            creator: creator.flatMap { $0.isEmpty ? nil : Utilities.FourCharCode($0) },
+            type: fileType.flatMap { $0.isEmpty ? nil : ClassicMacFormats.FourCharCode($0) },
+            creator: creator.flatMap { $0.isEmpty ? nil : ClassicMacFormats.FourCharCode($0) },
             overwrite: overwrite
         )
 

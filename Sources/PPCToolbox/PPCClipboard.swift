@@ -21,7 +21,8 @@
 //   `'inte' = 'nevi'` and `'timo'`/`'repq'` attributes, already handled by `PPCSession` and `EPPCClient`.
 
 import Foundation
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 // MARK: - Clipboard Flavor Info
 

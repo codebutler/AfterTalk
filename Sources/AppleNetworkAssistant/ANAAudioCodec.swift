@@ -23,7 +23,7 @@
 //   - Microsoft & IBM *Multimedia Programming Interface and Data Specifications 1.0* (1991) — RIFF WAVE PCM format.
 
 public import Foundation
-public import Utilities
+public import ClassicMacFormats
 
 // MARK: - Audio Protocol Constants
 

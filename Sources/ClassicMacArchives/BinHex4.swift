@@ -10,6 +10,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import ClassicMacFormats
 import Utilities
 
 /// Pure-Swift BinHex 4.0 (`.hqx`) decoder and encoder implementing RFC 1741.
@@ -204,8 +205,8 @@ public enum BinHex4 {
 
         // Skip 1-byte version field immediately after the MacRoman filename.
         let metaOffset = 1 + nameLen + 1
-        let fileType = Utilities.FourCharCode(unpacked.readUInt32(at: metaOffset))
-        let creator = Utilities.FourCharCode(unpacked.readUInt32(at: metaOffset + 4))
+        let fileType = ClassicMacFormats.FourCharCode(unpacked.readUInt32(at: metaOffset))
+        let creator = ClassicMacFormats.FourCharCode(unpacked.readUInt32(at: metaOffset + 4))
         let finderFlags = FinderFlags(rawValue: unpacked.readUInt16(at: metaOffset + 8))
         let dataLen = unpacked.readLength(at: metaOffset + 10)
         let rsrcLen = unpacked.readLength(at: metaOffset + 14)

@@ -7,6 +7,7 @@ import Foundation
 import Testing
 @testable import AfterTalkChat
 @testable import AfterTalkGUI
+import ClassicMacFormats
 import Utilities
 
 @MainActor

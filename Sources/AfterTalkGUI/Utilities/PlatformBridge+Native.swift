@@ -16,6 +16,7 @@ import CImGui
 import ClassicMacArchives
 import Shared
 import SwiftImGui
+import ClassicMacFormats
 import Utilities
 #if os(macOS)
 import AppKit

@@ -8,6 +8,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AFPProtocol
+import ClassicMacFormats
 import Utilities
 
 extension ScreenshotCapture {

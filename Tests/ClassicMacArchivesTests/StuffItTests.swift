@@ -3,6 +3,7 @@
 
 import Foundation
 import Testing
+import ClassicMacFormats
 import Utilities
 @testable import ClassicMacArchives
 
@@ -488,8 +489,8 @@ struct StuffItTests {
                 hdr[2] = UInt8(nb.count)
                 for (i, b) in nb.enumerated() { hdr[3 + i] = b }
 
-                let tb = Utilities.FourCharCode(type).bytes
-                let cb = Utilities.FourCharCode(creator).bytes
+                let tb = ClassicMacFormats.FourCharCode(type).bytes
+                let cb = ClassicMacFormats.FourCharCode(creator).bytes
                 for i in 0..<4 { hdr[66 + i] = tb[i]; hdr[70 + i] = cb[i] }
                 hdr[74] = UInt8(flags >> 8); hdr[75] = UInt8(flags & 0xFF)
 
@@ -622,8 +623,8 @@ struct StuffItTests {
 
         let readme = try archive.extract(archive.entries[1])
         #expect(archive.entries[1].pathComponents == ["Software", "ReadMe"])
-        #expect(readme.fileType == Utilities.FourCharCode("TEXT"))
-        #expect(readme.creator == Utilities.FourCharCode("ttxt"))
+        #expect(readme.fileType == ClassicMacFormats.FourCharCode("TEXT"))
+        #expect(readme.creator == ClassicMacFormats.FourCharCode("ttxt"))
         #expect(readme.dataFork == plainData)
         #expect(readme.resourceFork == plainRsrc)
 
@@ -632,8 +633,8 @@ struct StuffItTests {
         #expect(rleFile.resourceFork == rleRaw)
 
         let lzwApp = try archive.extract(archive.entries[3])
-        #expect(lzwApp.fileType == Utilities.FourCharCode("APPL"))
-        #expect(lzwApp.creator == Utilities.FourCharCode("AFTK"))
+        #expect(lzwApp.fileType == ClassicMacFormats.FourCharCode("APPL"))
+        #expect(lzwApp.creator == ClassicMacFormats.FourCharCode("AFTK"))
         #expect(lzwApp.dataFork == lzwRaw)
         #expect(lzwApp.resourceFork == huffRaw)
     }
@@ -685,8 +686,8 @@ struct StuffItTests {
         // Secondary header (36 bytes base for v1 Mac + 14 bytes rsrc metadata per FUN_1000d334/FUN_1000ef30)
         var sec = Data(count: 36 + 14)
         sec[1] = 0x01 // flags2: has resource fork
-        let tb = Utilities.FourCharCode("APPL").bytes
-        let cb = Utilities.FourCharCode("SIT!").bytes
+        let tb = ClassicMacFormats.FourCharCode("APPL").bytes
+        let cb = ClassicMacFormats.FourCharCode("SIT!").bytes
         for i in 0..<4 { sec[4 + i] = tb[i]; sec[8 + i] = cb[i] }
         sec[12] = 0x20 // hasBundle
         let rULen = UInt32(rsrcPayload.count).bigEndianBytes
@@ -716,8 +717,8 @@ struct StuffItTests {
         #expect(parsed.entries.count == 1)
         let extracted = try parsed.extract(parsed.entries[0])
         #expect(extracted.filename == "ArsenicApp")
-        #expect(extracted.fileType == Utilities.FourCharCode("APPL"))
-        #expect(extracted.creator == Utilities.FourCharCode("SIT!"))
+        #expect(extracted.fileType == ClassicMacFormats.FourCharCode("APPL"))
+        #expect(extracted.creator == ClassicMacFormats.FourCharCode("SIT!"))
         #expect(extracted.dataFork == payload)
         #expect(extracted.resourceFork == rsrcPayload)
     }
@@ -1067,8 +1068,8 @@ struct StuffItTests {
 
         var f1Sec = Data(count: file1SecSize)
         f1Sec[1] = 0x01 // flags2: has resource fork
-        for (i, b) in Utilities.FourCharCode("APPL").bytes.enumerated() { f1Sec[4 + i] = b }
-        for (i, b) in Utilities.FourCharCode("MACS").bytes.enumerated() { f1Sec[8 + i] = b }
+        for (i, b) in ClassicMacFormats.FourCharCode("APPL").bytes.enumerated() { f1Sec[4 + i] = b }
+        for (i, b) in ClassicMacFormats.FourCharCode("MACS").bytes.enumerated() { f1Sec[8 + i] = b }
         f1Sec[15] = 40                        // fdLocation: v = 40, h = 300
         f1Sec[16] = 1; f1Sec[17] = 44
         for (i, b) in UInt32(file1Rsrc.count).bigEndianBytes.enumerated() {
@@ -1126,7 +1127,7 @@ struct StuffItTests {
         let macFile = try parsed.extract(parsed.entries[1])
         #expect(macFile.dataFork == file1Data)
         #expect(macFile.resourceFork == file1Rsrc)
-        #expect(macFile.fileType == Utilities.FourCharCode("APPL"))
+        #expect(macFile.fileType == ClassicMacFormats.FourCharCode("APPL"))
         #expect(macFile.location.v == 40 && macFile.location.h == 300)
 
         let unixFile = try parsed.extract(parsed.entries[2])

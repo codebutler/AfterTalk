@@ -16,7 +16,7 @@ import AfterTalkClient
 import AfterTalkDaemon
 import AppleTalkP2P
 import ClassicMacArchives
-import Utilities
+import ClassicMacFormats
 @_spi(ExperimentalCustomExecutors) import _Concurrency
 import HostPolledExecutor
 

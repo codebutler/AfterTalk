@@ -6,6 +6,7 @@
 import Foundation
 import AppleTalkCore
 import Logging
+import ClassicMacFormats
 public import Utilities
 
 private let clientLogger = Logger(label: "com.codebutler.aftertalk.timbuktu.client")

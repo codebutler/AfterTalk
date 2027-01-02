@@ -8,6 +8,7 @@
 import Foundation
 import Testing
 @testable import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 @Suite("Classic Mac ResEdit Decoders & 68K Disassembler")

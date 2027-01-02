@@ -13,6 +13,7 @@
 
 public import Foundation
 import AppleTalkCore
+import ClassicMacFormats
 import Utilities
 
 /// A print file of Apple's QuickDraw printers: a data fork with one QuickDraw picture per page, and a resource fork that names

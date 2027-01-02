@@ -10,7 +10,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 import ClassicMacArchives
-import Utilities
+import ClassicMacFormats
 
 /// Shared ResEdit-style Resource Viewer state & texture lifecycle controller.
 @MainActor

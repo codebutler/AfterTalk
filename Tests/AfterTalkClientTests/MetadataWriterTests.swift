@@ -8,7 +8,7 @@ import Foundation
 import Testing
 
 @testable import AfterTalkClient
-@testable import Utilities
+@testable import ClassicMacFormats
 
 @Suite(.serialized) struct MetadataWriterTests {
 

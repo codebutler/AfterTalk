@@ -23,7 +23,7 @@ import AppleTalkRouter
 import AppleNetworkAssistant
 import RetroProxy
 import ClassicMacArchives
-import Utilities
+import ClassicMacFormats
 
 extension ScreenshotCapture {
     /// Live end-to-end two-way PAP printing QA & screenshot capture:

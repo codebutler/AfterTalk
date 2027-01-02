@@ -17,6 +17,7 @@ import AppleTalkRouter
 import ClassicMacArchives
 import PAPProtocol
 import SwiftImGui
+import ClassicMacFormats
 import Utilities
 import HostPolledExecutor
 
@@ -1242,8 +1243,8 @@ final class WASIVirtualEnvironment {
         let isText = detected == nil && WASIMCPBridge.looksLikeText(data)
         return ClassicMacFile(
             filename: name,
-            fileType: Utilities.FourCharCode(detected?.type ?? (isText ? "TEXT" : "????")),
-            creator: Utilities.FourCharCode(detected?.creator ?? (isText ? "ttxt" : "????")),
+            fileType: ClassicMacFormats.FourCharCode(detected?.type ?? (isText ? "TEXT" : "????")),
+            creator: ClassicMacFormats.FourCharCode(detected?.creator ?? (isText ? "ttxt" : "????")),
             dataFork: data
         )
     }

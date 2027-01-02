@@ -7,6 +7,7 @@ import Foundation
 import Testing
 
 @testable import AFPProtocol
+@testable import ClassicMacFormats
 @testable import Utilities
 
 @Suite("AFP Binary Decoder Tests")

@@ -10,7 +10,8 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 /// Reads the replies of a file server (*Inside AppleTalk, 2nd Ed.*, Ch. 13).
 public enum AFPBinaryDecoder {
@@ -286,11 +287,11 @@ public enum AFPBinaryDecoder {
     /// Icon info from FPGetIconInfo
     public struct IconInfo: Sendable {
         public let iconTag: UInt32
-        public let fileType: Utilities.FourCharCode
+        public let fileType: ClassicMacFormats.FourCharCode
         public let iconType: UInt8
         public let iconSize: UInt16
 
-        public init(iconTag: UInt32, fileType: Utilities.FourCharCode, iconType: UInt8, iconSize: UInt16) {
+        public init(iconTag: UInt32, fileType: ClassicMacFormats.FourCharCode, iconType: UInt8, iconSize: UInt16) {
             self.iconTag = iconTag
             self.fileType = fileType
             self.iconType = iconType

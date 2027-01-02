@@ -4,7 +4,7 @@
 // Nerd Font icon mappings for file type display
 
 import Foundation
-public import Utilities
+public import ClassicMacFormats
 
 /// Nerd Font icon mappings for common file types
 /// https://www.nerdfonts.com/cheat-sheet
@@ -74,7 +74,7 @@ public enum NerdFontIcons {
     ///   - creator: HFS creator code (e.g., "ttxt", "MACS")
     ///   - isDirectory: Whether the item is a directory
     /// - Returns: Nerd Font icon string
-    public static func iconFor(type: Utilities.FourCharCode?, creator: Utilities.FourCharCode?, isDirectory: Bool) -> String {
+    public static func iconFor(type: ClassicMacFormats.FourCharCode?, creator: ClassicMacFormats.FourCharCode?, isDirectory: Bool) -> String {
         if isDirectory {
             return folder
         }

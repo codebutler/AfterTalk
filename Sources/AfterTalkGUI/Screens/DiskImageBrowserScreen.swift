@@ -9,6 +9,7 @@ import SwiftImGui
 import CImGui
 import AFPProtocol
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 /// A file window for a disk image, which can only be read.

@@ -11,6 +11,7 @@ import ClassicMacArchives
 import Foundation
 import TestSupport
 import Testing
+import ClassicMacFormats
 import Utilities
 @testable import AfterTalkCLI
 

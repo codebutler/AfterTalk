@@ -9,6 +9,7 @@ import SwiftImGui
 import CImGui
 import AFPProtocol
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 /// Quick Look for the files of a file window.

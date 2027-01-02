@@ -8,7 +8,7 @@ import CImGui
 import SwiftImGui
 import AFPProtocol
 import ClassicMacArchives
-import Utilities
+import ClassicMacFormats
 
 extension BrowserSession {
     // MARK: - File Type Detection & Metadata Editing (Get Info)
@@ -65,8 +65,8 @@ extension BrowserSession {
     ) {
         changeItem(item, completion: completion) { [self] item, folder in
             try await changeFinderInfo(of: item, in: folder) { info in
-                if let type { info.fileType = Utilities.FourCharCode(type) }
-                if let creator { info.creator = Utilities.FourCharCode(creator) }
+                if let type { info.fileType = ClassicMacFormats.FourCharCode(type) }
+                if let creator { info.creator = ClassicMacFormats.FourCharCode(creator) }
             }
         }
     }

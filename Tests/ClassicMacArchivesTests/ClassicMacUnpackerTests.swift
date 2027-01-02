@@ -9,6 +9,7 @@
 import Foundation
 import Testing
 import TestSupport
+import ClassicMacFormats
 import Utilities
 @testable import ClassicMacArchives
 
@@ -190,8 +191,8 @@ struct ClassicMacUnpackerTests {
 
         let app = ClassicMacFile(
             filename: "ResEdit",
-            fileType: Utilities.FourCharCode("APPL"),
-            creator: Utilities.FourCharCode("RSED"),
+            fileType: ClassicMacFormats.FourCharCode("APPL"),
+            creator: ClassicMacFormats.FourCharCode("RSED"),
             finderFlags: flags,
             creationDate: created,
             modificationDate: modified,
@@ -200,8 +201,8 @@ struct ClassicMacUnpackerTests {
         )
         let readme = ClassicMacFile(
             filename: "Read Me",
-            fileType: Utilities.FourCharCode("TEXT"),
-            creator: Utilities.FourCharCode("ttxt"),
+            fileType: ClassicMacFormats.FourCharCode("TEXT"),
+            creator: ClassicMacFormats.FourCharCode("ttxt"),
             creationDate: created,
             modificationDate: modified,
             dataFork: Data("Welcome to ResEdit 2.1.3".utf8)
@@ -215,15 +216,15 @@ struct ClassicMacUnpackerTests {
         ])
         let sitFile = ClassicMacFile(
             filename: "ResEdit.sit",
-            fileType: Utilities.FourCharCode("SITD"),
-            creator: Utilities.FourCharCode("SIT!"),
+            fileType: ClassicMacFormats.FourCharCode("SITD"),
+            creator: ClassicMacFormats.FourCharCode("SIT!"),
             dataFork: sitData
         )
         let binData = MacBinary.encode(sitFile, version: .v3)
         let binFile = ClassicMacFile(
             filename: "ResEdit.sit.bin",
-            fileType: Utilities.FourCharCode("mBIN"),
-            creator: Utilities.FourCharCode("SIT!"),
+            fileType: ClassicMacFormats.FourCharCode("mBIN"),
+            creator: ClassicMacFormats.FourCharCode("SIT!"),
             dataFork: binData
         )
         let hqxData = BinHex4.encode(binFile)
@@ -246,8 +247,8 @@ struct ClassicMacUnpackerTests {
 
         let filesByName = Dictionary(uniqueKeysWithValues: result.flattenedFiles.map { ($0.file.filename, $0.file) })
         let unpackedApp = try #require(filesByName["ResEdit"])
-        #expect(unpackedApp.fileType == Utilities.FourCharCode("APPL"))
-        #expect(unpackedApp.creator == Utilities.FourCharCode("RSED"))
+        #expect(unpackedApp.fileType == ClassicMacFormats.FourCharCode("APPL"))
+        #expect(unpackedApp.creator == ClassicMacFormats.FourCharCode("RSED"))
         #expect(unpackedApp.finderFlags == flags)
         #expect(unpackedApp.finderInfo.finderFlags.labelColor == 5)
         #expect(unpackedApp.dataFork == app.dataFork)
@@ -257,8 +258,8 @@ struct ClassicMacUnpackerTests {
 
         let unpackedReadme = try #require(filesByName["Read Me"])
         #expect(unpackedReadme.dataFork == readme.dataFork)
-        #expect(unpackedReadme.fileType == Utilities.FourCharCode("TEXT"))
-        #expect(unpackedReadme.creator == Utilities.FourCharCode("ttxt"))
+        #expect(unpackedReadme.fileType == ClassicMacFormats.FourCharCode("TEXT"))
+        #expect(unpackedReadme.creator == ClassicMacFormats.FourCharCode("ttxt"))
     }
 
     @Test("4-layer Macintosh Garden chain (.img inside .sit inside .bin inside .hqx) unpacks HFS volume cleanly")
@@ -270,8 +271,8 @@ struct ClassicMacUnpackerTests {
 
         let imgFile = ClassicMacFile(
             filename: "Marathon.img",
-            fileType: Utilities.FourCharCode("dImg"),
-            creator: Utilities.FourCharCode("dCpy"),
+            fileType: ClassicMacFormats.FourCharCode("dImg"),
+            creator: ClassicMacFormats.FourCharCode("dCpy"),
             dataFork: dc42
         )
         let sitData = Self.buildStuffItClassic(entries: [
@@ -279,8 +280,8 @@ struct ClassicMacUnpackerTests {
         ])
         let sitFile = ClassicMacFile(
             filename: "Marathon.img.sit",
-            fileType: Utilities.FourCharCode("SITD"),
-            creator: Utilities.FourCharCode("SIT!"),
+            fileType: ClassicMacFormats.FourCharCode("SITD"),
+            creator: ClassicMacFormats.FourCharCode("SIT!"),
             dataFork: sitData
         )
         let binData = MacBinary.encode(sitFile, version: .v3)
@@ -299,8 +300,8 @@ struct ClassicMacUnpackerTests {
         #expect(paths.contains("Marathon Disk/Apps/RetroApp"))
 
         let unpackedApp = try #require(result.flattenedFiles.first(where: { $0.file.filename == "RetroApp" })?.file)
-        #expect(unpackedApp.fileType == Utilities.FourCharCode("APPL"))
-        #expect(unpackedApp.creator == Utilities.FourCharCode("RAPP"))
+        #expect(unpackedApp.fileType == ClassicMacFormats.FourCharCode("APPL"))
+        #expect(unpackedApp.creator == ClassicMacFormats.FourCharCode("RAPP"))
         #expect(unpackedApp.isProtected == true)
         #expect(unpackedApp.finderFlags.contains(.hasBundle))
         #expect(unpackedApp.finderFlags.contains(.hasCustomIcon))
@@ -315,8 +316,8 @@ struct ClassicMacUnpackerTests {
         let ndifRsrc = Self.buildNDIFResourceFork(forRawHFS: rawHFS, volumeName: "System 7.5 Update")
         let smiFile = ClassicMacFile(
             filename: "System 7.5.smi",
-            fileType: Utilities.FourCharCode("APPL"),
-            creator: Utilities.FourCharCode("oneb"),
+            fileType: ClassicMacFormats.FourCharCode("APPL"),
+            creator: ClassicMacFormats.FourCharCode("oneb"),
             dataFork: rawHFS,
             resourceFork: ndifRsrc
         )
@@ -333,7 +334,7 @@ struct ClassicMacUnpackerTests {
         #expect(result.layerChainSummary == "BinHex 4.0 → MacBinary III → Disk Copy 6 NDIF")
         #expect(result.fileCount == 2)
         let app = try #require(result.flattenedFiles.first(where: { $0.file.filename == "RetroApp" })?.file)
-        #expect(app.fileType == Utilities.FourCharCode("APPL"))
+        #expect(app.fileType == ClassicMacFormats.FourCharCode("APPL"))
         #expect(!app.resourceFork.isEmpty)
     }
 
@@ -341,8 +342,8 @@ struct ClassicMacUnpackerTests {
     func zipWrappingStuffItAndMacZip() throws {
         let innerFile = ClassicMacFile(
             filename: "SimpleText",
-            fileType: Utilities.FourCharCode("APPL"),
-            creator: Utilities.FourCharCode("ttxt"),
+            fileType: ClassicMacFormats.FourCharCode("APPL"),
+            creator: ClassicMacFormats.FourCharCode("ttxt"),
             finderFlags: [.hasBundle],
             dataFork: Data("SimpleText data".utf8),
             resourceFork: Data([0x01, 0x02, 0x03, 0x04])
@@ -357,7 +358,7 @@ struct ClassicMacUnpackerTests {
         #expect(result.fileCount == 1)
         let extracted = try #require(result.flattenedFiles.first)
         #expect(extracted.pathComponents == ["Release", "SimpleText"])
-        #expect(extracted.file.fileType == Utilities.FourCharCode("APPL"))
+        #expect(extracted.file.fileType == ClassicMacFormats.FourCharCode("APPL"))
         #expect(extracted.file.resourceFork == Data([0x01, 0x02, 0x03, 0x04]))
     }
 
@@ -368,8 +369,8 @@ struct ClassicMacUnpackerTests {
         // Wrap a leaf file inside 5 nested MacBinary III layers.
         var current = ClassicMacFile(
             filename: "DeepLeaf",
-            fileType: Utilities.FourCharCode("TEXT"),
-            creator: Utilities.FourCharCode("ttxt"),
+            fileType: ClassicMacFormats.FourCharCode("TEXT"),
+            creator: ClassicMacFormats.FourCharCode("ttxt"),
             dataFork: Data("Reached the center of the onion!".utf8),
             resourceFork: Data([0x99, 0x88])
         )

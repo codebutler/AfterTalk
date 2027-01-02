@@ -9,7 +9,7 @@ import ClassicMacArchives
 import Foundation
 import TestSupport
 import Testing
-import Utilities
+import ClassicMacFormats
 
 @Suite("aft: classic Mac archives", .timeLimit(.minutes(2)))
 struct ArchiveTests {

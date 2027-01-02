@@ -8,6 +8,7 @@
 import Foundation
 import Testing
 @testable import PPCToolbox
+import ClassicMacFormats
 import Utilities
 
 private typealias PPCAppleEvent = PPCToolbox.AppleEvent

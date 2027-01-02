@@ -16,6 +16,7 @@
 public import Foundation
 public import ClassicMacArchives
 import AFPProtocol
+import ClassicMacFormats
 import Utilities
 
 // MARK: - DiskImageVolume

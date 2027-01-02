@@ -9,6 +9,7 @@
 // resource fork is not the file that was asked for, and the user needs to know.
 
 public import Foundation
+import ClassicMacFormats
 import Utilities
 
 #if canImport(Darwin)

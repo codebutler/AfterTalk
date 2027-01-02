@@ -11,7 +11,8 @@ public import Foundation
 #endif
 import AFPProtocol
 import Shared
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 /// Entry in the file tree for download planning
 public struct FileEntry: Sendable {

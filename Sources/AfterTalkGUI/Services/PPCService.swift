@@ -19,6 +19,7 @@ import AppleTalkCore
 import AFPProtocol
 import PPCToolbox
 import Shared
+import ClassicMacFormats
 import Utilities
 
 /// Transport mode selectable in the Program Linking window.

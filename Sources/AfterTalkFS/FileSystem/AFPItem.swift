@@ -7,7 +7,7 @@ import Foundation
 import FSKit
 import SystemConfiguration
 import AFPProtocol
-import Utilities
+import ClassicMacFormats
 
 /// A file or folder of an AFP volume, as FSKit holds it.
 ///
@@ -334,7 +334,7 @@ final class AFPItem: FSItem, @unchecked Sendable {
         isDirectory ? .directory : .file
     }
 
-    var creatorCode: Utilities.FourCharCode? {
+    var creatorCode: ClassicMacFormats.FourCharCode? {
         finderInfo?.creator
     }
 

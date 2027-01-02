@@ -24,7 +24,8 @@
 
 public import Foundation
 public import AppleTalkCore
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 // MARK: - Service 4 Wire Opcodes
 

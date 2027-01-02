@@ -10,7 +10,7 @@ import Foundation
 import HybridCrypto
 import Synchronization
 import Testing
-import Utilities
+import ClassicMacFormats
 @testable import AppleTalkP2P
 
 private func eventually(_ condition: () async throws -> Bool) async rethrows -> Bool {

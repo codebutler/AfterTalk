@@ -14,7 +14,8 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 /// Disk image container wrapper detected around an embedded Classic Mac HFS volume.
 ///
@@ -900,7 +901,7 @@ public struct HFSVolume: Sendable {
     ///   word RLE), `0x83` (Apple Data Compression / ADC, `version >= 11`), `0xFF` (end terminator).
     private static func parseNDIFChunkMap(resourceFork: Data) throws -> NDIFChunkMap? {
         guard let resources = ResourceFork.parse(resourceFork) else { return nil }
-        let bcemType = Utilities.FourCharCode("bcem")
+        let bcemType = ClassicMacFormats.FourCharCode("bcem")
         guard let bcemRes = resources.first(where: { $0.type == bcemType && $0.id == 128 })
             ?? resources.first(where: { $0.type == bcemType }) else {
             return nil

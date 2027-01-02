@@ -14,6 +14,7 @@ import SwiftImGui
 import CImGui
 import AFPProtocol
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 import Foundation
 

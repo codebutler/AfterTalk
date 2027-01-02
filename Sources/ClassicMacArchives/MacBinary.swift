@@ -9,6 +9,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import ClassicMacFormats
 import Utilities
 
 /// MacBinary container specification version.
@@ -229,8 +230,8 @@ public enum MacBinary {
         }
 
         // Offsets 65..72: HFS Type and Creator OSTypes
-        let fileType = Utilities.FourCharCode(data.readUInt32(at: 65))
-        let creator = Utilities.FourCharCode(data.readUInt32(at: 69))
+        let fileType = ClassicMacFormats.FourCharCode(data.readUInt32(at: 65))
+        let creator = ClassicMacFormats.FourCharCode(data.readUInt32(at: 69))
 
         // MacBinary splits the 16-bit Finder flags across offset 73 (high byte, bits 8..15)
         // and offset 101 (low byte, bits 0..7, introduced in MacBinary II).

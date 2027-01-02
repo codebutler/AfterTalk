@@ -19,7 +19,7 @@ import CImGui
 import SwiftImGui
 import AfterTalkClient
 import AppleTalkCore
-import Utilities
+import ClassicMacFormats
 
 /// Collects what is known about another computer, for its Get Info window.
 @MainActor

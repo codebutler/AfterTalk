@@ -8,6 +8,7 @@ import AFPSession
 import Foundation
 import Logging
 import Shared
+import ClassicMacFormats
 import Utilities
 
 /// Where a run writes its snapshot.
@@ -398,7 +399,7 @@ private extension AFPBackupFileRecord {
     init(_ entry: FileEntry, relativePath: String) {
         let info = entry.finderInfo
         let infoHex = info.flatMap { $0.data.count >= 32 ? Data($0.data.prefix(32)).afpLowercaseHexString() : nil }
-        func printable(_ code: Utilities.FourCharCode?) -> String? {
+        func printable(_ code: ClassicMacFormats.FourCharCode?) -> String? {
             guard let code, code.value != 0, !code.description.trimmingASCIIWhitespace().isEmpty else { return nil }
             return code.description.trimmingASCIIWhitespace()
         }

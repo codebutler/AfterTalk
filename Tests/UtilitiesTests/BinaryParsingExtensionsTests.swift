@@ -220,44 +220,4 @@ import Testing
         #expect(u16 == 0x1234)
         #expect(u32 == 0x56789ABC)
     }
-
-    // MARK: - FourCharCode BinaryParsing
-
-    @Test func fourCharCodeParsing() throws {
-        let data = Data([0x54, 0x45, 0x58, 0x54])  // "TEXT"
-        let result = try data.withParserSpan { input in
-            try FourCharCode(parsing: &input)
-        }
-        #expect(result == FourCharCode.text)
-        #expect(result.stringValue == "TEXT")
-    }
-
-    @Test func fourCharCodeParsingSequential() throws {
-        // "TEXT" followed by "APPL"
-        let data = Data([0x54, 0x45, 0x58, 0x54, 0x41, 0x50, 0x50, 0x4C])
-        let (type, creator) = try data.withParserSpan { input in
-            let type = try FourCharCode(parsing: &input)
-            let creator = try FourCharCode(parsing: &input)
-            return (type, creator)
-        }
-        #expect(type == FourCharCode.text)
-        #expect(creator == FourCharCode.application)
-    }
-
-    @Test func fourCharCodeParsingInsufficientData() throws {
-        let data = Data([0x54, 0x45, 0x58])  // Only 3 bytes
-        #expect(throws: (any Error).self) {
-            try data.withParserSpan { input in
-                try FourCharCode(parsing: &input)
-            }
-        }
-    }
-
-    @Test func fourCharCodeParsingZero() throws {
-        let data = Data([0x00, 0x00, 0x00, 0x00])
-        let result = try data.withParserSpan { input in
-            try FourCharCode(parsing: &input)
-        }
-        #expect(result.value == 0)
-    }
 }

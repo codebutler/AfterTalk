@@ -17,6 +17,7 @@ public import FoundationEssentials
 public import Foundation
 #endif
 public import AFPProtocol
+import ClassicMacFormats
 import Utilities
 
 // MARK: - Resource Fork Inspection Models
@@ -168,7 +169,7 @@ public enum ResourceForkInspector {
         filterType: String? = nil
     ) async throws -> ResourceForkListing {
         let (header, mapData) = try await readHeaderAndMap(session: session, path: path, directoryID: directoryID)
-        let typeFilter: [Utilities.FourCharCode]? = filterType.map { [Utilities.FourCharCode($0)] }
+        let typeFilter: [ClassicMacFormats.FourCharCode]? = filterType.map { [ClassicMacFormats.FourCharCode($0)] }
         let locations = ResourceFork.findResourceLocations(
             header: header,
             mapData: mapData,
@@ -218,7 +219,7 @@ public enum ResourceForkInspector {
         let locations = ResourceFork.findResourceLocations(
             header: header,
             mapData: mapData,
-            types: [Utilities.FourCharCode(type)],
+            types: [ClassicMacFormats.FourCharCode(type)],
             ids: [id]
         )
         guard let loc = locations.first else {
@@ -291,14 +292,14 @@ public enum DesktopDBInspector {
         creator: String,
         fileType: String? = nil
     ) async throws -> [DesktopDBIconEntry] {
-        let creatorCode = Utilities.FourCharCode(creator)
+        let creatorCode = ClassicMacFormats.FourCharCode(creator)
         let dtRef = try await client.openDT(volumeID: volumeID)
         defer { Task { try? await client.closeDT(dtRefNum: dtRef) } }
 
         let infos = try await client.getIconInfos(dtRefNum: dtRef, creator: creatorCode)
         let filtered = infos.filter { info in
             guard let fileType, !fileType.isEmpty else { return true }
-            return info.fileType == Utilities.FourCharCode(fileType)
+            return info.fileType == ClassicMacFormats.FourCharCode(fileType)
         }
         return filtered
             .sorted { ($0.fileType.stringValue, $0.iconType) < ($1.fileType.stringValue, $1.iconType) }

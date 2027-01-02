@@ -19,6 +19,7 @@ import Foundation
 import AfterTalkClient
 import ClassicMacArchives
 import Shared
+import ClassicMacFormats
 import Utilities
 
 struct MacCommand: AsyncParsableCommand {
@@ -276,22 +277,22 @@ struct MacCommand: AsyncParsableCommand {
             let existingFI = MetadataPreserver.getFinderInfo(at: inputURL.path)
             let attrs = try? FileManager.default.attributesOfItem(atPath: inputURL.path)
 
-            let resolvedType: Utilities.FourCharCode
+            let resolvedType: ClassicMacFormats.FourCharCode
             if let type {
-                resolvedType = Utilities.FourCharCode(type)
+                resolvedType = ClassicMacFormats.FourCharCode(type)
             } else if let existingFI, existingFI.fileType.value != 0 {
                 resolvedType = existingFI.fileType
             } else {
-                resolvedType = Utilities.FourCharCode(0)
+                resolvedType = ClassicMacFormats.FourCharCode(0)
             }
 
-            let resolvedCreator: Utilities.FourCharCode
+            let resolvedCreator: ClassicMacFormats.FourCharCode
             if let creator {
-                resolvedCreator = Utilities.FourCharCode(creator)
+                resolvedCreator = ClassicMacFormats.FourCharCode(creator)
             } else if let existingFI, existingFI.creator.value != 0 {
                 resolvedCreator = existingFI.creator
             } else {
-                resolvedCreator = Utilities.FourCharCode(0)
+                resolvedCreator = ClassicMacFormats.FourCharCode(0)
             }
 
             let macFile = ClassicMacFile(
@@ -1076,7 +1077,7 @@ enum MacCommandHelpers {
         let displayName: String
         let dataFork: Data
         let resourceFork: Data
-        let fileType: Utilities.FourCharCode?
+        let fileType: ClassicMacFormats.FourCharCode?
     }
 
     static func expandURL(_ path: String, isDirectory: Bool = false) -> URL {
@@ -1238,7 +1239,7 @@ enum MacCommandHelpers {
         }
     }
 
-    static func formatFourCC(_ code: Utilities.FourCharCode) -> String {
+    static func formatFourCC(_ code: ClassicMacFormats.FourCharCode) -> String {
         code.value == 0 ? "----" : code.stringValue.sanitizedForDisplay()
     }
 

@@ -20,6 +20,7 @@ import AppleTalkCore
 import AppleTalkRouter
 import PPCToolbox
 import TimbuktuProtocol
+import ClassicMacFormats
 import Utilities
 
 // MARK: - PlatformBridge Transport Helpers (WASI)

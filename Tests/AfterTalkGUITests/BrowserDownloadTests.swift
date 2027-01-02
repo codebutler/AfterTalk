@@ -1,7 +1,7 @@
 import ClassicMacArchives
 import Foundation
 import Testing
-import Utilities
+import ClassicMacFormats
 @testable import AfterTalkGUI
 
 @Suite("Downloads in the browser version")

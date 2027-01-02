@@ -10,7 +10,8 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-public import Utilities
+public import ClassicMacFormats
+import Utilities
 
 /// Archive container generation detected in a StuffIt (`.sit`) stream.
 ///
@@ -44,9 +45,9 @@ public struct StuffItEntry: Equatable, Sendable {
     /// `true` if this entry represents a directory rather than a file.
     public let isDirectory: Bool
     /// 4-byte HFS File Type (`FInfo.fdType`), or zero for directories.
-    public let fileType: Utilities.FourCharCode
+    public let fileType: ClassicMacFormats.FourCharCode
     /// 4-byte HFS Creator code (`FInfo.fdCreator`), or zero for directories.
-    public let creator: Utilities.FourCharCode
+    public let creator: ClassicMacFormats.FourCharCode
     /// 16-bit Classic Mac Finder flags (`FInfo.fdFlags`).
     public let finderFlags: FinderFlags
     /// Position of the icon in its window (`FInfo.fdLocation`), or zero for directories.
@@ -436,8 +437,8 @@ public struct StuffItArchive: Sendable {
             let name = rawName.isEmpty ? "Untitled" : rawName
 
             // Offsets 66..83: HFS Type, Creator, Finder flags, creation & modification dates (1904 epoch).
-            let fileType = Utilities.FourCharCode(header.readUInt32(at: 66))
-            let creator = Utilities.FourCharCode(header.readUInt32(at: 70))
+            let fileType = ClassicMacFormats.FourCharCode(header.readUInt32(at: 66))
+            let creator = ClassicMacFormats.FourCharCode(header.readUInt32(at: 70))
             let finderFlags = FinderFlags(rawValue: header.readUInt16(at: 74))
             // Offset 62 (0x3E): `fdLocation`. Older archives have only the name field here, so it counts only
             // if the checksum at offset 34 (0x22) over the 32 bytes before it is right.
@@ -467,8 +468,8 @@ public struct StuffItArchive: Sendable {
                     pathComponents: path,
                     name: name,
                     isDirectory: true,
-                    fileType: Utilities.FourCharCode(0),
-                    creator: Utilities.FourCharCode(0),
+                    fileType: ClassicMacFormats.FourCharCode(0),
+                    creator: ClassicMacFormats.FourCharCode(0),
                     finderFlags: finderFlags,
                     location: FinderLocation(),
                     creationDate: creationDate,
@@ -690,8 +691,8 @@ public struct StuffItArchive: Sendable {
             //   4 (Win32)          = 14 B (0x0E)
             let secStart = cursor + headerSize
             var secPos = secStart
-            var fileType = Utilities.FourCharCode(0)
-            var creator = Utilities.FourCharCode(0)
+            var fileType = ClassicMacFormats.FourCharCode(0)
+            var creator = ClassicMacFormats.FourCharCode(0)
             var finderFlags = FinderFlags()
             var location = FinderLocation()
             var rsrcUncompLen = 0
@@ -750,8 +751,8 @@ public struct StuffItArchive: Sendable {
                         }
                     }
 
-                    fileType = Utilities.FourCharCode(data.readUInt32(at: secStart + 4))
-                    creator = Utilities.FourCharCode(data.readUInt32(at: secStart + 8))
+                    fileType = ClassicMacFormats.FourCharCode(data.readUInt32(at: secStart + 4))
+                    creator = ClassicMacFormats.FourCharCode(data.readUInt32(at: secStart + 8))
                     finderFlags = FinderFlags(rawValue: data.readUInt16(at: secStart + 12))
                     location = FinderLocation(
                         v: Int16(bitPattern: data.readUInt16(at: secStart + 14)),
@@ -777,8 +778,8 @@ public struct StuffItArchive: Sendable {
                     pathComponents: fullPath,
                     name: name,
                     isDirectory: true,
-                    fileType: Utilities.FourCharCode(0),
-                    creator: Utilities.FourCharCode(0),
+                    fileType: ClassicMacFormats.FourCharCode(0),
+                    creator: ClassicMacFormats.FourCharCode(0),
                     finderFlags: finderFlags,
                     location: FinderLocation(),
                     creationDate: creationDate,

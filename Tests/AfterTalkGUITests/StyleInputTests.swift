@@ -6,6 +6,7 @@ import AfterTalkChat
 import Foundation
 import SwiftImGui
 import Testing
+import ClassicMacFormats
 import Utilities
 
 @MainActor

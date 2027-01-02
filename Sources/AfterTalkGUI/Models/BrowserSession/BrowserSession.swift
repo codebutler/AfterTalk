@@ -9,6 +9,7 @@ import SwiftImGui
 import AFPProtocol
 import AppleTalkCore
 import ClassicMacArchives
+import ClassicMacFormats
 import Utilities
 
 /// Sort column for the file browser

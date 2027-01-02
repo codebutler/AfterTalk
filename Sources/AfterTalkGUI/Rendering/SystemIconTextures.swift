@@ -8,6 +8,7 @@ import CImGui
 import AfterTalkClient
 import AFPProtocol
 import PAPProtocol
+import ClassicMacFormats
 import Utilities
 
 /// Pre-loaded system icon textures, created once at startup from bundled PNGs

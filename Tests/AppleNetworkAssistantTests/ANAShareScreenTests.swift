@@ -12,7 +12,7 @@ import Testing
 import TestSupport
 @testable import AppleNetworkAssistant
 import AppleTalkCore
-import Utilities
+import ClassicMacFormats
 
 @Suite("ANA Share Screen Protocol, Encoder & Loopback Tests")
 struct ANAShareScreenTests {

@@ -5,6 +5,7 @@
 
 import Foundation
 import AFPProtocol
+import ClassicMacFormats
 import Utilities
 
 /// Turns file sizes, dates and kinds into text.

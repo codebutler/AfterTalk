@@ -18,7 +18,7 @@ import AppleTalkCore
 import AppleTalkRouter
 import RetroProxy
 import ClassicMacArchives
-import Utilities
+import ClassicMacFormats
 import AppleTalkP2P
 
 extension ScreenshotCapture {

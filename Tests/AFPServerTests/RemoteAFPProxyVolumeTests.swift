@@ -23,6 +23,7 @@ import TestSupport
 @testable import AFPProtocol
 @testable import AFPServer
 import AppleTalkCore
+import ClassicMacFormats
 import Utilities
 
 @Suite("RemoteAFPProxyVolume End-to-End Tests (Issue #400)", .serialized)

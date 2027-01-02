@@ -13,6 +13,7 @@ import MCP
 import PPCToolbox
 import TestSupport
 import Testing
+import ClassicMacFormats
 import Utilities
 @testable import AfterTalkMCP
 
