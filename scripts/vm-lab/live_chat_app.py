@@ -419,6 +419,7 @@ def use_pictures(macs: Dict[str, Mac], room: Server, work: Path) -> bool:
                 scale = 800 / 512 if isinstance(mac, SnowMac) else 1  # How large Snow shows the Mac's screen
                 menu, item = (int(172 * scale), int(10 * scale)), (int(192 * scale), int(59 * scale))
                 mac.move(*menu)
+                time.sleep(1)  # Snow's pointer is late
                 mac._x(["xdotool", "mousedown", "1"])
                 time.sleep(1.5)
                 mac._glide(menu, item)

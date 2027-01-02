@@ -14,6 +14,7 @@
 enum {
     kSpareMemory = 40 * 1024L,   // What must be left for everything else
     kMaxSentWidth = 320, kMaxSentHeight = 240,
+    kTemporaryHandles = 0x60,    // Real and returned at the end: bits 5 and 6 of the answer about the system
     kFileHeader = 512,           // Of a picture file, before the picture (Imaging With QuickDraw, p. 7-22)
     kOffscreenVersion = 0x0200,  // 32-Bit QuickDraw brought offscreen graphics worlds (same, p. 6-3)
     kTopGap = 2,
@@ -170,6 +171,18 @@ static Boolean HasMemory(long size) {
     return FreeMem() >= size + kSpareMemory;
 }
 
+// A handle for a picture that this Mac sends. It comes from the memory that no program uses, because a picture of the
+// whole screen takes more than is left in ours. From System 7 on such a handle is like any other, and goes back by
+// itself when the program ends (Inside Macintosh: Memory, p. 2-11). Otherwise it is from our own memory.
+static Handle NewLargeHandle(long size) {
+    long attributes;
+    OSErr error;
+    Handle handle = NULL;
+    if (Ask('os  ', &attributes) && (attributes & kTemporaryHandles) == kTemporaryHandles) handle = TempNewHandle(size, &error);
+    if (handle == NULL && HasMemory(size)) handle = NewHandle(size);
+    return handle;
+}
+
 Boolean WantedPicture(Connection *connection, unsigned long *number, short *depth, long *offset) {
     RoomPicture *picture;
     Rect place;
@@ -233,10 +246,13 @@ static Handle DrawInColor(PicHandle picture, const Rect *bounds) {
     GWorldPtr world = NULL;
     CGrafPtr port;
     GDHandle device;
-    Handle dots = NewHandle((long)row * height);
+    Handle dots = NewLargeHandle((long)row * height);
+    QDErr error;
     if (dots == NULL) return NULL;
     // Without a color table, it has the system's colors (Imaging With QuickDraw, p. 6-17).
-    if (NewGWorld(&world, 8, bounds, NULL, NULL, 0) != noErr || world == NULL) {
+    error = NewGWorld(&world, 8, bounds, NULL, NULL, useTempMem);
+    if ((error != noErr || world == NULL) && HasMemory((long)(row + 4) * height)) error = NewGWorld(&world, 8, bounds, NULL, NULL, 0);
+    if (error != noErr || world == NULL) {
         DisposeHandle(dots);
         return NULL;
     }
@@ -264,7 +280,7 @@ static Handle DrawInBlack(PicHandle picture, const Rect *bounds) {
     GrafPort port;
     GrafPtr old;
     BitMap bits;
-    Handle dots = NewHandle((long)RowBytes(bounds->right, 1) * bounds->bottom);
+    Handle dots = NewLargeHandle((long)RowBytes(bounds->right, 1) * bounds->bottom);
     if (dots == NULL) return NULL;
     HLock(dots);
     bits.baseAddr = *dots;
@@ -304,11 +320,10 @@ static void SendDrawn(Connection *connection, long to, unsigned long about, PicH
         height = kMaxSentHeight;
     }
     SetRect(&bounds, 0, 0, width < 1 ? 1 : width, height < 1 ? 1 : height);
-    // Twice: in the offscreen world, and to send.
-    if (hasOffscreen && HasMemory(2 * (long)(RowBytes(bounds.right, 8) + 4) * bounds.bottom)) dots = DrawInColor(picture, &bounds);
+    if (hasOffscreen) dots = DrawInColor(picture, &bounds);
     if (dots == NULL) {
         depth = 1;
-        if (HasMemory((long)RowBytes(bounds.right, 1) * bounds.bottom)) dots = DrawInBlack(picture, &bounds);
+        dots = DrawInBlack(picture, &bounds);
     }
     if (dots == NULL) {
         Tell("\pThere is not enough memory for this picture.", "\p");
@@ -322,7 +337,7 @@ Boolean SendScrapPicture(Connection *connection, long to, unsigned long about) {
     long offset, size = GetScrap(NULL, 'PICT', &offset);
     Handle picture;
     if (size < (long)sizeof(Picture)) return false;
-    if (!HasMemory(size) || (picture = NewHandle(0)) == NULL) {
+    if ((picture = NewLargeHandle(size)) == NULL) {
         Tell("\pThere is not enough memory for this picture.", "\p");
         return true;
     }
@@ -350,7 +365,7 @@ Boolean SendPictureFile(Connection *connection, long to, unsigned long about) {
     error = GetEOF(file, &size);
     size -= kFileHeader;
     if (error == noErr && size < (long)sizeof(Picture)) error = eofErr;
-    if (error == noErr && (!HasMemory(size) || (picture = NewHandle(size)) == NULL)) error = memFullErr;
+    if (error == noErr && (picture = NewLargeHandle(size)) == NULL) error = memFullErr;
     if (error == noErr) error = SetFPos(file, fsFromStart, kFileHeader);
     if (error == noErr) {
         HLock(picture);
