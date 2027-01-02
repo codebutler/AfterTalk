@@ -104,13 +104,22 @@ public enum ClassicMacAFPUnpackUploader {
             target = try await run.existingFolder(directoryID)
         }
 
-        var nodes = result.nodes
-        if let wrapper = folderName ?? (wrapMultipleRoots && nodes.count > 1 ? result.suggestedWrapperFolderName : nil) {
-            nodes = [.directory(ClassicMacUnpackedDirectory(name: wrapper, children: nodes))]
-        }
         var rootNames: [String] = []
-        for node in nodes {
-            rootNames.append(try await run.uploadNode(node, into: &target, depth: 0))
+        if let folderName, let existing = target.foldersToMerge[folderName.lowercased()] {
+            target = try await run.existingFolder(existing.id)
+            rootNames = [existing.name]
+        } else if folderName != nil || (wrapMultipleRoots && result.nodes.count > 1) {
+            // A name that the caller chose is not cut to 31 characters: newer servers allow longer ones.
+            let name = folderName
+                ?? uniqueRemoteName(base: result.suggestedWrapperFolderName, usedLowercased: &target.usedNames)
+            target = Folder(id: try await client.createDirectory(volumeID: volumeID, directoryID: directoryID, name: name))
+            run.directoriesCreated += 1
+            rootNames = [name]
+        }
+        let isInNewRoot = !rootNames.isEmpty
+        for node in result.nodes {
+            let name = try await run.uploadNode(node, into: &target, depth: 0)
+            if !isInNewRoot { rootNames.append(name) }
         }
         return run.summary(rootNames: rootNames)
     }

@@ -293,6 +293,7 @@ struct AEPTests {
         #expect(AEPPingTarget.parse("Mac7:LaserWriter") == .nbpName(object: "Mac7", type: "LaserWriter", zone: "*"))
         #expect(AEPPingTarget.parse("Mac7:AFPServer:Engineering") == .nbpName(object: "Mac7", type: "AFPServer", zone: "Engineering"))
         #expect(AEPPingTarget.parse("Mac7@Engineering") == .nbpName(object: "Mac7", type: "=", zone: "Engineering"))
+        #expect(AEPPingTarget.parse("Mac7 : AFPServer @ *") == .nbpName(object: "Mac7", type: "AFPServer", zone: "*"))
         #expect(AEPPingTarget.parse(":AFPServer@*") == .nbpName(object: "=", type: "AFPServer", zone: "*"))
     }
 

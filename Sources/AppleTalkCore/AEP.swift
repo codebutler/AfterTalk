@@ -515,7 +515,9 @@ public enum AEPPingTarget: Equatable, Sendable {
 
         // Otherwise treat as an NBP name.
         let name = NBPNameParser.parse(trimmed, defaultType: "=")
-        return .nbpName(object: name.object, type: name.type, zone: name.zone)
+        return .nbpName(
+            object: name.object.trimmingWhitespace(), type: name.type.trimmingWhitespace(), zone: name.zone.trimmingWhitespace()
+        )
     }
 }
 

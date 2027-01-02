@@ -335,7 +335,7 @@ extension BrowserSession {
             throw BrowserTransferError.fileTooLarge(max(item.dataForkLength, item.resourceForkLength))
         }
 
-        try await createFile(client: dstClient, volumeID: dstVolID, directoryID: dstDirID, name: destName)
+        try await dstClient.createFileToFill(volumeID: dstVolID, directoryID: dstDirID, name: destName)
 
         do {
             let writeChunkSize = Int32(clamping: max(1, await dstClient.maximumWriteSize))
