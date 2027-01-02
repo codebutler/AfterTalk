@@ -898,11 +898,7 @@ final class WASIVirtualEnvironment {
         if Self.isVirtualLANMode {
             let printing = appState.printSharingService
             if !hadStoredPrinting {
-                printing.enableLaserWriter = true
-                printing.enableImageWriterII = false
-                printing.enableImageWriterLQ = false
-                printing.enableDeskWriter = false
-                printing.enableStyleWriter = false
+                printing.enabledPrinters = [.laserWriter]
                 printing.enableLPR = false
                 printing.destinationKind = PrintDestinationKind.savePDF.rawValue
             }

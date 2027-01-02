@@ -97,14 +97,11 @@ final class PrintSharingService: Sendable {
             .value("cupsPrinterName", \.cupsPrinterName),
             .value("enableLPR", \.enableLPR),
             .value("lprPort", \.lprPort),
-            .value("enableLaserWriter", \.enableLaserWriter),
-            .value("enableImageWriterII", \.enableImageWriterII),
-            .value("enableImageWriterLQ", \.enableImageWriterLQ),
-            .value("enableDeskWriter", \.enableDeskWriter),
-            .value("enableStyleWriter", \.enableStyleWriter),
+            .value("virtualPrinters", get: { $0.enabledPrinterTypes.map(\.rawValue) }, set: {
+                $0.enabledPrinters = Set($1.compactMap(ClassicPrinterType.init(rawValue:)))
+            }),
             .value("imageWriterGreenBar", \.imageWriterGreenBar),
             .value("autoStart", \.autoStart),
-            .value("enableAirPrintBridge", \.enableAirPrintBridge),
             .value("airPrintBindHost", \.airPrintBindHost),
             .value("airPrintPort", \.airPrintPort),
             .value("airPrintEnableBonjour", \.airPrintEnableBonjour),
@@ -119,7 +116,7 @@ final class PrintSharingService: Sendable {
     private let runner = ServiceRunner()
     let airPrintRunner = ServiceRunner()
 
-    /// Active sub-tab in Settings -> Printing (`0` = Virtual Printers, `1` = AirPrint Bridge).
+    /// Tab in Settings > Printing: `0` = Virtual Printers, `1` = AirPrint, `2` = Settings.
     @State var selectedSettingsTab: Int32 = 0
 
     // MARK: - Virtual Classic AppleTalk Printers & LPR Config
@@ -128,11 +125,8 @@ final class PrintSharingService: Sendable {
     var computerName: () -> String = { ComputerName.system }
     /// The name that the printers were last started with. Each printer adds its type to it.
     @State var printerName: String = ""
-    @State var enableLaserWriter: Bool = true
-    @State var enableImageWriterII: Bool = false
-    @State var enableImageWriterLQ: Bool = false
-    @State var enableDeskWriter: Bool = false
-    @State var enableStyleWriter: Bool = false
+    /// The printers that are on. Any of ``ClassicPrinterType/hostable``.
+    @State var enabledPrinters: Set<ClassicPrinterType> = [.laserWriter]
     @State var imageWriterGreenBar: Bool = PrintServerServiceConfiguration.Defaults.greenBarPaper
     @State var enableLPR: Bool = PrintServerServiceConfiguration.Defaults.enableLPR
     @State var lprPort: String = "\(PrintServerServiceConfiguration.Defaults.lprPort)"
@@ -151,7 +145,6 @@ final class PrintSharingService: Sendable {
 
     // MARK: - AirPrint / IPP 2.0 Bridge Config
 
-    @State var enableAirPrintBridge: Bool = false
     @State var airPrintBindHost: String = AirPrintBridgeConfiguration.Defaults.bindHost
     @State var airPrintPort: String = "\(AirPrintBridgeConfiguration.Defaults.port)"
     @State var airPrintEnableBonjour: Bool = AirPrintBridgeConfiguration.Defaults.enableBonjour
@@ -214,18 +207,14 @@ final class PrintSharingService: Sendable {
         }
     }
 
+    /// The printers that are on, in the order of the list.
     var enabledPrinterTypes: [ClassicPrinterType] {
-        var types: [ClassicPrinterType] = []
-        if enableLaserWriter { types.append(.laserWriter) }
-        if enableImageWriterII { types.append(.imageWriterII) }
-        if enableImageWriterLQ { types.append(.imageWriterLQ) }
-        if enableDeskWriter { types.append(.deskWriter) }
-        if enableStyleWriter { types.append(.styleWriter) }
-        return types
+        ClassicPrinterType.hostable.filter(enabledPrinters.contains)
     }
 
-    var hasImageWriterEnabled: Bool {
-        enableImageWriterII || enableImageWriterLQ
+    /// The name that a virtual printer has in the Chooser, or will have once it runs.
+    func chooserName(of printer: ClassicPrinterType) -> String {
+        printer.derivedPrinterName(fromBaseName: isRunning && !printerName.isEmpty ? printerName : computerName())
     }
 
     var sharedAirPrintPrinters: [AirPrintBridgedPrinterConfig] {
@@ -256,8 +245,7 @@ final class PrintSharingService: Sendable {
 
     var canStartAirPrintBridge: Bool {
         guard PlatformBridge.supportsAirPrintBridge else { return false }
-        return enableAirPrintBridge
-            && !sharedAirPrintPrinters.isEmpty
+        return !sharedAirPrintPrinters.isEmpty
             && parsedAirPrintPort != nil
     }
 
@@ -329,6 +317,30 @@ final class PrintSharingService: Sendable {
             }
             persistConfig()
         }
+    }
+
+    func togglePrinter(_ printer: ClassicPrinterType, enabled: Bool) {
+        if enabled { enabledPrinters.insert(printer) } else { enabledPrinters.remove(printer) }
+        persistConfig()
+    }
+
+    /// Makes a change in the list of virtual printers count at once if printing is on. They start again, because
+    /// each server takes all its printers when it starts.
+    func applyPrinterChange(on networks: AppleTalkNetworks) {
+        guard isAnyRunning || isAnyStarting else { return }
+        let wasOn = isRunning || isStarting
+        guard !enabledPrinterTypes.isEmpty || enableLPR else { return stop() }
+        if wasOn { stop(persistStop: false) }
+        start(on: networks, allowEphemeralPort: wasOn)
+    }
+
+    /// The same for the printers that are shared over AirPrint.
+    func applyAirPrintChange(on networks: AppleTalkNetworks) {
+        guard isAnyRunning || isAnyStarting else { return }
+        let wasOn = isAirPrintRunning || isAirPrintStarting
+        guard !sharedAirPrintPrinters.isEmpty else { return stopAirPrintBridge() }
+        if wasOn { stopAirPrintBridge(persistStop: false) }
+        startAirPrintBridge(on: networks, allowEphemeralPort: wasOn)
     }
 
     func toggleAirPrintPrinter(at index: Int, enabled: Bool) {
@@ -433,7 +445,7 @@ final class PrintSharingService: Sendable {
         do {
             try prepareOutput()
             guard !enabledPrinterTypes.isEmpty || enableLPR else {
-                throw StartProblem("Enable at least one virtual AppleTalk printer type or LPR.")
+                throw StartProblem("Turn on at least one virtual printer or LPR.")
             }
             port = try lprPortForStart(allowEphemeralPort: allowEphemeralPort)
         } catch {

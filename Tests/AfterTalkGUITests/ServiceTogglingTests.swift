@@ -101,13 +101,9 @@ struct ServiceTogglingTests {
         var computer = "Studio"
         printing.computerName = { computer }
         func names(_ laserWriter: Bool, _ styleWriter: Bool) -> [String] {
-            printing.enableLaserWriter = laserWriter
-            printing.enableStyleWriter = styleWriter
+            printing.enabledPrinters = Set((laserWriter ? [.laserWriter] : []) + (styleWriter ? [.styleWriter] : []))
             return printing.serverConfiguration(lprPort: 515).buildPAPConfigurations().map(\.printerName)
         }
-        printing.enableImageWriterII = false
-        printing.enableImageWriterLQ = false
-        printing.enableDeskWriter = false
         #expect(names(true, false) == ["Studio LaserWriter"])
         #expect(names(false, true) == ["Studio Color StyleWriter"])
         #expect(names(true, true) == ["Studio LaserWriter", "Studio Color StyleWriter"])
@@ -115,6 +111,41 @@ struct ServiceTogglingTests {
         // The types have different lengths, so a long name is cut in different places.
         computer = "The computer in the back room"
         #expect(names(true, false) + names(false, true) == names(true, true))
+    }
+
+    @Test("A printer that is turned on or off in the list counts at once while printing is on")
+    func togglingPrinters() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("printers-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try await keepingSettings {
+            let networks = AppleTalkNetworks(find: { [] }, make: { _ in throw CancellationError() })
+            let printing = PrintSharingService()
+            printing.enabledPrinters = [.laserWriter]
+            printing.enableLPR = false
+            printing.outputDirectory = folder.path
+            defer { printing.stop() }
+            func toggle(_ printer: ClassicPrinterType, _ enabled: Bool) {
+                printing.togglePrinter(printer, enabled: enabled)
+                printing.applyPrinterChange(on: networks)
+            }
+
+            toggle(.deskWriter, true)
+            #expect(!printing.isStarting && !printing.isRunning, "a click in the list turned printing on")
+
+            printing.start(on: networks)
+            try await wait { printing.isRunning }
+            #expect(printing.activePrinterSummary == "LaserWriter, DeskWriter")
+            toggle(.laserWriter, false)
+            toggle(.imageWriterII, true)
+            try await wait("\(printing.errorMessage)") { printing.isRunning }
+            #expect(printing.activePrinterSummary == "ImageWriter II, DeskWriter")
+            #expect(printing.autoStart)
+
+            toggle(.imageWriterII, false)
+            toggle(.deskWriter, false)
+            #expect(!printing.isStarting && !printing.isRunning && !printing.autoStart)
+            #expect(printing.errorMessage.isEmpty)
+        }
     }
 
     @Test("Refreshing keeps printers with the same name on two networks apart, also while one is off")
@@ -175,11 +206,7 @@ struct ServiceTogglingTests {
             )
         case .printers:
             let printing = PrintSharingService()
-            printing.enableLaserWriter = false
-            printing.enableImageWriterII = false
-            printing.enableImageWriterLQ = false
-            printing.enableDeskWriter = false
-            printing.enableStyleWriter = false
+            printing.enabledPrinters = []
             printing.enableLPR = true
             printing.lprBindHost = "127.0.0.1"
             printing.lprPort = "\(try FreePort.tcp())"

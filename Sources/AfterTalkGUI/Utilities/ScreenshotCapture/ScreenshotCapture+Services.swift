@@ -47,11 +47,7 @@ extension ScreenshotCapture {
 
         printing.destinationKind = PrintDestinationKind.savePDF.rawValue
         printing.outputDirectory = outDir
-        printing.enableLaserWriter = true
-        printing.enableImageWriterII = true
-        printing.enableImageWriterLQ = true
-        printing.enableDeskWriter = true
-        printing.enableStyleWriter = false
+        printing.enabledPrinters = [.laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter]
         printing.imageWriterGreenBar = true
         printing.enableLPR = true
         printing.lprPort = "1515"
@@ -60,7 +56,7 @@ extension ScreenshotCapture {
         printing.boundLPRAddress = "192.168.1.42:1515"
         printing.activePrinterSummary = "LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter"
 
-        printing.enableAirPrintBridge = true
+        printing.printerName = "Studio"
         printing.airPrintBindHost = "0.0.0.0"
         printing.airPrintPort = "8631"
         printing.airPrintEnableBonjour = true
@@ -201,13 +197,19 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("printing.png", in: themeDir, focusedOnly: true)
 
-            // 2. Settings -> Printing -> AirPrint Bridge tab
+            // 2. Settings -> Printing -> AirPrint tab
             printing.selectedSettingsTab = 1
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
             await snap("printing-airprint.png", in: themeDir, focusedOnly: true)
 
-            // 3. Printing Activity window showing Virtual Printers + AirPrint Bridge + jobs
+            // 3. Settings -> Printing -> Settings tab
+            printing.selectedSettingsTab = 2
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("printing-settings.png", in: themeDir, focusedOnly: true)
+
+            // 4. Printing Activity window showing Virtual Printers + AirPrint Bridge + jobs
             appState.showSettings = false
             appState.printSharingService.activityWindow.isOpen = true
             SetWindowFocus.now(appState.printSharingService.activityWindow.id)
@@ -229,11 +231,7 @@ extension ScreenshotCapture {
         let printing = appState.printSharingService
         let savedDest = printing.destinationKind
         let savedOutDir = printing.outputDirectory
-        let savedLW = printing.enableLaserWriter
-        let savedIW2 = printing.enableImageWriterII
-        let savedIWLQ = printing.enableImageWriterLQ
-        let savedDW = printing.enableDeskWriter
-        let savedSW = printing.enableStyleWriter
+        let savedPrinters = printing.enabledPrinters
         let savedGreenBar = printing.imageWriterGreenBar
         let savedEnableLPR = printing.enableLPR
         let savedLPRPort = printing.lprPort
@@ -254,11 +252,7 @@ extension ScreenshotCapture {
 
         printing.destinationKind = PrintDestinationKind.savePDF.rawValue
         printing.outputDirectory = outDir
-        printing.enableLaserWriter = true
-        printing.enableImageWriterII = true
-        printing.enableImageWriterLQ = true
-        printing.enableDeskWriter = true
-        printing.enableStyleWriter = false
+        printing.enabledPrinters = [.laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter]
         printing.imageWriterGreenBar = true
         printing.enableLPR = true
         printing.lprPort = "1515"
@@ -369,11 +363,7 @@ extension ScreenshotCapture {
 
         printing.destinationKind = savedDest
         printing.outputDirectory = savedOutDir
-        printing.enableLaserWriter = savedLW
-        printing.enableImageWriterII = savedIW2
-        printing.enableImageWriterLQ = savedIWLQ
-        printing.enableDeskWriter = savedDW
-        printing.enableStyleWriter = savedSW
+        printing.enabledPrinters = savedPrinters
         printing.imageWriterGreenBar = savedGreenBar
         printing.enableLPR = savedEnableLPR
         printing.lprPort = savedLPRPort
@@ -395,11 +385,7 @@ extension ScreenshotCapture {
         let printing = appState.printSharingService
         let savedDest = printing.destinationKind
         let savedOutDir = printing.outputDirectory
-        let savedLW = printing.enableLaserWriter
-        let savedIW2 = printing.enableImageWriterII
-        let savedIWLQ = printing.enableImageWriterLQ
-        let savedDW = printing.enableDeskWriter
-        let savedSW = printing.enableStyleWriter
+        let savedPrinters = printing.enabledPrinters
         let savedGreenBar = printing.imageWriterGreenBar
         let savedEnableLPR = printing.enableLPR
         let savedLPRPort = printing.lprPort
@@ -415,11 +401,7 @@ extension ScreenshotCapture {
             .appendingPathComponent("Downloads")
             .appendingPathComponent("AfterTalk Prints")
             .path
-        printing.enableLaserWriter = true
-        printing.enableImageWriterII = true
-        printing.enableImageWriterLQ = true
-        printing.enableDeskWriter = true
-        printing.enableStyleWriter = false
+        printing.enabledPrinters = [.laserWriter, .imageWriterII, .imageWriterLQ, .deskWriter]
         printing.imageWriterGreenBar = true
         printing.enableLPR = false
         printing.lprPort = "515"
@@ -435,7 +417,7 @@ extension ScreenshotCapture {
         await snap("classic-printers-settings-off.png", in: outputDir, focusedOnly: true)
 
         // 2. Settings -> Printing (Active multi-printer with mixed Recent Print Jobs)
-        printing.enableStyleWriter = true
+        printing.enabledPrinters.insert(.styleWriter)
         printing.isRunning = true
         printing.activePrinterSummary = "LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, Color StyleWriter"
         printing.receivedJobs = [
@@ -494,11 +476,7 @@ extension ScreenshotCapture {
 
         printing.destinationKind = savedDest
         printing.outputDirectory = savedOutDir
-        printing.enableLaserWriter = savedLW
-        printing.enableImageWriterII = savedIW2
-        printing.enableImageWriterLQ = savedIWLQ
-        printing.enableDeskWriter = savedDW
-        printing.enableStyleWriter = savedSW
+        printing.enabledPrinters = savedPrinters
         printing.imageWriterGreenBar = savedGreenBar
         printing.enableLPR = savedEnableLPR
         printing.lprPort = savedLPRPort

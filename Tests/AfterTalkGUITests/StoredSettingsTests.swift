@@ -140,16 +140,14 @@ struct StoredSettingsTests {
               "autoStartAirPrint": true,
               "cupsPrinterName": "",
               "destinationKind": 3,
-              "enableAirPrintBridge": false,
-              "enableDeskWriter": true,
-              "enableImageWriterII": false,
-              "enableImageWriterLQ": false,
               "enableLPR": false,
-              "enableLaserWriter": true,
-              "enableStyleWriter": false,
               "imageWriterGreenBar": true,
               "lprPort": "5150",
-              "outputDirectory": "/srv/print"
+              "outputDirectory": "/srv/print",
+              "virtualPrinters": [
+                "laserwriter",
+                "deskwriter"
+              ]
             }
             """
         )

@@ -236,11 +236,7 @@ final class SetupWizardState {
 
         let printing = appState.printSharingService
         draft.enablePrinting = printing.isRunning || printing.isStarting || printing.autoStart
-        draft.enableLaserWriter = printing.enableLaserWriter
-        draft.enableImageWriterII = printing.enableImageWriterII
-        draft.enableImageWriterLQ = printing.enableImageWriterLQ
-        draft.enableDeskWriter = printing.enableDeskWriter
-        draft.enableStyleWriter = printing.enableStyleWriter
+        draft.virtualPrinters = printing.enabledPrinters
         draft.enableLPR = printing.enableLPR
         draft.lprPort = printing.lprPort
 
@@ -554,11 +550,7 @@ final class SetupWizardState {
     private func applyPrinters(appState: AppState) {
         let printing = appState.printSharingService
         let earlierPrintDirectory = printing.outputDirectory
-        printing.enableLaserWriter = draft.enableLaserWriter
-        printing.enableImageWriterII = draft.enableImageWriterII
-        printing.enableImageWriterLQ = draft.enableImageWriterLQ
-        printing.enableDeskWriter = draft.enableDeskWriter
-        printing.enableStyleWriter = draft.enableStyleWriter
+        printing.enabledPrinters = draft.virtualPrinters
         printing.enableLPR = draft.enableLPR
         if !draft.lprPort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             printing.lprPort = draft.lprPort

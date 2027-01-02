@@ -15,7 +15,7 @@ final class AirPrintAppService: AppService, Sendable {
     var nameInQuitAlert: String? { "AirPrint Bridge" }
 
     func startAtLaunch(in app: AppState) {
-        guard printing.autoStartAirPrint, printing.enableAirPrintBridge, !isRunning, !isStarting else { return }
+        guard printing.autoStartAirPrint, printing.canStartAirPrintBridge, !isRunning, !isStarting else { return }
         printing.startAirPrintBridge(on: app.serviceNetworks)
     }
 

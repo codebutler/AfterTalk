@@ -9,15 +9,21 @@ AfterTalk prints in both directions. Your vintage Mac sees AfterTalk as a printe
 
 On the computer running AfterTalk:
 
-1. Open **Settings → Printing → Virtual Printers**. If the printers are running, click **Stop** first.
-2. Select the printers to offer. Choose **LaserWriter (PostScript)** if the Mac has the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver. Otherwise choose the ImageWriter, DeskWriter or StyleWriter that matches the driver it has.
-3. Set **Destination** to **Save as PDF**, and click **Choose…** to pick an **Output Folder**.
-4. Click **Start**.
+1. Open **Settings → Printing → Virtual Printers** and turn on the printers to offer. Choose **LaserWriter** if the Mac has the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver. Otherwise choose the ImageWriter, DeskWriter or StyleWriter that matches the driver it has.
+2. In the **Settings** tab, set **Destination** to **Save as PDF**, and click **Choose…** to pick an **Output Folder**.
+3. Click **Start**.
 
-![AfterTalk’s Printing settings with the virtual printers and the folder for PDF files](/AfterTalk/gui/light/printing.png)
-![AfterTalk’s Printing settings with the virtual printers and the folder for PDF files](/AfterTalk/gui/dark/printing.png)
+You can turn printers on and off while AfterTalk is running them. To change anything in the **Settings** tab, click **Stop** first.
+
+![The list of virtual printers in AfterTalk’s Printing settings, with the name that each has in the Chooser](/AfterTalk/gui/light/printing.png)
+![The list of virtual printers in AfterTalk’s Printing settings, with the name that each has in the Chooser](/AfterTalk/gui/dark/printing.png)
 
 *Virtual printers in AfterTalk*
+
+![The Settings tab of AfterTalk’s Printing settings with the folder for PDF files](/AfterTalk/gui/light/printing-settings.png)
+![The Settings tab of AfterTalk’s Printing settings with the folder for PDF files](/AfterTalk/gui/dark/printing-settings.png)
+
+*Where printouts go*
 
 On the vintage Mac:
 
@@ -38,11 +44,11 @@ To see how a job is doing, click **Activity…** in AfterTalk’s Printing setti
 
 If a LaserWriter job is saved as a `.ps` file instead of a PDF, install Ghostscript on the computer running AfterTalk and print again. The same happens if Ghostscript needs more than two minutes or 768 MB of memory for the job. A job that is plain text, as some programs send over LPR, is saved as a `.txt` file.
 
-For ImageWriter printouts that look the part, select **Use classic green-bar tractor-feed paper for ImageWriter output**.
+For ImageWriter printouts that look the part, select **Use classic green-bar paper for ImageWriters** in the **Settings** tab.
 
 ## Print on a modern printer
 
-1. In **Settings → Printing → Virtual Printers**, click **Stop** if the printers are running.
+1. In **Settings → Printing**, click **Stop** if the printers are running, and open the **Settings** tab.
 2. Set **Destination** to **Forward to CUPS Printer** and pick your printer under **CUPS Printer**. On a Mac, that list has every printer from System Settings.
 3. Click **Start**.
 
@@ -70,7 +76,7 @@ So can a Canon BJC-4550, from a Mac with Canon’s driver. In the Chooser, click
 AfterTalk can make AppleTalk printers available to iPhones, iPads, Macs, Linux and Windows computers on your network, with no drivers to install. It works with LaserWriter, ImageWriter, DeskWriter, EPSON Stylus and Color StyleWriter 4100, 4500 and 6500 printers.
 
 1. Open **Settings → Printing → AirPrint Bridge**.
-2. Click **Discover** to find your printers, or **Add…** to enter one yourself.
+2. Click **Refresh** to find your printers. To add one yourself, type its name and AppleTalk address below the list and click **Add**.
 3. Check **Share** next to each printer you want to offer, and **Color** if it prints in color.
 4. Click **Start**.
 

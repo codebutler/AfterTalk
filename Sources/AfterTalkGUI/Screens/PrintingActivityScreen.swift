@@ -183,69 +183,38 @@ struct PrintingActivityScreen: Screen {
 
             PlatinumGroupBox("Printers & Bridges", width: boxWidth) { [self] in
                 GenevaScope { [self] in
-                    let row1Y = UI.cursorPos.y
                     let originX = UI.cursorPos.x
-
-                    renderPrinterStatusCell(
-                        name: "LaserWriter",
-                        printerType: .laserWriter,
-                        enabled: printing.enableLaserWriter,
-                        isRunning: printing.isRunning,
-                        activeDetail: "Active"
-                    )
-                    SameLine(spacing: 0)
-                    SetCursorPos(ImVec2(originX + col2X, row1Y))
-                    renderPrinterStatusCell(
-                        name: "ImageWriter II",
-                        printerType: .imageWriterII,
-                        enabled: printing.enableImageWriterII,
-                        isRunning: printing.isRunning,
-                        activeDetail: "Active"
-                    )
-                    SameLine(spacing: 0)
-                    SetCursorPos(ImVec2(originX + col3X, row1Y))
-                    renderPrinterStatusCell(
-                        name: "ImageWriter LQ",
-                        printerType: .imageWriterLQ,
-                        enabled: printing.enableImageWriterLQ,
-                        isRunning: printing.isRunning,
-                        activeDetail: "Active"
-                    )
-
-                    let row2Y = UI.cursorPos.y
-                    renderPrinterStatusCell(
-                        name: "DeskWriter",
-                        printerType: .deskWriter,
-                        enabled: printing.enableDeskWriter,
-                        isRunning: printing.isRunning,
-                        activeDetail: "Active"
-                    )
-                    SameLine(spacing: 0)
-                    SetCursorPos(ImVec2(originX + col2X, row2Y))
-                    renderPrinterStatusCell(
-                        name: "StyleWriter",
-                        printerType: .styleWriter,
-                        enabled: printing.enableStyleWriter,
-                        isRunning: printing.isRunning,
-                        activeDetail: "Active"
-                    )
-                    SameLine(spacing: 0)
-                    SetCursorPos(ImVec2(originX + col3X, row2Y))
-                    let lprActiveDetail: String = {
-                        if !printing.boundLPRAddress.isEmpty {
-                            return printing.boundLPRAddress
+                    var rowY = UI.cursorPos.y
+                    // The printers, then LPR, three in a row.
+                    let printers = ClassicPrinterType.hostable
+                    ForEachIndex(0..<printers.count + 1) { [self] i in
+                        if i % 3 == 0 {
+                            let _ = { rowY = UI.cursorPos.y }()
+                        } else {
+                            SameLine(spacing: 0)
+                            SetCursorPos(ImVec2(originX + (i % 3 == 1 ? col2X : col3X), rowY))
                         }
-                        return "Port \(printing.lprPort)"
-                    }()
-                    renderPrinterStatusCell(
-                        name: "LPR",
-                        printerType: nil,
-                        enabled: printing.enableLPR,
-                        isRunning: printing.isRunning,
-                        activeDetail: lprActiveDetail
-                    )
+                        if i < printers.count {
+                            renderPrinterStatusCell(
+                                name: printers[i].displayName,
+                                printerType: printers[i],
+                                enabled: printing.enabledPrinters.contains(printers[i]),
+                                isRunning: printing.isRunning,
+                                activeDetail: "Active"
+                            )
+                        } else {
+                            renderPrinterStatusCell(
+                                name: "LPR",
+                                printerType: nil,
+                                enabled: printing.enableLPR,
+                                isRunning: printing.isRunning,
+                                activeDetail: printing.boundLPRAddress.isEmpty
+                                    ? "Port \(printing.lprPort)" : printing.boundLPRAddress
+                            )
+                        }
+                    }
 
-                    // Row 3: AirPrint / IPP 2.0 Bridge live status summary
+                    // Below them: AirPrint / IPP 2.0 Bridge live status summary
                     let airPrintSharedCount = printing.sharedAirPrintPrinters.count
                     let airPrintDetail: String = {
                         let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
@@ -258,7 +227,7 @@ struct PrintingActivityScreen: Screen {
                     renderPrinterStatusCell(
                         name: "AirPrint Bridge",
                         printerType: nil,
-                        enabled: printing.enableAirPrintBridge && airPrintSharedCount > 0,
+                        enabled: airPrintSharedCount > 0,
                         isRunning: printing.isAirPrintRunning,
                         activeDetail: airPrintDetail
                     )

@@ -15,6 +15,7 @@ import AfterTalkChat
 import AfterTalkClient
 import AppleTalkCore
 import AppleTalkP2P
+import PAPProtocol
 import RetroProxy
 
 /// The Setup Assistant for the first start.
@@ -672,7 +673,7 @@ struct SetupWizardScreen: Screen {
                     }
                 }
                 SetCursorPosX(UI.cursorPos.x + labelX)
-                Caption("LaserWriter, ImageWriter II/LQ, HP DeskWriter, and Color StyleWriter.", wrapped: true)
+                Caption(ClassicPrinterType.hostable.map(\.displayName).joined(separator: ", ") + ".", wrapped: true)
             }
         }
     }
@@ -956,7 +957,7 @@ struct SetupWizardScreen: Screen {
                 ? "\"\(wizard.computerName)\", sharing \(abbreviateHome(d.sharedFolderPath))"
                 : "—"
             let prnDetails = d.enablePrinting
-                ? "\(PlatinumForm.plural(d.enabledVirtualPrinterCount, "printer")) (saved as PDF)"
+                ? "\(PlatinumForm.plural(d.virtualPrinters.count, "printer")) (saved as PDF)"
                 : "—"
             let proxyOn = d.enableHTTPProxy || d.enableTLSBridge
             let proxyDetails: String = {
